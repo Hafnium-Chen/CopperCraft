@@ -1,9 +1,10 @@
 //! The sheet's border and title block on the schematic canvas: the same [`Prim`]s the PDF and
-//! the screenshot draw (`coppercraft_model::frame`), painted in the UI font.
+//! the screenshot draw (`coppercraft_model::frame`), painted in the UI font, or in Inter where the
+//! template asks for it.
 
 use crate::view::Xf;
 use coppercraft_model::Project;
-use coppercraft_model::frame::Prim;
+use coppercraft_model::frame::{Font, Prim, inter};
 use eframe::egui::{self, Color32, FontId, Painter, Rect, Stroke, pos2, vec2};
 
 fn rgb(c: u32) -> Color32 {
@@ -29,10 +30,18 @@ pub(super) fn paint(p: &Painter, xf: &Xf, project: &Project, sheet: usize) {
                     p.rect_stroke(r, 0.0, Stroke::new(thin(width), rgb(c)), egui::StrokeKind::Middle);
                 }
             }
+            Prim::Text { text, at, height, anchor, bold, rgb: c, fit, font: Font::Inter } => {
+                let wide = inter::width(&text, bold, height);
+                let height = if fit > 0 && wide > fit { height * fit / wide } else { height };
+                let side = |a: f64, lo, hi| if a < 0.25 { lo } else if a > 0.75 { hi } else { egui::Align::Center };
+                let anchor = egui::Align2([side(anchor.0, egui::Align::Min, egui::Align::Max), side(anchor.1, egui::Align::Max, egui::Align::Min)]);
+                let face = coppercraft_model::pcb::TextFont::TrueType { family: "Inter".into(), bold, italic: false };
+                crate::view::text_in(p, xf, &face, at, &text, inter::cell(height), anchor, 0.0, rgb(c));
+            }
             Prim::Text { text, at, height, anchor, bold, rgb: c, fit, .. } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
-            Prim::Logo { min, max, fallback, coppercraft_logo } => {
+            Prim::Logo { min, max, fallback, art } => {
                 let r = Rect::from_two_pos(xf.p(min), xf.p(max));
-                if !logo(p, r, coppercraft_model::frame::logo_png(&project.logo, coppercraft_logo)) {
+                if !logo(p, r, coppercraft_model::frame::logo_png(&project.logo, art)) {
                     let h = ((max.y - min.y) / 5).min(3_000_000);
                     let c = coppercraft_model::geom::pt((min.x + max.x) / 2, (min.y + max.y) / 2);
                     label(p, xf, &fallback, c, h, (0.5, 0.5), true, rgb(coppercraft_model::frame::INK), max.x - min.x);
@@ -71,7 +80,8 @@ fn label(p: &Painter, xf: &Xf, text: &str, at: coppercraft_model::geom::Point, h
 }
 
 thread_local! {
-    static LOGO: std::cell::RefCell<Option<(u64, Option<egui::TextureHandle>)>> = const { std::cell::RefCell::new(None) };
+    /// The logos on screen by the hash of their file: the project's and CopperCraft's own.
+    static LOGO: std::cell::RefCell<std::collections::HashMap<u64, Option<egui::TextureHandle>>> = Default::default();
 }
 
 /// The project logo fitted into `r` and centred; false when there is none or it will not decode.
@@ -87,15 +97,14 @@ fn logo(p: &Painter, r: Rect, png: &[u8]) -> bool {
     };
     let tex = LOGO.with(|cell| {
         let mut cell = cell.borrow_mut();
-        if cell.as_ref().is_none_or(|c| c.0 != key) {
-            let tex = image::load_from_memory(png).ok().map(|img| {
-                let img = img.to_rgba8();
-                let size = [img.width() as usize, img.height() as usize];
-                p.ctx().load_texture("project-logo", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
-            });
-            *cell = Some((key, tex));
+        if cell.len() > 8 {
+            cell.clear();
         }
-        cell.as_ref().and_then(|c| c.1.clone())
+        cell.entry(key).or_insert_with(|| image::load_from_memory(png).ok().map(|img| {
+            let img = img.to_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            p.ctx().load_texture("project-logo", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)))
+        })).clone()
     });
     let Some(tex) = tex else { return false };
     let s = tex.size_vec2();
@@ -106,8 +115,9 @@ fn logo(p: &Painter, r: Rect, png: &[u8]) -> bool {
 }
 
 /// The title block fields Sheet Properties edits: label, field name, `sch.sheet.set` key.
-const SHEET_FIELDS: [(&str, &str, &str); 6] = [
+const SHEET_FIELDS: [(&str, &str, &str); 7] = [
     ("Title", "Title", "title"),
+    ("Subtitle", "Subtitle", "subtitle"),
     ("Number", "DocumentNumber", "number"),
     ("Revision", "Revision", "rev"),
     ("Drawn By", "DrawnBy", "drawn_by"),
@@ -129,7 +139,7 @@ impl super::Shell {
         let (frame_opts, mm, sys_font) = (sheet.frame, self.units_mm, sheet.system_font.clone());
         let orient = Orientation::of(sheet.size);
         let choices = frame::templates(project);
-        let has_default_logo = frame::find(&choices, &sheet.template).or_else(|| frame::find(&choices, frame::DEFAULT)).is_some_and(|t| t.coppercraft_logo);
+        let has_default_logo = frame::find(&choices, &sheet.template).or_else(|| frame::find(&choices, frame::DEFAULT)).is_some_and(|t| t.has_logo());
         let templates: Vec<String> = choices.into_iter().map(|t| t.name).collect();
         let template = if sheet.template.is_empty() { frame::DEFAULT.to_string() } else { sheet.template.clone() };
         let mut own = Fields::default();

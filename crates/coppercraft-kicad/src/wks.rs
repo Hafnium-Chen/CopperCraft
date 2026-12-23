@@ -8,7 +8,7 @@
 use crate::sexpr::{Node, node};
 use crate::util::mm;
 use coppercraft_model::Project;
-use coppercraft_model::frame::{self, Fields, Object, Style, Template};
+use coppercraft_model::frame::{self, Fields, Object, Prim, Style, Template};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::sch::justify_anchor;
 
@@ -71,10 +71,12 @@ fn text(s: &str, at: (Coord, Coord), corner: &str, size: Coord, bold: bool, anch
     node("tbtext").str(s).child(node("name").str("")).child(xy("pos", at.0, at.1, corner)).child(font).child(j)
 }
 
-/// The drawing sheet for template `t` on paper `size`, with `logo` (PNG bytes, may be empty) in
-/// the logo slot.
-pub fn worksheet(t: &Template, size: Point, logo: &[u8]) -> String {
-    let logo = t.logo(logo);
+/// The drawing sheet for template `t` of `project` on paper `size`.
+pub fn worksheet(project: &Project, t: &Template, size: Point) -> String {
+    if t.column.is_some() {
+        return column_worksheet(project, t, size);
+    }
+    let logo = t.logo(&project.logo);
     let m = mm(t.margin);
     let mut root = node("kicad_wks").child(node("version").int(20231118)).child(node("generator").str("coppercraft")).child(
         node("setup")
@@ -140,9 +142,65 @@ pub fn worksheet(t: &Template, size: Point, logo: &[u8]) -> String {
             }
             Object::Logo { min, max, .. } => {
                 let c = ((at(*min).0 + at(*max).0) / 2, (at(*min).1 + at(*max).1) / 2);
-                match bitmap(logo, c, (max.x - min.x, max.y - min.y)) {
+                match bitmap(logo, c, "rbcorner", (max.x - min.x, max.y - min.y)) {
                     Some(b) => root.child(b),
                     None => root.child(text("${COMPANY}", c, "rbcorner", ((max.y - min.y) / 5).min(3_000_000), true, (0.5, 0.5))),
+                }
+            }
+            Object::Row(_) => root,
+        };
+    }
+    root.to_text()
+}
+
+/// The drawing sheet of a template with a title column: laid out for the first sheet, with KiCad's
+/// variables standing for what changes from sheet to sheet. KiCad fills no boxes, so the column is
+/// marked off by a line, and its notes and revisions are the first sheet's.
+fn column_worksheet(project: &Project, t: &Template, size: Point) -> String {
+    let mut f = Fields::of(project, 0);
+    let same = f.get("CurrentRevision") == f.get("Revision");
+    for k in ["Title", "Date", "Company", "SheetNumber", "SheetTotal", "DocumentName", "ProjectName", "DocumentNumber", "DrawnBy", "CheckedBy", "CurrentRevision"] {
+        if f.get(k).is_some_and(|v| !v.trim().is_empty()) && (k != "CurrentRevision" || same) {
+            f.set(k, &var(if k == "CurrentRevision" { "Revision" } else { k }));
+        }
+    }
+    let mut sheet = project.sheets.first().map(|s| (**s).clone()).unwrap_or_default();
+    sheet.size = size;
+    // Each thing is placed from the paper corner nearest to it, so other paper sizes work too.
+    let near = |p: Point| {
+        let (left, low) = (p.x * 2 < size.x, p.y * 2 < size.y);
+        let corner = match (left, low) {
+            (true, true) => "lbcorner",
+            (true, false) => "ltcorner",
+            (false, true) => "rbcorner",
+            (false, false) => "rtcorner",
+        };
+        (if left { p.x } else { size.x - p.x }, if low { p.y } else { size.y - p.y }, corner)
+    };
+    let mut root = node("kicad_wks").child(node("version").int(20231118)).child(node("generator").str("coppercraft"));
+    let mut setup = node("setup").child(node("textsize").num(1.5).num(1.5)).child(node("linewidth").num(mm(t.line_width))).child(node("textlinewidth").num(0.15));
+    for side in ["left_margin", "right_margin", "top_margin", "bottom_margin"] {
+        setup = setup.child(node(side).num(0.0));
+    }
+    root = root.child(setup);
+    let rule = |a: Point, b: Point, width: Coord| {
+        let (a, b) = (near(a), near(b));
+        node("line").child(node("name").str("")).child(xy("start", a.0, a.1, a.2)).child(xy("end", b.0, b.1, b.2)).child(node("linewidth").num(mm(width)))
+    };
+    for p in frame::draw_with(&sheet, t, &f) {
+        root = match p {
+            Prim::Line { a, b, width, .. } => root.child(rule(a, b, width)),
+            Prim::Rect { min, max, .. } => root.child(rule(min, Point { x: min.x, y: max.y }, t.line_width)),
+            Prim::Text { text: s, at, height, anchor, bold, fit, .. } => {
+                let (x, y, corner) = near(at);
+                let n = text(&s, (x, y), corner, height, bold, anchor);
+                root.child(if fit > 0 { n.child(node("maxlen").num(mm(fit))) } else { n })
+            }
+            Prim::Logo { min, max, art, .. } => {
+                let (x, y, corner) = near(Point { x: (min.x + max.x) / 2, y: (min.y + max.y) / 2 });
+                match bitmap(frame::logo_png(&project.logo, art), (x, y), corner, (max.x - min.x, max.y - min.y)) {
+                    Some(b) => root.child(b),
+                    None => root,
                 }
             }
         };
@@ -158,7 +216,7 @@ fn zone_letter(i: usize) -> String {
 
 /// The logo as a KiCad bitmap centred on `c` and scaled to fit `size`, or `None` when there is no
 /// PNG to read.
-fn bitmap(png: &[u8], c: (Coord, Coord), size: (Coord, Coord)) -> Option<Node> {
+fn bitmap(png: &[u8], c: (Coord, Coord), corner: &str, size: (Coord, Coord)) -> Option<Node> {
     if png.len() < 24 || &png[..8] != b"\x89PNG\r\n\x1a\n" {
         return None;
     }
@@ -173,7 +231,7 @@ fn bitmap(png: &[u8], c: (Coord, Coord), size: (Coord, Coord)) -> Option<Node> {
     for chunk in png.chunks(32) {
         data = data.child(node("data").str(&chunk.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")));
     }
-    Some(node("bitmap").child(node("name").str("")).child(xy("pos", c.0, c.1, "rbcorner")).child(node("scale").num(scale)).child(data))
+    Some(node("bitmap").child(node("name").str("")).child(xy("pos", c.0, c.1, corner)).child(node("scale").num(scale)).child(data))
 }
 
 /// A sheet's `title_block`: the values KiCad's own variables read.
@@ -237,7 +295,7 @@ mod tests {
     #[test]
     fn templates_become_drawing_sheets() {
         let t = frame::built_in().into_iter().find(|t| t.name == "CopperCraft").unwrap();
-        let text = worksheet(&t, pt(nm(297.0), nm(210.0)), &[]);
+        let text = worksheet(&Project::default(), &t, pt(nm(297.0), nm(210.0)));
         let parsed = crate::sexpr::parse(&text).unwrap();
         assert_eq!(parsed.head(), Some("kicad_wks"));
         for want in ["${TITLE}", "${REVISION}", "${ISSUE_DATE}", "${COMMENT1}", "${COMMENT2}", "${#} / ${##}", "${FILENAME}", "${SIZE}", "${REV1DATE}", "(bitmap", "\"DOCUMENT\""] {
@@ -260,5 +318,22 @@ mod tests {
         assert_eq!(vars["REV1"], "A");
         assert_eq!(vars["REV3BY"], "");
         assert!(!vars.contains_key("TITLE") && !vars.contains_key("COMMENT1"));
+    }
+
+    #[test]
+    fn a_title_column_becomes_a_drawing_sheet() {
+        let t = frame::built_in().into_iter().find(|t| t.name == frame::NEW).unwrap();
+        let mut p = Project { name: "Demo".into(), ..Default::default() };
+        let params = [("Company", "Acme"), ("Note1", "All parts 0402."), ("Rev1", "A"), ("Rev1 Note", "First release")];
+        p.params = params.map(|(name, value)| coppercraft_model::Param { name: name.into(), value: value.into() }).to_vec();
+        p.sheets.push(coppercraft_model::sch::Sheet { name: "Main".into(), size: pt(nm(420.0), nm(297.0)), template: t.name.clone(), ..Default::default() }.into());
+        let text = worksheet(&p, &t, p.sheets[0].size);
+        crate::sexpr::parse(&text).unwrap();
+        for want in ["${TITLE}", "${COMPANY}", "${PROJECTNAME}", "\"${#}\"", "of ${##}", "${FILENAME}", "All parts 0402.", "First release", "(bitmap", "(maxlen", "\"8\"", "\"F\""] {
+            assert!(text.contains(want), "{want} missing");
+        }
+        for not in ["${COMMENT2}", "{Note", "Main"] {
+            assert!(!text.contains(not), "{not} is there");
+        }
     }
 }

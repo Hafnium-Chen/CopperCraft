@@ -677,14 +677,14 @@ pub(crate) fn push_sch(s: &mut Session, sheet: usize, kind: sch::Kind) -> Result
     Ok(json!({"id": id.0}))
 }
 
-cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional `size` (A4 A3 A2 A1 A0 A B C D E, default A4), `orientation` (landscape or portrait), `template`, `title`, `rev`, `drawn_by`, `date`, `company` fill the title block.", edits: true,
+cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional `size` (A4 A3 A2 A1 A0 A B C D E, default A4), `orientation` (landscape or portrait), `template` (default Column, see sch.sheet.template.list), `title`, `subtitle`, `rev`, `drawn_by`, `date`, `company`, `notes` ([\"text\", ...]) and `revisions` ([{rev, date, note, by}], oldest first) fill the title block.", edits: true,
     example: json!({"name": "Power", "size": "A4", "title": "Power supply", "rev": "A"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { name: String, #[serde(flatten)] f: sheets::SheetFields }
         let a: A = params("sch.sheet.add", v)?;
         let id = s.project.new_id();
-        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: coppercraft_model::frame::paper_size(&coppercraft_model::frame::PAPERS[0], coppercraft_model::frame::Orientation::Landscape), ..Default::default() };
+        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: coppercraft_model::frame::paper_size(&coppercraft_model::frame::PAPERS[0], coppercraft_model::frame::Orientation::Landscape), template: coppercraft_model::frame::NEW.into(), ..Default::default() };
         sheets::apply_sheet_fields(&coppercraft_model::frame::templates(&s.project), &mut sheet, a.f)?;
         s.project.sheets.push(sheet.into());
         Ok(json!({"sheet": s.project.sheets.len() - 1}))

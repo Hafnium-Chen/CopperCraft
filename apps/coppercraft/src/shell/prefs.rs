@@ -87,7 +87,7 @@ impl Default for Prefs {
             dark: true,
             sheet_size: "A4",
             sheet_portrait: false,
-            sheet_template: frame::DEFAULT.into(),
+            sheet_template: frame::NEW.into(),
             output_dir: OUTPUTS.into(),
             layer_colors: BTreeMap::new(),
             cross_select: true,
@@ -317,7 +317,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         dark: v["theme"].as_str().map_or(d.dark, |t| t != "light"),
         sheet_size: v["sheet_size"].as_str().and_then(|s| frame::PAPERS.iter().find(|o| o.name.eq_ignore_ascii_case(s))).map_or(d.sheet_size, |o| o.name),
         sheet_portrait: v["sheet_orientation"].as_str() == Some("portrait"),
-        sheet_template: text("sheet_template", d.sheet_template),
+        // The old key was saved with every other preference, so "Standard" there is as a rule only the default of the time.
+        sheet_template: v["new_sheet_template"].as_str().or_else(|| v["sheet_template"].as_str().filter(|t| *t != "Standard")).map_or(d.sheet_template, str::to_string),
         output_dir: text("output_dir", d.output_dir),
         layer_colors: v["layer_colors"].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), u32::from_str_radix(c.as_str()?.trim_start_matches('#'), 16).ok()?))).collect()).unwrap_or_default(),
         cross_select: flag("cross_select", d.cross_select),
@@ -349,7 +350,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "theme": if p.dark { "dark" } else { "light" },
         "sheet_size": p.sheet_size,
         "sheet_orientation": if p.sheet_portrait { "portrait" } else { "landscape" },
-        "sheet_template": p.sheet_template,
+        "new_sheet_template": p.sheet_template,
         "output_dir": p.output_dir,
         "layer_colors": colors,
         "cross_select": p.cross_select,
@@ -1082,6 +1083,10 @@ mod tests {
         // Unknown values fall back to the defaults instead of failing.
         let odd = from_json(&json!({"sheet_size": "Z9", "sheet_grid_nm": 3, "theme": 7, "layer_colors": {"Top Layer": "green"}}));
         assert!(odd == Prefs::default());
+        // The template preference of before the Column default: kept unless it was that default.
+        for (old, now) in [("Standard", frame::NEW), ("Compact", "Compact")] {
+            assert_eq!(from_json(&json!({"sheet_template": old})).sheet_template, now);
+        }
     }
 
     #[test]

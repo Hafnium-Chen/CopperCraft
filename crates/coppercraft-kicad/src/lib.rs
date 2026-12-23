@@ -235,7 +235,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         let t = coppercraft_model::frame::template(project, &sh.template).or_else(|| coppercraft_model::frame::template(project, coppercraft_model::frame::DEFAULT)).expect("the default template is built in");
         let size = if sh.size.x > 0 && sh.size.y > 0 { sh.size } else { coppercraft_model::geom::pt(coppercraft_model::geom::mm(297.0), coppercraft_model::geom::mm(210.0)) };
         let p = dir.join(&wks_name);
-        write(&p, &wks::worksheet(&t, size, &project.logo))?;
+        write(&p, &wks::worksheet(project, &t, size))?;
         files.worksheet = Some(p);
         vars = wks::text_variables(project, &t, &coppercraft_model::frame::Fields::of(project, 0));
     }

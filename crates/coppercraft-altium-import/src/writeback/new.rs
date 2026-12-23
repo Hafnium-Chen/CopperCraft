@@ -967,7 +967,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("SYSTEMFONT", 1)
         .flag("BORDERON", sheet.template != "None" && !sheet.frame.hide_border)
         // Templates with a title block; Border, Edge Border and None have none.
-        .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "CopperCraft" | "Compact"))
+        .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "Column" | "CopperCraft" | "Compact"))
         .s("SHEETNUMBERSPACESIZE", 4)
         .int("AREACOLOR", ink(sheet.frame.sheet_color, 16_317_695))
         .s("SNAPGRIDON", "T")

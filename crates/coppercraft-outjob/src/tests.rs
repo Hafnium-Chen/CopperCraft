@@ -13,6 +13,20 @@ fn scratch(name: &str) -> std::path::PathBuf {
     d
 }
 
+/// A sheet prints on its own paper with only what its template draws, also when that is nothing.
+#[test]
+fn a_sheet_without_a_frame_prints_on_its_own_paper() {
+    let mut p = led_project();
+    p.sheets[0].size = coppercraft_model::geom::pt(420_000_000, 297_000_000);
+    for (template, block) in [("None", false), ("Column", true)] {
+        p.sheets[0].template = template.into();
+        let text = coppercraft_render::pdf::text(&pdfs::schematic(&p, "2026-12-02").unwrap());
+        assert!(text.contains("/MediaBox [0 0 1190.55 841.89]"), "{template} is not on A3");
+        assert_eq!(text.contains("(Designed with CopperCraft)"), block, "{template}");
+        assert!(text.contains("(R1)") && !text.contains("(Schematic)"), "{template}");
+    }
+}
+
 #[test]
 fn round_trip_keeps_unknown_fields() {
     let mut job = OutJob::default_fab("LED Board");
@@ -75,7 +89,7 @@ fn default_fab_runs_on_led_board() {
     // The schematic is printed on the smallest ISO paper that holds the sheet, with its template's title block.
     let sch = coppercraft_render::pdf::text(&pdf("Schematic"));
     let media = "/MediaBox [0 0 841.89 595.28]";
-    assert!(sch.contains(media) && sch.to_ascii_uppercase().contains("(TITLE)") && sch.contains("(1 of 1)"), "schematic frame {media}");
+    assert!(sch.contains(media) && sch.contains("(Designed with CopperCraft)") && sch.contains("(of 1)"), "schematic frame {media}");
     let mut readme = String::new();
     z.by_name("readme.txt").unwrap().read_to_string(&mut readme).unwrap();
     assert!(readme.contains("DRILL TABLE") && readme.contains("HASL") && readme.contains("F_Cu"), "{readme}");
