@@ -597,7 +597,7 @@ A project imported by an older version keeps the pin's own name: import it again
     Project > Version Control > Release, or Storage Manager > Releases.
     `project.save_as {"path": "copy/Copy.ccprj"}` saves the project to a new place with its own files only (sheets,
     boards, 3D models, .cclib libraries and their models, Output Job and rules files, sheet templates) and starts a fresh repository
-    there; the session then works on the copy. Notes, datasheets, outputs and git history stay in the old folder:
+    there; the session then works on the copy, and parts open from a library that came along save into its copy. Notes, datasheets, outputs and git history stay in the old folder:
     `left_behind` in the result names them (first 100; `left_behind_count` is the total), so copy what you need.
     `project.save_copy {"path": "snapshot/Snap.ccprj"}` writes the same copy but keeps the session on the original.
     Give every project its own folder: two in one folder would share sheet and board files, so `project.save`,

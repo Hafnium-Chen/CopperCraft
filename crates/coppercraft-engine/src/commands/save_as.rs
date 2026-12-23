@@ -175,10 +175,13 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
     Ok(())
 }
 
-/// Save the project to the new place in `v` and move the session there; the result, and where
-/// the session was before. The autosaves are left to the caller. When it fails the session stays
+/// The library files a save to a new place brought along: where each was, and where it is now.
+type Moved = Vec<(PathBuf, PathBuf)>;
+
+/// Save the project to the new place in `v` and move the session there; the result, where the
+/// session was before, and the libraries that moved with it. The autosaves are left to the caller. When it fails the session stays
 /// as it was.
-fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>)> {
+fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>, Moved)> {
     let (project, path) = (s.project.clone(), s.path.clone());
     let moved = move_to(s, v);
     if moved.is_err() {
@@ -192,7 +195,7 @@ fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result
     moved
 }
 
-fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>)> {
+fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>, Moved)> {
     #[derive(Deserialize)]
     struct A { path: PathBuf, #[serde(default)] overwrite: bool }
     let a: A = params("project.save_as", v)?;
@@ -211,11 +214,12 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
     let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     // The old project's own library is rewritten under the new name below, not carried.
     let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));
-    let (mut copied, mut left) = (vec![], vec![]);
+    let (mut copied, mut left, mut moved) = (vec![], vec![], vec![]);
     if let Some(old_dir) = old_dir.filter(|d| *d != new_dir) {
         let carried = carried(s, &old_dir, own_lib.as_deref());
         copied = copy_carried(&old_dir, &new_dir, &carried)
             .map_err(|e| Error::Refused(format!("saved to {}, but copying the project's other files from {} stopped: {e}", path.display(), old_dir.display())))?;
+        moved.extend(carried.iter().filter(|f| ext_is(f, &[coppercraft_parts::cclib::EXT])).map(|f| (old_dir.join(f), new_dir.join(f))));
         let old_file = current(s);
         let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref()].into_iter().flatten().collect();
         left = left_behind(&old_dir, &new_dir, &carried, &renamed);
@@ -233,13 +237,20 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
     let repo = vcs::ensure_repo(&path)?;
     let count = left.len();
     left.truncate(LEFT_LISTED);
-    Ok((json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo}), old))
+    Ok((json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo}), old, moved))
 }
 
-cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
-        let (out, old) = save_elsewhere(s, v)?;
+        let (out, old, moved) = save_elsewhere(s, v)?;
+        // Parts and footprints open from a library that came along now save into the copy.
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        for (id, file) in s.part_files.clone() {
+            if let Some((_, new)) = moved.iter().find(|(old, _)| real(old) == real(&file)) {
+                s.record_part_file(&id, new);
+            }
+        }
         s.dirty = false;
         crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
@@ -257,7 +268,7 @@ cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of th
         }
         (s.project, s.path, s.dirty) = (project, path, dirty);
         s.load_project_parts();
-        copy.map(|(out, _)| out)
+        copy.map(|(out, ..)| out)
     });
 
 #[cfg(test)]
