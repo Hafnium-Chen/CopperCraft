@@ -602,7 +602,7 @@
 - Place Sheet Entries Automatically
 - Protect Locked Objects
 - Sheet Entries And Ports Use Harness Color
-- Reset Parts Designators On Paste
++ Reset Parts Designators On Paste
 - Net Color Override
 # Auto Pan Options
 - Style

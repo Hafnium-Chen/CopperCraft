@@ -20,17 +20,18 @@ pub fn clip_at(clip: &Value) -> Point {
 }
 
 /// Where edit.paste should put the clipboard's middle so that the copy moves by whole grid steps
-/// when the cursor is at `at`: the middle of a copy is rarely on the grid, but its objects are.
+/// when the cursor is at `at` (snapped here too): the middle of a copy is rarely on the grid, but
+/// its objects are.
 pub fn grid_paste_point(clip: &Value, at: Point) -> Point {
-    let mid = clip_at(clip);
-    at + (mid - snap(mid, viewcmds::sheet_step()))
+    let (mid, step) = (clip_at(clip), viewcmds::sheet_step());
+    snap(at, step) + (mid - snap(mid, step))
 }
 
 /// The ghost of the clipboard being pasted, and what it was built from.
 pub struct Ghost {
     clip: Value,
     sheet: usize,
-    /// Whether the parts keep their designators (Paste Special), as the paste will.
+    /// Whether the parts keep their designators, as the paste will.
     keep: bool,
     view: view::SheetGhost,
 }
@@ -42,12 +43,12 @@ impl Shell {
             self.st.paste_ghost = None;
             return;
         };
-        let keep = self.bpaste.special.as_ref().is_some_and(|o| o["keep_designators"] == true);
+        let keep = self.paste_keeps_designators(clip);
         if clip["kind"] != "sheet" || self.st.paste_ghost.as_ref().is_some_and(|g| g.sheet == sheet && g.clip == *clip && g.keep == keep) {
             return;
         }
         let mut items: Vec<sch::Item> = serde_json::from_value(clip["sheet_items"].clone()).unwrap_or_default();
-        // Show the designators the paste will give: R7 becomes R? unless Paste Special keeps it.
+        // Show the designators the paste will give: R7 becomes R? unless the paste keeps them.
         for it in &mut items {
             if let sch::Kind::Component(c) = &mut it.kind
                 && !keep
@@ -158,7 +159,8 @@ mod tests {
         s.dispatch("edit.paste");
         s.paste_ghost_sync();
         assert!(s.paste_ghost_len().is_some_and(|n| n > 0));
-        assert_eq!(s.paste_ghost_designators(), ["R?", "R?"], "the ghost shows the designators the paste gives");
+        // Designators are kept by default (Preferences can reset them to R?).
+        assert_eq!(s.paste_ghost_designators(), ["R1", "R2"], "the ghost shows the designators the paste gives");
         let mid = match &s.tool { Tool::Paste { clip } => clip_at(clip), _ => unreachable!() };
         s.tool_click(snap(mid, viewcmds::sheet_step()), Click::Left, mil(5.0));
         let other = &s.session.project.sheets[1];
