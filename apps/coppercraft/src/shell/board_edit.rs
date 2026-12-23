@@ -174,6 +174,8 @@ pub struct State {
     pub grid: String,
     pub ox: String,
     pub oy: String,
+    /// Stop when this many violations are found (Design Rule Check).
+    pub stop: String,
     pub pairs_open: bool,
     pub pair: [String; 3],
     pub msg: String,
@@ -183,7 +185,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), move_open: false, move_focus: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), pairs_open: false, pair: Default::default(), msg: String::new(), seen: None }
+        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), move_open: false, move_focus: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), stop: String::new(), pairs_open: false, pair: Default::default(), msg: String::new(), seen: None }
     }
 }
 
@@ -286,6 +288,7 @@ impl Shell {
                 let f = |c: Coord| super::panels::len_text(c, mm);
                 (self.be.ox, self.be.oy) = (f(o.origin.x), f(o.origin.y));
                 self.be.grid = f(o.grid.unwrap_or_else(super::prefs::board_grid));
+                self.be.stop = o.max_violations.unwrap_or(coppercraft_model::pcb::DEFAULT_MAX_VIOLATIONS).to_string();
                 self.be.opts_open = true;
             }
             "pcb.design.board_shape.edit_board_shape" => self.be_set_tool(Edit::Shape { held: None }),
@@ -772,6 +775,9 @@ impl Shell {
                 ui.label("Origin Y");
                 ui.add(egui::TextEdit::singleline(&mut s.oy).desired_width(120.0));
                 ui.end_row();
+                ui.label("DRC: stop when violations found");
+                ui.add(egui::TextEdit::singleline(&mut s.stop).desired_width(120.0)).on_hover_text("How many violations Design Rule Check lists (0 lists all). Totals are always counted.");
+                ui.end_row();
             });
             ui.weak("Coordinates in the status bar are measured from the origin (Edit > Origin > Set).");
             ui.horizontal(|ui| {
@@ -797,6 +803,12 @@ impl Shell {
         if apply {
             let unit = |t: &str| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if mm { "mm" } else { "mil" }) } else { t.trim().to_string() };
             let p = json!({"board": b, "units": if mm { "mm" } else { "mil" }, "grid": unit(&self.be.grid), "origin": [unit(&self.be.ox), unit(&self.be.oy)]});
+            let Ok(stop) = self.be.stop.trim().parse::<usize>() else {
+                self.be.msg = "Stop when violations found: a whole number, 0 for all".into();
+                return;
+            };
+            let mut p = p;
+            p["max_violations"] = json!(stop);
             match self.session.run("pcb.board.options", p) {
                 Ok(_) => {
                     self.rebuild_docs();

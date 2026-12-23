@@ -7,7 +7,6 @@ description = "Spec-to-board benchmark: feeds one-paragraph board specs to an ag
 
 [dependencies]
 coppercraft-engine = { path = "../crates/coppercraft-engine" }
-coppercraft-model = { path = "../crates/coppercraft-model" }
 coppercraft-connect = { path = "../crates/coppercraft-connect" }
 coppercraft-mcp = { path = "../crates/coppercraft-mcp" }
 serde_json.workspace = true

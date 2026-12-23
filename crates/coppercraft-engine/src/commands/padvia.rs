@@ -392,10 +392,24 @@ cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Sha
         Ok(json!({"objects": objects, "pad_shapes_removed": removed}))
     });
 
-/// For an export that writes every pad shape: what it says when some were removed.
-pub(super) fn full_pads_warning(p: &coppercraft_model::Project) -> Option<String> {
-    let n: usize = p.boards.iter().map(|b| b.stripped_count()).sum();
-    (n > 0).then(|| format!("{n} vias or pads have unused pad shapes removed, which this export does not write: they come back as full pads on inner layers and can short, so check the inner layers there (DRC) before making fab files"))
+/// KiCad removes unused pads itself, keeping a layer only where something connects, so it gives
+/// a different answer where a kept layer has nothing on it or a removed one does.
+pub(super) fn kicad_pads_warning(p: &coppercraft_model::Project) -> Option<String> {
+    let mut n = 0;
+    for b in &p.boards {
+        let at = spots(b);
+        let inner = inner_layers(b);
+        let vias: std::collections::HashMap<Id, &pcb::Via> = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items)).filter_map(|i| match &i.kind {
+            pcb::Kind::Via(v) => Some((i.id, v)),
+            _ => None,
+        }).collect();
+        for s in &b.stripped {
+            let Some(at) = at.get(&(s.id, s.pad.clone())) else { continue };
+            let reach = inner.iter().filter(|l| s.pad.is_some() || vias.get(&s.id).is_none_or(|v| via_on(v, b, **l)));
+            n += usize::from(reach.into_iter().any(|l| at.iter().any(|(net, at, r, _)| s.layers.contains(l) == joined(b, *l, *net, *at, *r))));
+        }
+    }
+    (n > 0).then(|| format!("{n} vias or pads keep or lack inner pad shapes differently from how KiCad works them out (only where something connects): refilling zones in KiCad follows its rule"))
 }
 
 // ---- via style
@@ -551,6 +565,7 @@ mod tests {
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
         let n = s.project.boards[0].stripped_count();
+        let n_objects = s.project.boards[0].stripped.len();
         assert!(n > 0);
         let dir = std::env::temp_dir().join(format!("coppercraft-stripped-exports-{}", std::process::id()));
         // IPC-2581 writes the pads as removed: a stripped via is on the top layer's copper there
@@ -571,8 +586,14 @@ mod tests {
         let flash = format!("<Location x=\"{}\" y=\"{}\"/>", mm(at.x), mm(at.y));
         let has = |l: pcb::Layer| xml.split("<LayerFeature ").find(|x| x.starts_with(&format!("layerRef=\"{}\"", name(l)))).is_some_and(|x| x.split("</LayerFeature>").next().unwrap().contains(&flash));
         assert!(has(pcb::Layer::Copper(0)) && !has(layer), "{flash}");
+        // KiCad gets its own setting on each, and no warning while it would answer the same.
         let r = s.run("export.kicad", json!({"dir": dir.join("kicad")})).unwrap();
-        assert!(r["warnings"].to_string().contains(&format!("{n} vias or pads")), "{r}");
+        assert!(!r["warnings"].to_string().contains("vias or pads"), "{r}");
+        let board = std::fs::read_to_string(dir.join("kicad").join(r["boards"][0].as_str().unwrap())).unwrap();
+        assert!(board.matches("(remove_unused_layers yes)").count() >= n_objects);
+        let mut t = s.project.clone();
+        t.boards[0].stripped[0].layers.truncate(1);
+        assert!(super::kicad_pads_warning(&t).is_some());
         // Altium takes the vias' flags; only through-hole pads are left to warn about.
         let pads = s.project.boards[0].stripped.iter().filter(|x| x.pad.is_some() && !x.layers.is_empty()).count();
         let r = s.run("export.altium", json!({"dir": dir.join("altium")})).unwrap();
