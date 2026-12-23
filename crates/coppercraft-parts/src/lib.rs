@@ -632,23 +632,33 @@ mod tests {
         assert_eq!(part.mpn, "TYPE-C-31-M-12");
         let got = pads("USB-C-16P");
         let contacts: Vec<_> = got.iter().take(12).collect();
-        let want = [("A1B12", -3.25, 0.6), ("A4B9", -2.45, 0.6), ("B8", -1.75, 0.3), ("A5", -1.25, 0.3), ("B7", -0.75, 0.3), ("A6", -0.25, 0.3), ("A7", 0.25, 0.3), ("B6", 0.75, 0.3), ("A8", 1.25, 0.3), ("B5", 1.75, 0.3), ("B4A9", 2.45, 0.6), ("B1A12", 3.25, 0.6)];
+        // The Recommend PCB Layout: GND 6.40 and VBUS 4.80 apart, 0.5 mm signal pitch, 1.14 mm long pads.
+        let want = [("A1B12", -3.2, 0.6), ("A4B9", -2.4, 0.6), ("B8", -1.75, 0.3), ("A5", -1.25, 0.3), ("B7", -0.75, 0.3), ("A6", -0.25, 0.3), ("A7", 0.25, 0.3), ("B6", 0.75, 0.3), ("A8", 1.25, 0.3), ("B5", 1.75, 0.3), ("B4A9", 2.4, 0.6), ("B1A12", 3.2, 0.6)];
         let signals = [("A1B12", "GND"), ("A4B9", "VBUS"), ("B8", "SBU2"), ("A5", "CC1"), ("B7", "D-"), ("A6", "D+"), ("A7", "D-"), ("B6", "D+"), ("A8", "SBU1"), ("B5", "CC2"), ("B4A9", "VBUS"), ("B1A12", "GND"), ("S1", "SHIELD")];
         assert_eq!(part.symbol.pins.len(), signals.len());
         for (number, name) in signals {
             assert!(part.symbol.pins.iter().any(|p| p.number == number && p.name == name), "{number} is {name}");
         }
         for (g, w) in contacts.iter().zip(want) {
-            assert!(g.0 == w.0 && (g.1 - w.1).abs() < 1e-9 && (g.2 - 4.045).abs() < 1e-9 && (g.3 - w.2).abs() < 1e-9 && (g.4 - 1.45).abs() < 1e-9, "{g:?}");
+            assert!(g.0 == w.0 && (g.1 - w.1).abs() < 1e-9 && (g.2 - 3.675).abs() < 1e-9 && (g.3 - w.2).abs() < 1e-9 && (g.4 - 1.14).abs() < 1e-9, "{g:?}");
         }
-        // The board edge is marked at the shell's front face, opposite the contact pads, so DRC lets it overhang.
-        assert!(part.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { layer, a, b, .. } if *layer == pcb::Layer::BOARD_EDGE && a.y == b.y && a.y < 0)));
+        // The board edge is 5.79 mm in front of the pegs, so the 0.49 mm of shell in front of it overhangs.
+        assert!(part.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { layer, a, b, .. } if *layer == pcb::Layer::BOARD_EDGE && a.y == b.y && a.y == mm(-3.185))));
         let holes: Vec<&Pad> = part.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).skip(12).collect();
         assert_eq!(holes.len(), 6);
-        // Four plated shield slots (0.6 x 1.7 and 0.6 x 1.2), two 0.65 mm NPTH pegs.
-        let slots: Vec<_> = holes.iter().filter(|p| p.name == "S1").map(|p| (p.at.x / 10_000, p.at.y / 10_000, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
-        assert_eq!(slots, vec![(-432, 313, mm(0.6), mm(1.7)), (-432, -105, mm(0.6), mm(1.2)), (432, 313, mm(0.6), mm(1.7)), (432, -105, mm(0.6), mm(1.2))]);
-        assert!(holes.iter().filter(|p| p.name.is_empty()).all(|p| p.hole.as_ref().is_some_and(|h| !h.plated && h.diameter == mm(0.65) && p.at.y == mm(2.6))));
+        // Four plated shield slots (0.6 x 1.7 at the rear, 0.6 x 1.4 at the front, 8.65 apart), two 0.60 mm NPTH pegs.
+        let slots: Vec<_> = holes.iter().filter(|p| p.name == "S1").map(|p| (p.at.x, p.at.y, p.size, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
+        let (rear, front) = (pt(mm(2.0), mm(0.9)), pt(mm(1.7), mm(0.9)));
+        assert_eq!(
+            slots,
+            vec![
+                (mm(-4.325), mm(3.105), rear, mm(0.6), mm(1.7)),
+                (mm(-4.325), mm(-1.075), front, mm(0.6), mm(1.4)),
+                (mm(4.325), mm(3.105), rear, mm(0.6), mm(1.7)),
+                (mm(4.325), mm(-1.075), front, mm(0.6), mm(1.4))
+            ]
+        );
+        assert!(holes.iter().filter(|p| p.name.is_empty()).all(|p| p.hole.as_ref().is_some_and(|h| !h.plated && h.diameter == mm(0.6) && p.at.y == mm(2.605) && p.at.x.abs() == mm(2.89))));
     }
 
 
