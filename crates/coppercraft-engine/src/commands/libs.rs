@@ -399,6 +399,11 @@ cmd!(LIB_REMOVE, "library.remove", "Remove Library", "Take a library (git or a l
             let new: Vec<_> = used.iter().filter(|p| !have.iter().any(|h| h.id.eq_ignore_ascii_case(&p.id))).cloned().collect();
             coppercraft_parts::cclib::merge_into(&own, new).map_err(|e| refuse(format!("cannot keep the parts in use in {}: {e}", own.display())))?;
         }
+        // And the footprints chosen from it that no part names.
+        let chosen: Vec<_> = s.footprints.iter().filter(|f| f.library == pin.name && s.uses_part(&f.part.id)).map(|f| f.part.footprint.clone()).collect();
+        if let Some(own) = s.project_lib_path().filter(|_| !chosen.is_empty()) {
+            super::footprint::add_to(&own, chosen)?;
+        }
         s.project.libraries.retain(|l| l.name != pin.name);
         s.load_project_parts();
         // Not listed: an id where the project's own, different part stayed in place.

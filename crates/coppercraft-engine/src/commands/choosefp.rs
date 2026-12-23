@@ -73,9 +73,9 @@ pub(crate) fn chosen_id(c: &sch::Component) -> Option<&str> {
     coppercraft_model::param(&c.params, CHOICE)
 }
 
-/// The part whose footprint was chosen; None when there is no choice or the part is missing.
+/// The part whose footprint was chosen, or a stand-in for a footprint no part names; None when there is no choice or the part is missing.
 pub(super) fn chosen<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a Part> {
-    s.library.get(chosen_id(c)?)
+    s.footprint_source(chosen_id(c)?)
 }
 
 /// Is the component's footprint another one than its library part was made (and checked) with?
@@ -121,6 +121,20 @@ pub(super) fn choose_footprint(s: &Session, c: &sch::Component) -> String {
     format!("{here}; for every {}: {}", c.lib_ref, give_part_footprint(&c.lib_ref))
 }
 
+/// Follow a library footprint's new name on a placed component. Whether it had the old one.
+pub(super) fn rename(c: &mut sch::Component, old: &str, to: &str) -> bool {
+    let chosen = chosen_id(c).map(str::to_string);
+    let mut hit = false;
+    for f in c.footprints.iter_mut().filter(|f| f.eq_ignore_ascii_case(old)) {
+        (*f, hit) = (to.to_string(), true);
+    }
+    if let Some(id) = chosen.filter(|_| hit) {
+        set_param(&mut c.params, CHOICE_NAME, to);
+        if super::footprint::is_footprint(&id) { set_param(&mut c.params, CHOICE, &super::footprint::id_of(to)) }
+    }
+    hit
+}
+
 /// Forget a chosen footprint, as when the component is changed to another part.
 pub(super) fn forget(c: &mut sch::Component) {
     c.params.retain(|p| p.name != CHOICE && p.name != CHOICE_NAME);
@@ -160,7 +174,8 @@ cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part 
         #[derive(Deserialize)]
         struct A { part: String, from: String }
         let a: A = params("part.footprint.use", v)?;
-        super::part::open_part(s, &a.part)?;
+        super::footprint::needs_part(&a.part)?;
+        let id = super::part::open_part(s, &a.part)?.id.clone();
         let (footprint, model3d, from) = if a.from.ends_with(".kicad_mod") {
             let text = std::fs::read_to_string(&a.from).map_err(|e| Error::Refused(format!("cannot read {}: {e}", a.from)))?;
             let p = coppercraft_kicad::import::parse_footprint(&text).map_err(Error::Refused)?;
@@ -176,6 +191,7 @@ cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part 
             }
             (p.footprint, model, p.id)
         };
+        super::footprint::check_link(s, &id, &footprint)?;
         let part = super::part::edit(s, &a.part)?;
         part.footprint = footprint;
         part.model3d = model3d;
