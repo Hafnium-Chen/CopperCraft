@@ -3,8 +3,10 @@
 
 mod par;
 mod pick;
+mod thumb;
 
 pub use pick::{BoardPickCache, Look, Under, under};
+pub use thumb::{SIZE as THUMB, thumb};
 
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{Id, pcb, sch};

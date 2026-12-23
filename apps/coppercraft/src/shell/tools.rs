@@ -132,11 +132,13 @@ pub struct Opts {
     pub boxsel: Option<super::boxsel::BoxSel>,
     /// Ctrl (Cmd on a Mac) held, set each frame: a box toggles what it takes.
     pub ctrl: bool,
+    /// The list of what the last click could have meant.
+    pub pick_list: Option<super::pick_list::PickList>,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false, pick_list: None }
     }
 }
 
@@ -386,6 +388,7 @@ impl Shell {
 
     /// One click on the canvas at a raw document point.
     pub(super) fn tool_click(&mut self, raw: Point, click: Click, tol: Coord) {
+        let list = self.opts.pick_list.take();
         // Paused by Tab: only the overlay's button carries on.
         if self.opts.paused {
             return;
@@ -453,21 +456,33 @@ impl Shell {
             Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
                 if self.opts.shift {
-                    if let Some(hit) = self.pick_at(raw, tol) {
+                    let all = self.picks_at(raw, tol);
+                    if let Some(&hit) = all.first() {
                         self.st.selected_entry = None;
+                        let before = self.session.selection.clone();
                         self.toggle_clicked_selection(hit);
+                        if !before.contains(&hit) && self.pick_in_doubt(&all) {
+                            self.pick_list_open(raw, all, 0, before);
+                        }
                     }
                     return;
                 }
                 if self.select_part_text(raw, tol) || self.select_sheet_entry(raw, tol) {
                     return;
                 }
-                let hit = self.next_pick(raw, tol);
+                let again = self.held_pick(raw, tol).is_some();
+                let (all, next) = self.next_picks(raw, tol);
+                let hit = all.get(next).copied();
                 self.opts.last_pick = hit.map(|h| (raw, h));
                 if hit.is_none() {
                     self.set_net_hl(None);
                 }
                 let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
+                // A click again in the same spot leaves the list where it was.
+                let at = list.filter(|l| l.is_at(raw, tol)).map_or(raw, |l| l.at);
+                if again || self.pick_in_doubt(&all) {
+                    self.pick_list_open(at, all, next, vec![]);
+                }
             }
             Tool::Wire { mut points } => {
                 // A second click on the last point ends the wire there, as in Altium.
@@ -614,6 +629,7 @@ impl Shell {
         // Hover highlight, as Altium's: the object the select tool would pick, when nothing is
         // being dragged or boxed.
         let hover = raw.filter(|_| self.tool == Tool::Select && self.drag.is_none() && self.opts.boxsel.is_none() && self.opts.carry == 0 && (resp.hovered() || self.dev.cursor.is_some()));
+        self.pick_list_frame(&resp.ctx, p.clip_rect(), &xf, tol);
         self.draw_selection(p, &xf, hover, tol);
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
@@ -699,13 +715,13 @@ impl Shell {
     }
 
     /// What a press at `raw` takes hold of: what is selected there, otherwise the first thing.
-    /// Inside a pour, away from its edge, is open canvas for a box (as for a click on empty space).
+    /// Inside a pour or region, away from its edge, is open canvas for a box (as for a click on empty space).
     pub(super) fn press_hit(&self, raw: Point, tol: Coord) -> Option<Sel> {
-        self.selected_under(raw, tol).or_else(|| self.pick_at(raw, tol).filter(|h| !self.in_pour(*h, raw, tol)))
+        self.selected_under(raw, tol).or_else(|| self.pick_at(raw, tol).filter(|h| !self.in_area(*h, raw, tol)))
     }
 
     fn selected_under(&self, raw: Point, tol: Coord) -> Option<Sel> {
-        self.picks_at(raw, tol).into_iter().find(|s| self.session.selection.contains(s) && !self.in_pour(*s, raw, tol))
+        self.picks_at(raw, tol).into_iter().find(|s| self.session.selection.contains(s) && !self.in_area(*s, raw, tol))
     }
 
     /// The first thing under a raw point.
@@ -718,12 +734,13 @@ impl Shell {
         self.opts.last_pick.filter(|(at, s)| at.distance(raw) <= (tol / 2) as f64 && self.session.selection.contains(s)).map(|p| p.1)
     }
 
-    /// What a click at `raw` selects: the first thing there, and on a second click in the same
-    /// spot the one after what is selected.
-    fn next_pick(&self, raw: Point, tol: Coord) -> Option<Sel> {
+    /// What is under `raw`, and which of it a click there selects: the first thing, and on a second
+    /// click in the same spot the one after what is selected.
+    fn next_picks(&self, raw: Point, tol: Coord) -> (Vec<Sel>, usize) {
         let all = self.picks_at(raw, tol);
         let held = self.held_pick(raw, tol).and_then(|h| all.iter().position(|s| *s == h));
-        all.get(held.map_or(0, |i| (i + 1) % all.len())).copied()
+        let next = held.map_or(0, |i| (i + 1) % all.len());
+        (all, next)
     }
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
@@ -761,8 +778,8 @@ impl Shell {
         self.ssnap.keep = self.opts.ctrl || self.dev.ctrl;
     }
 
-    fn in_pour(&self, sel: Sel, q: Point, tol: Coord) -> bool {
-        matches!(sel, Sel::Board { board, id } if self.session.project.boards.get(board).is_some_and(|b| super::boxsel::pour_inside(b, id, q, tol)))
+    fn in_area(&self, sel: Sel, q: Point, tol: Coord) -> bool {
+        matches!(sel, Sel::Board { board, id } if self.session.project.boards.get(board).is_some_and(|b| super::boxsel::area_inside(b, id, q, tol)))
     }
 
     /// The command and params that move what is being dragged by `d`.
@@ -862,6 +879,16 @@ impl Shell {
         }
     }
 
+    /// The board object to light up, and its line: the row in use of the list of what is under a
+    /// click, or else what a click at `hover` would take.
+    fn hot_pick(&self, hover: Option<Point>, tol: Coord, colour: Color32) -> Option<(Sel, Stroke)> {
+        if let Some(row) = self.pick_list_row() {
+            return Some((row, Stroke::new(2.0, Color32::WHITE)));
+        }
+        let (all, next) = self.next_picks(hover?, tol);
+        all.get(next).map(|s| (*s, Stroke::new(1.0, colour.gamma_multiply(0.5))))
+    }
+
     fn draw_selection(&mut self, p: &egui::Painter, xf: &view::Xf, hover: Option<Point>, tol: Coord) {
         let (sheet, board) = (self.sheet_index(), self.board_index());
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
@@ -912,12 +939,11 @@ impl Shell {
                 view::draw_grip(p, xf, g.at, hot == Some(g));
             }
         }
-        let hovered = hover.filter(|_| board.is_some()).and_then(|q| self.next_pick(q, tol)).filter(|s| !selection.contains(s));
-        for (sel, hovered) in selection.iter().map(|s| (s, false)).chain(hovered.iter().map(|s| (s, true))) {
+        let hovered = self.hot_pick(hover.filter(|_| board.is_some()), tol, stroke.color).filter(|(s, _)| !selection.contains(s));
+        for (sel, stroke, hovered) in selection.iter().map(|s| (s, stroke, false)).chain(hovered.iter().map(|(s, line)| (s, *line, true))) {
             if matches!(sel, Sel::Sheet { .. }) {
                 continue;
             }
-            let stroke = if hovered { Stroke::new(1.0, stroke.color.gamma_multiply(0.5)) } else { stroke };
             let min_r = (2.0 / xf.zoom * view::NM_PER_MIL) as Coord;
             let rings = match *sel {
                 Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).and_then(|i| view::sheet_item_outline(i, min_r)),

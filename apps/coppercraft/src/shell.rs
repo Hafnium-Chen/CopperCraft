@@ -89,6 +89,7 @@ mod via_pick;
 mod size_pick;
 mod pour_mgr;
 mod pair_offer;
+mod pick_list;
 mod panelize;
 mod outputs;
 mod cross;
@@ -565,6 +566,7 @@ impl Shell {
         if self.job_running() && command != "app.exit" {
             return;
         }
+        self.opts.pick_list = None;
         self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
         self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
         // Esc while a Net box's eyedropper waits stops the picker and nothing else.

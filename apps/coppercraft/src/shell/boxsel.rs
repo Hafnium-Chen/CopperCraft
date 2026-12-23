@@ -7,6 +7,7 @@ use super::Shell;
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point, Rect, pt};
+use coppercraft_model::outline::at_edge;
 use coppercraft_model::{pcb, sch};
 use egui::{Color32, Stroke};
 use serde_json::json;
@@ -221,10 +222,11 @@ impl Shell {
     }
 }
 
-/// A press inside a pour, away from its edge, starts a box rather than dragging the pour.
-pub fn pour_inside(b: &pcb::Board, id: u64, q: Point, tol: Coord) -> bool {
+/// A press inside a pour or a region, away from its edges, starts a box rather than dragging it.
+pub fn area_inside(b: &pcb::Board, id: u64, q: Point, tol: Coord) -> bool {
     b.items.iter().find(|i| i.id.0 == id).is_some_and(|i| match &i.kind {
-        pcb::Kind::Pour(p) => !p.outline.is_empty() && (0..p.outline.len()).all(|k| view::seg_dist(q, p.outline[k], p.outline[(k + 1) % p.outline.len()]) > tol as f64),
+        pcb::Kind::Pour(p) => !at_edge(&p.outline, q, tol),
+        pcb::Kind::Region { polygon, .. } => !polygon.holes.iter().chain([&polygon.outline]).any(|r| at_edge(r, q, tol)),
         _ => false,
     })
 }
@@ -306,8 +308,13 @@ mod tests {
         let all = |_: pcb::Layer| true;
         assert!(board_hits(&b, Rect::new(mm(5.0, 5.0), mm(8.0, 8.0)), false, ALL, &all, pcb::Layer::Copper(1)).is_empty());
         assert_eq!(board_hits(&b, Rect::new(mm(15.0, 5.0), mm(25.0, 8.0)), false, ALL, &all, pcb::Layer::Copper(1)), vec![9]);
-        assert!(pour_inside(&b, 9, mm(5.0, 5.0), 100_000));
-        assert!(!pour_inside(&b, 9, mm(0.05, 5.0), 100_000), "on the edge the pour is picked");
+        assert!(area_inside(&b, 9, mm(5.0, 5.0), 100_000));
+        assert!(!area_inside(&b, 9, mm(0.05, 5.0), 100_000), "on the edge the pour is picked");
+        let hole = vec![mm(8.0, 8.0), mm(12.0, 8.0), mm(12.0, 12.0), mm(8.0, 12.0)];
+        let polygon = coppercraft_model::geom::Polygon { outline: vec![mm(0.0, 0.0), mm(20.0, 0.0), mm(20.0, 20.0), mm(0.0, 20.0)], holes: vec![hole] };
+        b.items.push(item(10, pcb::Kind::Region { layer: pcb::Layer::Copper(0), kind: pcb::RegionKind::Copper, polygon }).into());
+        assert!(area_inside(&b, 10, mm(5.0, 5.0), 100_000), "a region is the same");
+        assert!(!area_inside(&b, 10, mm(0.05, 5.0), 100_000) && !area_inside(&b, 10, mm(7.95, 10.0), 100_000));
     }
 
     #[test]
