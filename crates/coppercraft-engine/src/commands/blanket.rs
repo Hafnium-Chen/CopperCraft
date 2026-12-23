@@ -347,7 +347,14 @@ mod tests {
     }
 
     #[test]
-    fn a_parameter_set_on_the_blanket_edge_adds_its_settings() {
+    fn a_parameter_set_on_the_blanket_edge_or_a_few_mil_off_it_adds_its_settings() {
+        // LimeSDR-USB has directives up to 7.7 mil outside the blanket Altium applies them to.
+        for x in ["1000mil", "992.3mil", "1007.7mil"] {
+            edge_directive_sets_the_class(x);
+        }
+    }
+
+    fn edge_directive_sets_the_class(x: &str) {
         let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
@@ -357,13 +364,15 @@ mod tests {
         s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "1000mil"], ["1800mil", "1000mil"]]})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1500mil", "1000mil"], "text": "CLK"})).unwrap();
         s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1000mil", "800mil"], "b": ["3000mil", "1500mil"], "name": "Fast", "params": {"Note": "x"}})).unwrap();
-        let r = s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "params": {"ClassName": "Clocks"}})).unwrap();
+        let r = s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [x, "1000mil"], "params": {"ClassName": "Clocks"}})).unwrap();
         assert!(r.get("warning").is_none(), "{r}");
         assert!(coppercraft_connect::netlist(&s.project).warnings.iter().all(|w| !w.contains("touches no net")));
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
         let c = s.project.boards[0].classes.iter().find(|c| c.name == "Clocks").expect("class from the edge directive");
         assert_eq!(c.nets, ["CLK"]);
+        let checks = s.run("sch.erc", json!({})).unwrap().to_string();
+        assert!(!checks.contains("floating_directive"), "{x}: {checks}");
     }
 
     #[test]

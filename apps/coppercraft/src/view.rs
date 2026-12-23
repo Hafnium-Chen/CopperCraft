@@ -628,15 +628,16 @@ fn sheet_items(
             sch::Kind::Image(m) => picture(p, xf, m),
             sch::Kind::ParameterSet(ps) => parameter_set(p, xf, ps, &sheet.system_font),
             sch::Kind::Blanket(bl) => {
-                // Altium's look: a thin dashed outline (3.6 on, 2.4 off in line widths), a triangle at
+                // Altium's look: a fine dashed outline in the blanket's own colour, a triangle at
                 // the top left, and the directive as an "i" circle on a stem with its name beside it.
-                let c = rgb(0xE01010);
-                let w = 1.0 + glow_px();
+                let c = rgb(item.style.color.unwrap_or(0xE01010));
+                let w = xf.len(look::BLANKET_W).max(1.0) + glow_px();
+                let dash = xf.len(look::BLANKET_DASH).max(2.0 * w);
                 let mut ring: Vec<_> = bl.points.iter().map(|q| xf.p(*q)).collect();
                 ring.extend(ring.first().copied());
-                p.extend(Shape::dashed_line(&ring, Stroke::new(w, c), 3.6 * w.max(1.0), 2.4 * w.max(1.0)));
+                p.extend(Shape::dashed_line(&ring, Stroke::new(w, c), dash, dash));
                 if let Some(l) = look::blanket(bl) {
-                    p.add(Shape::closed_line(l.triangle.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c.gamma_multiply(0.5))));
+                    p.add(Shape::closed_line(l.triangle.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c.gamma_multiply(0.8))));
                     if bl.is_diff_pair() {
                         for line in look::diff_pair(l.stem[0], bl.tag.map_or(90.0, |t| t.1)) {
                             p.add(Shape::line(line.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.5 + glow_px(), c)));

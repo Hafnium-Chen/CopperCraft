@@ -473,6 +473,15 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
         project(vec![top, b])
     };
     let hidden = |kind| two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); d.hidden("R3", 100.0, 60.0, "VCC", kind); }, &|d| { d.hidden("R4", 100.0, 60.0, "VCC", kind); });
+    let elsewhere = |kind| {
+        let mut p = hidden(kind);
+        for i in p.sheets.iter_mut().flat_map(|s| &mut s.items) {
+            if let Kind::Component(c) = &mut i.kind && c.symbol.pins[0].hidden {
+                (c.symbol.pins[0].name, c.symbol.pins[0].hidden_net) = ("PWR".into(), Some("VCC".into()));
+            }
+        }
+        p
+    };
     let wired = || two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); d.hidden("R3", 100.0, 60.0, "VCC", sch::PinType::Passive).wire(&[(94.92, 60.0), (80.0, 60.0)]).power(80.0, 60.0, "VCC"); }, &|_| {});
     let hidden_label = || two(&|d| { d.pair("R1", "R2", 100.0).label(120.0, 100.0, "VCC"); d.hidden("R3", 100.0, 60.0, "VCC", sch::PinType::Power).hidden("R4", 100.0, 40.0, "VCC", sch::PinType::Power); }, &|_| {});
     vec![
@@ -496,6 +505,8 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
         ("entry", entry(), vec![]),
         ("hidden-passive", hidden(sch::PinType::Passive), vec!["type Power", "R3.1 (VCC)", "R4.1 (VCC)"]),
         ("hidden-power", hidden(sch::PinType::Power), vec![]),
+        ("hidden-elsewhere", elsewhere(sch::PinType::Power), vec!["not their own name", "R3.1 (VCC)", "R4.1 (VCC)"]),
+        ("hidden-passive-elsewhere", elsewhere(sch::PinType::Passive), vec!["not their own name", "R3.1 (VCC)", "R4.1 (VCC)"]),
         ("hidden-wired", wired(), vec![]),
         ("hidden-label", scoped(hidden_label(), "Hierarchical"), vec!["more than one net", "VCC (on A)"]),
     ]
