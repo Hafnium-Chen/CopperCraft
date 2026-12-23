@@ -67,6 +67,9 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    lines and text too thin or small to print. Change a rule by name, or add a scoped one that wins over the default:
    `rules.set {"name": "Width", "values": {"MAXLIMIT": "1mm"}}`,
    `rules.set {"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}`.
+   Give every length a unit (`"0.3mm"`, `"12mil"`; a bare JSON number is nanometres). A new rule must be given its
+   limit (Clearance `GAP`, Width `MINLIMIT` or `MAXLIMIT`), and a key the kind does not have is refused with the
+   list of those it has.
    `rules.import` / `rules.export` read and write Altium `.RUL` and native `.ccrules` files. DRC messages name
    the rule that failed, e.g. `Clearance (Power) 0.3mm: ...`.
    Net classes group nets for such rules: `pcb.class.set {"board": 0, "name": "Power", "nets": ["GND", "VCC"]}`
@@ -167,7 +170,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
    Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
-   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
+   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper, where it carries no net: pcb.drc checks its plotted shapes like any other copper
+   and pours keep clear of its box); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
    Text is the single-line stroke font unless you give `"font": "Inter"`, `"JetBrains Mono"` or `"Liberation Sans"` (filled TrueType; Liberation Sans has Arial's widths,
    with `"bold"` / `"italic"`; its height is the whole letter cell, so capitals come out about 60% of it).
    `pcb.board.options {"text_font": "Inter"}` makes a font the board's default for new text.
@@ -315,7 +319,7 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    `pcb.table.list {"board": 0}` gives each table's `id`, `kind`, `at` and current `rows`; `pcb.table.move {"board": 0, "id": 120,
    "at": ["50mm", "30mm"]}` (or `dx`/`dy`, or a non-copper `layer`) moves one and `pcb.table.delete {"board": 0, "id": 120}` removes it.
    Tables on Mechanical 1 are drawn on the fab drawing PDF too.
-10. **Check.** (`pcb.drc.report {"board": 0}` writes the same result as an Altium-style HTML report, `Project Outputs/<project>-DRC.html`: a per-rule summary, then each violation with objects and location.) `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
+10. **Check.** (`pcb.drc.report {"board": 0}` writes the same result as an Altium-style HTML report, `Project Outputs/<project>-DRC.html`: a per-rule summary, then each violation with objects and location.) `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). `count` and `errors` are true totals, but only the first 500 violations are listed (shared between the kinds): when `capped` is true the list is not complete, so pass `"limit": 0` for all, or read `kinds` for the count of each. `pcb.board.options {"max_violations": 1000}` changes the limit for a board. Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap, or the 3D bodies the 3D view shows, STEP
     models where a part has one, touch: also a through-hole part's leads under the board against a bottom part;
     ComponentClearance rule, default gap 0, vertical gap 0),
@@ -341,12 +345,12 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     `"flip iso"` for the underside): check that parts are on the side you meant and nothing tall sits where it should not.
     In the app, 3 (View > 3D Layout Mode) shows the same, 2 goes back, 0 looks straight down and V,B flips the board.
     Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
-    `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;
+    `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, one designator per part, schematic sync, placement and keepouts all pass;
     each failing check carries a `fix`. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
     part that is on the board, run `pcb.update_from_schematic` again. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
-    `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
+    `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder). With more than one board or panel in the project, each output folder and zip gets the board's name added.
     Blind and buried vias are drilled from their own files (`<board>-L1-L2.drl`, IPC-2581 layer `Drill_L1-L2`), never in
     the PTH file. They cost more and not every fab offers them: use through vias unless the design needs them.
     A via on a layer the stack does not have refuses the Gerber, drill, IPC-2581 and KiCad exports and names the via:
@@ -491,7 +495,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     Copy, paste and align: `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.align`, `edit.mirror`, `pcb.select_connected`. `edit.mirror` refuses a placed board part (use `pcb.flip` or `edit.rotate`).
     Smart Paste: `edit.smart_paste {sheet, at, text | clipboard, as?, step?, direction?, io?}` turns a list of names (pasted text split on lines, tabs and commas, or the names in a clipboard from `edit.copy`: labels, ports, power ports, text and a part's named pins) into `net_labels` (default), `ports`, `power_ports` or `text`, one under the other. A clipboard of net labels pastes as ports. Paste Array: `edit.paste_array {clipboard, at, count, step?, columns?, column_step?, increment?, direction?}` (`direction`: `vertical_first`, the default, counts names down each column first; `horizontal_first` counts along each row; `none` keeps every name) pastes `count` copies `step` apart (default 100 mil down), repeats that column `columns` times `column_step` apart (default 100 mil right), and counts trailing numbers down each column first, up to 500 total copies (`D0`, `D1`...); give a part a step bigger than its body and labels (about 400 mil for a resistor) or the copies overlap; parts come out `R?` (annotate after). One undo takes the whole paste away. On a board, give `center` for a circular array (vias round a mounting hole, LEDs in a ring): copy k goes round it by k times `angle` (default 360 / count) and turns with it unless `rotate: false`. The clipboard's `at` is its reference point (the middle of what was copied); set it to paste by another point, such as a pad centre. Paste Special: `edit.paste_special {clipboard, at, keep_nets?, keep_designators?, layer?}` pastes with copper on no net (`keep_nets: false`), the copied designators kept (`keep_designators: true`, duplicates to fix) or every single-layer object moved to `layer`.
 12. **Keep revisions.** The first save makes the folder a git repository. `vcs.commit {"message": "what changed"}`
-    saves and records a revision; `vcs.diff {}` lists what changed since then object by object ("R1 moved 2.0 mm");
+    saves and records a revision of the project's folder only (`vcs.status {}` lists what would go in; the rest of a
+    larger repository, and submodules, are left alone); `vcs.diff {}` lists what changed since then object by object ("R1 moved 2.0 mm");
     `vcs.log`, `vcs.tag {"name": "sent-to-fab"}` and `vcs.discard` (back to the last revision) do the rest.
     Branches merge object by object: `coppercraft-cli merge-driver` is registered for .ccprj/.ccsch/.ccpcb, so
     edits to different objects merge cleanly and only the same object changed twice conflicts.

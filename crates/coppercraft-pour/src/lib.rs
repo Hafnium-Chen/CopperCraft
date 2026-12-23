@@ -718,19 +718,21 @@ fn board_area(board: &Board, edge: Coord, tol: Coord) -> Shapes {
 /// The board's cutouts as closed loops: its own, cutout regions and those in footprints.
 fn cutouts(board: &Board, tol: Coord) -> Vec<Vec<Point>> {
     let mut cutouts: Vec<Vec<Point>> = board.cutouts.iter().flat_map(|c| loops(c, tol)).collect();
-    for it in &board.items {
-        if let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind {
-            cutouts.push(polygon.outline.clone());
-        }
-    }
-    for comp in &board.components {
-        for it in &comp.footprint.items {
-            if let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind {
-                cutouts.push(polygon.outline.iter().map(|q| comp.placement.apply(*q)).collect());
-            }
-        }
-    }
+    cutouts.extend(cutout_regions(board));
     cutouts
+}
+
+/// Board cutout regions, placed on the board and in footprints, as their outlines.
+pub fn cutout_regions(board: &Board) -> Vec<Vec<Point>> {
+    let outline = |kind: &Kind| match kind {
+        Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } => Some(polygon.outline.clone()),
+        _ => None,
+    };
+    let placed = board.items.iter().filter_map(|it| outline(&it.kind));
+    let in_footprints = board.components.iter().flat_map(|comp| {
+        comp.footprint.items.iter().filter_map(move |it| Some(outline(&it.kind)?.iter().map(|q| comp.placement.apply(*q)).collect()))
+    });
+    placed.chain(in_footprints).collect()
 }
 
 #[cfg(test)]

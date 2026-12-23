@@ -334,6 +334,12 @@ impl Flat<'_> {
                     self.put(p.layer, xf, p.net.or(net), Geo::Poly(rings), Role::Copper, idx);
                 }
             }
+            // The lines, arcs and text a copper dimension plots.
+            Kind::Dimension(d) if d.layer.is_copper() => {
+                for kind in d.shapes() {
+                    self.item(&Item { id: item.id, origin: None, net, kind }, xf, idx);
+                }
+            }
             _ => {}
         }
     }

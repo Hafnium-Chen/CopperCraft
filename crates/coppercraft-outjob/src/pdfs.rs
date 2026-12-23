@@ -1043,11 +1043,11 @@ fn vscores(b: &Board) -> Vec<(Point, Point)> {
     }).collect()
 }
 
-fn notes(b: &Board) -> Vec<String> {
+pub(crate) fn notes(b: &Board) -> Vec<String> {
     let fab = b.fab.clone().unwrap_or_default();
     let cu = b.stack.copper_count();
     let mut out = vec![
-        format!("Material FR-4, {cu} copper layers, finished thickness {} mm.", fmt_mm(b.thickness())),
+        format!("Material {}, {cu} copper layers, finished thickness {} mm.", crate::fabnotes::material(b), fmt_mm(b.thickness())),
         format!("Surface finish: {}.", fab.finish),
         format!("Solder mask: {}, both sides. Silkscreen: {}.", fab.mask, fab.silk),
     ];

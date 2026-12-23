@@ -150,6 +150,19 @@ pub fn evaluated(drc: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Every violation a `pcb.drc` result counted, per report rule name: the true totals, listed or not.
+pub fn totals(drc: &Value) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = vec![];
+    for (kind, n) in drc["kinds"].as_object().into_iter().flatten() {
+        let (rule, n) = (rule_class(kind), n.as_u64().unwrap_or(0) as usize);
+        match out.iter_mut().find(|q| q.0 == rule) {
+            Some(q) => q.1 += n,
+            None => out.push((rule, n)),
+        }
+    }
+    out
+}
+
 /// [`summary`] with every rule that was checked listed, the clean ones with 0.
 pub fn full_summary(rows: &[Row], evaluated: &[String]) -> Vec<(String, usize)> {
     let mut rules: Vec<(String, usize)> = evaluated.iter().map(|r| (r.clone(), 0)).collect();
@@ -195,7 +208,7 @@ cmd!(PCB_DRC_REPORT, "pcb.drc.report", "Design Rule Check Report", "Run the desi
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, path: Option<PathBuf> }
         let a: A = params("pcb.drc.report", v)?;
-        let drc = s.run("pcb.drc", json!({"board": a.board}))?;
+        let drc = s.run("pcb.drc", json!({"board": a.board, "limit": 0}))?;
         let name = super::design::output_name(s);
         let base = s.path.as_deref().map(project_dir).unwrap_or_default();
         let dir = match a.path { Some(p) if p.is_relative() => base.join(p), Some(p) => p, None => base.join("Project Outputs") };
