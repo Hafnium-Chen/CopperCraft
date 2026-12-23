@@ -134,7 +134,7 @@ pub(in crate::shell) struct PeState {
     /// Text being typed in a Properties field, by field key.
     cells: std::collections::HashMap<String, String>,
     /// The Footprint Wizard, while it is open.
-    pub wizard: Option<Wizard>,
+    pub wizard: Option<super::fp_wizard::Wizard>,
     /// The pasted pin table of Symbol From Pins, while its window is open.
     pub pin_table: Option<String>,
     /// The Component Pin Editor window is open.
@@ -147,61 +147,6 @@ pub(in crate::shell) struct PeState {
     pub unit: u32,
     /// What the Text tool writes.
     text: String,
-}
-
-/// The Footprint Wizard's form: a package kind and its datasheet numbers as typed.
-pub(in crate::shell) struct Wizard {
-    kind: String,
-    cells: Vec<(&'static str, String)>,
-    density: coppercraft_parts::ipc::Density,
-}
-
-impl Wizard {
-    /// The form for `kind`, filled with its example numbers.
-    fn new(kind: &str) -> Wizard {
-        let ex: Value = coppercraft_parts::ipc::KINDS.iter().find(|k| k.0 == kind).and_then(|k| serde_json::from_str(k.2).ok()).unwrap_or(json!({}));
-        let text = |v: &Value| match v {
-            Value::Array(a) => a.iter().map(Value::to_string).collect::<Vec<_>>().join(", "),
-            Value::String(s) => s.clone(),
-            v => v.to_string(),
-        };
-        use crate::shell::part_wizard::{EP_FIELDS, ep_axis_text};
-        let mut cells = Vec::new();
-        for &key in coppercraft_parts::ipc::fields(kind) {
-            if key == "ep" {
-                cells.extend(EP_FIELDS.iter().enumerate().map(|(axis, &(key, _))| {
-                    (key, ep_axis_text(ex.get("ep"), axis))
-                }));
-            } else {
-                cells.push((key, ex.get(key).map(text).unwrap_or_default()));
-            }
-        }
-        Wizard { kind: kind.into(), cells, density: Default::default() }
-    }
-
-    /// The typed numbers as `dims`: "0.4, 1.27" is a range, one number a basic size, blank left out.
-    fn dims(&self) -> Value {
-        let mut m = serde_json::Map::new();
-        for (k, t) in &self.cells {
-            let t = t.trim();
-            if t.is_empty() || matches!(*k, "ep_w" | "ep_h") {
-                continue;
-            }
-            let num = |x: f64| if x.fract() == 0.0 && x.abs() < 1e9 { json!(x as i64) } else { json!(x) };
-            let nums: Option<Vec<f64>> = t.split([',', ' ']).filter(|x| !x.is_empty()).map(|x| x.parse().ok()).collect();
-            m.insert(k.to_string(), match nums.as_deref() {
-                _ if *k == "size" => json!(t),
-                Some([x]) => num(*x),
-                Some(v @ [_, ..]) => json!(v.iter().map(|x| num(*x)).collect::<Vec<_>>()),
-                _ => json!(t),
-            });
-        }
-        let text = |key| self.cells.iter().find(|(k, _)| *k == key).map(|(_, t)| t.as_str()).unwrap_or_default();
-        if let Some(ep) = crate::shell::part_wizard::exposed_pad(text("ep_w"), text("ep_h")) {
-            m.insert("ep".into(), ep);
-        }
-        Value::Object(m)
-    }
 }
 
 impl Default for PeState {
@@ -439,17 +384,13 @@ impl Shell {
         }
         // The Footprint Wizard: `part.wizard`, `part.wizard:qfn`, `part.wizard.set:pins=32`, `part.wizard.generate`.
         if let Some(k) = command.strip_prefix("part.wizard:") {
-            self.pn.pe.wizard = Some(Wizard::new(k));
+            self.pn.pe.wizard = Some(super::fp_wizard::Wizard::new(k));
             return true;
         }
         if let Some(kv) = command.strip_prefix("part.wizard.set:")
             && let (Some((k, v)), Some(w)) = (kv.split_once('='), self.pn.pe.wizard.as_mut())
         {
-            if k == "density" {
-                w.density = coppercraft_parts::ipc::Density::parse(v).unwrap_or_default();
-            } else if let Some(c) = w.cells.iter_mut().find(|c| c.0 == k) {
-                c.1 = v.into();
-            }
+            w.set(k, v);
             return true;
         }
         if let Some(t) = PeTool::SYMBOL.iter().chain(&PeTool::FOOTPRINT).find(|t| t.command() == command) {
@@ -501,7 +442,7 @@ impl Shell {
             },
             "app.save" | "app.save_as" | "part.save" => drop(self.pe_run("part.save", json!({}))),
             "part.courtyard.fit" => drop(self.pe_run("part.courtyard.fit", json!({}))),
-            "part.wizard" => self.pn.pe.wizard = Some(Wizard::new("soic")),
+            "part.wizard" => self.pn.pe.wizard = Some(super::fp_wizard::Wizard::pick()),
             // The wizard starts from the part's own pins, as a table to edit, or empty.
             "part.pins" => {
                 let sym = self.pe_active().map(|(p, _)| p.symbol.clone()).unwrap_or_default();
@@ -530,13 +471,12 @@ impl Shell {
                 }
             }
             "part.wizard.generate" => {
-                if let Some(w) = &self.pn.pe.wizard {
-                    let params = json!({"kind": w.kind, "density": w.density.letter(), "dims": w.dims()});
-                    if self.pe_run("part.footprint.generate", params).is_some() {
-                        self.pn.pe.wizard = None;
-                        if let Some(d) = self.docs.get_mut(self.active) {
-                            d.fit = Some(super::super::Fit::Objects);
-                        }
+                if let Some(params) = self.pn.pe.wizard.as_ref().and_then(|w| w.params())
+                    && self.pe_run("part.footprint.generate", params).is_some()
+                {
+                    self.pn.pe.wizard = None;
+                    if let Some(d) = self.docs.get_mut(self.active) {
+                        d.fit = Some(super::super::Fit::Objects);
                     }
                 }
             }
@@ -856,7 +796,7 @@ impl Shell {
             self.pe_pin_table(ui.ctx(), rect);
             self.pe_pin_editor(ui.ctx(), &part);
         } else {
-            self.pe_wizard(ui.ctx(), rect);
+            self.fp_wizard(ui.ctx());
         }
         self.lib_overlay(ui, rect, &part, symbol);
         true
@@ -937,83 +877,6 @@ impl Shell {
             self.pn.pe.pin_table = None;
         } else if apply {
             self.pe_command("part.pins.apply");
-        }
-    }
-
-    /// The Footprint Wizard window: a package kind, its datasheet numbers and a live preview.
-    fn pe_wizard(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
-        let Some(w) = self.pn.pe.wizard.as_mut() else { return };
-        let (mut open, mut generate, mut kind) = (true, false, None);
-        let dims = w.dims();
-        let made = coppercraft_parts::ipc::generate_at(&w.kind, &dims, w.density);
-        crate::shell::dialog::window(ctx, "Footprint Wizard", crate::shell::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
-            ui.label("Numbers from the datasheet's package drawing, in mm.\nA range is min, max. Blank uses the JEDEC outline.");
-            egui::ComboBox::from_label("Package").selected_text(w.kind.to_uppercase()).show_ui(ui, |ui| {
-                for (k, help, _) in coppercraft_parts::ipc::KINDS {
-                    if ui.selectable_label(w.kind == *k, k.to_uppercase()).on_hover_text(*help).clicked() {
-                        kind = Some(*k);
-                    }
-                }
-            });
-            use coppercraft_parts::ipc::Density;
-            ui.horizontal(|ui| {
-                ui.label("Density").on_hover_text(coppercraft_parts::ipc::describe("density"));
-                for (d, tip) in [(Density::Most, "Most copper: hand soldering, wave, rework"), (Density::Nominal, "Nominal: reflow on most boards"), (Density::Least, "Least copper: dense boards")] {
-                    ui.selectable_value(&mut w.density, d, format!("{} {}", d.letter(), d.name())).on_hover_text(tip);
-                }
-            });
-            egui::Grid::new("wizard_dims").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                for (k, t) in &mut w.cells {
-                    if let Some((_, label)) = crate::shell::part_wizard::EP_FIELDS.iter().find(|(key, _)| key == k) {
-                        ui.label(*label);
-                    } else {
-                        ui.label(*k).on_hover_text(coppercraft_parts::ipc::describe(k));
-                    }
-                    ui.add(egui::TextEdit::singleline(t).desired_width(140.0).hint_text("default"));
-                    ui.end_row();
-                }
-            });
-            let (rect, _) = ui.allocate_exact_size(vec2(340.0, 220.0), Sense::hover());
-            let p = ui.painter_at(rect);
-            p.rect_filled(rect, 4.0, Color32::from_gray(0x1C));
-            match &made {
-                Ok((fp, rec)) => {
-                    let ext = footprint_extent(fp);
-                    let mil = |c: i64| c as f32 / view::NM_PER_MIL;
-                    let zoom = (rect.width() / (mil(ext.width()) * 1.2)).min(rect.height() / (mil(ext.height()) * 1.2));
-                    let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
-                    let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: "U?".into(), placement: Default::default(), footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
-                    let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
-                    let layers = [pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopPaste, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
-                    let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: true }).collect();
-                    view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
-                    // Paste windows over an exposed pad, outlined so they show on the copper.
-                    for i in &fp.items {
-                        if let pcb::Kind::Fill { layer: pcb::Layer::TopPaste, a, b, .. } = &i.kind {
-                            p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, Stroke::new(1.0, Color32::from_gray(0xE0)), egui::StrokeKind::Inside);
-                        }
-                    }
-                    let pads = fp.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count();
-                    ui.strong(format!("{} ({pads} pads)", fp.name));
-                    ui.small(format!("Used: {}", rec["dims"]));
-                    ui.small(rec["standard"].as_str().unwrap_or_default());
-                }
-                Err(e) => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, e)),
-            }
-            ui.horizontal(|ui| {
-                if ui.add_enabled(made.is_ok(), egui::Button::new("Generate")).on_hover_text("Replace this footprint (part.footprint.generate); the numbers are kept in the part for review").clicked() {
-                    generate = true;
-                }
-            });
-        });
-        if let Some(k) = kind {
-            let density = w.density;
-            *w = Wizard { density, ..Wizard::new(k) };
-        }
-        if !open {
-            self.pn.pe.wizard = None;
-        } else if generate {
-            self.pe_command("part.wizard.generate");
         }
     }
 
@@ -1508,20 +1371,6 @@ fn pad<'a>(part: &'a coppercraft_parts::Part, name: &str) -> Option<&'a pcb::Pad
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn exposed_pad_axes_accept_independent_ranges() {
-        let mut wizard = Wizard::new("dfn");
-        assert_eq!(wizard.dims()["ep"], json!([0.9, 1.6]));
-        for (key, text) in &mut wizard.cells {
-            match *key {
-                "ep_w" => *text = "0.8, 1.0".into(),
-                "ep_h" => *text = "1.4, 1.6".into(),
-                _ => {}
-            }
-        }
-        assert_eq!(wizard.dims()["ep"], json!([0.9, 1.5]));
-    }
 
     #[test]
     fn picking_finds_pins_shapes_and_pads() {

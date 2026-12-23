@@ -194,6 +194,8 @@ pub enum Size {
     Medium,
     /// Tables and lists: ECO, Footprint Manager, Rules, and the like.
     Large,
+    /// A page with pictures beside its form, this high: the Footprint Wizard's steps.
+    Wide(u16),
 }
 
 impl Size {
@@ -203,6 +205,7 @@ impl Size {
             Size::Small => (420.0, 200.0),
             Size::Medium => (640.0, 480.0),
             Size::Large => (1000.0, 680.0),
+            Size::Wide(h) => (1180.0, h.into()),
         };
         let r = ctx.content_rect();
         egui::vec2(w.min(r.width() * 0.9), h.min(r.height() * 0.9))
