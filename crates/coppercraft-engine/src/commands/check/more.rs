@@ -3,6 +3,7 @@
 //! marker at that point waives it.
 
 use super::{ErcViolation, PinInfo, SchRef};
+use coppercraft_connect::directives::WIRE_REACH;
 use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level};
 use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, to_mm};
 use coppercraft_model::{Project, sch};
@@ -132,13 +133,22 @@ pub(super) struct Segs {
 impl Segs {
     fn new(lines: &[(u64, &[Point])]) -> Segs {
         let segs: Vec<(u64, Point, Point)> = lines.iter().flat_map(|(id, points)| points.windows(2).map(|w| (*id, w[0], w[1]))).collect();
-        let grid = RectGrid::from_entries(10_160_000, segs.iter().enumerate().map(|(i, s)| (i, Rect::new(s.1, s.2).inflate(1))).collect());
+        let grid = RectGrid::from_entries(10_160_000, segs.iter().enumerate().map(|(i, s)| (i, Rect::new(s.1, s.2).inflate(WIRE_REACH as i64))).collect());
         Segs { segs, grid }
     }
 
     /// The lines with a segment through `at`, by item id: once for each such segment.
     pub(super) fn through(&self, at: Point) -> impl Iterator<Item = u64> + '_ {
-        self.grid.candidates_at(at).map(|i| self.segs[i]).filter(move |s| distance_to_segment(at, s.1, s.2) < 1.0).map(|s| s.0)
+        self.off(at).filter(|s| s.1 < 1.0).map(|s| s.0)
+    }
+
+    /// The lines a wire's end or a net label at `at` joins, which may be a rounding error off.
+    pub(super) fn reached(&self, at: Point) -> impl Iterator<Item = u64> + '_ {
+        self.off(at).filter(|s| s.1 <= WIRE_REACH).map(|s| s.0)
+    }
+
+    fn off(&self, at: Point) -> impl Iterator<Item = (u64, f64)> + '_ {
+        self.grid.candidates_at(at).map(move |i| (self.segs[i].0, distance_to_segment(at, self.segs[i].1, self.segs[i].2)))
     }
 
     pub(super) fn hit(&self, at: Point) -> bool {
@@ -184,7 +194,7 @@ impl<'a> View<'a> {
             }
         }
         let wires = Segs::new(&wires);
-        let named_wires = names.iter().flat_map(|at| wires.through(*at)).collect();
+        let named_wires = names.iter().flat_map(|at| wires.reached(*at)).collect();
         View { si, sheet, wires, buses: Segs::new(&buses), harnesses: Segs::new(&harnesses), anchors, bus_entries, named_wires }
     }
 
