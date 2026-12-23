@@ -220,7 +220,7 @@ fn tick_box(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug,
     let ui = ui.new_child(UiBuilder::new().id_salt(("eco_tick", egui::Id::unique(id))).max_rect(at));
     let t = Tokens::get();
     let r = ui.interact(at.expand(4.0), ui.scope_id().with("tick"), if live { Sense::click() } else { Sense::hover() });
-    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CheckBox, live, *on, hover));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, live, *on, hover));
     let full = *on || mixed;
     let edge = if r.has_focus() || r.hovered() && live { t.accent } else { t.control_border };
     ui.painter().rect(at, 4, if full { t.accent } else { t.field }, Stroke::new(1.0, if full { t.accent } else { edge }), egui::StrokeKind::Inside);
@@ -252,7 +252,7 @@ fn group_row(ui: &mut Ui, rect: Rect, list: &mut List, group: usize, (rows, on):
     ui.painter().rect_filled(rect, 0, t.panel_header);
     let g = &mut list.groups[group];
     let fold = ui.interact(rect, ui.scope_id().with(("eco_fold", &g.title)), Sense::click());
-    fold.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &g.title));
+    fold.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &g.title));
     if fold.clicked() { g.closed = !g.closed }
     let c = pos2(rect.left() + 18.0, rect.center().y);
     let points = if g.closed { [vec2(-2.5, -4.0), vec2(-2.5, 4.0), vec2(3.0, 0.0)] } else { [vec2(-4.0, -2.5), vec2(4.0, -2.5), vec2(0.0, 3.0)] };
