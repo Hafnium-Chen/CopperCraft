@@ -117,7 +117,6 @@ fn board() -> Board {
         stripped: vec![],
         fab: None,
         arrays: vec![],
-        rooms: vec![],
         shelved: vec![],
         tables: vec![],
         impedance: vec![],

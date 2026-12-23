@@ -3,21 +3,6 @@
 
 use super::*;
 
-/// Modern polygon vertices or a documented Protel rectangular room.
-fn room_ring(rule: &Rule) -> Vec<Point> {
-    let points: Vec<_> = (0..)
-        .map_while(|i| Some(pt(rule.length(&format!("VX{i}"))?.0, rule.length(&format!("VY{i}"))?.0)))
-        .collect();
-    if points.len() >= 3 {
-        return points;
-    }
-    let coordinate = |name| rule.length(name).map(|length| length.0);
-    let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
-        coordinate("REGION_X1"), coordinate("REGION_Y1"), coordinate("REGION_X2"), coordinate("REGION_Y2"),
-    ) else { return vec![] };
-    vec![pt(x1, y1), pt(x2, y1), pt(x2, y2), pt(x1, y2)]
-}
-
 impl Ctx<'_> {
     pub(crate) fn placement(&mut self, board: &Board) {
         let rooms = of_kind(self.rules, &RuleKind::RoomDefinition);
@@ -70,7 +55,7 @@ impl Ctx<'_> {
                 if same && ((layer == "TOP" && bottom) || (layer == "BOTTOM" && !bottom)) {
                     continue;
                 }
-                let ring = room_ring(rule);
+                let ring = coppercraft_model::rooms::ring(rule);
                 if ring.len() < 3 {
                     continue;
                 }
