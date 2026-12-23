@@ -799,7 +799,7 @@ pub(crate) fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name:
     Ok(())
 }
 
-cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every designator ending in `?` (R? -> next free R number). `order` is up_then_across, down_then_across, across_then_up or across_then_down (default across_then_down: rows from the top, left to right); `start_index` (default 1) and `suffix` shape the names; `sheets` limits the sheets; `only` is unannotated (default), reset or all (renumber every part whose designator is not locked; a part is locked by its DesignatorLocked parameter = true); `preview: true` returns the proposed `changes` (from, to) without applying them.", edits: true,
+cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every designator ending in `?` (R? -> next free R number). `order` is up_then_across, down_then_across, across_then_up or across_then_down (default across_then_down: rows from the top, left to right); `start_index` (default 1) and `suffix` shape the names; `sheets` limits the sheets; `only` is unannotated (default), all (number every part again) or reset (put every designator back to its prefix and `?` without numbering); all and reset leave a locked part alone (a part is locked by its DesignatorLocked parameter = true); `preview: true` returns the proposed `changes` (from, to) without applying them.", edits: true,
     example: json!({"order": "across_then_down", "start_index": 1}),
     run: |s, v| annotate::run(s, v));
 

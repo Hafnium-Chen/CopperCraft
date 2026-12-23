@@ -110,6 +110,10 @@ impl Shell {
                     out.push(("sch.component.set_param", with(base.clone(), json!({"name": format!("Parameter{n}"), "value": ""}))));
                 }
             });
+            let mut locked = coppercraft_model::param(&c.params, "DesignatorLocked").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "T");
+            if ui.checkbox(&mut locked, "Lock designator").on_hover_text("Annotate keeps this part's designator, even when every part is numbered again").changed() {
+                out.push(("sch.set_param", lock_designator(sheet, id, locked)));
+            }
             egui::Grid::new(("pn_params", sheet, id)).num_columns(4).striped(true).spacing(vec2(6.0, 3.0)).show(ui, |ui| {
                 ui.label("");
                 ui.weak("Name");
@@ -180,3 +184,28 @@ impl Shell {
         }
     }
 }
+
+/// `sch.set_param` arguments that lock or free the designator of the part `id` (every unit of it).
+fn lock_designator(sheet: usize, id: u64, locked: bool) -> Value {
+    json!({"sheet": sheet, "id": id, "name": "DesignatorLocked", "value": if locked { "true" } else { "" }})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_designator_survives_reannotating() {
+        let mut session = coppercraft_engine::Session::default();
+        session.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let id = session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R7"})).unwrap()["id"].as_u64().unwrap();
+        session.run("sch.set_param", lock_designator(0, id, true)).unwrap();
+        session.run("sch.tools.annotation.force_annotate_all_schematics", json!({})).unwrap();
+        let name = |s: &coppercraft_engine::Session| s.project.sch_components().map(|(_, c)| c.designator.clone()).collect::<Vec<_>>();
+        assert_eq!(name(&session), ["R7"]);
+        session.run("sch.set_param", lock_designator(0, id, false)).unwrap();
+        session.run("sch.tools.annotation.force_annotate_all_schematics", json!({})).unwrap();
+        assert_eq!(name(&session), ["R1"]);
+    }
+}
+
