@@ -479,7 +479,8 @@ pub struct SheetCache {
     key: Option<u64>,
     labels: Vec<Option<(sch::LabelPlace, Option<sch::LabelPlace>)>>,
     junctions: Vec<Point>,
-    pin_ends: std::collections::HashSet<Point>,
+    /// Where a wire end meets a pin or another wire's end, so its corner is drawn filled.
+    wire_joints: std::collections::HashSet<Point>,
     colors: Option<Vec<Option<Color32>>>,
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
@@ -517,7 +518,7 @@ impl SheetCache {
         let room = sch::LabelRoom::new(sheet);
         self.labels = sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
-        self.pin_ends = pin_ends(sheet).into_iter().collect();
+        self.wire_joints = wire_joints(sheet);
         self.colors = (auto || over_on).then(|| {
             let preview;
             let compiled = match compiled {
@@ -597,16 +598,24 @@ fn sheet_items(
             sch::Kind::Wire { points, style } => {
                 let w = colors.as_ref().and_then(|c| c[idx]).map_or(w, |c| xf.stroke(254_000, 1.0, c));
                 let w = if style.is_default() { w } else { xf.stroke(style.width_nm(254_000), 1.0, style.color.map_or(w.color, rgb)) };
-                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), w));
-                if w.width >= 2.0 {
-                    for end in [points.first(), points.last()].into_iter().flatten() {
-                        if cache.pin_ends.contains(end) {
-                            // Round just the connection tip. A perpendicular pin stroke otherwise
-                            // leaves a square notch even though the two centerlines meet.
-                            p.circle_filled(xf.p(*end), w.width * 0.5, w.color);
+                let mut line: Vec<Pos2> = points.iter().map(|q| xf.p(*q)).collect();
+                if w.width >= 2.0 && line.len() > 1 {
+                    // Strokes end flat, which leaves a notch where one meets a pin or another wire
+                    // at a corner: run a straight one on by half its width, and round a slanted one.
+                    let last = points.len() - 1;
+                    for (end, next) in [(0, 1), (last, last - 1)] {
+                        if !cache.wire_joints.contains(&points[end]) {
+                            continue;
+                        }
+                        let d = xf.p(points[end]) - xf.p(points[next]);
+                        if points[end].x == points[next].x || points[end].y == points[next].y {
+                            line[end] += d.normalized() * w.width * 0.5;
+                        } else {
+                            p.circle_filled(line[end], w.width * 0.5, w.color);
                         }
                     }
                 }
+                p.add(Shape::line(line, w));
             }
             sch::Kind::Bus { points, style } => {
                 p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(style.width_nm(look::BUS_W), 2.0, style.color.map_or(rgb(WIRE), rgb))));
@@ -697,7 +706,7 @@ impl SheetGhost {
         let cache = SheetCache {
             labels: sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect(),
             junctions: sch::junction_points(&sheet),
-            pin_ends: pin_ends(&sheet).into_iter().collect(),
+            wire_joints: wire_joints(&sheet),
             boxes: vec![None; sheet.items.len()],
             ..Default::default()
         };
@@ -2196,15 +2205,17 @@ pub fn pick_sheet_where(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn
     sheet.items.iter().rev().filter(|i| sch_shown(&i.kind) && allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
 }
 
-/// Every pin's wire end on a sheet, where a wire may finish.
-pub fn pin_ends(sheet: &sch::Sheet) -> Vec<Point> {
-    let mut out = vec![];
+/// Where a wire's end meets a pin's or another wire's.
+fn wire_joints(sheet: &sch::Sheet) -> std::collections::HashSet<Point> {
+    let (mut joints, mut ends) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     for i in &sheet.items {
-        if let sch::Kind::Component(c) = &i.kind {
-            out.extend(c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)).map(|pin| c.placement.apply(pin.hot())));
+        match &i.kind {
+            sch::Kind::Component(c) => joints.extend(c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)).map(|pin| c.placement.apply(pin.hot()))),
+            sch::Kind::Wire { points, .. } => joints.extend([points.first(), points.last()].into_iter().flatten().filter(|q| !ends.insert(**q))),
+            _ => {}
         }
     }
-    out
+    joints
 }
 
 /// Every pad on a board: centre, half its larger side, and net.

@@ -444,7 +444,9 @@ fn chip(name: &str, pitch: f64, pad: (f64, f64), _body: (f64, f64), polarised: b
 
 fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half: f64) -> Symbol {
     let len = mil(200.0 - half);
-    Symbol { pins: vec![pin(numbers[0], names[0], mils(-half, 0.0), 180.0, len), pin(numbers[1], names[1], mils(half, 0.0), 0.0, len)], shapes, styles: vec![] }
+    // Numbers on a resistor or capacitor are clutter; a name is kept when it says more (A, K).
+    let end = |i: usize, x: f64, angle| Pin { hide_number: true, hide_name: names[i] == numbers[i], ..pin(numbers[i], names[i], mils(x, 0.0), angle, len) };
+    Symbol { pins: vec![end(0, -half, 180.0), end(1, half, 0.0)], shapes, styles: vec![] }
 }
 
 /// The starter parts: chip resistors, capacitors and LEDs, transistors, regulators, ICs in
@@ -537,6 +539,14 @@ mod tests {
         assert!(nf, "values are never matched loosely");
     }
 
+
+    #[test]
+    fn two_pin_parts_draw_no_pin_numbers() {
+        for id in ["RES-0603", "CAP-0402", "LED-0603", "IND-4x4"] {
+            let Some(p) = builtin().into_iter().find(|p| p.id == id) else { panic!("no {id}") };
+            assert!(p.symbol.pins.iter().all(|p| p.hide_number && (p.hide_name || p.name != p.number)), "{id}");
+        }
+    }
 
     #[test]
     fn builtins_round_trip_and_line_up() {

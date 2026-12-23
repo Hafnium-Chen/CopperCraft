@@ -1764,8 +1764,8 @@ pub fn component_labels_in(sheet: &Sheet, c: &Component) -> (LabelPlace, Option<
 }
 
 /// Where junction dots go on a sheet without anyone placing them: a point where three or more
-/// connections meet (a wire end on the side of another wire, three wires at a corner, a pin
-/// where wires meet). Drawn from the geometry, so they appear and vanish as wires are added and
+/// connections meet (a wire end on the side of another wire, three wires at a corner, a wire
+/// crossing the end of a pin). Drawn from the geometry, so they appear and vanish as wires are added and
 /// removed. Dots someone placed by hand are separate items.
 pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     let mut segs: Vec<(Point, Point)> = vec![];
@@ -1793,11 +1793,6 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     let mut out = vec![];
     for q in cands {
         let mine = || near.candidates_at(q).map(|i| segs[i]);
-        // A pin end only joins a wire that ends or turns on it, so a wire passing a lone pin end
-        // makes no dot (coppercraft-connect follows the same rule).
-        if !mine().any(|(a, b)| a == q || b == q) {
-            continue;
-        }
         let mut arms = pins.get(&q).copied().unwrap_or(0);
         for (a, b) in mine() {
             if a == q || b == q {
