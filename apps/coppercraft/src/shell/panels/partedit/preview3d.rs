@@ -57,7 +57,7 @@ impl Shell {
         if !matches!(self.v3_view(), Some(View::Footprint(_))) || !self.v3_canvas(ui, wheel_over_panel) {
             return false;
         }
-        self.pe_wizard(ui.ctx(), rect);
+        self.fp_wizard(ui.ctx());
         if let Some((part, symbol)) = self.pe_active() {
             self.lib_overlay(ui, rect, &part, symbol);
         }

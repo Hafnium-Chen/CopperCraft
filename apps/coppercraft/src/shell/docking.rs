@@ -1364,7 +1364,7 @@ mod tests {
         for s in &mut saved.sections {
             (s.preferred_extent, s.extent_priority) = (Some(if s.id == section("right.below") { 300.0 } else { 350.0 }), 1);
         }
-        let layout = load_bytes(Some(&save_bytes(&saved, &registry).unwrap()), &registry).unwrap();
+        let (layout, _) = load_bytes(Some(&save_bytes(&saved, &Away::new(), &registry).unwrap()), &registry).unwrap();
         assert!(layout.sections.iter().all(|s| s.preferred_extent.is_some()));
         let d = shell.docking.as_mut().unwrap();
         d.runtime = build_runtime(&nodes, &registry, layout).unwrap();
