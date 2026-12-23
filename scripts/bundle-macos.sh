@@ -5,6 +5,8 @@
 #   scripts/bundle-macos.sh            build, bundle, sign, install
 #   NO_INSTALL=1 scripts/bundle-macos.sh   skip the ~/Applications copy
 #   UNIVERSAL=1 scripts/bundle-macos.sh    build for Apple Silicon and Intel
+#   ONLY_OTHER=<file> scripts/bundle-macos.sh  compile for the other processor into <file>, no bundle
+#   UNIVERSAL=1 OTHER_BINARY=<file> scripts/bundle-macos.sh  use that instead of compiling both
 #   RELEASE=1 scripts/bundle-macos.sh      plain app icon, no version stamp
 #   BETA_DATE=2026.12.21 scripts/bundle-macos.sh   dated beta bundle and icon
 #
@@ -60,14 +62,23 @@ fi
 
 target="${CARGO_TARGET_DIR:-$root/target}"
 build=(cargo build --locked --release -p coppercraft)
-if [ "${UNIVERSAL:-0}" = 1 ]; then
+if [ "${UNIVERSAL:-0}" = 1 ] || [ -n "${ONLY_OTHER:-}" ]; then
   case "$(uname -m)" in
     x86_64) other=aarch64-apple-darwin ;;
     arm64) other=x86_64-apple-darwin ;;
     *) echo "Universal packaging requires a Mac" >&2; exit 1 ;;
   esac
-  rustup target add "$other"
-  "${build[@]}" --target "$other"
+  other_binary="${OTHER_BINARY:-}"
+  if [ -z "$other_binary" ]; then
+    rustup target add "$other"
+    "${build[@]}" --target "$other"
+    other_binary="$target/$other/release/coppercraft"
+  fi
+  if [ -n "${ONLY_OTHER:-}" ]; then
+    mkdir -p "$(dirname "$ONLY_OTHER")"
+    cp "$other_binary" "$ONLY_OTHER"
+    exit 0
+  fi
 fi
 "${build[@]}"
 app="${BUNDLE_OUTPUT_DIR:-$target}/$bundle_name.app"
@@ -77,7 +88,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/brand/png"
 executable="$app/Contents/MacOS/coppercraft"
 if [ "${UNIVERSAL:-0}" = 1 ]; then
-  lipo -create "$target/release/coppercraft" "$target/$other/release/coppercraft" -output "$executable"
+  lipo -create "$target/release/coppercraft" "$other_binary" -output "$executable"
+  chmod 755 "$executable"
   archs=" $(lipo -archs "$executable") "
   if [[ "$archs" != *" arm64 "* || "$archs" != *" x86_64 "* ]]; then
     echo "macOS binary must contain arm64 and x86_64. Found:$archs" >&2
