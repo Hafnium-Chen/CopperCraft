@@ -4,7 +4,7 @@ SetCompressorDictSize 64
 !include "LogicLib.nsh"
 !include "x64.nsh"
 
-Name "CopperCraft Beta"
+Name "${NAME}"
 Icon "${ICON}"
 UninstallIcon "${ICON}"
 OutFile "${OUTPUT}"
@@ -37,7 +37,7 @@ Section "CopperCraft"
   File /oname=CopperCraft.ico "${ICON}"
   CreateShortcut "$SMPROGRAMS\CopperCraft.lnk" "$INSTDIR\coppercraft.exe" "" "$INSTDIR\CopperCraft.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CopperCraft" "DisplayName" "CopperCraft Beta"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CopperCraft" "DisplayName" "${NAME}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CopperCraft" "DisplayIcon" "$INSTDIR\CopperCraft.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CopperCraft" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CopperCraft" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'

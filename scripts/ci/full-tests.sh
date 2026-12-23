@@ -12,7 +12,14 @@ release=$(. /etc/os-release && echo "$VERSION_CODENAME")
 "${root[@]}" install -Dm644 scripts/ci/kicad-ppa.asc /etc/apt/keyrings/kicad.asc
 echo "deb [signed-by=/etc/apt/keyrings/kicad.asc] https://ppa.launchpadcontent.net/kicad/kicad-10.0-releases/ubuntu $release main" |
   "${root[@]}" tee /etc/apt/sources.list.d/kicad.list >/dev/null
-"${apt[@]}" update -qq
+# When that archive does not answer, apt only warns and would install Ubuntu's KiCad, so look before installing.
+for wait in 15 30 60 120 0; do
+  "${apt[@]}" update -qq || true
+  if apt-cache policy kicad | grep -E 'Candidate: ([0-9]+:)?10\.' >/dev/null; then break; fi
+  test "$wait" -ne 0 || { echo "::error::KiCad 10 could not be fetched from the KiCad team's archive. This is not a fault in the code: run the job again later."; exit 1; }
+  echo "::warning::KiCad 10 is not available yet, trying again in $wait seconds"
+  sleep "$wait"
+done
 "${apt[@]}" install -y -qq --no-install-recommends xvfb xauth mesa-vulkan-drivers kicad python3-venv >/dev/null
 python3 -m venv "$HOME/test-readers"
 "$HOME/test-readers/bin/pip" install --quiet gerbonara==1.6.3 openpyxl==3.1.5
