@@ -584,7 +584,7 @@ pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, O
     Ok((c.placement.apply(pad.at), layer, pad.net))
 }
 
-cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file, but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Blind and buried vias are not in the PTH file: each pair of layers they join has its own plated drill file (`<board>-L1-L2.drl`); tell the fab, as not every process offers them. Coordinates are relative to the board's user origin (Edit > Origin > Set); `absolute: true` writes them from the board's absolute zero. Refused while a polygon pour is out of date (repour first).", edits: false, effect: Files,
+cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file, but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Blind and buried vias are not in the PTH file: each pair of layers they join has its own plated drill file (`<board>-L1-L2.drl`); tell the fab, as not every process offers them. Coordinates are relative to the board's user origin (Edit > Origin > Set); `absolute: true` writes them from the board's absolute zero, and pick and place and the test point report then need `absolute: true` as well. Refused while a polygon pour is out of date (repour first).", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "gerbers"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -609,6 +609,9 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         let files = coppercraft_gerber::export(b, &dir, &opts).map_err(|e| Error::Refused(format!("could not write Gerbers: {e}")))?;
         let mut warnings = coppercraft_gerber::silk_warnings(b, &opts);
         warnings.extend(coppercraft_gerber::blind_warning(b));
+        if a.absolute && let Some(o) = b.options.as_ref().map(|o| o.origin).filter(|o| (o.x, o.y) != (0, 0)) {
+            warnings.push(format!("these files are measured from the board's absolute zero, but pick and place and test point files from its user origin ({:.3}, {:.3}) mm: pass \"absolute\": true to export.pick_and_place, reports.pick_place and reports.test_point_report as well, or leave it off here", coppercraft_model::geom::to_mm(o.x), coppercraft_model::geom::to_mm(o.y)));
+        }
         Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>(), "warnings": warnings}))
     });
 

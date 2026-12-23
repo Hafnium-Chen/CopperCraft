@@ -172,7 +172,7 @@ impl Shell {
 
     fn dim_layer(&self) -> serde_json::Value {
         match self.layers.get(self.active_layer).map(|l| l.id) {
-            Some(l @ pcb::Layer::Mechanical(_)) => super::areas::layer_arg(l),
+            Some(l @ pcb::Layer::Mechanical(_)) => self.layer_arg(l),
             _ => json!("mechanical1"),
         }
     }

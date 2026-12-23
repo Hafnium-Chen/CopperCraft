@@ -117,8 +117,8 @@ impl Shell {
     pub(super) fn board_finish(&mut self) {
         let board = self.board_index().unwrap_or(0);
         let layer = match self.layers[self.active_layer].id {
-            pcb::Layer::Copper(n) => n,
-            _ => 0,
+            l @ (pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) => self.layer_arg(l),
+            _ => json!(0),
         };
         match std::mem::replace(&mut self.tool, Tool::Select) {
             Tool::Shape { points, rect: false } if points.len() >= 3 => {

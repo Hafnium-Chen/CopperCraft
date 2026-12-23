@@ -128,6 +128,7 @@ pub const KINDS: &[(&str, &str, Option<Level>)] = &[
     ("output_conflict", "Outputs driving each other", None),
     ("pin_conflict", "Pin types that should not share a net", None),
     ("wire_through_pin", "Wire running across both ends of a part", Some(Level::Warning)),
+    ("wire_over_pin", "Wire running over a pin without ending on it", Some(Level::Warning)),
     ("net_short", "One net with two names", Some(Level::Error)),
     ("netlist", "Other net naming problems", Some(Level::Warning)),
     ("bus_width_mismatch", "Bus widths differ between sheet entry and port", Some(Level::Error)),
