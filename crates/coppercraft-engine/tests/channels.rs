@@ -353,7 +353,7 @@ fn links_and_rooms_go_by_channel() {
     assert!(e.contains("R1.1, R1.2"), "{e}");
     s.run("pcb.outline.rect", json!({"board": 0, "a": ["0mm", "0mm"], "b": ["50mm", "50mm"]})).unwrap();
     s.run("pcb.arrange.by_sheet", json!({"board": 0})).unwrap();
-    let mut rooms: Vec<String> = s.project.boards[0].rooms.iter().map(|r| r.name.clone()).collect();
+    let mut rooms: Vec<String> = coppercraft_model::rooms::rooms(&s.project.boards[0]).into_iter().map(|r| r.0).collect();
     rooms.sort();
     assert_eq!(rooms, ["Channel.1", "Channel.2", "Main"]);
 }
