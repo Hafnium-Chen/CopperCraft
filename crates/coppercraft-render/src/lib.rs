@@ -242,7 +242,11 @@ impl<'a> View<'a> {
         if self.tint.hollow {
             return;
         }
-        let rgb = self.tint.fill.unwrap_or(rgb);
+        self.fill_plain(rings, self.tint.fill.unwrap_or(rgb), alpha);
+    }
+
+    /// Filled in `rgb` whatever fill the object has, as the outlines of its text are.
+    fn fill_plain(&mut self, rings: &[&[Point]], rgb: u32, alpha: u8) {
         let rs: Vec<Vec<Xy>> = rings.iter().map(|r| r.iter().map(|q| self.xy(*q)).collect()).collect();
         let refs: Vec<&[Xy]> = rs.iter().map(Vec::as_slice).collect();
         self.canvas.fill(&refs, rgb, alpha);
@@ -366,7 +370,7 @@ impl View<'_> {
         for poly in coppercraft_shapes::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor) {
             let mut rings: Vec<&[Point]> = vec![&poly.outline];
             rings.extend(poly.holes.iter().map(Vec::as_slice));
-            self.fill(&rings, rgb, 255);
+            self.fill_plain(&rings, rgb, 255);
         }
     }
 }
@@ -1605,5 +1609,23 @@ mod overbar_tests {
         assert!(picture(vec![text(".Designator")], vec![]) == picture(vec![text("R7")], vec![]));
         let (shown, bare) = (picture(vec![text("R7")], vec![]), picture(vec![], vec![]));
         assert!(shown != bare && picture(vec![text("R7")], vec![Layer::Mechanical(13)]) == bare);
+    }
+
+    /// Glyphs are drawn in the text's colour whatever fill its object has: Altium's texts are not
+    /// solid, and a sheet symbol's names are not its paper (#850).
+    #[test]
+    fn text_outlines_ignore_the_fill_of_their_object() {
+        let picture = |hollow, fill| {
+            let mut pic = Pixmap::new(200, 60).unwrap();
+            let extent = Rect { min: pt(0, 0), max: pt(20_000_000, 6_000_000) };
+            let mut v = View::fit(&mut pic, extent, (0.0, 0.0, 200.0, 60.0), true, false);
+            v.tint = sch::Style { color: Some(0x0000FF), fill, hollow, ..Default::default() };
+            let font = coppercraft_model::pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: true, italic: false };
+            v.text_in(&font, "Title", pt(1_000_000, 1_000_000), 4_000_000, 0.0, (0.0, 0.0), 1.0, 0);
+            pic
+        };
+        let plain = picture(false, None);
+        assert!(plain.pixels().iter().any(|p| p.blue() > 200 && p.red() == 0));
+        assert!(picture(true, None) == plain && picture(false, Some(0xFFFF00)) == plain);
     }
 }
