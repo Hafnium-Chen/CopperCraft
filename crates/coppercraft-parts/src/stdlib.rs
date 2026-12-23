@@ -221,6 +221,7 @@ fn polarise(fp: &mut Footprint) {
     fp.items.push(crate::item(n, crate::silk(coppercraft_model::geom::pt(x, h), coppercraft_model::geom::pt(x, -h))));
     fp.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { layer, .. } if *layer == Layer::COURTYARD));
     crate::tidy::finish_footprint(fp);
+    crate::label::centre_designator(fp);
 }
 
 /// Chip LEDs in every chip size and five colours.
@@ -275,7 +276,7 @@ fn usb_a_fp() -> (Footprint, Value) {
         it.add(pcb::Kind::Pad(Pad { name: "S1".into(), at: mms(x, -2.71), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: mms(3.0, 3.0), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(2.3), slot: None, plated: true }), net: None }));
     }
     it.rect(-6.6, 1.5, 6.6, -12.5);
-    let fp = it.finish("USB_A_Receptacle_THT_RightAngle", "USB-A receptacle, right angle, through hole; opening at the low Y edge", 2.4);
+    let fp = it.finish("USB_A_Receptacle_THT_RightAngle", "USB-A receptacle, right angle, through hole; opening at the low Y edge");
     (fp, json!({"generator": "usb_a", "params": {"contacts_x": [-3.5, -1.0, 1.0, 3.5], "contact_drill": 0.92, "shell_x": 6.57, "shell_y": -2.71, "shell_drill": 2.3}, "note": "generic outline; check against the chosen receptacle's drawing"}))
 }
 

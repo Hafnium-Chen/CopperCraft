@@ -36,10 +36,11 @@ impl Items {
         self.line((x1, y1), (x0, y1));
         self.line((x0, y1), (x0, y0));
     }
-    pub(crate) fn finish(mut self, name: &str, description: &str, des_y: f64) -> Footprint {
-        self.add(designator(mms(0.0, des_y)));
+    pub(crate) fn finish(mut self, name: &str, description: &str) -> Footprint {
+        self.add(designator());
         let mut f = Footprint { name: name.into(), description: description.into(), items: self.0, bodies: vec![] };
         crate::tidy::finish_footprint(&mut f);
+        crate::label::centre_designator(&mut f);
         f
     }
 }
@@ -254,15 +255,14 @@ pub fn chip(prefix: &str, size_code: &str) -> Option<Part> {
 
 // ---- SMD packages
 
-/// The pin 1 arrow, length and base width, and the radius of the dot used where it does not fit (mm).
-const ARROW: (f64, f64) = (0.275, 0.45);
-const DOT_RADIUS: f64 = 0.2;
+/// The radius of the pin 1 dot (mm), and of the one a part with a body under [`SMALL_BODY`] gets.
+const DOT_RADIUS: (f64, f64) = (0.2, 0.15);
+const SMALL_BODY: f64 = 2.5;
 
-/// Mark pin 1 (the first pad named `1` or `A1`) with a small filled silk triangle pointing at
-/// it, or with a dot where the triangle does not fit. Never a line: a dash reads as part of the
-/// outline. The mark stays off every pad's mask clearance, off the other silk, and outside
-/// `body` `(x0, y0, x1, y1)` so it still shows once the part is soldered. Call it after the pads
-/// and silk lines are in.
+/// Mark pin 1 (the first pad named `1` or `A1`) with a filled round silk dot beside it. Never a
+/// line: a dash reads as part of the outline. The dot stays off every pad's mask clearance, off
+/// the other silk, and outside `body` `(x0, y0, x1, y1)` so it still shows once the part is
+/// soldered. Call it after the pads and silk lines are in.
 pub(crate) fn pin1_marker(it: &mut Items, body: (f64, f64, f64, f64)) {
     let pads: Vec<&Pad> = it.0.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).collect();
     let Some(one) = pads.iter().find(|p| p.name == "1" || p.name == "A1") else { return };
@@ -287,25 +287,21 @@ pub(crate) fn pin1_marker(it: &mut Items, body: (f64, f64, f64, f64)) {
     let (bu, bv) = (far(sx, body.min.x, body.max.x), far(sy, body.min.y, body.max.y));
     let (u, v) = (sx * cx, sy * cy);
     let at = |u: f64, v: f64| mms(sx * u, sy * v);
-    let (len, half) = (ARROW.0, ARROW.1 / 2.0);
+    let r = if body.width().min(body.height()) < mm(SMALL_BODY) { DOT_RADIUS.1 } else { DOT_RADIUS.0 };
     let gap = 0.215;
+    let (out_u, out_v) = ((pu + gap).max(bu + 0.15) + r, (pv + gap).max(bv + 0.15) + r);
     // Above (or below) pad 1, past the side of the body.
-    let beside_body = u.max(bu + half + 0.15);
+    let beside_body = u.max(bu + r + 0.15);
     let steps = || (0..30).map(|k| f64::from(k) * 0.05);
-    let above = |cu: f64, tip: f64| vec![at(cu, tip), at(cu + half, tip + len), at(cu - half, tip + len)];
-    let outside = |tip: f64| vec![at(tip, v), at(tip + len, v + half), at(tip + len, v - half)];
-    let arrows = steps()
+    let circle = |cu: f64, cv: f64| (0..32).map(|k| f64::from(k) * std::f64::consts::TAU / 32.0).map(|a| at(cu + r * a.cos(), cv + r * a.sin())).collect::<Vec<_>>();
+    let mark = steps()
         .take(7)
         .filter(|_| beside_body <= pu)
-        .map(|k| above(beside_body, pv + gap + k))
-        .chain(steps().take(13).map(|k| outside((pu + gap).max(bu + 0.15) + k)))
-        .chain(steps().take(13).map(|k| above(u, (pv + gap).max(bv + 0.15) + k)));
-    let circle = |cu: f64, cv: f64| (0..16).map(|k| f64::from(k) * std::f64::consts::TAU / 16.0).map(|a| at(cu + DOT_RADIUS * a.cos(), cv + DOT_RADIUS * a.sin())).collect::<Vec<_>>();
-    let r = DOT_RADIUS;
-    let dots = steps().flat_map(|k| {
-        [circle((pu + gap).max(bu + 0.15) + r + k, v), circle(u, (pv + gap).max(bv + 0.15) + r + k), circle((pu + gap).max(bu + 0.15) + r + k, (pv + gap).max(bv + 0.15) + r + k)]
-    });
-    let mark = arrows.chain(dots).find(|m| free(m));
+        .map(|k| circle(beside_body, pv + gap + r + k))
+        .chain(steps().take(13).map(|k| circle(out_u + k, v)))
+        .chain(steps().take(13).map(|k| circle(u, out_v + k)))
+        .chain(steps().flat_map(|k| [circle(out_u + k, v), circle(u, out_v + k), circle(out_u + k, out_v + k)]))
+        .find(|m| free(m));
     if let Some(mut outline) = mark {
         // Counter-clockwise, whichever quadrant it was mirrored into.
         if sx * sy < 0.0 {
@@ -341,7 +337,7 @@ pub(crate) fn dual_row(name: &str, description: &str, n: usize, pitch: f64, x: f
     it.line((-body.0 / 2.0, ty), (body.0 / 2.0, ty));
     it.line((-body.0 / 2.0, -ty), (body.0 / 2.0, -ty));
     pin1_marker(&mut it, (-body.0 / 2.0, -body.1 / 2.0, body.0 / 2.0, body.1 / 2.0));
-    it.finish(name, description, ty + 0.9)
+    it.finish(name, description)
 }
 
 /// SOIC with 1.27 mm pitch and a 3.9 mm wide body, 8 to 16 pins.
@@ -399,7 +395,7 @@ pub fn pin_header(rows: usize, cols: usize) -> Part {
     };
     let id = format!("HDR-{rows}x{cols:02}-2.54");
     let desc = format!("Pin header, {rows}x{cols}, 2.54 mm");
-    part(&id, "J", &desc, "", symbol, it.finish(&format!("PinHeader_{rows}x{cols:02}_P2.54mm"), "", top + 0.9))
+    part(&id, "J", &desc, "", symbol, it.finish(&format!("PinHeader_{rows}x{cols:02}_P2.54mm"), ""))
 }
 
 /// JST PH series S-B-PH-K, 2.0 mm pitch through hole, side entry.
@@ -428,7 +424,7 @@ pub fn jst_ph(pins: usize) -> Part {
         &format!("JST PH, {pins} pins, 2.0 mm pitch, THT side entry, S{pins}B-PH-K"),
         "",
         ic_symbol(&list),
-        it.finish(&format!("JST_PH_S{pins}B-PH-K_1x{pins:02}_P2.00mm_Horizontal"), "", 3.0),
+        it.finish(&format!("JST_PH_S{pins}B-PH-K_1x{pins:02}_P2.00mm_Horizontal"), ""),
     )
 }
 
@@ -440,7 +436,7 @@ pub fn tactile_switch_6mm() -> Part {
     }
     it.rect(-3.0, 3.0, 3.0, -3.0);
     pin1_marker(&mut it, (-3.0, -3.0, 3.0, 3.0));
-    part("SW-TACT-6MM", "SW", "Tactile switch, 6 x 6 mm, through hole, 4 pins", "", switch_symbol(), it.finish("SW_Push_6mm", "", 4.0))
+    part("SW-TACT-6MM", "SW", "Tactile switch, 6 x 6 mm, through hole, 4 pins", "", switch_symbol(), it.finish("SW_Push_6mm", ""))
 }
 
 /// 3.2 x 2.5 mm 4-pad SMD crystal. Pins 1 and 3 are the crystal, 2 and 4 ground.
