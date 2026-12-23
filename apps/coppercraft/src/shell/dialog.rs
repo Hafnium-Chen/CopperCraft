@@ -9,6 +9,7 @@
 //! and each one is noted in a per-thread log (`take_log`) so tests can see what a command asked.
 //! The builders mirror rfd's, so a call site only swaps `rfd::FileDialog` for `dialog::FileDialog`.
 
+use super::popout;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -212,17 +213,104 @@ impl Size {
 /// A dialog window of a standard size class. Every dialog is built with this (a test checks), so
 /// size, centring and resizing are the same everywhere. Dialogs sit on the Foreground layer, so the
 /// canvas's floating Active Bar (also Foreground, but older) never paints over one.
-pub fn window<'a>(ctx: &egui::Context, title: impl Into<egui::WidgetText>, size: Size) -> egui::Window<'a> {
+pub fn window<'a>(ctx: &egui::Context, title: impl Into<String>, size: Size) -> Window<'a> {
+    let title = title.into();
     let s = size.of(ctx);
-    egui::Window::new(title)
+    let id = egui::Id::unique(title.as_str());
+    let window = egui::Window::new(title.as_str())
         .order(egui::Order::Foreground)
         .fade_in(false)
         .collapsible(false)
         .resizable(true)
         .default_size(s)
         .min_size(s * 0.5)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
+        .pivot(egui::Align2::CENTER_CENTER);
+    Window { id, title, window, open: None }
+}
+
+/// The builder [`window`] gives: egui's window, which opens in the middle and can leave the main
+/// window (shell/popout.rs): dragged past its edge or by the button in the title bar.
+#[must_use = "nothing is drawn until show"]
+pub struct Window<'a> {
+    id: egui::Id,
+    title: String,
+    window: egui::Window<'a>,
+    open: Option<&'a mut bool>,
+}
+
+impl<'a> Window<'a> {
+    pub fn id(mut self, id: egui::Id) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Give it a close button, which clears `open`.
+    pub fn open(mut self, open: &'a mut bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    /// Set anything else on egui's window.
+    pub fn with(mut self, set: impl FnOnce(egui::Window<'a>) -> egui::Window<'a>) -> Self {
+        self.window = set(self.window);
+        self
+    }
+
+    /// Draw it. Gives its place in the main window, if it is there.
+    pub fn show(self, ctx: &egui::Context, mut content: impl FnMut(&mut egui::Ui)) -> Option<egui::Rect> {
+        let Self { id, title, window, mut open } = self;
+        if let Some(out) = popout::kept(ctx, id) {
+            let mut back = false;
+            let closed = popout::window(ctx, id, &title, out, true, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::hover());
+                    back |= popout::button(ui, id, egui::Rect::from_min_max(row.right_top() - egui::vec2(24.0, 0.0), row.max), true);
+                    content(ui);
+                });
+            });
+            match &mut open {
+                Some(open) if closed => **open = false,
+                _ if closed || back => popout::keep(ctx, id, None),
+                _ => {}
+            }
+            return None;
+        }
+        let bar = id.with("__title_click");
+        let window = match open {
+            Some(open) => window.open(open),
+            None => window,
+        };
+        let mut leave = false;
+        let shown = centred(ctx, id, window.id(id)).show(ctx, |ui| {
+            if let Some(bar) = ctx.read_response(bar).filter(|_| popout::possible(ctx)) {
+                leave = popout::button(ui, id, egui::Rect::from_center_size(bar.rect.right_center() - egui::vec2(14.0, 0.0), egui::Vec2::splat(22.0)), false);
+            }
+            content(ui);
+        })?;
+        let rect = shown.response.rect;
+        leave_main(ctx, id, bar, rect, leave);
+        Some(rect)
+    }
+}
+
+/// Move a dialog at `rect` to its own window when `leave`, or when its `handle` is dragged out.
+fn leave_main(ctx: &egui::Context, id: egui::Id, handle: egui::Id, rect: egui::Rect, leave: bool) {
+    let out = if leave { Some(popout::Out::over(ctx, rect)) } else { ctx.read_response(handle).and_then(|h| popout::dragged_out(ctx, &h, rect.size())) };
+    if out.is_some() {
+        popout::keep(ctx, id, out);
+        ctx.request_repaint();
+    }
+}
+
+/// Put a dialog that is opening in the middle of the main window; it grows about its middle after
+/// that. egui by itself opens it where it last was, also in an earlier session or on a larger
+/// screen, so a dialog once left in a corner kept opening there.
+fn centred<'a>(ctx: &egui::Context, id: egui::Id, window: egui::Window<'a>) -> egui::Window<'a> {
+    if ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id))) {
+        return window;
+    }
+    // A window that only its title bar moves would ignore the position it is given here.
+    window.drag_area(egui::WindowDrag::Anywhere).current_pos(ctx.content_rect().center())
 }
 
 /// A modal (backdrop and centred frame). Like [`window`] it appears at full opacity from its
@@ -273,26 +361,48 @@ pub struct Shown {
 
 const UNSHOWN: Shown = Shown { close: false, enter: false, rect: egui::Rect::NOTHING };
 
+/// Where a [`Popup`] is drawn, and whether its button to leave or go back was pressed.
+enum Place<'a> {
+    Modal,
+    Main(&'a mut bool),
+    Out(&'a mut bool),
+}
+
 impl Popup<'_> {
     /// A window: what is behind it stays usable.
-    pub fn show(&self, ctx: &egui::Context, content: impl FnMut(&mut egui::Ui, Part)) -> Shown {
+    pub fn show(&self, ctx: &egui::Context, mut content: impl FnMut(&mut egui::Ui, Part)) -> Shown {
         let s = self.size.of(ctx);
         let id = egui::Id::unique(("popup", self.id));
+        if let Some(out) = popout::kept(ctx, id) {
+            let (mut shown, mut back) = (UNSHOWN, false);
+            let closed = popout::window(ctx, id, self.title, out, true, |ui| {
+                let keys = Keys::read(ui.ctx());
+                let fill = egui::Frame::NONE.fill(solidcraft_theme::Tokens::get().dialog_bg);
+                shown.close |= egui::CentralPanel::default().frame(fill).show(ui, |ui| self.contents(ui, s, Place::Out(&mut back), &mut content)).inner;
+                keys.apply(ui.ctx(), &mut shown);
+            });
+            shown.close |= closed;
+            if back {
+                popout::keep(ctx, id, None);
+            }
+            return shown;
+        }
+        let mut leave = false;
         let mut window = egui::Window::new(self.title)
             .id(id)
             .order(egui::Order::Foreground)
             .fade_in(false)
             .title_bar(false)
             .frame(frame())
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center());
+            .pivot(egui::Align2::CENTER_CENTER);
         window = match self.size {
             Size::Small => window.resizable(false),
             _ => window.resizable(true).default_size(s).min_size(s * 0.5).max_size(ctx.content_rect().size()),
         };
         // Read before the body: a drop-down it holds takes Esc for itself.
         let keys = Keys::read(ctx);
-        let Some(r) = window.show(ctx, |ui| self.contents(ui, s, content)) else { return UNSHOWN };
+        let Some(r) = centred(ctx, id, window).show(ctx, |ui| self.contents(ui, s, Place::Main(&mut leave), content)) else { return UNSHOWN };
+        leave_main(ctx, id, id.with("move"), r.response.rect, leave);
         let mut shown = Shown { close: r.inner.unwrap_or(false), enter: false, rect: r.response.rect };
         if ctx.memory(|m| m.allows_interaction(r.response.layer_id)) {
             keys.apply(ctx, &mut shown);
@@ -319,7 +429,7 @@ impl Popup<'_> {
             if self.size != Size::Small {
                 ui.set_height(s.y);
             }
-            self.contents(ui, s, content)
+            self.contents(ui, s, Place::Modal, content)
         });
         let mut shown = Shown { close: r.inner || (beside_closes && r.backdrop_response.clicked()), enter: false, rect: r.response.rect };
         if r.is_top_modal {
@@ -329,9 +439,9 @@ impl Popup<'_> {
     }
 
     /// Draws all three parts; true when the close button was pressed.
-    fn contents(&self, ui: &mut egui::Ui, size: egui::Vec2, mut content: impl FnMut(&mut egui::Ui, Part)) -> bool {
+    fn contents(&self, ui: &mut egui::Ui, size: egui::Vec2, place: Place<'_>, mut content: impl FnMut(&mut egui::Ui, Part)) -> bool {
         let t = solidcraft_theme::Tokens::get();
-        let fit = self.size == Size::Small;
+        let fit = self.size == Size::Small && !matches!(place, Place::Out(_));
         if fit {
             ui.set_width(size.x);
         }
@@ -345,6 +455,15 @@ impl Popup<'_> {
         ui.painter().hline(head.x_range(), head.bottom(), egui::Stroke::new(1.0, t.dialog_rule));
         let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
         let close = bar.add(egui::Button::new(egui::RichText::new("\u{d7}").size(20.0).color(t.text_dim)).frame(false).min_size(egui::vec2(28.0, 28.0))).on_hover_text("Close (Esc)").clicked();
+        let (out, moved) = match place {
+            Place::Out(moved) => (true, Some(moved)),
+            Place::Main(moved) if popout::possible(bar.ctx()) => (false, Some(moved)),
+            _ => (false, None),
+        };
+        if let Some(moved) = moved {
+            let (rect, _) = bar.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+            *moved |= popout::button(&mut bar, egui::Id::unique(("popup", self.id)), rect, out);
+        }
         bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 12.0;
@@ -583,6 +702,58 @@ mod size_tests {
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() }, |_| {});
         out.textures_delta.clear();
         assert_eq!(Size::Large.of(&ctx), egui::vec2(720.0, 540.0));
+    }
+
+    /// A dialog opens in the middle each time: not where an earlier session left it, and still in
+    /// the middle when its content makes it grow. Once pressed it stays where the user puts it.
+    #[test]
+    fn dialogs_open_centred_whatever_egui_remembers() {
+        use egui::{Event, Pos2, Rect, pos2, vec2};
+        const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 1000.0));
+        let id = egui::Id::unique("centre_test");
+        let frame = |ctx: &egui::Context, body: egui::Vec2, events: Vec<Event>| {
+            let mut rect = Rect::NOTHING;
+            let input = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = super::window(ui.ctx(), "Rules", super::Size::Large).id(id).show(ui.ctx(), |ui| ui.set_min_size(body));
+                rect = r.unwrap();
+            });
+            out.textures_delta.clear();
+            rect
+        };
+        let middle = |r: Rect| (r.center() - SCREEN.center()).length() < 2.0;
+        let small = vec2(300.0, 200.0);
+        let ctx = egui::Context::default();
+        // What a restart restores: a place, and no size.
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), ..Default::default() }, |ui| {
+            let old = egui::Window::new("old").id(id).order(egui::Order::Foreground).current_pos(pos2(20.0, 20.0));
+            old.show(ui.ctx(), |ui| ui.label("x"));
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        for _ in 0..3 {
+            let r = frame(&ctx, small, vec![]);
+            assert!(middle(r), "opened at {r:?}");
+        }
+        let grown = vec2(1200.0, 800.0);
+        let r = (0..3).map(|_| frame(&ctx, grown, vec![])).last().unwrap();
+        assert!(middle(r) && r.width() >= 1200.0, "grew to {r:?}");
+
+        let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let title = r.center_top() + vec2(0.0, 12.0);
+        frame(&ctx, grown, vec![Event::PointerMoved(title)]);
+        frame(&ctx, grown, vec![button(title, true)]);
+        let to = title + vec2(-150.0, 60.0);
+        frame(&ctx, grown, vec![Event::PointerMoved(to)]);
+        frame(&ctx, grown, vec![button(to, false)]);
+        let moved = frame(&ctx, grown, vec![]);
+        assert!((moved.min - r.min - vec2(-150.0, 60.0)).length() < 2.0, "dragged from {r:?} to {moved:?}");
+        // Closed and opened again: the middle.
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), ..Default::default() }, |_| {});
+        out.textures_delta.clear();
+        let r = (0..3).map(|_| frame(&ctx, grown, vec![])).last().unwrap();
+        assert!(middle(r), "opened again at {r:?}");
     }
 
     fn frame_with(ctx: &egui::Context, events: Vec<egui::Event>, popup: &super::Popup, modal: bool) -> (super::Shown, Vec<super::Part>) {

@@ -719,10 +719,10 @@ impl Shell {
             ui.add_space(t.space_8);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ok |= primary(ui, "Create", vec2(80.0, 0.0)).clicked();
-                cancel = ui.button("Cancel").clicked();
+                cancel |= ui.button("Cancel").clicked();
             });
+            cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
         });
-        cancel |= ctx.input(|i| i.key_pressed(egui::Key::Escape));
         state(|s| s.naming = (!ok && !cancel && open).then(|| name.clone()));
         if ok && let Some(v) = self.engine("template.outjob.custom", json!({"name": name})) {
             self.opened_template(&v);

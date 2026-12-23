@@ -212,7 +212,7 @@ impl Shell {
         }
         let (mut open, mut validate, mut execute, mut close, mut annotate) = (true, false, false, false, false);
         let e = &self.eco;
-        super::dialog::window(ctx, "Engineering Change Order", super::dialog::Size::Large).max_size(super::dialog::Size::Large.of(ctx)).id(egui::Id::unique("eco")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Engineering Change Order", super::dialog::Size::Large).with(|w| w.max_size(super::dialog::Size::Large.of(ctx))).id(egui::Id::unique("eco")).open(&mut open).show(ctx, |ui| {
             // The buttons, the error line and its Annotate button sit in a bottom panel and the
             // table fills the central panel above them. Panels take exactly the space the window
             // gives, so the dialog keeps its size class whether it lists two changes or two
