@@ -180,7 +180,7 @@ fn what_is_not_built_is_under_coming_soon() {
 fn the_board_says_what_is_on_it() {
     let mut s = board();
     let shown = words(&mut s);
-    for text in ["Nothing selected", "Report", "Size", "Layers", "Parts", "Selection Filter", "All off", "Tracks", "Snap to grid", "Snap within", "Objects to snap to", "Grid Manager", "Default Font"] {
+    for text in ["Nothing selected", "Report", "Size", "Layers", "Parts", "Selection Filter", "All on", "Tracks", "Snap to grid", "Snap within", "Objects to snap to", "Grid Manager", "Default Font"] {
         assert!(has(&shown, text), "{text} is missing");
     }
 }
