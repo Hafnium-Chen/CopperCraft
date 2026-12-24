@@ -5,7 +5,7 @@ use coppercraft_model::geom::{Coord, Point, Rect, mm, pt};
 use coppercraft_model::pcb::{self, Footprint, Item, Layer, Pad, PadShape};
 
 /// Solder mask opens this much around a pad by default.
-pub const MASK_EXPANSION: Coord = 50_000;
+pub const MASK_EXPANSION: Coord = coppercraft_model::expansion::MASK_GROWTH;
 /// Silk keeps this far from the mask opening (pad plus [`MASK_EXPANSION`]): the 0.15 mm
 /// SilkToSolderMaskClearance in every new board's starter rules, plus 2 um for rounding.
 pub const SILK_TO_MASK: Coord = 152_000;

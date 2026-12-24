@@ -167,8 +167,6 @@ fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footp
             super::part_3d::keep_models(&mut fp, &c.footprint);
             warning = warning.map(|w: String| w.replace("the board shows a generated body", "the model already on the board is kept").replace("the board goes without it", "the model already on the board is kept"));
         }
-        // A new footprint has none of the original's records: the component is new.
-        c.origin = None;
         replace_footprint(c, fp);
     }
     if let Some(d) = new {

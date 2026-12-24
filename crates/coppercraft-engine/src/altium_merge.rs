@@ -289,8 +289,29 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result
         coppercraft_connect::variants::load(p);
         p.boards.iter_mut().for_each(|b| one_net_a_name(b));
     }
+    // A document made here that came back in Altium's files is one of theirs from now on.
+    for (i, j) in sheet_pairs(&ours, &theirs) {
+        if ours.sheets[i].imported == 0 {
+            ours.sheets[i].imported = theirs.sheets[j].imported;
+        }
+    }
+    for (i, j) in board_pairs(&ours, &theirs) {
+        if ours.boards[i].imported == 0 {
+            ours.boards[i].imported = theirs.boards[j].imported;
+        }
+    }
     let mut next = ours.next_id.max(1);
-    each_id(&mut ours, &mut |i| next = next.max(i.0 + 1));
+    let mut uses: HashMap<Id, usize> = HashMap::new();
+    each_id(&mut ours, &mut |i| {
+        next = next.max(i.0 + 1);
+        *uses.entry(*i).or_default() += 1;
+    });
+    // A footprint from a library has the ids it has there, which other objects can have too.
+    for i in ours.boards.iter_mut().flat_map(|b| b.components.iter_mut()).flat_map(|c| c.footprint.items.iter_mut()) {
+        if uses[&i.id] > 1 {
+            (i.id, next) = (Id(next), next + 1);
+        }
+    }
     let mut ids = same_ids(&ours, &base, true);
     renumber(&mut base, &mut ids, &mut next);
     let mut ids = same_ids(&base, &theirs, false);
