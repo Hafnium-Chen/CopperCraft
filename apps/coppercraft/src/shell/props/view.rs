@@ -9,8 +9,9 @@ use coppercraft_engine::Sel;
 use coppercraft_engine::commands::NetInfo;
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Shared, sch};
-use egui::{RichText, Ui, vec2};
+use egui::{Ui, vec2};
 use serde_json::{Value, json};
+use solidcraft_theme::Tokens;
 use std::hash::{Hash, Hasher};
 
 /// The command that sets the rows of a [`Group`].
@@ -253,10 +254,7 @@ impl Shell {
     fn view_extra(&mut self, ui: &mut Ui, v: &View) {
         match &v.extra {
             Extra::Net { board, name, about } => rows::section(ui, |ui| {
-                ui.horizontal(|ui| {
-                    rows::heading(ui, "Whole net");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(about).size(14.0)));
-                });
+                rows::say(ui, "Whole net", "Its copper from end to end, and its pads", about, Tokens::get().text);
                 ui.horizontal_wrapped(|ui| {
                     if rows::button(ui, "Select whole net", 14.0).on_hover_text("Select every track, via, pad and polygon on the net").clicked() {
                         self.engine("pcb.select.net", json!({"board": board, "net": name}));
@@ -277,9 +275,13 @@ impl Shell {
                 let all = egui::Id::unique("prop-pads-all");
                 let every = ui.data(|d| d.get_temp::<bool>(all)).unwrap_or(false);
                 let more = format!("Show all {}", pads.len());
-                let link = (pads.len() > 3).then_some(if every { "Show fewer" } else { &more });
-                if !pads.is_empty() && fold(ui, ("pads", "Pads"), (&pads.len().to_string(), dim()), true, link, |ui| table(ui, "prop-pads", &["Pad", "Net"], pads.iter().take(if every { usize::MAX } else { 3 }))) {
-                    ui.data_mut(|d| d.insert_temp(all, !every));
+                if !pads.is_empty() {
+                    fold(ui, ("pads", "Pads"), (&pads.len().to_string(), dim()), true, None, |ui| {
+                        table(ui, "prop-pads", &["Pad", "Net"], pads.iter().take(if every { usize::MAX } else { 3 }));
+                        if pads.len() > 3 && rows::link(ui, if every { "Show fewer" } else { &more }) {
+                            ui.data_mut(|d| d.insert_temp(all, !every));
+                        }
+                    });
                 }
                 if !params.is_empty() {
                     fold(ui, ("params", "Parameters"), (&params.len().to_string(), dim()), false, None, |ui| {

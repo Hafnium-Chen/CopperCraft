@@ -5,11 +5,15 @@
 use egui::{Align2, Color32, CursorIcon, FontId, Id, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Role as WidgetType, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
+use super::eco::view::bold;
+
 /// The gap from the panel's edge to its contents.
 const PAD: f32 = 16.0;
 const LABEL: f32 = 84.0;
 const GAP: f32 = 10.0;
 const CONTROL: f32 = 34.0;
+/// A row that only says something is lower than one with a box.
+const SAID: f32 = 28.0;
 const FOLD: f32 = 44.0;
 /// Under this width a label goes above its control instead of beside it.
 const NARROW: f32 = 210.0;
@@ -73,7 +77,7 @@ fn header_with(ui: &mut Ui, title: &str, under: &str, beside: f32, action: Optio
     let words = |ui: &mut Ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.add(egui::Label::new(RichText::new(title).size(20.0).strong()).truncate());
+            ui.add(egui::Label::new(RichText::new(title).font(bold(ui, 20.0)).strong()).truncate());
             ui.add(egui::Label::new(dim(under, 13.0)).truncate());
         });
     };
@@ -99,16 +103,16 @@ fn header_with(ui: &mut Ui, title: &str, under: &str, beside: f32, action: Optio
     clicked
 }
 
-/// A bin in an edged square.
+/// A bin, edged while the pointer is on it.
 fn bin(ui: &mut Ui, tip: &str) -> bool {
     let t = Tokens::get();
     let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
     let lit = r.hovered() || r.has_focus();
-    let c = if lit { t.error } else { t.text };
-    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, if lit { t.error } else { t.control_border }), StrokeKind::Inside);
+    let c = if lit { t.error } else { t.text_dim };
+    ui.painter().rect_stroke(rect, 6.0, if lit { Stroke::new(1.0, t.error) } else { Stroke::NONE }, StrokeKind::Inside);
     let line = |points: &[(f32, f32)]| {
-        ui.painter().line(points.iter().map(|(x, y)| rect.center() + vec2(*x, *y)).collect(), Stroke::new(1.4, c));
+        ui.painter().line(points.iter().map(|(x, y)| rect.center() + vec2(*x, *y) * 0.85).collect(), Stroke::new(1.2, c));
     };
     line(&[(-6.5, -4.5), (6.5, -4.5)]);
     line(&[(-2.5, -4.5), (-2.5, -7.0), (2.5, -7.0), (2.5, -4.5)]);
@@ -160,11 +164,20 @@ pub fn note(ui: &mut Ui, text: &str) {
 
 /// A small heading inside a section.
 pub fn heading(ui: &mut Ui, text: &str) {
-    ui.label(dim(text, 14.0).strong());
+    ui.label(dim(text, 14.0).font(bold(ui, 14.0)));
 }
 
 /// A label and its control. The control gets what is left of the width.
 pub fn row<R>(ui: &mut Ui, label: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    row_in(ui, CONTROL, label, tip, add)
+}
+
+/// A label and a value that cannot be changed here.
+pub fn say(ui: &mut Ui, label: &str, tip: &str, text: &str, colour: Color32) -> Response {
+    row_in(ui, SAID, label, tip, |ui| ui.add(egui::Label::new(RichText::new(text).size(14.0).color(colour)).truncate()))
+}
+
+fn row_in<R>(ui: &mut Ui, height: f32, label: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let hover = |r: Response| if tip.is_empty() { r } else { r.on_hover_text(tip) };
     if ui.available_width() < NARROW {
         return ui
@@ -176,7 +189,7 @@ pub fn row<R>(ui: &mut Ui, label: &str, tip: &str, add: impl FnOnce(&mut Ui) -> 
             .inner;
     }
     ui.horizontal(|ui| {
-        let (rect, r) = ui.allocate_exact_size(vec2(LABEL, CONTROL), Sense::hover());
+        let (rect, r) = ui.allocate_exact_size(vec2(LABEL, height), Sense::hover());
         write(ui, rect, rect.left(), label, 14.0, Tokens::get().text_dim, LABEL);
         hover(r);
         add(ui)
@@ -190,9 +203,9 @@ pub fn chevron(ui: &Ui, at: egui::Pos2, open: bool, colour: Color32) {
     ui.painter().line(points.iter().map(|v| at + *v).collect(), Stroke::new(1.5, colour));
 }
 
-/// A line of the panel that opens and closes, with a summary at the right while it is closed.
+/// A line of the panel that opens and closes, with a summary at the right.
 pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: bool) -> Response {
-    fold_in(ui, title, (summary, Tokens::get().text_dim), open)
+    fold_in(ui, title, (if open { "" } else { summary }, Tokens::get().text_dim), open)
 }
 
 /// A [`fold`] whose summary has a colour of its own, such as a warning's.
@@ -209,11 +222,18 @@ pub fn fold_in(ui: &mut Ui, title: &str, (summary, colour): (&str, Color32), ope
     let left = rect.left() + 22.0;
     let end = left + name.size().x + GAP;
     ui.painter().galley(pos2(left, rect.center().y - name.size().y / 2.0), name, t.text);
-    if !open && rect.right() - end > 24.0 {
+    if rect.right() - end > 24.0 {
         let galley = elided(ui, summary, 13.0, colour, rect.right() - end);
         ui.painter().galley(pos2(rect.right() - galley.size().x, rect.center().y - galley.size().y / 2.0), galley, colour);
     }
     r.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A few words that do something, under the rows they are about. True when clicked.
+pub fn link(ui: &mut Ui, text: &str) -> bool {
+    let r = ui.add(egui::Label::new(RichText::new(text).size(13.0).color(Tokens::get().accent)).sense(Sense::click()));
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, text));
+    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 /// An action at the right of an open [`fold`]. True when it was clicked.

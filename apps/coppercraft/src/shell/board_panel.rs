@@ -11,7 +11,7 @@ use super::{Shell, font_pick, prefs, sel_filter};
 use coppercraft_drc::Rat;
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb::{self, Kind};
-use egui::{RichText, Ui};
+use egui::Ui;
 use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 use std::collections::HashMap;
@@ -64,9 +64,11 @@ fn some_of(f: u16, n: usize) -> String {
     }
 }
 
-/// The link that turns a whole filter on, or off when it is on.
-fn all_link(f: u16, all: u16) -> (&'static str, u16) {
-    if f == all { ("All off", 0) } else { ("All on", all) }
+/// The link of a filter, as Altium's "All - On": it turns every kind on, or off when they all are.
+const ALL_ON: &str = "All on";
+
+fn all_or_none(f: u16, all: u16) -> u16 {
+    if f == all { 0 } else { all }
 }
 
 impl Shell {
@@ -92,23 +94,21 @@ impl Shell {
         rows::body(ui, |ui| {
             self.bp_board(ui, bi);
             let f = FILTER.load(Relaxed);
-            let (link, all) = all_link(f, ALL);
-            if fold(ui, ("bp-filter", "Selection Filter"), (&some_of(f, OBJECTS.len()), dim()), true, Some(link), |ui| {
+            if fold(ui, ("bp-filter", "Selection Filter"), (&some_of(f, OBJECTS.len()), dim()), true, Some(ALL_ON), |ui| {
                 if let Some(f) = sel_filter::chips(ui, OBJECTS.into_iter().enumerate(), "Whether clicks and box selection pick", f) {
                     FILTER.store(f, Relaxed);
                 }
             }) {
-                FILTER.store(all, Relaxed);
+                FILTER.store(all_or_none(f, ALL), Relaxed);
             }
             fold(ui, ("bp-snap", "Snap Options"), ("", dim()), true, None, |ui| self.bp_snap(ui));
             let f = KINDS.load(Relaxed);
-            let (link, all) = all_link(f, ALL_KINDS);
-            if fold(ui, ("bp-kinds", "Objects to snap to"), (&some_of(f, SNAP_KINDS.len()), dim()), false, Some(link), |ui| {
+            if fold(ui, ("bp-kinds", "Objects to snap to"), (&some_of(f, SNAP_KINDS.len()), dim()), false, Some(ALL_ON), |ui| {
                 if let Some(f) = sel_filter::chips(ui, SNAP_KINDS.into_iter().enumerate(), "Whether Snap to objects snaps to", f) {
                     KINDS.store(f, Relaxed);
                 }
             }) {
-                KINDS.store(all, Relaxed);
+                KINDS.store(all_or_none(f, ALL_KINDS), Relaxed);
             }
             fold(ui, ("bp-grids", "Grid Manager"), (&prefs::grid_label(prefs::board_grid()), dim()), false, None, |ui| self.bp_grids(ui, bi));
             self.bp_font(ui, bi);
@@ -127,7 +127,7 @@ impl Shell {
         let (size, nets, routed) = (f.size.clone(), f.nets, f.routed);
         let t = Tokens::get();
         rows::section(ui, |ui| {
-            let mut say = |label: &str, tip: &str, text: String, colour| rows::row(ui, label, tip, |ui| ui.label(RichText::new(text).size(14.0).color(colour)));
+            let mut say = |label: &str, tip: &str, text: String, colour| rows::say(ui, label, tip, &text, colour);
             say("Size", "Board Size", size, t.text);
             say("Layers", "Copper layers", layers.to_string(), t.text);
             say("Parts", "Components", parts.to_string(), t.text);
@@ -219,6 +219,6 @@ mod tests {
     #[test]
     fn the_filter_in_words() {
         assert_eq!((some_of(ALL, OBJECTS.len()), some_of(0, 9), some_of(0b101, 9)), ("All".into(), "None".into(), "2 of 9".into()));
-        assert_eq!((all_link(ALL, ALL), all_link(1, ALL)), (("All off", 0), ("All on", ALL)));
+        assert_eq!((all_or_none(ALL, ALL), all_or_none(1, ALL)), (0, ALL));
     }
 }

@@ -125,7 +125,7 @@ impl Shell {
                 GRID => ("Grid", grid_text(symbol).into(), dim),
                 _ => ("Coming soon", soon_count(kind).to_string(), dim),
             };
-            if rows::fold_in(ui, title, (&summary, colour), open[i]).clicked() {
+            if rows::fold_in(ui, title, (if open[i] { "" } else { &summary }, colour), open[i]).clicked() {
                 open[i] = !open[i];
                 ui.ctx().request_repaint();
             }

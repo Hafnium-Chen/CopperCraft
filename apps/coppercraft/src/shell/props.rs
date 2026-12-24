@@ -208,6 +208,7 @@ fn short(label: &str) -> &str {
         "Stroke Width" => "Stroke",
         "Harness Type" => "Harness",
         "Connect Style" => "Connect",
+        "Remove necks" => "Necks under",
         l => l,
     }
 }
@@ -346,10 +347,10 @@ impl Look<'_> {
             }
             Ed::Trust => {
                 let (name, colour, tip) = trust_badge(Some(&f.now));
-                rows::row(ui, label, "", |ui| ui.label(RichText::new(if name == "Unverified" { "Not verified" } else { name }).size(14.0).strong().color(colour)).on_hover_text(tip));
+                rows::say(ui, label, "", if name == "Unverified" { "Not verified" } else { name }, colour).on_hover_text(tip);
             }
             Ed::Info => {
-                rows::row(ui, label, tip, |ui| ui.add(egui::Label::new(RichText::new(&f.now).size(14.0)).truncate()));
+                rows::say(ui, label, tip, &f.now, Tokens::get().text);
             }
         }
     }
@@ -396,7 +397,7 @@ fn hint(prop: &str) -> &'static str {
 pub fn fold(ui: &mut Ui, (key, title): (&str, &str), summary: (&str, Color32), open: bool, link: Option<&str>, add: impl FnOnce(&mut Ui)) -> bool {
     let id = Id::unique(("prop-fold", key));
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(open);
-    let r = rows::fold_in(ui, title, summary, open);
+    let r = rows::fold_in(ui, title, if open && link.is_some() { ("", summary.1) } else { summary }, open);
     let linked = open && link.is_some_and(|text| rows::fold_link(ui, &r, text));
     if !linked && r.clicked() {
         ui.data_mut(|d| d.insert_temp(id, !open));
