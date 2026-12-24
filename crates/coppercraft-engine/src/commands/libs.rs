@@ -888,6 +888,43 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// A project from someone else names its libraries, and these names become folders and git arguments.
+    #[test]
+    fn a_library_a_project_names_oddly_is_neither_read_nor_fetched() {
+        let (root, _) = remote("odd-pin");
+        let mut s = crate::session();
+        s.cache = root.join("cache/deep");
+        s.run("library.add", json!({"name": "team", "url": root.join("team.git"), "path": "parts.cclib"})).unwrap();
+        let good = s.project.libraries[0].clone();
+        std::fs::create_dir(root.join("private")).unwrap();
+        std::fs::copy(s.cache.join("team/parts.cclib"), root.join("private/parts.cclib")).unwrap();
+        let private = root.join("private").to_string_lossy().to_string();
+        let odd = [
+            LibraryPin { name: "../../private".into(), ..good.clone() },
+            LibraryPin { name: private.clone(), ..good.clone() },
+            LibraryPin { path: "../../../private/parts.cclib".into(), ..good.clone() },
+            LibraryPin { path: private, ..good.clone() },
+            LibraryPin { rev: format!("--output={}/written", root.display()), ..good.clone() },
+            LibraryPin { rev: "a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".into(), ..good.clone() },
+        ];
+        let files = || std::fs::read_dir(&root).unwrap().map(|f| f.unwrap().file_name()).collect::<BTreeSet<_>>();
+        let before = files();
+        for pin in odd {
+            s.project.libraries = vec![pin.clone()];
+            s.load_project_parts();
+            assert!(pin.rev != good.rev || s.library.get("TEAM-R1").is_none(), "read from outside the cache: {pin:?}");
+            for command in ["library.update", "library.commit"] {
+                let e = s.run(command, json!({"name": pin.name})).unwrap_err().to_string();
+                assert!(e.contains("cannot be used") && e.contains("library.remove") && e.contains("library.add"), "{command} {pin:?}: {e}");
+            }
+            assert!(pin.rev != good.rev || s.run("library.update_from", json!({"library": pin.name})).is_err(), "{pin:?}");
+            assert_eq!(files(), before, "{pin:?}");
+            // The way out that the refusal names.
+            s.run("library.remove", json!({"name": pin.name})).unwrap();
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[cfg(unix)]
     #[test]
     fn creating_a_part_cannot_follow_a_link_outside_the_pinned_folder() {
