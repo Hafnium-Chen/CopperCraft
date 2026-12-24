@@ -93,9 +93,10 @@ impl Index {
     }
 
     /// Whether the schematic part with the designator of board part `c` is another part that took
-    /// its name: Altium gave both a unique id, and they differ.
+    /// its name: Altium gave both a unique id, and they differ. (`@Lite` after the id marks the
+    /// part a variant fits in its place.)
     pub fn is_another(&self, c: &pcb::Component) -> bool {
-        c.part.is_empty() && c.unique_id.starts_with('\\') && !self.is_shared(&c.designator) && self.units.get(&c.designator).is_some_and(|u| u.len() == 1) && self.altium.get(&c.designator).is_some_and(|u| c.unique_id.rsplit('\\').next() != Some(u))
+        c.part.is_empty() && c.unique_id.starts_with('\\') && !self.is_shared(&c.designator) && self.units.get(&c.designator).is_some_and(|u| u.len() == 1) && self.altium.get(&c.designator).is_some_and(|u| c.unique_id.rsplit('\\').next().and_then(|id| id.split('@').next()) != Some(u))
     }
 
     /// Whether two different parts have this designator, so it does not say which is meant.

@@ -15,6 +15,7 @@ mod altium_public_library;
 mod altium_usb_hub;
 mod altium_writeback_warnings;
 mod blind_drill;
+mod board_matches;
 mod board_planning;
 mod body_clearance;
 mod bom_rows;
