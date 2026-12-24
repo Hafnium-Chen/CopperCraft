@@ -958,7 +958,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
                 }
             },
         };
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) }.into());
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
         let pours = pour::touch(b, coppercraft_pour::stale(b), refill)?;
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });

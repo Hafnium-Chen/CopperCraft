@@ -7,7 +7,7 @@ use coppercraft_model::geom::{Arc, BoardPlacement, Coord, Placement, Point, Poly
 use coppercraft_model::pcb::*;
 use coppercraft_model::{Id, Param, Project};
 
-fn nm(v: i32) -> Coord {
+pub(crate) fn nm(v: i32) -> Coord {
     ap::units_to_nm(v)
 }
 
@@ -188,7 +188,7 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
         size: top.1,
         bottom: (layer == Layer::MultiLayer && bot != (shape(a.top_shape(), &[], 0), top.1)).then_some(bot),
         mid: inner(a).ok().flatten().filter(|m| layer == Layer::MultiLayer && *m != top),
-        expansion: Expansion { mask: manual(102, 90), paste: manual(101, 86) },
+        expansion: Expansion { mask: manual(102, 90), paste: manual(101, 86), tented: Default::default() },
         hole,
         net: net(a.net()),
     }
@@ -257,8 +257,9 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter;
 /// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
-/// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers.
-pub(crate) const BOARD_REV: u32 = crate::keepout::KEEPOUT_REV;
+/// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
+/// 9 reads solder mask openings ([`MASK_REV`]).
+pub(crate) const BOARD_REV: u32 = MASK_REV;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -550,7 +551,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let comp = owner(v.component(), n);
         let at = p(v.x(), v.y());
         let at = comp.map_or(at, |c| frames[c].p(at));
-        let via = Via { at, diameter: nm(v.diameter()), hole: nm(v.hole()), from: cx.layer(v.from_layer()), to: cx.layer(v.to_layer()) };
+        let via = Via { at, diameter: nm(v.diameter()), hole: nm(v.hole()), from: cx.layer(v.from_layer()), to: cx.layer(v.to_layer()), mask: if rev >= MASK_REV { crate::mask::of_via(v) } else { Default::default() } };
         let via = if comp.is_some_and(|c| frames[c].pl.mirror) { via.flipped(|l| cx.flip_via(l)) } else { via };
         let new = put(&mut b, project, comp, "Vias6", i, net(v.net()), Kind::Via(via));
         let layers: Vec<Layer> = v.unused_layer_ids().into_iter().filter(|l| cx.copper.contains(l)).map(|l| cx.layer(AL::from_id(l))).collect();
@@ -562,10 +563,18 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if askew > 0 {
         warnings.push(format!("{file}: {askew} slotted hole(s) are turned to an angle other than 0 or 90 degrees inside their pad, which is not imported: they were read as running along the pad, so check those slots before making drill files"));
     }
+    if rev >= MASK_REV {
+        warnings.extend(crate::mask::not_kept(d).into_iter().map(|w| format!("{file}: {w}")));
+    }
     warnings.extend(uneven_pads(d, file, |c| b.components[c].designator.clone()));
     for (i, a) in d.pads().iter().enumerate() {
         let comp = owner(a.component(), n);
         let mut pd = pad(&cx, a);
+        if rev >= MASK_REV {
+            let (top, bottom) = a.tented();
+            // Only the sides the pad is on: Altium flags the other side of some SMD pads too.
+            pd.expansion.tented = Sides { top: top && a.layer() != AL::Bottom, bottom: bottom && a.layer() != AL::Top };
+        }
         if let Some(c) = comp {
             pd.at = frames[c].p(pd.at);
             pd.angle = frames[c].angle(pd.angle);

@@ -218,7 +218,9 @@ impl Flat {
                     for &s in sides {
                         if p.size.x > 0 && p.size.y > 0 {
                             contours(k, s == 1, 0, &mut cu[s]);
-                            contours(k, s == 1, p.expansion.mask.unwrap_or(0), &mut open[s]);
+                            if !p.expansion.tented.on(s, false) {
+                                contours(k, s == 1, p.expansion.mask.unwrap_or(0), &mut open[s]);
+                            }
                         }
                     }
                 }
@@ -236,6 +238,9 @@ impl Flat {
                     for (s, on) in ends.into_iter().enumerate() {
                         if on {
                             contours(k, false, 0, &mut cu[s]);
+                            if v.mask.open.on(s, false) && v.diameter + 2 * v.mask.expansion.unwrap_or(0) > 0 {
+                                contours(k, false, v.mask.expansion.unwrap_or(0), &mut open[s]);
+                            }
                         }
                     }
                 }

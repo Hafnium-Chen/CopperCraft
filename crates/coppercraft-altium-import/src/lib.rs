@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub mod impedance;
 mod keepout;
 pub mod library;
+mod mask;
 mod part_type;
 mod pcb;
 mod pictures;

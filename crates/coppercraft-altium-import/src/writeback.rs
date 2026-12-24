@@ -380,7 +380,8 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
             let id = |l: Layer| if pl.is_some() { cv.cx.place(l).map(|k| f64::from(cv.cx.copper[k])) } else { cv.layer(l) };
             let l = |l: Layer| id(l).ok_or_else(|| format!("layer {l:?} has no Altium layer in this file"));
             let v = if pl.is_some_and(|pl| pl.mirror) { v.flipped(|l| cv.cx.flip_via(l)) } else { v.clone() };
-            vec![net, u(p.x), u(p.y), u(v.diameter), u(v.hole), l(v.from)?, l(v.to)?]
+            let tented = |open: bool| f64::from(u8::from(!open));
+            vec![net, u(p.x), u(p.y), u(v.diameter), u(v.hole), l(v.from)?, l(v.to)?, tented(v.mask.open.top), tented(v.mask.open.bottom), v.mask.expansion.map_or(UNSET, u)]
         }
         Kind::Pad(p) => {
             let q = at(pl, p.at);
@@ -389,6 +390,7 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
             let ((ts, tz), (bs, bz)) = if pl.is_some_and(|pl| pl.mirror) { (fp_bottom, fp_top) } else { (fp_top, fp_bottom) };
             let (ms, mz) = p.mid.unwrap_or(fp_top);
             let hole = p.hole.as_ref();
+            let tented = if pl.is_some_and(|pl| pl.mirror) { p.expansion.tented.swapped() } else { p.expansion.tented };
             vec![
                 u(q.x),
                 u(q.y),
@@ -409,6 +411,8 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
                 u(mz.x),
                 u(mz.y),
                 shape_code(ms),
+                f64::from(u8::from(tented.top)),
+                f64::from(u8::from(tented.bottom)),
             ]
         }
         Kind::Text(t) => {
@@ -507,10 +511,13 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                     let to = t.to_layer_id();
                     t.set_layers(v as u8, to);
                 }
-                _ => {
+                6 => {
                     let from = t.from_layer_id();
                     t.set_layers(from, v as u8);
                 }
+                7 => t.set_tented(v != 0.0, t.tented().1),
+                8 => t.set_tented(t.tented().0, v != 0.0),
+                _ => t.set_mask_expansion((v != UNSET).then_some(iv)),
             }
         }
         "Pads6" => {
@@ -564,10 +571,12 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                 // The inner layers: the top's size and shape unless the pad has its own.
                 16 => t.set_mid_size_x(iv),
                 17 => t.set_mid_size_y(iv),
-                _ => {
+                18 => {
                     t.set_shapes(t.top_shape(), main(v), t.bottom_shape());
                     t.patch_size_shape(533, &[v as u8; 30]);
                 }
+                19 => t.set_tented(v != 0.0, t.tented().1),
+                _ => t.set_tented(t.tented().0, v != 0.0),
             }
         }
         "Texts6" => {

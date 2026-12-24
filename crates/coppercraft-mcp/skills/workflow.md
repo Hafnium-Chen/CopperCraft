@@ -36,6 +36,7 @@ A track, arc, fill or region that Altium marks as a keepout is a keepout region 
 It keeps out everything here: `warnings` counts the ones that keep out only some kinds of object in Altium. A project imported by an older
 CopperCraft still has them as copper: import it again.
 It also names parts with a special Altium type (such as No BOM), which come in as Standard: set each one with `sch.set_property` (`type`).
+Vias and pads keep the sides Altium leaves bare of solder mask, and go back the same. A via made here is covered (tented) on both sides.
 Polygon pours keep Altium's stored fill, and their neck width as the pour's `min_width`. A hatched polygon, or one that does not pour over
 its own net, is named in `warnings`: its copper is right as imported, but `pcb.pour.repour` fills it solid and joins its net. Internal planes have none, so they are filled from the plane rules, keeping
 every copper neck as Altium does (also on repour). `info` in the result lists notes that need no action, such as how many planes were filled.

@@ -1,0 +1,139 @@
+//! Solder mask openings as Altium has them. Hand-made files only.
+
+use coppercraft_altium::ole::Compound;
+use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, build};
+use coppercraft_altium_import::{import, writeback};
+use coppercraft_model::Project;
+use coppercraft_model::geom::pt;
+use coppercraft_model::pcb::{Kind, Pad, Sides, Via, ViaMask};
+use std::path::{Path, PathBuf};
+
+const NONE: Sides = Sides { top: false, bottom: false };
+const TOP: Sides = Sides { top: true, bottom: false };
+const BOTTOM: Sides = Sides { top: false, bottom: true };
+const BOTH: Sides = Sides { top: true, bottom: true };
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("coppercraft-mask-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn two_layers() -> PcbDoc {
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "32"), ("LAYER32NEXT", "0")]));
+    doc
+}
+
+fn part(doc: &mut PcbDoc, side: &str) {
+    doc.components_mut().push(PropRecord::from_pairs(&[("LAYER", side), ("X", "1000mil"), ("Y", "1000mil"), ("ROTATION", "0"), ("PATTERN", "X"), ("SOURCEDESIGNATOR", "U1")]));
+}
+
+fn save(doc: &PcbDoc, dir: &Path) -> (PathBuf, Vec<u8>) {
+    let src = dir.join("Board.PcbDoc");
+    doc.to_compound().write(&src).unwrap();
+    (src.clone(), std::fs::read(&src).unwrap())
+}
+
+fn render(p: &Project, src: &Path) -> Vec<u8> {
+    writeback::render(p, src).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1
+}
+
+fn read(bytes: &[u8], dir: &Path) -> (PcbDoc, Project) {
+    let out = dir.join("out.PcbDoc");
+    std::fs::write(&out, bytes).unwrap();
+    (PcbDoc::read(&out).unwrap(), import(&out).unwrap().project)
+}
+
+fn vias(p: &Project) -> Vec<Via> {
+    let b = &p.boards[0];
+    b.items.iter().map(|i| &i.kind).chain(b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| &i.kind))).filter_map(|k| if let Kind::Via(v) = k { Some(v.clone()) } else { None }).collect()
+}
+
+fn pads(p: &Project) -> Vec<Pad> {
+    let b = &p.boards[0];
+    b.items.iter().map(|i| &i.kind).chain(b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| &i.kind))).filter_map(|k| if let Kind::Pad(v) = k { Some(v.clone()) } else { None }).collect()
+}
+
+#[test]
+fn via_and_pad_tenting_is_read_and_written_back() {
+    let dir = folder("tent");
+    let mut doc = two_layers();
+    part(&mut doc, "BOTTOM");
+    // Bare on both sides; covered on top; covered; bare with its own 2 mil; covered on top, in a
+    // part on the bottom.
+    for (k, (top, bottom, own, part)) in [(false, false, None, None), (true, false, None, None), (true, true, None, None), (false, false, Some(20_000), None), (true, false, None, Some(0))].into_iter().enumerate() {
+        let mut v = build::via();
+        v.set_layers(1, 32);
+        v.set_x(1_000_000 * k as i32); v.set_diameter(200_000); v.set_hole(100_000);
+        v.set_tented(top, bottom);
+        v.set_mask_expansion(own);
+        v.set_component(part);
+        doc.vias_mut().push(v);
+    }
+    // A through pad covered below, and an SMD pad on top flagged on the side it is not on.
+    for (name, layer, part) in [("1", 74, None), ("2", 1, None), ("3", 74, Some(0))] {
+        let mut p = build::pad(name);
+        p.set_layer_id(layer);
+        p.set_shapes(1, 1, 1);
+        p.set_top_size_x(800_000); p.set_mid_size_x(800_000); p.set_bottom_size_x(800_000);
+        p.set_top_size_y(800_000); p.set_mid_size_y(800_000); p.set_bottom_size_y(800_000);
+        p.set_tented(false, true);
+        p.set_component(part);
+        doc.pads_mut().push(p);
+    }
+    let (src, original) = save(&doc, &dir);
+    let p = import(&src).unwrap().project;
+    let mask = |open, expansion| ViaMask { open, expansion };
+    // The part's via is seen from the part's side.
+    assert_eq!(vias(&p).iter().map(|v| v.mask).collect::<Vec<_>>(), [mask(BOTH, None), mask(BOTTOM, None), mask(NONE, None), mask(BOTH, Some(50_800)), mask(TOP, None)]);
+    assert_eq!(pads(&p).iter().map(|p| p.expansion.tented).collect::<Vec<_>>(), [BOTTOM, NONE, TOP]);
+
+    assert!(render(&p, &src) == original, "an untouched board changed");
+    // Read before openings were (revision 8), a board says nothing about them, so the file's stay.
+    let mut old = p.clone();
+    old.boards[0].imported = 8;
+    for it in &mut old.boards[0].items {
+        let mut i = (**it).clone();
+        match &mut i.kind {
+            Kind::Via(v) => v.mask = Default::default(),
+            Kind::Pad(p) => p.expansion = Default::default(),
+            _ => {}
+        }
+        *it = i.into();
+    }
+    assert!(render(&old, &src) == original, "an older import covered the file's vias");
+    assert!(coppercraft_gerber::fab_warnings(&old.boards[0]).iter().any(|w| w.contains("solder mask")), "said before making fab files");
+    assert!(coppercraft_gerber::fab_warnings(&p.boards[0]).is_empty());
+
+    // Changed openings go into the records, and a new via is covered, whatever the file's are.
+    let mut q = p.clone();
+    let b = &mut q.boards[0];
+    let edit = |b: &mut coppercraft_model::pcb::Board, k: usize, m: ViaMask| {
+        let mut i = (*b.items[k]).clone();
+        if let Kind::Via(v) = &mut i.kind {
+            v.mask = m;
+        }
+        b.items[k] = i.into();
+    };
+    edit(b, 0, mask(TOP, Some(101_600)));
+    edit(b, 3, mask(BOTH, None));
+    let mut new = (*b.items[0]).clone();
+    (new.id, new.origin) = (coppercraft_model::Id(9_999), None);
+    if let Kind::Via(v) = &mut new.kind {
+        (v.at, v.mask) = (pt(0, 25_400_000), Default::default());
+    }
+    b.items.push(new.into());
+    let (out, again) = read(&render(&q, &src), &dir);
+    let flags = |k: usize| (out.vias()[k].tented(), out.vias()[k].mask_from_rule(), out.vias()[k].mask_expansion().0);
+    assert_eq!((flags(0), flags(1).0), (((false, true), Some(false), 40_000), (true, false)));
+    assert_eq!((flags(3).0, flags(3).1, out.vias()[5].tented()), ((false, false), Some(true), (true, true)));
+    assert_eq!(vias(&again).iter().filter(|v| v.mask == Default::default()).count(), 2);
+
+    // Written from nothing, the same board reads back the same.
+    let (_, fresh) = read(&writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, &dir);
+    let sorted = |p: &Project| { let mut v: Vec<_> = vias(p).iter().map(|v| (v.at.x, v.at.y, format!("{:?}", v.mask))).collect(); v.sort(); v };
+    assert_eq!(sorted(&fresh), sorted(&p));
+    assert_eq!(pads(&fresh).iter().map(|p| p.expansion.tented).collect::<Vec<_>>(), [BOTTOM, NONE, TOP]);
+    std::fs::remove_dir_all(&dir).ok();
+}
