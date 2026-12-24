@@ -75,15 +75,15 @@ impl<'a> Rules<'a> {
             Kind::Pad(p) => {
                 let v = self.values(it, owner);
                 let Some(t) = doc.pads_mut().last_mut() else { return };
-                // Only a pad with a hole can join an internal plane.
-                let hole = u8::from(p.hole.is_some());
-                t.patch(67, &[if hole == 0 { 0 } else { 1 + u8::from(v.direct) }]);
+                // Only a pad with a hole and a net can join an internal plane.
+                let joins = u8::from(p.hole.is_some() && it.net.is_some());
+                t.patch(67, &[if joins == 0 { 0 } else { 1 + u8::from(v.direct) }]);
                 t.patch(68, &v.width.to_le_bytes());
                 t.patch(72, &v.entries.to_le_bytes());
                 for (at, x) in [(74, v.gap), (78, v.expansion), (82, v.clearance)] {
                     t.patch(at, &x.to_le_bytes());
                 }
-                t.patch(96, &[hole, 1, 1, 1, 1]);
+                t.patch(96, &[joins, 1, 1, 1, 1]);
                 if p.expansion.paste.is_none() {
                     t.patch(86, &v.paste.to_le_bytes());
                 }

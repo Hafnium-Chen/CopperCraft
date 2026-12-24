@@ -88,7 +88,10 @@ fn pads_and_vias_have_the_values_of_the_rules_that_apply_to_them() {
 #[test]
 fn a_board_without_rules_has_altiums_default_values() {
     let doc = written(vec![pad(1, Some(true), None, Expansion::default()), via(2, None, ViaMask::default())], vec![]);
-    assert_eq!(pad_values(doc.pads()[0].prim().sub(4)), [10, 4, 10, 20, 20, 0, 4]);
+    let pad = doc.pads()[0].prim().sub(4);
+    assert_eq!(pad_values(pad), [10, 4, 10, 20, 20, 0, 4]);
+    // A hole without a net joins no plane.
+    assert_eq!((pad[67], pad[96]), (0, 0));
     assert_eq!(via_values(doc.vias()[0].prim().sub(0)), [10, 4, 10, 20, 20, 4]);
 }
 
