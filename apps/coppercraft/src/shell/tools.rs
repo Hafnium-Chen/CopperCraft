@@ -5,7 +5,7 @@ use super::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Placement, Point, pt};
-use coppercraft_model::{Id, pcb, sch};
+use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Shape, Stroke};
 use serde_json::{Value, json};
 
@@ -374,16 +374,13 @@ impl Shell {
     /// A snapped board point and, when it lands on a pad, via or track end, that object's net
     /// (None for no net).
     pub(super) fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
-        let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, super::board_props::step()), None) };
-        board_snap(b, raw, tol, super::prefs::board_grid(), &|l| self.can_pick(l))
+        let (at, copper, _) = self.board_line(raw, tol);
+        (at, copper)
     }
 
     /// Where the active tool would put something for a raw cursor point.
     pub(super) fn tool_point(&self, raw: Point, tol: Coord) -> Point {
-        match self.kind() {
-            DocKind::Schematic => self.sch_point(raw),
-            DocKind::Pcb => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
-        }
+        self.tool_line(raw, tol).0
     }
 
     /// One click on the canvas at a raw document point.
@@ -594,6 +591,7 @@ impl Shell {
     /// Canvas input and the tool overlay, after the document is drawn.
     pub(super) fn tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) {
         self.plan_guard();
+        self.lining_zoom(&xf);
         let tol = (PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         let raw = self.pointer(resp, &xf);
         // Read before the click: the right click that ends a tool must not also open the menu.
@@ -622,6 +620,9 @@ impl Shell {
         self.hover_net = raw.filter(|_| !self.plan_on()).and_then(|q| Some(self.copper_net(q, tol)?.unwrap_or_else(|| "No Net".into())));
         if let (Some(_), Some(now)) = (self.drag, raw) {
             self.drag_preview(now);
+            if let Some(start) = self.drag.filter(|_| self.drag_view.is_some()) {
+                self.draw_lines_up(p, &xf, &self.drag_line(start, now).1);
+            }
         }
         if let Some(cur) = raw.filter(|_| self.opts.boxsel.is_some()) {
             self.box_frame(p, &xf, cur);
@@ -642,7 +643,10 @@ impl Shell {
         self.board_ghost_sync();
         if let Some(raw) = raw {
             if self.tool != Tool::Select {
-                self.draw_tool(p, &xf, self.tool_point(raw, tol));
+                let (at, guides) = self.tool_line(raw, tol);
+                self.draw_tool(p, &xf, at);
+                self.draw_lines_up(p, &xf, &guides);
+                self.draw_edge_size(p, &xf, at);
             }
             if self.kind() == DocKind::Schematic {
                 self.snap_marker(p, &xf, raw);
@@ -815,10 +819,15 @@ impl Shell {
     /// or track end lands on that (pointer size does not count, so preview and drop agree); a dragged designator moves by whole grid steps.
     /// With Ctrl held it goes exactly as far as the pointer (`drag_unsnapped`).
     fn drag_delta(&self, start: Point, now: Point) -> Point {
+        self.drag_line(start, now).0
+    }
+
+    /// [`Shell::drag_delta`], with what the drag lined up with.
+    fn drag_line(&self, start: Point, now: Point) -> super::lining::Lined {
         use coppercraft_engine::pcb_snap::{drag_offset, hot_spot};
-        let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| Some((i, self.session.project.boards.get(i)?))) {
-            Some((i, b)) => {
-                let ids: Vec<Id> = self.session.selection.iter().filter_map(|s| if let Sel::Board { board, id } = *s { (board == i).then_some(Id(id)) } else { None }).collect();
+        let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| self.session.project.boards.get(i)) {
+            Some(b) => {
+                let ids = self.board_ids();
                 let under = |p| super::board_props::snap().object_but(b, p, 0, &ids, &|l| self.can_pick(l)).map(|o| o.0);
                 let spot = hot_spot(b, &ids, start);
                 // What was under the press already does not pull, unless the held point was on it and
@@ -826,12 +835,15 @@ impl Shell {
                 let home = start.distance(now) < self.grid() as f64;
                 let onto = under(now).filter(|to| (home && spot == Some(*to)) || under(start) != Some(*to));
                 let held = onto.and_then(|to| Some(to - spot?));
-                held.unwrap_or_else(|| drag_offset(b, &ids, start, now, self.grid()))
+                match held {
+                    Some(d) => (d, vec![]),
+                    None => self.board_drag_line(&ids, start, now, drag_offset(b, &ids, start, now, self.grid())),
+                }
             }
-            None => snap(now - start, self.grid()),
+            None => (snap(now - start, self.grid()), vec![]),
         };
         // A press and release without a move is a click, which moves nothing.
-        if start == now { Point::ZERO } else if self.drag_unsnapped() { now - start } else { self.sch_drag_delta(start, now).unwrap_or_else(free) }
+        if start == now { (Point::ZERO, vec![]) } else if self.drag_unsnapped() { (now - start, vec![]) } else { self.sch_drag_delta(start, now).unwrap_or_else(free) }
     }
 
     /// Whether Ctrl is held in a drag that may leave the grid: anything on a board, and text on a
@@ -1239,7 +1251,7 @@ fn board_snap(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn Fn
     let o = super::board_props::snap();
     match o.object(b, raw, tol, seen) {
         Some((c, net)) => (c, Some(net.and_then(|n| b.net_name(n)).map(str::to_string))),
-        None => (o.free(Some(b), raw, grid, seen), None),
+        None => (o.free(raw, grid), None),
     }
 }
 
