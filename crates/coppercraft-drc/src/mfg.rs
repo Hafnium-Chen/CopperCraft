@@ -5,10 +5,8 @@
 //! allowed (Height).
 
 use super::*;
+use coppercraft_model::expansion::MASK_GROWTH;
 use coppercraft_model::pcb::Sides;
-
-/// Solder mask opening growth when the board has no SolderMaskExpansion rule (matches coppercraft-gerber).
-const MASK_EXPANSION: Coord = 50_000;
 
 /// A shape on the silk or solder mask layer of one side. Shapes of one `group` are one object
 /// (a footprint's silk, a pad) and are not checked against each other.
@@ -115,7 +113,7 @@ impl Ctx<'_> {
                     };
                     // A pad on the mask layer is the opening itself.
                     let own_exp = expansions.of_item(item, comp);
-                    let e = if drawn.is_some() { 0 } else { own_exp.mask.unwrap_or(MASK_EXPANSION) };
+                    let e = if drawn.is_some() { 0 } else { own_exp.mask.unwrap_or(MASK_GROWTH) };
                     let size = p.size + pt(2 * e, 2 * e);
                     let Some(g) = pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, size) else { return };
                     let info = cx.info(item, comp);
@@ -126,7 +124,7 @@ impl Ctx<'_> {
                 }
                 pcb::Kind::Via(v) => {
                     let e = expansions.of_item(item, comp);
-                    let d = v.diameter + 2 * e.mask.unwrap_or(MASK_EXPANSION);
+                    let d = v.diameter + 2 * e.mask.unwrap_or(MASK_GROWTH);
                     let Some((a, z)) = cx.copper.via(v, xf).filter(|_| e.tented != Sides { top: true, bottom: true }) else { return };
                     let Some(g) = pad_geo(xf.p(v.at), 0.0, PadShape::Round, pt(d, d)) else { return };
                     let info = cx.info(item, comp);

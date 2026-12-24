@@ -445,7 +445,7 @@ A project imported by an older version keeps the pin's own name: import it again
     SolderMaskExpansion and PasteMaskExpansion rules are applied pad by pad, in `export.gerbers` and in `mask_sliver`:
     a pad's own expansion first, else the best priority rule whose scope matches the pad
     (`rules.set {"name": "U1Mask", "kind": "SolderMaskExpansion", "scope1": "InComponent('U1')", "values": {"EXPANSION": "0.02mm"}}`),
-    else the export's default (mask 0.05 mm, paste 0).
+    else the default (mask 0.05 mm, paste 0), which `export.kicad` writes too.
     `export.gerbers` also clears silk off exposed copper the way a fab would and lists each spot in `warnings`. Look at `screenshot {"doc": "board:0"}` and
     `screenshot {"doc": "sheet:0"}`. `screenshot {"doc": "board:0", "view3d": "iso"}` draws the board in 3D (mask, finish,
     silk and a body per component sized by package; `"top"`, `"front"`, `"30,45"` for yaw and pitch in degrees, and
