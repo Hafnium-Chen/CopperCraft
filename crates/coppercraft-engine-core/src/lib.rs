@@ -186,6 +186,18 @@ pub struct Session {
     /// Where this session's autosave goes while its project has never been saved: a folder of
     /// its own under `<app data>/autosave/unsaved` (tests point it elsewhere).
     pub unsaved_autosave: std::path::PathBuf,
+    /// The autosave project.open told of, while it is neither recovered nor discarded.
+    pub waiting: Option<Waiting>,
+}
+
+/// An autosave left by an earlier session, which a save must not remove.
+#[derive(Debug, Clone)]
+pub struct Waiting {
+    pub dir: std::path::PathBuf,
+    /// When it was written: a later one in the same folder is this session's own.
+    pub written: std::time::SystemTime,
+    /// It holds the project, not only parts.
+    pub project: bool,
 }
 
 /// Where Coppercraft keeps its own files: `~/Library/Application Support/Coppercraft` on macOS,
@@ -223,7 +235,7 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()) };
+        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), waiting: None };
         s.refresh_stamp();
         s
     }
@@ -254,6 +266,7 @@ impl Session {
         self.project_generation = self.project_generation.wrapping_add(1);
         self.path = path;
         self.see_disk();
+        self.waiting = None;
         // The old project's parts must not be carried into this one.
         self.project_parts.clear();
         self.copied_from.clear();
@@ -624,6 +637,20 @@ impl Session {
     /// Titles of the changes that can be undone (oldest first) and redone (next first).
     pub fn history(&self) -> (Vec<&str>, Vec<&str>) {
         (self.undo.iter().map(|u| u.0.as_str()).collect(), self.redo.iter().rev().map(|r| r.0.as_str()).collect())
+    }
+
+    /// After Save As: the steps to undo and redo list the project's own library where it is now.
+    pub fn move_history(&mut self) {
+        let own = |l: &coppercraft_model::LibraryPin| l.name == "project" && l.url.is_empty();
+        let now = self.project.libraries.iter().find(|l| own(l)).cloned();
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            step.1.libraries.retain_mut(|l| {
+                if let (true, Some(now)) = (own(l), &now) {
+                    l.clone_from(now);
+                }
+                !own(l) || now.is_some()
+            });
+        }
     }
 
     /// Start a new history, as after opening a file.
