@@ -204,6 +204,14 @@ def measure(build, boards, sheet, work):
     return out
 
 
+def repour_memory(build, project):
+    """The peak MB of repouring every pour of a board, in a process that does only that."""
+    ok, _, mb, _ = bench.timed([build.cli, "do", "pcb.pour.repour", "{}", "--open", str(project)])
+    if not ok:
+        sys.exit(f"{build.given.name}: the repour failed or took over {bench.LIMIT} s")
+    return mb
+
+
 def source(which):
     f = CACHE / BOARDS[which]
     if not f.exists():
@@ -265,15 +273,18 @@ def main():
         sheet = (len(sheets), index, name, part_point(boards["large"], name))
         rounds = {"old": [], "new": []}
         # Each build reads the board's 3D models once and keeps them, as a person's first look does.
-        unread = {}
+        # A full repour of the large board is slow and its memory hardly varies, so once is enough too.
+        once = {}
         for which, b in builds.items():
             say(f"{which}: reading 3D models")
-            unread[which] = view3d(b, boards["dense"])[1]
+            once[which] = {"3D: every model read, first time": view3d(b, boards["dense"])[1]}
+            say(f"{which}: repouring the large board")
+            once[which]["Peak memory, large board repour"] = repour_memory(b, boards["large"])
         for n in range(2 * a.rounds):
             for which in (("old", "new"), ("new", "old"))[n % 2]:
                 say(f"{which}: round {n + 1}")
                 rounds[which].append(measure(builds[which], boards, sheet, work))
-            best = {w: {**{k: min(r[k] for r in rounds[w]) for k in rounds[w][0]}, "3D: every model read, first time": unread[w], **builds[w].sizes} for w in rounds}
+            best = {w: {**{k: min(r[k] for r in rounds[w]) for k in rounds[w][0]}, **once[w], **builds[w].sizes} for w in rounds}
             text, verdicts = table(best["old"], best["new"], limits)
             # A busy Mac can spoil every round of one build. More rounds clear that, but not a real slowdown.
             if n + 1 >= a.rounds and all(v.startswith("pass") for v in verdicts):

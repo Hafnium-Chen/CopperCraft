@@ -277,6 +277,10 @@ pub fn write(path: &Path, parts: &[Part], footprints: &[Footprint]) -> Result<()
     use std::io::Write;
 
     let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // A temporary file is private to its owner unless told otherwise; the system's umask still applies.
+    #[cfg(unix)]
+    let mut tmp = tempfile::Builder::new().permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666)).tempfile_in(parent)?;
+    #[cfg(not(unix))]
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     if let Ok(metadata) = path.metadata() {
         tmp.as_file().set_permissions(metadata.permissions())?;
@@ -299,6 +303,23 @@ pub fn merge_into(path: &Path, parts: impl IntoIterator<Item = Part>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_library_has_the_permissions_of_other_files_and_keeps_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        let (library, other) = (folder.path().join("parts.cclib"), folder.path().join("board.ccpcb"));
+        std::fs::write(&other, "").unwrap();
+        save(&library, &[]).unwrap();
+        assert_eq!(mode(&library), mode(&other), "a new library opens for the same people as any other new file");
+
+        std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o640)).unwrap();
+        save(&library, &[]).unwrap();
+        assert_eq!(mode(&library), 0o640, "a replaced library keeps its permissions");
+    }
 
     #[cfg(unix)]
     #[test]
