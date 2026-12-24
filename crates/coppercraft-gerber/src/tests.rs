@@ -157,7 +157,7 @@ fn file_list_and_headers() {
     let job = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
     // A dielectric with a Dk carries it into the job file, for the fab's impedance check.
     let mut b = board();
-    b.stack.layers.push(coppercraft_model::pcb::StackLayer { layer: None, name: "Core".into(), kind: coppercraft_model::pcb::StackKind::Dielectric, thickness: 1_500_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None });
+    b.stack.layers.push(coppercraft_model::pcb::StackLayer { layer: None, name: "Core".into(), kind: coppercraft_model::pcb::StackKind::Dielectric, thickness: 1_500_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None, altium: None });
     let f: HashMap<String, String> = render(&b, &Options::default()).into_iter().collect();
     let job2 = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
     let dk = |j: &serde_json::Value| j["MaterialStackup"].as_array().unwrap().iter().find_map(|l| l["DielectricConstant"].as_f64());
@@ -579,7 +579,7 @@ fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
 #[test]
 fn blind_and_buried_vias_get_their_own_drill_files() {
     let mut b = board();
-    let cu = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let cu = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     b.stack.layers = [0, 2, 3, 1].into_iter().map(cu).collect();
     let via = |x: f64, from: u8, to: u8| Kind::Via(Via { at: pt(mm(x), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(from), to: Layer::Copper(to) });
     let drills = |b: &Board| -> HashMap<String, String> { render(b, &Options::default()).into_iter().filter(|(n, _)| n.ends_with(".drl") || n.ends_with(".gbrjob")).collect() };
@@ -602,7 +602,7 @@ fn blind_and_buried_vias_get_their_own_drill_files() {
 #[test]
 fn a_blind_via_in_a_bottom_part_is_drilled_from_the_bottom() {
     let mut b = board();
-    b.stack.layers = (0..4).map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None }).collect();
+    b.stack.layers = (0..4).map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None, altium: None }).collect();
     let via = item(Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }));
     b.items.clear();
     b.components = vec![comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: true }, vec![via]).into()];
@@ -633,7 +633,7 @@ fn vias_outside_the_stack_are_refused() {
     let why = check_vias(&b).unwrap_err();
     assert!(why.contains("(8.000, 3.000) mm from copper layer 1 to copper layer 4") && why.contains("pcb.stackup"), "{why}");
 
-    let layer = |l: Layer| StackLayer { layer: Some(l), name: String::new(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let layer = |l: Layer| StackLayer { layer: Some(l), name: String::new(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     b.stack.layers = [Layer::Copper(0), Layer::Plane(0), Layer::Copper(2), Layer::Copper(3)].into_iter().map(layer).collect();
     b.items.truncate(b.items.len() - 2);
     b.items.push(item(via(Layer::Copper(0), Layer::Copper(1))).into());
@@ -643,7 +643,7 @@ fn vias_outside_the_stack_are_refused() {
 
 #[test]
 fn an_internal_plane_has_no_pad_or_via_flashes() {
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = board();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
     b.items = vec![

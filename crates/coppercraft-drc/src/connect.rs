@@ -336,7 +336,7 @@ mod tests {
     /// through hole of 1 mm.
     fn plane() -> Board {
         use coppercraft_model::pcb::{Hole, LayerStack, StackKind, StackLayer};
-        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let mut b = board();
         b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
         let pcb::Kind::Pour(p) = &mut b.items[0].kind else { unreachable!() };

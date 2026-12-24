@@ -285,3 +285,23 @@ fn a_new_gap_says_when_it_replaces_altiums_table() {
     let both = set(&mut s, json!({"GAP": "0.5mm", "OBJECTCLEARANCES": "ClearanceObj_Track-ClearanceObj_Track:59055"}));
     assert!(both.get("warnings").is_none() && both["rule"]["values"]["OBJECTCLEARANCES"].is_string(), "{both}");
 }
+
+/// The layers' own widths count in the check, so new overall limits must reach them.
+#[test]
+fn a_width_rules_overall_limits_are_for_every_layer() {
+    let mut s = session();
+    let widths = |s: &mut Session| {
+        let v = s.run("pcb.drc", json!({"board": 0})).unwrap();
+        v["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "width").count()
+    };
+    s.run("rules.reset", json!({"board": 0, "preset": "altium"})).unwrap();
+    assert_eq!(widths(&mut s), 3, "0.2 mm tracks against Altium's default 10 mil");
+    s.run("rules.set", json!({"name": "Width", "values": {"MINLIMIT": "0.1mm", "PREFEREDWIDTH": "0.2mm", "MAXLIMIT": "1mm"}})).unwrap();
+    assert_eq!(widths(&mut s), 0);
+    // One layer's own value, given with the limit for the rest.
+    s.run("rules.set", json!({"name": "Width", "values": {"TOPLAYER_MINWIDTH": "0.3mm", "MINLIMIT": "0.15mm"}})).unwrap();
+    let rule = s.project.boards[0].rules.iter().find(|r| r.name() == "Width").unwrap();
+    let nm = |key: &str| rule.length(key).unwrap().0;
+    assert!((nm("TOPLAYER_MINWIDTH") - mm(0.3)).abs() < 100 && (nm("BOTTOMLAYER_MINWIDTH") - mm(0.15)).abs() < 100);
+    assert_eq!(widths(&mut s), 3);
+}
