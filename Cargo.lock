@@ -837,6 +837,7 @@ dependencies = [
  "cad-values",
  "coppercraft-engine",
  "coppercraft-geom",
+ "coppercraft-gerber",
  "coppercraft-kicad",
  "coppercraft-model",
  "coppercraft-parts",
