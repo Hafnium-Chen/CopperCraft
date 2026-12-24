@@ -937,8 +937,7 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
     write_atomic(&header, rendered.header.as_bytes())?;
     // Only our own kinds of file in the project's own folder: a hand-edited `.ccprj`, or one from
     // somebody else, cannot make a save delete anything else.
-    let inside = |p: &str| Path::new(p).components().all(|c| matches!(c, Component::Normal(_)));
-    let ours = |p: &str| inside(p) && (has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png")));
+    let ours = |p: &str| in_folder(p) && (has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png")));
     let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old) && !rendered.missing.contains(old)).collect();
     if !gone.is_empty() {
         // An old name can still be a file just written, on a disk that ignores case or how
@@ -1001,6 +1000,11 @@ pub fn own_files(path: &Path) -> Vec<PathBuf> {
     std::iter::once(file).chain(docs).collect()
 }
 
+/// Whether a path a project gives stays in the project's own folder.
+fn in_folder(rel: &str) -> bool {
+    Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
+}
+
 /// The sheets and boards that [`save`] of `project` to `path`, its own file, would remove: the
 /// `.ccprj` there lists them and `project` has them no more.
 pub fn removed_by_save(project: &Project, path: &Path) -> Vec<PathBuf> {
@@ -1009,7 +1013,7 @@ pub fn removed_by_save(project: &Project, path: &Path) -> Vec<PathBuf> {
     let Ok(file) = locate(path) else { return vec![] };
     let dir = dir_of(&file);
     let prev = std::fs::read(&file).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
-    prev.sheets.values().chain(prev.boards.values()).filter(|rel| !kept.contains(&rel.to_lowercase())).map(|rel| dir.join(rel)).filter(|f| f.is_file()).collect()
+    prev.sheets.values().chain(prev.boards.values()).filter(|rel| in_folder(rel) && !kept.contains(&rel.to_lowercase())).map(|rel| dir.join(rel)).filter(|f| f.is_file()).collect()
 }
 
 /// The file `open` reads for `path`: `path` itself, or a folder's single .ccprj.

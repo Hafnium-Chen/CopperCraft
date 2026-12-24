@@ -275,6 +275,7 @@ fn a_save_deletes_nothing_outside_the_project_folder() {
     assert_eq!((p.sheets.len(), p.models.len()), (1, 1));
     p.sheets.clear();
     p.models.clear();
+    assert!(removed_by_save(&p, &header).is_empty(), "nor does it say so");
     save(&p, &header).unwrap();
     assert!(open(&header).unwrap().sheets.is_empty());
     assert!(root.join("theirs/Main.ccsch").is_file() && root.join("theirs/box.step").is_file(), "{:?}", tree(&root).keys());
