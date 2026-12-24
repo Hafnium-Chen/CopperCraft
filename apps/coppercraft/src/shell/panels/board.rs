@@ -590,8 +590,10 @@ impl Shell {
     }
 
     pub(super) fn pn_run_drc(&mut self, board: usize) {
+        let seen = super::Seen::of(&self.session);
         self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
             if let Some(v) = v {
+                shell.keep_check(Some(board), seen, &v);
                 shell.pn_drc_done(board, &v);
             }
         });
