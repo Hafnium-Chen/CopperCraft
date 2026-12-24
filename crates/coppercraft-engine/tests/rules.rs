@@ -82,6 +82,17 @@ fn bad_query_is_refused_with_its_position() {
     assert!(e.contains("kind"), "{e}");
 }
 
+/// A new minimum clearance is for every pair of objects, as in Altium's simple table.
+#[test]
+fn a_new_gap_replaces_altiums_clearances_per_pair_of_objects() {
+    let mut s = session();
+    let table = "ClearanceObj_Via-ClearanceObj_Via:72835";
+    let r = s.run("rules.set", json!({"name": "Clearance", "values": {"OBJECTCLEARANCES": table}})).unwrap();
+    assert_eq!(r["rule"]["values"]["OBJECTCLEARANCES"], table);
+    let r = s.run("rules.set", json!({"name": "Clearance", "values": {"GAP": "0.5mm"}})).unwrap();
+    assert!(r["rule"]["values"]["OBJECTCLEARANCES"].is_null(), "{r}");
+}
+
 #[test]
 fn a_rule_that_would_check_nothing_is_refused() {
     let mut s = session();

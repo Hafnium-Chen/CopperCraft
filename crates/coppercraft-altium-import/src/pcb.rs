@@ -64,17 +64,7 @@ impl Ctx<'_> {
 
     /// The layer seen from the other side of the board (for bottom-side footprints).
     pub(crate) fn flip(&self, l: Layer) -> Layer {
-        let last = self.n() - 1;
-        match l {
-            Layer::Copper(k) => Layer::Copper(last - k.min(last)),
-            Layer::TopOverlay => Layer::BottomOverlay,
-            Layer::BottomOverlay => Layer::TopOverlay,
-            Layer::TopPaste => Layer::BottomPaste,
-            Layer::BottomPaste => Layer::TopPaste,
-            Layer::TopSolder => Layer::BottomSolder,
-            Layer::BottomSolder => Layer::TopSolder,
-            l => l.paired_mechanical(),
-        }
+        l.other_side(self.n() - 1)
     }
 
     /// The place of copper layer `l` in the stack, as [`coppercraft_model::copper::position`].
@@ -247,6 +237,20 @@ fn ring(v: &[ap::Vertex]) -> Vec<Point> {
         out.pop();
     }
     out
+}
+
+/// Every bit of a keepout's `KEEPOUTRESTRICTIONS`: via, track, copper, SMD pad, through-hole pad.
+const ALL_KEPT_OUT: i64 = 0b11111;
+
+/// A polygon's name: Altium writes it as character codes (`71,78,68` is GND).
+pub(crate) fn polygon_name(stored: &str) -> String {
+    let codes: Option<Vec<u16>> = stored.split(',').map(|c| c.parse().ok().filter(|&c| c >= 32)).collect();
+    codes.and_then(|c| String::from_utf16(&c).ok()).unwrap_or_else(|| stored.into())
+}
+
+/// [`polygon_name`] the other way.
+pub(crate) fn polygon_codes(name: &str) -> String {
+    name.encode_utf16().map(|c| c.to_string()).collect::<Vec<_>>().join(",")
 }
 
 fn region_polygon(r: &ap::Region) -> Polygon {
@@ -627,6 +631,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     // Regions: polygon fills go to their pours; board cutouts to the board; the rest are items.
     let polys = d.polygons();
     let mut fills: Vec<Vec<Polygon>> = vec![vec![]; polys.len()];
+    let mut some_kept_out = 0;
     for (i, r) in d.regions().iter().enumerate() {
         let poly = region_polygon(r);
         if poly.outline.len() < 3 {
@@ -640,7 +645,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         let layer = cx.layer(r.v7_layer().unwrap_or(r.layer()));
         let kind = match r.kind().unwrap_or(0) {
             _ if props.get_bool("ISBOARDCUTOUT") == Some(true) => RegionKind::BoardCutout,
-            0 if layer == Layer::KeepOut || props.get_bool("ISKEEPOUT") == Some(true) => RegionKind::KeepOut,
+            0 if layer == Layer::KeepOut || r.is_keepout() || props.get_bool("ISKEEPOUT") == Some(true) => {
+                let only = props.get_i64("KEEPOUTRESTRICTIONS").unwrap_or(ALL_KEPT_OUT) & ALL_KEPT_OUT;
+                some_kept_out += usize::from(only != ALL_KEPT_OUT);
+                RegionKind::KeepOut
+            }
             0 => RegionKind::Copper,
             1 => RegionKind::Cutout,
             5 => RegionKind::BoardCutout,
@@ -659,6 +668,9 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         let layer = side(comp, layer);
         put(&mut b, project, comp, "Regions6", i, net(r.net()), Kind::Region { layer, polygon: poly, kind });
     }
+    if some_kept_out > 0 {
+        warnings.push(format!("{file}: {some_kept_out} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium, which is not read yet: here they keep out all copper, so check what DRC says is inside a keepout against Altium"));
+    }
     for (i, (pr, fill)) in polys.iter().zip(fills).enumerate() {
         let layer = pr.get("LAYER").and_then(|l| AL::from_v7_name(&l)).map(|l| cx.layer(l));
         let Some(layer) = layer.filter(|l| l.is_copper()) else {
@@ -669,7 +681,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         let outline = edge_points(&outline_edges(pr));
         let shelved = pr.get_bool("SHELVED") == Some(true);
         let pour = Pour {
-            name: pr.get("NAME").unwrap_or_else(|| format!("Polygon {i}")),
+            name: pr.get("NAME").map(|n| polygon_name(&n)).unwrap_or_else(|| format!("Polygon {i}")),
             layer,
             outline,
             net: netid,

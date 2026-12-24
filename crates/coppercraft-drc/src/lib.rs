@@ -367,6 +367,8 @@ struct Ctx<'a> {
     /// Owners that are copper of a net tie part, with that part: inside one net tie, copper of
     /// different nets may touch.
     ties: HashMap<usize, Id>,
+    /// The differential pair of each net in one.
+    pairs: HashMap<NetId, String>,
     removed: Removed<'a>,
 }
 
@@ -443,7 +445,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
+        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board), pairs: hispeed::pair_names(board) }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -481,6 +483,7 @@ impl<'a> Ctx<'a> {
             pcb::Kind::Pour(p) => (ObjectKind::Polygon, Some(p.layer), p.net.or(item.net), Some(p.name.clone()), Some(p.name.clone()), None),
             pcb::Kind::Dimension(d) => (ObjectKind::Other, Some(d.layer), None, None, None, None),
         };
+        let pair = net.and_then(|n| self.pairs.get(&n)).cloned();
         let net = net.and_then(|n| self.board.net_name(n)).map(str::to_string);
         let classes = net.as_ref().map_or_else(Vec::new, |n| self.board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
         Info {
@@ -494,6 +497,7 @@ impl<'a> Ctx<'a> {
             polygon,
             name,
             hole,
+            pair,
         }
     }
 
@@ -752,7 +756,7 @@ impl<'a> Ctx<'a> {
 
     /// Clearance, shorts and connectivity, from one sweep over each layer.
     fn pairs(&mut self, board: &Board) {
-        let margin = of_kind(self.rules, &RuleKind::Clearance).iter().filter_map(|r| r.length("GAP")).map(|l| l.0).max().unwrap_or(0).max(0);
+        let margin = of_kind(self.rules, &RuleKind::Clearance).iter().filter_map(|r| r.widest_clearance()).max().unwrap_or(0).max(0);
         // Different nets (or one without a net): rules scoped to same-net pairs do not apply.
         let clearances: Vec<&Rule> = of_kind(self.rules, &RuleKind::Clearance)
             .into_iter()
@@ -807,11 +811,11 @@ impl<'a> Ctx<'a> {
                             continue;
                         }
                         let Some(&r) = clearances.iter().find(|r| r.applies(ia, Some(ib))) else { continue };
-                        let Some(gap) = r.length("GAP") else { continue };
-                        if d + SLACK >= gap.0 as f64 {
+                        let Some(gap) = r.clearance_between(ia, ib) else { continue };
+                        if d + SLACK >= gap as f64 {
                             continue;
                         }
-                        (Kind::Clearance, format!("{}: {{a}} and {{b}} are {:.3} mm apart", label(r, &mm_str(gap.0)), to_mm(d.max(0.0).round() as Coord)))
+                        (Kind::Clearance, format!("{}: {{a}} and {{b}} are {:.3} mm apart", label(r, &mm_str(gap)), to_mm(d.max(0.0).round() as Coord)))
                     };
                     let (ka, kb) = if oi.key <= oj.key { (oi.key.clone(), oj.key.clone()) } else { (oj.key.clone(), oi.key.clone()) };
                     let message = message.replace("{a}", &ka.to_string()).replace("{b}", &kb.to_string());

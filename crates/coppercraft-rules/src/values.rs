@@ -144,8 +144,8 @@ macro_rules! values {
 }
 
 values!(
-    /// Clearance. `OBJECTCLEARANCES` (the per object type matrix) is kept as raw text: its
-    /// encoding is not yet decoded, and `GAP` / `GENERICCLEARANCE` give the uniform gap.
+    /// Clearance. `GAP` (and its twin `GENERICCLEARANCE`) is for every pair of objects but those in
+    /// `OBJECTCLEARANCES`, the table of Altium's advanced clearances ([`Rule::clearance_between`]).
     Clearance {
         gap: Length = "GAP",
         generic_clearance: Length = "GENERICCLEARANCE",

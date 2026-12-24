@@ -173,7 +173,7 @@ impl RulesEditor {
         }
         if clearance {
             if self.draft[i].get("OBJECTCLEARANCES").is_some_and(|v| !v.trim().is_empty()) {
-                prop_rows::note(ui, "Altium's clearances per pair of objects are kept in this rule, but not checked yet. The minimum clearance is used for all of them.");
+                prop_rows::note(ui, "This rule has Altium's clearances per pair of objects. The minimum clearance is for the pairs without their own; changing it makes it the clearance of every pair.");
             }
             clearance_table(ui, &gap);
         }

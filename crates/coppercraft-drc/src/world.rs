@@ -18,6 +18,8 @@ pub struct Info {
     pub(crate) polygon: Option<String>,
     pub(crate) name: Option<String>,
     pub(crate) hole: Option<Coord>,
+    /// The differential pair its net is in.
+    pub(crate) pair: Option<String>,
 }
 
 impl ObjectInfo for Info {
@@ -44,6 +46,9 @@ impl ObjectInfo for Info {
     }
     fn polygon(&self) -> Option<&str> {
         self.polygon.as_deref()
+    }
+    fn diff_pair(&self) -> Option<&str> {
+        self.pair.as_deref()
     }
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
@@ -73,6 +78,7 @@ impl Info {
             polygon: None,
             name: None,
             hole: None,
+            pair: None,
         }
     }
 }
@@ -105,6 +111,7 @@ pub struct World {
     /// The layer stack and impedance profiles, for rules that name a profile.
     pub stack: coppercraft_model::pcb::LayerStack,
     pub impedance: Vec<coppercraft_model::impedance::ImpedanceProfile>,
+    pairs: HashMap<NetId, String>,
 }
 
 /// An area copper must stay out of.
@@ -161,7 +168,7 @@ impl World {
         let cx = Ctx::flatten(board, &[]);
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
         let keepouts = keepouts(board, &cx.copper.0);
-        World { layers: cx.copper.0, objs, infos: cx.infos, rules: effective_rules(board), edges: crate::material::Material::of(board).edges(), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone() }
+        World { layers: cx.copper.0, objs, infos: cx.infos, rules: effective_rules(board), edges: crate::material::Material::of(board).edges(), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone(), pairs: cx.pairs }
     }
 
     /// Position of a copper layer in the stack (top is 0).
@@ -179,7 +186,7 @@ impl World {
             Some(p) if p + 1 == n => "Bottom Layer".into(),
             Some(p) => format!("Mid-Layer {p}"),
         };
-        free_copper_info(board, kind, net, layer, hole)
+        free_copper_info(board, &self.pairs, kind, net, layer, hole)
     }
 
     /// The clearance DRC asks between two objects on different nets.
@@ -230,10 +237,10 @@ impl World {
     }
 }
 
-pub(crate) fn free_copper_info(board: &Board, kind: ObjectKind, net: Option<NetId>, layer: String, hole: Option<Coord>) -> Info {
+pub(crate) fn free_copper_info(board: &Board, pairs: &HashMap<NetId, String>, kind: ObjectKind, net: Option<NetId>, layer: String, hole: Option<Coord>) -> Info {
     let name = net.and_then(|n| board.net_name(n)).map(str::to_string);
     let classes = name.as_ref().map_or_else(Vec::new, |n| board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
-    Info { kind, net: name, classes, part_classes: vec![], component: None, footprint: None, layer: Some(layer), polygon: None, name: None, hole }
+    Info { kind, net: name, classes, part_classes: vec![], component: None, footprint: None, layer: Some(layer), polygon: None, name: None, hole, pair: net.and_then(|n| pairs.get(&n)).cloned() }
 }
 
 pub(crate) fn copper_clearance(rules: &[Rule], a: &Info, b: &Info) -> Coord {
@@ -243,8 +250,8 @@ pub(crate) fn copper_clearance(rules: &[Rule], a: &Info, b: &Info) -> Coord {
             let scope = r.get("NETSCOPE").map(<NetScope as coppercraft_rules::values::Field>::parse);
             !matches!(scope, Some(Some(NetScope::SameNet))) && r.applies(a, Some(b))
         })
-        .and_then(|r| r.length("GAP"))
-        .map_or(0, |l| l.0)
+        .and_then(|r| r.clearance_between(a, b))
+        .unwrap_or(0)
 }
 
 /// The impedance-driven width used for new tracks and by the Width rule checker.

@@ -235,6 +235,56 @@ mod tests {
         assert!(found(&b, Kind::Clearance).is_empty());
     }
 
+    /// Altium's advanced clearances, its pad to pad exemption and its differential pair scopes.
+    #[test]
+    fn clearance_rules_read_the_table_the_footprint_exemption_and_the_pair() {
+        // One part with two surface pads 0.3 mm apart on different nets.
+        let mut b = board(vec![]);
+        let mut second = b.components[0].footprint.items[0].clone();
+        second.id = Id(9);
+        if let pcb::Kind::Pad(p) = &mut second.kind {
+            p.name = "2".into();
+            p.at = p.at + pt(mm(1.3), 0);
+        }
+        b.components[0].footprint.items.push(second);
+        b.nets = vec![Net { name: "A".into() }, Net { name: "B".into() }];
+        for (k, i) in b.components[0].footprint.items.iter_mut().enumerate() {
+            i.net = Some(NetId(k as u32));
+        }
+        let with = |scope: &str, more: &[(&str, &str)]| {
+            let mut rule = Rule::new(RuleKind::Clearance, "Close", 1);
+            rule.set_scope1(scope);
+            rule.set_scope2(scope);
+            rule.set("GAP", "0.5mm");
+            more.iter().for_each(|(k, v)| rule.set(k, *v));
+            Board { rules: vec![rule], ..b.clone() }
+        };
+        assert_eq!(found(&with("All", &[]), Kind::Clearance).len(), 1);
+        // Ten thousandths of a mil: 72835 is 0.185 mm, 200000 is 0.508 mm.
+        assert!(found(&with("All", &[("OBJECTCLEARANCES", "ClearanceObj_SMDPad-ClearanceObj_SMDPad:72835")]), Kind::Clearance).is_empty());
+        assert_eq!(found(&with("All", &[("OBJECTCLEARANCES", "ClearanceObj_SMDPad-ClearanceObj_THPad:72835;ClearanceObj_Via-ClearanceObj_Hole:0")]), Kind::Clearance).len(), 1);
+        let v = found(&with("All", &[("GAP", "0.1mm"), ("OBJECTCLEARANCES", "ClearanceObj_SMDPad-ClearanceObj_SMDPad:200000")]), Kind::Clearance);
+        assert!(v.len() == 1 && v[0].starts_with("Clearance (Close) 0.508mm"), "a wider pair counts too: {v:?}");
+        assert!(found(&with("All", &[("IGNOREPADTOPADCLEARANCEINFOOTPRINT", "TRUE")]), Kind::Clearance).is_empty());
+        // The pads of a pair know it, and the scope is not reported as one DRC cannot read.
+        let mut pair = with("InAnyDifferentialPair", &[]);
+        assert!(found(&pair, Kind::Clearance).is_empty());
+        pair.pairs = vec![DiffPair { name: "USB".into(), positive: "A".into(), negative: "B".into() }];
+        assert_eq!(found(&pair, Kind::Clearance).len(), 1);
+        assert!(found(&pair, Kind::UncheckedScope).is_empty());
+        assert_eq!(found(&with("InPadClass('All Pads')", &[]), Kind::Clearance).len(), 1);
+    }
+
+    /// What a message says of a bottom part's item is where it is on the board.
+    #[test]
+    fn a_bottom_parts_items_are_named_by_the_board_layer() {
+        let mut b = board(vec![]);
+        b.components[0].placement.mirror = true;
+        b.components[0].footprint.items = vec![Item { id: Id(7), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::TopOverlay, a: pt(0, 0), b: pt(mm(1.0), 0), width: 100_000 } }];
+        let name = crate::names::describe(&b, &ItemRef::Part { designator: b.components[0].designator.clone(), id: Id(7) });
+        assert!(name.ends_with("Track on Bottom Overlay"), "{name}");
+    }
+
     #[test]
     fn legacy_room_fully_inside_a_pad_still_flags_keep_out() {
         let mut rule = Rule::new(RuleKind::RoomDefinition, "Legacy", 1);

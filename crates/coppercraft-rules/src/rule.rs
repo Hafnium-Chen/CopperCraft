@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use crate::kind::RuleKind;
-use crate::query::{ObjectInfo, Query};
+use crate::query::{ObjectInfo, ObjectKind, Query};
 use crate::values::RuleValues;
 
 /// A design rule.
@@ -27,6 +27,22 @@ impl PartialEq for Rule {
     fn eq(&self, other: &Rule) -> bool {
         self.props == other.props
     }
+}
+
+/// The object's type in Altium's advanced clearance table (its Hole column is about drills, which
+/// clearance rules do not measure here).
+fn object_type(o: &dyn ObjectInfo) -> Option<&'static str> {
+    Some(match o.kind() {
+        ObjectKind::Track => "Track",
+        ObjectKind::Arc => "Arc",
+        ObjectKind::Pad => if o.has_hole() { "THPad" } else { "SMDPad" },
+        ObjectKind::Via => "Via",
+        ObjectKind::Fill => "Fill",
+        ObjectKind::Polygon => "Poly",
+        ObjectKind::Region => "Region",
+        ObjectKind::Text => "Text",
+        ObjectKind::Component | ObjectKind::ComponentBody | ObjectKind::Other => return None,
+    })
 }
 
 /// Keys every rule carries, in the order Altium writes them.
@@ -141,6 +157,33 @@ impl Rule {
     /// A length property (`GAP`, `MINLIMIT`, ...), parsed.
     pub fn length(&self, key: &str) -> Option<crate::units::Length> {
         self.get(key).and_then(crate::units::parse_length).map(crate::units::Length)
+    }
+
+    /// Altium's advanced clearances, as pairs of object types with their gap in nanometres:
+    /// `ClearanceObj_SMDPad-ClearanceObj_Via:72835;...`, in ten thousandths of a mil.
+    fn object_clearances(&self) -> impl Iterator<Item = (&str, &str, i64)> {
+        self.get("OBJECTCLEARANCES").unwrap_or("").split(';').filter_map(|e| {
+            let (pair, gap) = e.split_once(':')?;
+            let (a, b) = pair.split_once('-')?;
+            Some((a.trim().strip_prefix("ClearanceObj_")?, b.trim().strip_prefix("ClearanceObj_")?, (gap.trim().parse::<i64>().ok()? * 254 + 50) / 100))
+        })
+    }
+
+    /// The gap a Clearance rule asks between two objects it covers: the one for their two types in
+    /// Altium's advanced table, else the minimum clearance. Two pads of one part need none when the
+    /// rule says to ignore pad to pad clearances within a footprint.
+    pub fn clearance_between(&self, a: &dyn ObjectInfo, b: &dyn ObjectInfo) -> Option<i64> {
+        let pads = a.kind() == ObjectKind::Pad && b.kind() == ObjectKind::Pad;
+        if pads && a.component().is_some() && a.component() == b.component() && self.get("IGNOREPADTOPADCLEARANCEINFOOTPRINT").and_then(parse_bool) == Some(true) {
+            return Some(0);
+        }
+        let own = object_type(a).zip(object_type(b)).and_then(|(a, b)| self.object_clearances().find(|&(x, y, _)| (x, y) == (a, b) || (x, y) == (b, a)));
+        own.map(|t| t.2).or_else(|| self.length("GAP").map(|l| l.0))
+    }
+
+    /// The most a Clearance rule asks between any two objects.
+    pub fn widest_clearance(&self) -> Option<i64> {
+        self.object_clearances().map(|t| t.2).chain(self.length("GAP").map(|l| l.0)).max()
     }
 
     pub fn kind(&self) -> RuleKind {

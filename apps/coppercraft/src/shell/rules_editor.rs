@@ -85,6 +85,8 @@ fn set_value(r: &mut Rule, key: &str, value: String) {
     };
     if r.kind() == RuleKind::Clearance && key == "GAP" {
         r.set("GENERICCLEARANCE", value.clone());
+        // One clearance for every pair of objects again, as in Altium's simple table.
+        r.remove("OBJECTCLEARANCES");
     }
     if r.kind() == RuleKind::Width && !twin.is_empty() {
         let keys: Vec<String> = r.props().iter().map(|(k, _)| k.clone()).filter(|k| k.ends_with(twin)).collect();

@@ -724,7 +724,7 @@ fn call(f: Func, arg: Option<&str>, o: &dyn ObjectInfo) -> bool {
         },
         Func::InDifferentialPairClass => any_ci(o.diff_pair_classes(), a),
         Func::InAnyDifferentialPair => o.diff_pair().is_some(),
-        Func::InPadClass => any_ci(o.pad_classes(), a),
+        Func::InPadClass => any_ci(o.pad_classes(), a) || (eq_ci(a, "All Pads") && k == ObjectKind::Pad),
         Func::InRoom => any_ci(o.rooms(), a),
         Func::InAnyNet => o.net().is_some(),
         Func::InAnyComponent => o.component().is_some(),

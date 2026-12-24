@@ -109,25 +109,10 @@ cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Conve
         Ok(json!({"ids": out}))
     });
 
-/// The same layer on the other side of the board, for a part flipped to the bottom.
-pub(super) fn other_side(l: pcb::Layer, last: u8) -> pcb::Layer {
-    use pcb::Layer as L;
-    match l {
-        L::Copper(n) => L::Copper(last.saturating_sub(n)),
-        L::TopOverlay => L::BottomOverlay,
-        L::BottomOverlay => L::TopOverlay,
-        L::TopPaste => L::BottomPaste,
-        L::BottomPaste => L::TopPaste,
-        L::TopSolder => L::BottomSolder,
-        L::BottomSolder => L::TopSolder,
-        l => l.paired_mechanical(),
-    }
-}
-
 /// A footprint primitive placed on the board by `pl`: moved, turned and, on the bottom, mirrored
 /// onto the bottom layers.
 pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) -> pcb::Kind {
-    let side = |l: pcb::Layer| if pl.mirror { other_side(l, last) } else { l };
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(last) } else { l };
     let arc = |a: &Arc| Arc { centre: pl.apply(a.centre), start: pl.angle(a.start), sweep: if pl.mirror { -a.sweep } else { a.sweep }, radius: a.radius };
     let mut k = k.clone();
     match &mut k {

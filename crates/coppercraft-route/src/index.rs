@@ -90,7 +90,7 @@ impl Index {
         let trees = (0..n)
             .map(|l| RTree::bulk_load(obs.iter().enumerate().filter(|(_, o)| o.layer.is_none_or(|x| x == l)).map(|(i, o)| GeomWithData::new(Rectangle::from_corners([o.shape.bbox.min.x, o.shape.bbox.min.y], [o.shape.bbox.max.x, o.shape.bbox.max.y]), i)).collect()))
             .collect();
-        let gaps = of_kind(&world.rules, &RuleKind::Clearance).into_iter().chain(of_kind(&world.rules, &RuleKind::BoardOutlineClearance)).filter_map(|r| r.length("GAP")).map(|l| l.0);
+        let gaps = of_kind(&world.rules, &RuleKind::Clearance).into_iter().chain(of_kind(&world.rules, &RuleKind::BoardOutlineClearance)).filter_map(|r| r.widest_clearance());
         let max_gap = gaps.max().unwrap_or(0).max(0);
         Index { world, obs, trees, max_gap }
     }

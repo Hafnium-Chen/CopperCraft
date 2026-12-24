@@ -10,7 +10,8 @@ impl Ctx<'_> {
     /// That part counts as false, so the rule may match nothing, and `not` of it everything.
     pub(crate) fn unsupported_scopes(&mut self) {
         for rule in self.rules.iter().filter(|r| used(r)) {
-            let pairs = matches!(rule.kind(), RuleKind::DiffPairsRouting | RuleKind::MatchedLengths);
+            // Mask, paste and thermal relief ask pads that do not know their differential pair.
+            let pairs = !matches!(rule.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion | RuleKind::PolygonConnect);
             let (a, b) = rule.queries();
             let mut odd = vec![];
             for q in [a, b] {
@@ -35,13 +36,14 @@ pub(crate) fn used(r: &Rule) -> bool {
     r.enabled() && (checks(&r.kind()) || matches!(r.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion))
 }
 
-/// What `e` itself asks that DRC cannot answer. `pairs`: the rule is checked pair by pair, so
-/// its objects know their differential pair.
+/// What `e` itself asks that DRC cannot answer. `pairs`: the rule is checked on objects that know
+/// their differential pair.
 fn unsupported(e: &Expr, pairs: bool) -> Option<String> {
     let known = match e {
         Expr::Unsupported(name) => return Some(name.clone()),
+        Expr::Call(Func::InPadClass, args) => args.first().is_some_and(|a| a.eq_ignore_ascii_case("All Pads")),
         Expr::Call(f, _) => match f {
-            Func::InPadClass | Func::InRoom | Func::InDifferentialPairClass | Func::IsKeepout => false,
+            Func::InRoom | Func::InDifferentialPairClass | Func::IsKeepout => false,
             Func::InDifferentialPair | Func::InAnyDifferentialPair => pairs,
             _ => true,
         },
@@ -85,7 +87,7 @@ mod tests {
             ("not IsBGA", "IsLCC or IsBGA", "IsBGA, IsLCC"),
             ("InPadClass('Thermal')", "All", "InPadClass"),
             ("All", "InRoom('Radio')", "InRoom"),
-            ("InDifferentialPair('USB')", "All", "InDifferentialPair"),
+            ("InDifferentialPairClass('USB')", "All", "InDifferentialPairClass"),
             ("IsKeepout", "All", "IsKeepout"),
             ("Colour = 'red'", "All", "Colour"),
             ("PadClass = 'Thermal'", "All", "PadClass"),
@@ -110,7 +112,7 @@ mod tests {
         assert!(warnings(vec![pair]).is_empty());
         // Mask and paste expansion rules are applied when Gerbers are made: theirs count too.
         let mut mask = Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1);
-        mask.set_scope1("IsBGA");
+        mask.set_scope1("IsBGA or InDifferentialPair('USB')");
         assert_eq!(warnings(vec![mask.clone()]).len(), 1);
         // So does a component class the board does not have.
         mask.set_scope1("InComponentClass('Fine')");

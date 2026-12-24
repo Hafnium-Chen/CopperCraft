@@ -158,6 +158,11 @@ pub trait Primitive: Sized {
         self.patch(1, &v.to_le_bytes());
     }
 
+    /// A keepout on its layer, not copper: bit 9 of the flags.
+    fn is_keepout(&self) -> bool {
+        self.flags() & 0x200 != 0
+    }
+
     fn net(&self) -> Option<u16> {
         idx(rd_u16(self.main(), 3))
     }

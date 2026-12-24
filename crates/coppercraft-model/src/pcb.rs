@@ -55,6 +55,21 @@ impl Layer {
         }
     }
 
+    /// The same layer on the other side of the board, for a part on the bottom; `last` is the
+    /// number of the bottom copper layer.
+    pub fn other_side(self, last: u8) -> Layer {
+        match self {
+            Layer::Copper(n) => Layer::Copper(last.saturating_sub(n)),
+            Layer::TopOverlay => Layer::BottomOverlay,
+            Layer::BottomOverlay => Layer::TopOverlay,
+            Layer::TopPaste => Layer::BottomPaste,
+            Layer::BottomPaste => Layer::TopPaste,
+            Layer::TopSolder => Layer::BottomSolder,
+            Layer::BottomSolder => Layer::TopSolder,
+            l => l.paired_mechanical(),
+        }
+    }
+
     /// Either courtyard layer. A footprint imported from a file that drew a bottom part's
     /// courtyard unpaired holds it on the other one.
     pub fn is_courtyard(self) -> bool {

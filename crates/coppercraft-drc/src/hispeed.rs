@@ -35,6 +35,11 @@ pub fn diff_pairs(board: &Board) -> Vec<Pair> {
     out
 }
 
+/// The name of the pair each net of a differential pair is in.
+pub(crate) fn pair_names(board: &Board) -> HashMap<NetId, String> {
+    diff_pairs(board).into_iter().flat_map(|p| [(p.pos, p.name.clone()), (p.neg, p.name)]).collect()
+}
+
 /// The routed nets one MatchedLengths rule holds to the same length.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LengthGroup {
@@ -279,8 +284,8 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             let Some(layer) = self.layer_name(run.layer, false) else { continue };
-            let positive = world::free_copper_info(board, ObjectKind::Track, Some(p.pos), layer.clone(), None);
-            let negative = world::free_copper_info(board, ObjectKind::Track, Some(p.neg), layer, None);
+            let positive = world::free_copper_info(board, &self.pairs, ObjectKind::Track, Some(p.pos), layer.clone(), None);
+            let negative = world::free_copper_info(board, &self.pairs, ObjectKind::Track, Some(p.neg), layer, None);
             let Some(rule) = applicable(self.rules, &RuleKind::DiffPairsRouting, &InPair { info: &positive, pair: Some(&p.name) }, None) else { continue };
             let clearance = world::copper_clearance(self.rules, &positive, &negative);
             if let Some((_, layers)) = groups.iter_mut().find(|(r, _)| std::ptr::eq(*r, rule)) {

@@ -964,13 +964,11 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
                 }
             }
         }
-        if now.name != was.name {
-            if now.name.is_ascii() {
-                rec.set("NAME", &now.name);
-                any = true;
-            } else {
-                warn(report, "has a name with non ASCII letters, which is not written back".into());
-            }
+        // Boards imported before the character codes were read have them as the name.
+        let name = crate::pcb::polygon_name(&now.name);
+        if name != was.name {
+            rec.set("NAME", &crate::pcb::polygon_codes(&name));
+            any = true;
         }
         if now.order != was.order {
             rec.set("POURINDEX", &now.order.to_string());
@@ -1285,8 +1283,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
             continue;
         }
         let stream = key.0.as_str();
-        // A footprint region that only rode along with its component was moved by `carry`.
-        if stream == "Regions6" && it.kind == was.kind && it.net == was.net {
+        // A footprint region that only rode along with its component was moved by `carry`. Boards
+        // imported before keepouts on a copper layer were read have them as copper.
+        let same = |a: &Kind, b: &Kind| a == b || matches!((a, b), (Kind::Region { polygon: p, layer: l, kind: RegionKind::Copper }, Kind::Region { polygon: q, layer: m, kind: RegionKind::KeepOut }) if p == q && l == m);
+        if stream == "Regions6" && same(&it.kind, &was.kind) && it.net == was.net {
             continue;
         }
         if let (Kind::Pour(a), Kind::Pour(b)) = (&it.kind, &was.kind)
@@ -1931,7 +1931,7 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: 
         ("SHELVED", tf(shelved).into()),
         ("REMOVEISLANDSBYAREA", "TRUE".into()),
         ("ISLANDAREATHRESHOLD", "2500000000".into()),
-        ("NAME", if p.name.is_ascii() { p.name.clone() } else { format!("Polygon {}", doc.polygons().len()) }),
+        ("NAME", crate::pcb::polygon_codes(&p.name)),
         ("POURINDEX", p.order.to_string()),
     ]
     .into_iter()
