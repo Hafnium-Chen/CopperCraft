@@ -135,7 +135,7 @@ fn target_for(b: &Board, net: NetId, typed: &str, mode: Mode) -> Result<Target, 
     if mode == Mode::Skew
         && let Some((_, other)) = partner.clone()
     {
-        return Ok(t(coppercraft_route::net_length(b, other), pair_tol, format!("partner {}", b.net_name(other).unwrap_or("?"))));
+        return Ok(t(coppercraft_drc::net_length(b, other), pair_tol, format!("partner {}", b.net_name(other).unwrap_or("?"))));
     }
     if !typed.trim().is_empty() {
         let t = len(typed).ok_or_else(|| format!("target {typed} is not a length (type 25mm or 1000mil)"))?;
@@ -146,7 +146,7 @@ fn target_for(b: &Board, net: NetId, typed: &str, mode: Mode) -> Result<Target, 
         return Ok(t(g.target(), g.tolerance, format!("MatchedLengths {}", g.rule)));
     }
     match &partner {
-        Some((_, other)) if mode == Mode::Single => Ok(t(coppercraft_route::net_length(b, *other), pair_tol, format!("partner {}", b.net_name(*other).unwrap_or("?")))),
+        Some((_, other)) if mode == Mode::Single => Ok(t(coppercraft_drc::net_length(b, *other), pair_tol, format!("partner {}", b.net_name(*other).unwrap_or("?")))),
         Some(_) => Err(format!("no MatchedLengths rule covers {name}: type a Target in Properties (Tab) for the pair to reach")),
         None => Err(format!("no MatchedLengths rule covers {name} and it has no pair partner: type a Target in Properties (Tab)")),
     }
@@ -215,14 +215,14 @@ impl Shell {
                 match target_for(b, net, &t.target, t.mode) {
                     Err(e) => self.messages.push(format!("{}: {e}", t.name())),
                     Ok(Target { length: target, tolerance, source, pair }) => {
-                        let before = coppercraft_route::net_length(b, net);
+                        let before = coppercraft_drc::net_length(b, net);
                         let name = b.net_name(net).unwrap_or("?").to_string();
                         if t.mode == Mode::Pair
                             && let Some((pn, other)) = &pair
-                            && coppercraft_route::net_length(b, *other) >= target
+                            && coppercraft_drc::net_length(b, *other) >= target
                         {
                             let o = b.net_name(*other).unwrap_or("?");
-                            self.messages.push(format!("{}: {o} is already {} mm, not shorter than the {} mm target ({source}); pair tuning lengthens both nets of {pn}, so type a longer Target, or even them with Interactive Skew Tuning", t.name(), mm(coppercraft_route::net_length(b, *other)), mm(target)));
+                            self.messages.push(format!("{}: {o} is already {} mm, not shorter than the {} mm target ({source}); pair tuning lengthens both nets of {pn}, so type a longer Target, or even them with Interactive Skew Tuning", t.name(), mm(coppercraft_drc::net_length(b, *other)), mm(target)));
                             return true;
                         }
                         if before >= target {
@@ -302,7 +302,7 @@ impl Shell {
                     let paths = mine.iter().chain(&theirs).map(|x| path(x)).collect();
                     Preview { paths, width, after: mine.first().map_or(s.before, |x| x.after), partner: theirs.first().map(|x| x.after), side, error: None }
                 }
-                Err(e) => Preview { width, after: s.before, partner: Some(coppercraft_route::net_length(b, *other)), side, error: Some(e), ..Default::default() },
+                Err(e) => Preview { width, after: s.before, partner: Some(coppercraft_drc::net_length(b, *other)), side, error: Some(e), ..Default::default() },
             },
             _ => match coppercraft_route::tune_length(b, s.net, &opts) {
                 Ok(r) => Preview { paths: vec![path(&r)], width, after: r.after, side, ..Default::default() },

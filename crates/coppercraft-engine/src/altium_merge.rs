@@ -9,9 +9,12 @@
 use crate::altium_rest::rest;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
+use coppercraft_altium_import::{board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
+use coppercraft_model::impedance::BASIS;
 use coppercraft_model::pcb::{self, Board, NetId};
+use coppercraft_model::rules::Rule;
 use coppercraft_model::sch::{self, Sheet};
 use coppercraft_model::variant::{PartRef, map_key};
 use coppercraft_model::{Id, Model, Origin, Project, Shared};
@@ -268,6 +271,28 @@ impl Origins {
     }
 }
 
+/// What Altium worked a rule's impedance sizes out for ([`BASIS`]) is a note of ours, which a design
+/// imported before it was kept has not. It goes with the sizes Altium has now, so all three get the
+/// one of `theirs`, or of the base for a rule that is gone there, and it is never a change.
+fn one_basis(base: &mut Project, ours: &mut Project, theirs: &Project) {
+    fn twin<'a>(b: Option<&'a Board>, r: &Rule) -> Option<&'a Rule> {
+        let rules = || b.into_iter().flat_map(|b| &b.rules).filter(|x| x.kind() == r.kind() && x.unique_id() == r.unique_id());
+        // Rules copied in Altium share one unique id, so the name goes first.
+        rules().find(|x| x.name() == r.name()).or_else(|| rules().find(|_| !r.unique_id().is_empty()))
+    }
+    let was = base.clone();
+    for p in [base, ours] {
+        for b in &mut p.boards {
+            let [new, old] = [theirs, &was].map(|p| p.boards.iter().find(|x| x.id == b.id).map(|x| &**x));
+            let of = |r: &Rule| r.get("IMPEDANCEPROFILEDRIVEN").and_then(|_| [new, old].iter().find_map(|b| twin(*b, r)?.get(BASIS)));
+            let put: Vec<(usize, String)> = b.rules.iter().enumerate().filter_map(|(k, r)| Some((k, of(r).filter(|n| r.get(BASIS) != Some(n))?.to_string()))).collect();
+            for (k, note) in put {
+                b.rules[k].set(BASIS, note);
+            }
+        }
+    }
+}
+
 /// Put what is on the second of two nets of one name on the first, as saving and opening does: a
 /// board file names the net of each object. An Altium board can have two such nets.
 fn one_net_a_name(b: &mut Board) {
@@ -277,14 +302,65 @@ fn one_net_a_name(b: &mut Board) {
     }
 }
 
+/// Give each part of `ours` that has no height the one it has in `base`: a design imported before
+/// heights were read has none, nor has a part made here, and that is no change anybody made.
+fn give_heights(ours: &mut Project, base: &Project) {
+    for b in &mut ours.boards {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        let of = |c: &pcb::Component| c.params.iter().position(|p| p.name == pcb::COMPONENT_HEIGHT);
+        let heights: HashMap<Id, _> = from.components.iter().filter_map(|c| of(c).map(|at| (c.id, (at, c.params[at].clone())))).collect();
+        for k in 0..b.components.len() {
+            let c = &b.components[k];
+            if let Some((at, h)) = heights.get(&c.id).filter(|_| of(c).is_none()) {
+                let at = c.params.len().min(*at);
+                b.components[k].params.insert(at, h.clone());
+            }
+        }
+    }
+}
+
+/// Give the boards of `ours` the pad, polygon and differential pair classes their files had, where
+/// it has none of a kind: it was imported before those were read, as no command here deletes one.
+/// Their members follow what was renamed or deleted here since.
+fn unread_classes(ours: &mut Project, base: &Project) {
+    fn fill<T: Clone>(have: &mut Vec<T>, file: &[T]) -> bool {
+        let unread = have.is_empty() && !file.is_empty();
+        if unread {
+            have.extend_from_slice(file);
+        }
+        unread
+    }
+    for (i, j) in board_pairs(ours, base) {
+        let was = &base.boards[j];
+        let mut b = (*ours.boards[i]).clone();
+        let (pads, polygons, pairs) = (fill(&mut b.pad_classes, &was.pad_classes), fill(&mut b.polygon_classes, &was.polygon_classes), fill(&mut b.pair_classes, &was.pair_classes));
+        if pads {
+            // The component classes have followed already.
+            let parts = std::mem::take(&mut b.component_classes);
+            b.follow_components(was);
+            b.component_classes = parts;
+        }
+        if polygons {
+            b.follow_polygons(was);
+        }
+        if pads || polygons || pairs {
+            ours.boards[i] = b.into();
+        }
+    }
+}
+
 /// Give the three designs one set of ids, ours, and theirs' records. `base` and `theirs` are
 /// imports made now; the error says why they cannot be compared with `ours`.
 pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result<Sides, String> {
-    let old = sheet_pairs(ours, &base).into_iter().any(|(i, j)| ours.sheets[i].imported != base.sheets[j].imported) || board_pairs(ours, &base).into_iter().any(|(i, j)| ours.boards[i].imported != base.boards[j].imported);
-    if old {
-        return Err("this design was imported by another version of CopperCraft, which read the files differently".into());
+    let sheets: Vec<_> = sheet_pairs(ours, &base).into_iter().map(|(i, j)| (i, ours.sheets[i].imported, base.sheets[j].imported)).collect();
+    let boards: Vec<_> = board_pairs(ours, &base).into_iter().map(|(i, j)| (i, ours.boards[i].imported, base.boards[j].imported)).collect();
+    let otherwise = sheets.iter().find_map(|s| sheet_read_otherwise(s.1, &base)).or_else(|| boards.iter().find_map(|b| board_read_otherwise(b.1, &base)));
+    if let Some(why) = otherwise {
+        return Err(why);
     }
     let mut ours = ours.clone();
+    sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
+    boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
     for p in [&mut base, &mut ours, &mut theirs] {
         coppercraft_connect::variants::load(p);
         p.boards.iter_mut().for_each(|b| one_net_a_name(b));
@@ -314,6 +390,8 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result
     }
     let mut ids = same_ids(&ours, &base, true);
     renumber(&mut base, &mut ids, &mut next);
+    give_heights(&mut ours, &base);
+    unread_classes(&mut ours, &base);
     let mut ids = same_ids(&base, &theirs, false);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     renumber(&mut theirs, &mut ids, &mut next);
@@ -321,6 +399,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result
     origins.give(&mut base);
     origins.give(&mut ours);
     ours.next_id = next;
+    one_basis(&mut base, &mut ours, &theirs);
     // What the import knows nothing of is not a difference.
     for p in [&mut base, &mut theirs] {
         (p.libraries, p.logo, p.templates, p.stamp) = (ours.libraries.clone(), ours.logo.clone(), ours.templates.clone(), ours.stamp.clone());

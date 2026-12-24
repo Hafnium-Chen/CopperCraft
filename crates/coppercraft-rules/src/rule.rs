@@ -173,11 +173,13 @@ impl Rule {
     }
 
     /// Give a Clearance rule one gap for every pair of objects: `GAP`, Altium's second copy of
-    /// it, and no table by object type.
+    /// it, and an empty table by object type: Altium always writes that key.
     pub fn set_gap(&mut self, gap: &str) {
         self.set("GAP", gap);
         self.set("GENERICCLEARANCE", gap);
-        self.remove("OBJECTCLEARANCES");
+        if self.get("OBJECTCLEARANCES").is_some() {
+            self.set("OBJECTCLEARANCES", "");
+        }
     }
 
     pub fn kind(&self) -> RuleKind {

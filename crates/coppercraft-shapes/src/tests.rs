@@ -161,3 +161,25 @@ fn a_board_less_its_cuts_is_open_where_they_are() {
     let joined = less(board(), &[rect(2, 2, 4, 8), turned]);
     assert_eq!((joined.len(), joined[0].holes.len(), area(&joined)), (1, 1, 182.0));
 }
+
+/// What a rule scope can ask of pads, vias and pours: their classes, and whether a via is through.
+#[test]
+fn scopes_know_pad_and_polygon_classes_and_through_vias() {
+    let says = |b: &Board, item: &Item, part: Option<&Component>, q: &str| coppercraft_model::rules::Query::parse(q).unwrap().matches(&Info::item(b, &Nets::of(b), &Copper(FOUR.to_vec()), item, part));
+    let pin = item(1, Kind::Pad(pad("3", FOUR[0], pt(1, 1), None)));
+    let part = bottom_part(vec![pin.clone()]);
+    let mut b = Board { pad_classes: vec![PadClass { name: "Hot".into(), pads: vec!["u1-3".into()] }], ..Default::default() };
+    for q in ["InPadClass('hot')", "PadClass = 'Hot'", "InPadClass('All Pads')", "not InPadClass('Cold')", "not InPolygonClass('All Polygons')"] {
+        assert!(says(&b, &pin, Some(&part), q), "{q}");
+    }
+    // A free pad has no part to be named by.
+    assert!(!says(&b, &pin, None, "InPadClass('Hot')") && says(&b, &pin, None, "InPadClass('All Pads')"));
+    let via = |from, to| item(2, Kind::Via(Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from, to, mask: Default::default() }));
+    for (from, to, through) in [(0, 3, true), (3, 0, true), (0, 1, false), (1, 2, false), (2, 3, false)] {
+        assert_eq!(says(&b, &via(FOUR[from], FOUR[to]), None, "IsThruVia"), through, "{from} to {to}");
+    }
+    assert!(!says(&b, &pin, Some(&part), "IsThruVia"));
+    let pour = item(4, Kind::Pour(Pour { name: "Edge_1".into(), layer: FOUR[0], outline: vec![], net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 }));
+    b.polygon_classes = vec![PolygonClass { name: "ToEdge".into(), polygons: vec!["edge_1".into()] }];
+    assert!(says(&b, &pour, None, "InPolygonClass('ToEdge') and InPolygonClass('All Polygons') and not InPolygonClass('Other')"));
+}

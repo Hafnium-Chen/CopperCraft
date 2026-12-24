@@ -150,12 +150,12 @@ fn set_flag(r: &mut Record, key: &str, on: bool) {
     }
 }
 
-/// Text Altium can store as it is: printable ASCII without the record separator.
+/// Set a text, unless it holds the record separator or a line break.
 fn put_text(r: &mut Record, key: &str, now: &str) -> Result<(), &'static str> {
-    if !now.bytes().all(|b| (b' '..=b'~').contains(&b) && b != b'|') {
-        return Err("texts with characters other than plain ASCII");
+    if now.contains(|c: char| c == '|' || c.is_control()) {
+        return Err("texts with a | or a line break in them");
     }
-    r.set(key, now.as_bytes().to_vec());
+    r.set_text(key, now);
     Ok(())
 }
 
@@ -372,36 +372,49 @@ fn without_unread(a: &Component, b: &Component) -> Component {
     a
 }
 
-/// `b` is `a` with only its placement, designator, parameter values, unique id and CopperCraft's
-/// own parameters (with the footprint list a footprint choice rewrites) changed.
+/// The names of a part's Altium parameters, in order.
+fn names(c: &Component) -> impl Iterator<Item = &String> {
+    c.params.iter().filter(altium_param).map(|p| &p.name)
+}
+
+/// `b` is `a` with only its placement, designator, parameters, unique id and CopperCraft's own
+/// parameters (with the footprint list a footprint choice rewrites) changed.
 fn same_part(a: &Component, b: &Component) -> bool {
     let mut same = without_unread(a, b);
+    same.attrs = b.attrs.clone();
     same.placement = b.placement;
     same.designator.clone_from(&b.designator);
     same.unique_id.clone_from(&b.unique_id);
     if unwritten(Some(a), b).contains(&"the footprint chosen for it") {
         same.footprints.clone_from(&b.footprints);
     }
-    a.params.iter().filter(altium_param).map(|p| &p.name).eq(b.params.iter().filter(altium_param).map(|p| &p.name)) && {
-        same.params.clone_from(&b.params);
-        &same == b
-    }
+    same.params.clone_from(&b.params);
+    &same == b
 }
 
-/// Write designator and parameter values of part `i` that differ from `a`'s.
-fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
+/// Write designator and parameter values of part `i` that differ from `a`'s. What could not be
+/// written goes to `left`.
+fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, left: &mut Vec<&'static str>) {
     if a.designator != b.designator {
-        let Some(k) = doc.designator_record(i) else { return Err("designators of parts without a designator record") };
-        put_text(&mut doc.objects_mut()[k], "TEXT", &b.designator)?;
+        left.extend(match doc.designator_record(i) {
+            Some(k) => put_text(&mut doc.objects_mut()[k], "TEXT", &b.designator).err(),
+            None => Some("designators of parts without a designator record"),
+        });
     }
-    for (p, q) in a.params.iter().filter(altium_param).zip(b.params.iter().filter(altium_param)).filter(|(p, q)| p.value != q.value) {
-        let k = doc
-            .children(i)
-            .find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))
-            .ok_or("parameters the part does not store")?;
-        put_text(&mut doc.objects_mut()[k], "TEXT", &q.value)?;
+    let mut pairs: Vec<(&Param, &Param)> = vec![];
+    if names(a).eq(names(b)) {
+        pairs.extend(a.params.iter().filter(altium_param).zip(b.params.iter().filter(altium_param)));
+    } else {
+        left.push("added, deleted and renamed parameters");
+        pairs.extend(b.params.iter().filter(altium_param).filter_map(|q| Some((a.params.iter().find(|p| p.name == q.name)?, q))));
     }
-    Ok(())
+    for (p, q) in pairs.into_iter().filter(|(p, q)| p.value != q.value) {
+        let k = doc.children(i).find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)));
+        left.extend(match k {
+            Some(k) => put_text(&mut doc.objects_mut()[k], "TEXT", &q.value).err(),
+            None => Some("parameters the part does not store"),
+        });
+    }
 }
 
 /// Write a part's Type. A sheet imported before the Type was read has Standard for every part, so
@@ -413,31 +426,34 @@ fn put_part_type(r: &mut Record, kind: coppercraft_model::sch::PartType) -> Resu
     Ok(())
 }
 
-fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
+/// Write what changed of part `i` from `a` to `b`: all that can be, as its wires are written where
+/// they now are. Returns what could not be written, and whether the part is where `b` has it.
+pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> (Vec<&'static str>, bool) {
+    let mut left = vec![];
     // A Design Item ID set on the part is written. An empty one leaves the record's own alone:
     // a sheet imported before the ID was read has none, and must not wipe Altium's.
-    let id = Some(b.design_item_id()).filter(|id| !b.attrs.design_item_id.is_empty() && *id != a.design_item_id());
-    let a = &Component { attrs: coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), ..a.attrs.clone() }, ..a.clone() };
-    if let Some(id) = id {
-        put_text(&mut doc.objects_mut()[i], "DESIGNITEMID", id)?;
+    if !b.attrs.design_item_id.is_empty() && b.design_item_id() != a.design_item_id() {
+        left.extend(put_text(&mut doc.objects_mut()[i], "DESIGNITEMID", b.design_item_id()).err());
     }
     if a.attrs.kind != b.attrs.kind {
-        put_part_type(&mut doc.objects_mut()[i], b.attrs.kind)?;
+        left.extend(put_part_type(&mut doc.objects_mut()[i], b.attrs.kind).err());
     }
-    let a = &Component { attrs: coppercraft_model::sch::PartAttrs { kind: b.attrs.kind, ..a.attrs.clone() }, ..a.clone() };
-    if without_unread(a, b) == *b {
-        return Ok(());
-    }
-    if a.attrs != b.attrs {
-        return Err("part locks (unlock them, or edit the SchDoc in Altium)");
+    let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, ..a.attrs.clone() };
+    if same != b.attrs {
+        left.push("part locks (unlock them, or edit the SchDoc in Altium)");
     }
     if !same_part(a, b) {
-        return Err("part symbols, footprints and parameter lists");
+        left.push("part symbols, footprints and descriptions");
     }
-    let o = Frame5::of(&doc.objects()[i], a.placement.rotation, a.placement.mirror)?;
-    let n = o.moved(b.placement.at - a.placement.at, b.placement.rotation, b.placement.mirror)?;
-    place_part(doc, kids, i, &o, &n)?;
-    part_texts(doc, i, a, b)
+    let o = Frame5::of(&doc.objects()[i], a.placement.rotation, a.placement.mirror);
+    let placed = o.and_then(|o| place_part(doc, kids, i, &o, &o.moved(b.placement.at - a.placement.at, b.placement.rotation, b.placement.mirror)?));
+    let there = placed.is_ok() || a.placement == b.placement;
+    if a.placement != b.placement {
+        left.extend(placed.err());
+    }
+    part_texts(doc, i, a, b, &mut left);
+    left.dedup();
+    (left, there)
 }
 
 const IO: [PortIo; 4] = [PortIo::Unspecified, PortIo::Output, PortIo::Input, PortIo::Bidirectional];
@@ -523,6 +539,16 @@ pub(super) fn sheet_warnings(file: &str, sheet: &Sheet) -> Vec<String> {
     off_sheet_warning(file, sheet).into_iter().chain(typed_parameter_warning(file, sheet)).collect()
 }
 
+/// The texts of `items`, all new in the file, that hold a `|`, which ends a value in Altium's
+/// records: they are written with a `?`.
+pub(super) fn bar_warning<'a>(file: &str, items: impl Iterator<Item = &'a Item>) -> Option<String> {
+    let has = items.filter(|i| serde_json::to_string(&i.kind).is_ok_and(|s| s.contains('|')));
+    let mut names: Vec<&str> = has.map(|i| if let Kind::Component(c) = &i.kind { c.designator.as_str() } else { i.kind.title() }).collect();
+    names.sort_unstable();
+    names.dedup();
+    (!names.is_empty()).then(|| format!("{file}: {} has a | in its texts, which Altium's records cannot hold: it was written as ?", names.join(", ")))
+}
+
 /// Parameters go out as text: where a SchDoc keeps their type is not known.
 fn typed_parameter_warning(file: &str, sheet: &Sheet) -> Option<String> {
     let mut names: Vec<&str> = sheet.items.iter().filter_map(|i| if let Kind::ParameterSet(p) = &i.kind { Some(p.types.keys().map(String::as_str)) } else { None }).flatten().collect();
@@ -580,10 +606,8 @@ fn text_frame(r: &mut Record, a: &coppercraft_model::sch::TextFrame, b: &copperc
 
 /// Write one item's changes into record `i`; the error names what could not be written.
 pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
-    match (was, now) {
-        (Kind::Component(a), Kind::Component(b)) => return component(doc, kids, i, a, b),
-        (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => return sheet_symbol(doc, kids, i, a, b),
-        _ => {}
+    if let (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) = (was, now) {
+        return sheet_symbol(doc, kids, i, a, b);
     }
     let r = &mut doc.objects_mut()[i];
     if !r.is_text() {
@@ -848,7 +872,9 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             }
             doc.header.records.push(r);
         }
-        return part_texts(doc, base, tc, c);
+        let mut left = vec![];
+        part_texts(doc, base, tc, c, &mut left);
+        return left.first().map_or(Ok(()), |what| Err(*what));
     }
     if matches!(it, Kind::PowerPort(p) if p.label != Point::default()) {
         return Err("power port label offsets");
@@ -1081,21 +1107,19 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             report.warnings.push(format!("{file}: port {} was not written back (size, style or alignment changed on an existing port, which is not written to SchDoc yet; its other edits, such as a rename, were skipped too). Edit them in Altium, or delete the port and place a new one", a.name));
             continue;
         }
-        let snapshot = doc.header.records.clone();
-        let written = write_item(doc, &kids, k.1, &was.kind, &it.kind);
-        match (written, &was.kind, &it.kind) {
-            (Ok(()), Kind::Component(a), Kind::Component(b)) => report.warnings.extend(left_out(file, b, &unwritten(Some(a), b))),
-            (Ok(()), ..) => {}
-            (Err(what), was, now) => {
-                doc.header.records = snapshot;
-                match (was, now) {
-                    (Kind::Component(a), Kind::Component(b)) => {
-                        let moved = if a.placement == b.placement { "" } else { ". It was moved, and its wires are written where it now is, so they may no longer meet it: check it in Altium" };
-                        report.warnings.push(format!("{file}: part {} was not written back ({what} are not written to SchDoc yet){moved}", b.designator));
-                    }
-                    _ => *stuck.entry(what).or_default() += 1,
-                }
+        if let (Kind::Component(a), Kind::Component(b)) = (&was.kind, &it.kind) {
+            let (left, there) = component(doc, &kids, k.1, a, b);
+            report.warnings.extend(left_out(file, b, &unwritten(Some(a), b)));
+            if !left.is_empty() {
+                let moved = if there { "" } else { ". It was moved, and its wires are written where it now is, so they may no longer meet it: check it in Altium" };
+                report.warnings.push(format!("{file}: not all of part {} was written back ({} are not written to SchDoc yet; its other edits were){moved}", b.designator, left.join(", ")));
             }
+            continue;
+        }
+        let snapshot = doc.header.records.clone();
+        if let Err(what) = write_item(doc, &kids, k.1, &was.kind, &it.kind) {
+            doc.header.records = snapshot;
+            *stuck.entry(what).or_default() += 1;
         }
     }
     if !alone.is_empty() {
@@ -1103,6 +1127,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         match whole.append(sheet, &alone, doc, &mut ids, report) {
             Ok(n) => {
                 added += n;
+                report.warnings.extend(bar_warning(file, alone.iter().map(|&n| &*sheet.items[n])));
                 let parts = alone.iter().filter_map(|&n| if let Kind::Component(c) = &sheet.items[n].kind { Some(c) } else { None });
                 report.warnings.extend(parts.filter_map(|c| left_out(file, c, &unwritten(None, c).into_iter().filter(|w| w.starts_with("the footprint")).collect::<Vec<_>>())));
             }
