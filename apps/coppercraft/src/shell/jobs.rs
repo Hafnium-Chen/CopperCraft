@@ -381,6 +381,7 @@ impl Shell {
     /// Drop the running task. Nothing has changed yet: that is what `then` would have done.
     pub(super) fn job_cancel(&mut self) {
         self.home.resuming = false;
+        self.reloaded(std::path::Path::new(""), false);
         if let Some(running) = self.jobs.running.take() {
             self.drag_view = None;
             self.messages.push(format!("{}: cancelled, nothing was changed", running.view.title()));

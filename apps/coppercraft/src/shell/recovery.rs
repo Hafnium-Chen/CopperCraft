@@ -25,6 +25,8 @@ pub struct State {
     title: String,
     /// The question waiting for its answer.
     confirm: Option<Confirm>,
+    /// The project being opened again as it is on disk: its autosave goes once that worked.
+    reloading: Option<PathBuf>,
 }
 
 /// A question before a command that cannot be taken back.
@@ -87,6 +89,14 @@ impl Shell {
             return;
         }
         self.rec.offer = autosave::pending(&self.session, path).map(|p| (path.map(Path::to_path_buf), p));
+    }
+
+    /// The project at `path` was read (`ok`) or could not be: a Reload gives up the autosave only
+    /// when it was.
+    pub(super) fn reloaded(&mut self, path: &Path, ok: bool) {
+        if self.rec.reloading.take().is_some_and(|p| ok && p == path) {
+            autosave::discard(path);
+        }
     }
 
     /// Close the project, open another, or quit: first asking about unsaved changes (not in automated runs).
@@ -153,7 +163,7 @@ impl Shell {
         if go {
             self.engine(c.run.0, c.run.1);
         } else if let Some(path) = c.reload.filter(|_| reload) {
-            autosave::clear(&self.session);
+            self.rec.reloading = Some(path.clone());
             self.open_reporting(&path);
         }
     }
@@ -503,6 +513,18 @@ mod tests {
             assert_eq!(s.session.changed_on_disk().is_empty(), button != "Cancel", "{button}");
         }
         assert!(s.save_design(false), "nothing left to ask about");
+        // A Reload keeps the autosave until the files have opened.
+        let (autosaved, good) = (coppercraft_engine::autosave::dir_for(&file), std::fs::read_to_string(&sheet).unwrap());
+        for (text, kept) in [("<<<<<<< ours\n", true), (good.as_str(), false)] {
+            std::fs::create_dir_all(&autosaved).unwrap();
+            std::fs::write(&sheet, text).unwrap();
+            s.rec.reloading = Some(file.clone());
+            s.open_reporting(&file);
+            assert_eq!(autosaved.exists(), kept, "{text}");
+        }
+        s.rec.reloading = Some(file.clone());
+        s.job_cancel();
+        assert!(s.rec.reloading.is_none(), "a cancelled Reload is over");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
