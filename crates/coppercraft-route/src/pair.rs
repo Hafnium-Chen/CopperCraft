@@ -55,6 +55,9 @@ impl ObjectInfo for InPair<'_> {
     fn polygon(&self) -> Option<&str> {
         self.info.polygon()
     }
+    fn diff_pair_classes(&self) -> &[String] {
+        self.info.diff_pair_classes()
+    }
     fn diff_pair(&self) -> Option<&str> {
         Some(self.pair)
     }

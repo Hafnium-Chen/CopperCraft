@@ -66,6 +66,11 @@ impl Shell {
     }
 
     fn project_open_done(&mut self, path: &Path, import: bool, read: Read) {
+        self.project_show(path, import, read);
+        self.home.resuming = false;
+    }
+
+    fn project_show(&mut self, path: &Path, import: bool, read: Read) {
         if !import {
             self.project_read(path, read);
             if self.home.active {
@@ -102,7 +107,7 @@ impl Shell {
             }
             Err(e) => {
                 self.messages.push(format!("could not open {}: {e}", path.display()));
-                if self.docs.is_empty() {
+                if self.docs.is_empty() && !self.home.active {
                     self.new_project();
                 }
                 // Opening an Altium design is an import.

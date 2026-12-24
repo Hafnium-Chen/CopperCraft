@@ -138,7 +138,7 @@ fn round_trips_through_files_beside_the_project() {
 
 #[test]
 fn lines_are_one_per_object_and_canonical() {
-    let r = render(&sample(), &Previous::default()).unwrap();
+    let r = render(&sample(), &Previous::default(), &[], &scratch("render")).unwrap();
     let pcb = String::from_utf8(r.files["Main.ccpcb"].clone()).unwrap();
     let lines: Vec<&str> = pcb.lines().collect();
     assert!(lines[0].starts_with(r#"{"format":"ccpcb 1","id":"#), "{}", lines[0]);
@@ -332,6 +332,39 @@ fn doc_names_match_what_save_writes() {
     for (rel, _) in [&saved.sheets[..], &saved.boards[..]].concat().iter().map(|r| (r, ())) {
         assert!(dir.join(rel).is_file(), "{rel}");
     }
+}
+
+/// A new sheet never takes the name of a file the project does not list, on this save or a later one.
+#[test]
+fn a_new_document_leaves_a_file_of_its_name_alone() {
+    let mut p = Project::new("LED Board");
+    p.sheets.push(sch::Sheet { id: Id(1), name: "Main".into(), ..Default::default() }.into());
+    let dir = scratch("theirs");
+    let header = save(&p, &dir).unwrap();
+    std::fs::write(dir.join("Power.ccsch"), "someone else's").unwrap();
+    p.sheets.push(sch::Sheet { id: Id(2), name: "Power".into(), ..Default::default() }.into());
+    assert_eq!(doc_names(&p, Some(&header)).sheets, ["Main.ccsch", "Power-2.ccsch"]);
+    for _ in 0..2 {
+        save(&p, &header).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("Power.ccsch")).unwrap(), "someone else's");
+        assert_eq!(open(&header).unwrap().sheets.len(), 2);
+        assert_eq!(doc_names(&p, Some(&header)).sheets, ["Main.ccsch", "Power-2.ccsch"]);
+    }
+}
+
+#[test]
+fn seen_names_only_the_files_that_changed() {
+    let mut p = Project::new("LED Board");
+    p.sheets.push(sch::Sheet { id: Id(1), name: "Main".into(), ..Default::default() }.into());
+    let header = save(&p, &scratch("seen")).unwrap();
+    let seen = Seen::now(&header);
+    save(&p, &header).unwrap();
+    assert!(seen.changed().is_empty(), "saving the same project changes nothing");
+    let sheet = header.with_file_name("Main.ccsch");
+    std::fs::write(&sheet, "changed").unwrap();
+    assert_eq!(seen.changed(), std::slice::from_ref(&sheet));
+    std::fs::remove_file(&sheet).unwrap();
+    assert!(seen.changed().is_empty(), "a file that is gone has nothing to lose");
 }
 
 #[test]
@@ -542,6 +575,19 @@ fn component_classes_are_one_stable_line_each() {
     let edited = board_text(&board).unwrap();
     assert_eq!(edited.lines().zip(text.lines()).filter(|(a, b)| a != b).count(), 1);
     assert_eq!(edited.replace(r#","U2"]"#, "]"), text);
+}
+
+/// Differential pair classes are a line each, and only when a board has some.
+#[test]
+fn pair_classes_are_one_stable_line_each() {
+    let mut board = pcb::Board::default();
+    assert!(!board_text(&board).unwrap().contains("pair_class"));
+    board.pair_classes = vec![pcb::PairClass { name: "USB".into(), pairs: vec!["D".into(), "SS".into()] }];
+    let text = board_text(&board).unwrap();
+    assert!(text.lines().any(|l| l == r#"{"pair_class":{"name":"USB","pairs":["D","SS"]}}"#), "{text}");
+    let back = parse_board(&text, "board.ccpcb").unwrap();
+    assert_eq!(back.pair_classes, board.pair_classes);
+    assert_eq!(board_text(&back).unwrap(), text);
 }
 
 /// A board part with nothing but its id and designator.
