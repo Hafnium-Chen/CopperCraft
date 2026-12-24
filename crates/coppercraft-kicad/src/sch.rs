@@ -715,7 +715,7 @@ fn port_nodes(sheet: &Sheet, ii: usize, p: &coppercraft_model::sch::Port, pg: &P
 }
 
 /// Text frames and parameter sets, which KiCad does not have: frames go out as text (in a
-/// rectangle when bordered), parameter sets as text.
+/// rectangle when bordered), parameter sets as text of the parameters they show.
 fn note_nodes(kind: &Kind, pt: crate::symbols::PtFn, seed: &str) -> Vec<Node> {
     use coppercraft_model::sch::{Justify, Text, wrap_text};
     let text = |at: Point, text: String, size: Coord| text_node(&Text { at, text, size, angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }, pt, Some(seed));
@@ -729,8 +729,9 @@ fn note_nodes(kind: &Kind, pt: crate::symbols::PtFn, seed: &str) -> Vec<Node> {
             out
         }
         Kind::ParameterSet(p) => {
-            let lines: Vec<String> = std::iter::once(p.name.clone()).filter(|n| !n.is_empty()).chain(p.params.iter().map(|q| format!("{}={}", q.name, q.value))).collect();
-            vec![text(p.at, lines.join("\n"), 1_270_000)]
+            let shown = p.params.iter().filter(|q| !p.hidden.contains(&q.name)).map(|q| format!("{}={}", q.name, q.value));
+            let lines: Vec<String> = std::iter::once(p.name.clone()).filter(|n| !n.is_empty()).chain(shown).collect();
+            if lines.is_empty() { vec![] } else { vec![text(p.at, lines.join("\n"), 1_270_000)] }
         }
         _ => vec![],
     }

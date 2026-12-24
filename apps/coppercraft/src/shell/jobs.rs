@@ -364,7 +364,7 @@ impl Shell {
         let Some(then) = self.jobs.running.as_mut().map(|r| (r.poll)()) else { return true };
         let Some(then) = then else { return false };
         self.jobs.running = None;
-        self.drag_view = None;
+        (self.drag_view, self.poly.held) = (None, None);
         then(self);
         true
     }
@@ -388,7 +388,7 @@ impl Shell {
         self.home.resuming = false;
         self.reloaded(std::path::Path::new(""), false);
         if let Some(running) = self.jobs.running.take() {
-            self.drag_view = None;
+            (self.drag_view, self.poly.held) = (None, None);
             self.messages.push(format!("{}: cancelled, nothing was changed", running.view.title()));
         }
     }

@@ -107,7 +107,7 @@ def measure(tree):
         here = base.parent if base.name in ("lib.rs", "main.rs", "mod.rs") else base.with_suffix("")
         tests.update(str(here / m) for m in mods)
     files = {p: t for p, t in files.items() if not any(p == m + ".rs" or p.startswith(m + "/") for m in tests)}
-    out = dict(lines={}, funcs={}, shared={}, threads={}, allows={}, macros={}, deps=set())
+    out = dict(lines={}, funcs={}, shared={}, threads={}, allows={}, macros={}, locks={}, deps=set())
     for path, t in files.items():
         out["lines"][path] = len({x[2] for x in t})
         for name, line, n in functions(t):
@@ -129,6 +129,8 @@ def measure(tree):
                 out["allows"][f"{path} #{sum(k.startswith(path + ' ') for k in out['allows']) + 1}"] = line
             elif s in ("todo", "unimplemented", "dbg") and nxt(1) == "!":
                 out["macros"][f"{path} {s}! #{sum(k.startswith(path + ' ') for k in out['macros']) + 1}"] = line
+            elif s in ("lock", "read", "write") and t[i - 1][1] == "." and nxt(1) + nxt(2) + nxt(3) == "()." and nxt(4) in ("unwrap", "expect"):
+                out["locks"][f"{path} #{sum(k.startswith(path + ' ') for k in out['locks']) + 1}"] = line
     for path, text in tree.items():
         if path.endswith("Cargo.toml"):
             section = ""
@@ -211,6 +213,8 @@ def compare(base, head, clippy=None):
     for k, line in head["macros"].items():
         p, what = k.split(" ")[:2]
         bad.append(f"`{what}` left in `{p}:{line}`")
+    for k, line in head["locks"].items():
+        bad.append(f"`{k.split(' ')[0]}:{line}` crashes if another thread crashed while holding the lock: use `.unwrap_or_else(std::sync::PoisonError::into_inner)`")
     if clippy is not None:
         for lint, n in sorted(clippy["counts"].items()):
             limit = LIMITS["clippy"].get(lint, 0)
