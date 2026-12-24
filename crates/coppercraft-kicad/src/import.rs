@@ -395,7 +395,7 @@ fn footprint_margins(root: &Node, warnings: &mut Vec<String>) -> pcb::Expansion 
     if let Some(c) = value("clearance") {
         warnings.push(format!("the footprint's own clearance ({c} mm) was dropped; add a clearance rule for the part on your board"));
     }
-    pcb::Expansion { mask: value("solder_mask_margin").map(mm), paste: value("solder_paste_margin").map(mm) }
+    pcb::Expansion { mask: value("solder_mask_margin").map(mm), paste: value("solder_paste_margin").map(mm), tented: Default::default() }
 }
 
 /// A rule area (keepout zone) of the footprint: a keepout where it forbids tracks, a pour cutout
@@ -645,7 +645,7 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
     }
     let angle = norm(at.2 + if turned { 90.0 } else { 0.0 });
     let margin = |n: &str| child_text(c, n).and_then(|s| s.parse::<f64>().ok()).map(mm);
-    let mut expansion = pcb::Expansion { mask: margin("solder_mask_margin").or(footprint.mask), paste: margin("solder_paste_margin").or(footprint.paste) };
+    let mut expansion = pcb::Expansion { mask: margin("solder_mask_margin").or(footprint.mask), paste: margin("solder_paste_margin").or(footprint.paste), tented: Default::default() };
     if child_text(c, "solder_paste_margin_ratio").and_then(|s| s.parse::<f64>().ok()).is_some_and(|r| r != 0.0) {
         warnings.push(format!("pad {} has a paste margin as a ratio, which was dropped; set its paste expansion in the footprint editor", c.arg(0).unwrap_or("")));
     }

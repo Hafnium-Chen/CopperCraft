@@ -28,9 +28,8 @@ pub fn listing(b: &pcb::Board) -> Vec<Value> {
     let stale = coppercraft_pour::stale(b);
     let row = |it: &pcb::Item, state: &str| {
         let pcb::Kind::Pour(p) = &it.kind else { return None };
-        let area: f64 = p.fill.iter().map(|g| g.area()).sum::<f64>() / 1e12;
         let net = p.net.and_then(|n| b.net_name(n));
-        Some(json!({"id": it.id.0, "name": p.name, "net": net, "layer": layer_arg(b, p.layer), "order": p.order, "state": state, "islands": p.fill.len(), "area_mm2": (area * 1000.0).round() / 1000.0}))
+        Some(json!({"id": it.id.0, "name": p.name, "net": net, "layer": layer_arg(b, p.layer), "order": p.order, "state": state, "islands": p.fill.len(), "area_mm2": super::pour::area_mm2(p)}))
     };
     let on = coppercraft_pour::pour_ids(b).into_iter().filter_map(|id| {
         let it = b.items.iter().find(|i| i.id == id)?;
@@ -90,6 +89,17 @@ cmd!(PCB_POUR_REORDER, "pcb.pour.reorder", "Set Pour Order", "Set the pour order
 mod tests {
     use crate::Session;
     use serde_json::{Value, json};
+
+    /// Nothing summed is -0.0, which the manager would show as `-0.0 mm²`.
+    #[test]
+    fn an_empty_pour_has_an_area_of_plain_zero() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.pour.add", json!({"board": 0, "layer": "top", "points": [["40mm", "2mm"], ["50mm", "2mm"], ["50mm", "9mm"]]})).unwrap();
+        let list = s.run("pcb.pour.list", json!({"board": 0})).unwrap();
+        assert_eq!((&list["pours"][0]["state"], list["pours"][0]["area_mm2"].to_string().as_str()), (&json!("empty"), "0.0"));
+    }
 
     /// Two pours on the top layer that overlap in the middle: GND poured first, then VIN.
     fn overlapping() -> (Session, u64, u64) {

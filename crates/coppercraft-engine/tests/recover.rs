@@ -276,3 +276,43 @@ fn discarding_changes_drops_their_autosave() {
     assert!(autosave::pending(&s, Some(&file)).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #900: a save keeps the autosave that project.open told of until it is recovered or discarded.
+#[test]
+fn a_save_keeps_an_autosave_still_waiting() {
+    let dir = scratch("waiting");
+    let (mut s, file) = saved_project(&dir);
+    edit_part(&mut s, &dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Lost"})).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    autosave::write(&s).unwrap();
+
+    let mut again = coppercraft_engine::session();
+    again.track_document_saves();
+    assert!(again.run("project.open", json!({"path": file})).unwrap()["recovery"].is_object());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for text in ["New", "Newer"] {
+        again.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": text})).unwrap();
+        let saved = again.run("project.save", json!({})).unwrap();
+        assert_eq!(saved["recovery"]["parts"], json!(["LOCAL-R"]), "the save says it is still there: {saved}");
+    }
+    let recovered = again.run("project.recover", json!({})).unwrap();
+    assert_eq!(recovered["parts"], json!(["LOCAL-R"]));
+    assert_eq!(again.project.sheets, s.project.sheets, "the sheet comes back as well as the part");
+
+    // Recovered, it is this session's own work: saving that leaves nothing behind.
+    again.run("part.save", json!({"part": "LOCAL-R"})).unwrap();
+    assert!(again.run("project.save", json!({})).unwrap().get("recovery").is_none());
+    assert!(autosave::pending(&again, Some(&file)).is_none() && again.run("project.recover", json!({})).is_err());
+
+    // Discarded, it is not kept either, nor is what the session autosaves itself after that.
+    autosave::write(&s).unwrap();
+    again.run("project.open", json!({"path": file})).unwrap();
+    again.run("project.recover", json!({"discard": true})).unwrap();
+    again.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Own"})).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    autosave::write(&again).unwrap();
+    assert!(again.run("project.save", json!({})).unwrap().get("recovery").is_none());
+    assert!(!file.with_file_name(".coppercraft/autosave/Board").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

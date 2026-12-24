@@ -106,11 +106,15 @@ pub(super) fn touch(b: &mut pcb::Board, ids: Vec<Id>, refill: bool) -> Result<To
     Ok(Touched { repoured: said, ..Default::default() })
 }
 
+/// The filled area of `p` in square millimetres, to three decimals.
+pub(super) fn area_mm2(p: &pcb::Pour) -> f64 {
+    // `+ 0.0` turns the -0.0 of an empty fill into 0.
+    (p.fill.iter().map(|g| g.area()).sum::<f64>() / 1e9).round() / 1000.0 + 0.0
+}
+
 fn summary(b: &pcb::Board, id: Id) -> Value {
     let Some(pcb::Kind::Pour(p)) = b.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { return json!({"id": id.0}) };
-    let area: f64 = p.fill.iter().map(|g| g.area()).sum::<f64>() / 1e12;
-    // `+ 0.0` turns the -0.0 of an empty fill into 0.
-    let mut v = json!({"id": id.0, "name": p.name, "area_mm2": (area * 1000.0).round() / 1000.0 + 0.0, "islands": p.fill.len()});
+    let mut v = json!({"id": id.0, "name": p.name, "area_mm2": area_mm2(p), "islands": p.fill.len()});
     if p.fill.is_empty() {
         v["warning"] = json!(empty_reason(b, id, p));
     }

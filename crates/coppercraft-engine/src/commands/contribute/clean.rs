@@ -171,7 +171,7 @@ fn clean_kind(k: &pcb::Kind) -> Option<pcb::Kind> {
     Some(match k {
         K::Track { layer, a, b, width } => K::Track { layer: *layer, a: *a, b: *b, width: *width },
         K::Arc { layer, arc, width } => K::Arc { layer: *layer, arc: *arc, width: *width },
-        K::Via(pcb::Via { at, diameter, hole, from, to }) => K::Via(pcb::Via { at: *at, diameter: *diameter, hole: *hole, from: *from, to: *to }),
+        K::Via(pcb::Via { at, diameter, hole, from, to, mask }) => K::Via(pcb::Via { at: *at, diameter: *diameter, hole: *hole, from: *from, to: *to, mask: *mask }),
         K::Pad(p) => {
             let pcb::Pad { name, at, angle, layer, shape, size, bottom, mid, expansion, hole, net: _ } = p;
             let hole = hole.as_ref().map(|pcb::Hole { diameter, slot, plated }| pcb::Hole { diameter: *diameter, slot: *slot, plated: *plated });

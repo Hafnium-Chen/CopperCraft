@@ -7,6 +7,7 @@
 //! hierarchy). Every connector of one harness shares its signals: an entry on one connector
 //! is the same net as the same-named entry on the others (`netlist` does the joining).
 
+use crate::spelling::{fold, same};
 use crate::{child_sheet, on};
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::sch::{HarnessConnector, Kind, Side};
@@ -87,7 +88,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
     let mut u = U(vec![]);
     let mut keys: HashMap<String, usize> = HashMap::new();
     let mut key = |u: &mut U, k: String| *keys.entry(k).or_insert_with(|| u.add());
-    let label_key = |si: usize, t: &str| if local_labels { format!("L/{si}/{t}") } else { format!("L/{t}") };
+    let label_key = |si: usize, t: &str| if local_labels { format!("L/{si}/{}", fold(t)) } else { format!("L/{}", fold(t)) };
     let mut conns: Vec<(usize, usize, usize)> = vec![]; // (sheet, item, node)
     let mut out = Harnesses::default();
 
@@ -142,16 +143,16 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
             match &item.kind {
                 Kind::NetLabel(l) => carry(&[l.at], vec![label_key(si, &l.text)], &mut u),
                 Kind::Port(p) => {
-                    let mut ks = vec![format!("P/{si}/{}", p.name)];
+                    let mut ks = vec![format!("P/{si}/{}", fold(&p.name))];
                     if global_ports {
-                        ks.push(format!("PG/{}", p.name));
+                        ks.push(format!("PG/{}", fold(&p.name)));
                     }
                     carry(&crate::port_ends(p), ks, &mut u)
                 }
                 Kind::SheetSymbol(ss) => {
                     if let Some(child) = child_sheet(project, ss).filter(|&c| c != si) {
                         for e in &ss.entries {
-                            carry(&[crate::entry_point(ss, e)], vec![format!("P/{child}/{}", e.name)], &mut u);
+                            carry(&[crate::entry_point(ss, e)], vec![format!("P/{child}/{}", fold(&e.name))], &mut u);
                         }
                     }
                 }
@@ -165,14 +166,14 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
             for item in &sheet.items {
                 let ks = match &item.kind {
                     Kind::Port(p) if crate::port_ends(p).iter().any(|q| q.distance(ex) < 1.0) => {
-                        let mut ks = vec![format!("P/{si}/{}", p.name)];
+                        let mut ks = vec![format!("P/{si}/{}", fold(&p.name))];
                         if global_ports {
-                            ks.push(format!("PG/{}", p.name));
+                            ks.push(format!("PG/{}", fold(&p.name)));
                         }
                         ks
                     }
                     Kind::SheetSymbol(ss) => match child_sheet(project, ss).filter(|&c| c != si) {
-                        Some(child) => ss.entries.iter().filter(|e| crate::entry_point(ss, e).distance(ex) < 1.0).map(|e| format!("P/{child}/{}", e.name)).collect(),
+                        Some(child) => ss.entries.iter().filter(|e| crate::entry_point(ss, e).distance(ex) < 1.0).map(|e| format!("P/{child}/{}", fold(&e.name))).collect(),
                         None => continue,
                     },
                     _ => continue,
@@ -249,11 +250,11 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
             let def = project.harness_types.iter().find(|t| t.name == c.type_name);
             for e in &c.entries {
                 if let Some(d) = def
-                    && !d.signals.contains(&e.name)
+                    && !d.signals.iter().any(|s| same(s, &e.name))
                 {
                     out.issues.push(Issue { kind: IssueKind::TypeMismatch, sheet: m.0, id, at, message: format!("entry {} on the {} harness connector on {sheet_name} is not a signal of type {} ({}); rename it or add it to the type", e.name, c.type_name, d.name, d.signals.join(", ")) });
                 }
-                let others = members.iter().filter(|&&o| o != m).filter(|&&o| conn(o).entries.iter().any(|x| x.name == e.name)).count();
+                let others = members.iter().filter(|&&o| o != m).filter(|&&o| conn(o).entries.iter().any(|x| same(&x.name, &e.name))).count();
                 if others == 0 {
                     out.issues.push(Issue { kind: IssueKind::UnmatchedEntry, sheet: m.0, id, at, message: format!("entry {} on the {} harness connector on {sheet_name} has no matching entry on the other side of the harness", e.name, c.type_name) });
                 }
@@ -316,6 +317,14 @@ mod tests {
         assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{n:#?}");
         assert!(n.net_of("R1", "2").is_some());
         assert_ne!(n.net_of("R2", "1"), n.net_of("R3", "1"), "SCK and MOSI stay apart");
+        assert!(analyse(&p, false).issues.is_empty(), "{:?}", analyse(&p, false).issues);
+        // The same with one connector's entries in small letters, which is worth a word.
+        let mut p = p;
+        let last = p.sheets[0].items.iter_mut().rev().find_map(|i| if let Kind::HarnessConnector(c) = &mut i.kind { Some(c) } else { None }).unwrap();
+        last.entries.iter_mut().for_each(|e| e.name = e.name.to_lowercase());
+        let small = netlist(&p);
+        assert_eq!(small.nets, n.nets);
+        assert_eq!(small.warnings.iter().filter(|w| w.contains("is also spelled")).count(), 2, "{:?}", small.warnings);
         assert!(analyse(&p, false).issues.is_empty(), "{:?}", analyse(&p, false).issues);
     }
 
