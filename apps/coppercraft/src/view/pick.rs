@@ -433,7 +433,7 @@ mod tests {
             item(43, pad(-5, PadShape::Rect, None)), item(44, pad(-2, PadShape::Round, None)), item(45, pad(2, PadShape::Octagon, None)),
             item(46, text),
             item(47, Kind::Fill { layer: Layer::Copper(0), a: pt(5 * MM, 5 * MM), b: pt(8 * MM, 6 * MM), angle: 25.0 }),
-            item(48, Kind::Via(Via { at: pt(-7 * MM, 0), diameter: MM, hole: MM / 2, from: Layer::Copper(0), to: Layer::Copper(1) })),
+            item(48, Kind::Via(Via { at: pt(-7 * MM, 0), diameter: MM, hole: MM / 2, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })),
             region(49, RegionKind::Copper, Layer::Copper(0), 5 * MM),
             region(50, RegionKind::Copper, Layer::Copper(0), 0),
         ];
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn a_via_comes_before_the_short_track_that_ends_on_it() {
         let mut b = board();
-        b.items = [track(20, Layer::Copper(0), MM / 10), item(23, Kind::Via(Via { at: pt(0, 0), diameter: 2 * MM, hole: MM, from: Layer::Copper(0), to: Layer::Copper(1) }))].map(Into::into).into();
+        b.items = [track(20, Layer::Copper(0), MM / 10), item(23, Kind::Via(Via { at: pt(0, 0), diameter: 2 * MM, hole: MM, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }))].map(Into::into).into();
         b.components.clear();
         assert_eq!(at_origin(&b, Layer::Copper(0), &|_| true), [(23, None), (20, None)]);
     }

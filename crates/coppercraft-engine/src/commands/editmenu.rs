@@ -2,6 +2,7 @@
 //! Document / All Open Documents, and Bring To Front Of / Send To Back Of.
 
 use crate::{Command, Error, Result, Sel, Session, params};
+use coppercraft_connect::spelling::same;
 use coppercraft_model::{pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -92,7 +93,7 @@ cmd!(SEL_NET_LABELS, "edit.select.selected_net_labels", "Selected Net Labels", "
         }
         for (si, sh) in s.project.sheets.iter().enumerate() {
             for i in &sh.items {
-                if let sch::Kind::NetLabel(l) = &i.kind && names.contains(&l.text) {
+                if let sch::Kind::NetLabel(l) = &i.kind && names.iter().any(|n| same(n, &l.text)) {
                     let sel = Sel::Sheet { sheet: si, id: i.id.0 };
                     if !s.selection.contains(&sel) {
                         s.selection.push(sel);

@@ -478,7 +478,7 @@ cmd!(STANDARD_VIA, "pcb.tools.legacy_tools.convert_to_standard_via", "Convert to
         let b = board_mut(s, a.board)?;
         for (id, d, h) in sizes {
             if let Some(pcb::Kind::Via(v)) = b.items.iter_mut().find(|i| i.id == id).map(|i| &mut i.kind) {
-                *v = pcb::Via { at: v.at, diameter: d, hole: h, from: pcb::Layer::Copper(0), to: bottom };
+                *v = pcb::Via { at: v.at, diameter: d, hole: h, from: pcb::Layer::Copper(0), to: bottom, mask: v.mask };
             }
         }
         Ok(json!({"changed": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))

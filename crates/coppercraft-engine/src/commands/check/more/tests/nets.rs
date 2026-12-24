@@ -135,6 +135,7 @@ pub(super) fn waivable() -> Vec<(&'static str, Fixture)> {
         ("no_driving_source", only_a_capacitor),
         ("no_load", output_to_nowhere),
         ("net_short", two_names),
+        ("net_name_spelling", two_spellings),
         ("duplicate_nets", two_nets_one_name),
         ("pin_on_two_nets", split_pin),
         ("hidden_pin_mismatch", |s| {
@@ -249,6 +250,25 @@ fn an_output_needs_something_to_receive_it() {
     chain(&mut s, &[("RES-0603", "U1"), ("RES-0603", "R1")]);
     kind_of(&mut s, "U1", "2", PinType::Output);
     assert!(violations(&mut s, "no_load").is_empty(), "a resistor is a load");
+}
+
+/// Two wires apart, labelled M1_NCS and M1_nCS.
+fn two_spellings(s: &mut Session) {
+    for (d, x, text) in [("R7", 2000, "M1_NCS"), ("R8", 5000, "M1_nCS")] {
+        s.run("sch.place.part", json!({"sheet": 0, "at": [x * MIL, 5000 * MIL], "part": "RES-0603", "designator": d})).unwrap();
+        wire(s, (x + 200, 5000), (x + 600, 5000));
+        label(s, (x + 400, 5000), text);
+    }
+}
+
+#[test]
+fn one_name_spelled_two_ways_is_one_net_with_a_warning_of_its_own() {
+    let mut s = top();
+    two_spellings(&mut s);
+    let v = violations(&mut s, "net_name_spelling");
+    assert_eq!(v.len(), 1, "{:?}", kinds(&mut s));
+    assert!(v[0]["severity"] == "warning" && v[0]["message"].as_str().unwrap().starts_with("M1_NCS is also spelled M1_nCS") && v[0]["items"].as_array().unwrap().len() == 2, "{}", v[0]);
+    assert!(violations(&mut s, "net_short").is_empty());
 }
 
 #[test]
