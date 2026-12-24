@@ -382,6 +382,8 @@ fn bus_names_are_classified() {
         assert_eq!(bus(bad), Bus::Syntax, "{bad}");
     }
     assert_eq!(bus("D[-1..3]"), Bus::Negative);
+    assert_eq!((bus("D[0..4096]"), bus("D[0..999999999]")), (Bus::Wide, Bus::Wide));
+    assert!(matches!(bus("D[4095..0]"), Bus::Range { .. }));
 }
 
 #[test]

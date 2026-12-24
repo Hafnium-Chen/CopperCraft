@@ -270,10 +270,12 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
-/// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`].
-pub(crate) const BOARD_REV: u32 = NAMES_REV;
+/// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`].
+pub(crate) const BOARD_REV: u32 = PART_NAMES_REV;
 /// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
 pub(crate) const NAMES_REV: u32 = MASK_REV + 1;
+/// The [`BOARD_REV`] from which a part has the board's name for it ([`names`]), not the sheet's.
+pub(crate) const PART_NAMES_REV: u32 = NAMES_REV + 1;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -451,7 +453,20 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     board_as(project, d, file, warnings, BOARD_REV)
 }
 
-/// The board as import revision `rev` read it, as far as keepouts go ([`crate::keepout`]).
+/// What the board calls each part: the text of its designator. On a repeated sheet that is the
+/// channel's own name (J15A), and `SOURCEDESIGNATOR` is the one on the sheet (J15).
+pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
+    let mut out = vec![None; d.components().len()];
+    for t in d.texts().iter().filter(|t| t.prim().sub(0).get(41) == Some(&1)) {
+        if let Some(c) = owner(t.component(), out.len()).filter(|&c| out[c].is_none()) {
+            out[c] = Some(d.text_string(t).trim().to_string()).filter(|n| !n.is_empty() && !n.starts_with('.'));
+        }
+    }
+    out
+}
+
+/// The board as import revision `rev` read it, as far as keepouts ([`crate::keepout`]) and the
+/// names of parts go.
 pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
@@ -520,6 +535,8 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
 
     // Components and their frames.
     let comps = d.components();
+    let mut names = if rev < PART_NAMES_REV { vec![] } else { names(d) };
+    names.resize(comps.len(), None);
     let mut frames = vec![];
     for (i, c) in comps.iter().enumerate() {
         let pl = placement(c);
@@ -538,7 +555,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         b.components.push(Component { part: Default::default(),
             id: id(project),
             origin: origin(file, "Components6", i),
-            designator: d.designator(i).unwrap_or_else(|| format!("U?{i}")),
+            designator: names[i].take().or_else(|| d.designator(i)).unwrap_or_else(|| format!("U?{i}")),
             placement: pl,
             footprint: Footprint { name: c.get("PATTERN").unwrap_or_default(), description: c.get("FOOTPRINTDESCRIPTION").unwrap_or_default(), items: vec![], bodies: vec![] },
             params,
@@ -751,7 +768,9 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
 /// `models/`, named by content) and the model's placement in the footprint frame.
 fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut Board, warnings: &mut Vec<String>) {
     let models = d.models();
-    let mut ids: Vec<Option<Id>> = vec![None; models.len()];
+    // Each model is unpacked once, found or not.
+    let mut ids: Vec<Option<Option<Id>>> = vec![None; models.len()];
+    let mut left = coppercraft_altium::MAX_UNPACKED;
     let mut loose = 0;
     for (i, bd) in d.bodies().iter().enumerate() {
         let Some(c) = owner(bd.component(), frames.len()) else {
@@ -761,16 +780,16 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
         let fr = &frames[c];
         let props = bd.props();
         let model = bd.model_id().and_then(|mid| models.iter().position(|m| m.id().is_some_and(|x| x.eq_ignore_ascii_case(&mid)))).and_then(|k| {
-            if ids[k].is_none() {
-                let step = d.model_step(k)?;
+            *ids[k].get_or_insert_with(|| {
+                let step = d.model_step_within(k, left)?;
+                left -= step.len();
                 let existing = project.models.iter().find(|m| m.step == step).map(|m| m.id);
-                ids[k] = Some(existing.unwrap_or_else(|| {
+                Some(existing.unwrap_or_else(|| {
                     let mid = id(project);
                     project.models.push(coppercraft_model::Model::new(mid, models[k].name().unwrap_or_default(), step));
                     mid
-                }));
-            }
-            ids[k]
+                }))
+            })
         });
         let standoff = bd.standoff_height().map(nm).unwrap_or(0);
         let placement = model.map(|_| {
@@ -793,6 +812,10 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
             file: String::new(),
             origin: origin(cx.file, "ComponentBodies6", i),
         });
+    }
+    let lost = ids.iter().enumerate().filter(|(k, i)| **i == Some(None) && models[*k].embedded()).count();
+    if lost > 0 {
+        warnings.push(format!("{}: {lost} embedded 3D models were left out, as they are damaged or the board's models unpack to more than {} MB: give those footprints a STEP file of their own", cx.file, coppercraft_altium::MAX_UNPACKED >> 20));
     }
     if loose > 0 {
         warnings.push(format!("{}: {loose} 3D bodies belong to no component and were skipped", cx.file));
