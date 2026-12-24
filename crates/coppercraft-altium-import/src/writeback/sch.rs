@@ -26,7 +26,7 @@ pub(crate) fn e5(nm: i64) -> i64 {
 
 /// Write coordinate `name` (with `name_FRAC`) as `v` in 1/100000 mil, leaving out zero parts
 /// that were not there, as Altium does.
-fn set_coord(r: &mut Record, name: &str, v: i64) {
+pub(super) fn set_coord(r: &mut Record, name: &str, v: i64) {
     let (units, frac) = (v.div_euclid(1_000_000), v.rem_euclid(1_000_000) / 10);
     let fk = format!("{name}_FRAC");
     if units != 0 || r.get(name).is_some() {
@@ -123,7 +123,7 @@ fn set_line_style(r: &mut Record, style: &coppercraft_model::sch::LineStyle, bus
 }
 
 /// Set a whole-number field, leaving it out when zero as Altium does.
-fn set_int(r: &mut Record, key: &str, v: i64) {
+pub(super) fn set_int(r: &mut Record, key: &str, v: i64) {
     if r.get_i64(key).unwrap_or(0) != v {
         if v == 0 { r.remove(key) } else { r.set(key, v.to_string()) }
     }
@@ -144,14 +144,14 @@ fn set_angle(r: &mut Record, key: &str, v: f64) {
     if v == 0.0 { r.remove(key) } else { r.set(key, fmt_float(v, old.as_deref().unwrap_or(""))) }
 }
 
-fn set_flag(r: &mut Record, key: &str, on: bool) {
+pub(super) fn set_flag(r: &mut Record, key: &str, on: bool) {
     if r.get_bool(key).unwrap_or(false) != on {
         if on { r.set(key, "T") } else { r.remove(key) }
     }
 }
 
 /// Set a text, unless it holds the record separator or a line break.
-fn put_text(r: &mut Record, key: &str, now: &str) -> Result<(), &'static str> {
+pub(super) fn put_text(r: &mut Record, key: &str, now: &str) -> Result<(), &'static str> {
     if now.contains(|c: char| c == '|' || c.is_control()) {
         return Err("texts with a | or a line break in them");
     }
@@ -1003,16 +1003,6 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let file = sheet.file.as_str();
     let mut scratch = imported.clone();
     let reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
-    let settings: Vec<&str> = [
-        ("sheet parameters", reference.params != sheet.params),
-        ("paper size", reference.size != sheet.size),
-        ("template", older::template_changed(&reference.template, sheet)),
-        ("sheet frame", reference.frame != sheet.frame),
-        ("system font", reference.system_font != sheet.system_font),
-    ].into_iter().filter(|s| s.1).map(|s| s.0).collect();
-    if !settings.is_empty() {
-        report.warnings.push(format!("{file}: changes to the {} are not written back to the SchDoc yet: make them in Altium under Document Options", settings.join(", ")));
-    }
     report.warnings.extend(sheet_warnings(file, sheet));
     let mut fonts = 0;
     let key = |it: &Item| match &it.origin {
@@ -1034,7 +1024,9 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     let mut kept = BTreeSet::new();
     let mut ids = unique_ids(doc);
-    let mut added = 0;
+    let settings = super::settings::write(doc, &reference, sheet, &mut ids);
+    report.warnings.extend(settings.warnings);
+    let mut added = settings.added;
     let mut pics = Pictures::default();
     // New items that nothing on the sheet is like.
     let mut alone = vec![];
@@ -1137,11 +1129,12 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             }
         }
     }
-    let (masks, gone): (Vec<usize>, Vec<usize>) = old.iter().filter(|(k, _)| !seen.contains(*k) && k.0 == "FileHeader").map(|(k, _)| k.1).partition(|&i| doc.objects()[i].kind() == Some(T::CompileMask));
+    let (masks, mut gone): (Vec<usize>, Vec<usize>) = old.iter().filter(|(k, _)| !seen.contains(*k) && k.0 == "FileHeader").map(|(k, _)| k.1).partition(|&i| doc.objects()[i].kind() == Some(T::CompileMask));
     if !masks.is_empty() {
         // A project imported before masks were read has none, and must not wipe Altium's.
         report.warnings.push(format!("{file}: {} compile masks that are not in this project are still in the SchDoc: if you deleted them, delete them in Altium too", masks.len()));
     }
+    gone.extend(settings.gone);
     let harness_gone = old.keys().filter(|k| !seen.contains(*k) && k.0 != "FileHeader").count();
     // Kept records sit first, in their old order, whether or not deletions renumbered them.
     let changed_among = |doc: &SchDoc, del: &BTreeSet<usize>| (0..count).filter(|i| !del.contains(i)).enumerate().filter(|&(n, i)| doc.header.records[n + 1] != before[i + 1]).count();

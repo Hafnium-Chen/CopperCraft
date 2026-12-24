@@ -2,7 +2,7 @@
 //! per sheet and one PcbDoc per board. Boards go through the same writer as an edited board
 //! (every object is new), sheets are written record by record here.
 
-use super::{Rendered, Report, altium_id, copper::Known, letters, write_board};
+use super::{Rendered, Report, altium_id, copper::Known, letters, settings, write_board};
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
 use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_to_units};
@@ -1053,9 +1053,8 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("HOTSPOTGRIDON", "T")
         .s("HOTSPOTGRIDSIZE", 4)
         .s("SYSTEMFONT", 1)
-        .flag("BORDERON", sheet.template != "None" && !sheet.frame.hide_border)
-        // Templates with a title block; Border, Edge Border and None have none.
-        .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "Column" | "CopperCraft" | "Compact"))
+        .flag("BORDERON", settings::border(sheet))
+        .flag("TITLEBLOCKON", settings::title_block(&sheet.template))
         .s("SHEETNUMBERSPACESIZE", 4)
         .int("AREACOLOR", ink(sheet.frame.sheet_color, 16_317_695))
         .s("SNAPGRIDON", "T")
@@ -1065,9 +1064,9 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .flag("USECUSTOMSHEET", true)
         .c("CUSTOMX", size.x)
         .c("CUSTOMY", size.y)
-        .s("CUSTOMXZONES", if sheet.frame.x_zones > 0 { sheet.frame.x_zones } else { 6 })
-        .s("CUSTOMYZONES", if sheet.frame.y_zones > 0 { sheet.frame.y_zones } else { 4 })
-        .s("CUSTOMMARGINWIDTH", if sheet.frame.margin > 0 { (sheet.frame.margin / 254_000).max(1) } else { 20 })
+        .s("CUSTOMXZONES", settings::zones(sheet.frame.x_zones, settings::ZONES.0))
+        .s("CUSTOMYZONES", settings::zones(sheet.frame.y_zones, settings::ZONES.1))
+        .s("CUSTOMMARGINWIDTH", settings::margin(sheet))
         .s("DISPLAY_UNIT", 4);
     w.recs[1] = sh.done();
     w.recs[0] = R(vec![("HEADER".into(), HEADER.to_vec())]).s("WEIGHT", w.recs.len() - 1).done();

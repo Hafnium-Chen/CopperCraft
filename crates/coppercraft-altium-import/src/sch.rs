@@ -264,6 +264,22 @@ fn sheet_size(head: Option<&Record>) -> Point {
     pt(mil(w as f64 * 10.0), mil(ht as f64 * 10.0))
 }
 
+/// The `SHEETSTYLE` whose paper is exactly `size`, and whether it is turned to portrait.
+pub(crate) fn sheet_style(size: Point) -> Option<(i64, bool)> {
+    let is = |w: i64, h: i64| size == pt(mil(w as f64 * 10.0), mil(h as f64 * 10.0));
+    SHEETS.iter().enumerate().find_map(|(k, &(w, h))| if is(w, h) { Some((k as i64, false)) } else if is(h, w) { Some((k as i64, true)) } else { None })
+}
+
+/// Whether `r` is a parameter of the sheet itself: owned by the sheet's record, or by none.
+fn is_sheet_param(objs: &[Record], r: &Record) -> bool {
+    r.kind() == Some(T::Parameter) && r.owner_index().is_none_or(|o| objs.get(o).and_then(Record::kind) == Some(T::Sheet))
+}
+
+/// The objects [`sheet`] reads a sheet's `params` from, in the same order.
+pub(crate) fn sheet_params(objs: &[Record]) -> Vec<usize> {
+    objs.iter().enumerate().filter(|(_, r)| is_sheet_param(objs, r)).map(|(i, _)| i).collect()
+}
+
 /// A custom sheet's zone counts and margin width (Altium's X and Y Region Count and Margin
 /// Width, the latter in 10 mil units); a standard sheet keeps its template's.
 fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
@@ -354,7 +370,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     for (i, r) in objs.iter().enumerate() {
         // Children are read with their parents.
         if r.owner_index().is_some() {
-            if r.kind() == Some(T::Parameter) && objs.get(r.owner_index().unwrap_or(0)).and_then(Record::kind) == Some(T::Sheet) {
+            if is_sheet_param(objs, r) {
                 sh.params.push(Param { name: text(r, "NAME"), value: text(r, "TEXT") });
             }
             continue;
