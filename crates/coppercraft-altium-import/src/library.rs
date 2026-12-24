@@ -346,10 +346,7 @@ fn param(params: &[Param], keys: &[&str]) -> String {
 
 /// Every symbol pin number must be a pad, as library.create_part insists.
 fn pairing(units: &[coppercraft_model::sch::Symbol], f: &Footprint) -> Result<(), String> {
-    let pads: std::collections::HashSet<&str> = f.items.iter().filter_map(|i| if let Kind::Pad(d) = &i.kind { Some(d.name.as_str()) } else { None }).collect();
-    let mut missing: Vec<&str> = units.iter().flat_map(|s| &s.pins).map(|q| q.number.as_str()).filter(|n| !pads.contains(n)).collect();
-    missing.sort();
-    missing.dedup();
+    let missing = f.pins_without_pad(units.iter().flat_map(|s| &s.pins).map(|q| q.number.as_str()));
     if missing.is_empty() { Ok(()) } else { Err(format!("pins {} have no pad on footprint {}", missing.join(", "), f.name)) }
 }
 

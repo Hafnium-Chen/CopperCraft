@@ -1,0 +1,170 @@
+//! Solder mask and paste openings: KiCad opens the same ones our Gerbers do.
+
+mod common;
+use common::*;
+use coppercraft_kicad::sexpr::{self, Node};
+use coppercraft_model::geom::{BoardPlacement, Placement, mm, pt};
+use coppercraft_model::pcb::{self, Board, Expansion, Footprint, Hole, Kind, Layer, Pad, PadShape, Rule, RuleKind, Sides, StackKind, StackLayer, Via, ViaMask};
+use coppercraft_model::{Id, Project};
+
+const NONE: Sides = Sides { top: false, bottom: false };
+const TOP: Sides = Sides { top: true, bottom: false };
+const BOTTOM: Sides = Sides { top: false, bottom: true };
+const BOTH: Sides = Sides { top: true, bottom: true };
+
+fn item(kind: Kind) -> pcb::Item {
+    pcb::Item { id: Id(300), origin: None, net: None, kind }
+}
+
+fn via(x: f64, open: Sides, from: Layer, to: Layer) -> pcb::Item {
+    item(Kind::Via(Via { at: pt(mm(x), mm(40.0)), diameter: mm(0.8), hole: mm(0.4), from, to, mask: ViaMask { open, expansion: None } }))
+}
+
+/// What each pad is on, whether it has a hole, the sides the mask covers, and the layers KiCad
+/// must be given for it in a part on the top and in one on the bottom.
+type Case = (&'static str, Layer, bool, Sides, &'static [&'static str], &'static [&'static str]);
+const PADS: [Case; 11] = [
+    ("smd", Layer::Copper(0), false, NONE, &["F.Cu", "F.Mask", "F.Paste"], &["B.Cu", "B.Mask", "B.Paste"]),
+    ("under", Layer::Copper(3), false, NONE, &["B.Cu", "B.Mask", "B.Paste"], &["F.Cu", "F.Mask", "F.Paste"]),
+    ("covered", Layer::Copper(0), false, TOP, &["F.Cu", "F.Paste"], &["B.Cu", "B.Paste"]),
+    ("inner", Layer::Copper(1), false, NONE, &["In1.Cu"], &["In2.Cu"]),
+    ("paste", Layer::TopPaste, false, NONE, &["F.Paste"], &["B.Paste"]),
+    ("paste under", Layer::BottomPaste, false, NONE, &["B.Paste"], &["F.Paste"]),
+    ("mask", Layer::TopSolder, false, NONE, &["F.Mask"], &["B.Mask"]),
+    ("hole", Layer::MultiLayer, true, NONE, &["*.Cu", "*.Mask"], &["*.Cu", "*.Mask"]),
+    ("hole top", Layer::MultiLayer, true, TOP, &["*.Cu", "B.Mask"], &["*.Cu", "F.Mask"]),
+    ("hole bottom", Layer::MultiLayer, true, BOTTOM, &["*.Cu", "F.Mask"], &["*.Cu", "B.Mask"]),
+    ("hole both", Layer::MultiLayer, true, BOTH, &["*.Cu"], &["*.Cu"]),
+];
+
+fn pad(k: usize, y: f64) -> pcb::Item {
+    let (name, layer, hole, tented, ..) = PADS[k];
+    let hole = hole.then(|| Hole { diameter: mm(0.5), slot: None, plated: true });
+    let expansion = Expansion { tented, ..Default::default() };
+    item(Kind::Pad(Pad { name: name.into(), at: pt(mm(3.0 * k as f64), mm(y)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion, hole, net: None }))
+}
+
+/// Six vias, and every pad of [`PADS`] in a part on the top, in one on the bottom and on its own.
+fn project() -> Project {
+    let layer = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: StackKind::Signal, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut b = Board { id: Id(50), name: "Main".into(), ..Default::default() };
+    b.stack.layers = (0..4).map(layer).collect();
+    b.rules = vec![expansion_rule(RuleKind::SolderMaskExpansion, "All", "0.05mm"), expansion_rule(RuleKind::PasteMaskExpansion, "All", "-0.1mm")];
+    for (i, mirror) in [false, true].into_iter().enumerate() {
+        let footprint = Footprint { name: "T".into(), description: String::new(), items: (0..PADS.len()).map(|k| pad(k, 0.0)).collect(), bodies: vec![] };
+        let placement = BoardPlacement::from_xf(Placement { at: pt(mm(50.0), mm(10.0 * i as f64)), rotation: 0.0, mirror });
+        b.components.push(pcb::Component { id: Id(1 + i as u64), origin: None, part: Default::default(), designator: format!("U{}", i + 1), placement, footprint, params: vec![], unique_id: format!("u{i}"), locked: false }.into());
+    }
+    let (top, inner, low, bottom) = (Layer::Copper(0), Layer::Copper(1), Layer::Copper(2), Layer::Copper(3));
+    let vias = [(NONE, top, bottom), (BOTH, top, bottom), (TOP, top, bottom), (BOTTOM, top, bottom), (BOTH, top, inner), (BOTH, inner, low)];
+    b.items.extend(vias.into_iter().enumerate().map(|(k, (open, from, to))| via(3.0 * k as f64, open, from, to).into()));
+    b.items.extend((0..PADS.len()).map(|k| pad(k, 30.0).into()));
+    let mut p = Project::new("demo");
+    p.boards = vec![b.into()];
+    p
+}
+
+fn expansion_rule(kind: RuleKind, scope: &str, by: &str) -> Rule {
+    let mut r = Rule::new(kind, "Rule", 1);
+    [("SCOPE1EXPRESSION", scope), ("SCOPE2EXPRESSION", "All"), ("EXPANSION", by)].iter().for_each(|(k, v)| r.set(k, *v));
+    r
+}
+
+fn board_node(p: &Project, tag: &str) -> (Node, Vec<String>) {
+    let dir = temp_dir(tag);
+    let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+    let text = std::fs::read_to_string(&files.boards[0]).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    (sexpr::parse(&text).unwrap(), files.warnings)
+}
+
+fn words(n: &Node) -> Vec<&str> {
+    (0..).map_while(|i| n.arg(i)).collect()
+}
+
+#[test]
+fn a_via_is_open_on_the_sides_it_says() {
+    let (board, warnings) = board_node(&project(), "via-mask");
+    let got: Vec<_> = board.find_all("via").map(|v| v.find("tenting").map(|t| ["front", "back"].map(|s| t.find(s).and_then(|n| n.arg(0)).unwrap_or("").to_string()))).collect();
+    let open = |front: &str, back: &str| Some([front.to_string(), back.to_string()]);
+    assert_eq!(got, [None, open("no", "no"), open("no", "yes"), open("yes", "no"), open("no", "no"), open("no", "no")]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn a_pad_opens_the_mask_and_paste_only_where_it_says() {
+    let (board, _) = board_node(&project(), "pad-mask");
+    let parts: Vec<_> = board.find_all("footprint").collect();
+    let check = |pad: &Node, k: usize, bottom: bool| {
+        let (name, .., top, under) = PADS[k];
+        assert_eq!(pad.arg(0), Some(name));
+        assert_eq!(words(pad.find("layers").unwrap()), if bottom { under } else { top }, "{name}, bottom {bottom}");
+    };
+    for (part, bottom) in parts[..2].iter().zip([false, true]) {
+        assert_eq!(part.find_all("pad").count(), PADS.len());
+        part.find_all("pad").enumerate().for_each(|(k, pad)| check(pad, k, bottom));
+    }
+    assert_eq!(parts.len(), 2 + PADS.len());
+    parts[2..].iter().enumerate().for_each(|(k, free)| check(free.find("pad").unwrap(), k, false));
+}
+
+/// KiCad gives every via the board's expansion, so one with another is named, once for them all.
+#[test]
+fn a_via_opening_of_another_size_is_warned_about() {
+    let mut p = project();
+    let own = |p: &mut Project, k: usize, by: f64| {
+        if let Kind::Via(v) = &mut p.boards[0].items[k].kind {
+            v.mask.expansion = Some(mm(by));
+        }
+    };
+    // The board's own size, and one on a covered via, change nothing.
+    own(&mut p, 1, 0.05);
+    own(&mut p, 0, 0.3);
+    assert!(board_node(&p, "via-same").1.is_empty());
+    own(&mut p, 2, 0.1);
+    own(&mut p, 3, 0.2);
+    let warnings = board_node(&p, "via-other").1;
+    assert!(warnings.len() == 1 && warnings[0].contains("2 vias (the first at 6, 40 mm)"), "{warnings:?}");
+}
+
+/// The round openings of one layer of a Gerber: where, and how wide, in thousandths of a millimetre.
+fn openings(gerber: &str) -> Vec<(i64, i64, i64)> {
+    let mut sizes = std::collections::HashMap::new();
+    let (mut now, mut out) = (0, vec![]);
+    let um = |mm: f64| (mm * 1e3).round() as i64;
+    for l in gerber.lines() {
+        if let Some((code, size)) = l.strip_prefix("%ADD").and_then(|a| a.split_once("C,")) {
+            sizes.insert(code.to_string(), um(size.trim_end_matches("*%").parse().unwrap()));
+        } else if let Some(size) = l.strip_prefix('D').and_then(|d| sizes.get(d.trim_end_matches('*'))) {
+            now = *size;
+        } else if let Some((x, y)) = l.strip_prefix('X').and_then(|l| l.strip_suffix("D03*")).and_then(|l| l.split_once('Y')) {
+            out.push((um(x.parse::<f64>().unwrap() / 1e6), um(y.parse::<f64>().unwrap() / 1e6), now));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+#[test]
+fn kicad_plots_the_openings_our_gerbers_have() {
+    let Some(cli) = kicad_cli() else {
+        eprintln!("kicad-cli not found, skipping");
+        return;
+    };
+    let p = project();
+    let ours = coppercraft_gerber::render(&p.boards[0], &Default::default());
+    let dir = temp_dir("mask-plot");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let out = dir.join("gerbers");
+    let o = run(&cli, &["pcb", "export", "gerbers", "--layers", "F.Mask,B.Mask,F.Paste,B.Paste", "--no-protel-ext", "-o", out.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+    assert!(o.status.success(), "{}", out_text(&o));
+    for (layer, count) in [("F_Mask", 14), ("B_Mask", 12), ("F_Paste", 8), ("B_Paste", 7)] {
+        let end = format!("{layer}.gbr");
+        let mine = openings(&ours.iter().find(|(n, _)| n.ends_with(&end)).unwrap().1);
+        let file = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(&end)).unwrap();
+        assert_eq!(openings(&std::fs::read_to_string(file).unwrap()), mine, "{layer}");
+        assert_eq!(mine.len(), count, "{layer}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
