@@ -164,6 +164,32 @@ fn poly_node(head: &str, points: &[(f64, f64)], layer: &str, filled: bool, w: Co
         .child(node("uuid").str(&uuid(seed)))
 }
 
+/// A line drawn in a footprint (`of` is `fp`) or on the board (`gr`), its points placed by `place`.
+fn line_node(of: &str, place: &dyn Fn(Point) -> (f64, f64), [a, b]: [Point; 2], w: Coord, layer: &str, seed: &str) -> Node {
+    node(&format!("{of}_line"))
+        .child(xyn("start", place(a)))
+        .child(xyn("end", place(b)))
+        .child(stroke(w))
+        .child(node("layer").str(layer))
+        .child(node("uuid").str(&uuid(seed)))
+}
+
+/// The same for an arc, or a circle when it goes all the way round.
+fn arc_node(of: &str, place: &dyn Fn(Point) -> (f64, f64), arc: &Arc, w: Coord, layer: &str, seed: &str) -> Node {
+    let shape = if arc.is_circle() {
+        let edge = Point { x: arc.centre.x + arc.radius, y: arc.centre.y };
+        node(&format!("{of}_circle"))
+            .child(xyn("center", place(arc.centre)))
+            .child(xyn("end", place(edge)))
+            .child(stroke(w))
+            .child(node("fill").atom("no"))
+    } else {
+        let [a, m, e] = tx(arc);
+        node(&format!("{of}_arc")).child(xyn("start", place(a))).child(xyn("mid", place(m))).child(xyn("end", place(e))).child(stroke(w))
+    };
+    shape.child(node("layer").str(layer)).child(node("uuid").str(&uuid(seed)))
+}
+
 fn fill_corners(a: Point, b: Point, angle: f64) -> [Point; 4] {
     let c = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     let (hx, hy) = ((b.x - a.x).abs() / 2, (b.y - a.y).abs() / 2);
@@ -200,6 +226,11 @@ fn drawn<I: std::borrow::Borrow<Item>>(lm: &LayerMap, items: &[I]) -> Vec<Item> 
             _ => vec![it.clone()],
         })
         .collect()
+}
+
+/// Whether KiCad's own layer for `layer` is copper.
+fn on_copper(lm: &LayerMap, layer: Layer) -> bool {
+    lm.name(layer, false).ends_with(".Cu")
 }
 
 /// `it`, drawn copper, on `to` instead.
@@ -243,41 +274,8 @@ pub fn footprint_items(
         let s = format!("{seed}/{i}");
         let fl = frame.flip;
         match &it.kind {
-            Kind::Track { layer, a, b, width } => out.push(
-                node("fp_line")
-                    .child(xyn("start", frame.pt(*a)))
-                    .child(xyn("end", frame.pt(*b)))
-                    .child(stroke(*width))
-                    .child(node("layer").str(&lm.name(*layer, fl)))
-                    .child(node("uuid").str(&uuid(&s))),
-            ),
-            Kind::Arc { layer, arc, width } => {
-                let l = lm.name(*layer, fl);
-                if arc.is_circle() {
-                    let c = frame.pt(arc.centre);
-                    let e = frame.pt(Point { x: arc.centre.x + arc.radius, y: arc.centre.y });
-                    out.push(
-                        node("fp_circle")
-                            .child(xyn("center", c))
-                            .child(xyn("end", e))
-                            .child(stroke(*width))
-                            .child(node("fill").atom("no"))
-                            .child(node("layer").str(&l))
-                            .child(node("uuid").str(&uuid(&s))),
-                    );
-                } else {
-                    let [a, m, e] = tx(arc);
-                    out.push(
-                        node("fp_arc")
-                            .child(xyn("start", frame.pt(a)))
-                            .child(xyn("mid", frame.pt(m)))
-                            .child(xyn("end", frame.pt(e)))
-                            .child(stroke(*width))
-                            .child(node("layer").str(&l))
-                            .child(node("uuid").str(&uuid(&s))),
-                    );
-                }
-            }
+            Kind::Track { layer, a, b, width } => out.push(line_node("fp", &|p| frame.pt(p), [*a, *b], *width, &lm.name(*layer, fl), &s)),
+            Kind::Arc { layer, arc, width } => out.push(arc_node("fp", &|p| frame.pt(p), arc, *width, &lm.name(*layer, fl), &s)),
             Kind::Pad(p) => {
                 has_hole |= p.hole.is_some();
                 out.push(pad_node(lm, frame, nets, p, it.net, &s).children(removed(&p.name)));
@@ -564,38 +562,14 @@ fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], pour
 }
 
 fn edge_nodes(edges: &[Edge], seed: &str) -> Vec<Node> {
-    let mut out = vec![];
-    for (i, e) in edges.iter().enumerate() {
+    let node = |(i, e): (usize, &Edge)| {
         let s = format!("{seed}/{i}");
-        let stroke_n = stroke(50_000);
-        let layer = node("layer").str("Edge.Cuts");
-        out.push(match e {
-            Edge::Line { a, b } => node("gr_line")
-                .child(xyn("start", frame_pt(*a)))
-                .child(xyn("end", frame_pt(*b)))
-                .child(stroke_n)
-                .child(layer)
-                .child(node("uuid").str(&uuid(&s))),
-            Edge::Arc { arc } if arc.is_circle() => node("gr_circle")
-                .child(xyn("center", frame_pt(arc.centre)))
-                .child(xyn("end", frame_pt(Point { x: arc.centre.x + arc.radius, y: arc.centre.y })))
-                .child(stroke_n)
-                .child(node("fill").atom("no"))
-                .child(layer)
-                .child(node("uuid").str(&uuid(&s))),
-            Edge::Arc { arc } => {
-                let [a, m, e] = tx(arc);
-                node("gr_arc")
-                    .child(xyn("start", frame_pt(a)))
-                    .child(xyn("mid", frame_pt(m)))
-                    .child(xyn("end", frame_pt(e)))
-                    .child(stroke_n)
-                    .child(layer)
-                    .child(node("uuid").str(&uuid(&s)))
-            }
-        });
-    }
-    out
+        match e {
+            Edge::Line { a, b } => line_node("gr", &frame_pt, [*a, *b], 50_000, "Edge.Cuts", &s),
+            Edge::Arc { arc } => arc_node("gr", &frame_pt, arc, 50_000, "Edge.Cuts", &s),
+        }
+    };
+    edges.iter().enumerate().map(node).collect()
 }
 
 /// Everything the board writer needs about the footprint library.
@@ -664,6 +638,13 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
         let s = format!("pcb/{bi}/i/{i}");
         let net = nets.id(it.net).map(|(id, _)| id).unwrap_or(0);
         match &it.kind {
+            // KiCad has tracks on copper only. It drops them from any other layer without a word.
+            Kind::Track { layer, a, b: e, width } if !on_copper(&lm, *layer) => {
+                n = n.child(line_node("gr", &frame_pt, [*a, *e], *width, &lm.name(*layer, false), &s));
+            }
+            Kind::Arc { layer, arc, width } if !on_copper(&lm, *layer) => {
+                n = n.child(arc_node("gr", &frame_pt, arc, *width, &lm.name(*layer, false), &s));
+            }
             Kind::Track { layer, a, b: e, width } => {
                 n = n.child(
                     node("segment")
