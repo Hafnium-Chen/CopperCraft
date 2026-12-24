@@ -130,6 +130,10 @@
    "floor": 100,
    "unit": "MB"
   },
+  "Peak memory, large board repour": {
+   "floor": 300,
+   "unit": "MB"
+  },
   "Peak memory, Altium import": {
    "floor": 100,
    "unit": "MB"

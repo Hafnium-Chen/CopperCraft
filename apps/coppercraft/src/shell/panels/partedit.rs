@@ -112,7 +112,7 @@ impl PeTool {
 }
 
 /// What is selected in the part editor.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(in crate::shell) enum PeSel {
     Pin { part: String, unit: u32, index: usize, number: String },
     Shape(usize),

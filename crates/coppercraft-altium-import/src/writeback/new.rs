@@ -9,7 +9,7 @@ use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_
 use coppercraft_altium::sch::{Record, RecordType as T};
 use coppercraft_model::{Param, Project};
 use coppercraft_model::geom::{Placement, Point};
-use coppercraft_model::pcb::{Board, Edge, Kind as PcbKind, Layer, StackKind};
+use coppercraft_model::pcb::{Board, Edge, Kind as PcbKind, Layer, StackKind, StackLayer};
 use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -103,34 +103,37 @@ fn colour(c: Option<u32>, usual: i64) -> i64 {
     c.map_or(usual, |c| i64::from(crate::sch::rgb(c.into())))
 }
 
-/// The copper layers of `b`'s stack as Altium layers: the first is Top (1), the last signal layer
-/// Bottom (32), signal layers between them Mid-Layer 1, 2, ... and planes Internal Plane 1, 2, ...
-fn copper(b: &Board, joined: &mut Vec<String>) -> Result<Vec<CopperLayer>, String> {
-    let ls = &b.stack.layers;
+/// The Altium id of each inner copper layer of `was` (its places in the stack are `inner`). A signal
+/// layer keeps the one its file gave it, since the per-layer keys of the rules go by it; the others
+/// take the first free ones, planes last: they were no signal layer, so no rule speaks of them.
+fn mid_ids(was: &Board, inner: &[usize]) -> Result<BTreeMap<usize, u8>, String> {
+    let ls = &was.stack.layers;
+    let mut ids = BTreeMap::new();
+    let (planes, mut rest): (Vec<usize>, Vec<usize>) = inner.iter().partition(|&&i| ls[i].kind == StackKind::Plane);
+    rest.retain(|&i| {
+        let own = ls[i].altium.filter(|id| (2..=31).contains(id) && !ids.values().any(|v| v == id));
+        own.map(|id| ids.insert(i, id)).is_none()
+    });
+    for i in rest.into_iter().chain(planes) {
+        let free = (2..=31).find(|n| !ids.values().any(|v| v == n)).ok_or("the stack has more copper layers than Altium allows")?;
+        ids.insert(i, free);
+    }
+    Ok(ids)
+}
+
+/// The copper layers of the stack `ls` as Altium layers: the first is Top (1), the last Bottom (32)
+/// and those between them mid layers. `was` is the board before [`planes_to_signal`].
+fn copper(ls: &[StackLayer], was: &Board, joined: &mut Vec<String>) -> Result<Vec<CopperLayer>, String> {
     let cu: Vec<usize> = (0..ls.len()).filter(|&i| matches!(ls[i].kind, StackKind::Signal | StackKind::Plane)).collect();
-    if cu.len() < 2 {
+    let [first, inner @ .., last] = &cu[..] else {
         let side = |id, name: &str| CopperLayer { id, name: name.into(), thickness: nm_to_units(35_000), dielectric: Dielectric { height: nm_to_units(1_500_000), ..Default::default() } };
         return Ok(vec![side(1, "Top Layer"), side(32, "Bottom Layer")]);
-    }
-    let last = cu.iter().rposition(|&i| ls[i].kind == StackKind::Signal);
-    let (mut mid, mut plane) = (2u8, 39u8);
+    };
+    let mut ids = mid_ids(was, inner)?;
+    ids.extend([(*first, 1), (*last, 32)]);
     let mut out = vec![];
-    for (p, &i) in cu.iter().enumerate() {
+    for (i, id) in ids {
         let l = &ls[i];
-        let next = |n: &mut u8, max: u8, what: &str| {
-            let v = *n;
-            *n += 1;
-            if v > max { Err(format!("the stack has more {what} than Altium allows")) } else { Ok(v) }
-        };
-        let id = if p == 0 {
-            1
-        } else if Some(p) == last {
-            32
-        } else if l.kind == StackKind::Plane {
-            next(&mut plane, 54, "internal planes")?
-        } else {
-            next(&mut mid, 31, "signal layers")?
-        };
         // Altium's older keys hold one dielectric a gap: several plies go as one of their height.
         let plies: Vec<_> = ls[i + 1..].iter().take_while(|d| d.kind == StackKind::Dielectric).collect();
         let dielectric = plies.first().map_or_else(Dielectric::default, |d| Dielectric {
@@ -223,7 +226,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     nb.file = file.into();
     planes_to_signal(&mut nb, file, report);
     let mut joined = vec![];
-    let mut record = build::board_record(&copper(&nb, &mut joined)?, &outline(&b.outline));
+    let mut record = build::board_record(&copper(&nb.stack.layers, b, &mut joined)?, &outline(&b.outline));
     if !joined.is_empty() {
         report.warnings.push(format!("{file}: the dielectric plies below {} are written as one of their total thickness, with the first one's material and Dk: split them in Altium under Design > Layer Stack Manager", joined.join(", ")));
     }
@@ -480,6 +483,7 @@ fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
         doc.rules_mut().push(super::setup::rule_record(code, &r));
     }
     report.lost(file, "the design rules", unwritten);
+    super::setup::waivers(b, file, report);
     super::setup::missing_nets(doc, b, &Board::default(), file, report);
     if !skipped.is_empty() {
         let kinds: Vec<String> = skipped.into_iter().collect();
@@ -1113,7 +1117,7 @@ mod tests {
 
     #[test]
     fn an_imported_internal_plane_is_written_as_a_signal_layer() {
-        use coppercraft_model::pcb::{LayerStack, RegionKind, StackLayer};
+        use coppercraft_model::pcb::{LayerStack, RegionKind};
         let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let region = coppercraft_model::pcb::Item { id: Default::default(), origin: None, net: None, kind: PcbKind::Region { layer: Layer::Plane(0), polygon: Default::default(), kind: RegionKind::Copper } };
         let stack = LayerStack { layers: vec![layer(Layer::Copper(0), StackKind::Signal), layer(Layer::Plane(0), StackKind::Plane), layer(Layer::Copper(2), StackKind::Signal)] };

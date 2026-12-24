@@ -628,6 +628,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         // value, order fields and DNP the outputs take from the board not left over from before an edit.
         let wants = super::channels::wanted(&coppercraft_connect::channels::expand(p));
         let netlist = coppercraft_connect::netlist(p);
+        let pins = super::choosefp::pin_numbers(&parts);
         let mut mismatch = vec![];
         let sch_des: std::collections::BTreeSet<&str> = parts.sch_components().map(|(_, c)| c.designator.as_str()).collect();
         let lands = super::needs::Lands::new(s);
@@ -648,11 +649,12 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
                 mismatch.push(json!(format!("{} is on the board but not in the schematic", c.designator)));
                 continue;
             }
+            let of = c.footprint.pins_of_pads(pins.get(&d).into_iter().flatten().map(String::as_str));
             for i in &c.footprint.items {
                 let pcb::Kind::Pad(pad) = &i.kind else { continue };
                 let have_name = pad.net.and_then(|n| b.net_name(n)).map(sch_name);
                 let have = have_name.as_deref();
-                let want = netlist.net_of(&d, &pad.name);
+                let want = netlist.net_of(&d, of.get(pad.name.as_str()).copied().unwrap_or(&pad.name));
                 if have != want {
                     mismatch.push(json!(format!("{}.{} is on {} on the board but {} in the schematic", c.designator, pad.name, have.unwrap_or("no net"), want.unwrap_or("no net"))));
                 }
