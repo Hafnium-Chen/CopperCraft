@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub fn rest(a: &Project, b: &Project, said: &[Change]) -> Vec<Change> {
     let mut out = Rest { said: said.iter().filter_map(|c| c.id).collect(), docs: said.iter().map(|c| (c.doc, c.object)).collect(), out: vec![] };
     let bare = |p: &Project| Project { sheets: vec![], boards: vec![], models: Default::default(), next_id: 0, altium: None, ..p.clone() };
-    out.fields("project", None, "the project", fields(&bare(a)), fields(&bare(b)));
+    out.fields("project", None, "the project", &fields(&bare(a)), &fields(&bare(b)));
     out.objects("project", None, &a.models, &b.models, |m| (m.id, "model", format!("3D model {}", m.name)), |x, y| x == y);
     for (x, y) in both(&a.sheets, &b.sheets, |s| s.id) {
         out.sheet(x, y);
@@ -95,7 +95,7 @@ impl Rest {
     }
 
     /// A line for each field that is not the same.
-    fn fields(&mut self, on: &'static str, doc: Option<Id>, name: &str, a: Map<String, Value>, b: Map<String, Value>) {
+    fn fields(&mut self, on: &'static str, doc: Option<Id>, name: &str, a: &Map<String, Value>, b: &Map<String, Value>) {
         let all: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
         for f in all.into_iter().filter(|f| a.get(*f) != b.get(*f)) {
             if !self.told(on, doc, f) {
@@ -117,7 +117,7 @@ impl Rest {
     fn sheet(&mut self, a: &Sheet, b: &Sheet) {
         // The file is where it is saved, and what differs in the importer is never compared.
         let bare = |s: &Sheet| Sheet { items: vec![], file: String::new(), ..s.clone() };
-        self.fields("sheet", Some(b.id), &format!("sheet {}", b.name), fields(&bare(a)), fields(&bare(b)));
+        self.fields("sheet", Some(b.id), &format!("sheet {}", b.name), &fields(&bare(a)), &fields(&bare(b)));
         let name = |i: &Shared<sch::Item>| match &i.kind {
             sch::Kind::Component(c) => c.designator.clone(),
             k => format!("{} on {}", sch_object(k).replace('_', " "), b.name),
@@ -145,7 +145,7 @@ impl Rest {
             b
         };
         let name = b.name.clone();
-        self.fields("board", Some(b.id), &format!("board {name}"), fields(&bare(a)), fields(&bare(b)));
+        self.fields("board", Some(b.id), &format!("board {name}"), &fields(&bare(a)), &fields(&bare(b)));
         let same = |x: &pcb::Item, y: &pcb::Item| x.net == y.net && x.kind == y.kind;
         for (x, y) in [(&a.items, &b.items), (&a.shelved, &b.shelved)] {
             self.objects("board", Some(b.id), x, y, |i| (i.id, pcb_object(&i.kind), format!("{} on {name}", pcb_object(&i.kind))), |x, y| same(x, y));
