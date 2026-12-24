@@ -290,7 +290,7 @@ fn dragging_a_via_in_push_mode_pushes_its_neighbour() {
     let mut s = session();
     b_line(&mut s);
     let id = s.project.new_id();
-    s.project.boards[0].items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Via(coppercraft_model::pcb::Via { at: p(15.0, 7.0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) }.into());
+    s.project.boards[0].items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Via(coppercraft_model::pcb::Via { at: p(15.0, 7.0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) }.into());
     let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id.0}], "dx": 0, "dy": "3mm", "mode": "shove"})).unwrap();
     assert_eq!(r["pushed"], json!(1), "{r}");
     only_unfinished(&s);
