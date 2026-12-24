@@ -59,11 +59,18 @@ impl<T> BoxSel<T> {
 }
 
 /// The selection after a box: `hits` replace, add to or toggle against `base`.
-pub fn combine<T: Clone + PartialEq>(base: &[T], hits: Vec<T>, how: How) -> Vec<T> {
+pub fn combine<T: Clone + Eq + std::hash::Hash>(base: &[T], hits: Vec<T>, how: How) -> Vec<T> {
+    let set = |v: &[T]| v.iter().cloned().collect::<std::collections::HashSet<T>>();
     match how {
         How::Replace => hits,
-        How::Add => base.iter().cloned().chain(hits.into_iter().filter(|h| !base.contains(h))).collect(),
-        How::Toggle => base.iter().filter(|s| !hits.contains(s)).cloned().chain(hits.iter().filter(|h| !base.contains(h)).cloned()).collect(),
+        How::Add => {
+            let had = set(base);
+            base.iter().cloned().chain(hits.into_iter().filter(|h| !had.contains(h))).collect()
+        }
+        How::Toggle => {
+            let (had, hit) = (set(base), set(&hits));
+            base.iter().filter(|s| !hit.contains(s)).cloned().chain(hits.into_iter().filter(|h| !had.contains(h))).collect()
+        }
     }
 }
 
@@ -120,27 +127,28 @@ pub fn showing(b: &pcb::Board, shown: &dyn Fn(pcb::Layer) -> bool, single: bool)
 pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(pcb::Layer) -> bool, single: bool) -> Vec<u64> {
     let on = |i: usize| f & (1 << i) != 0;
     let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
-    let touches = |id: u64, k: Option<&pcb::Kind>| match k {
-        Some(pcb::Kind::Track { a, b: e, width, .. }) => seg_hits(*a, *e, r.inflate(width / 2)),
-        Some(pcb::Kind::Via(v)) => {
+    let rings_hit = |rings: Vec<Vec<Point>>| rings.iter().any(|g| ring_hits(g, r, true));
+    let touches = |k: &pcb::Kind| match k {
+        pcb::Kind::Track { a, b: e, width, .. } => seg_hits(*a, *e, r.inflate(width / 2)),
+        pcb::Kind::Via(v) => {
             let c = pt(v.at.x.clamp(r.min.x, r.max.x), v.at.y.clamp(r.min.y, r.max.y));
             c.distance(v.at) <= (v.diameter / 2) as f64
         }
         // A pour or region is touched by its edge: a box drawn inside a ground pour leaves it alone.
-        Some(pcb::Kind::Pour(p)) => ring_hits(&p.outline, r, false),
-        Some(pcb::Kind::Region { polygon, .. }) => ring_hits(&polygon.outline, r, false),
-        _ => view::board_item_outline(b, id, 0).is_some_and(|rings| rings.iter().any(|g| ring_hits(g, r, true))),
+        pcb::Kind::Pour(p) => ring_hits(&p.outline, r, false),
+        pcb::Kind::Region { polygon, .. } => ring_hits(&polygon.outline, r, false),
+        k => view::kind_outline(k, 0).is_some_and(rings_hit),
     };
-    let take = |id: u64, k: Option<&pcb::Kind>| if window { view::board_item_box(b, id).is_some_and(within) } else { touches(id, k) };
+    let take = |k: &pcb::Kind| if window { within(view::kind_box(k)) } else { touches(k) };
     let items = b.items.iter().filter(|i| on(super::board_props::object_of(&i.kind)) && shown(view::layer_of(&i.kind)));
-    let items = items.filter(|i| take(i.id.0, Some(&i.kind))).map(|i| i.id.0);
+    let items = items.filter(|i| take(&i.kind)).map(|i| i.id.0);
     let parts = b.components.iter().filter(|c| on(0) && part_shows(b, c, shown, single));
     let part = |c: &pcb::Component| {
         if !single {
-            return take(c.id.0, None);
+            return if window { within(view::footprint_box(c)) } else { rings_hit(coppercraft_model::outline::component_rings(c, 0)) };
         }
         let rings: Vec<Vec<Point>> = part_kinds(b, c, shown).filter_map(|k| view::kind_outline(&k, 0)).flatten().collect();
-        if window { within(rings.iter().flatten().copied().collect()) } else { rings.iter().any(|g| ring_hits(g, r, true)) }
+        if window { within(rings.iter().flatten().copied().collect()) } else { rings_hit(rings) }
     };
     items.chain(parts.filter(|c| part(c)).map(|c| c.id.0)).collect()
 }
@@ -148,10 +156,11 @@ pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(
 /// The designators, comments and other texts of parts a box `r` selects, as (part, text): not those
 /// of the parts in `whole`, which come with their part.
 pub fn text_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(pcb::Layer) -> bool, whole: &[u64]) -> Vec<(u64, u64)> {
+    let whole: std::collections::HashSet<u64> = whole.iter().copied().collect();
     let mut out = vec![];
     for c in b.components.iter().filter(|c| !whole.contains(&c.id.0)) {
         for i in c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Text(_)) && super::board_props::lets(f, Some(&i.kind))) {
-            let Some((_, k @ pcb::Kind::Text(_))) = view::part_item(b, c.id.0, i.id.0) else { continue };
+            let Some(k @ pcb::Kind::Text(_)) = view::part_item_of(b, c, i.id.0) else { continue };
             let rings = view::kind_outline(&k, 0).filter(|_| shown(view::layer_of(&k))).unwrap_or_default();
             let all: Rect = rings.iter().flatten().copied().collect();
             if !all.is_empty() && if window { r.contains(all.min) && r.contains(all.max) } else { rings.iter().any(|g| ring_hits(g, r, true)) } {

@@ -847,13 +847,7 @@ pub fn pair(symbols: &Path, name: &str, footprint: &Path) -> Result<Imported, St
 
 /// Every symbol pin number must be a pad, as library.create_part insists.
 pub fn check_pairing(p: &Part) -> Result<(), String> {
-    let pads: std::collections::HashSet<&str> = p.footprint.items.iter().filter_map(|i| match &i.kind {
-        Kind::Pad(d) => Some(d.name.as_str()),
-        _ => None,
-    }).collect();
-    let mut missing: Vec<&str> = std::iter::once(&p.symbol).chain(p.units.iter()).flat_map(|s| s.pins.iter()).map(|q| q.number.as_str()).filter(|n| !pads.contains(n)).collect();
-    missing.sort();
-    missing.dedup();
+    let missing = p.footprint.pins_without_pad(std::iter::once(&p.symbol).chain(p.units.iter()).flat_map(|s| s.pins.iter()).map(|q| q.number.as_str()));
     if missing.is_empty() { Ok(()) } else { Err(format!("pins {} have no pad on footprint {}", missing.join(", "), p.footprint.name)) }
 }
 

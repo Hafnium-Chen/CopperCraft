@@ -6,6 +6,7 @@ use super::view::{Extra, Group, Run, View};
 use super::{Ed, Field, Lists, MIXED, NO_NET, Of, plural};
 use crate::view;
 use coppercraft_engine::Sel;
+use coppercraft_engine::commands::polygon_vertex::corners_of;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::{self, Kind, Layer, NetId};
 use coppercraft_model::{Id, panel, part_text};
@@ -442,6 +443,7 @@ impl Shell {
                     }
                     _ => {}
                 }
+                corners_row(v, &i.kind);
                 v.under = under.join(", ");
                 if let (Some((n, name)), Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_)) = (net, &i.kind) {
                     let on = |i: &&pcb::Item| matches!(i.kind, Kind::Pad(_)) && net_of(i) == Some(n);
@@ -472,6 +474,15 @@ impl Shell {
             Sel::Sheet { .. } => {}
         }
     }
+}
+
+/// How many corners a polygon has, and what its grips do.
+fn corners_row(v: &mut View, k: &Kind) {
+    let Some((ring, _)) = corners_of(k) else { return };
+    let rows = &mut v.groups[0].rows;
+    let at = rows.iter().position(|r| r.label == "Layer").map_or(rows.len(), |n| n + 1);
+    rows.insert(at, Field { section: "General", label: "Corners".into(), prop: String::new(), ed: Ed::Info, now: ring.len().to_string() });
+    v.foot = "Round grip: slide the edge. Its neighbours keep their angle.\nSquare grip: move one corner.\nShift with a round grip: add a corner. Delete while holding a square one: remove it.\nCtrl: off the grid. Esc: put it back.".into();
 }
 
 /// The pour's place among all of the board's, as Polygon Pour Manager numbers them.
