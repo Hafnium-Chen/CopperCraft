@@ -1192,3 +1192,66 @@ fn a_net_parameter_says_every_net_it_is_on() {
         assert!(r["nets"].as_array().unwrap().contains(&r["net"]), "{when}: {r}");
     }
 }
+
+/// R1, not fitted, and R2 on a board, then their sheet used a second time and the board not updated.
+fn left_off_then_repeated(letters: bool) -> Session {
+    let mut s = channel();
+    if letters {
+        s.project.params.push(coppercraft_model::Param { name: "ChannelDesignatorFormatString".into(), value: "$Component$ChannelAlpha".into() });
+    }
+    use_channel(&mut s, "R10", 5000);
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"designators": ["R1"], "fitted": false})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    s
+}
+
+/// The parts in the bill, those in the pick and place, and the bill's warnings.
+fn built(s: &mut Session) -> (Vec<String>, Vec<String>, String) {
+    let names = |r: &Value| r["rows"].as_array().unwrap().iter().map(|r| r[0].as_str().unwrap().to_string()).collect();
+    let bom = s.run("reports.bill_of_materials", json!({"columns": ["Designator"], "group": false})).unwrap();
+    let pnp = s.run("reports.pick_place", json!({"board": 0})).unwrap();
+    (names(&bom), names(&pnp), bom["warnings"].to_string())
+}
+
+#[test]
+fn a_file_without_part_keys_leaves_a_part_off_before_the_board_has_its_channels() {
+    for letters in [false, true] {
+        let mut s = left_off_then_repeated(letters);
+        // As files were written before board parts had keys: the variant and the board go by name.
+        s.project.variants[0].not_fitted = vec![coppercraft_model::PartRef::Legacy("R1".into())];
+        s.project.boards[0].components.iter_mut().for_each(|c| c.part.clear());
+        assert_eq!(coppercraft_connect::variants::load(&mut s.project), vec![]);
+        let on_board = coppercraft_connect::variants::view(&s.project, None, Some(&s.project.boards[0])).unwrap();
+        assert_eq!(on_board.not_fitted, ["R1"], "letters {letters}");
+        let (bom, pnp, _) = built(&mut s);
+        assert_eq!((bom, pnp), (vec!["R2".to_string(), "R10".into()], vec!["R2".to_string(), "R10".into()]), "letters {letters}");
+        // It is the channel Update PCB makes it.
+        let keys: Vec<String> = s.project.boards[0].components.iter().map(|c| c.part.clone()).collect();
+        update(&mut s);
+        let after: Vec<String> = s.project.boards[0].components.iter().take(keys.len()).map(|c| c.part.clone()).collect();
+        assert_eq!(keys, after);
+        assert_eq!(variant(&s).0, if letters { ["R1A", "R1B"] } else { ["R1.1", "R1.2"] });
+    }
+}
+
+#[test]
+fn an_imported_part_whose_channel_is_not_known_is_said_not_to_follow_the_variant() {
+    let mut s = left_off_then_repeated(false);
+    for c in s.project.boards[0].components.iter_mut().filter(|c| c.designator == "R1") {
+        (c.part, c.unique_id) = (String::new(), "\\SYMBOL\\OTHER".into());
+    }
+    coppercraft_connect::variants::load(&mut s.project);
+    let (bom, _, warnings) = built(&mut s);
+    assert_eq!(bom, ["R1", "R2", "R10"]);
+    assert!(warnings.contains("variant Lite applies to none of R1"), "{warnings}");
+}
+
+#[test]
+fn a_channel_left_off_is_not_said_to_be_missing_from_the_bill() {
+    let mut s = left_off_then_repeated(false);
+    let (bom, pnp, warnings) = built(&mut s);
+    assert_eq!((bom, pnp), (vec!["R2".to_string(), "R10".into()], vec!["R2".to_string(), "R10".into()]));
+    assert!(warnings.contains("not on the board: R2.2, R11."), "{warnings}");
+}

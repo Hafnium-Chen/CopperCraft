@@ -7,7 +7,7 @@ use coppercraft_connect::channels::{self, Design};
 use coppercraft_connect::variants::{Index, unkeyed};
 use coppercraft_model::order::{fill_order, order_field};
 use coppercraft_model::pcb::{self, Board};
-use coppercraft_model::{ORDER_FIELDS, Param, Project, Variant, designator_key, panel, param, params, sch};
+use coppercraft_model::{ORDER_FIELDS, Param, Project, StoredVariant, Variant, designator_key, panel, param, params, sch};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -254,7 +254,7 @@ impl<'a> Parts<'a> {
 
 /// The variant called `name`; none is the base design. One that is gone is refused, never built as
 /// the base design.
-pub(crate) fn variant_named<'a>(project: &'a Project, name: Option<&str>) -> Result<Option<&'a coppercraft_model::StoredVariant>> {
+pub(crate) fn variant_named<'a>(project: &'a Project, name: Option<&str>) -> Result<Option<&'a StoredVariant>> {
     let Some(name) = name.filter(|n| !n.is_empty()) else { return Ok(None) };
     project.variants.iter().find(|v| v.name == name).map(Some).ok_or_else(|| Error::NoVariant(name.into(), if project.variants.is_empty() { "the project has no variants".into() } else { format!("the variants are {}", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")) }))
 }
@@ -287,7 +287,7 @@ impl Rows {
         let parts = Parts::new(&design, &index, board);
         let mut rows = Rows { lines: vec![], findings: vec![], variant, warnings };
         match board {
-            Some(board) => rows.of_board(&design.project, board, &parts),
+            Some(board) => rows.of_board(&design.project, board, &parts, def),
             None => rows.of_sheets(&design.project),
         }
         rows.lines.sort_by_cached_key(|l| designator_key(&l.designator));
@@ -331,7 +331,7 @@ impl Rows {
         }
     }
 
-    fn of_board(&mut self, project: &Project, board: &Board, parts: &Parts) {
+    fn of_board(&mut self, project: &Project, board: &Board, parts: &Parts, def: Option<&StoredVariant>) {
         let left_off = self.variant.as_ref().map(|v| v.not_fitted.clone()).unwrap_or_default();
         let off: HashSet<&str> = left_off.iter().map(String::as_str).collect();
         let (mut differs, mut gone, mut never, mut only) = (Found::default(), Found::default(), Found::default(), Found::default());
@@ -389,8 +389,13 @@ impl Rows {
         // Parts that would be bought and fitted but are on no board, so a bill taken from the board
         // leaves them out: a part with no footprint (a symbol-only library part) never reaches it.
         let mut missing: Vec<&str> = parts.by_name.iter()
-            .filter(|(d, k)| !d.ends_with('?') && !placed.contains(**d) && k.attrs.kind.in_bom() && !off.contains(**d) && !is_dnp(&k.params))
+            .filter(|(d, k)| !d.ends_with('?') && !placed.contains(**d) && k.attrs.kind.in_bom() && !is_dnp(&k.params))
             .map(|(d, _)| *d).collect();
+        if let Some(def) = def.filter(|_| !missing.is_empty()) {
+            // By the schematic's names: the board may not have those of a new channel yet.
+            let off = parts.index.view(project, def, None).not_fitted;
+            missing.retain(|d| !off.iter().any(|o| o == d));
+        }
         missing.sort_by_cached_key(|d| designator_key(d));
         self.findings.extend(Found { parts: missing.into_iter().map(str::to_string).collect(), details: vec![] }.done("not_on_board", "warning", "not in this bill, because not on the board",
             "A part with no footprint stays off the board (sch.tools.component_rule_check names them; give it a footprint, then pcb.update_from_schematic); set DNP to yes on a part that is not to be bought"));

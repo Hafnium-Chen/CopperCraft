@@ -16,6 +16,9 @@ pub struct Index {
     shared: BTreeSet<String>,
     /// The Altium unique id of each designator that has one.
     altium: HashMap<String, String>,
+    /// What each part of a repeated sheet is called in its channels (R1.1, R1.2), first channel
+    /// first, by the name it is drawn with (R1).
+    channels: HashMap<String, Vec<String>>,
 }
 
 /// A part a variant can be about: its name, its key (empty when it has none) and, for a part on
@@ -89,7 +92,14 @@ impl Index {
         }).collect();
         let of = units.iter().flat_map(|(d, keys)| keys.iter().map(move |k| (k.clone(), d.clone()))).collect();
         let altium = d.project.sch_components().filter(|(_, c)| !c.unique_id.is_empty() && !c.unique_id.starts_with(channels::LINK)).map(|(_, c)| (c.designator.clone(), c.unique_id.clone())).collect();
-        Index { units, of, shared, altium }
+        let mut channels: HashMap<String, Vec<String>> = HashMap::new();
+        for (_, c) in d.project.sch_components().filter(|_| !d.drawn.is_empty()) {
+            if let Some(drawn) = d.drawn.get(&c.designator).filter(|n| !units.contains_key(*n)) {
+                let names = channels.entry(drawn.clone()).or_default();
+                if !names.contains(&c.designator) { names.push(c.designator.clone()) }
+            }
+        }
+        Index { units, of, shared, altium, channels }
     }
 
     /// Whether the schematic part with the designator of board part `c` is another part that took
@@ -121,6 +131,12 @@ impl Index {
 
     pub fn key(&self, designator: &str) -> Option<&str> {
         self.units.get(designator).map(|k| k[0].as_str())
+    }
+
+    /// The names a part drawn as `designator` has in the channels of its sheet, first channel
+    /// first; none when a part has that very name.
+    pub fn channels(&self, designator: &str) -> &[String] {
+        self.channels.get(designator).map_or(&[], Vec::as_slice)
     }
 
     /// The key of the part that the unit with key `key` is of. Two parts of one name are each
@@ -237,7 +253,7 @@ pub fn view(project: &Project, name: Option<&str>, board: Option<&pcb::Board>) -
 /// on a board.
 pub fn unkeyed<'a>(index: &Index, variants: &[StoredVariant], board: &'a pcb::Board) -> Vec<&'a str> {
     let named = |id: Id| variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r))).any(|r| matches!(r, PartRef::BoardPart { board_part, .. } if *board_part == id));
-    board.components.iter().filter(|c| c.part.is_empty() && index.key(&c.designator).is_some() && !index.is_another(c) && !named(c.id)).map(|c| c.designator.as_str()).collect()
+    board.components.iter().filter(|c| c.part.is_empty() && (index.key(&c.designator).is_some() || !index.channels(&c.designator).is_empty()) && !index.is_another(c) && !named(c.id)).map(|c| c.designator.as_str()).collect()
 }
 
 /// Replace each name written on its own by the part it means. With an Altium unique id in `uids`
