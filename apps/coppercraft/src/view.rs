@@ -585,7 +585,16 @@ fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32) {
 /// The free text `t` of a sheet, reading `words`.
 fn free_text(p: &egui::Painter, xf: &Xf, t: &sch::Text, words: &str, ink: Color32) {
     glow_text(p, xf, || label_box(&t.font, &sch::LabelPlace { text: words.to_string(), ..t.place() }));
-    text_in(p, xf, &t.font, t.at, words, look::text_height(t.size), anchor(t.justify), t.angle, ink);
+    let (h, set) = (look::text_height(t.size), sch::justify_anchor(t.justify));
+    let (angle, turned) = sch::upright(t.angle, set);
+    // A TrueType face turns itself to read upright. The default font turns here, inside its box.
+    let (at, set, angle) = if t.font.is_stroke() {
+        let on = sch::text_baseline(t.at, set, h, t.angle);
+        (on + (on - sch::text_baseline(on, turned, h, angle)), turned, angle)
+    } else {
+        (t.at, set, t.angle)
+    };
+    text_in(p, xf, &t.font, at, words, h, align(set), angle, ink);
 }
 
 /// The connection points to mark on the canvas: those of net labels that are selected (`ids`) or

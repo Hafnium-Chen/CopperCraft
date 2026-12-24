@@ -1969,7 +1969,10 @@ fn text_rect(text: &str, at: Point, anchor: (f64, f64), h: i64, angle: f64) -> c
 
 fn caps_rect(w: i64, at: Point, anchor: (f64, f64), h: i64, angle: f64) -> coppercraft_geom::Rect {
     let h = (CAP * EM * h as f64) as i64;
-    let (x0, y0) = (at.x - (anchor.0 * w as f64) as i64, at.y - (anchor.1 * h as f64) as i64);
+    // Turned half round about its anchor, it lies on the other side of it.
+    let half = (angle.rem_euclid(360.0) - 180.0).abs() < 1.0;
+    let (ax, ay) = if half { (1.0 - anchor.0, 1.0 - anchor.1) } else { anchor };
+    let (x0, y0) = (at.x - (ax * w as f64) as i64, at.y - (ay * h as f64) as i64);
     let turned = (angle.rem_euclid(180.0) - 90.0).abs() < 1.0;
     if turned {
         // Turned a quarter about its anchor: at 90 degrees the letters' tops point left and it
