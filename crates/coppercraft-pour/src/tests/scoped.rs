@@ -1,7 +1,7 @@
 //! A pour keeps each object the gap of the Clearance rule that holds for the two.
 
 use super::*;
-use coppercraft_model::pcb::{Net, NetClass, Pad, PadShape, Via};
+use coppercraft_model::pcb::{DiffPair, Net, NetClass, Pad, PadShape, Via};
 
 const TOP: Layer = Layer::Copper(0);
 
@@ -69,6 +69,16 @@ fn a_pour_keeps_the_gap_of_the_best_rule_for_each_object() {
     assert_eq!(stale(&b), [id]);
     repour_all(&mut b).unwrap();
     assert_eq!([1, 2, 3, 4].map(|n| kept(&b, id, n, Role::Copper)), [200; 4]);
+    clean(&b);
+}
+
+/// Current sense nets are named `VIN+` and `VIN-` too: a board that defines its pairs means those.
+#[test]
+fn nets_named_like_a_pair_are_one_for_scopes_only_when_the_board_defines_none() {
+    let (mut b, id) = board(impedance());
+    b.pairs = vec![DiffPair { name: "S".into(), positive: "SIG".into(), negative: "CLK".into() }];
+    repour_all(&mut b).unwrap();
+    assert_eq!([1, 2, 3, 4].map(|n| kept(&b, id, n, Role::Copper)), [200, 200, 500, 500]);
     clean(&b);
 }
 
