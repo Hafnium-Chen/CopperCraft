@@ -2,7 +2,7 @@
 
 use crate::{Copper, Place};
 use coppercraft_geom::Coord;
-use coppercraft_model::pairs::diff_pairs;
+use coppercraft_model::pairs::scoped_pairs;
 use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId, RegionKind};
 use coppercraft_model::rules::query::{Literal, TEXT_PROPERTIES};
 use coppercraft_model::rules::{Expr, Func, ObjectInfo, ObjectKind};
@@ -26,7 +26,7 @@ impl Nets {
                 }
             }
         }
-        for pair in diff_pairs(board) {
+        for pair in scoped_pairs(board) {
             for net in [pair.pos, pair.neg] {
                 if let Some(n) = nets.get_mut(net.0 as usize) {
                     n.1.get_or_insert_with(|| pair.name.clone());
