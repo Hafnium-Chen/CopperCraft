@@ -1050,6 +1050,7 @@ version = "0.1.2"
 dependencies = [
  "coppercraft-geom",
  "coppercraft-rules",
+ "foldhash 0.2.0",
  "jiff",
  "serde",
  "serde_json",

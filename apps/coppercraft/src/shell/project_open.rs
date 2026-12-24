@@ -89,6 +89,7 @@ impl Shell {
 
     /// Show the project read from `path`, or say why it could not be read.
     pub(super) fn project_read(&mut self, path: &Path, read: Read) {
+        self.reloaded(path, read.is_ok());
         match read {
             Ok((s, opened)) => {
                 self.replace_project_session(s);
