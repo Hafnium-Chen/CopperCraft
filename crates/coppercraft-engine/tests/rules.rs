@@ -90,7 +90,7 @@ fn a_new_gap_replaces_altiums_clearances_per_pair_of_objects() {
     let r = s.run("rules.set", json!({"name": "Clearance", "values": {"OBJECTCLEARANCES": table}})).unwrap();
     assert_eq!(r["rule"]["values"]["OBJECTCLEARANCES"], table);
     let r = s.run("rules.set", json!({"name": "Clearance", "values": {"GAP": "0.5mm"}})).unwrap();
-    assert!(r["rule"]["values"]["OBJECTCLEARANCES"].is_null(), "{r}");
+    assert_eq!(r["rule"]["values"]["OBJECTCLEARANCES"], "", "{r}");
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn a_new_gap_says_when_it_replaces_altiums_table() {
     set(&mut s, json!({"OBJECTCLEARANCES": "ClearanceObj_Track-ClearanceObj_Track:59055"}));
     let r = set(&mut s, json!({"GAP": "0.5mm"}));
     assert!(r["warnings"][0].as_str().unwrap().contains("OBJECTCLEARANCES"), "{r}");
-    assert!(r["rule"]["values"]["OBJECTCLEARANCES"].is_null(), "{r}");
+    assert_eq!(r["rule"]["values"]["OBJECTCLEARANCES"], "", "{r}");
     assert!(set(&mut s, json!({"GAP": "0.6mm"})).get("warnings").is_none());
     let both = set(&mut s, json!({"GAP": "0.5mm", "OBJECTCLEARANCES": "ClearanceObj_Track-ClearanceObj_Track:59055"}));
     assert!(both.get("warnings").is_none() && both["rule"]["values"]["OBJECTCLEARANCES"].is_string(), "{both}");
