@@ -1,6 +1,7 @@
 //! Differential pairs and matched lengths: the widths of a pair's tracks, the gap where its two
 //! nets run side by side and how far they run apart (DiffPairsRouting), and nets that must be the
-//! same length within a tolerance (MatchedLengths). Only free routing counts: tracks and arcs.
+//! same length within a tolerance (MatchedLengths, by [`net_length`]). A pair's own checks look
+//! only at its free tracks and arcs.
 
 use super::*;
 use crate::routing::on_layer;
@@ -21,7 +22,7 @@ pub struct LengthGroup {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GroupNet {
     pub net: NetId,
-    /// Its routed length (tracks and arcs).
+    /// Its length ([`net_length`]).
     pub length: Coord,
     /// The length that matches it to the longest net of the group, or to the slowest under a rule
     /// in delay units. The error says why a delay is not known.
@@ -56,14 +57,13 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
             let longest = list.iter().map(|e| e.1).fold(0.0, f64::max);
             let nets = if by_delay {
                 let ps = net_delays(board, list.iter().map(|e| e.0));
-                let slowest = ps.iter().flatten().copied().fold(0.0, f64::max);
+                let slowest = ps.iter().flatten().map(|d| d.ps).fold(0.0, f64::max);
                 list.iter().enumerate().map(|(i, e)| {
-                    // This net's own speed turns the time it lacks into length.
-                    let nm_per_ps = ps.as_ref().ok().filter(|p| p[i] > 0.0).map_or(0.0, |p| e.1 / p[i]);
+                    let nm_per_ps = ps.as_ref().map_or(0.0, |p| p[i].nm_per_ps());
                     GroupNet {
                         net: e.0,
                         length: e.1.round() as Coord,
-                        target: ps.as_ref().map(|p| (e.1 + (slowest - p[i]) * nm_per_ps).round() as Coord).map_err(Clone::clone),
+                        target: ps.as_ref().map(|p| (e.1 + (slowest - p[i].ps) * nm_per_ps).round() as Coord).map_err(Clone::clone),
                         tolerance: m.delay_tolerance.filter(|_| nm_per_ps > 0.0).map(|t| (t * nm_per_ps).round() as Coord),
                     }
                 }).collect()
@@ -89,20 +89,6 @@ fn matched(rule: &Rule) -> MatchedLengths {
         RuleValues::MatchedLengths(m) => m,
         _ => MatchedLengths::default(),
     }
-}
-
-/// How long a signal takes along each of `nets`, in ps: its tracks and arcs, each at the speed of
-/// its layer and width. Vias are not counted, as in the lengths. The error says what the stack lacks.
-pub fn net_delays(board: &Board, nets: impl IntoIterator<Item = NetId>) -> Result<Vec<f64>, String> {
-    let mut speeds: HashMap<(Layer, Coord), f64> = HashMap::new();
-    let mut run_ps = |r: &Run| {
-        let ps_per_mm = match speeds.get(&(r.layer, r.width)) {
-            Some(v) => *v,
-            None => *speeds.entry((r.layer, r.width)).or_insert(coppercraft_model::impedance::ps_per_mm(&board.stack, r.layer, r.width)?),
-        };
-        Ok(r.len / 1e6 * ps_per_mm)
-    };
-    nets.into_iter().map(|n| runs(board, n).iter().filter(|r| matches!(r.layer, Layer::Copper(_))).map(&mut run_ps).sum()).collect()
 }
 
 /// What the rules see of a track in a pair: the track, plus the pair's name.
@@ -266,8 +252,8 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Each routed net's length against its Length rule's MINLIMIT and MAXLIMIT (tracks and arcs,
-    /// as MatchedLengths measures). A net with nothing routed has no length to judge.
+    /// Each routed net's length against its Length rule's MINLIMIT and MAXLIMIT,
+    /// measured as MatchedLengths does. A net with nothing routed has no length to judge.
     fn net_lengths(&mut self, board: &Board) {
         for n in 0..board.nets.len() {
             let net = NetId(n as u32);
@@ -275,7 +261,7 @@ impl<'a> Ctx<'a> {
             let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { continue };
             let info = self.run_info(board, longest);
             let Some(rule) = applicable(self.rules, &RuleKind::Length, &info, None) else { continue };
-            let len: f64 = rs.iter().map(|r| r.len).sum();
+            let len = length::length_of(board, net);
             // unverified key: no corpus sample
             let (min, max) = (rule.length("MINLIMIT").map(|l| l.0 as f64), rule.length("MAXLIMIT").map(|l| l.0 as f64));
             let name = board.net_name(net).unwrap_or("?");
@@ -327,9 +313,7 @@ impl<'a> Ctx<'a> {
         let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
         // A rule that names an impedance profile asks for the width and gap that profile solves
         // to on each layer, not its own numbers, unless Altium solved those from the profile.
-        let solutions: Vec<_> = coppercraft_model::impedance::followed(rule, &board.impedance)
-            .map(|profile| coppercraft_model::impedance::solve(&board.stack, profile).into_iter().flatten().collect())
-            .unwrap_or_default();
+        let solutions = coppercraft_model::impedance::asked(rule, &board.stack, &board.impedance);
         let profile = |layer: Layer| solutions.iter().find(|solution| solution.layer == layer);
         let mut found = vec![];
         for r in pos.iter().chain(neg).filter(|r| layers.contains_key(&r.layer)) {
@@ -410,7 +394,7 @@ impl<'a> Ctx<'a> {
             let info = self.run_info(board, longest);
             let pair = pairs.iter().find(|p| p.pos == net || p.neg == net).map(|p| p.name.as_str());
             let q = InPair { info: &info, pair };
-            let entry = (net, rs.iter().map(|r| r.len).sum(), longest.mid(), longest.id);
+            let mut measured = None;
             // The best within-pair rule (for a net in a pair) and the best group rule, each.
             for within in [true, false] {
                 let key = if within { pair } else { None };
@@ -418,6 +402,8 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let Some(&rule) = rules.iter().find(|r| within_pair(r) == within && r.applies(&q, None)) else { continue };
+                let len = *measured.get_or_insert_with(|| length::length_of(board, net));
+                let entry = (net, len, longest.mid(), longest.id);
                 match groups.iter_mut().find(|(r, p, _)| std::ptr::eq(*r, rule) && *p == key) {
                     Some((_, _, list)) => list.push(entry),
                     None => groups.push((rule, key, vec![entry])),
@@ -466,13 +452,13 @@ impl<'a> Ctx<'a> {
                 return;
             }
         };
-        let Some((top, &slowest)) = ps.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)) else { return };
+        let Some((top, slowest)) = ps.iter().map(|d| d.ps).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)) else { return };
         let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
         let within = pair.map(|p| format!("pair {p}: ")).unwrap_or_default();
-        for (&(net, len, at, id), &d) in list.iter().zip(&ps) {
-            let short = slowest - d;
-            if short > tol + SLACK_PS && d > 0.0 {
-                let message = format!("{tag}: {within}net {} takes {d:.3} ps, {short:.3} ps less than {} ({slowest:.3} ps); lengthen it by up to {} to within the tolerance", name(net), name(list[top].0), mm3(short / d * len));
+        for (&(net, _, at, id), d) in list.iter().zip(&ps) {
+            let short = slowest - d.ps;
+            if short > tol + SLACK_PS && d.ps > 0.0 {
+                let message = format!("{tag}: {within}net {} takes {:.3} ps, {short:.3} ps less than {} ({slowest:.3} ps); lengthen it by up to {} to within the tolerance", name(net), d.ps, name(list[top].0), mm3(short * d.nm_per_ps()));
                 self.out.push(Violation { kind: Kind::MatchedLength, message, at, items: vec![ItemRef::Item(id)] });
             }
         }
@@ -831,7 +817,7 @@ mod tests {
             let pcb::Kind::Track { b: e, .. } = &mut b.items[0].kind else { unreachable!() };
             e.x = mm(5.0) + goal;
             let ps = net_delays(&b, [NetId(0), NetId(1)]).unwrap();
-            assert!((ps[0] - ps[1]).abs() < 0.001 && kinds(&b).is_empty(), "{ps:?}");
+            assert!((ps[0].ps - ps[1].ps).abs() < 0.001 && kinds(&b).is_empty(), "{ps:?}");
         }
     }
 

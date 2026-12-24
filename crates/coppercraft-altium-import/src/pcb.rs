@@ -210,6 +210,17 @@ fn outline_edges(r: &PropRecord) -> Vec<Edge> {
     out
 }
 
+/// Whether a region is a hole through the board.
+pub(crate) fn is_cutout(r: &ap::Region) -> bool {
+    r.props().get_bool("ISBOARDCUTOUT") == Some(true) || r.kind() == Some(5)
+}
+
+/// The Regions6 records of the board's cutouts, in the order the import has them.
+pub(crate) fn cutouts(d: &PcbDoc) -> Vec<usize> {
+    let pours = d.polygons().len();
+    d.regions().iter().enumerate().filter(|(_, r)| is_cutout(r) && r.polygon().is_none_or(|p| usize::from(p) >= pours) && region_polygon(r).outline.len() >= 3).map(|(i, _)| i).collect()
+}
+
 /// An edge chain as points, arcs flattened to 1 um.
 fn edge_points(edges: &[Edge]) -> Vec<Point> {
     let mut out: Vec<Point> = vec![];
@@ -259,8 +270,10 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
-/// 9 reads solder mask openings ([`MASK_REV`]).
-pub(crate) const BOARD_REV: u32 = MASK_REV;
+/// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`].
+pub(crate) const BOARD_REV: u32 = NAMES_REV;
+/// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
+pub(crate) const NAMES_REV: u32 = MASK_REV + 1;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -442,7 +455,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
 pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
-    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
+    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
 
     let waived = d.compound.stream("/WaivedViolations/Header").and_then(|h| Some(u32::from_le_bytes(h.get(..4)?.try_into().ok()?))).unwrap_or(0);
     if waived > 0 {
@@ -471,6 +484,8 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         match c.get_i64("KIND") {
             Some(0) => b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets: members() }),
             Some(1) => b.component_classes.push(ComponentClass { name: c.get("NAME").unwrap_or_default(), components: members() }),
+            Some(3) => b.pad_classes.push(PadClass { name: c.get("NAME").unwrap_or_default(), pads: members() }),
+            Some(7) => b.polygon_classes.push(PolygonClass { name: c.get("NAME").unwrap_or_default(), polygons: members() }),
             Some(6) => b.pair_classes.push(PairClass { name: c.get("NAME").unwrap_or_default(), pairs: members() }),
             _ => {}
         }
@@ -486,6 +501,11 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     let ids: Vec<(String, String)> = profiles.iter().map(|(id, p)| (id.clone(), p.name.clone())).collect();
     b.impedance = profiles.into_iter().map(|(_, p)| p).collect();
     crate::impedance::from_altium_ids(&mut b.rules, &b.impedance, &ids);
+    for r in &mut b.rules {
+        if let Some(basis) = coppercraft_model::impedance::basis_of(r, &b.stack, &b.impedance) {
+            r.set(coppercraft_model::impedance::BASIS, basis);
+        }
+    }
     // Altium checks only the kinds it has rules for. A disabled rule keeps our DRC from filling in
     // a default for the rest, so the imported board passes what it passed in Altium.
     for kind in [RuleKind::MinimumAnnularRing, RuleKind::BoardOutlineClearance, RuleKind::HoleSize, RuleKind::Width, RuleKind::Clearance, RuleKind::ShortCircuit, RuleKind::UnRoutedNet] {
@@ -513,6 +533,8 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         {
             params.push(Param { name: coppercraft_model::pcb::COMPONENT_KIND.into(), value: kind.label().into() });
         }
+        let height = c.get("HEIGHT").filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "0mil".into());
+        params.push(Param { name: coppercraft_model::pcb::COMPONENT_HEIGHT.into(), value: height });
         b.components.push(Component { part: Default::default(),
             id: id(project),
             origin: origin(file, "Components6", i),
@@ -661,11 +683,10 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let props = r.props();
         let layer = cx.layer(r.v7_layer().unwrap_or(r.layer()));
         let kind = match r.kind().unwrap_or(0) {
-            _ if props.get_bool("ISBOARDCUTOUT") == Some(true) => RegionKind::BoardCutout,
+            _ if is_cutout(r) => RegionKind::BoardCutout,
             0 if layer == Layer::KeepOut || crate::keepout::is_region(rev, r.is_keepout(), layer) || props.get_bool("ISKEEPOUT") == Some(true) => RegionKind::KeepOut,
             0 => RegionKind::Copper,
             1 => RegionKind::Cutout,
-            5 => RegionKind::BoardCutout,
             _ => RegionKind::KeepOut,
         };
         if kind == RegionKind::BoardCutout {

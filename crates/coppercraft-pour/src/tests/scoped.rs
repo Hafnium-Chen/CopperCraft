@@ -169,3 +169,32 @@ fn pours_keep_the_scoped_gap_from_each_other() {
     assert_eq!((near / 1000.0).round() as i64, 800);
     clean(&b);
 }
+
+/// Rules by polygon class, and by whether a via goes through, hold for the pour too: two vias
+/// with one hole size but not one span keep their own gaps.
+#[test]
+fn a_polygon_class_and_through_vias_set_the_gap() {
+    let (mut b, id) = board(vec![
+        clearance("Through", 1, "0.5mm", "InPolygonClass('Ground')", "IsThruVia"),
+        clearance("Ground", 2, "0.3mm", "InPolygonClass('Ground')", "All"),
+        clearance("Everything", 3, "0.1mm", "All", "All"),
+    ]);
+    b.stack.layers = (0..4).map(|i| coppercraft_model::pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: coppercraft_model::pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None }).collect();
+    for (net, x, to) in [(1, 10.0, 1), (2, 20.0, 3)] {
+        let via = Via { at: pt(mm(x), mm(7.5)), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(to), mask: Default::default() };
+        let id = next_id(&b);
+        b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(via) }.into());
+    }
+    let gaps = |b: &Board| [kept(b, id, 1, Role::Via), kept(b, id, 2, Role::Via), kept(b, id, 3, Role::Copper)];
+    let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind else { unreachable!() };
+    p.name = "GND_1".into();
+    b.polygon_classes = vec![coppercraft_model::pcb::PolygonClass { name: "Ground".into(), polygons: vec!["gnd_1".into()] }];
+    repour_all(&mut b).unwrap();
+    assert_eq!(gaps(&b), [300, 500, 300]);
+    clean(&b);
+    // Out of the class it keeps the board-wide gap, and the fill it has is out of date.
+    b.polygon_classes[0].polygons = vec!["other".into()];
+    assert_eq!(stale(&b), [id]);
+    repour_all(&mut b).unwrap();
+    assert_eq!(gaps(&b), [100, 100, 100]);
+}

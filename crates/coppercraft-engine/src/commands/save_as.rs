@@ -280,6 +280,7 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         s.dirty = false;
         if let Some(waiting) = crate::autosave::saved(s, old.as_deref()) {
             out["recovery"] = json!(waiting);
+            out["next"] = json!(crate::autosave::get_back(s));
         }
         s.refresh_stamp();
         Ok(out)

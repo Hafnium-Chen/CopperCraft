@@ -6,7 +6,7 @@ use crate::slit::bridged;
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
 use crate::models::Written;
-use coppercraft_model::expansion::Expansions;
+use coppercraft_model::expansion::{Expansions, MASK_GROWTH, PASTE_GROWTH};
 use coppercraft_model::param;
 use coppercraft_model::pcb::{
     Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via,
@@ -411,9 +411,9 @@ fn via_tenting(v: &Via) -> Option<Node> {
 /// KiCad opens the mask over every via by the board's own expansion: a warning for the open vias
 /// of `b` that have another.
 fn via_openings(b: &Board) -> Option<String> {
-    let (wide, expansions) = (wide_expansions(b).mask.unwrap_or(0), Expansions::of(b));
+    let (wide, expansions) = (wide_expansions(b).0, Expansions::of(b));
     let mut other = b.items.iter().filter_map(|it| match &it.kind {
-        Kind::Via(v) if !v.mask.open.is_none() && expansions.of_item(it, None).mask.unwrap_or(0) != wide => Some(v.at),
+        Kind::Via(v) if !v.mask.open.is_none() && expansions.of_item(it, None).mask.unwrap_or(MASK_GROWTH) != wide => Some(v.at),
         _ => None,
     });
     let first = other.next()?;
@@ -644,8 +644,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
         .child(layers)
         .child(
             node("setup")
-                .child(node("pad_to_mask_clearance").num(wide.mask.map_or(0.0, mm)))
-                .child(node("pad_to_paste_clearance").num(wide.paste.map_or(0.0, mm))),
+                .child(node("pad_to_mask_clearance").num(mm(wide.0)))
+                .child(node("pad_to_paste_clearance").num(mm(wide.1))),
         )
         .child(node("net").int(0).str(""));
     for (i, net) in b.nets.iter().enumerate() {
@@ -771,20 +771,20 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
 }
 
 /// The board-wide solder mask and paste expansions (KiCad's pad to mask and paste clearance), from
-/// rules on every object: a scoped rule goes on its pads.
-fn wide_expansions(b: &Board) -> Expansion {
+/// rules on every object, else what our Gerbers use: a scoped rule goes on its pads.
+fn wide_expansions(b: &Board) -> (Coord, Coord) {
     let wide = |k: RuleKind| coppercraft_model::rules::board_wide(&b.rules, &k).filter(|r| r.queries().0.is_all()).and_then(|r| r.length("EXPANSION")).map(|l| l.0);
-    Expansion { mask: wide(RuleKind::SolderMaskExpansion), paste: wide(RuleKind::PasteMaskExpansion), tented: Default::default() }
+    (wide(RuleKind::SolderMaskExpansion).unwrap_or(MASK_GROWTH), wide(RuleKind::PasteMaskExpansion).unwrap_or(PASTE_GROWTH))
 }
 
 /// `b` with the expansion a scoped rule gives a pad written on the pad: KiCad has no rule for it.
 /// A pad that follows the board-wide value (`wide`) is left to follow it.
-fn with_scoped_expansions(b: &Board, wide: Expansion) -> Board {
+fn with_scoped_expansions(b: &Board, (mask, paste): (Coord, Coord)) -> Board {
     let mut out = coppercraft_model::expansion::applied(b);
     let keep = |to: &mut Item, from: &Item| {
         if let (Kind::Pad(to), Kind::Pad(from)) = (&mut to.kind, &from.kind) {
-            let own = |now: Option<Coord>, was: Option<Coord>, wide: Option<Coord>| if was.is_none() && now.unwrap_or(0) == wide.unwrap_or(0) { None } else { now };
-            to.expansion = Expansion { mask: own(to.expansion.mask, from.expansion.mask, wide.mask), paste: own(to.expansion.paste, from.expansion.paste, wide.paste), ..to.expansion };
+            let own = |now: Option<Coord>, was: Option<Coord>, wide: Coord, unruled: Coord| Some(now.unwrap_or(unruled)).filter(|v| was.is_some() || *v != wide);
+            to.expansion = Expansion { mask: own(to.expansion.mask, from.expansion.mask, mask, MASK_GROWTH), paste: own(to.expansion.paste, from.expansion.paste, paste, PASTE_GROWTH), ..to.expansion };
         }
     };
     out.items.iter_mut().zip(&b.items).for_each(|(to, from)| keep(to, from));

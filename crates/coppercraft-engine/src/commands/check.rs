@@ -652,7 +652,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let unmatched: Vec<Value> = lengths.iter().map(|x| json!(x.message)).collect();
         let mut geometry = vec![];
         for pr in coppercraft_route::pairs(b) {
-            let (lp, ln) = (coppercraft_route::net_length(b, pr.pos), coppercraft_route::net_length(b, pr.neg));
+            let (lp, ln) = (coppercraft_drc::net_length(b, pr.pos), coppercraft_drc::net_length(b, pr.neg));
             if lp == 0 || ln == 0 {
                 continue;
             }

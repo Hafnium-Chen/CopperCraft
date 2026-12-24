@@ -169,7 +169,10 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
 #[cfg(test)]
 mod tests {
     use crate::Session;
-    use coppercraft_model::pcb::Kind;
+    use coppercraft_altium::pcb::PcbDoc;
+    use coppercraft_model::impedance::{BASIS, Source, sources};
+    use coppercraft_model::pcb::{Board, Kind, PadClass, PairClass, PolygonClass, StackKind};
+    use coppercraft_model::rules::{Rule, RuleKind};
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
 
@@ -332,6 +335,153 @@ mod tests {
         assert_eq!((at(&s, "R1"), at(&s, "R2"), at(&s, "R3")), ((10, 20), (25, 10), (35, 10)));
     }
 
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    type Classes = (Vec<PadClass>, Vec<PolygonClass>, Vec<PairClass>);
+
+    fn classes(b: &Board) -> Classes {
+        (b.pad_classes.clone(), b.polygon_classes.clone(), b.pair_classes.clone())
+    }
+
+    /// Give Altium's files a pour, a pad, a polygon and a pair class, and a rule for each class.
+    fn in_classes(b: &Bench) {
+        b.in_altium(|s| {
+            s.run("pcb.pour.add", json!({"board": 0, "layer": "top", "points": [["5mm", "5mm"], ["55mm", "5mm"], ["55mm", "35mm"], ["5mm", "35mm"]]})).unwrap();
+            let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, Kind::Pour(_))).unwrap().id;
+            s.run("pcb.pour.set", json!({"board": 0, "id": id, "name": "rim"})).unwrap();
+            let b = &mut *s.project.boards[0];
+            b.pad_classes = vec![PadClass { name: "Hot".into(), pads: names(&["R1-1", "R2-1"]) }];
+            b.polygon_classes = vec![PolygonClass { name: "ToEdge".into(), polygons: names(&["rim"]) }];
+            b.pair_classes = vec![PairClass { name: "USB".into(), pairs: names(&["D"]) }];
+            for (n, scope) in SCOPES.into_iter().enumerate() {
+                let mut r = Rule::new(RuleKind::Clearance, scope, n as i64 + 1);
+                r.set_scope1(scope);
+                b.rules.push(r);
+            }
+            // Written as new files: pair classes do not go into a file that is there.
+            s.project.altium = None;
+        });
+    }
+
+    const SCOPES: [&str; 3] = ["InPadClass('Hot')", "InPolygonClass('ToEdge')", "InDifferentialPairClass('USB')"];
+
+    /// The design as an import from before those classes were read has it.
+    fn older(b: &Bench) -> Session {
+        let mut s = b.open();
+        let b = &mut *s.project.boards[0];
+        assert!(!b.pad_classes.is_empty() && !b.polygon_classes.is_empty() && !b.pair_classes.is_empty());
+        (b.pad_classes, b.polygon_classes, b.pair_classes) = Default::default();
+        s
+    }
+
+    /// Exported over Altium's files with no reload first, it leaves the classes in them, their
+    /// members under the names used here, and the rules for them.
+    #[test]
+    fn classes_an_older_import_did_not_read_stay_in_the_files() {
+        let b = Bench::new("classes-out");
+        in_classes(&b);
+        let exported = |s: &mut Session, name: &str| {
+            let out = b.root.join(name);
+            s.run("export.altium", json!({"dir": out})).unwrap();
+            let mut back = crate::session();
+            back.run("project.import_altium", json!({"path": out.join("L.PrjPcb")})).unwrap();
+            let b = &back.project.boards[0];
+            for scope in SCOPES {
+                assert!(b.rules.iter().any(|r| r.get("SCOPE1EXPRESSION").as_deref() == Some(scope)), "{scope} is gone");
+            }
+            classes(b)
+        };
+        let was = classes(&b.open().project.boards[0]);
+        let mut s = older(&b);
+        assert_eq!(exported(&mut s, "same"), was);
+        assert!(same_files(&b.root.join("same"), &b.root.join("altium")));
+        place(&mut s, "R2", "25mm", "10mm");
+        assert_eq!(exported(&mut s, "moved"), was);
+        s.run("pcb.component.set", json!({"board": 0, "designator": "R1", "new_designator": "R9"})).unwrap();
+        let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, Kind::Pour(_))).unwrap().id;
+        s.run("pcb.pour.set", json!({"board": 0, "id": id, "name": "edge"})).unwrap();
+        let (pads, polygons, pairs) = exported(&mut s, "renamed");
+        assert_eq!((&pads[0].pads, &polygons[0].polygons, pairs), (&names(&["R9-1", "R2-1"]), &names(&["edge"]), was.2));
+    }
+
+    /// A design imported before pad, polygon and pair classes were read has none, while the files
+    /// read now give some: that is no change on either side. Loading a real change brings them in,
+    /// their members under the names used here.
+    #[test]
+    fn classes_an_older_import_did_not_read_are_no_change() {
+        let b = Bench::new("classes");
+        in_classes(&b);
+        let old = || older(&b);
+        let (mut plain, mut renamed, mut fresh) = (old(), old(), b.open());
+        renamed.run("pcb.component.set", json!({"board": 0, "designator": "R1", "new_designator": "R9"})).unwrap();
+        let was = classes(&fresh.project.boards[0]);
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let want = changes(&mut fresh);
+        let r = changes(&mut plain);
+        assert_eq!((&r["here"], &r["both"], &r["theirs"]), (&json!([]), &json!([]), &want["theirs"]), "{r}");
+        assert!(!r["theirs"].to_string().contains("class"), "{r}");
+        plain.run("project.reload_altium", json!({})).unwrap();
+        assert_eq!((at(&plain, "R2"), classes(&plain.project.boards[0])), ((25, 10), was));
+
+        let r = changes(&mut renamed);
+        assert!(r["can_keep"] == true && !r["here"].to_string().contains("USB") && !r["here"].to_string().contains("ToEdge"), "{r}");
+        renamed.run("project.reload_altium", json!({"keep": true})).unwrap();
+        let now = &renamed.project.boards[0];
+        assert_eq!((now.pad_classes[0].pads.clone(), now.polygon_classes[0].polygons.clone()), (names(&["R9-1", "R2-1"]), names(&["rim"])));
+        assert_eq!(at(&renamed, "R2"), (25, 10));
+
+        // A class changed in Altium itself is told of, and taken in.
+        let mut s = old();
+        b.in_altium(|s| s.project.boards[0].pad_classes[0].pads.push("R3-2".into()));
+        let r = changes(&mut s);
+        assert!(r["here"] == json!([]) && r["theirs"].to_string().contains("Hot"), "{r}");
+        s.run("project.reload_altium", json!({})).unwrap();
+        assert_eq!(s.project.boards[0].pad_classes[0].pads, ["R1-1", "R2-1", "R3-2"]);
+    }
+
+    /// The revision that tells documents of one name apart reads all else as the one before it: a
+    /// design of that one still takes in Altium's changes, unless its project has such documents.
+    #[test]
+    fn a_design_of_the_revision_before_still_takes_changes_in() {
+        let older = |s: &mut Session| {
+            s.project.sheets.iter_mut().for_each(|x| x.imported = 2);
+            s.project.boards.iter_mut().for_each(|x| x.imported = 9);
+        };
+        let b = Bench::new("older");
+        let mut s = b.open();
+        older(&mut s);
+        place(&mut s, "R1", "10mm", "20mm");
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], r["here"].as_array().map(Vec::len), r["theirs"].as_array().map(Vec::len)), (&json!(true), Some(1), Some(1)), "{r}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((at(&s, "R1"), at(&s, "R2")), ((10, 20), (25, 10)));
+        assert_eq!(changes(&mut s)["state"], "same");
+
+        let mut prj = "[Design]\r\nVersion=1.0\r\n".to_string();
+        for (k, (dir, file)) in [("A", "Main.SchDoc"), ("A", "Board.PcbDoc"), ("B", "Main.SchDoc")].into_iter().enumerate() {
+            let to = b.prj.with_file_name(dir);
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::copy(b.prj.with_file_name(file), to.join(file)).unwrap();
+            prj += &format!("\r\n[Document{}]\r\nDocumentPath={dir}\\{file}\r\n", k + 1);
+        }
+        std::fs::write(&b.prj, prj).unwrap();
+        let mut s = b.session();
+        s.run("project.import_altium", json!({"path": b.prj})).unwrap();
+        s.project.sheets.iter_mut().for_each(|x| x.file = "Main.SchDoc".into());
+        older(&mut s);
+        let mut t = crate::session();
+        t.run("project.import_altium", json!({"path": b.prj})).unwrap();
+        place(&mut t, "R3", "35mm", "10mm");
+        t.run("export.altium", json!({"dir": b.root.join("moved")})).unwrap();
+        std::fs::copy(b.root.join("moved/A/Board.PcbDoc"), b.root.join("altium/A/Board.PcbDoc")).unwrap();
+        let r = changes(&mut s);
+        let why = r["why"].as_str().unwrap_or_default();
+        assert!(r["can_keep"] == false && why.contains("more than one document called Main.SchDoc") && why.contains("import it again"), "{r}");
+    }
+
     /// One part moved on both sides is named and never merged; dropping the changes here gives
     /// Altium's files.
     #[test]
@@ -432,6 +582,78 @@ mod tests {
         assert_eq!(lost, [""; 0]);
     }
 
+    const ALTIUM_ID: &str = "{BDEF7C71-D2E7-4D47-A912-49F6A8C457FD}";
+
+    /// Rule `Z` of a design, and where its size comes from on each signal layer.
+    fn impedance(s: &Session) -> (Rule, Vec<Source>) {
+        let b = &s.project.boards[0];
+        let z = b.rules.iter().find(|r| r.name() == "Z").unwrap();
+        (z.clone(), sources(z, &b.stack, &b.impedance).into_iter().map(|x| x.1).collect())
+    }
+
+    /// The board between the two layers made thicker.
+    fn thicken(s: &mut Session) {
+        let core = s.project.boards[0].stack.layers.iter().find(|l| l.kind == StackKind::Dielectric).unwrap().name.clone();
+        s.run("pcb.stackup.layer", json!({"board": 0, "layer": core, "thickness": "0.5mm"})).unwrap();
+    }
+
+    /// What Altium worked the sizes of a rule out for is a note of ours. It is no change in Altium
+    /// or here that a design imported before the note was kept has none, nor that it follows the
+    /// stack; and it goes with Altium's sizes.
+    #[test]
+    fn our_note_on_impedance_rules_is_no_change() {
+        let b = Bench::new("impedance");
+        b.in_altium(|s| {
+            s.run("rules.set", json!({"name": "Z", "kind": "Width", "scope1": "All", "priority": 1, "values": {"MINLIMIT": "0.1mm", "MAXLIMIT": "0.1mm", "PREFEREDWIDTH": "0.1mm"}})).unwrap();
+        });
+        let file = b.prj.with_file_name("Board.PcbDoc");
+        let mut doc = PcbDoc::read(&file).unwrap();
+        for (k, v) in [("ID", ALTIUM_ID), ("NAME", "50R"), ("IMPEDANCE", "50.000000"), ("ISDIFFPAIR", "FALSE")] {
+            doc.board_records_mut()[0].set(&format!("V9_IMPEDANCEPROFILE0_{k}"), v);
+        }
+        let z = doc.rules_mut().iter_mut().find(|r| r.get("NAME").as_deref() == Some("Z")).unwrap();
+        for (k, v) in [("IMPEDANCEPROFILEDRIVEN", "TRUE"), ("IMPEDANCEPROFILEID", ALTIUM_ID), ("IMPEDANCEPROFILEVALUE", "50.000000")] {
+            z.set(k, v);
+        }
+        doc.to_compound().write(&file).unwrap();
+        let files = ["L.PrjPcb", "Main.SchDoc", "Board.PcbDoc"].map(|f| (b.prj.with_file_name(f), std::fs::read(b.prj.with_file_name(f)).unwrap()));
+
+        type Edit = fn(&mut Session);
+        let wider: Edit = |s| { s.run("rules.set", json!({"name": "Z", "values": {"MAXLIMIT": "0.2mm"}})).unwrap(); };
+        let cases: [(&str, Edit, Edit); 4] = [
+            ("nothing about it", |s| place(s, "R1", "10mm", "20mm"), |_| {}),
+            ("the rule in Altium", |s| place(s, "R1", "10mm", "20mm"), wider),
+            ("the stack here", thicken, |_| {}),
+            ("the stack in Altium", |s| place(s, "R1", "10mm", "20mm"), thicken),
+        ];
+        for known in [true, false] {
+            for (what, here, there) in cases {
+                files.iter().for_each(|(f, bytes)| std::fs::write(f, bytes).unwrap());
+                let mut s = b.open();
+                let note = impedance(&s).0.get(BASIS).unwrap().to_string();
+                if !known {
+                    s.project.boards[0].rules.iter_mut().for_each(|r| r.remove(BASIS));
+                }
+                here(&mut s);
+                b.in_altium(|s| {
+                    place(s, "R2", "25mm", "10mm");
+                    there(s);
+                });
+                let r = changes(&mut s);
+                let rules = |k: &str| r[k].as_array().unwrap().iter().filter(|x| x.as_str().unwrap().contains("rule")).count();
+                assert_eq!((rules("theirs"), rules("here")), (usize::from(what == "the rule in Altium"), 0), "{what} {known}: {r:#}");
+                assert_eq!((&r["can_keep"], &r["both"]), (&json!(true), &json!([])), "{what} {known}: {r:#}");
+                s.run("project.reload_altium", json!({"keep": true})).unwrap();
+                assert_eq!(at(&s, "R2"), (25, 10));
+                let (z, from) = impedance(&s);
+                assert_eq!(z.length("MAXLIMIT").unwrap().0, if what == "the rule in Altium" { 200_000 } else { 100_000 });
+                // Only a stack changed here is another one than Altium's sizes are for.
+                assert_eq!(z.get(BASIS) == Some(&note), what != "the stack in Altium", "{what} {known}");
+                assert_eq!(from.iter().all(|x| *x == Source::Altium), what != "the stack here", "{what} {known}: {from:?}");
+            }
+        }
+    }
+
     /// An Altium board can have two nets of one name. Here they are one once the design was saved
     /// and opened, which is no change that anybody made.
     #[test]
@@ -452,6 +674,31 @@ mod tests {
         assert_eq!((&r["here"], r["theirs"].as_array().unwrap().len()), (&json!([]), 1), "{r:#}");
         s.run("project.reload_altium", json!({})).unwrap();
         assert_eq!((vias(&s), at(&s, "R2")), (5, (25, 10)));
+    }
+
+    /// A design imported before part heights were read has none, which is no change that anybody
+    /// made. A height set in Altium comes in.
+    #[test]
+    fn a_height_that_was_not_read_is_no_change() {
+        use coppercraft_model::pcb::COMPONENT_HEIGHT;
+        let b = Bench::new("heights");
+        let mut s = b.open();
+        for c in &mut s.project.boards[0].components {
+            c.params.retain(|p| p.name != COMPONENT_HEIGHT);
+        }
+        place(&mut s, "R1", "10mm", "20mm");
+        b.in_altium(|s| {
+            let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R2").unwrap();
+            c.params.iter_mut().find(|p| p.name == COMPONENT_HEIGHT).unwrap().value = "55mil".into();
+            place(s, "R1", "10mm", "20mm");
+            place(s, "R3", "30mm", "20mm");
+        });
+        let r = changes(&mut s);
+        assert!(r["can_keep"] == true && !r.to_string().contains(&format!("{COMPONENT_HEIGHT} removed")), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        let part = |d: &str| s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().clone();
+        let height = |d: &str| coppercraft_model::param(&part(d).params, COMPONENT_HEIGHT).unwrap_or("none").to_string();
+        assert_eq!((height("R1"), height("R2"), at(&s, "R1"), at(&s, "R3")), ("0mil".into(), "55mil".into(), (10, 20), (30, 20)));
     }
 
     /// The way between the two programs: what is made here goes to Altium and comes back. It is one
@@ -543,6 +790,57 @@ mod tests {
         let moved = |s: &Session| s.project.boards[0].items.iter().any(|i| matches!(&i.kind, Kind::Via(v) if (v.at.x - 52_123_456).abs() < 10));
         assert!(moved(&s));
         assert!(s.project.sheets[0].items.iter().any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R4" && c.params.iter().any(|p| p.value == "ABC"))));
+    }
+
+    /// A deleted part, another footprint, a new sheet and a changed variant all go to Altium and come
+    /// back as what they are: the one change made there is the only one, and nothing is there twice.
+    #[test]
+    fn deleted_swapped_and_added_things_come_back_as_they_are() {
+        let b = Bench::new("whole");
+        b.in_altium(|s| {
+            s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+            s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["R1"], "fitted": false})).unwrap();
+        });
+        let mut s = b.open();
+        let on_sheet = |s: &Session, r: &str| s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == r)).map(|i| i.id);
+        let part = s.project.boards[0].components.iter().find(|c| c.designator == "R3").unwrap().id;
+        let drawn = on_sheet(&s, "R3").unwrap();
+        s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": part}, {"in": "sheet", "sheet": 0, "id": drawn}]})).unwrap();
+        s.run("pcb.component.set", json!({"designator": "R1", "footprint": "RES-0805"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "part": "CAP-0805", "at": ["2000mil", "2000mil"], "designator": "C1"})).unwrap();
+        s.run("sch.place.text", json!({"sheet": 1, "at": ["1000mil", "3000mil"], "text": "Supply"})).unwrap();
+        s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["R1"], "fitted": true})).unwrap();
+        s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["R2"], "fitted": false})).unwrap();
+        let state = |s: &Session| {
+            let p = &s.project;
+            let mut parts: Vec<_> = p.boards[0].components.iter().map(|c| (c.designator.clone(), c.footprint.items.len(), c.footprint.items.iter().find_map(|i| match &i.kind { Kind::Pad(p) => Some(p.size.x / 10_000), _ => None }))).collect();
+            parts.sort();
+            let sheets: Vec<_> = p.sheets.iter().map(|x| (x.name.clone(), x.items.len())).collect();
+            let variants: Vec<_> = p.variants.iter().map(|v| (v.name.clone(), v.not_fitted.clone())).collect();
+            (parts, sheets, variants, p.boards[0].items.len())
+        };
+        let was = state(&s);
+        let out = b.root.join("out");
+        s.run("export.altium", json!({"dir": out})).unwrap();
+        for f in std::fs::read_dir(&out).unwrap().flatten() {
+            std::fs::copy(f.path(), b.prj.with_file_name(f.file_name())).unwrap();
+        }
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], &r["both"]), (&json!(true), &json!([])), "{r:#}");
+        let theirs: Vec<_> = r["theirs"].as_array().unwrap().iter().filter(|x| !r["here"].as_array().unwrap().contains(x)).collect();
+        assert!(theirs.len() == 1 && theirs[0].as_str().unwrap().starts_with("R2 moved"), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!(state(&s), was);
+        assert_eq!((at(&s, "R2"), on_sheet(&s, "R3")), ((25, 10), None));
+        assert_eq!(changes(&mut s)["state"], "same");
+        // The next change there is told on its own too.
+        b.in_altium(|s| place(s, "R1", "15mm", "15mm"));
+        let r = changes(&mut s);
+        assert_eq!((r["theirs"].as_array().unwrap().len(), &r["both"]), (1, &json!([])), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((state(&s), at(&s, "R1")), (was, (15, 15)));
     }
 
     /// Turned by any angle, a new part's pads and lines come back a nanometre or two off, also

@@ -358,7 +358,9 @@ impl Shell {
             Some(Choice::Recover) | Some(Choice::Discard) => {
                 let Some((path, _)) = self.rec.offer.take() else { return };
                 let discard = matches!(choice, Some(Choice::Discard));
-                self.engine("project.recover", json!({"path": path, "discard": discard}));
+                let done = self.engine("project.recover", json!({"path": path, "discard": discard}));
+                // An older one, from before that, is asked about next.
+                self.rec.offer = done.and_then(|d| serde_json::from_value(d["recovery"].clone()).ok()).map(|p| (path, p));
             }
             Some(Choice::Save) => {
                 self.guard_save(ctx);
@@ -580,6 +582,37 @@ mod tests {
         s.rec.reloading = Some(file.clone());
         s.job_cancel();
         assert!(s.rec.reloading.is_none(), "a cancelled Reload is over");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two autosaves, one made while the other waited, are asked about one after the other.
+    #[test]
+    fn an_older_autosave_is_asked_about_next() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-two-autosaves-{}", std::process::id()));
+        let file = dir.join("Work.ccprj");
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine("project.save", serde_json::json!({"path": file})).unwrap();
+        for left in [2, 1] {
+            // Work here is lost in a crash, and the project is opened again.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.session.dirty = true;
+            coppercraft_engine::autosave::write(&s.session).unwrap();
+            s.session.dirty = false;
+            s.open_reporting(&file);
+            assert!(s.rec.offer.is_some(), "{left}");
+        }
+        for more in [true, false] {
+            fake::pass(&ctx, vec![], |ui| s.recovery(ui.ctx()));
+            let text = fake::pass(&ctx, vec![], |ui| s.recovery(ui.ctx())).0;
+            let at = text.iter().find(|t| t.0 == "Discard").expect("the button").1.center();
+            for events in fake::click(at) {
+                fake::pass(&ctx, events, |ui| s.recovery(ui.ctx()));
+            }
+            assert_eq!(s.rec.offer.is_some(), more);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

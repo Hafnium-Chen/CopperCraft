@@ -336,7 +336,7 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
         }
         let r = &b.rules[i];
         let mut out = json!({"created": created, "rule": rule_json(r)});
-        if replaced && r.get("OBJECTCLEARANCES").is_none() {
+        if replaced && r.get("OBJECTCLEARANCES").is_none_or(|t| t.trim().is_empty()) {
             warnings.push(format!("rule `{}` had its own clearance for some pairs of object types (OBJECTCLEARANCES). GAP now applies to every pair, as in Altium: edit.undo brings them back, or give OBJECTCLEARANCES together with GAP to keep them", r.name()));
         }
         if !warnings.is_empty() {

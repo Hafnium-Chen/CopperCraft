@@ -2,7 +2,7 @@
 //! straight tracks, keeping the clearance rules, until it reaches a target length.
 
 use crate::index::{Field, Index, Ob};
-use crate::pair::net_length;
+use coppercraft_drc::net_length;
 use coppercraft_drc::world::{Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect, pt};
 use coppercraft_model::Id;

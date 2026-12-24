@@ -10,6 +10,7 @@ mod silkclip;
 mod tests;
 
 use coppercraft_geom::{Coord, mm, pt};
+use coppercraft_model::expansion::{MASK_GROWTH, PASTE_GROWTH};
 use coppercraft_model::pcb::Board;
 use gbr::Gerber;
 /// The flattened board the writers work from, for other exporters (IPC-2581).
@@ -57,7 +58,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { stem: String::new(), mask_expansion: mm(0.05), paste_expansion: 0, profile_width: mm(0.1), mechanical: None, absolute: false }
+        Options { stem: String::new(), mask_expansion: MASK_GROWTH, paste_expansion: PASTE_GROWTH, profile_width: mm(0.1), mechanical: None, absolute: false }
     }
 }
 

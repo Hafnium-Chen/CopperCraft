@@ -6,6 +6,11 @@ use crate::pcb::{Board, Component, Expansion, Item, Kind, Layer, Rule, RuleKind,
 use crate::geom::Coord;
 use crate::rules::{ObjectInfo, ObjectKind, of_kind};
 
+/// How far a solder mask opening grows past its copper where neither the pad or via nor a rule says.
+pub const MASK_GROWTH: Coord = 50_000;
+/// The same for a paste opening.
+pub const PASTE_GROWTH: Coord = 0;
+
 /// A board's enabled SolderMaskExpansion and PasteMaskExpansion rules, best priority first.
 pub struct Expansions<'a> {
     board: &'a Board,
@@ -26,6 +31,8 @@ struct Scope<'a> {
     part_classes: Vec<String>,
     /// Altium's built-in `All Pads` class holds every pad.
     pad_classes: Vec<String>,
+    /// A via that goes right through the board.
+    through: bool,
     layer: Option<String>,
 }
 
@@ -59,6 +66,9 @@ impl ObjectInfo for Scope<'_> {
     }
     fn has_hole(&self) -> bool {
         self.hole.is_some()
+    }
+    fn is_through(&self) -> bool {
+        self.through
     }
     fn number(&self, property: &str) -> Option<f64> {
         let hole = property.eq_ignore_ascii_case("HoleDiameter") || property.eq_ignore_ascii_case("HoleSize");
@@ -116,8 +126,10 @@ impl<'a> Expansions<'a> {
         let classes = net.map_or_else(Vec::new, |n| self.board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
         let layer = copper::name(&self.layers, on, part.is_some_and(|c| c.placement.mirror));
         let part_classes = part.map_or_else(Vec::new, |c| self.board.component_classes_of(&c.designator));
-        let pad_classes = name.map(|_| "All Pads".to_string()).into_iter().collect();
-        Scope { kind, name, hole, part, net, classes, part_classes, pad_classes, layer }
+        let own = name.zip(part).map_or_else(Vec::new, |(n, c)| self.board.pad_classes_of(&c.designator, n));
+        let pad_classes = name.map(|_| "All Pads".to_string()).into_iter().chain(own).collect();
+        let through = matches!(&item.kind, Kind::Via(v) if copper::through(&self.layers, v));
+        Scope { kind, name, hole, part, net, classes, part_classes, pad_classes, through, layer }
     }
 }
 

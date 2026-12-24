@@ -227,3 +227,50 @@ fn a_rule_left_under_the_old_name_of_a_renamed_net_follows_it() {
     assert!(astray(&r).len() == 1 && astray(&r)[0].contains("Width") && astray(&r)[0].contains("VCC"), "{:?}", r.warnings);
     assert_eq!(rule(&mut import(&file).unwrap(), "Width").scope1(), "InNet('VCC') and IsVia");
 }
+
+/// Give the file of `d` an impedance profile of Altium's, which the rule Width follows.
+fn follow_a_profile(d: &Dir) {
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    let board = &mut doc.board_records_mut()[0];
+    for (k, v) in [("LAYER1DIELHEIGHT", "8mil"), ("LAYER1DIELCONST", "4.3"), ("V9_IMPEDANCEPROFILE0_ID", ALTIUM_ID), ("V9_IMPEDANCEPROFILE0_NAME", "50R"), ("V9_IMPEDANCEPROFILE0_IMPEDANCE", "50.000000"), ("V9_IMPEDANCEPROFILE0_ISDIFFPAIR", "FALSE")] {
+        board.set(k, v);
+    }
+    let width = &mut doc.rules_mut()[1];
+    for (k, v) in [("IMPEDANCEPROFILEDRIVEN", "TRUE"), ("IMPEDANCEPROFILEID", ALTIUM_ID), ("IMPEDANCEPROFILEVALUE", "50.000000")] {
+        width.set(k, v);
+    }
+    doc.to_compound().write(&d.source()).unwrap();
+}
+
+const ALTIUM_ID: &str = "{BDEF7C71-D2E7-4D47-A912-49F6A8C457FD}";
+
+#[test]
+fn impedance_sizes_for_a_changed_stack_are_named_and_altiums_id_is_kept() {
+    use coppercraft_model::impedance::{BASIS, Source, sources};
+    let d = Dir::new("impedance");
+    follow_a_profile(&d);
+    let original = std::fs::read(d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    assert_eq!(rule(&mut imp, "Width").get("IMPEDANCEPROFILE"), Some("50R"));
+    assert!(rule(&mut imp, "Width").get(BASIS).is_some());
+    let (r, file) = d.export(&imp, "same");
+    assert!(r.unwritten.is_empty() && r.warnings.is_empty(), "{r:?}");
+    assert!(std::fs::read(file).unwrap() == original);
+
+    let stack = &mut imp.project.boards[0].stack;
+    stack.layers.iter_mut().find(|l| l.dielectric_constant.is_some()).unwrap().thickness *= 3;
+    let b = &imp.project.boards[0];
+    let r = b.rules.iter().find(|r| r.name() == "Width").unwrap();
+    assert!(sources(r, &b.stack, &b.impedance).iter().all(|(_, s)| matches!(s, Source::Ours(..))));
+    let named = |r: &Report| r.unwritten.iter().any(|u| u.object == "Width" && u.what.contains("impedance sizes") && u.what.contains("Top Layer"));
+    let (r, file) = d.export(&imp, "thick");
+    assert!(named(&r), "{r:?}");
+    let doc = PcbDoc::read(&file).unwrap();
+    assert_eq!(doc.rules()[1], PcbDoc::read(&d.source()).unwrap().rules()[1], "Altium's own record of the rule stays");
+    // A file written from nothing says so too, and never holds our key.
+    let to = d.0.join("new");
+    std::fs::create_dir_all(&to).unwrap();
+    assert!(named(&export_new(&imp.project, &to).unwrap()));
+    let pcb = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
+    assert!(PcbDoc::read(&pcb).unwrap().rules().iter().all(|r| r.get(BASIS).is_none()));
+}

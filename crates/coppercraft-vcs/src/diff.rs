@@ -430,14 +430,17 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
         shared = same;
         &shared
     };
-    for (name, c) in by_name(&a.classes, &b.classes, |c| c.name.clone()) {
-        out.push(on(c, "class", None, format!("net class {name} {}", verb(c))));
-    }
-    for (name, c) in by_name(&a.component_classes, &b.component_classes, |c| c.name.clone()) {
-        out.push(on(c, "class", None, format!("component class {name} {}", verb(c))));
-    }
-    for (name, c) in by_name(&a.pair_classes, &b.pair_classes, |c| c.name.clone()) {
-        out.push(on(c, "class", None, format!("differential pair class {name} {}", verb(c))));
+    let classes = [
+        ("net", by_name(&a.classes, &b.classes, |c| c.name.clone())),
+        ("component", by_name(&a.component_classes, &b.component_classes, |c| c.name.clone())),
+        ("differential pair", by_name(&a.pair_classes, &b.pair_classes, |c| c.name.clone())),
+        ("pad", by_name(&a.pad_classes, &b.pad_classes, |c| c.name.clone())),
+        ("polygon", by_name(&a.polygon_classes, &b.polygon_classes, |c| c.name.clone())),
+    ];
+    for (kind, changed) in classes {
+        for (name, c) in changed {
+            out.push(on(c, "class", None, format!("{kind} class {name} {}", verb(c))));
+        }
     }
     for (name, c) in by_name(&a.rules, &b.rules, |r| r.name().to_string()) {
         out.push(on(c, "rule", None, format!("rule {name} {}", verb(c))));

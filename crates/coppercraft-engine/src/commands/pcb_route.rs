@@ -578,7 +578,7 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         *b = work;
         let pours = repour_crossed(b, area, refill)?;
         let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
-        let (lp, ln) = (coppercraft_route::net_length(b, r.pair.pos), coppercraft_route::net_length(b, r.pair.neg));
+        let (lp, ln) = (coppercraft_drc::net_length(b, r.pair.pos), coppercraft_drc::net_length(b, r.pair.neg));
         let mismatch = (lp - ln).abs();
         Ok(json!({
             "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
@@ -699,7 +699,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         };
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (net names are case sensitive; update the PCB from the schematic)")));
-        let len = |n: pcb::NetId| coppercraft_route::net_length(b, n);
+        let len = |n: pcb::NetId| coppercraft_drc::net_length(b, n);
         let side = match a.side.as_deref() {
             None => None,
             Some("left") => Some(1),
