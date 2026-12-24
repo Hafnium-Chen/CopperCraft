@@ -25,6 +25,8 @@
 //! instead, and `=task` waits for that but pictures the progress of the last step's command.
 //! `COPPERCRAFT_SLOW_FRAME_MS=50` makes a shot run name each step with its frame and every frame
 //! that took longer than that, which is how to find what a click costs.
+//! A `COPPERCRAFT_FPS` run plays the keys and steps first and does not time them, so they set up
+//! what is timed: `COPPERCRAFT_CLICKS="cmd:pcb.view.single_layer_mode"` times single layer mode.
 //! A step the runner cannot read (`ctrl:1`, a misspelt step) is refused with the fix on stderr:
 //! the steps after it do not run and the shot run exits with status 2.
 //! The control channel replaces this later.
@@ -195,21 +197,45 @@ impl Dev {
     pub fn from_env() -> Self {
         let keys = std::env::var("COPPERCRAFT_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
         let clicks = std::env::var("COPPERCRAFT_CLICKS").map(|k| k.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
-        let fps = std::env::var("COPPERCRAFT_FPS").ok().and_then(|n| n.parse().ok()).map(|n: u32| Fps {
-            left: n,
-            total: n,
-            last: None,
-            base: None,
-            frames: vec![],
-            canvas: vec![],
-            mode: std::env::var("COPPERCRAFT_FPS_MODE").unwrap_or_else(|_| "pan".into()),
-            op: vec![],
-        });
+        let fps = std::env::var("COPPERCRAFT_FPS").ok().and_then(|n| n.parse().ok()).map(|n| timing(n, std::env::var("COPPERCRAFT_FPS_MODE").unwrap_or_else(|_| "pan".into())));
         Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, ctrl: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false, shooting: false, refused: None }
     }
 }
 
+/// A run that times `total` frames of `mode`.
+fn timing(total: u32, mode: String) -> Fps {
+    Fps { left: total, total, last: None, base: None, frames: vec![], canvas: vec![], mode, op: vec![] }
+}
+
 impl Shell {
+    /// This frame's share of the scripted keys, panels and clicks, which start on frame 5. True
+    /// while some are left; `quiet` is the frame the last one was seen on.
+    fn dev_script(&mut self, ctx: &egui::Context) -> bool {
+        let mut ran = false;
+        if self.dev.frame == 5 {
+            ran = !self.dev.keys.is_empty() || !self.dev.clicks.is_empty() || std::env::var_os("COPPERCRAFT_PANELS").is_some();
+            for k in std::mem::take(&mut self.dev.keys) {
+                if let Some(raw) = k.strip_prefix("key:") {
+                    raw_key(ctx, raw);
+                } else {
+                    self.press_run(&k);
+                }
+            }
+            self.pn_dev();
+            self.dev_clicks();
+        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() && !self.dev_opening() {
+            self.dev_clicks();
+        }
+        if self.dev.refused.is_some() {
+            std::process::exit(2);
+        }
+        let left = self.dev.raw.is_some() || !self.dev.clicks.is_empty();
+        if left || ran {
+            self.dev.quiet = self.dev.frame;
+        }
+        left
+    }
+
     fn dev_clicks(&mut self) {
         let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
         let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
@@ -380,16 +406,21 @@ impl Shell {
         }
     }
 
-    /// One frame of a COPPERCRAFT_FPS run: from frame 5, pan in a circle while zooming in and out
-    /// about the fitted view, or click or drag in it (COPPERCRAFT_FPS_MODE).
+    /// One frame of a COPPERCRAFT_FPS run: the scripted steps, then pan in a
+    /// circle while zooming in and out about the view they left, or click or drag in it
+    /// (COPPERCRAFT_FPS_MODE).
     fn fps_frame(&mut self, ctx: &egui::Context) {
-        let (waiting, opening) = (self.v3_benchmark_waiting(), self.dev_opening());
+        let waiting = self.v3_benchmark_waiting();
         let Some(f) = self.dev.fps.as_mut().filter(|f| f.left > 0) else { return };
         // The run's window sits off screen: keep eframe painting it, as a shot run does.
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         ctx.request_repaint();
         if waiting {
             f.last = None;
+            return;
+        }
+        // The steps need the document that is still opening.
+        if self.dev.frame == 4 && self.dev_opening() {
             return;
         }
         self.dev.frame += 1;
@@ -402,14 +433,17 @@ impl Shell {
             {
                 self.active = i;
             }
-            // Panels the timing should include (COPPERCRAFT_PANELS), as a shot run opens them.
-            self.pn_dev();
+            return;
+        }
+        // The steps and panels (COPPERCRAFT_PANELS) set up what is timed, so they come first.
+        if self.dev_script(ctx) {
             return;
         }
         // A 3D timing run counts its frames once the models are in.
-        if self.dev.frame < 5 || super::view3d::loading() || opening {
+        if self.dev.frame < self.dev.quiet + 5 || super::view3d::loading() || self.dev_opening() {
             return;
         }
+        let Some(f) = self.dev.fps.as_mut() else { return };
         let now = std::time::Instant::now();
         if let Some(last) = f.last.replace(now) {
             f.frames.push((now - last).as_secs_f32() * 1000.0);
@@ -527,25 +561,7 @@ impl Shell {
             });
             now
         });
-        if self.dev.frame == 5 {
-            for k in std::mem::take(&mut self.dev.keys) {
-                if let Some(raw) = k.strip_prefix("key:") {
-                    raw_key(ctx, raw);
-                } else {
-                    self.press_run(&k);
-                }
-            }
-            self.pn_dev();
-            self.dev_clicks();
-        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() && !self.dev_opening() {
-            self.dev_clicks();
-        }
-        if self.dev.refused.is_some() {
-            std::process::exit(2);
-        }
-        if self.dev.raw.is_some() || !self.dev.clicks.is_empty() {
-            self.dev.quiet = self.dev.frame;
-        }
+        self.dev_script(ctx);
         let late = start.elapsed().as_secs_f32() > shot_deadline();
         if late && self.dev.shot.is_some() && self.dev.frame < 10.max(self.dev.quiet + 5) {
             eprintln!(
@@ -711,5 +727,21 @@ mod tests {
             run(&mut s, &format!("ctrl:on;{step}"));
             assert!(!s.dev.ctrl && s.dev.refused.is_some(), "{step}: nothing runs before a bad step");
         }
+    }
+
+    #[test]
+    fn a_timing_run_plays_its_steps_before_it_times_a_frame() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.dev.fps = Some(super::timing(3, "pan".into()));
+        s.dev.clicks = ["ctrl:on", "cmd:pcb.view.single_layer_mode"].map(String::from).into();
+        for _ in 0..100 {
+            s.fps_frame(&ctx);
+            if s.dev.fps.as_ref().unwrap().left < 3 {
+                assert!(s.pn.show.single && s.dev.ctrl && s.dev.clicks.is_empty(), "the first timed frame came before the steps");
+                return;
+            }
+        }
+        panic!("no frame was timed");
     }
 }

@@ -16,7 +16,7 @@ pub(super) fn hits(part: &Part, symbol: bool, unit: u32, r: Rect, window: bool) 
         let items = &part.footprint.items;
         let b = pcb::Board { items: items.iter().cloned().map(Shared::from).collect(), ..Default::default() };
         let shown = |l: pcb::Layer| FP_LAYERS.contains(&(l, true));
-        return boxsel::board_hits(&b, r, window, u16::MAX, &shown, pcb::Layer::Copper(1)).into_iter().map(|id| PeSel::on_footprint(part, id)).collect();
+        return boxsel::board_hits(&b, r, window, u16::MAX, &shown, false).into_iter().map(|id| PeSel::on_footprint(part, id)).collect();
     }
     // The symbol as a sheet of its own: a pin is a line from its body end to its electrical end.
     let sym = unit_symbol(part, unit);

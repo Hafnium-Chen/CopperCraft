@@ -134,16 +134,16 @@ fn bar(ui: &mut Ui, colour: Color32, head: &str, rest: &str, help: Option<&str>)
 fn sentence(ui: &Ui, head: &str, rest: &str) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let colour = Tokens::get().text;
-    for (text, font) in [(head, bold(ui)), (rest, FontId::proportional(TEXT))] {
+    for (text, font) in [(head, bold(ui, TEXT)), (rest, FontId::proportional(TEXT))] {
         job.append(text, 0.0, egui::TextFormat::simple(font, colour));
     }
     job
 }
 
 /// The semibold face, or the regular one in a context that has none (a test's).
-fn bold(ui: &Ui) -> FontId {
-    let font = semibold(TEXT);
-    if ui.fonts(|f| f.definitions().families.contains_key(&font.family)) { font } else { FontId::proportional(TEXT) }
+pub(in crate::shell) fn bold(ui: &Ui, size: f32) -> FontId {
+    let font = semibold(size);
+    if ui.fonts(|f| f.definitions().families.contains_key(&font.family)) { font } else { FontId::proportional(size) }
 }
 
 /// One warning in full; true when its button was pressed.
@@ -253,7 +253,7 @@ fn group_row(ui: &mut Ui, rect: Rect, list: &mut List, group: usize, (rows, on):
     let c = pos2(rect.left() + 18.0, rect.center().y);
     let points = if g.closed { [vec2(-2.5, -4.0), vec2(-2.5, 4.0), vec2(3.0, 0.0)] } else { [vec2(-4.0, -2.5), vec2(4.0, -2.5), vec2(0.0, 3.0)] };
     ui.painter().add(egui::Shape::convex_polygon(points.map(|p| c + p).to_vec(), t.text_dim, Stroke::NONE));
-    let w = cell(ui, rect, 55.0, rect.width() - 100.0, RichText::new(&g.title).font(bold(ui)).color(t.text));
+    let w = cell(ui, rect, 55.0, rect.width() - 100.0, RichText::new(&g.title).font(bold(ui, TEXT)).color(t.text));
     cell(ui, rect, 55.0 + w + 8.0, 80.0, RichText::new(rows.to_string()).color(t.text_dim));
     tick_box(ui, rect, ("group", &g.title), all, on > 0 && on < rows, live, "")
 }
@@ -273,7 +273,7 @@ fn change_row(ui: &mut Ui, rect: Rect, list: &List, i: usize, on: &mut bool, liv
     let sign = |ui: &mut Ui, x: f32, kind: Mark| drop(mark(&mut ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(rect.left() + x, rect.center().y - 9.0), vec2(18.0, 18.0)))), kind, 18.0));
     sign(ui, ACTION, r.line.mark());
     cell(ui, rect, ACTION + 26.0, OBJECT - ACTION - 30.0, RichText::new(r.line.verb()).color(t.text));
-    cell(ui, rect, OBJECT, CHANGE - OBJECT - 12.0, RichText::new(&r.line.object).font(bold(ui)).color(t.text));
+    cell(ui, rect, OBJECT, CHANGE - OBJECT - 12.0, RichText::new(&r.line.object).font(bold(ui, TEXT)).color(t.text));
     let room = rect.width() - DOCUMENT - CHANGE - 16.0;
     // A reason too long for its column runs on over the document's: why it cannot be made matters more.
     let long = bad.is_some_and(|why| ui.painter().layout_no_wrap(why.clone(), FontId::proportional(TEXT), t.error).size().x > room);

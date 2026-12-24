@@ -3,6 +3,7 @@
 
 use std::sync::OnceLock;
 
+use crate::clearance::{Between, Gaps};
 use crate::kind::RuleKind;
 use crate::query::{ObjectInfo, Query};
 use crate::values::RuleValues;
@@ -21,6 +22,8 @@ struct Compiled {
     kind: RuleKind,
     enabled: bool,
     priority: i64,
+    between: Between,
+    gaps: Gaps,
 }
 
 impl PartialEq for Rule {
@@ -226,12 +229,24 @@ impl Rule {
         &self.compiled().kind == kind
     }
 
+    /// Which nets a Clearance rule is between.
+    pub(crate) fn between(&self) -> Between {
+        self.compiled().between
+    }
+
+    /// A Clearance rule's gaps by object type.
+    pub(crate) fn gaps(&self) -> &Gaps {
+        &self.compiled().gaps
+    }
+
     fn compiled(&self) -> &Compiled {
         self.compiled.get_or_init(|| Compiled {
             queries: (Query::parse_lenient(self.scope1()), Query::parse_lenient(self.scope2())),
             kind: RuleKind::parse(self.get("RULEKIND").unwrap_or("")),
             enabled: self.get("ENABLED").and_then(parse_bool).unwrap_or(true),
             priority: self.get("PRIORITY").and_then(|s| s.trim().parse().ok()).unwrap_or(i64::MAX),
+            between: Between::of(self),
+            gaps: Gaps::of(self),
         })
     }
 

@@ -1,5 +1,6 @@
 //! The Component Pin Editor window: a part's whole pin table, edited in place.
 
+use crate::shell::dialog::{Part, Popup, Size, button};
 use super::{PIN_TYPES, PeSel, mil_num, pad, side, unit_letter, unit_symbol};
 use crate::shell::Shell;
 use serde_json::{Value, json};
@@ -15,83 +16,86 @@ impl Shell {
         if self.pn.pe.ticked.0 != part.id {
             self.pn.pe.ticked = (part.id.clone(), Default::default());
         }
-        let mut open = true;
-        let (mut set, mut remove, mut add, mut pick) = (None, None, false, None);
-        crate::shell::dialog::window(ctx, "Component Pin Editor", crate::shell::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
-            let units = part.unit_count();
-            let pins: Vec<_> = (1..=units).flat_map(|u| unit_symbol(part, u).pins.iter().enumerate().map(move |(index, pin)| (u, index, pin))).collect();
-            let ticked = &mut self.pn.pe.ticked.1;
-            ticked.retain(|t| pins.iter().any(|(u, index, _)| (*u, *index) == *t));
-            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
-                egui::Grid::new("pe_pin_editor").num_columns(10).show(ui, |ui| {
-                    let mut all = !pins.is_empty() && ticked.len() == pins.len();
-                    if ui.checkbox(&mut all, "").on_hover_text("Tick every pin").changed() {
-                        *ticked = pins.iter().filter(|_| all).map(|(u, index, _)| (*u, *index)).collect();
-                    }
-                    for h in ["Designator", "Name", "Type", "Owner", "Show", "Length (mil)", "Points", "Pad", ""] {
-                        ui.weak(h);
-                    }
-                    ui.end_row();
-                    for (u, index, pin) in &pins {
-                        let n = &pin.number;
-                        let mut tick = ticked.contains(&(*u, *index));
-                        if ui.checkbox(&mut tick, "").on_hover_text("Tick several pins to change their type, length, direction or Show together").changed() {
-                            if tick { ticked.insert((*u, *index)) } else { ticked.remove(&(*u, *index)) };
+        let (mut set, mut remove, mut add, mut pick, mut close) = (None, None, false, None, false);
+        let units = part.unit_count();
+        let pins: Vec<_> = (1..=units).flat_map(|u| unit_symbol(part, u).pins.iter().enumerate().map(move |(index, pin)| (u, index, pin))).collect();
+        let count = pins.len();
+        let shown = Popup { id: "pin_editor", title: "Component Pin Editor", subtitle: "", size: Size::Large }.show(ctx, |ui, area| match area {
+            Part::Body => {
+                let ticked = &mut self.pn.pe.ticked.1;
+                ticked.retain(|t| pins.iter().any(|(u, index, _)| (*u, *index) == *t));
+                egui::ScrollArea::vertical().max_height(ui.available_height()).auto_shrink([false, true]).show(ui, |ui| {
+                    egui::Grid::new("pe_pin_editor").num_columns(10).show(ui, |ui| {
+                        let mut all = !pins.is_empty() && ticked.len() == pins.len();
+                        if ui.checkbox(&mut all, "").on_hover_text("Tick every pin").changed() {
+                            *ticked = pins.iter().filter(|_| all).map(|(u, index, _)| (*u, *index)).collect();
                         }
-                        for (key, now, w) in [("number", n.clone(), 60.0), ("name", pin.name.clone(), 110.0)] {
-                            if let Some(v) = super::super::cell(ui, &mut self.pn.pe.cells, format!("pins.{u}.{index}.{key}"), &now, w) {
-                                set = Some((*u, *index, n.clone(), json!({key: v})));
-                            }
+                        for h in ["Designator", "Name", "Type", "Owner", "Show", "Length (mil)", "Points", "Pad", ""] {
+                            ui.weak(h);
                         }
-                        let now = coppercraft_parts::pin_type_name(pin.electrical);
-                        egui::ComboBox::from_id_salt(("pe_pins_type", u, index)).width(90.0).selected_text(now).show_ui(ui, |ui| {
-                            for t in PIN_TYPES {
-                                if ui.selectable_label(now == t, t).clicked() {
-                                    set = Some((*u, *index, n.clone(), json!({"type": t})));
-                                }
-                            }
-                        });
-                        ui.label(if units > 1 { unit_letter(*u).to_string() } else { String::new() });
-                        let mut show = !pin.hidden;
-                        if ui.checkbox(&mut show, "").changed() {
-                            set = Some((*u, *index, n.clone(), json!({"hidden": !show})));
-                        }
-                        if let Some(v) = super::super::cell(ui, &mut self.pn.pe.cells, format!("pins.{u}.{index}.length"), &mil_num(pin.length), 50.0) {
-                            set = Some((*u, *index, n.clone(), json!({"length": super::super::with_unit(&v, false)})));
-                        }
-                        egui::ComboBox::from_id_salt(("pe_pins_side", u, index)).width(60.0).selected_text(side(pin.angle)).show_ui(ui, |ui| {
-                            for a in [0.0, 90.0, 180.0, 270.0] {
-                                if ui.selectable_label(pin.angle == a, side(a)).clicked() {
-                                    set = Some((*u, *index, n.clone(), json!({"angle": a})));
-                                }
-                            }
-                        });
-                        // The footprint pad this pin lands on, by name, as Altium's pin-to-pad map.
-                        if pad(part, n).is_some() { ui.label("yes") } else { ui.colored_label(solidcraft_theme::Tokens::get().error, "none") }.on_hover_text("A pad of the same name in the footprint");
-                        ui.horizontal(|ui| {
-                            if ui.small_button("Select").on_hover_text("Select it on the symbol").clicked() {
-                                pick = Some((*u, *index, n.clone()));
-                            }
-                            if ui.small_button("Remove").clicked() {
-                                remove = Some((*u, *index, n.clone()));
-                            }
-                        });
                         ui.end_row();
-                    }
+                        for (u, index, pin) in &pins {
+                            let n = &pin.number;
+                            let mut tick = ticked.contains(&(*u, *index));
+                            if ui.checkbox(&mut tick, "").on_hover_text("Tick several pins to change their type, length, direction or Show together").changed() {
+                                if tick { ticked.insert((*u, *index)) } else { ticked.remove(&(*u, *index)) };
+                            }
+                            for (key, now, w) in [("number", n.clone(), 60.0), ("name", pin.name.clone(), 110.0)] {
+                                if let Some(v) = super::super::cell(ui, &mut self.pn.pe.cells, format!("pins.{u}.{index}.{key}"), &now, w) {
+                                    set = Some((*u, *index, n.clone(), json!({key: v})));
+                                }
+                            }
+                            let now = coppercraft_parts::pin_type_name(pin.electrical);
+                            egui::ComboBox::from_id_salt(("pe_pins_type", u, index)).width(90.0).selected_text(now).show_ui(ui, |ui| {
+                                for t in PIN_TYPES {
+                                    if ui.selectable_label(now == t, t).clicked() {
+                                        set = Some((*u, *index, n.clone(), json!({"type": t})));
+                                    }
+                                }
+                            });
+                            ui.label(if units > 1 { unit_letter(*u).to_string() } else { String::new() });
+                            let mut show = !pin.hidden;
+                            if ui.checkbox(&mut show, "").changed() {
+                                set = Some((*u, *index, n.clone(), json!({"hidden": !show})));
+                            }
+                            if let Some(v) = super::super::cell(ui, &mut self.pn.pe.cells, format!("pins.{u}.{index}.length"), &mil_num(pin.length), 50.0) {
+                                set = Some((*u, *index, n.clone(), json!({"length": super::super::with_unit(&v, false)})));
+                            }
+                            egui::ComboBox::from_id_salt(("pe_pins_side", u, index)).width(60.0).selected_text(side(pin.angle)).show_ui(ui, |ui| {
+                                for a in [0.0, 90.0, 180.0, 270.0] {
+                                    if ui.selectable_label(pin.angle == a, side(a)).clicked() {
+                                        set = Some((*u, *index, n.clone(), json!({"angle": a})));
+                                    }
+                                }
+                            });
+                            // The footprint pad this pin lands on, by name, as Altium's pin-to-pad map.
+                            if pad(part, n).is_some() { ui.label("yes") } else { ui.colored_label(solidcraft_theme::Tokens::get().error, "none") }.on_hover_text("A pad of the same name in the footprint");
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Select").on_hover_text("Select it on the symbol").clicked() {
+                                    pick = Some((*u, *index, n.clone()));
+                                }
+                                if ui.small_button("Remove").clicked() {
+                                    remove = Some((*u, *index, n.clone()));
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
                 });
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Add").on_hover_text("A new pin on the shown part, below the lowest left pin (part.pin.add)").clicked() {
-                    add = true;
-                }
+            }
+            Part::Buttons => {
+                close |= button(ui, "Close").clicked();
+                add |= button(ui, "Add").on_hover_text("A new pin on the shown part, below the lowest left pin (part.pin.add)").clicked();
+            }
+            Part::Status => {
                 let several = match self.pn.pe.ticked.1.len() {
                     0 | 1 => String::new(),
                     n => format!(" {n} ticked: a type, Show, length or direction set on one goes to all {n}."),
                 };
-                ui.weak(format!("{} pins. Each change applies at once and undoes with Ctrl+Z.{several}", pins.len()));
-            });
+                ui.label(format!("{count} pins. Each change applies at once and undoes with Ctrl+Z.{several}"));
+            }
         });
-        self.pn.pe.pin_editor = open;
+        self.pn.pe.pin_editor = !shown.close && !close;
         if let Some((u, index, n, p)) = set {
             self.pe_set_pin_row(part, u, index, n, p);
         }

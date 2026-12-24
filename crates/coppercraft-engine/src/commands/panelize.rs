@@ -217,7 +217,15 @@ struct Made {
     tooling: usize,
 }
 
-cmd!(PCB_PANEL_NEW, "pcb.panel.new", "New Panel", "Make a panel of board `board` for the fab to build and assemble many at once: a new board document (`name`, default \"<board> Panel\") in the project holding copies of the board, drawn from it live. It is laid out as pcb.panel.auto does (same parameters: rows, cols, separation, rails, preset...) unless `auto` is false, which gives one copy and no outline to arrange by hand with pcb.place.embedded_board. Everything on the panel can be moved or edited afterwards.", edits: true,
+/// The name a new panel of `board` gets by default: `sensor-node-x12` for 12 copies, with -2, -3...
+/// after it when a board already has that name or file.
+pub fn panel_name(p: &Project, board: &str, copies: u32) -> String {
+    let base = format!("{board}-x{copies}");
+    let taken = |n: &str| p.boards.iter().any(|b| b.name.eq_ignore_ascii_case(n) || b.file.eq_ignore_ascii_case(&format!("{n}.ccpcb")));
+    (1..).map(|i| if i == 1 { base.clone() } else { format!("{base}-{i}") }).find(|n| !taken(n)).unwrap_or_default()
+}
+
+cmd!(PCB_PANEL_NEW, "pcb.panel.new", "New Panel", "Make a panel of board `board` for the fab to build and assemble many at once: a new board document (`name`, default `<board>-x<copies>`: \"sensor-node-x12\" for 3 x 4) in the project holding copies of the board, drawn from it live. It is laid out as pcb.panel.auto does (same parameters: rows, cols, separation, rails, preset...) unless `auto` is false, which gives one copy and no outline to arrange by hand with pcb.place.embedded_board. Everything on the panel can be moved or edited afterwards.", edits: true,
     example: json!({"board": 0, "rows": 2, "cols": 3, "separation": "mousebite", "rails": {"width": "5mm", "sides": "top_bottom"}, "preset": "JLCPCB"}),
     run: |s, v| {
         let a: A = params("pcb.panel.new", v)?;
@@ -228,7 +236,7 @@ cmd!(PCB_PANEL_NEW, "pcb.panel.new", "New Panel", "Make a panel of board `board`
         if !child.arrays.is_empty() {
             return Err(Error::Refused(format!("board `{}` is already a panel: make the panel from the single board", child.name)));
         }
-        let name = a.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("{} Panel", child.name));
+        let name = a.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| panel_name(&s.project, &child.name, if a.auto { a.rows.saturating_mul(a.cols) } else { 1 }));
         if s.project.boards.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
             return Err(Error::Refused(format!("there is already a board called `{name}`: give the panel another `name`")));
         }
@@ -790,6 +798,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A new panel is called after its board and number of copies; a typed name is kept, a taken
+    /// default gets -2, and laying a panel out again never renames it or its file.
+    #[test]
+    fn a_new_panel_is_named_after_its_board_and_copies() {
+        let mut s = rect_board();
+        let mut new = |p: serde_json::Value| s.run("pcb.panel.new", p).unwrap()["name"].as_str().unwrap().to_string();
+        assert_eq!(new(json!({"board": 0, "rows": 3, "cols": 4})), "R-x12");
+        assert_eq!(new(json!({"board": 0, "rows": 2, "cols": 6})), "R-x12-2");
+        assert_eq!(new(json!({"board": 0, "rows": 2, "cols": 2, "name": " "})), "R-x4");
+        assert_eq!(new(json!({"board": 0, "auto": false})), "R-x1");
+        assert_eq!(new(json!({"board": 0, "cols": 2, "name": "Mine"})), "Mine");
+        let e = s.run("pcb.panel.new", json!({"board": 0, "cols": 2, "name": "mine"})).unwrap_err().to_string();
+        assert!(e.contains("another `name`"), "{e}");
+        // A panel from an older version keeps its name too.
+        s.run("pcb.panel.new", json!({"board": 0, "cols": 2, "name": "R Panel"})).unwrap();
+        for (b, name) in [(1, "R-x12"), (6, "R Panel")] {
+            s.run("pcb.panel.auto", json!({"board": b, "rows": 1, "cols": 2})).unwrap();
+            assert_eq!((s.project.boards[b].name.as_str(), s.project.boards[b].file.as_str()), (name, format!("{name}.ccpcb").as_str()));
+        }
+    }
+
     fn walk(p: &std::path::Path) -> Vec<std::path::PathBuf> {
         if p.is_dir() { std::fs::read_dir(p).unwrap().flatten().flat_map(|d| walk(&d.path())).collect() } else { vec![p.to_path_buf()] }
     }
@@ -811,6 +840,62 @@ mod tests {
     }
 
     /// A 30 x 20 mm rectangular board with a track 0.2 mm in from its bottom edge.
+    /// An array is one object to the edit commands: whole, exact and undoable.
+    #[test]
+    fn the_edit_commands_take_an_array_as_one_object() {
+        use coppercraft_model::panel::{array_box, outlines};
+        let mut s = rect_board();
+        let p = s.run("pcb.panel.new", json!({"board": 0, "rows": 2, "cols": 3, "separation": "tab"})).unwrap()["board"].as_u64().unwrap() as usize;
+        let start = s.project.boards[p].clone();
+        let a0 = start.arrays[0].clone();
+        let item = json!({"in": "board", "board": p, "id": a0.id.0});
+        let now = |s: &Session| s.project.boards[p].arrays[0].clone();
+        let sorted = |s: &Session, a: &_| {
+            let mut v: Vec<Vec<_>> = outlines(&s.project, a).into_iter().map(|r| { let mut r: Vec<_> = r.into_iter().map(|q| (q.x, q.y)).collect(); r.sort_unstable(); r.dedup(); r }).collect();
+            v.sort();
+            v
+        };
+        // Picked by a point on any copy, but not in the gap between two; a hole of the rail wins.
+        let copy = |i: usize| outlines(&s.project, &a0)[i].iter().copied().collect::<coppercraft_model::geom::Rect>();
+        let (mid, gap) = (copy(4).centre(), (copy(0).max.x + copy(1).min.x) / 2);
+        assert_eq!(s.run("edit.change", json!({"board": p, "at": [mid.x, mid.y]})).unwrap()["item"], item);
+        let other = s.run("edit.change", json!({"board": p, "at": [gap, mid.y], "tolerance": 0}));
+        assert!(other.is_err() || other.unwrap()["item"] != item);
+        // Moved with all its copies; the rest of the panel stays.
+        s.run("edit.move", json!({"items": [item], "dx": "2mm", "dy": "-1mm"})).unwrap();
+        assert_eq!(now(&s).at, a0.at + super::pt(2_000_000, -1_000_000));
+        assert_eq!((&s.project.boards[p].items, &s.project.boards[p].outline), (&start.items, &start.outline));
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.boards[p].arrays, start.arrays);
+        // A quarter turn turns every copy about one point; four are where it began.
+        let c = array_box(&s.project, &a0).centre();
+        s.run("edit.rotate", json!({"items": [item], "about": [c.x, c.y]})).unwrap();
+        let turned = now(&s);
+        assert_eq!((turned.rows, turned.cols, turned.rotation, turned.spacing.x), (3, 2, 90.0, a0.spacing.y));
+        let mut want: Vec<Vec<_>> = outlines(&s.project, &a0).into_iter().map(|r| { let mut r: Vec<_> = r.into_iter().map(|q| { let q = (q - c).rotated(90.0) + c; (q.x, q.y) }).collect(); r.sort_unstable(); r.dedup(); r }).collect();
+        want.sort();
+        assert_eq!(sorted(&s, &turned), want);
+        s.run("edit.undo", json!({})).unwrap();
+        for _ in 0..4 {
+            s.run("edit.rotate", json!({"items": [item]})).unwrap();
+        }
+        assert_eq!(now(&s), a0);
+        // Refused with what to do, and nothing changes.
+        for (command, params, says) in [("edit.rotate", json!({"items": [item], "angle": 30}), "90, 180 or 270"), ("edit.mirror", json!({"items": [item], "axis": "x"}), "edit.rotate"), ("edit.copy", json!({"items": [item]}), "pcb.place.embedded_board")] {
+            let e = s.run(command, params).unwrap_err().to_string();
+            assert!(e.contains(says), "{e}");
+            assert_eq!(now(&s), a0);
+        }
+        s.run("pcb.place.embedded_board", json!({"board": p, "id": a0.id.0, "rows": 1, "cols": 1})).unwrap();
+        s.run("edit.rotate", json!({"items": [item], "angle": 30})).unwrap();
+        assert_eq!(now(&s).rotation, 30.0);
+        assert_eq!(s.run("edit.delete", json!({"items": [item]})).unwrap()["deleted"], 1);
+        assert!(s.project.boards[p].arrays.is_empty());
+        assert_eq!(s.project.boards[p].items, start.items);
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.boards[p].arrays.len(), 1);
+    }
+
     fn rect_board() -> Session {
         let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "R"})).unwrap();
@@ -886,7 +971,7 @@ mod tests {
             let mut v = more;
             v["board"] = json!(pi);
             let e = s.run(id, v).map_or_else(|e| e.to_string(), |r| panic!("{id} ran: {r}"));
-            for want in ["`R` has 4 copper layers", "`R Panel` has 2", "pcb.panel.auto", "pcb.stackup"] {
+            for want in ["`R` has 4 copper layers", "`R-x2` has 2", "pcb.panel.auto", "pcb.stackup"] {
                 assert!(e.contains(want), "{id}: no `{want}` in: {e}");
             }
         }
@@ -898,7 +983,7 @@ mod tests {
         let (mut s, pi) = outgrown();
         let before = s.project.boards[pi].arrays.clone();
         let e = s.run("pcb.place.embedded_board", json!({"board": pi, "child": "R"})).unwrap_err().to_string();
-        assert!(e.contains("`R` has 4 copper layers") && e.contains("`R Panel` has 2"), "{e}");
+        assert!(e.contains("`R` has 4 copper layers") && e.contains("`R-x2` has 2"), "{e}");
         assert_eq!(s.project.boards[pi].arrays, before);
         // Giving the panel the layers by hand is the other way out.
         s.run("pcb.stackup", json!({"board": pi, "layers": 4})).unwrap();

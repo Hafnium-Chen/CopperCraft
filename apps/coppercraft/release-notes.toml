@@ -12,12 +12,48 @@ title = "A new Design Rules window"
 about = "Rules are in a tree by category as in Altium, with room to read them, and the window can be moved off the main window so that you can work on the board beside it."
 
 [[release.item]]
+title = "CopperCraft updates itself"
+about = "On a Mac and on Windows, new versions download in the background and install when you quit. On Linux they come with your system's updates. Pick Staging or Main in Preferences > General."
+
+[[release.item]]
+title = "A tidier Projects panel"
+about = "Sheets, boards, libraries, variants and outputs are in one tree, with the check result and git state of each file at the right edge."
+
+[[release.item]]
+title = "Panels you can work with"
+about = "The boards on a panel can be selected and moved, they show their parts in 3D, and rounded rails and slots draw correctly in 2D. A new panel is named after its board and the number of copies, such as sensor-node-x12."
+
+[[release.item]]
+title = "Documents in their own windows"
+about = "Drag a tab out of the window to put the schematic on one screen and the board on another."
+
+[[release.item]]
+title = "Faster clicks on large boards"
+about = "Selecting something on a large board takes less than half the time it did."
+
+[[release.item]]
 title = "Choose between things on top of each other"
 about = "Click the same spot again on the board and a list with small pictures shows everything under the pointer."
 
 [[release.item]]
 title = "See what an update will change"
 about = "The Engineering Change Order window groups changes by type as in Altium. Untick what you do not want, and it says why a change cannot be made."
+
+[[release.item]]
+title = "The layer you edit is on top"
+about = "The selected layer is drawn over all the others, with only pads, vias and that side's silkscreen above it. In single layer mode you can only select and snap to what is on that layer."
+
+[[release.item]]
+title = "Pours refill only when you ask"
+about = "Edits no longer repour the board. The status bar says how many pours are out of date, and a click there refills them."
+
+[[release.item]]
+title = "Pours keep the gap your rules ask for"
+about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Pours can be shelved and brought back as often as you like."
+
+[[release.item]]
+title = "Altium keepouts come in as keepouts"
+about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Import your Altium projects again to correct boards you already have."
 
 [[release.item]]
 title = "Drag your way"

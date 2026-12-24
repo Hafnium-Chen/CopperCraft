@@ -3,6 +3,7 @@
 //! was), removed red as a ghost drawn from the old revision. The Differences panel lists the
 //! changes; clicking one zooms to it. Read only: nothing here edits the design.
 
+use super::dialog::{Part, Popup, Size, button, main_button};
 use super::{DocKind, Shell};
 use crate::view;
 use coppercraft_model::Project;
@@ -150,39 +151,44 @@ impl Shell {
         };
         let others: Vec<&(usize, String)> = names.iter().filter(|(i, _)| *i != current).collect();
         let this = names.iter().find(|(i, _)| *i == current).map_or("", |(_, n)| n.as_str());
-        let (mut open, mut go) = (true, false);
-        super::dialog::window(ctx, "Show Differences", super::dialog::Size::Small).id(egui::Id::unique("show_differences")).open(&mut open).show(ctx, |ui| {
-            ui.label(format!("Compare {this} with:"));
-            let revs = c.revisions.as_ref().ok().filter(|r| !r.is_empty());
-            ui.add_enabled_ui(revs.is_some(), |ui| {
-                ui.radio_value(&mut c.mode, 0, "A saved revision");
-                if let Some(revs) = revs {
-                    c.rev = c.rev.min(revs.len() - 1);
-                    egui::ComboBox::from_id_salt("diff_rev").width(ui.available_width() - 8.0).selected_text(&revs[c.rev].1).show_ui(ui, |ui| {
-                        for (i, (_, label)) in revs.iter().enumerate() {
-                            ui.selectable_value(&mut c.rev, i, label);
-                        }
-                    });
+        let (mut go, mut can, mut cancel) = (false, false, false);
+        let shown = Popup { id: "show_differences", title: "Show Differences", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.label(format!("Compare {this} with:"));
+                let revs = c.revisions.as_ref().ok().filter(|r| !r.is_empty());
+                ui.add_enabled_ui(revs.is_some(), |ui| {
+                    ui.radio_value(&mut c.mode, 0, "A saved revision");
+                    if let Some(revs) = revs {
+                        c.rev = c.rev.min(revs.len() - 1);
+                        egui::ComboBox::from_id_salt("diff_rev").width(ui.available_width() - 8.0).selected_text(&revs[c.rev].1).show_ui(ui, |ui| {
+                            for (i, (_, label)) in revs.iter().enumerate() {
+                                ui.selectable_value(&mut c.rev, i, label);
+                            }
+                        });
+                    }
+                });
+                if revs.is_none() {
+                    ui.weak(c.revisions.as_ref().err().map_or("There are no revisions yet: commit one in Storage Manager", String::as_str));
                 }
-            });
-            if revs.is_none() {
-                ui.weak(c.revisions.as_ref().err().map_or("There are no revisions yet: commit one in Storage Manager", String::as_str));
+                ui.add_enabled_ui(!others.is_empty(), |ui| {
+                    ui.radio_value(&mut c.mode, 1, "Another document");
+                    if let Some((_, n)) = others.iter().find(|(i, _)| *i == c.other).or(others.first()) {
+                        egui::ComboBox::from_id_salt("diff_doc").width(ui.available_width() - 8.0).selected_text(n).show_ui(ui, |ui| {
+                            for (i, n) in &others {
+                                ui.selectable_value(&mut c.other, *i, n);
+                            }
+                        });
+                    }
+                });
+                can = if c.mode == 0 { revs.is_some() } else { !others.is_empty() };
             }
-            ui.add_enabled_ui(!others.is_empty(), |ui| {
-                ui.radio_value(&mut c.mode, 1, "Another document");
-                if let Some((_, n)) = others.iter().find(|(i, _)| *i == c.other).or(others.first()) {
-                    egui::ComboBox::from_id_salt("diff_doc").width(ui.available_width() - 8.0).selected_text(n).show_ui(ui, |ui| {
-                        for (i, n) in &others {
-                            ui.selectable_value(&mut c.other, *i, n);
-                        }
-                    });
-                }
-            });
-            let can = if c.mode == 0 { revs.is_some() } else { !others.is_empty() };
-            ui.add_space(4.0);
-            go = ui.add_enabled(can, egui::Button::new("Compare")).clicked();
+            Part::Buttons => {
+                go |= main_button(ui, "Compare", can).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
         });
-        if go {
+        if go || shown.enter && can {
             if c.mode == 0 {
                 let id = c.revisions.as_ref().ok().and_then(|r| r.get(c.rev)).map(|r| r.0.clone());
                 if let Some(id) = id {
@@ -191,7 +197,7 @@ impl Shell {
             } else if others.iter().any(|(i, _)| *i == c.other) {
                 self.compare_documents(c.other);
             }
-        } else if open {
+        } else if !shown.close && !cancel {
             self.cmp.chooser = Some(c);
         }
     }

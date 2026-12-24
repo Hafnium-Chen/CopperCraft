@@ -2,6 +2,7 @@
 //! cursor when pasting), Paste Special (keep nets, keep designators, paste on the active layer)
 //! and Paste Array (linear or circular). Each paste is one engine command.
 
+use super::dialog::{Part, Popup, Size, button, main_button, problem};
 use super::tools::{Click, Tool, len};
 use super::{DocKind, Shell};
 use crate::view;
@@ -288,69 +289,67 @@ impl Shell {
             return;
         }
         let layer = self.layers.get(self.active_layer).map(|l| (l.name, l.id));
-        let (mut open, mut go) = (true, None);
+        let (mut go, mut cancel) = (false, false);
         let b = &mut self.bpaste;
+        let can = win == Win::Special || (1..=500).contains(&b.count());
         let title = if win == Win::Special { "Paste Special" } else { "Paste Array" };
-        super::dialog::window(ctx, title, super::dialog::Size::Small).id(egui::Id::unique("board_paste")).open(&mut open).show(ctx, |ui| match win {
-            Win::Special => {
-                ui.checkbox(&mut b.on_layer, format!("Paste on the current layer ({})", layer.map_or("none", |l| l.0)));
-                ui.checkbox(&mut b.keep_nets, "Keep net names");
-                ui.checkbox(&mut b.keep_designators, "Duplicate designators (keep R7 instead of R?)");
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Paste").clicked() {
-                        go = Some(Win::Special);
-                    }
-                    if ui.button("Paste Array...").clicked() {
-                        b.win = Some(Win::Array);
-                    }
-                });
-            }
-            Win::Array => {
-                egui::Grid::new("paste_array").num_columns(2).show(ui, |ui| {
-                    ui.label("Copies");
-                    ui.add(egui::TextEdit::singleline(&mut b.count).desired_width(80.0));
-                    ui.end_row();
-                    ui.label("Text increment");
-                    ui.add(egui::TextEdit::singleline(&mut b.increment).desired_width(80.0));
-                    ui.end_row();
-                    ui.label("Type");
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut b.circular, false, "Linear");
-                        ui.radio_value(&mut b.circular, true, "Circular");
-                    });
-                    ui.end_row();
-                    if b.circular {
-                        ui.label("Spacing (degrees)");
-                        let hint = format!("{:.4}", 360.0 / b.count().max(1) as f64);
-                        ui.add(egui::TextEdit::singleline(&mut b.angle).hint_text(hint).desired_width(80.0));
-                        ui.end_row();
-                        ui.label("Rotate copies");
-                        ui.checkbox(&mut b.rotate, "");
-                    } else {
-                        ui.label("X spacing");
-                        ui.add(egui::TextEdit::singleline(&mut b.dx).desired_width(80.0));
-                        ui.end_row();
-                        ui.label("Y spacing");
-                        ui.add(egui::TextEdit::singleline(&mut b.dy).desired_width(80.0));
-                    }
-                    ui.end_row();
-                });
-                let n = b.count();
-                if !(1..=500).contains(&n) {
-                    ui.colored_label(Color32::LIGHT_RED, "Copies must be 1 to 500");
+        let shown = Popup { id: "board_paste", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => match win {
+                Win::Special => {
+                    ui.checkbox(&mut b.on_layer, format!("Paste on the current layer ({})", layer.map_or("none", |l| l.0)));
+                    ui.checkbox(&mut b.keep_nets, "Keep net names");
+                    ui.checkbox(&mut b.keep_designators, "Duplicate designators (keep R7 instead of R?)");
                 }
-                ui.separator();
-                if ui.add_enabled((1..=500).contains(&n), egui::Button::new("OK")).clicked() {
-                    go = Some(Win::Array);
+                Win::Array => {
+                    egui::Grid::new("paste_array").num_columns(2).show(ui, |ui| {
+                        ui.label("Copies");
+                        ui.add(egui::TextEdit::singleline(&mut b.count).desired_width(80.0));
+                        ui.end_row();
+                        ui.label("Text increment");
+                        ui.add(egui::TextEdit::singleline(&mut b.increment).desired_width(80.0));
+                        ui.end_row();
+                        ui.label("Type");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut b.circular, false, "Linear");
+                            ui.radio_value(&mut b.circular, true, "Circular");
+                        });
+                        ui.end_row();
+                        if b.circular {
+                            ui.label("Spacing (degrees)");
+                            let hint = format!("{:.4}", 360.0 / b.count().max(1) as f64);
+                            ui.add(egui::TextEdit::singleline(&mut b.angle).hint_text(hint).desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Rotate copies");
+                            ui.checkbox(&mut b.rotate, "");
+                        } else {
+                            ui.label("X spacing");
+                            ui.add(egui::TextEdit::singleline(&mut b.dx).desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Y spacing");
+                            ui.add(egui::TextEdit::singleline(&mut b.dy).desired_width(80.0));
+                        }
+                        ui.end_row();
+                    });
+                }
+            },
+            Part::Buttons => {
+                go |= main_button(ui, if win == Win::Special { "Paste" } else { "OK" }, can).clicked();
+                if win == Win::Special && button(ui, "Paste Array...").clicked() {
+                    b.win = Some(Win::Array);
+                }
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {
+                if win == Win::Array && !can {
+                    problem(ui, "Copies must be 1 to 500");
                 }
             }
         });
-        if !open {
+        if shown.close || cancel {
             self.bpaste.win = None;
         }
-        if let Some(w) = go {
-            self.bpaste_go(w);
+        if go || shown.enter && can {
+            self.bpaste_go(win);
         }
     }
 

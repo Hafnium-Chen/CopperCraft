@@ -152,11 +152,14 @@ fn target_for(b: &Board, net: NetId, typed: &str, mode: Mode) -> Result<Target, 
     }
 }
 
-/// The routed track nearest `at` within `tol` of its edge: (id, ends, width, net).
-fn track_at(b: &Board, at: Point, tol: Coord) -> Option<(u64, Point, Point, Coord, NetId)> {
+/// The routed track nearest `at` within `tol` of its edge, on a layer `seen` lets through: (id, ends, width, net).
+fn track_at(b: &Board, at: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(u64, Point, Point, Coord, NetId)> {
     let mut best: Option<(f64, (u64, Point, Point, Coord, NetId))> = None;
     for i in &b.items {
-        let (pcb::Kind::Track { a, b: e, width, .. }, Some(net)) = (&i.kind, i.net) else { continue };
+        let (pcb::Kind::Track { layer, a, b: e, width }, Some(net)) = (&i.kind, i.net) else { continue };
+        if !seen(*layer) {
+            continue;
+        }
         let d = view::seg_dist(at, *a, *e) - (*width / 2) as f64;
         if d <= tol as f64 && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
             best = Some((d, (i.id.0, *a, *e, *width, net)));
@@ -205,7 +208,7 @@ impl Shell {
         let b = &self.session.project.boards[board];
         match t.start.clone() {
             None => {
-                let Some((track, _, _, _, net)) = track_at(b, at, tol) else {
+                let Some((track, _, _, _, net)) = track_at(b, at, tol, &|l| self.can_pick(l)) else {
                     self.messages.push(format!("{}: click a track of the net to tune", t.name()));
                     return true;
                 };
@@ -319,7 +322,7 @@ impl Shell {
         let Some(board) = self.board_index() else { return true };
         let Some(b) = self.session.project.boards.get(board) else { return true };
         let Some(s) = &t.start else {
-            if let Some((_, a, e, w, _)) = track_at(b, at, (6.0 / xf.zoom * view::NM_PER_MIL) as Coord) {
+            if let Some((_, a, e, w, _)) = track_at(b, at, (6.0 / xf.zoom * view::NM_PER_MIL) as Coord, &|l| self.can_pick(l)) {
                 p.line_segment([xf.p(a), xf.p(e)], Stroke::new(xf.len(w).max(2.0), Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF0, 90)));
             }
             return true;
@@ -481,8 +484,8 @@ mod tests {
     fn the_track_under_the_cursor_is_found_by_its_edge() {
         let mut b = Board { nets: vec![pcb::Net { name: "D+".into() }], ..Default::default() };
         b.items.push(pcb::Item { id: coppercraft_model::Id(7), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(nm(10.0), 0), width: nm(0.2) } }.into());
-        assert_eq!(track_at(&b, pt(nm(5.0), nm(0.15)), nm(0.1)).map(|x| x.0), Some(7));
-        assert!(track_at(&b, pt(nm(5.0), nm(0.5)), nm(0.1)).is_none());
+        assert_eq!(track_at(&b, pt(nm(5.0), nm(0.15)), nm(0.1), &|_| true).map(|x| x.0), Some(7));
+        assert!(track_at(&b, pt(nm(5.0), nm(0.5)), nm(0.1), &|_| true).is_none());
         let e = target_for(&b, NetId(0), "", Mode::Single).unwrap_err();
         assert!(e.contains("type a Target"), "{e}");
         assert_eq!(target_for(&b, NetId(0), "12mm", Mode::Single).unwrap().length, nm(12.0));

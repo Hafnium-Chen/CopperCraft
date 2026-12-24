@@ -225,12 +225,12 @@ impl Shell {
     }
 
     /// The board a view draws: the project's own, or a temporary one holding the footprint.
-    fn v3_source(&self, view: &View) -> Option<Source> {
+    fn v3_source(&mut self, view: &View) -> Option<Source> {
         match view {
             View::Board(i) => {
                 // Take only the board and its project model library. Schematic sheets are not used.
                 let project = Project { models: self.session.project.models.clone(), ..Default::default() };
-                Some(Source { board: self.session.project.boards.get(*i)?.clone(), project, bare: false })
+                Some(Source { board: self.flats.get(&self.session.project, *i)?.board, project, bare: false })
             }
             View::Footprint(id) => self.session.editing.iter().find(|p| p.id == *id).map(|p| super::panels::footprint_source(&self.session, p)),
         }
@@ -432,6 +432,9 @@ impl Shell {
             View::Footprint(_) => (0, [].as_slice()),
         };
         let mut lit: Vec<usize> = comps.iter().enumerate().filter(|(_, c)| self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 })).map(|(i, _)| i).collect();
+        // A part of a copy is its array's.
+        let arrays = if matches!(view, View::Board(_)) { super::panels::arrays::part_ranges(&self.session.project, bi) } else { vec![] };
+        lit.extend(arrays.iter().filter(|(_, s)| self.session.selection.contains(s)).flat_map(|(r, _)| r.clone()));
         if timing && !comps.is_empty() {
             lit = vec![fake_sel % comps.len()];
         }
@@ -464,7 +467,10 @@ impl Shell {
         {
             let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
             let (o, d) = ray(cam, rect, at);
-            let hit = coppercraft_3d::pick(&b3, o, d).and_then(|i| comps.get(i)).map(|c| Sel::Board { board: bi, id: c.id.0 });
+            let hit = coppercraft_3d::pick(&b3, o, d).and_then(|i| match comps.get(i) {
+                Some(c) => Some(Sel::Board { board: bi, id: c.id.0 }),
+                None => arrays.iter().find(|(r, _)| r.contains(&i)).map(|(_, s)| *s),
+            });
             let mut sel: Vec<Sel> = if shift || ctrl { self.session.selection.clone() } else { vec![] };
             match hit {
                 Some(s) if (shift || ctrl) && sel.contains(&s) => sel.retain(|x| *x != s),
@@ -505,6 +511,11 @@ impl Shell {
         if preview_started.is_none() && b3.loading > 0 {
             p.text(free.left_top() + egui::vec2(12.0, 12.0), Align2::LEFT_TOP,
                 "Loading component models…", FontId::proportional(13.0), Color32::from_gray(0xDF));
+        }
+        if let View::Board(i) = view
+            && let Some(e) = self.flats.get(&self.session.project, i).and_then(|f| f.refused)
+        {
+            super::flat::draw_refusal(&p, free, &e);
         }
         if timing {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -655,6 +666,20 @@ mod tests {
         state.poll_scene(key);
         assert!(state.pending.is_none());
         assert_eq!(state.on[&View::Board(0)].failed, Some(key));
+    }
+
+    #[test]
+    fn a_panel_is_built_with_the_parts_of_every_copy() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.session.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        let project = &shell.session.project;
+        let (b, n) = project.boards.iter().enumerate().map(|(i, b)| (i, b.components.len())).max_by_key(|x| x.1).unwrap();
+        let made = shell.session.run("pcb.panel.new", serde_json::json!({"board": b, "rows": 2, "cols": 3})).unwrap();
+        let view = View::Board(made["board"].as_u64().unwrap() as usize);
+        let source = shell.v3_source(&view).unwrap();
+        assert!(n > 0 && source.board.components.len() == 6 * n);
+        // The build key does not change while nothing is edited, so neither may the board.
+        assert!(coppercraft_model::Shared::same(&source.board, &shell.v3_source(&view).unwrap().board));
     }
 
     #[test]

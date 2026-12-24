@@ -1,0 +1,166 @@
+//! What can be picked now. [`pickable`] is the one rule: clicks, boxes, Select All, the lasso, Tab
+//! cycling, the overlap list, hover, snapping and drags all ask it.
+
+use super::Shell;
+use super::panels::Show;
+use crate::view;
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::pcb::Layer;
+use serde_json::json;
+
+/// Whether what is on layer `l` can be picked now: the layer is shown, and in single layer mode it
+/// is the current one or holds the through pads and vias. The others are there to look at, whether
+/// that mode hides them or draws them in grey.
+pub(super) fn pickable(layers: &[super::Layer], active: usize, s: &Show, l: Layer) -> bool {
+    let current = l == Layer::MultiLayer || layers.get(active).is_some_and(|x| x.id == l);
+    (current || !s.single) && layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible)
+}
+
+impl Shell {
+    /// [`pickable`] on the active board.
+    pub(super) fn can_pick(&self, l: Layer) -> bool {
+        pickable(&self.layers, self.active_layer, &self.pn.show, l)
+    }
+
+    /// The net of the copper under `q` on the active board, the current layer first: `Some(None)`
+    /// for copper on no net.
+    pub(super) fn copper_net(&self, q: Point, tol: Coord) -> Option<Option<String>> {
+        let b = self.session.project.boards.get(self.board_index()?)?;
+        let now = self.layers.get(self.active_layer).map(|l| l.id);
+        let rank = |l| self.can_pick(l).then_some(u8::from(l != Layer::MultiLayer && Some(l) != now));
+        Some(view::copper_at(b, q, tol, &rank)?.and_then(|n| b.net_name(n)).map(str::to_string))
+    }
+
+    /// Take out of a selection just made on the active board what cannot be picked now.
+    pub(super) fn keep_pickable(&mut self) {
+        let Some((index, b)) = self.board_index().and_then(|i| Some((i, self.session.project.boards.get(i)?))) else { return };
+        let there = super::boxsel::showing(b, &|l| self.can_pick(l), self.pn.show.single);
+        let items: Vec<Sel> = self.session.selection.iter().filter(|s| !matches!(s, Sel::Board { board, id } if *board == index && !there.contains(id))).copied().collect();
+        if items.len() < self.session.selection.len() {
+            let _ = self.session.run("edit.select", json!({"items": items}));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::panels::SingleStyle;
+    use super::super::tools::Click;
+    use super::super::DocKind;
+    use super::*;
+    use coppercraft_model::geom::pt;
+
+    const MM: i64 = 1_000_000;
+
+    /// A top track and a bottom track crossing at (10, 10), a via at (14, 10), R1 (surface mount, on
+    /// top) at (20, 10) and J1 (through pads) at (30, 10): the shell and their ids in that order.
+    fn shell() -> (Shell, [u64; 5]) {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        let mut track = |layer: u8, a: [i64; 2], b: [i64; 2]| s.session.run("pcb.place.line", json!({"board": 0, "layer": layer, "points": [a, b], "width": "0.25mm"})).unwrap()["ids"][0].as_u64().unwrap();
+        let top = track(0, [8 * MM, 10 * MM], [12 * MM, 10 * MM]);
+        let bottom = track(1, [10 * MM, 8 * MM], [10 * MM, 12 * MM]);
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [14 * MM, 10 * MM], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [20 * MM, 10 * MM], "designator": "R1"})).unwrap();
+        s.session.run("pcb.place.footprint", json!({"board": 0, "part": "HDR-1x04-2.54", "at": [30 * MM, 10 * MM], "designator": "J1"})).unwrap();
+        s.session.selection.clear();
+        let b = &s.session.project.boards[0];
+        let (via, r1, j1) = (b.items.last().unwrap().id.0, b.components[0].id.0, b.components[1].id.0);
+        (s, [top, bottom, via, r1, j1])
+    }
+
+    fn on(s: &mut Shell, l: Layer) {
+        s.active_layer = s.layers.iter().position(|x| x.id == l).unwrap();
+    }
+
+    fn selected(s: &Shell) -> Vec<u64> {
+        let mut ids: Vec<u64> = s.session.selection.iter().filter_map(|x| if let Sel::Board { id, .. } = x { Some(*id) } else { None }).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn styles(check: impl Fn(&mut Shell, [u64; 5], SingleStyle)) {
+        for style in [SingleStyle::Hide, SingleStyle::GrayScale, SingleStyle::Monochrome] {
+            let (mut s, ids) = shell();
+            (s.pn.show.single, s.pn.show.single_style) = (true, style);
+            check(&mut s, ids, style);
+        }
+    }
+
+    #[test]
+    fn a_box_in_single_layer_mode_takes_only_the_shown_layer() {
+        styles(|s, [top, bottom, via, r1, j1], style| {
+            let all = (pt(5 * MM, -5 * MM), pt(50 * MM, 30 * MM));
+            for (layer, want) in [(Layer::Copper(0), [top, via, r1, j1].to_vec()), (Layer::Copper(1), [bottom, via, j1].to_vec())] {
+                on(s, layer);
+                for (a, b) in [all, (all.1, all.0)] {
+                    s.session.selection.clear();
+                    s.drag_begin(a, 0);
+                    s.drag_end(b);
+                    assert_eq!(selected(s), want, "{style:?} {layer:?}");
+                    // No text on an overlay came along.
+                    assert_eq!(s.session.selection.len(), want.len(), "{style:?} {layer:?}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn select_all_in_single_layer_mode_takes_only_the_shown_layer() {
+        styles(|s, [_, bottom, via, _, j1], style| {
+            on(s, Layer::Copper(1));
+            s.dispatch("edit.select.all");
+            assert_eq!(selected(s), [bottom, via, j1], "{style:?}");
+        });
+        let (mut s, ids) = shell();
+        s.dispatch("edit.select.all");
+        assert_eq!(selected(&s), ids, "with every layer shown it takes everything");
+    }
+
+    #[test]
+    fn clicks_tab_and_hover_in_single_layer_mode_take_only_the_shown_layer() {
+        let cross = pt(10 * MM, 10 * MM);
+        styles(|s, [top, bottom, via, r1, _], style| {
+            let picks = |s: &Shell, q: Point| s.picks_at(q, 50_000);
+            for (layer, want) in [(Layer::Copper(0), top), (Layer::Copper(1), bottom)] {
+                on(s, layer);
+                let want = Sel::Board { board: 0, id: want };
+                assert_eq!(picks(s, cross), [want], "{style:?}");
+                // The second click in the spot stays on it.
+                for _ in 0..2 {
+                    s.tool_click(cross, Click::Left, 50_000);
+                    assert_eq!(s.session.selection, [want], "{style:?}");
+                }
+                assert_eq!(picks(s, pt(14 * MM, 10 * MM)), [Sel::Board { board: 0, id: via }], "{style:?}");
+            }
+            let r1_there = |s: &Shell, q| picks(s, q).iter().any(|p| matches!(p, Sel::Board { id, .. } | Sel::Part { id, .. } if *id == r1));
+            assert!(!r1_there(s, pt(20 * MM, 10 * MM)), "{style:?}: a part on the other side is not there");
+            on(s, Layer::Copper(0));
+            let pad = crate::view::pads(&s.session.project.boards[0], &|id| id.0 == r1, &|_| true)[0].0;
+            assert!(r1_there(s, pad), "{style:?}: a part is taken by its pads");
+            assert!(!r1_there(s, pt(20 * MM, 10 * MM)), "{style:?}: not by its body, which is not on the layer");
+        });
+        let (mut s, [top, bottom, ..]) = shell();
+        for (layer, want) in [(Layer::Copper(0), [top, bottom]), (Layer::Copper(1), [bottom, top])] {
+            on(&mut s, layer);
+            assert_eq!(s.picks_at(cross, 50_000), want.map(|id| Sel::Board { board: 0, id }), "the selected layer first, then the rest");
+        }
+    }
+
+    #[test]
+    fn snapping_in_single_layer_mode_ignores_the_other_layers() {
+        styles(|s, [_, _, _, r1, _], style| {
+            // The end of the top track, a little off the grid point.
+            let (end, off) = (pt(8 * MM, 10 * MM), pt(8 * MM + 90_000, 10 * MM + 90_000));
+            let pad = crate::view::pads(&s.session.project.boards[0], &|id| id.0 == r1, &|_| true)[0].0;
+            on(s, Layer::Copper(0));
+            assert!(s.board_snap(off, 0).0 == end && s.board_snap(off, 0).1.is_some() && s.board_snap(pad, 0).1.is_some(), "{style:?}");
+            assert!(s.measure_snap(off, 0).1.is_some());
+            on(s, Layer::Copper(1));
+            assert!(s.board_snap(off, 0).1.is_none() && s.board_snap(pad, 0).1.is_none(), "{style:?}");
+            assert!(s.measure_snap(off, 0).1.is_none(), "{style:?}");
+            assert!(s.board_snap(pt(14 * MM + 90_000, 10 * MM), 0).1.is_some(), "{style:?}: vias are on every layer");
+        });
+    }
+}

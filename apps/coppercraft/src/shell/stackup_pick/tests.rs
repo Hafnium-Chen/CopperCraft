@@ -127,7 +127,9 @@ fn drawn(ctx: &egui::Context, p: &mut Picker, b: &pcb::Board) -> Vec<(String, eg
     // The first frame only measures the window.
     for _ in 0..2 {
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
-        let mut full = ctx.run_ui(input, |ui| drop(view::show(p, b, ui.ctx())));
+        let mut full = ctx.run_ui(input, |ui| {
+            view::show(p, b, ui.ctx());
+        });
         full.textures_delta.clear();
         out.clear();
         full.shapes.iter().for_each(|s| walk(&s.shape, &mut out));

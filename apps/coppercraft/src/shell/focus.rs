@@ -50,7 +50,7 @@ pub(super) mod tests {
             let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1000.0)));
             let mut raw = egui::RawInput { screen_rect, events, time: Some(self.time), focused: true, ..Default::default() };
             let s = &mut self.s;
-            s.pcb_tab_raw_input(&self.ctx, &mut raw);
+            s.pcb_tab_events(&self.ctx, &mut raw.events);
             let mut out = self.ctx.run_ui(raw, |ui| {
                 s.auto_panels();
                 s.handle_keys(ui.ctx());

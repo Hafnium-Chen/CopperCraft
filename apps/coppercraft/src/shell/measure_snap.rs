@@ -4,6 +4,7 @@
 
 use super::board_props::{SNAP_KINDS, Snap};
 use super::sel_filter::on;
+use crate::view;
 use coppercraft_model::geom::{Arc, Coord, Point, pt};
 use coppercraft_model::pcb;
 
@@ -205,10 +206,12 @@ pub fn find(b: &pcb::Board, raw: Point, tol: Coord, o: &Snap, seen: &dyn Fn(pcb:
             continue;
         }
         let name = |p: &pcb::Pad| format!("{}.{}", c.designator, p.name);
+        let mut there = false;
         for kind in coppercraft_render::placed(c, copper) {
+            there |= seen(view::layer_of(&kind));
             s.item(&kind, &name, o.kinds, seen);
         }
-        if wants("Components") {
+        if there && wants("Components") {
             s.point(c.placement.at, &c.designator, "origin");
         }
     }
@@ -290,8 +293,8 @@ mod tests {
         let hidden = find(&b, pt(8 * MM, 2 * MM), 0, &options(), &|l| l != pcb::Layer::Copper(0));
         assert_eq!(hidden, None, "a hidden layer is not snapped to");
         // The placement tools read the same choice.
-        assert!(options().object(&b, pt(near.0, near.1), 0).is_some());
-        assert_eq!(without("Vias").object(&b, pt(near.0, near.1), 0), None);
+        assert!(options().object(&b, pt(near.0, near.1), 0, &|_| true).is_some());
+        assert_eq!(without("Vias").object(&b, pt(near.0, near.1), 0, &|_| true), None);
     }
 
     #[test]
