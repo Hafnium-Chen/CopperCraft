@@ -258,8 +258,8 @@ pub fn repour_changed(board: &mut Board, ids: &[Id], s: &Settings) -> Result<Vec
     repour_on(board, ids, s, true, threads())
 }
 
-/// How many points of obstacles to cut at a time. On a 14-layer board with 150 pours this takes a
-/// repour from 6.9 GB to 2.9 GB, and is a little faster; smaller batches save no more.
+/// How many points of obstacles to cut at a time. On the two AFC boards (134 and 146 pours, 10
+/// threads) this takes a repour from about 6.8 GB to 3.2 GB, in about the same time.
 const BATCH: usize = 100_000;
 
 fn threads() -> usize {
