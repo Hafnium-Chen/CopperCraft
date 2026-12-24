@@ -76,7 +76,7 @@ const EDGE: Color32 = Color32::from_rgb(0xE8, 0xD4, 0x4D);
 const SPLIT: Color32 = Color32::from_rgb(0xFF, 0x9A, 0x3C);
 
 fn ring_line(p: &egui::Painter, xf: &view::Xf, ring: &[Point], s: Stroke) {
-    p.add(Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), s));
+    p.add(view::closed_line(ring.iter().map(|q| xf.p(*q)), s));
 }
 
 /// Draws board `bi` as Board Planning Mode shows it: each region filled (the selected one lit),
@@ -253,7 +253,7 @@ impl Shell {
                     let d = at - *f;
                     let ring: Vec<Point> = planning::shape(b).into_iter().map(|q| q + d).collect();
                     if ring.len() >= 3 {
-                        p.add(Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.5, EDGE)));
+                        p.add(view::closed_line(ring.iter().map(|q| xf.p(*q)), Stroke::new(1.5, EDGE)));
                     }
                 }
             }

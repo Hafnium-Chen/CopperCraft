@@ -27,9 +27,14 @@ pub fn thumb(b: &pcb::Board, own: Option<&Kind>, id: u64, item: Option<u64>, nea
             None => b.components.iter().find(|c| c.id.0 == id).map(|c| part(c, b.stack.copper_count())).unwrap_or_default(),
         },
     };
-    let Some(xf) = view_of(&kinds, near) else { return vec![] };
+    thumb_of(&kinds, near, colour)
+}
+
+/// [`thumb`] of any shapes.
+pub fn thumb_of(kinds: &[Kind], near: Point, colour: &dyn Fn(Layer) -> Color32) -> Vec<Shape> {
+    let Some(xf) = view_of(kinds, near) else { return vec![] };
     let mut sink = Sink { shapes: vec![], mesh: Default::default(), clip: egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE) };
-    for k in &kinds {
+    for k in kinds {
         let c = colour(layer_of(k));
         match k {
             // The area it was drawn with: the poured copper can be thousands of points.

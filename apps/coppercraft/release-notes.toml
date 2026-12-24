@@ -20,6 +20,10 @@ title = "A tidier Projects panel"
 about = "Sheets, boards, libraries, variants and outputs are in one tree, with the check result and git state of each file at the right edge."
 
 [[release.item]]
+title = "Panels you can work with"
+about = "The boards on a panel can be selected and moved, they show their parts in 3D, and rounded rails and slots draw correctly in 2D. A new panel is named after its board and the number of copies, such as sensor-node-x12."
+
+[[release.item]]
 title = "Documents in their own windows"
 about = "Drag a tab out of the window to put the schematic on one screen and the board on another."
 
