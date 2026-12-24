@@ -3,7 +3,7 @@
 //! tabs no longer fit, the ones of each document type fold into one tab with a count and a list,
 //! and only the active document keeps a tab of its own.
 
-use super::{Doc, DocKey, DocKind, Shell, icons, panels::PART_DOC, tools};
+use super::{Doc, DocKey, DocKind, Shell, doc_windows, icons, panels::PART_DOC, popout, tools};
 use egui::{Color32, Response, Sense, Ui, Vec2};
 use serde_json::json;
 
@@ -15,6 +15,8 @@ enum Act {
     Show(usize),
     Close(CloseTabs, usize),
     Move { from: DocKey, target: usize, after: bool },
+    /// Open it in a window of its own.
+    Out(usize, popout::Out),
 }
 
 #[derive(Clone, Copy)]
@@ -22,8 +24,16 @@ enum CloseTabs { One, Others, All, Type }
 
 struct DragTab(DocKey);
 
-fn close_menu(resp: &Response, tab: usize, count: usize, same_type: usize, group: bool, act: &mut Option<Act>) {
+/// The menu of a tab; `out` when it can have a window of its own.
+fn close_menu(resp: &Response, tab: usize, count: usize, same_type: usize, group: bool, out: bool, act: &mut Option<Act>) {
     resp.context_menu(|ui| {
+        if out {
+            if ui.button("Open in Its Own Window").clicked() {
+                *act = Some(Act::Out(tab, doc_windows::beside(ui.ctx())));
+                ui.close();
+            }
+            ui.separator();
+        }
         let mut item = |label: &str, command, enabled| {
             if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                 *act = Some(Act::Close(command, tab));
@@ -212,7 +222,8 @@ impl Shell {
 
     /// The colour of the active document's editor, which its tab takes.
     fn dt_fill(&self) -> Color32 {
-        match (self.docs.get(self.active).map(|d| d.kind), self.oj_is(self.active) || self.gv_is(self.active) || self.dr_is(self.active) || self.st_is(self.active)) {
+        let i = self.main_doc().unwrap_or(self.active);
+        match (self.docs.get(i).map(|d| d.kind), self.oj_is(i) || self.gv_is(i) || self.dr_is(i) || self.st_is(i)) {
             (Some(DocKind::Schematic), false) => Color32::from_gray(0xD8),
             (Some(DocKind::Pcb), false) => Color32::from_gray(0x1C),
             _ => solidcraft_theme::Tokens::get().file_background,
@@ -225,7 +236,10 @@ impl Shell {
         ui.horizontal(|ui| {
             self.home_tab(ui);
             if !self.pn_none_open() {
-                let on = |i: usize| i == self.active && !self.home.active;
+                // The tabs are the documents that have no window of their own.
+                let main = self.main_doc().filter(|_| !self.home.active);
+                let on = |i: usize| Some(i) == main;
+                let here: Vec<usize> = (0..self.docs.len()).filter(|&i| !self.is_out(i)).collect();
                 let types: Vec<&str> = (0..self.docs.len()).map(|i| self.dt_type(i)).collect();
                 ui.spacing_mut().item_spacing.x = 0.0;
                 // Each tab is its padding, icon, name and close button.
@@ -233,7 +247,7 @@ impl Shell {
                 let labels: Vec<_> = self.docs.iter().map(|doc| {
                     if self.document_changed(doc.kind, doc.index) { format!("{} *", doc.name) } else { doc.name.clone() }
                 }).collect();
-                let width: f32 = labels.iter().map(|name| 64.0 + ui.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x).sum();
+                let width: f32 = here.iter().map(|&i| &labels[i]).map(|name| 64.0 + ui.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x).sum();
                 let count = types.len();
                 let mut draw_tab = |ui: &mut Ui, i: usize, sep: bool| {
                     let (resp, shown, closed) = tab(ui, types[i], &labels[i], on(i), fill, true, sep);
@@ -243,21 +257,22 @@ impl Shell {
                         act = Some(Act::Show(i));
                     }
                     reorder_on_drop(&resp, ui, i, &self.docs[i].key, true, &mut act);
+                    let out = self.out_on_drop(&resp, i, &mut act);
                     let same = types.iter().filter(|&&ty| ty == types[i]).count();
-                    close_menu(&resp, i, count, same, false, &mut act);
+                    close_menu(&resp, i, count, same, false, out, &mut act);
                 };
                 // Leave room for the variant list at the end of the row.
                 if width <= ui.available_width() - 160.0 {
-                    for i in 0..count {
-                        let sep = !on(i) && !(i + 1 < count && on(i + 1));
+                    for (at, &i) in here.iter().enumerate() {
+                        let sep = !on(i) && !here.get(at + 1).is_some_and(|&next| on(next));
                         draw_tab(ui, i, sep);
                     }
                 } else {
-                    if self.active < count && !self.home.active {
-                        draw_tab(ui, self.active, false);
+                    if let Some(i) = main {
+                        draw_tab(ui, i, false);
                     }
                     for (ty, label) in TYPES {
-                        let of: Vec<usize> = (0..count).filter(|&i| types[i] == ty).collect();
+                        let of: Vec<usize> = here.iter().copied().filter(|&i| types[i] == ty).collect();
                         if of.is_empty() {
                             continue;
                         }
@@ -265,7 +280,7 @@ impl Shell {
                         let marker = if dirty { " *" } else { "" };
                         let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker} ▾", of.len()), false, fill, false, true);
                         let resp = resp.on_hover_text(format!("{} open {label} documents", of.len()));
-                        close_menu(&resp, of[0], count, of.len(), true, &mut act);
+                        close_menu(&resp, of[0], count, of.len(), true, false, &mut act);
                         egui::Popup::menu(&resp).show(|ui| {
                             for &i in &of {
                                 ui.horizontal(|ui| {
@@ -276,7 +291,8 @@ impl Shell {
                                         act = Some(Act::Show(i));
                                     }
                                     reorder_on_drop(&resp, ui, i, &self.docs[i].key, false, &mut act);
-                                    close_menu(&resp, i, count, of.len(), false, &mut act);
+                                    let out = self.out_on_drop(&resp, i, &mut act);
+                                    close_menu(&resp, i, count, of.len(), false, out, &mut act);
                                 });
                             }
                             if act.is_some() {
@@ -294,6 +310,7 @@ impl Shell {
                 self.show_doc(i);
             }
             Some(Act::Close(what, i)) => self.dt_close_requested(what, i),
+            Some(Act::Out(i, out)) => self.window_open(i, out),
             Some(Act::Move { from, target, after }) => {
                 if let Some(i) = self.docs.iter().position(|doc| doc.key == from) {
                     self.dt_move(i, target, after);
@@ -301,6 +318,17 @@ impl Shell {
             }
             None => {}
         }
+    }
+
+    /// A tab let go outside the main window opens there. Returns whether this tab can.
+    fn out_on_drop(&self, resp: &Response, i: usize, act: &mut Option<Act>) -> bool {
+        if !self.can_leave(&resp.ctx, i) {
+            return false;
+        }
+        if let Some(out) = popout::dragged_out(&resp.ctx, resp, doc_windows::size(&resp.ctx)) {
+            *act = Some(Act::Out(i, out));
+        }
+        true
     }
 
     fn dt_move(&mut self, from: usize, target: usize, after: bool) {

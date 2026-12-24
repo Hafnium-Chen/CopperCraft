@@ -4,6 +4,7 @@
 //! the command on a scratch copy of the project, so what it shows is what OK makes, and a refusal
 //! shows in the dialog before anything changes.
 
+use super::dialog::{Part, Popup, Size, button, main_button};
 use super::{DocKind, Shell};
 use coppercraft_model::geom::{Point, Rect};
 use coppercraft_model::pcb::{Board, Edge, Kind, Layer};
@@ -162,95 +163,100 @@ impl Shell {
             Some(p) => format!("Lay out {}", p.name),
             None => format!("Panelize {}", boards[self.panel_dlg.board].name),
         };
-        let (mut open, mut go) = (true, false);
+        let (mut go, mut cancel) = (false, false);
         let d = &mut self.panel_dlg;
-        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("panelize")).open(&mut open).show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(250.0);
-                    let combo = |ui: &mut egui::Ui, id: &str, v: &mut String, opts: &[(&str, &str)]| {
-                        let shown = opts.iter().find(|o| o.0 == v.as_str()).map_or(v.as_str(), |o| o.1).to_string();
-                        egui::ComboBox::from_id_salt(id).selected_text(shown).width(150.0).show_ui(ui, |ui| {
-                            for (k, label) in opts {
-                                ui.selectable_value(v, k.to_string(), *label);
+        let ready = matches!(d.preview, Some((_, Ok(_))));
+        let shown = Popup { id: "panelize", title: &title, subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(250.0);
+                        let combo = |ui: &mut egui::Ui, id: &str, v: &mut String, opts: &[(&str, &str)]| {
+                            let shown = opts.iter().find(|o| o.0 == v.as_str()).map_or(v.as_str(), |o| o.1).to_string();
+                            egui::ComboBox::from_id_salt(id).selected_text(shown).width(150.0).show_ui(ui, |ui| {
+                                for (k, label) in opts {
+                                    ui.selectable_value(v, k.to_string(), *label);
+                                }
+                            });
+                        };
+                        egui::Grid::new("panelize_grid").num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
+                            if d.panel.is_none() {
+                                ui.label("Name");
+                                ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(150.0));
+                                ui.end_row();
                             }
-                        });
-                    };
-                    egui::Grid::new("panelize_grid").num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
-                        if d.panel.is_none() {
-                            ui.label("Name");
-                            ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(150.0));
+                            ui.label("Rows");
+                            ui.add(egui::TextEdit::singleline(&mut d.rows).desired_width(50.0));
                             ui.end_row();
-                        }
-                        ui.label("Rows");
-                        ui.add(egui::TextEdit::singleline(&mut d.rows).desired_width(50.0));
-                        ui.end_row();
-                        ui.label("Columns");
-                        ui.add(egui::TextEdit::singleline(&mut d.cols).desired_width(50.0));
-                        ui.end_row();
-                        ui.label("Separation");
-                        combo(ui, "panel_sep", &mut d.separation, SEPS);
-                        ui.end_row();
-                        ui.label("Gap");
-                        ui.add_enabled(d.separation != "vscore", egui::TextEdit::singleline(&mut d.gap).hint_text("preset").desired_width(80.0));
-                        ui.end_row();
-                        ui.label("Rails");
-                        combo(ui, "panel_sides", &mut d.sides, SIDES);
-                        ui.end_row();
-                        ui.label("Rail width");
-                        ui.add_enabled(d.sides != "none", egui::TextEdit::singleline(&mut d.rail).hint_text("preset").desired_width(80.0));
-                        ui.end_row();
-                        ui.label("Preset");
-                        combo(ui, "panel_preset", &mut d.preset, &[("JLCPCB", "JLCPCB"), ("PCBWay", "PCBWay")]);
-                        ui.end_row();
-                    });
-                    ui.checkbox(&mut d.fiducials, "Fiducials on the rails");
-                    ui.checkbox(&mut d.tooling, "Tooling holes on the rails");
-                    if d.separation == "vscore" {
-                        let mut on = d.vcut_marks.unwrap_or(d.preset == "JLCPCB");
-                        if ui.checkbox(&mut on, "Mark V-CUT on the outline layer").changed() {
-                            d.vcut_marks = Some(on);
-                        }
-                    }
-                    ui.weak("Blank fields take the preset's numbers (templates/panels, each with its source page).");
-                    if d.panel.is_some() {
-                        ui.weak("Laying out again replaces the arrays, outline and what the last layout made; your own objects stay.");
-                    }
-                });
-                ui.add_space(12.0);
-                ui.vertical(|ui| {
-                    let (resp, p) = ui.allocate_painter(vec2(440.0, 300.0), egui::Sense::hover());
-                    p.rect_filled(resp.rect, 2.0, Color32::from_gray(0x1C));
-                    match d.preview.as_ref().map(|x| &x.1) {
-                        Some(Ok((panel, child, r))) => {
-                            draw(&p, resp.rect.shrink(10.0), panel, child);
-                            let size = &r["size_mm"];
-                            ui.label(format!("{} copies, {:.1} x {:.1} mm", r["copies"], size[0].as_f64().unwrap_or(0.0), size[1].as_f64().unwrap_or(0.0)));
-                            let parts: Vec<String> = [("tabs", "tabs"), ("mouse_bites", "mouse-bite holes"), ("vscores", "V-score lines"), ("fiducials", "fiducials"), ("tooling_holes", "tooling holes")]
-                                .iter()
-                                .filter_map(|(k, l)| r[*k].as_u64().filter(|n| *n > 0).map(|n| format!("{n} {l}")))
-                                .collect();
-                            ui.weak(parts.join(", "));
-                            for w in r["warnings"].as_array().into_iter().flatten() {
-                                ui.colored_label(Color32::from_rgb(230, 180, 60), w.as_str().unwrap_or(""));
+                            ui.label("Columns");
+                            ui.add(egui::TextEdit::singleline(&mut d.cols).desired_width(50.0));
+                            ui.end_row();
+                            ui.label("Separation");
+                            combo(ui, "panel_sep", &mut d.separation, SEPS);
+                            ui.end_row();
+                            ui.label("Gap");
+                            ui.add_enabled(d.separation != "vscore", egui::TextEdit::singleline(&mut d.gap).hint_text("preset").desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Rails");
+                            combo(ui, "panel_sides", &mut d.sides, SIDES);
+                            ui.end_row();
+                            ui.label("Rail width");
+                            ui.add_enabled(d.sides != "none", egui::TextEdit::singleline(&mut d.rail).hint_text("preset").desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Preset");
+                            combo(ui, "panel_preset", &mut d.preset, &[("JLCPCB", "JLCPCB"), ("PCBWay", "PCBWay")]);
+                            ui.end_row();
+                        });
+                        ui.checkbox(&mut d.fiducials, "Fiducials on the rails");
+                        ui.checkbox(&mut d.tooling, "Tooling holes on the rails");
+                        if d.separation == "vscore" {
+                            let mut on = d.vcut_marks.unwrap_or(d.preset == "JLCPCB");
+                            if ui.checkbox(&mut on, "Mark V-CUT on the outline layer").changed() {
+                                d.vcut_marks = Some(on);
                             }
                         }
-                        Some(Err(e)) => {
-                            p.text(resp.rect.center(), egui::Align2::CENTER_CENTER, "No panel", egui::FontId::proportional(14.0), Color32::GRAY);
-                            ui.colored_label(Color32::from_rgb(235, 110, 100), e);
+                        ui.weak("Blank fields take the preset's numbers (templates/panels, each with its source page).");
+                        if d.panel.is_some() {
+                            ui.weak("Laying out again replaces the arrays, outline and what the last layout made; your own objects stay.");
                         }
-                        None => {}
-                    }
+                    });
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        let (resp, p) = ui.allocate_painter(vec2(440.0, 300.0), egui::Sense::hover());
+                        p.rect_filled(resp.rect, 2.0, Color32::from_gray(0x1C));
+                        match d.preview.as_ref().map(|x| &x.1) {
+                            Some(Ok((panel, child, r))) => {
+                                draw(&p, resp.rect.shrink(10.0), panel, child);
+                                let size = &r["size_mm"];
+                                ui.label(format!("{} copies, {:.1} x {:.1} mm", r["copies"], size[0].as_f64().unwrap_or(0.0), size[1].as_f64().unwrap_or(0.0)));
+                                let parts: Vec<String> = [("tabs", "tabs"), ("mouse_bites", "mouse-bite holes"), ("vscores", "V-score lines"), ("fiducials", "fiducials"), ("tooling_holes", "tooling holes")]
+                                    .iter()
+                                    .filter_map(|(k, l)| r[*k].as_u64().filter(|n| *n > 0).map(|n| format!("{n} {l}")))
+                                    .collect();
+                                ui.weak(parts.join(", "));
+                                for w in r["warnings"].as_array().into_iter().flatten() {
+                                    ui.colored_label(Color32::from_rgb(230, 180, 60), w.as_str().unwrap_or(""));
+                                }
+                            }
+                            Some(Err(e)) => {
+                                p.text(resp.rect.center(), egui::Align2::CENTER_CENTER, "No panel", egui::FontId::proportional(14.0), Color32::GRAY);
+                                ui.colored_label(Color32::from_rgb(235, 110, 100), e);
+                            }
+                            None => {}
+                        }
+                    });
                 });
-            });
-            ui.separator();
-            let ready = matches!(d.preview, Some((_, Ok(_))));
-            go = ui.add_enabled(ready, egui::Button::new("OK")).clicked();
+            }
+            Part::Buttons => {
+                go |= main_button(ui, "OK", ready).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
         });
-        if !open {
+        if shown.close || cancel {
             self.panel_dlg.open = false;
         }
-        if go {
+        if go || shown.enter && ready {
             self.panelize_go();
         }
     }

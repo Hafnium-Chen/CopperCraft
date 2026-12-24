@@ -2,6 +2,7 @@
 //! proposed Current to New list from `sch.back_annotate` (previewed on a copy), and Accept Changes
 //! runs it for real as one undo step.
 
+use super::dialog::{Part, Popup, Size, button, main_button};
 use super::Shell;
 use coppercraft_engine::Session;
 use serde_json::{Value, json};
@@ -52,54 +53,55 @@ impl Shell {
 
     pub(super) fn back_annotate_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.back_annotate.take() else { return };
-        let (mut open, mut accept, mut refresh, mut cancel) = (true, false, false, false);
+        let (mut accept, mut refresh, mut cancel) = (false, false, false);
+        let can = matches!(&d.changes, Ok(c) if !c.is_empty());
         let boards = self.session.project.boards.len();
         let title = if d.file.is_some() { "Import Component Designators" } else { "Back Annotate Schematics" };
-        super::dialog::window(ctx, title, super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
-            match &d.file {
-                Some(f) => { ui.label(format!("From file {f}")); }
-                None if boards > 1 => {
-                    ui.horizontal(|ui| {
-                        ui.label("Board");
-                        for (i, b) in self.session.project.boards.iter().enumerate() {
-                            refresh |= ui.selectable_value(&mut d.board, i, &b.name).changed();
-                        }
-                    });
-                }
-                None => { ui.label("Designators on the board are carried back to every schematic sheet."); }
-            }
-            match &d.changes {
-                Err(e) => { ui.colored_label(egui::Color32::LIGHT_RED, e); }
-                Ok(c) if c.is_empty() => { ui.label("No designators need to change."); }
-                Ok(c) => {
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        egui::Grid::new("back_annotate_changes").num_columns(2).striped(true).show(ui, |ui| {
-                            ui.strong("Current");
-                            ui.strong("New");
-                            ui.end_row();
-                            for (from, to) in c {
-                                ui.monospace(from);
-                                ui.monospace(to);
-                                ui.end_row();
+        let shown = Popup { id: "back_annotate", title, subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                match &d.file {
+                    Some(f) => { ui.label(format!("From file {f}")); }
+                    None if boards > 1 => {
+                        ui.horizontal(|ui| {
+                            ui.label("Board");
+                            for (i, b) in self.session.project.boards.iter().enumerate() {
+                                refresh |= ui.selectable_value(&mut d.board, i, &b.name).changed();
                             }
                         });
-                    });
+                    }
+                    None => { ui.label("Designators on the board are carried back to every schematic sheet."); }
+                }
+                match &d.changes {
+                    Err(e) => { ui.colored_label(egui::Color32::LIGHT_RED, e); }
+                    Ok(c) if c.is_empty() => { ui.label("No designators need to change."); }
+                    Ok(c) => {
+                        egui::ScrollArea::vertical().max_height(ui.available_height()).show(ui, |ui| {
+                            egui::Grid::new("back_annotate_changes").num_columns(2).striped(true).show(ui, |ui| {
+                                ui.strong("Current");
+                                ui.strong("New");
+                                ui.end_row();
+                                for (from, to) in c {
+                                    ui.monospace(from);
+                                    ui.monospace(to);
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    }
                 }
             }
-            ui.horizontal(|ui| {
-                let can = matches!(&d.changes, Ok(c) if !c.is_empty());
-                accept = ui.add_enabled(can, egui::Button::new("Accept Changes")).clicked();
-                if ui.button("Cancel").clicked() {
-                    cancel = true;
-                }
-            });
+            Part::Buttons => {
+                accept |= main_button(ui, "Accept Changes", can).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
         });
         if refresh {
             d.refresh(&self.session);
         }
-        if accept {
+        if accept || shown.enter && can {
             self.engine_start("sch.back_annotate", d.params(false));
-        } else if open && !cancel {
+        } else if !shown.close && !cancel {
             self.back_annotate = Some(d);
         }
     }

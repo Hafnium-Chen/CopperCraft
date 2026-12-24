@@ -6,7 +6,7 @@
 use super::{DocKey, Shell};
 use coppercraft_engine::autosave;
 use egui::ViewportCommand;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -23,6 +23,19 @@ pub struct State {
     /// Checked for an autosave of a never-saved project at start-up.
     started: bool,
     title: String,
+    /// The question waiting for its answer.
+    confirm: Option<Confirm>,
+}
+
+/// A question before a command that cannot be taken back.
+#[derive(Clone)]
+pub(super) struct Confirm {
+    pub title: &'static str,
+    pub text: String,
+    /// The button that goes ahead.
+    pub yes: &'static str,
+    /// The command it runs, with its params.
+    pub run: (&'static str, Value),
 }
 
 /// Something that replaces or ends the open project.
@@ -85,6 +98,40 @@ impl Shell {
     pub(super) fn cancel_pending_tab_close(&mut self) {
         if matches!(self.rec.closing, Some(After::Tabs(_))) {
             self.rec.closing = None;
+        }
+    }
+
+    /// Ask first, then run its command.
+    pub(super) fn confirm(&mut self, question: Confirm) {
+        self.rec.confirm = Some(question);
+    }
+
+    /// The question asked now, for tests.
+    #[cfg(test)]
+    pub(super) fn asking(&self) -> Option<&'static str> {
+        self.rec.confirm.as_ref().map(|c| c.title)
+    }
+
+    /// Draw the question. Enter does not go ahead: that takes a click.
+    pub(super) fn confirm_window(&mut self, ctx: &egui::Context) {
+        use super::dialog::{Part, Popup, Size, button, main_button};
+        let Some(c) = &self.rec.confirm else { return };
+        let (mut go, mut cancel) = (false, false);
+        let shown = Popup { id: "confirm", title: c.title, subtitle: "", size: Size::Small }.show_modal(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.label(&c.text);
+            }
+            Part::Buttons => {
+                go |= main_button(ui, c.yes, true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
+        });
+        if !(go || cancel || shown.close) {
+            return;
+        }
+        if let Some(c) = self.rec.confirm.take().filter(|_| go) {
+            self.engine(c.run.0, c.run.1);
         }
     }
 
@@ -160,9 +207,34 @@ impl Shell {
         self.finish_guard_if_ready(ctx);
         if self.rec.closing.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
-            ctx.request_repaint();
+            super::doc_windows::bring_up(ctx, egui::ViewportId::ROOT);
+        }
+    }
+
+    /// The main window is asked to close with unsaved work, or while files are being written: keep it, and bring it up.
+    fn hold_close(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && (self.job_writing() || self.unsaved()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.guard(After::Window);
+            super::doc_windows::bring_up(ctx, egui::ViewportId::ROOT);
+        }
+    }
+
+    /// What must go on while no window can be seen, when no frame is drawn: autosave, and not
+    /// closing on unsaved work.
+    pub(crate) fn background(&mut self, ctx: &egui::Context) {
+        if automated() {
+            return;
+        }
+        self.rec.timer.every = super::prefs::autosave_every();
+        if let Some(Err(e)) = self.rec.timer.tick(&self.session) {
+            self.messages.push(e);
+        }
+        if self.session.dirty {
+            ctx.request_repaint_after(self.rec.timer.every);
+        }
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.hold_close(ctx);
         }
     }
 
@@ -178,18 +250,9 @@ impl Shell {
                 self.offer_recovery(None);
             }
         }
-        self.rec.timer.every = super::prefs::autosave_every();
-        if let Some(Err(e)) = self.rec.timer.tick(&self.session) {
-            self.messages.push(e);
-        }
-        if self.session.dirty {
-            ctx.request_repaint_after(self.rec.timer.every);
-        }
         self.title(ctx);
-
-        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && (self.job_writing() || self.unsaved()) && !super::native_menu::close_swallowed() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.guard(After::Window);
+        if !super::native_menu::close_swallowed() {
+            self.hold_close(ctx);
         }
         if self.job_writing() {
             return;
@@ -348,6 +411,32 @@ mod tests {
         s.dispatch("app.exit");
         assert!(s.quitting(), "app.exit waits for Save / Don't Save / Cancel");
         assert!(!s.rec.may_close, "the window may not close before the answer");
+    }
+
+    /// Remove from Project asks in a popup: Enter does not answer it, Cancel keeps the sheet and
+    /// the button removes it.
+    #[test]
+    fn removing_a_document_takes_a_click_on_remove() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Schematic).unwrap();
+        let sheets = |s: &Shell| s.session.project.sheets.len();
+        let before = sheets(&s);
+        let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.confirm_window(ui.ctx())).0;
+        for (button, left) in [("Cancel", before), ("Remove", before - 1)] {
+            s.dispatch("project.remove_from_project");
+            assert_eq!(s.asking(), Some("Remove from Project"));
+            frame(&mut s, vec![]);
+            let key = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            let text = frame(&mut s, vec![key]);
+            assert!(s.asking().is_some() && sheets(&s) == before, "Enter does not answer it");
+            let at = text.iter().find(|t| t.0 == button).expect("the button").1.center();
+            for events in fake::click(at) {
+                frame(&mut s, events);
+            }
+            assert_eq!((s.asking(), sheets(&s)), (None, left), "{button}");
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! the panel lists itself, and every library added to the project, with its parts under it.
 //! Also the Design > Add/Remove Library window.
 
+use crate::shell::dialog::{Part, Popup, Size, button};
 use crate::shell::{DocKind, Shell, icons};
 use egui::{Sense, Ui, Vec2};
 use serde_json::json;
@@ -176,25 +177,30 @@ impl Shell {
             return;
         }
         let libs: Vec<(String, String)> = self.session.project.libraries.iter().filter(|l| l.name != "project").map(|l| (l.name.clone(), if l.url.is_empty() { l.path.clone() } else { format!("{} in {}", l.path, l.url) })).collect();
-        let (mut open, mut add, mut remove) = (true, false, None);
-        crate::shell::dialog::window(ctx, "Add/Remove Library", crate::shell::dialog::Size::Medium).id(egui::Id::unique("libs_window")).open(&mut open).show(ctx, |ui| {
-            ui.label("Libraries added to this project. Their parts show in the Projects and Components panels.");
-            if libs.is_empty() {
-                ui.weak("None yet. The project's own library is always there.");
+        let (mut close, mut add, mut remove) = (false, false, None);
+        let shown = Popup { id: "libs_window", title: "Add/Remove Library", subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.label("Libraries added to this project. Their parts show in the Projects and Components panels.");
+                if libs.is_empty() {
+                    ui.weak("None yet. The project's own library is always there.");
+                }
+                for (name, at) in &libs {
+                    ui.horizontal(|ui| {
+                        if ui.button("Remove").clicked() {
+                            remove = Some(name.clone());
+                        }
+                        ui.strong(name);
+                        ui.weak(at);
+                    });
+                }
             }
-            for (name, at) in &libs {
-                ui.horizontal(|ui| {
-                    if ui.button("Remove").clicked() {
-                        remove = Some(name.clone());
-                    }
-                    ui.strong(name);
-                    ui.weak(at);
-                });
+            Part::Buttons => {
+                close |= button(ui, "Close").clicked();
+                add |= button(ui, "Add Library...").on_hover_text("A .cclib file on this computer (a git library is added in the Components panel)").clicked();
             }
-            ui.separator();
-            add = ui.button("Add Library...").on_hover_text("A .cclib file on this computer (a git library is added in the Components panel)").clicked();
+            Part::Status => {}
         });
-        self.pn.libs_open = open;
+        self.pn.libs_open = !shown.close && !close;
         if add {
             self.lib_add_dialog();
         }

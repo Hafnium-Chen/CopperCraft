@@ -2,7 +2,7 @@
 //! edited freely; Accept Changes shows the change order (old to new per cell) and applies it in one
 //! undo step through sch.parameters.apply. Doc: https://www.altium.com/documentation/altium-designer/parameters
 
-use super::dialog::{self, Size};
+use super::dialog::{Part, Popup, Size, button, button_when, main_button, take_enter};
 use super::Shell;
 use coppercraft_engine::Sel;
 use egui::{Color32, RichText};
@@ -85,25 +85,29 @@ impl Shell {
         let Some(mut pm) = self.param_manager.take() else { return };
         let mut open = true;
         if pm.options {
-            let mut go = false;
-            dialog::window(ctx, "Parameter Editor Options", Size::Small).id(egui::Id::new("pm_options")).open(&mut open).show(ctx, |ui| {
-                ui.strong("Include Parameters Owned By");
-                ui.checkbox(&mut pm.parts, "Parts");
-                ui.checkbox(&mut pm.ports, "Ports");
-                ui.checkbox(&mut pm.symbols, "Sheet Symbols");
-                ui.separator();
-                ui.strong("Scope");
-                ui.radio_value(&mut pm.this_sheet, false, "All sheets");
-                ui.add_enabled_ui(pm.sheet.is_some(), |ui| ui.radio_value(&mut pm.this_sheet, true, "This sheet only").on_disabled_hover_text("Open a schematic sheet first"));
-                ui.separator();
-                ui.checkbox(&mut pm.selected_only, "Selected Objects Only").on_hover_text("List only the objects selected when the manager was opened");
-                ui.checkbox(&mut pm.exclude_system, "Exclude System Parameters");
-                ui.separator();
-                if ui.button("OK").clicked() {
-                    go = true;
+            let (mut go, mut cancel) = (false, false);
+            let shown = Popup { id: "pm_options", title: "Parameter Editor Options", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+                Part::Body => {
+                    ui.strong("Include Parameters Owned By");
+                    ui.checkbox(&mut pm.parts, "Parts");
+                    ui.checkbox(&mut pm.ports, "Ports");
+                    ui.checkbox(&mut pm.symbols, "Sheet Symbols");
+                    ui.separator();
+                    ui.strong("Scope");
+                    ui.radio_value(&mut pm.this_sheet, false, "All sheets");
+                    ui.add_enabled_ui(pm.sheet.is_some(), |ui| ui.radio_value(&mut pm.this_sheet, true, "This sheet only").on_disabled_hover_text("Open a schematic sheet first"));
+                    ui.separator();
+                    ui.checkbox(&mut pm.selected_only, "Selected Objects Only").on_hover_text("List only the objects selected when the manager was opened");
+                    ui.checkbox(&mut pm.exclude_system, "Exclude System Parameters");
                 }
+                Part::Buttons => {
+                    go |= main_button(ui, "OK", true).clicked();
+                    cancel |= button(ui, "Cancel").clicked();
+                }
+                Part::Status => {}
             });
-            if go {
+            open = !shown.close && !cancel;
+            if go || shown.enter {
                 pm.options = false;
             }
         } else {
@@ -146,184 +150,194 @@ impl Shell {
         let cell_now = |r: &Value, name: &str| r["values"][name].as_str().unwrap_or("").to_string();
         let (mut accept, mut revert, mut cross, mut column_op): (bool, bool, Option<(usize, u64)>, Option<Action>) = (false, false, None, None);
         let mut add_column: Option<String> = None;
-        dialog::window(ctx, "Parameter Table Editor", Size::Large).id(egui::Id::new("pm_table")).open(open).show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut pm.filter).hint_text("Filter").desired_width(120.0));
-                let e = ui.add(egui::TextEdit::singleline(&mut pm.new_column).hint_text("New column").desired_width(100.0));
-                let go = ui.add_enabled(!pm.new_column.trim().is_empty(), egui::Button::new("Add Column")).clicked() || (e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !pm.new_column.trim().is_empty());
-                if go {
-                    add_column = Some(std::mem::take(&mut pm.new_column));
+        let mut close = false;
+        let shown = Popup { id: "pm_table", title: "Parameter Table Editor", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut pm.filter).hint_text("Filter").desired_width(120.0));
+                    let e = ui.add(egui::TextEdit::singleline(&mut pm.new_column).hint_text("New column").desired_width(100.0));
+                    let go = ui.add_enabled(!pm.new_column.trim().is_empty(), egui::Button::new("Add Column")).clicked() || (take_enter(ui, &e) && !pm.new_column.trim().is_empty());
+                    if go {
+                        add_column = Some(std::mem::take(&mut pm.new_column));
+                    }
+                });
+                if let Some(e) = table["error"].as_str() {
+                    ui.colored_label(Color32::LIGHT_RED, e);
+                }
+                if pm.selected_only && pm.selection.is_empty() {
+                    ui.weak("Nothing was selected when the manager opened: close it, select parts, and open it again.");
                 }
                 ui.separator();
-                revert = ui.add_enabled(!pm.pending.is_empty(), egui::Button::new("Revert")).on_hover_text("Throw away the edits not yet accepted").clicked();
-                accept = ui.add_enabled(!pm.pending.is_empty(), egui::Button::new(format!("Accept Changes ({})", pm.pending.len()))).on_hover_text("Review the change order, then apply it in one step").clicked();
-                ui.weak(format!("{} objects, {} columns. Double-click a designator to cross probe.", rows.len(), columns.len()));
-            });
-            if let Some(e) = table["error"].as_str() {
-                ui.colored_label(Color32::LIGHT_RED, e);
-            }
-            if pm.selected_only && pm.selection.is_empty() {
-                ui.weak("Nothing was selected when the manager opened: close it, select parts, and open it again.");
-            }
-            ui.separator();
-            if let Some(order) = &pm.review {
-                ui.strong("Change Order");
-                egui::ScrollArea::vertical().max_height(ui.available_height() - 40.0).show(ui, |ui| {
-                    egui::Grid::new("pm_review").striped(true).num_columns(4).show(ui, |ui| {
-                        for h in ["Object", "Parameter", "Old", "New"] {
-                            ui.strong(h);
-                        }
-                        ui.end_row();
-                        for c in order {
-                            ui.label(&c.designator);
-                            ui.label(&c.name);
-                            ui.label(&c.from);
-                            ui.label(RichText::new(&c.to).strong());
+                if let Some(order) = &pm.review {
+                    ui.strong("Change Order");
+                    egui::ScrollArea::vertical().max_height(ui.available_height()).show(ui, |ui| {
+                        egui::Grid::new("pm_review").striped(true).num_columns(4).show(ui, |ui| {
+                            for h in ["Object", "Parameter", "Old", "New"] {
+                                ui.strong(h);
+                            }
                             ui.end_row();
-                        }
+                            for c in order {
+                                ui.label(&c.designator);
+                                ui.label(&c.name);
+                                ui.label(&c.from);
+                                ui.label(RichText::new(&c.to).strong());
+                                ui.end_row();
+                            }
+                        });
                     });
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Execute").clicked() {
-                        let changes: Vec<Value> = order.iter().map(|c| json!({"sheet": c.sheet, "id": c.id, "name": c.name, "value": c.to})).collect();
-                        column_op = Some(Action::Execute(json!(changes)));
-                    }
-                    if ui.button("Back").clicked() {
-                        column_op = Some(Action::Back);
-                    }
-                });
-                return;
-            }
-            let heads: Vec<&str> = std::iter::once("Designator").chain(columns.iter().map(String::as_str)).collect();
-            // The header stays put; only the rows in view are built.
-            // Only the columns in the horizontal view are built (the Designator always is); the
-            // ones off to either side are a blank gap of the same width.
-            let (cw, sp) = (120.0, ui.spacing().item_spacing.x);
-            let n = columns.len();
-            egui::ScrollArea::horizontal().auto_shrink([false, false]).show_viewport(ui, |ui, view| {
-                let lo = (((view.min.x - 90.0 - sp) / (cw + sp)).floor().max(0.0) as usize).min(n);
-                let hi = (((view.max.x - 90.0 - sp) / (cw + sp)).ceil().max(0.0) as usize + 1).clamp(lo, n);
-                let gap = |ui: &mut egui::Ui, k: usize| {
-                    if k > 0 {
-                        ui.add_space(k as f32 * (cw + sp) - sp);
-                    }
-                };
-                ui.horizontal(|ui| {
-                    for (c, h) in heads.iter().enumerate() {
-                        if c > 0 && !(lo + 1..=hi).contains(&c) {
-                            continue;
+                    return;
+                }
+                let heads: Vec<&str> = std::iter::once("Designator").chain(columns.iter().map(String::as_str)).collect();
+                // The header stays put; only the rows in view are built.
+                // Only the columns in the horizontal view are built (the Designator always is); the
+                // ones off to either side are a blank gap of the same width.
+                let (cw, sp) = (120.0, ui.spacing().item_spacing.x);
+                let n = columns.len();
+                egui::ScrollArea::horizontal().auto_shrink([false, false]).show_viewport(ui, |ui, view| {
+                    let lo = (((view.min.x - 90.0 - sp) / (cw + sp)).floor().max(0.0) as usize).min(n);
+                    let hi = (((view.max.x - 90.0 - sp) / (cw + sp)).ceil().max(0.0) as usize + 1).clamp(lo, n);
+                    let gap = |ui: &mut egui::Ui, k: usize| {
+                        if k > 0 {
+                            ui.add_space(k as f32 * (cw + sp) - sp);
                         }
-                        if c == lo + 1 {
-                            gap(ui, lo);
-                        }
-                        let arrow = match pm.sort {
-                            Some((s, up)) if s == c => if up { " ^" } else { " v" },
-                            _ => "",
-                        };
-                        let r = ui.add_sized([if c == 0 { 90.0 } else { 120.0 }, ui.spacing().interact_size.y], egui::Button::new(RichText::new(format!("{h}{arrow}")).strong()).frame(false).sense(if c > 0 { egui::Sense::click_and_drag() } else { egui::Sense::click() }));
-                        if c > 0 {
-                            r.dnd_set_drag_payload(h.to_string());
-                            if let Some(from) = r.dnd_release_payload::<String>() {
-                                column_op = Some(Action::Drop((*from).clone(), h.to_string()));
-                            }
-                        }
-                        if r.clicked() {
-                            pm.sort = match pm.sort {
-                                Some((s, true)) if s == c => Some((c, false)),
-                                Some((s, false)) if s == c => None,
-                                _ => Some((c, true)),
-                            };
-                        }
-                        if c > 0 {
-                            r.context_menu(|ui| {
-                                let (old, typed) = pm.rename.get_or_insert_with(|| (h.to_string(), h.to_string()));
-                                if old != h {
-                                    *old = h.to_string();
-                                    *typed = h.to_string();
-                                }
-                                if !coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(h)) {
-                                    ui.horizontal(|ui| {
-                                        let e = ui.add(egui::TextEdit::singleline(typed).desired_width(110.0));
-                                        if (ui.button("Rename Column").clicked() || (e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) && typed.trim() != *h {
-                                            column_op = Some(Action::Rename(h.to_string(), typed.trim().to_string()));
-                                            ui.close();
-                                        }
-                                    });
-                                    if ui.button("Remove Column").clicked() {
-                                        column_op = Some(Action::Remove(h.to_string()));
-                                        ui.close();
-                                    }
-                                }
-                                if ui.add_enabled(c > 1, egui::Button::new("Move Left")).clicked() {
-                                    column_op = Some(Action::Move(h.to_string(), -1));
-                                    ui.close();
-                                }
-                                if ui.add_enabled(c < columns.len(), egui::Button::new("Move Right")).clicked() {
-                                    column_op = Some(Action::Move(h.to_string(), 1));
-                                    ui.close();
-                                }
-                            });
-                        }
-                    }
-                    if hi == lo {
-                        gap(ui, lo);
-                    }
-                    gap(ui, n - hi);
-                });
-                let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
-                    for r in &rows[range] {
-                      ui.horizontal(|ui| {
-                        let (sheet, id) = (r["sheet"].as_u64().unwrap_or(0) as usize, r["id"].as_u64().unwrap_or(0));
-                        let readonly = r["readonly"].as_bool().unwrap_or(false);
-                        let key = (sheet, id, "Designator".to_string());
-                        let designator = r["designator"].as_str().unwrap_or("");
-                        let mut cells: Vec<(String, String, bool)> = vec![("Designator".into(), pm.pending.get(&key).cloned().unwrap_or_else(|| designator.to_string()), designator.starts_with('~'))];
-                        for c in &columns[lo..hi] {
-                            cells.push((c.clone(), pm.pending.get(&(sheet, id, c.clone())).cloned().unwrap_or_else(|| cell_now(r, c)), false));
-                        }
-                        let count = cells.len();
-                        for (k, (name, mut text, _)) in cells.into_iter().enumerate() {
-                            let i = if k == 0 { 0 } else { lo + k };
-                            if k == 1 {
-                                gap(ui, lo);
-                            }
-                            let now = if i == 0 { designator.to_string() } else { cell_now(r, &name) };
-                            let edited = pm.pending.contains_key(&(sheet, id, name.clone()));
-                            if readonly {
-                                let resp = ui.add_sized([if i == 0 { 90.0 } else { 120.0 }, ui.spacing().interact_size.y], egui::Label::new(RichText::new(&text).weak()).sense(egui::Sense::click()));
-                                if i == 0 && resp.double_clicked() {
-                                    cross = Some((sheet, id));
-                                }
+                    };
+                    ui.horizontal(|ui| {
+                        for (c, h) in heads.iter().enumerate() {
+                            if c > 0 && !(lo + 1..=hi).contains(&c) {
                                 continue;
                             }
-                            if edited {
-                                ui.visuals_mut().override_text_color = Some(Color32::from_rgb(255, 200, 80));
+                            if c == lo + 1 {
+                                gap(ui, lo);
                             }
-                            let w = if i == 0 { 90.0 } else { 120.0 };
-                            let resp = ui.add_sized([w, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut text).id_salt((sheet, id, i)));
-                            ui.visuals_mut().override_text_color = None;
-                            if resp.changed() {
-                                let k = (sheet, id, name.clone());
-                                if text == now {
-                                    pm.pending.remove(&k);
-                                } else {
-                                    pm.pending.insert(k, text.clone());
+                            let arrow = match pm.sort {
+                                Some((s, up)) if s == c => if up { " ^" } else { " v" },
+                                _ => "",
+                            };
+                            let r = ui.add_sized([if c == 0 { 90.0 } else { 120.0 }, ui.spacing().interact_size.y], egui::Button::new(RichText::new(format!("{h}{arrow}")).strong()).frame(false).sense(if c > 0 { egui::Sense::click_and_drag() } else { egui::Sense::click() }));
+                            if c > 0 {
+                                r.dnd_set_drag_payload(h.to_string());
+                                if let Some(from) = r.dnd_release_payload::<String>() {
+                                    column_op = Some(Action::Drop((*from).clone(), h.to_string()));
                                 }
                             }
-                            if i == 0 && resp.double_clicked() {
-                                cross = Some((sheet, id));
+                            if r.clicked() {
+                                pm.sort = match pm.sort {
+                                    Some((s, true)) if s == c => Some((c, false)),
+                                    Some((s, false)) if s == c => None,
+                                    _ => Some((c, true)),
+                                };
+                            }
+                            if c > 0 {
+                                r.context_menu(|ui| {
+                                    let (old, typed) = pm.rename.get_or_insert_with(|| (h.to_string(), h.to_string()));
+                                    if old != h {
+                                        *old = h.to_string();
+                                        *typed = h.to_string();
+                                    }
+                                    if !coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(h)) {
+                                        ui.horizontal(|ui| {
+                                            let e = ui.add(egui::TextEdit::singleline(typed).desired_width(110.0));
+                                            if (ui.button("Rename Column").clicked() || take_enter(ui, &e)) && typed.trim() != *h {
+                                                column_op = Some(Action::Rename(h.to_string(), typed.trim().to_string()));
+                                                ui.close();
+                                            }
+                                        });
+                                        if ui.button("Remove Column").clicked() {
+                                            column_op = Some(Action::Remove(h.to_string()));
+                                            ui.close();
+                                        }
+                                    }
+                                    if ui.add_enabled(c > 1, egui::Button::new("Move Left")).clicked() {
+                                        column_op = Some(Action::Move(h.to_string(), -1));
+                                        ui.close();
+                                    }
+                                    if ui.add_enabled(c < columns.len(), egui::Button::new("Move Right")).clicked() {
+                                        column_op = Some(Action::Move(h.to_string(), 1));
+                                        ui.close();
+                                    }
+                                });
                             }
                         }
-                        if count == 1 {
+                        if hi == lo {
                             gap(ui, lo);
                         }
                         gap(ui, n - hi);
-                      });
-                    }
+                    });
+                    let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
+                        for r in &rows[range] {
+                          ui.horizontal(|ui| {
+                            let (sheet, id) = (r["sheet"].as_u64().unwrap_or(0) as usize, r["id"].as_u64().unwrap_or(0));
+                            let readonly = r["readonly"].as_bool().unwrap_or(false);
+                            let key = (sheet, id, "Designator".to_string());
+                            let designator = r["designator"].as_str().unwrap_or("");
+                            let mut cells: Vec<(String, String, bool)> = vec![("Designator".into(), pm.pending.get(&key).cloned().unwrap_or_else(|| designator.to_string()), designator.starts_with('~'))];
+                            for c in &columns[lo..hi] {
+                                cells.push((c.clone(), pm.pending.get(&(sheet, id, c.clone())).cloned().unwrap_or_else(|| cell_now(r, c)), false));
+                            }
+                            let count = cells.len();
+                            for (k, (name, mut text, _)) in cells.into_iter().enumerate() {
+                                let i = if k == 0 { 0 } else { lo + k };
+                                if k == 1 {
+                                    gap(ui, lo);
+                                }
+                                let now = if i == 0 { designator.to_string() } else { cell_now(r, &name) };
+                                let edited = pm.pending.contains_key(&(sheet, id, name.clone()));
+                                if readonly {
+                                    let resp = ui.add_sized([if i == 0 { 90.0 } else { 120.0 }, ui.spacing().interact_size.y], egui::Label::new(RichText::new(&text).weak()).sense(egui::Sense::click()));
+                                    if i == 0 && resp.double_clicked() {
+                                        cross = Some((sheet, id));
+                                    }
+                                    continue;
+                                }
+                                if edited {
+                                    ui.visuals_mut().override_text_color = Some(Color32::from_rgb(255, 200, 80));
+                                }
+                                let w = if i == 0 { 90.0 } else { 120.0 };
+                                let resp = ui.add_sized([w, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut text).id_salt((sheet, id, i)));
+                                ui.visuals_mut().override_text_color = None;
+                                if resp.changed() {
+                                    let k = (sheet, id, name.clone());
+                                    if text == now {
+                                        pm.pending.remove(&k);
+                                    } else {
+                                        pm.pending.insert(k, text.clone());
+                                    }
+                                }
+                                if i == 0 && resp.double_clicked() {
+                                    cross = Some((sheet, id));
+                                }
+                            }
+                            if count == 1 {
+                                gap(ui, lo);
+                            }
+                            gap(ui, n - hi);
+                          });
+                        }
+                    });
                 });
-            });
+            }
+            Part::Buttons => {
+                let Some(order) = &pm.review else {
+                    accept |= main_button(ui, &format!("Accept Changes ({})", pm.pending.len()), !pm.pending.is_empty()).on_hover_text("Review the change order, then apply it in one step").clicked();
+                    close |= button(ui, "Close").clicked();
+                    revert |= button_when(ui, "Revert", !pm.pending.is_empty()).on_hover_text("Throw away the edits not yet accepted").clicked();
+                    return;
+                };
+                if main_button(ui, "Execute", true).clicked() {
+                    let changes: Vec<Value> = order.iter().map(|c| json!({"sheet": c.sheet, "id": c.id, "name": c.name, "value": c.to})).collect();
+                    column_op = Some(Action::Execute(json!(changes)));
+                }
+                if button(ui, "Back").clicked() {
+                    column_op = Some(Action::Back);
+                }
+            }
+            Part::Status => {
+                ui.add(egui::Label::new(format!("{} objects, {} columns. Double-click a designator to cross probe.", rows.len(), columns.len())).truncate());
+            }
         });
+        // Enter ends a cell here; only a click starts or runs the change order.
+        *open = !shown.close && !close;
         if revert {
             pm.pending.clear();
         }

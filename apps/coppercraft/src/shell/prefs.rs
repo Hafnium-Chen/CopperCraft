@@ -13,6 +13,7 @@ pub use schematic::{Show, break_gap, break_show, reset_designators};
 #[cfg(test)]
 pub use schematic::{Cut, set_break_wire, set_reset_designators};
 
+use super::dialog::{Part, Popup, Size, button, button_when, main_button, problem};
 use super::presets::{self, Preset};
 use super::Shell;
 use coppercraft_keymap::{Binding, Context, Keymap, Stroke, When};
@@ -518,7 +519,7 @@ impl Shell {
         self.prefs_ui.draft.is_some() && self.prefs_ui.cap.is_some()
     }
 
-    fn prefs_apply(&mut self, p: Prefs) {
+    fn prefs_apply(&mut self, p: &Prefs) {
         if p.keymap != get().keymap || self.prefs_ui.map_dirty {
             let map = match self.prefs_ui.map.take() {
                 Some((pr, m)) if pr == p.keymap => m,
@@ -538,7 +539,7 @@ impl Shell {
         if let Err(e) = self.session.run("preferences.device_sheets", json!({"folders": p.device_sheets})) {
             self.messages.push(e.to_string());
         }
-        self.prefs_ui.error = store(&p).err();
+        self.prefs_ui.error = store(p).err();
     }
 
     pub(super) fn prefs_dialog(&mut self, ctx: &egui::Context) {
@@ -550,16 +551,10 @@ impl Shell {
         }
         let Some(mut p) = self.prefs_ui.draft.take() else { return };
         let t = solidcraft_theme::Tokens::get();
-        let (mut ok, mut cancel, mut apply, mut open) = (false, false, false, true);
-        let bounds = ctx.content_rect();
-        let size = super::dialog::Size::Large;
-        let max_height = (bounds.height() - 48.0).max(1.0);
-        super::dialog::window(ctx, "Preferences", size)
-            .id(egui::Id::new(PREFERENCES_WINDOW))
-            .with(|w| w.min_height((size.of(ctx).y * 0.5).min(max_height)).max_height(max_height))
-            .open(&mut open)
-            .show(ctx, |ui| {
-                let body_height = (ui.available_height() - 42.0).max(1.0);
+        let (mut ok, mut cancel, mut apply) = (false, false, false);
+        let shown = Popup { id: PREFERENCES_WINDOW, title: "Preferences", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                let body_height = ui.available_height().max(1.0);
                 let category_width = 200.0_f32.min(ui.available_width() * 0.32);
                 ui.horizontal_top(|ui| {
                     egui::Frame::NONE.fill(t.file_surface).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
@@ -589,26 +584,28 @@ impl Shell {
                         .auto_shrink([false, false])
                         .show(ui, |ui| ui.vertical(|ui| self.prefs_page(ui, &mut p)));
                 });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Set To Defaults").on_hover_text("Defaults for this dialog; nothing is used until OK or Apply").clicked() {
-                        p = Prefs::default();
-                    }
-                    if let Some(e) = &self.prefs_ui.error {
-                        ui.label(RichText::new(e).color(solidcraft_theme::Tokens::get().error));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        apply |= ui.add_enabled(p != get() || self.prefs_ui.map_dirty, egui::Button::new("Apply")).clicked();
-                        cancel |= ui.button("Cancel").clicked();
-                        ok |= ui.add(egui::Button::new(RichText::new("OK").strong()).fill(t.accent)).clicked();
-                    });
-                });
-            });
+            }
+            Part::Buttons => {
+                ok |= main_button(ui, "OK", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+                apply |= button_when(ui, "Apply", p != get() || self.prefs_ui.map_dirty).clicked();
+                if button(ui, "Set To Defaults").on_hover_text("Defaults for this dialog; nothing is used until OK or Apply").clicked() {
+                    p = Prefs::default();
+                }
+            }
+            Part::Status => {
+                if let Some(e) = &self.prefs_ui.error {
+                    problem(ui, e);
+                }
+            }
+        });
+        ok |= shown.enter;
+        cancel |= shown.close;
         if ok || apply {
-            self.prefs_apply(p.clone());
+            self.prefs_apply(&p);
             solidcraft_theme::apply(ctx);
         }
-        if !(cancel || !open || (ok && self.prefs_ui.error.is_none())) {
+        if !(cancel || (ok && self.prefs_ui.error.is_none())) {
             self.prefs_ui.draft = Some(p);
         }
     }
@@ -954,6 +951,8 @@ impl Shell {
                 cap.strokes.push(s);
             }
         }
+        // They are being recorded: Enter and Esc must not also answer the window.
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { pressed: true, .. })));
         let t = solidcraft_theme::Tokens::get();
         let map = &self.prefs_ui.map.as_ref().expect("loaded").1;
         let title = self.label_of(&cap.command).unwrap_or_else(|| super::keys::humanize(&cap.command));
@@ -1038,7 +1037,7 @@ mod tests {
                     let mut output = ctx.run_ui(input, |ui| shell.prefs_dialog(ui.ctx()));
                     output.textures_delta.clear();
                 }
-                let rect = ctx.memory(|memory| memory.area_rect(egui::Id::new(PREFERENCES_WINDOW))).unwrap();
+                let rect = ctx.memory(|memory| memory.area_rect(egui::Id::unique(("popup", PREFERENCES_WINDOW)))).unwrap();
                 assert!(bounds.expand(1.0).contains_rect(rect), "{page}: {rect:?} outside {bounds:?}");
             }
         }
