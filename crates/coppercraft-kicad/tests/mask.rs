@@ -222,7 +222,7 @@ fn a_board_without_rules_gets_the_openings_of_our_gerbers() {
 /// be given for it in a part on the top and in one on the bottom.
 type Holed = ([f64; 3], bool, &'static [u8], &'static [&'static str], &'static [&'static str]);
 const HOLED: [Holed; 7] = [
-    ([3.0, 3.0, 3.0], false, &[], &[], &[]),
+    ([3.0, 3.0, 3.0], false, &[], &["*.Cu"], &["*.Cu"]),
     ([3.0, 3.0, 5.0], false, &[], &["B.Cu"], &["F.Cu"]),
     ([5.0, 3.0, 3.0], false, &[], &["F.Cu"], &["B.Cu"]),
     ([3.0, 5.0, 3.0], false, &[], &["In1.Cu", "In2.Cu"], &["In1.Cu", "In2.Cu"]),
@@ -263,5 +263,6 @@ fn a_pad_has_copper_on_the_layers_and_of_the_sizes_our_gerbers_have() {
     }
     if let Some(cli) = kicad_cli() {
         plots_the_same(&cli, &p, ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"], [12, 6, 9, 12]);
+        plots_the_same(&cli, &p, OPENINGS, [21, 21, 0, 0]);
     }
 }

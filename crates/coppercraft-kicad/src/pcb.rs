@@ -8,7 +8,7 @@ use coppercraft_model::geom::{Arc, Coord, Placement, Point};
 use crate::models::Written;
 use coppercraft_model::expansion::{Expansions, MASK_GROWTH, PASTE_GROWTH};
 use coppercraft_model::param;
-use coppercraft_shapes::{Copper, PadOn, Place};
+use coppercraft_shapes::{Copper, PadOn, Place, slot_length};
 use coppercraft_model::pcb::{
     Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via,
 };
@@ -83,7 +83,7 @@ fn pad_layers(lm: &LayerMap, pad: &Pad, flip: bool, copper: Vec<String>) -> (&'s
             (true, false) => Some("B.Mask"),
             (true, true) => None,
         };
-        let copper = if bare && copper.len() < lm.copper.len() { copper } else { vec!["*.Cu".into()] };
+        let copper = if bare && (1..lm.copper.len()).contains(&copper.len()) { copper } else { vec!["*.Cu".into()] };
         (if bare { "np_thru_hole" } else { "thru_hole" }, copper.into_iter().chain(mask.map(String::from)).collect())
     } else {
         let on = lm.name(pad.layer, flip);
@@ -121,12 +121,17 @@ fn pad_shape(pad: &Pad, shape: PadShape, size: Point) -> (&'static str, Node, Ve
     (name, node("size").num(w).num(h), corners)
 }
 
-/// A pad, its shape `removed` from those layers.
+/// A pad, its shape `removed` from those layers. A bare hole is written as KiCad's own are, a round
+/// pad of its size on every layer: it gets no copper from KiCad, but does get its mask opening.
 fn pad_node(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, pad: &Pad, item_net: Option<NetId>, seed: &str, removed: &[Layer]) -> Node {
     let stack = Copper(lm.copper.iter().map(|c| c.0).collect());
     let mut on: Vec<PadOn> = stack.pad(pad, Place::at(frame.place)).collect();
     on.sort_by_key(|o| o.at);
-    let copper = on.iter().filter(|o| stack.has_pad(pad, o, removed)).map(|o| lm.copper[o.at].1.clone()).collect();
+    let copper: Vec<_> = on.iter().filter(|o| stack.has_pad(pad, o, removed)).map(|o| lm.copper[o.at].1.clone()).collect();
+    let bare = pad.hole.as_ref().filter(|h| !h.plated && copper.is_empty()).map(|h| (PadShape::Round, Point { x: slot_length(h), y: h.diameter }));
+    if let Some((shape, size)) = bare {
+        on.iter_mut().for_each(|o| (o.shape, o.size) = (shape, size));
+    }
     let (kind, layers) = pad_layers(lm, pad, frame.flip, copper);
     let looks = |o: &PadOn| (o.shape, o.size);
     let front = if kind == "smd" { (pad.shape, pad.size) } else { looks(&on[0]) };
