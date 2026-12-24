@@ -472,7 +472,7 @@ impl Shell {
         // The panel body already sits in a scroll area of unbounded height: keep this one to the
         // visible part of the panel, or its stick-to-bottom fights the outer scroll (blank space
         // above the last lines, text drawn over Clear).
-        let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0 - strip).max(60.0);
+        let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0 - strip - super::panel_parts::SOON).max(60.0);
         let mut probe: Option<(usize, Point)> = None;
         let mut probe_sheet: Option<(coppercraft_model::Id, Point)> = None;
         let mut waive: Option<(coppercraft_model::Id, Point, Option<String>)> = None;

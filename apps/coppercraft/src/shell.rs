@@ -11,6 +11,7 @@ mod component_mgmt;
 mod stack_doc;
 mod back_annotate;
 mod board_open;
+mod board_panel;
 mod project_open;
 mod param_manager;
 mod autopanel;
@@ -49,6 +50,7 @@ mod wire_grips;
 mod sheet_frame;
 mod sheet_panel;
 mod prop_rows;
+mod props;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
@@ -56,6 +58,8 @@ pub(crate) mod dialog;
 mod popout;
 mod net_pick;
 mod panel_fields;
+mod panel_parts;
+mod panel_rows;
 mod pause;
 mod boardtools;
 mod pair_tools;
@@ -794,7 +798,7 @@ impl Shell {
             "app.exit" => self.guard(recovery::After::Window),
             // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
             "edit.clear_filter" => {
-                self.pn.sch_mask = None;
+                self.pn.unmask();
                 self.set_net_hl(None);
                 let _ = self.session.run("edit.select", serde_json::json!({"items": []}));
             }
@@ -874,7 +878,19 @@ impl Shell {
             self.sheet_panel(ui);
             return;
         }
-        ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
+        let schematic = doc.kind == DocKind::Schematic;
+        // Change stays in hand while what it picked is edited.
+        let changing = self.st.tool.is_some() && self.change_picked();
+        if self.tool == tools::Tool::Select && (self.st.tool.is_none() || changing) {
+            if changing {
+                self.sch_tool_props(ui);
+            }
+            if !self.selection_props(ui) && schematic {
+                self.sheet_panel(ui);
+            }
+            return;
+        }
+        ui.label(if schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
             ui.label("Units");
             ui.label(if self.units_mm { "mm" } else { "mils" });
@@ -897,11 +913,7 @@ impl Shell {
             }
         });
         ui.add_space(8.0);
-        if !self.tool_active() && self.st.tool.is_none() && (self.pn_sheet_entry_props(ui) || self.pn_part_text_props(ui)) {
-            return;
-        }
-        if !self.sch_tool_props(ui) && !self.pn_object_props(ui) {
-            self.pn_component_props(ui);
+        if !self.sch_tool_props(ui) && !self.pn_place_props(ui) {
             self.tool_properties(ui);
         }
     }
@@ -1021,8 +1033,8 @@ impl Shell {
                     view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                     sch_snap::draw_guides(&p, &xf, rect, sheet);
-                    if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
-                        view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
+                    if let Some((ids, veil)) = self.pn.sch_masked(doc.index) {
+                        view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids, veil);
                     }
                     view::sheet_glow(&p, &xf, &self.sheet_cache, sheet, &nav_lit, Color32::from_rgba_unmultiplied(0xFF, 0x9A, 0x00, 110), 3.0);
                 }
@@ -1044,7 +1056,12 @@ impl Shell {
                         sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
                     }
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
-                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, net_pick::hover_net(doc.index, board).or(self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)));
+                    // A net under the pointer while one is being picked only dims the others, so they can still be found.
+                    let lit = match net_pick::hover_net(doc.index, board) {
+                        Some(net) => Some(net).into(),
+                        None => self.pn.lit(doc.index, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)),
+                    };
+                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
                     if self.pn.show.rats {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
                     }
@@ -1092,72 +1109,96 @@ impl Shell {
             ("pcb", &self.ui.pcb_bar)
         };
         let (keys, context) = (&self.keys, self.context());
-        let groups = bar.iter().filter(|group| group.children.len() > 1).count();
-        let width = bar.len() as f32 * 29.0 + groups as f32 * 15.0 + 3.0;
+        // Over the part of the document no panel covers, on more rows when that is narrow.
+        let free = docking::bar_area(canvas);
+        let (rows, width) = bar_rows(bar, free.width() - 10.0);
         egui::Area::new(egui::Id::unique(("active_bar", name)))
-            .fixed_pos(pos2(canvas.center().x - width / 2.0, canvas.top() + 6.0))
+            .fixed_pos(pos2(free.center().x - width / 2.0, free.top() + 6.0))
+            .constrain(false)
             .fade_in(false)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        for group in bar {
-                            let tools: Vec<&outline::Node> = if group.children.is_empty() { vec![group] } else { group.children.iter().filter(|n| !n.separator).collect() };
-                            let Some(first) = tools.first() else { continue };
-                            let saved_id = ui.id().with(("primary_tool", &group.label));
-                            let saved = ui.data(|data| data.get_temp::<String>(saved_id));
-                            let primary = tools.iter().find(|tool| saved.is_some() && tool.command == saved).unwrap_or(first);
-                            let cmd = primary.command.clone().unwrap_or_default();
-                            let built = soon::is_built(&cmd);
-                            let r = icons::button(ui, primary.attr("icon").unwrap_or("box"), 26.0);
-                            if !built {
-                                // A dot marks a group whose tool is not built yet.
-                                ui.painter().circle_filled(r.rect.right_top() + vec2(-4.0, 4.0), 2.5, solidcraft_theme::Tokens::get().accent);
-                            }
-                            let tip = format!("{}{}", primary.label, if built { "" } else { " (Soon)" });
-                            let r = r.on_hover_text(tip);
-                            if tools.len() < 2 {
-                                if r.clicked() {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let bar_id = ui.scope_id();
+                    for row in rows {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            for group in row {
+                                let tools: Vec<&outline::Node> = if group.children.is_empty() { vec![group] } else { group.children.iter().filter(|n| !n.separator).collect() };
+                                let Some(first) = tools.first() else { continue };
+                                let saved_id = bar_id.with(("primary_tool", &group.label));
+                                let saved = ui.data(|data| data.get_temp::<String>(saved_id));
+                                let primary = tools.iter().find(|tool| saved.is_some() && tool.command == saved).unwrap_or(first);
+                                let cmd = primary.command.clone().unwrap_or_default();
+                                let built = soon::is_built(&cmd);
+                                let r = icons::button(ui, primary.attr("icon").unwrap_or("box"), 26.0);
+                                if !built {
+                                    // A dot marks a group whose tool is not built yet.
+                                    ui.painter().circle_filled(r.rect.right_top() + vec2(-4.0, 4.0), 2.5, solidcraft_theme::Tokens::get().accent);
+                                }
+                                let tip = format!("{}{}", primary.label, if built { "" } else { " (Soon)" });
+                                let r = r.on_hover_text(tip);
+                                if tools.len() < 2 {
+                                    if r.clicked() {
+                                        chosen = Some(cmd);
+                                    }
+                                    continue;
+                                }
+                                let (held, just_held) = active_bar_hold(ui, &r);
+                                if r.clicked() && !held {
                                     chosen = Some(cmd);
                                 }
-                                continue;
-                            }
-                            let (held, just_held) = active_bar_hold(ui, &r);
-                            if r.clicked() && !held {
-                                chosen = Some(cmd);
-                            }
-                            let arrow = icons::chevron_button(ui).on_hover_text(format!("{} tools", group.label));
-                            let open = if r.secondary_clicked() || just_held {
-                                Some(egui::SetOpenCommand::Bool(true))
-                            } else if arrow.clicked() {
-                                Some(egui::SetOpenCommand::Toggle)
-                            } else {
-                                None
-                            };
-                            let close = if held { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClickOutside };
-                            egui::Popup::menu(&arrow).open_memory(open).close_behavior(close).show(|ui| {
-                                soon_heading(ui, &group.label);
-                                for t in &tools {
-                                    let c = t.command.as_deref().unwrap_or_default();
-                                    let ready = soon::is_built(c);
-                                    if soon::menu_row(ui, 240.0, t.attr("icon"), &t.label, None, keys.shortcut(c, context).as_deref(), ready).clicked() {
-                                        if ready {
-                                            ui.data_mut(|data| data.insert_temp(saved_id, c.to_string()));
+                                let arrow = icons::chevron_button(ui).on_hover_text(format!("{} tools", group.label));
+                                let open = if r.secondary_clicked() || just_held {
+                                    Some(egui::SetOpenCommand::Bool(true))
+                                } else if arrow.clicked() {
+                                    Some(egui::SetOpenCommand::Toggle)
+                                } else {
+                                    None
+                                };
+                                let close = if held { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClickOutside };
+                                egui::Popup::menu(&arrow).open_memory(open).close_behavior(close).show(|ui| {
+                                    soon_heading(ui, &group.label);
+                                    for t in &tools {
+                                        let c = t.command.as_deref().unwrap_or_default();
+                                        let ready = soon::is_built(c);
+                                        if soon::menu_row(ui, 240.0, t.attr("icon"), &t.label, None, keys.shortcut(c, context).as_deref(), ready).clicked() {
+                                            if ready {
+                                                ui.data_mut(|data| data.insert_temp(saved_id, c.to_string()));
+                                            }
+                                            chosen = Some(c.to_string());
+                                            ui.close();
                                         }
-                                        chosen = Some(c.to_string());
-                                        ui.close();
                                     }
-                                }
-                            });
-                        }
-                    });
+                                });
+                            }
+                        });
+                    }
                 });
             });
         if let Some(c) = chosen {
             self.dispatch(&c);
         }
     }
+}
+
+/// The Active Bar's groups in rows no wider than `room`, and how wide the bar then is. A tool
+/// takes 29 with its gap; the arrow of a group with more tools takes 15.
+fn bar_rows(bar: &[outline::Node], room: f32) -> (Vec<Vec<&outline::Node>>, f32) {
+    const EDGES: f32 = 5.0;
+    let (mut rows, mut width, mut widest) = (vec![Vec::new()], EDGES, 0.0f32);
+    for group in bar.iter().filter(|n| !n.separator) {
+        let w = if group.children.iter().filter(|n| !n.separator).count() < 2 { 29.0 } else { 44.0 };
+        if width + w > room && width > EDGES {
+            rows.push(Vec::new());
+            width = EDGES;
+        }
+        width += w;
+        widest = widest.max(width);
+        rows.last_mut().unwrap().push(group);
+    }
+    (rows, widest)
 }
 
 /// Open the group once after a hold. The subsequent release belongs to the popup,
@@ -1311,6 +1352,11 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
 }
 
 impl eframe::App for Shell {
+    /// An automated run leaves nothing behind for the next one.
+    fn persist_egui_memory(&self) -> bool {
+        !crate::splash::headless()
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         native_menu::note_cmd_w(&raw.events);
         self.dock_raw_input(raw);
@@ -1474,8 +1520,8 @@ mod sheet_cache_tests {
         };
         let (a, b) = (project("R1", "NETA"), project("C7", "NETB"));
         let mut shell = Shell::new(&egui::Context::default(), None);
-        let mut check = |shell: &mut Shell, des: &str, net: &str, not: &str| {
-            let (rows, nav) = (shell.variant_rows().to_string(), shell.pn_nav(0).unwrap().to_string());
+        let check = |shell: &mut Shell, des: &str, net: &str, not: &str| {
+            let (rows, nav) = (shell.variant_rows().to_string(), format!("{:?}", shell.pn_nav(0).unwrap()));
             assert!(rows.contains(des) && !rows.contains(not), "Variant Management: {rows}");
             assert!(nav.contains(des) && !nav.contains(not), "Navigator: {nav}");
             assert_eq!(shell.pour_rows(0)[0].net.as_deref(), Some(net));

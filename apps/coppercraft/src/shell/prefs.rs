@@ -68,6 +68,8 @@ pub struct Prefs {
     /// Folders Device Sheet Symbol looks in (Data Management > Device Sheets), besides the
     /// `Device Sheets` folder beside the project.
     pub device_sheets: Vec<String>,
+    /// The saved queries of the PCB Filter and the SCH Filter.
+    pub favorites: [Vec<String>; 2],
     /// What the Agents panel's agent may do without asking (a `coppercraft_agent::gate::Setting` id).
     pub agent_setting: String,
     /// The builds this copy updates to; None follows the channel it was built for.
@@ -102,6 +104,7 @@ impl Default for Prefs {
             auto_secondary: 1,
             page: Default::default(),
             device_sheets: vec![],
+            favorites: Default::default(),
             agent_setting: "ask".into(),
             update_channel: None,
             sch: Default::default(),
@@ -279,6 +282,13 @@ pub fn set_grid(sheet: bool, nm: Coord) -> Result<(), String> {
     store(&p)
 }
 
+/// Keep `queries` as the favorites of the PCB Filter (`side` 0) or the SCH Filter (1).
+pub fn set_favorites(side: usize, queries: Vec<String>) -> Result<(), String> {
+    let mut p = get();
+    p.favorites[side] = queries;
+    store(&p)
+}
+
 /// A grid as the status bar shows it.
 pub fn grid_label(nm: Coord) -> String {
     SHEET_GRIDS.iter().chain(&BOARD_GRIDS).find(|g| g.0 == nm).map(|g| g.1.replace(' ', "")).unwrap_or_else(|| super::panels::len_text(nm, nm % 25_400 != 0))
@@ -336,6 +346,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         auto_primary: v["auto_increment_primary"].as_i64().unwrap_or(d.auto_primary),
         auto_secondary: v["auto_increment_secondary"].as_i64().unwrap_or(d.auto_secondary),
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
+        favorites: ["pcb_favorite_queries", "sch_favorite_queries"].map(|k| v[k].as_array().map(|a| a.iter().filter_map(|q| q.as_str()).map(str::to_string).collect()).unwrap_or_default()),
         device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         agent_setting: text("agent_setting", d.agent_setting),
         update_channel: v["update_channel"].as_str().and_then(coppercraft_update::Channel::from_id),
@@ -371,6 +382,8 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "auto_increment_secondary": p.auto_secondary,
         "page_setup": p.page,
         "device_sheet_folders": p.device_sheets,
+        "pcb_favorite_queries": p.favorites[0],
+        "sch_favorite_queries": p.favorites[1],
     });
     schematic::write(&p.sch, &mut out);
     out
@@ -1086,6 +1099,7 @@ mod tests {
             auto_secondary: 5,
             page: coppercraft_outjob::SchematicPdfSettings { paper: coppercraft_outjob::Paper::A3, margin_mm: 12.5, ..Default::default() },
             device_sheets: vec!["/tmp/Device Sheets".into()],
+            favorites: [vec!["IsVia".into()], vec!["IsWire".into(), "IsPort".into()]],
             sch: schematic::SchEdit { reset_designators: true, break_length: Cut::Fixed, break_multiple: 7, break_fixed: 25, break_box: Show::Always, break_ends: Show::Never },
         };
         save_to(&f, &p).unwrap();

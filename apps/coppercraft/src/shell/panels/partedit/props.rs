@@ -3,8 +3,8 @@
 //! selected the part itself, or the tool in hand, takes the place of the selection.
 
 use super::super::super::prop_rows::{self as rows, Shown};
-use super::super::super::{fp_choose, panel_fields, soon};
-use super::super::schprops::{Ed, Field, MIXED};
+use super::super::super::fp_choose;
+use super::super::super::props::{coming_soon_rows, field_row, group, pair, pick, plural, soon_count, text};
 use super::*;
 use coppercraft_engine::commands::footprint::is_footprint;
 use coppercraft_parts::{Part, Trust};
@@ -42,7 +42,7 @@ pub(super) fn kind(t: sch::PinType) -> &'static str {
 }
 
 /// What a pin type is called.
-pub(super) fn kind_name(t: sch::PinType) -> &'static str {
+pub(in crate::shell::panels) fn kind_name(t: sch::PinType) -> &'static str {
     KINDS.iter().find(|k| k.1 == kind(t)).map_or("", |k| k.0)
 }
 
@@ -56,72 +56,9 @@ fn about(pin: &sch::Pin) -> String {
     }
 }
 
-/// A label such as "Width (mm)" as the label and the unit its box shows.
-pub(super) fn unit_of(label: &str) -> (&str, &str) {
-    label.split_once(" (").map_or((label, ""), |(l, u)| (l, u.trim_end_matches(')')))
-}
-
-/// A box for `now`. Values that differ show as a hint.
-pub(super) fn text(ui: &mut Ui, id: &str, width: f32, now: &str, unit: &str) -> Option<String> {
-    let (value, hint) = match now {
-        MIXED => ("", "Mixed"),
-        // A pad's mask or paste with no length of its own. Emptying the box goes back to it.
-        "rule" if !unit.is_empty() => ("", "Board rule"),
-        now => (now, ""),
-    };
-    rows::field(ui, id, width, Shown { value, hint, unit })
-}
-
-/// Two boxes on one row, such as X and Y.
-pub(super) fn pair(ui: &mut Ui, (label, tip): (&str, &str), id: &str, boxes: [(&'static str, &str, &str); 2]) -> Option<(&'static str, String)> {
-    rows::row(ui, label, tip, |ui| {
-        let width = (ui.available_width() - 10.0) / 2.0;
-        let mut out = None;
-        for (key, now, unit) in boxes {
-            if let Some(v) = text(ui, &format!("{id}.{key}"), width, now, unit) {
-                out = Some((key, v));
-            }
-        }
-        out
-    })
-}
-
-/// The row of one field, with the value it was given. Lengths come back with their unit.
-pub(super) fn field_row(ui: &mut Ui, id: &str, f: &Field, tip: &str) -> Option<Value> {
-    let mixed = f.now == MIXED;
-    let (label, unit) = unit_of(&f.label);
-    match f.ed {
-        Ed::Check => rows::toggle(ui, label, tip, (!mixed).then_some(f.now == "true")).map(|on| json!(on)),
-        Ed::Pick(choices) => rows::row(ui, label, tip, |ui| pick(ui, choices, &f.now)),
-        _ => rows::row(ui, label, tip, |ui| text(ui, &format!("{id}.{}", f.prop), ui.available_width(), &f.now, unit)).map(|t| json!(if f.ed == Ed::Len { with_unit(&t, false) } else { t })),
-    }
-}
-
-/// A list of (name, JSON literal). `now` is a literal or [`MIXED`].
-pub(super) fn pick(ui: &mut Ui, choices: &[(&str, &str)], now: &str) -> Option<Value> {
-    let mut out = None;
-    rows::dropdown(ui, ui.available_width(), choices.iter().find(|c| c.1 == now).map_or("Mixed", |c| c.0), |ui| {
-        for (name, v) in choices {
-            if ui.selectable_label(*v == now, *name).clicked() && *v != now {
-                out = serde_json::from_str(v).ok();
-            }
-        }
-    });
-    out
-}
-
 /// Which way pins point. `now` is the angle, or None when they differ.
 pub(super) fn points(ui: &mut Ui, now: Option<i64>) -> Option<i64> {
     rows::row(ui, "Points", "Which way the pin points out of the body", |ui| rows::segmented(ui, ui.available_width(), now, &POINTS)).flatten()
-}
-
-/// Rows with a line above when they are a section of the panel, without when they are in a fold.
-fn group(ui: &mut Ui, ruled: bool, add: impl FnOnce(&mut Ui)) {
-    if ruled { rows::section(ui, add) } else { add(ui) }
-}
-
-fn plural(n: usize, one: &str) -> String {
-    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
 impl Shell {
@@ -173,7 +110,6 @@ impl Shell {
     fn pe_folds(&mut self, ui: &mut Ui, part: &Part, symbol: bool, which: &[usize], kind: &str) {
         let id = egui::Id::unique("part-panel-folds");
         let mut open = ui.data(|d| d.get_temp::<[bool; 5]>(id)).unwrap_or_default();
-        let unbuilt: Vec<&str> = panel_fields::kind(kind).into_iter().flat_map(|k| &k.sections).flat_map(|s| &s.1).filter(|f| !f.1).map(|f| f.0.as_str()).collect();
         let dim = Tokens::get().text_dim;
         let alone = is_footprint(&part.id);
         for &i in which {
@@ -187,9 +123,9 @@ impl Shell {
                 MORE => ("More details", coppercraft_model::param(&part.params, "Value").unwrap_or_default().to_string(), dim),
                 USED => ("Where it is used", String::new(), dim),
                 GRID => ("Grid", grid_text(symbol).into(), dim),
-                _ => ("Coming soon", unbuilt.len().to_string(), dim),
+                _ => ("Coming soon", soon_count(kind).to_string(), dim),
             };
-            if rows::fold_in(ui, title, (&summary, colour), open[i]).clicked() {
+            if rows::fold_in(ui, title, (if open[i] { "" } else { &summary }, colour), open[i]).clicked() {
                 open[i] = !open[i];
                 ui.ctx().request_repaint();
             }
@@ -206,7 +142,7 @@ impl Shell {
                 MORE => self.pe_more_rows(ui, part),
                 USED => self.lib_fp_info(ui, part),
                 GRID => rows::note(ui, &format!("Everything lands on a {} grid{}.", grid_text(symbol), if symbol { ", so pins meet the sheet's wires" } else { "" })),
-                _ => unbuilt.iter().for_each(|f| soon::field_row(ui, f)),
+                _ => coming_soon_rows(ui, kind),
             });
         }
         ui.data_mut(|d| d.insert_temp(id, open));

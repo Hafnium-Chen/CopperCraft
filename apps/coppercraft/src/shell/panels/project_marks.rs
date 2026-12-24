@@ -19,7 +19,7 @@ const OLD: Duration = Duration::from_secs(30);
 
 /// What the last checks found in one document, or in all those inside a folded row.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Check {
+pub(in crate::shell) struct Check {
     pub errors: usize,
     pub warnings: usize,
     /// Documents checked with nothing wrong.
@@ -29,7 +29,7 @@ pub(super) struct Check {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Mark {
+pub(in crate::shell) enum Mark {
     Errors(usize),
     Warnings(usize),
     Clean,
@@ -74,7 +74,7 @@ impl Check {
 
 /// What git says of a file. A folded row shows the greatest inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Git {
+pub(in crate::shell) enum Git {
     New,
     Changed,
 }
@@ -132,7 +132,7 @@ struct Erc {
 
 /// The marks for the design as it is now.
 #[derive(Default)]
-pub(super) struct Checks {
+pub(in crate::shell) struct Checks {
     /// By sheet and board id. A document that is not here is not checked.
     docs: HashMap<u64, Check>,
     /// Problems that belong to no one document.

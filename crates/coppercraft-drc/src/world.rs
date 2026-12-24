@@ -101,14 +101,7 @@ impl World {
     /// What the rules see of a new free track (`layer` is a position) or, with `layer` None, a
     /// through via, on `net`.
     pub fn info(&self, board: &Board, kind: ObjectKind, net: Option<NetId>, layer: Option<usize>, hole: Option<Coord>) -> Info {
-        let n = self.layers.len();
-        let layer = match layer {
-            None => "MultiLayer".to_string(),
-            Some(0) => "Top Layer".into(),
-            Some(p) if p + 1 == n => "Bottom Layer".into(),
-            Some(p) => format!("Mid-Layer {p}"),
-        };
-        Info { layer: Some(layer), hole, ..Info::new(kind).on(board, &self.nets, net) }
+        Info { layer: Some(layer.map_or("MultiLayer".into(), |p| layer_name(p, self.layers.len()))), hole, ..Info::new(kind).on(board, &self.nets, net) }
     }
 
     /// The clearance DRC asks between two objects on different nets.
@@ -141,8 +134,7 @@ impl World {
 
     /// The smallest and largest track width the Width rule allows an object.
     pub fn width_range(&self, a: &Info) -> (Option<Coord>, Option<Coord>) {
-        let Some(RuleValues::Width(w)) = applicable(&self.rules, &RuleKind::Width, a, None).map(|r| r.values()) else { return (None, None) };
-        (w.limits.min.map(|l| round10(l.0)), w.limits.max.map(|l| round10(l.0)))
+        width_limits(&self.rules, a)
     }
 
     /// The smallest and largest via (diameter, hole) the RoutingVias rule allows an object.
@@ -159,6 +151,28 @@ impl World {
     }
 }
 
+/// What the rules call copper layer position `p` of `n`.
+fn layer_name(p: usize, n: usize) -> String {
+    match p {
+        0 => "Top Layer".into(),
+        p if p + 1 == n => "Bottom Layer".into(),
+        p => format!("Mid-Layer {p}"),
+    }
+}
+
+fn width_limits(rules: &[Rule], a: &Info) -> (Option<Coord>, Option<Coord>) {
+    let Some(RuleValues::Width(w)) = applicable(rules, &RuleKind::Width, a, None).map(|r| r.values()) else { return (None, None) };
+    (w.limits.min.map(|l| round10(l.0)), w.limits.max.map(|l| round10(l.0)))
+}
+
+/// The smallest and largest width the Width rule allows a track of `net` on `layer`, without
+/// building a [`World`].
+pub fn track_width_range(board: &Board, net: Option<NetId>, layer: Layer) -> (Option<Coord>, Option<Coord>) {
+    let layers = shapes::Copper::of(board).0;
+    let on = shapes::layer_pos(&layers, layer).map(|p| layer_name(p, layers.len()));
+    width_limits(&effective_rules(board), &Info { layer: on, ..Info::new(ObjectKind::Track).on(board, &Nets::of(board), net) })
+}
+
 pub(crate) fn copper_clearance(rules: &[Rule], a: &Info, b: &Info) -> Coord {
     Clearances::of(rules).between(a, b).map_or(0, |(_, gap)| gap)
 }
@@ -171,4 +185,26 @@ pub(crate) fn profile_width(rule: &Rule, stack: &LayerStack, profiles: &[copperc
 /// Sizes written in mil come back a nanometre off; new copper gets the round number.
 fn round10(c: Coord) -> Coord {
     (c + 5).div_euclid(10) * 10
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_short_way_to_a_width_range_agrees_with_the_world() {
+        let mut b = Board { nets: vec![pcb::Net { name: "VIN".into() }], ..Default::default() };
+        let mut r = Rule::new(RuleKind::Width, "Power", 1);
+        r.set("SCOPE1EXPRESSION", "InNet('VIN')");
+        r.set("MINLIMIT", coppercraft_rules::format_length(500_000));
+        r.set("MAXLIMIT", coppercraft_rules::format_length(2_000_000));
+        b.rules.push(r);
+        let w = World::new(&b);
+        for net in [None, Some(NetId(0))] {
+            for (p, l) in w.layers.iter().enumerate() {
+                assert_eq!(track_width_range(&b, net, *l), w.width_range(&w.info(&b, ObjectKind::Track, net, Some(p), None)));
+            }
+        }
+        assert_eq!(track_width_range(&b, Some(NetId(0)), w.layers[0]), (Some(500_000), Some(2_000_000)));
+    }
 }

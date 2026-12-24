@@ -2,8 +2,8 @@
 //! or the pads share, where a new value goes to every one, then what only pins have: lining them up,
 //! their spacing, and each one's own number and name.
 
-use super::super::schprops::{Ed, Field, MIXED, merged};
-use super::props::{KINDS, field_row, kind, pair, points, text};
+use super::super::super::props::{Ed, Field, MIXED, field_row, merged, pair, text};
+use super::props::{KINDS, kind, points};
 use super::*;
 use crate::shell::prop_rows as rows;
 use coppercraft_parts::Part;

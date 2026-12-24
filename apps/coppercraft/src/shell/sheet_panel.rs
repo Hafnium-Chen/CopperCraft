@@ -6,7 +6,7 @@
 use super::panels::len_number;
 use super::prop_rows::{self as rows, Shown};
 use super::sch_filter::{self, OBJECTS};
-use super::{DocKind, Shell, panel_fields, prefs, sel_filter, soon, viewcmds};
+use super::{DocKind, Shell, prefs, props, sel_filter, viewcmds};
 use coppercraft_model::frame::{self, Fields, Orientation, PAPERS};
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb::TextFont;
@@ -298,11 +298,6 @@ fn picks(f: u16) -> String {
     }
 }
 
-/// The fields of the sheet that are not built yet.
-fn unbuilt() -> impl Iterator<Item = &'static str> {
-    panel_fields::kind("sch.document").into_iter().flat_map(|k| &k.sections).flat_map(|s| &s.1).filter(|f| !f.1).map(|f| f.0.as_str())
-}
-
 impl Shell {
     /// Whether Properties has only the sheet to show: no tool in hand and nothing selected.
     pub(super) fn sheet_idle(&self) -> bool {
@@ -362,11 +357,11 @@ impl Shell {
         if was.open[PARAMS] {
             rows::fold_body(ui, |ui| s.parameters(ui, run));
         }
-        if rows::fold(ui, "Coming soon", &unbuilt().count().to_string(), was.open[SOON]).clicked() {
+        if rows::fold(ui, "Coming soon", &props::soon_count("sch.document").to_string(), was.open[SOON]).clicked() {
             folds.flip(SOON);
         }
         if was.open[SOON] {
-            rows::fold_body(ui, |ui| unbuilt().for_each(|f| soon::field_row(ui, f)));
+            rows::fold_body(ui, |ui| props::coming_soon_rows(ui, "sch.document"));
         }
         if folds != was {
             ui.data_mut(|d| d.insert_temp(id, folds));
@@ -387,14 +382,9 @@ impl Shell {
             return;
         }
         rows::fold_body(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for (i, name) in CHIPS {
-                    if rows::chip(ui, name, &format!("Whether clicks and box selection pick {}", OBJECTS[i].to_lowercase()), sel_filter::on(f, i)) {
-                        sch_filter::set_filter(f ^ (1 << i));
-                    }
-                }
-            });
+            if let Some(f) = sel_filter::chips(ui, CHIPS.into_iter(), "Whether clicks and box selection pick", f) {
+                sch_filter::set_filter(f);
+            }
         });
     }
 
@@ -404,7 +394,7 @@ impl Shell {
         if let Some(mm) = rows::row(ui, "Units", "", |ui| rows::segmented(ui, ui.available_width(), mm, &[(true, "mm", "Millimetres"), (false, "mil", "Thousandths of an inch")])) {
             self.units_mm = mm;
         }
-        if let Some(nm) = self.sheet_step_row(ui, "Grid", "Snap Grid", prefs::sheet_grid()) {
+        if let Some(nm) = self.step_row(ui, "Grid", "Snap Grid", prefs::sheet_grid(), prefs::SHEET_STEPS) {
             self.vw_set_grid(nm);
         }
         let mut saved = Ok(());
@@ -417,7 +407,7 @@ impl Shell {
         if let Some(on) = rows::toggle(ui, "Snap to pins and wires", "Jump onto a nearby pin end, wire or port (Objects hotspots)", prefs::elec_range() > 0) {
             saved = prefs::set_elec_grid(on);
         }
-        if let Some(nm) = self.sheet_step_row(ui, "Snap within", "Snap Distance", prefs::elec_range_setting()) {
+        if let Some(nm) = self.step_row(ui, "Snap within", "Snap Distance", prefs::elec_range_setting(), prefs::SHEET_STEPS) {
             saved = prefs::set_elec_range(nm);
         }
         if let Some(on) = rows::toggle(ui, "Snap to guides", "Jump onto the sheet's guide lines (add one with sch.guide.add)", self.ssnap.guides) {
@@ -432,12 +422,12 @@ impl Shell {
     }
 
     /// A length of the editor. What cannot be one is refused in Messages and changes nothing.
-    fn sheet_step_row(&mut self, ui: &mut Ui, label: &str, tip: &str, now: Coord) -> Option<Coord> {
+    pub(super) fn step_row(&mut self, ui: &mut Ui, label: &str, tip: &str, now: Coord, range: std::ops::RangeInclusive<Coord>) -> Option<Coord> {
         let mm = self.units_mm;
         let typed = rows::row(ui, label, tip, |ui| rows::field(ui, ("sheet-step", label), ui.available_width(), Shown { value: &len_number(now, mm), hint: "", unit: unit(mm) }))?;
-        let nm = self.pn_parse(&typed).filter(|nm| prefs::SHEET_STEPS.contains(nm));
+        let nm = self.pn_parse(&typed).filter(|nm| range.contains(nm));
         if nm.is_none() {
-            self.messages.push(format!("{label}: \"{typed}\" is not a length from 0.01mm to 25.4mm. Type one such as 25mil or 0.5mm."));
+            self.messages.push(format!("{label}: \"{typed}\" is not a length from {}mm to {}mm. Type one such as 25mil or 0.5mm.", *range.start() as f64 / 1e6, *range.end() as f64 / 1e6));
         }
         nm
     }

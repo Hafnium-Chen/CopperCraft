@@ -1,7 +1,7 @@
 //! Explorer (the project's folder), Storage Manager (revisions through the `vcs.*` commands) and
 //! the Output Job runner (the default job, run per container through `outjob.run`).
 
-use super::heading;
+use crate::shell::panel_parts::section;
 use crate::shell::Shell;
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
@@ -170,7 +170,7 @@ impl Shell {
                 }
             });
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                heading(ui, "History", Some(g.log.len()));
+                section(ui, "History", Some(g.log.len()), None);
                 let last = g.log.len().saturating_sub(1);
                 for (i, r) in g.log.iter().enumerate() {
                     let open = g.open.as_ref().is_some_and(|(id, _)| *id == r.id);
@@ -212,7 +212,7 @@ impl Shell {
                     }
                 }
                 ui.add_space(6.0);
-                heading(ui, "Changed files", Some(g.changes.len()));
+                section(ui, "Changed files", Some(g.changes.len()), None);
                 if g.unsaved {
                     ui.weak("The design or an open part has edits not yet saved (Commit saves them)");
                 }

@@ -14,6 +14,7 @@ mod props;
 mod select;
 mod several;
 
+pub(super) use props::kind_name;
 pub(in crate::shell) use preview3d::{footprint_source, one_part_board};
 
 use crate::shell::dialog::{Kept, Part, Popup, Size, button, main_button};
@@ -885,15 +886,17 @@ impl Shell {
     fn pe_toolbar(&mut self, ui: &mut Ui, canvas: egui::Rect, symbol: bool, part: &coppercraft_parts::Part) {
         let tools: &[PeTool] = if symbol { &PeTool::SYMBOL } else { &PeTool::FOOTPRINT };
         let (mut chosen, mut switch, mut contribute) = (None, None, false);
-        // The editor's Active Bar: floating, centred at the top of the canvas, as on a sheet or board.
+        // The editor's Active Bar: floating, centred at the top of the free canvas, as on a sheet or board.
+        let free = crate::shell::docking::bar_area(canvas);
         egui::Area::new(egui::Id::unique("part_tools"))
             .pivot(Align2::CENTER_TOP)
-            .fixed_pos(pos2(canvas.center().x, canvas.top() + 6.0))
+            .fixed_pos(pos2(free.center().x, free.top() + 6.0))
             .order(egui::Order::Foreground)
             .fade_in(false)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.set_max_width(free.width() - 18.0);
+                    ui.horizontal_wrapped(|ui| {
                         for &t in tools {
                             let keys = match t {
                                 PeTool::Pin => " (P, P)",

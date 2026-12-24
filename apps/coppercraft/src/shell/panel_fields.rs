@@ -84,86 +84,6 @@ pub fn draw(ui: &mut egui::Ui, kind: &str) {
     }
 }
 
-/// Section titles that Altium shows as the panel's toolbar row.
-fn is_toolbar(title: &str) -> bool {
-    matches!(title, "Toolbar" | "Search" | "View" | "Find Items Matching" | "Stackup")
-}
-
-/// One unbuilt toolbar control, Altium style: a disabled icon button with a tiny Soon dot and the
-/// name as its tooltip. A search control is drawn as a greyed search field.
-fn soon_button(ui: &mut egui::Ui, label: &str) {
-    let t = solidcraft_theme::Tokens::get();
-    let lower = label.to_lowercase();
-    let search = lower == "search";
-    let w = if search { 96.0 } else { 22.0 };
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::hover());
-    let stroke = egui::Stroke::new(1.2, t.form_dim);
-    let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    let p = ui.painter();
-    let glyph = |c: egui::Pos2, p: &egui::Painter| {
-        if lower.contains("search") {
-            p.circle_stroke(c + egui::vec2(-1.5, -1.5), 4.0, stroke);
-            p.line_segment([c + egui::vec2(1.5, 1.5), c + egui::vec2(5.0, 5.0)], stroke);
-        } else if lower.contains("filter") {
-            let pts = vec![c + egui::vec2(-5.5, -4.5), c + egui::vec2(5.5, -4.5), c + egui::vec2(1.0, 0.5), c + egui::vec2(1.0, 5.0), c + egui::vec2(-1.0, 3.5), c + egui::vec2(-1.0, 0.5)];
-            p.add(egui::Shape::closed_line(pts, stroke));
-        } else if lower.contains("workspace") {
-            p.circle_stroke(c + egui::vec2(0.0, -2.5), 2.8, stroke);
-            p.add(egui::Shape::closed_line(vec![c + egui::vec2(-5.0, 5.0), c + egui::vec2(-4.0, 1.0), c + egui::vec2(4.0, 1.0), c + egui::vec2(5.0, 5.0)], stroke));
-        } else {
-            p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0)), 2.0, stroke, egui::StrokeKind::Inside);
-        }
-    };
-    if search {
-        p.rect_stroke(r, t.radius_sm, egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
-        glyph(egui::pos2(r.left() + 12.0, r.center().y), p);
-        p.text(egui::pos2(r.left() + 24.0, r.center().y), egui::Align2::LEFT_CENTER, "Search", egui::FontId::proportional(t.font_label), t.form_dim);
-    } else {
-        glyph(r.center(), p);
-    }
-    p.circle_filled(egui::pos2(r.right() - 3.0, r.top() + 3.5), 2.2, t.accent);
-    resp.on_hover_text(format!("{label}: coming soon"));
-}
-
-/// The soon controls of a list-style panel where Altium has them: its toolbar row (first section)
-/// as disabled buttons with Soon badges, and every other section in the panel menu (three bars) at the row end.
-pub fn draw_toolbar(ui: &mut egui::Ui, kind: &str) {
-    let Some(k) = kinds().iter().find(|k| k.name == kind) else { return };
-    let soon_of = |s: &&(String, Vec<(String, bool)>)| s.1.iter().any(|f| !f.1);
-    let secs: Vec<&(String, Vec<(String, bool)>)> = k.sections.iter().filter(soon_of).collect();
-    if secs.is_empty() {
-        return;
-    }
-    let (bar, rest) = if is_toolbar(&secs[0].0) { (Some(secs[0]), &secs[1..]) } else { (None, &secs[..]) };
-    let t = solidcraft_theme::Tokens::get();
-    ui.horizontal_wrapped(|ui| {
-        if let Some(b) = bar {
-            for (label, _) in b.1.iter().filter(|f| !f.1) {
-                soon_button(ui, label);
-            }
-        }
-        if !rest.is_empty() {
-            // Altium's panel menu: three bars at the right of the toolbar.
-            let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
-            let ink = if resp.hovered() { t.form_ink } else { t.form_dim };
-            for dy in [-4.0, 0.0, 4.0] {
-                ui.painter().line_segment([egui::pos2(r.center().x - 6.0, r.center().y + dy), egui::pos2(r.center().x + 6.0, r.center().y + dy)], egui::Stroke::new(1.5, ink));
-            }
-            egui::Popup::menu(&resp.on_hover_text("Panel menu")).show(|ui| {
-                let w = rest.iter().flat_map(|s| &s.1).filter(|f| !f.1).map(|f| soon::row_width(ui, &f.0, None, false)).fold(160.0, f32::max);
-                for (title, fields) in rest {
-                    if !title.is_empty() {
-                        ui.label(egui::RichText::new(title).strong().color(t.form_dim));
-                    }
-                    for (label, _) in fields.iter().filter(|f| !f.1) {
-                        soon::menu_row(ui, w, None, label, None, None, false);
-                    }
-                }
-            });
-        }
-    });
-}
-
 /// The unbuilt entries of one section of a panel, for a context menu: `(label)` each.
 pub fn soon_entries(kind: &str, section: &str) -> Vec<&'static str> {
     let Some(k) = kinds().iter().find(|k| k.name == kind) else { return vec![] };
@@ -217,7 +137,7 @@ impl Shell {
     }
 
     /// Soon fields under a docked panel, by its command id.
-    pub(super) fn soon_fields(&self, ui: &mut egui::Ui, panel: &str, top: bool) {
+    pub(super) fn soon_fields(&self, ui: &mut egui::Ui, panel: &str) {
         let kind = match panel {
             "view.panel.properties" if self.tool == super::tools::Tool::Select && self.st.tool.is_none() => self.properties_kind(),
             "view.panel.messages" => Some("panel.messages"),
@@ -230,14 +150,14 @@ impl Shell {
         };
         match kind {
             Some(k) if k.starts_with("panel.") => {
-                if top {
-                    draw_toolbar(ui, k);
-                }
+                let parts = self::kind(k).into_iter().flat_map(|k| &k.sections);
+                let parts: Vec<(&str, Vec<&str>)> = parts.map(|(title, f)| (title.as_str(), f.iter().filter(|f| !f.1).map(|f| f.0.as_str()).collect())).filter(|p: &(_, Vec<_>)| !p.1.is_empty()).collect();
+                super::panel_parts::coming_soon(ui, k, &parts);
             }
-            // These draw their Soon rows themselves (board_props, sheet_panel).
-            Some("pcb.board" | "sch.document") => {}
-            Some(k) if !top => draw(ui, k),
-            _ => {}
+            // Properties draws these itself, under Coming soon (`props::coming_soon`).
+            Some(k) if k.starts_with("pcb.") || k.starts_with("sch.") => {}
+            Some(k) => draw(ui, k),
+            None => {}
         }
     }
 }

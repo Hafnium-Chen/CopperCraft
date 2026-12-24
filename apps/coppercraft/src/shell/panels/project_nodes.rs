@@ -5,7 +5,7 @@
 use super::project_find::{Hit, holds};
 use super::project_libs::Lib;
 use super::project_marks::{Check, Checks, Git};
-use super::project_rows::{Fold, Glyph};
+use crate::shell::panel_rows::{Fold, Glyph};
 use crate::shell::DocKind;
 use coppercraft_model::Project;
 use coppercraft_model::file::DocNames;

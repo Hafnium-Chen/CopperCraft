@@ -4,7 +4,7 @@
 //! band lights its row and the other way round. Every edit runs `pcb.stackup` or `pcb.stackup.layer`.
 
 use super::stack_draw::{self as draw, oz};
-use super::{cell, heading, len_text, swatch};
+use super::{cell, len_text, swatch};
 use crate::shell::Shell;
 use crate::view;
 use coppercraft_model::pcb::{self, StackKind};
@@ -43,7 +43,8 @@ fn stack_bar(ui: &mut Ui, b: &pcb::Board, bi: usize, mm: bool, cells: &mut HashM
     let stack = &b.stack.layers;
     let cu = b.stack.copper_count();
     ui.horizontal(|ui| {
-        heading(ui, "Layer Stack", Some(stack.len()));
+        ui.strong("Layer Stack");
+        ui.weak(stack.len().to_string());
         ui.separator();
         ui.weak("Copper layers");
         for n in [2usize, 4, 6, 8] {

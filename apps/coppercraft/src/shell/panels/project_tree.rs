@@ -6,7 +6,7 @@ use super::PART_DOC;
 use super::project_find::Hit;
 use super::project_libs::{self, Lib, LibDo, Made};
 use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, fold_all, tree};
-use super::project_rows::{Fold, Glyph, ROW, Row, TEXT, heading, tool};
+use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, TEXT, heading, tool};
 use crate::shell::footprint_tools::{What as FpAsk, parts_text};
 use crate::shell::{DocKind, Shell, outjob_doc, panel_fields, soon};
 use coppercraft_engine::commands::footprint;

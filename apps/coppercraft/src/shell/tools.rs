@@ -1135,7 +1135,7 @@ impl Shell {
                         ui.end_row();
                         ui.label("");
                         ui.vertical(|ui| {
-                            if let Some(f) = super::font_pick::picker_as(ui, "label_font", &self.opts.label_font, "Default", "The schematic's own font on screen, stroke letters in PDF") {
+                            if let Some(f) = super::font_pick::picker_as(ui, "label_font", &self.opts.label_font, "Default") {
                                 self.opts.label_font = f;
                             }
                         });
@@ -1226,87 +1226,6 @@ impl Shell {
             if let Some((now, _)) = via {
                 self.route_via_picked(now);
             }
-            return;
-        }
-        if self.part_item_props(ui) {
-            return;
-        }
-        if let [Sel::Board { board, id }] = self.session.selection.as_slice() {
-            let (board, id) = (*board, *id);
-            if !self.array_properties(ui, board, id) {
-                self.board_properties(ui, board, id);
-            }
-            return;
-        }
-        let selection = self.session.selection.clone();
-        if selection.iter().any(|item| !matches!(item, Sel::Sheet { .. })) {
-            ui.weak(format!("{} selected", selection.len()));
-            return;
-        }
-        self.pn_sch_props(ui, &selection);
-    }
-
-    /// Properties of one board object: the net (editable for tracks, vias and free pads) and its
-    /// sizes; for a footprint, each pad and its net.
-    pub(super) fn board_properties(&mut self, ui: &mut egui::Ui, board: usize, id: u64) {
-        let Some(b) = self.session.project.boards.get(board) else { return };
-        let mm = |v: Coord| super::panels::len_text(v, self.units_mm);
-        let layer = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
-        let net_of = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();
-        if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
-            ui.strong(format!("Component {}", c.designator));
-            ui.weak(&c.footprint.name);
-            egui::Grid::new("fp_pads").num_columns(2).striped(true).show(ui, |ui| {
-                ui.strong("Pad");
-                ui.strong("Net");
-                ui.end_row();
-                for i in &c.footprint.items {
-                    if let pcb::Kind::Pad(p) = &i.kind {
-                        ui.label(&p.name);
-                        ui.label(net_of(p.net.or(i.net)));
-                        ui.end_row();
-                    }
-                }
-            });
-            return;
-        }
-        let Some(item) = b.items.iter().find(|i| i.id.0 == id) else { return };
-        let net = match &item.kind {
-            pcb::Kind::Pad(p) => p.net.or(item.net),
-            _ => item.net,
-        };
-        let (title, rows) = match &item.kind {
-            pcb::Kind::Track { layer: l, a, b: e, width } => ("Track", vec![("Layer", layer(*l)), ("Width", mm(*width)), ("Length", mm(a.distance(*e) as Coord))]),
-            pcb::Kind::Arc { layer: l, width, .. } => ("Arc", vec![("Layer", layer(*l)), ("Width", mm(*width))]),
-            pcb::Kind::Via(v) => ("Via", vec![("Diameter", mm(v.diameter)), ("Hole", mm(v.hole)), ("Layers", format!("{} to {}", layer(v.from), layer(v.to)))]),
-            pcb::Kind::Pour(p) => ("Polygon Pour", vec![("Name", p.name.clone()), ("Layer", layer(p.layer)), ("Remove Islands", if p.remove_islands { "Yes" } else { "No" }.into()), ("Filled", format!("{} piece(s)", p.fill.len()))]),
-            pcb::Kind::Pad(p) => ("Pad", vec![("Designator", p.name.clone()), ("Layer", layer(p.layer)), ("Size", format!("{} x {}", mm(p.size.x), mm(p.size.y))), ("Hole", p.hole.as_ref().map_or("None".into(), |h| mm(h.diameter)))]),
-            _ => {
-                ui.weak("1 selected");
-                return;
-            }
-        };
-        let now = net.and_then(|n| b.net_name(n)).map(str::to_string);
-        let names: Vec<String> = b.nets.iter().map(|n| n.name.clone()).collect();
-        let mut pick: Option<Option<String>> = None;
-        ui.strong(title);
-        egui::Grid::new("board_props").num_columns(2).show(ui, |ui| {
-            ui.label("Net");
-            pick = super::net_pick::combo(ui, "board_prop_net", now.as_deref(), &names, Some("No Net"));
-            ui.end_row();
-            for (name, v) in rows {
-                ui.label(name);
-                ui.label(v);
-                ui.end_row();
-            }
-        });
-        let pour = title == "Polygon Pour";
-        if let Some(net) = pick.filter(|n| *n != now) {
-            if pour {
-                self.engine_start("pcb.pour.set", json!({"board": board, "id": id, "net": net}));
-                return;
-            }
-            self.engine_start("pcb.set_net", json!({"items": [{"in": "board", "board": board, "id": id}], "net": net}));
         }
     }
 }

@@ -1,42 +1,15 @@
-//! Properties of schematic objects, as Altium's Properties panel: one object, or several of the
-//! same kind at once. A field the selected objects disagree on shows `*`; setting it sets every
-//! one. Each edit is one sch.set_property call over all of them, so it is one undo step.
+//! The rows Properties shows of each kind of schematic object. Their names are those of
+//! sch.set_property.
 
-use super::{cell, cell_lines, len_text, with_unit};
-use crate::shell::Shell;
-use coppercraft_engine::Sel;
+use super::len_text;
+use crate::shell::props::{Ed, Field};
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::sch;
-use egui::{Ui, vec2};
+use egui::Ui;
 use serde_json::{Value, json};
 
-/// How a field is edited.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Ed {
-    Text,
-    /// Text of several lines: Enter starts a new line, clicking away commits.
-    Lines,
-    Len,
-    Check,
-    /// A fixed list: (label, value as a JSON literal).
-    Pick(&'static [(&'static str, &'static str)]),
-    Info,
-}
-
-/// One row: its section, label, the sch.set_property name, editor and current value (text for
-/// Text, Len and Info, "true"/"false" for Check, the JSON literal for Pick).
-#[derive(Clone)]
-pub(super) struct Field {
-    pub section: &'static str,
-    pub label: String,
-    pub prop: String,
-    pub ed: Ed,
-    pub now: String,
-}
-
-pub(super) const MIXED: &str = "*";
-
-const ROTATIONS: &[(&str, &str)] = &[("0 Degrees", "0"), ("90 Degrees", "90"), ("180 Degrees", "180"), ("270 Degrees", "270")];
+/// Whole quarter turns, as buttons.
+pub(super) const ROTATIONS: &[(&str, &str, &str)] = &[("0", "0", ""), ("90", "90", ""), ("180", "180", ""), ("270", "270", "")];
 const PORT_STYLE: &[(&str, &str)] = &[("Automatic", "\"auto\""), ("None", "\"none\""), ("Left", "\"left\""), ("Right", "\"right\""), ("Left & Right", "\"left_right\"")];
 const PORT_ALIGN: &[(&str, &str)] = &[("Left", "\"left\""), ("Center", "\"center\""), ("Right", "\"right\"")];
 const PORT_IO: &[(&str, &str)] = &[("Unspecified", "\"unspecified\""), ("Output", "\"output\""), ("Input", "\"input\""), ("Bidirectional", "\"bidirectional\""), ("Off Sheet", "\"off_sheet\"")];
@@ -116,8 +89,16 @@ fn hex(c: Option<u32>) -> String {
     c.map_or(String::new(), |c| format!("#{c:06X}"))
 }
 
-/// The rows for one item, in Altium's order.
-fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
+/// Whether a part shows its text `name` on the sheet, and with its name.
+pub(in crate::shell) fn shown(c: &sch::Component, name: &str) -> Option<bool> {
+    match &c.shown {
+        Some(l) => l.iter().find(|t| t.name.eq_ignore_ascii_case(name)).map(|t| t.show_name),
+        None => (name == "Designator" || (name == "Comment" && coppercraft_model::params::comment(c).is_some_and(|v| !v.is_empty()))).then_some(false),
+    }
+}
+
+/// The rows for one item, in Altium's order. `one` when it is the only one selected.
+pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Field> {
     let len = |v: i64| len_text(v, mm);
     let mut out = vec![];
     let mut f = |section: &'static str, label: &str, prop: &str, ed: Ed, now: String| out.push(Field { section, label: label.into(), prop: prop.into(), ed, now });
@@ -127,17 +108,17 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
     let mut turn: Option<(String, &str)> = None;
     match &item.kind {
         sch::Kind::Component(c) => {
-            f(g, "Designator", "designator", Ed::Text, c.designator.clone());
-            f(g, "Value", "value", Ed::Text, coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string());
+            let eyed = |name| if one { Ed::Eyed(shown(c, name).is_some()) } else { Ed::Text };
+            f(g, "Designator", "designator", eyed("Designator"), c.designator.clone());
+            f(g, "Value", "value", eyed("Value"), coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string());
             f(g, "Description", "description", Ed::Text, c.description.clone());
-            f(g, "Footprint", "footprint", Ed::Text, c.footprints.first().cloned().unwrap_or_default());
-            if c.part_count > 1 {
-                f(g, "Part", "", Ed::Info, format!("{} of {}", c.part, c.part_count));
-            }
-            f(g, "Library Reference", "", Ed::Info, c.lib_ref.clone());
-            f(g, "Design Item ID", "design_item_id", Ed::Text, c.design_item_id().to_string());
             f(g, "Type", "type", Ed::Pick(PART_TYPES), lit(json!(c.attrs.kind.label())));
-            f(g, "Locked", "locked", Ed::Check, c.attrs.locked.to_string());
+            f("Library", "Footprint", "footprint", if one { Ed::Opener } else { Ed::Text }, c.footprints.first().cloned().unwrap_or_default());
+            f("Library", "Library Reference", "", Ed::Info, c.lib_ref.clone());
+            f("Library", "Design Item ID", "design_item_id", Ed::Text, c.design_item_id().to_string());
+            if one {
+                f("Library", "Part", "verified", Ed::Trust, coppercraft_model::param(&c.params, "Verified").unwrap_or_default().to_string());
+            }
             turn = Some((angle(c.placement.rotation), "rotation"));
         }
         sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => {
@@ -268,241 +249,32 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
         f("Location", "Y", "y", Ed::Len, len(at.y));
     }
     if let Some((now, prop)) = turn {
-        f("Location", "Rotation", prop, Ed::Pick(ROTATIONS), now);
+        f("Location", "Rotation", prop, Ed::Seg(ROTATIONS), now);
     }
     if let sch::Kind::Component(c) = &item.kind {
         f("Location", "Mirrored", "mirror", Ed::Check, c.placement.mirror.to_string());
+        f("Location", "Locked", "locked", Ed::Check, c.attrs.locked.to_string());
+    }
+    if let Some(font) = font_of(&item.kind) {
+        let row = Field { section: g, label: "Font".into(), prop: "font".into(), ed: Ed::Font("Default"), now: json!(font).to_string() };
+        out.insert(out.iter().take_while(|f| f.section == g).count(), row);
     }
     out
-}
-
-/// The rows the selected items share; a value they disagree on becomes `*`.
-fn shared(items: &[&sch::Item], mm: bool) -> Vec<Field> {
-    merged(items.iter().map(|i| fields(i, mm)))
-}
-
-/// The rows every object has, from each one's own; a value they disagree on becomes `*`.
-pub(super) fn merged(mut each: impl Iterator<Item = Vec<Field>>) -> Vec<Field> {
-    let mut rows = each.next().unwrap_or_default();
-    for theirs in each {
-        rows.retain_mut(|r| match theirs.iter().find(|t| t.section == r.section && t.label == r.label && t.prop == r.prop) {
-            Some(t) => {
-                if t.now != r.now {
-                    r.now = MIXED.into();
-                }
-                true
-            }
-            None => false,
-        });
-    }
-    rows
-}
-
-/// Draw rows as label and editor, and return what was set. `id` names the grid and `key` the
-/// objects, so a half-typed value stays with them; bare lengths are mm or mil.
-pub(super) fn field_grid(ui: &mut Ui, cells: &mut std::collections::HashMap<String, String>, id: &str, key: &str, mm: bool, rows: &[Field]) -> Vec<(String, Value)> {
-    let mut set = vec![];
-    egui::Grid::new(id).num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-        for r in rows {
-            ui.label(&r.label);
-            match r.ed {
-                Ed::Info => {
-                    ui.label(&r.now);
-                }
-                Ed::Text | Ed::Lines | Ed::Len => {
-                    let edit = if r.ed == Ed::Lines { cell_lines } else { cell };
-                    if let Some(t) = edit(ui, cells, format!("{key}:{}", r.prop), &r.now, 170.0).filter(|t| t != MIXED) {
-                        set.push((r.prop.clone(), json!(if r.ed == Ed::Len { with_unit(&t, mm) } else { t })));
-                    }
-                }
-                Ed::Check => {
-                    let mut on = r.now == "true";
-                    let c = ui.checkbox(&mut on, if r.now == MIXED { MIXED } else { "" });
-                    if c.changed() {
-                        set.push((r.prop.clone(), json!(on)));
-                    }
-                }
-                Ed::Pick(opts) => {
-                    let shown = opts.iter().find(|o| o.1 == r.now).map_or(r.now.as_str(), |o| o.0);
-                    egui::ComboBox::from_id_salt(format!("{key}:{}", r.prop)).width(160.0).selected_text(shown).show_ui(ui, |ui| {
-                        for (label, v) in opts.iter() {
-                            if ui.selectable_label(*v == r.now, *label).clicked() && *v != r.now {
-                                set.push((r.prop.clone(), serde_json::from_str(v).unwrap_or(Value::Null)));
-                            }
-                        }
-                    });
-                }
-            }
-            ui.end_row();
-        }
-    });
-    set
-}
-
-impl Shell {
-    pub(in crate::shell) fn pn_sheet_entry_props(&mut self, ui: &mut Ui) -> bool {
-        let Some((sheet, symbol, index, _, entry)) = self.selected_sheet_entry() else { return false };
-        let (name, old_io) = (entry.name.clone(), entry.io);
-        let choices = [
-            ("Unspecified", sch::PortIo::Unspecified), ("Input", sch::PortIo::Input),
-            ("Output", sch::PortIo::Output), ("Bidirectional", sch::PortIo::Bidirectional),
-        ];
-        let mut io = old_io;
-        let mut new_name = None;
-        ui.strong("Sheet Entry");
-        let key = ("sheet_entry", sheet, symbol, index);
-        egui::Grid::new(key).num_columns(2).show(ui, |ui| {
-            ui.label("Name");
-            new_name = cell(ui, &mut self.pn.cells, format!("{key:?}:name"), &name, 170.0);
-            ui.end_row();
-            ui.label("I/O Type");
-            let label = choices.iter().find(|(_, value)| *value == io).map_or("Off Sheet", |(label, _)| *label);
-            egui::ComboBox::from_id_salt(key).selected_text(label).show_ui(ui, |ui| {
-                for (label, value) in choices {
-                    ui.selectable_value(&mut io, value, label);
-                }
-            });
-            ui.end_row();
-        });
-        if new_name.is_some() || io != old_io {
-            self.update_selected_sheet_entry(new_name, (io != old_io).then_some(io));
-        }
-        true
-    }
-
-    /// The Properties panel for schematic items. Mixed kinds show their selection counts.
-    pub(in crate::shell) fn pn_sch_props(&mut self, ui: &mut Ui, selection: &[Sel]) {
-        let selected: Vec<(Sel, &sch::Item)> = selection.iter().filter_map(|&target| {
-            let Sel::Sheet { sheet, id } = target else { return None };
-            let item = self.session.project.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).map(|i| &**i)?;
-            Some((target, item))
-        }).collect();
-        let items: Vec<&sch::Item> = selected.iter().map(|&(_, item)| item).collect();
-        if items.is_empty() {
-            ui.weak("Nothing selected");
-            return;
-        }
-        let title = items[0].kind.title();
-        if items.iter().any(|i| i.kind.title() != title) {
-            let mut kinds: Vec<(&str, usize)> = vec![];
-            for i in &items {
-                let k = i.kind.title();
-                match kinds.iter_mut().find(|e| e.0 == k) {
-                    Some(e) => e.1 += 1,
-                    None => kinds.push((k, 1)),
-                }
-            }
-            ui.strong(format!("{} objects", items.len()));
-            for (k, n) in kinds {
-                ui.label(format!("{n} {k}"));
-            }
-            ui.weak("Select objects of one kind to edit them together (Find Similar Objects, Shift+F)");
-            return;
-        }
-        let rows = shared(&items, self.units_mm);
-        let font = font_of(&items[0].kind).cloned();
-        let font_mixed = items.iter().any(|item| font_of(&item.kind) != font.as_ref());
-        let targets: Vec<Sel> = selected.iter().map(|&(target, _)| target).collect();
-        let key = format!("sch:{:?}:{}", targets[0], targets.len());
-        let mm = self.units_mm;
-        let mut set: Vec<(String, Value)> = vec![];
-        ui.strong(if targets.len() > 1 { format!("{title} ({} selected)", targets.len()) } else { title.to_string() });
-        if title == "Component" {
-            self.replace_button(ui);
-        }
-        let cells = &mut self.pn.cells;
-        let mut section = "";
-        let mut font_done = font.is_none();
-        let mut grid_rows: Vec<Vec<Field>> = vec![];
-        for r in rows {
-            if r.section != section || grid_rows.is_empty() {
-                section = r.section;
-                grid_rows.push(vec![]);
-            }
-            grid_rows.last_mut().unwrap().push(r);
-        }
-        for (n, rows) in grid_rows.iter().enumerate() {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(rows[0].section).strong());
-            set.extend(field_grid(ui, cells, &format!("pn_sch_{n}"), &key, mm, rows));
-            // The font picker sits under General, as Altium's Font row.
-            if !font_done && rows[0].section == "General" {
-                font_done = true;
-                if let Some(f) = super::super::font_pick::picker_mixed(ui, "sch_text_font", font.as_ref().unwrap(), "Default", "The schematic's own font on screen, stroke letters in PDF", font_mixed) {
-                    set.push(("props".into(), Value::Object(super::super::font_pick::params(&f, ""))));
-                }
-            }
-        }
-        if !set.is_empty() {
-            let mut props = serde_json::Map::new();
-            for (name, v) in set {
-                match v {
-                    Value::Object(m) if name == "props" => props.extend(m),
-                    v => {
-                        props.insert(name, v);
-                    }
-                }
-            }
-            self.engine("sch.set_property", json!({"items": targets, "props": props}));
-        }
-        if let [Sel::Sheet { sheet, id }] = targets.as_slice() {
-            self.pn_sch_net(ui, *sheet, *id);
-        }
-        if let [Sel::Sheet { sheet, id }] = self.session.selection.as_slice()
-            && matches!(items_kind(&self.session.project, *sheet, *id), Some("Component"))
-        {
-            let (sheet, id) = (*sheet, *id);
-            self.pn_sch_params(ui, sheet, id);
-            self.pn_sch_pins(ui, sheet, id);
-        }
-    }
-
-    /// Altium's Pins tab: every pin of the selected part with its number, name and electrical type.
-    fn pn_sch_pins(&mut self, ui: &mut Ui, sheet: usize, id: u64) {
-        let Some(c) = self.session.project.sheets.get(sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
-            sch::Kind::Component(c) => Some(c),
-            _ => None,
-        }) else { return };
-        let pins: Vec<&sch::Pin> = c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).collect();
-        let mut hide = None;
-        ui.add_space(4.0);
-        egui::CollapsingHeader::new(egui::RichText::new(format!("Pins ({})", pins.len())).strong()).id_salt(("sch_pins", sheet, id)).default_open(true).show(ui, |ui| {
-            egui::Grid::new(("sch_pins_grid", sheet, id)).num_columns(4).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
-                ui.weak("Pin");
-                ui.weak("Name");
-                ui.weak("Type");
-                ui.weak("Hidden");
-                ui.end_row();
-                for p in pins {
-                    ui.label(&p.number);
-                    ui.label(&p.name);
-                    ui.label(format!("{:?}", p.electrical));
-                    let mut hidden = p.hidden;
-                    if ui.checkbox(&mut hidden, "").on_hover_text("Do not draw this pin. It still connects, and still counts in checks").changed() {
-                        hide = Some(json!({"sheet": sheet, "id": id, "pin": p.number, "hidden": hidden}));
-                    }
-                    ui.end_row();
-                }
-            });
-        });
-        if let Some(v) = hide {
-            self.engine("sch.component.set_pin", v);
-        }
-    }
-}
-
-fn items_kind(p: &coppercraft_model::Project, sheet: usize, id: u64) -> Option<&'static str> {
-    p.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).map(|i| i.kind.title())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::props::{MIXED, merged};
     use coppercraft_model::Id;
     use coppercraft_model::geom::{mil, pt};
 
     fn label(id: u64, x: f64, text: &str) -> sch::Item {
         sch::Item { id: Id(id), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(sch::Label { at: pt(mil(x), mil(100.0)), text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: TextFont::Stroke }) }
+    }
+
+    fn shared(items: &[&sch::Item], mm: bool) -> Vec<Field> {
+        merged(items.iter().map(|i| fields(i, mm, items.len() == 1)))
     }
 
     #[test]

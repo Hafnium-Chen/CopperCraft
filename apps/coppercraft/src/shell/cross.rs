@@ -133,6 +133,8 @@ impl Shell {
     /// in the kind of editor that is active.
     pub(super) fn set_net_hl(&mut self, name: Option<String>) {
         let both = super::prefs::get().cross_net || name.is_none();
+        // It takes the place of what a panel lit up.
+        self.pn.lit = None;
         let on_board = self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Pcb);
         let board = name.as_deref().and_then(|n| self.session.project.boards.iter().enumerate().find_map(|(i, b)| b.net(n).map(|id| (i, id))));
         self.net_hl = if both || on_board { board } else { None };

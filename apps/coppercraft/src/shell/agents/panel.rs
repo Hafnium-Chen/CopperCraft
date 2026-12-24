@@ -1,7 +1,7 @@
 //! Drawing the Agents panel: header, conversation, the question that waits for an answer, and the
 //! message box.
 
-use super::super::{Shell, prefs};
+use super::super::{Shell, panel_parts, prefs};
 use super::{Setting, State, prose, setting};
 use coppercraft_agent::client::State as Run;
 use coppercraft_agent::conversation::{Item, Tool, ToolState, summary};
@@ -160,11 +160,13 @@ fn header(ui: &mut Ui, a: &State, installed: bool, act: &mut Option<Act>) {
         Some(Run::Ended(_)) => ("Ended", Tone::Error),
     };
     kit::assistant_header(ui, |ui| {
+        // As high as the button, so the name, the state and the button sit on one line.
+        ui.spacing_mut().interact_size.y = panel_parts::CONTROL;
         ui.horizontal(|ui| {
             ui.label(RichText::new(find::NAME).font(kit::type_face::semibold(t.font_label)).color(t.form_ink));
             kit::assistant_badge(ui, label, tone);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if a.chat.is_some() && kit::text_button(ui, "New", true).on_hover_text("New conversation: this one is cleared").clicked() {
+                if a.chat.is_some() && panel_parts::button(ui, "New", "New conversation: this one is cleared").clicked() {
                     *act = Some(Act::New);
                 }
             });
@@ -176,8 +178,7 @@ fn header(ui: &mut Ui, a: &State, installed: bool, act: &mut Option<Act>) {
 fn setup(ui: &mut Ui, title: &str, body: &str, lines: &[&str], button: &str, then: Act, act: &mut Option<Act>) {
     let t = Tokens::get();
     egui::ScrollArea::vertical().id_salt("agents_setup").auto_shrink([false, false]).show(ui, |ui| {
-        ui.add_space(t.space_24);
-        kit::assistant_empty(ui, title, body, |ui| {
+        panel_parts::empty(ui, title, body, |ui| {
             for line in lines {
                 kit::assistant_tool_detail(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -232,7 +233,7 @@ fn conversation(ui: &mut Ui, a: &mut State, act: &mut Option<Act>) {
 
 fn starters(ui: &mut Ui, act: &mut Option<Act>) {
     let t = Tokens::get();
-    kit::assistant_empty(ui, "Work on this design with an agent", "It can read the open design, run the checks, take pictures of it and, when you allow it, make changes. Undo takes back everything it changed for one request.", |_| {});
+    panel_parts::empty(ui, "Work on this design with an agent", "It can read the open design, run the checks, take pictures of it and, when you allow it, make changes. Undo takes back everything it changed for one request.", |_| {});
     ui.add_space(t.space_8);
     for s in &STARTERS {
         let card = kit::assistant_tool_frame(ui, false, |ui| {

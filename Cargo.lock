@@ -817,6 +817,7 @@ dependencies = [
  "muda",
  "rfd",
  "rstar",
+ "serde",
  "serde_json",
  "solidcraft-3dx-client",
  "solidcraft-control",
