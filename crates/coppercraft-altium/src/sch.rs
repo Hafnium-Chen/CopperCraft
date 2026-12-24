@@ -120,6 +120,12 @@ impl Record {
         self.get_str(key)?.trim().parse().ok()
     }
 
+    /// Field `key` as the count of numbered fields such as `X1`, `X2`. The file is not trusted: the
+    /// count is never more than the record has fields.
+    pub fn count(&self, key: &str) -> i64 {
+        self.get_i64(key).unwrap_or(0).clamp(0, self.fields.len() as i64)
+    }
+
     /// Floating point value of a field.
     pub fn get_f64(&self, key: &str) -> Option<f64> {
         self.get_str(key)?.trim().parse().ok()
@@ -202,7 +208,7 @@ impl Record {
     /// Vertices of wires, polylines, polygons and buses: `LOCATIONCOUNT` points `X1,Y1`...
     /// in 1/100000 mil. Points missing a coordinate are skipped.
     pub fn vertices(&self) -> Vec<(i64, i64)> {
-        let n = self.get_i64("LOCATIONCOUNT").unwrap_or(0).max(0);
+        let n = self.count("LOCATIONCOUNT");
         (1..=n).filter_map(|i| Some((self.coord(&format!("X{i}"))?, self.coord(&format!("Y{i}"))?))).collect()
     }
 }
@@ -556,6 +562,15 @@ impl SchLib {
 mod tests {
     use super::*;
     use crate::ole::Stream;
+
+    /// A count in a record is only as good as the fields that follow it.
+    #[test]
+    fn a_count_is_never_more_than_the_fields_of_the_record() {
+        let r = Record::from_payload(0, b"|RECORD=6|LOCATIONCOUNT=30000000|X1=1|Y1=2|X2=3|Y2=4\0".to_vec());
+        let start = std::time::Instant::now();
+        assert_eq!(r.vertices().len(), 2);
+        assert!(start.elapsed().as_secs() < 2, "looked for points that are not there");
+    }
 
     fn text(s: &str) -> Vec<u8> {
         let mut p = s.as_bytes().to_vec();

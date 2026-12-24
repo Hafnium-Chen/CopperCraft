@@ -93,7 +93,7 @@ impl Prj {
         }
         if let Some((_, kv)) = self.sections.iter().find(|(n, _)| n == "Parameters") {
             let n: usize = get(kv, "ParameterCount").and_then(|v| v.parse().ok()).unwrap_or(0);
-            for i in 0..=n {
+            for i in 0..=n.min(kv.len()) {
                 if let (Some(name), Some(value)) = (get(kv, &format!("Name{i}")), get(kv, &format!("Value{i}"))) {
                     p.params.push(Param { name: name.into(), value: value.into() });
                 }
@@ -279,6 +279,15 @@ fn get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_parameter_count_is_not_trusted() {
+        let mut p = Project::new("x");
+        let start = std::time::Instant::now();
+        Prj::parse("[Parameters]\r\nParameterCount=30000000\r\nName0=Rev\r\nValue0=B\r\nName1=By\r\nValue1=Me\r\n").apply(&mut p);
+        assert_eq!(p.params.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), ["Rev", "By"]);
+        assert!(start.elapsed().as_secs() < 2, "looked for parameters that are not there");
+    }
 
     /// Altium's five scopes are read, and only the scope's line changes when one is written.
     #[test]

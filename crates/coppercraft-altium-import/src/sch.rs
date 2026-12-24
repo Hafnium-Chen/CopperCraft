@@ -105,9 +105,9 @@ pub(crate) struct Fonts {
 pub(crate) fn fonts(head: Option<&Record>) -> Fonts {
     Fonts {
         system: head.map_or(1, |h| int(h, "SYSTEMFONT").max(1)),
-        underlined: head.map(|h| (1..=int(h, "FONTIDCOUNT")).map(|i| h.get_bool(&format!("UNDERLINE{i}")).unwrap_or(false)).collect()).unwrap_or_default(),
+        underlined: head.map(|h| (1..=h.count("FONTIDCOUNT")).map(|i| h.get_bool(&format!("UNDERLINE{i}")).unwrap_or(false)).collect()).unwrap_or_default(),
         table: head.map(|h| {
-            (1..=int(h, "FONTIDCOUNT"))
+            (1..=h.count("FONTIDCOUNT"))
                 .map(|i| {
                     let name = h.get_str(&format!("FONTNAME{i}")).unwrap_or_else(|| "Times New Roman".into());
                     let style = |k: &str| h.get_bool(&format!("{k}{i}")).unwrap_or(false);
@@ -660,6 +660,12 @@ mod tests {
 
     fn rec(s: &str) -> Record {
         Record::from_payload(0, format!("{s}\0").into_bytes())
+    }
+
+    #[test]
+    fn a_font_table_is_as_long_as_its_record_not_as_its_count() {
+        let f = fonts(Some(&rec("|RECORD=31|FONTIDCOUNT=300000|SIZE1=10|FONTNAME1=Arial")));
+        assert!((1..10).contains(&f.table.len()) && f.underlined.len() < 10, "{}", f.table.len());
     }
 
     #[test]

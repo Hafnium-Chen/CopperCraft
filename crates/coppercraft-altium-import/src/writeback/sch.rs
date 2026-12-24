@@ -96,7 +96,7 @@ fn move_all(r: &mut Record, d: Point) {
             move_pair(r, x, y, d);
         }
     }
-    for i in 1..=r.get_i64("LOCATIONCOUNT").unwrap_or(0) {
+    for i in 1..=r.count("LOCATIONCOUNT") {
         move_pair(r, &format!("X{i}"), &format!("Y{i}"), d);
     }
 }
@@ -274,7 +274,7 @@ fn place(r: &mut Record, o: &Frame5, n: &Frame5) {
             map(r, x, y);
         }
     }
-    for i in 1..=r.get_i64("LOCATIONCOUNT").unwrap_or(0) {
+    for i in 1..=r.count("LOCATIONCOUNT") {
         map(r, &format!("X{i}"), &format!("Y{i}"));
     }
     if (o.q, o.mirror) == (n.q, n.mirror) {
@@ -695,7 +695,7 @@ pub(super) fn altium_family(family: &str) -> &str {
 pub(super) fn set_font(doc: &mut SchDoc, i: usize, font: &coppercraft_model::pcb::TextFont) -> Result<(), &'static str> {
     use coppercraft_model::pcb::TextFont;
     let sheet = doc.objects().first().filter(|r| r.kind() == Some(T::Sheet) && r.is_text()).ok_or("sheets without a font table")?;
-    let count = sheet.get_i64("FONTIDCOUNT").unwrap_or(0).max(0);
+    let count = sheet.count("FONTIDCOUNT");
     let cur = doc.objects()[i].get_i64("FONTID").unwrap_or(1).clamp(1, count.max(1));
     let field = |k: &str, j: i64| sheet.get_str(&format!("{k}{j}")).unwrap_or_default();
     let flag = |k: &str, j: i64| sheet.get_bool(&format!("{k}{j}")).unwrap_or(false);
@@ -1183,6 +1183,13 @@ mod tests {
         move_at(&mut r, pt(2_540_000 / 4 * 3, 0));
         assert_eq!(r.get("LOCATION.X_FRAC"), None);
         assert_eq!(r.location(), Some((110_000_000, 40_000_000)));
+    }
+
+    #[test]
+    fn moving_a_line_adds_no_points_its_count_only_claims() {
+        let mut r = Record::from_payload(0, b"|RECORD=6|LOCATIONCOUNT=500|X1=1|Y1=2|X2=3|Y2=4\0".to_vec());
+        move_all(&mut r, pt(2_540_000, 0));
+        assert_eq!((r.get("X500"), r.vertices()[1]), (None, (13_000_000, 4_000_000)));
     }
 
     #[test]
