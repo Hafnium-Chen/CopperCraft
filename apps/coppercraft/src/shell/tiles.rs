@@ -228,8 +228,8 @@ impl Shell {
                 if planning::is_on(index) {
                     return planning::draw(&p, &xf, index, board);
                 }
-                let flat = (!board.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(project, index).ok()).flatten();
-                let board = flat.as_ref().unwrap_or(board);
+                let Some(super::flat::Flat { board, .. }) = self.flats.get(project, index) else { return };
+                let board = &*board;
                 // The board the editor drew last is still ready in the editor's own cache.
                 let own = self.board_open.last() == Some(board.id.0);
                 let (cache, rats, open, layers, layer) = if own {
@@ -254,7 +254,7 @@ impl Shell {
                     checks::draw_marks(&p, &xf, index, marks, None);
                 }
                 for sel in &marked {
-                    view::board_selected(&p, &xf, index, board, sel, egui::Stroke::new(1.5, view::SELECTED), 40);
+                    view::board_selected(&p, &xf, index, project, sel, egui::Stroke::new(1.5, view::SELECTED), 40);
                 }
             }
             // Reports, part editors and the like draw themselves only while they are worked in.

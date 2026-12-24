@@ -72,6 +72,8 @@ pub struct Look<'a> {
     pub cache: &'a BoardPickCache,
     pub active: Option<Layer>,
     pub shown: &'a dyn Fn(Layer) -> bool,
+    /// Single layer mode: a part is taken only by what it has on a shown layer, not by its body.
+    pub single: bool,
     /// Whether the Selection Filter lets a kind through; `None` asks for whole parts.
     pub on: &'a dyn Fn(Option<&Kind>) -> bool,
 }
@@ -181,11 +183,13 @@ impl Scan<'_> {
         }
         let whole = Under { id: c.id.0, item: None, rank: self.near_side(c.bottom()), miss: !body(0), size: ring_area(&part.body.ring).abs() };
         let placed: Vec<(u64, Kind)> = c.footprint.items.iter().map(|i| (i.id.0, placed_kind(c, &i.kind, self.copper, show_special()))).collect();
-        if on && (self.look.on)(None) && (placed.is_empty() || placed.iter().any(|(_, k)| (self.look.shown)(layer_of(k)))) {
+        let text = |id: u64| part.texts.iter().find(|t| t.0 == id).map(|t| &t.1);
+        let shows = |(id, k): &(u64, Kind)| (self.look.shown)(layer_of(k)) && (!self.look.single || hit(k, text(*id), self.q, self.tol));
+        if on && (self.look.on)(None) && (placed.iter().any(shows) || (placed.is_empty() && !self.look.single)) {
             out.push(whole);
         }
         for (id, k) in &placed {
-            let text = part.texts.iter().find(|t| t.0 == *id).map(|t| &t.1);
+            let text = text(*id);
             if matches!(k, Kind::Text(_)) && text.is_none() {
                 continue;
             }
@@ -266,7 +270,7 @@ mod tests {
     fn at_origin(b: &Board, active: Layer, shown: &dyn Fn(Layer) -> bool) -> Vec<(u64, Option<u64>)> {
         let mut cache = BoardPickCache::default();
         cache.update(0, 0, b);
-        under(b, pt(0, 0), 10_000, &Look { cache: &cache, active: Some(active), shown, on: &|_| true }).iter().map(|u| (u.id, u.item)).collect()
+        under(b, pt(0, 0), 10_000, &Look { cache: &cache, active: Some(active), shown, single: false, on: &|_| true }).iter().map(|u| (u.id, u.item)).collect()
     }
 
     #[test]
@@ -309,7 +313,7 @@ mod tests {
         let hit = |b: &Board, q: Point| {
             let mut cache = BoardPickCache::default();
             cache.update(0, 0, b);
-            under(b, q, MM / 10, &Look { cache: &cache, active: None, shown: &|_| true, on: &|_| true }).len()
+            under(b, q, MM / 10, &Look { cache: &cache, active: None, shown: &|_| true, single: false, on: &|_| true }).len()
         };
         for (x, y, want) in [(0, 0, 1), (7 * MM + MM / 20, 0, 1), (8 * MM, 0, 0), (3 * MM, 3 * MM, 0), (4 * MM - MM / 20, 3 * MM, 1)] {
             assert_eq!(hit(&b, pt(x, y)), want, "{x}, {y}");
@@ -329,7 +333,7 @@ mod tests {
             let (mut cache, looks) = (BoardPickCache::default(), std::cell::Cell::new(0));
             cache.update(0, 0, &b);
             let on = |_: Option<&Kind>| { looks.set(looks.get() + 1); true };
-            assert_eq!(under(&b, pt(0, 0), 10_000, &Look { cache: &cache, active: None, shown: &|_| true, on: &on }).len(), 7);
+            assert_eq!(under(&b, pt(0, 0), 10_000, &Look { cache: &cache, active: None, shown: &|_| true, single: false, on: &on }).len(), 7);
             looks.get()
         };
         assert_eq!(looks(0), looks(5_000));
@@ -360,7 +364,7 @@ mod tests {
         let mut found = std::collections::HashSet::new();
         for tol in [0, MM / 7, MM] {
             for (x, y) in (-50..=50).flat_map(|x| (-50..=50).map(move |y| (x, y))) {
-                let at = |cache| under(&b, pt(x * MM / 5, y * MM / 5), tol, &Look { cache, active: Some(Layer::Copper(0)), shown: &|_| true, on: &|_| true });
+                let at = |cache| under(&b, pt(x * MM / 5, y * MM / 5), tol, &Look { cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, on: &|_| true });
                 let list = at(&boxed);
                 assert_eq!(list, at(&plain), "{x}, {y} within {tol}");
                 found.extend(list.iter().map(|u| u.id));
@@ -388,7 +392,7 @@ mod tests {
     fn a_pad_only_near_the_pointer_comes_after_the_part_it_is_in() {
         let (b, mut cache) = (board(), BoardPickCache::default());
         cache.update(0, 0, &b);
-        let list = under(&b, pt(MM, MM), 2 * MM, &Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, on: &|_| true });
+        let list = under(&b, pt(MM, MM), 2 * MM, &Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, on: &|_| true });
         let at = |item| list.iter().position(|u| u.id == 9 && u.item == item).unwrap();
         assert!(at(None) < at(Some(1)), "{list:?}");
     }

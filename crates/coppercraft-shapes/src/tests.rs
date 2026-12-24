@@ -1,5 +1,5 @@
 use crate::*;
-use coppercraft_geom::{Point, distance_to_segment, pt, ring_contains};
+use coppercraft_geom::{Point, distance_to_segment, pt, ring_area, ring_contains};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::*;
 
@@ -138,4 +138,26 @@ fn drills_and_cutouts_include_those_in_parts() {
     let part = Place::of(&board.components[0]);
     assert_eq!(cutouts(&board), [square.clone(), part.ring(&square)]);
     assert_ne!(part.ring(&square), square);
+}
+
+/// A slot inside is a hole, one over the edge is a notch, one right across makes two pieces, and
+/// two that overlap (wound either way) are one opening.
+#[test]
+fn a_board_less_its_cuts_is_open_where_they_are() {
+    let mm = |v: i64| v * 1_000_000;
+    let rect = |x0, y0, x1, y1| vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))];
+    let board = || rect(0, 0, 20, 10);
+    let area = |ps: &[coppercraft_geom::Polygon]| ps.iter().map(|p| (ring_area(&p.outline).abs() - p.holes.iter().map(|h| ring_area(h).abs()).sum::<f64>()) / 1e12).sum::<f64>();
+    let plain = less(board(), &[]);
+    assert_eq!((plain.len(), plain[0].outline.clone(), plain[0].holes.len()), (1, board(), 0));
+    let inside = less(board(), &[rect(2, 2, 4, 8)]);
+    assert_eq!((inside.len(), inside[0].holes.len(), area(&inside)), (1, 1, 188.0));
+    let notch = less(board(), &[rect(2, 5, 4, 12)]);
+    assert_eq!((notch.len(), notch[0].holes.len(), area(&notch)), (1, 0, 190.0));
+    let split = less(board(), &[rect(9, 0, 11, 10)]);
+    assert_eq!((split.len(), area(&split)), (2, 180.0));
+    let mut turned = rect(3, 3, 6, 6);
+    turned.reverse();
+    let joined = less(board(), &[rect(2, 2, 4, 8), turned]);
+    assert_eq!((joined.len(), joined[0].holes.len(), area(&joined)), (1, 1, 182.0));
 }

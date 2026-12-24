@@ -62,6 +62,7 @@ mod pause;
 mod boardtools;
 mod pair_tools;
 mod tiles;
+mod flat;
 mod pointer;
 mod tune_tool;
 mod checks;
@@ -77,6 +78,7 @@ mod board_edit;
 mod board_props;
 mod part_item;
 mod boxsel;
+mod pickable;
 mod sch_filter;
 mod sel_filter;
 mod boardpaste;
@@ -91,6 +93,7 @@ mod fp_choose;
 mod via_pick;
 mod size_pick;
 mod pour_mgr;
+mod stale_pours;
 mod pair_offer;
 mod pick_list;
 mod panelize;
@@ -285,12 +288,15 @@ pub struct Shell {
     drag_view: Option<(coppercraft_model::geom::Point, coppercraft_model::Project)>,
     /// The active board, ready to draw; rebuilt when the design or the view filters change.
     board_cache: view::BoardCache,
+    /// Panels with their copies stamped in, for 2D, the tiles and 3D.
+    flats: flat::Flats,
     board_pick_cache: std::cell::RefCell<view::BoardPickCache>,
     sheet_cache: view::SheetCache,
     tiles: tiles::Tiles,
     windows: doc_windows::Windows,
     /// The last board the ratsnest was worked out for, and its connections.
     rats: board_open::Rats,
+    stale_pours: stale_pours::StalePours,
     board_open: board_open::BoardOpen,
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
@@ -366,7 +372,7 @@ impl Shell {
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
         let mut shell = Self {
-            session: { let mut s = coppercraft_engine::session(); s.follow_pours = true; s.device_sheet_folders = prefs::device_sheet_folders(); s },
+            session: { let mut s = coppercraft_engine::session(); s.refill_pours = false; s.device_sheet_folders = prefs::device_sheet_folders(); s },
             docs: vec![],
             closed_part_tabs: vec![],
             document_changes: Default::default(),
@@ -394,11 +400,13 @@ impl Shell {
             drag: None,
             drag_view: None,
             board_cache: view::BoardCache::default(),
+            flats: Default::default(),
             board_pick_cache: Default::default(),
             sheet_cache: view::SheetCache::default(),
             tiles: tiles::Tiles::default(),
             windows: Default::default(),
             rats: None,
+            stale_pours: Default::default(),
             board_open: Default::default(),
             drc: None,
             check_reports: vec![],
@@ -490,7 +498,7 @@ impl Shell {
         self.st.sheet_sync = None;
         self.pn.fpm = None;
         self.pn.forget_tree();
-        self.session.follow_pours = true;
+        self.session.refill_pours = false;
         self.session.device_sheet_folders = prefs::device_sheet_folders();
         self.reset_project_references();
     }
@@ -925,10 +933,12 @@ impl Shell {
             if self.kind() == DocKind::Pcb
                 && !self.dr_is(self.active)
                 && !self.st_is(self.active)
-                && let Some((_, rats)) = &self.rats
             {
-                ui.separator();
-                ui.monospace(format!("Unrouted: {}", rats.len()));
+                if let Some((_, rats)) = &self.rats {
+                    ui.separator();
+                    ui.monospace(format!("Unrouted: {}", rats.len()));
+                }
+                self.stale_pours_label(ui);
             }
             if self.kind() == DocKind::Pcb
                 && let Some(net) = &self.hover_net
@@ -1005,11 +1015,9 @@ impl Shell {
                 board_ground(&p, rect, doc);
                 if let Some(board) = project.boards.get(doc.index).filter(|_| planning::is_on(doc.index)) {
                     planning::draw(&p, &xf, doc.index, board);
-                } else if let Some(board) = project.boards.get(doc.index) {
+                } else if let Some(flat::Flat { board, refused }) = self.flats.get(project, doc.index) {
                     // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
-                    let flat = (!board.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(project, doc.index));
-                    let refused = flat.as_ref().and_then(|f| f.as_ref().err());
-                    let board = flat.as_ref().and_then(|f| f.as_ref().ok()).unwrap_or(board);
+                    let board = &*board;
                     let shown = self.pn.board_view(board);
                     let key = board_key(self.session.edits, doc.index, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
                     let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
@@ -1028,12 +1036,8 @@ impl Shell {
                         let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();
                         checks::draw_marks(&p, &xf, doc.index, marks, mark_hover);
                     }
-                    // The copies cannot be drawn: say why over the bare panel.
                     if let Some(e) = refused {
-                        let text = p.layout(format!("The boards on this panel are not shown: {e}"), egui::FontId::proportional(14.0), Color32::WHITE, (rect.width() - 80.0).clamp(120.0, 640.0));
-                        let at = pos2(rect.center().x - text.size().x / 2.0, rect.top() + 64.0);
-                        p.rect_filled(Rect::from_min_size(at, text.size()).expand(10.0), 4.0, Color32::from_rgb(0x8A, 0x24, 0x1C));
-                        p.galley(at, text, Color32::WHITE);
+                        flat::draw_refusal(&p, rect, &e);
                     }
                 }
             }

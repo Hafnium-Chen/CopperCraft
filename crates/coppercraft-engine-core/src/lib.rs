@@ -86,8 +86,6 @@ macro_rules! cmd {
 pub struct Hooks {
     /// After an edit: give a via or pad that copper has come to join its pad back.
     pub restore_joined_pads: fn(&Project, &mut Project),
-    /// After an edit, when `Session::follow_pours` is on: repour the pours near what changed.
-    pub follow_pours: fn(&Project, &mut Project) -> Result<()>,
     /// After an edit: keep the variants in step, and note it in the result.
     pub after_edit: fn(&Project, &mut Project, &mut Value),
     /// The revision and date that title blocks show, for the project at this path (unsaved or not).
@@ -176,9 +174,11 @@ pub struct Session {
     /// The Altium file the open project was imported from (`project.import_altium`), the default
     /// source for `export.altium`.
     pub altium_source: Option<std::path::PathBuf>,
-    /// Repour the poured pours near anything a command moves, adds or removes (Altium's "repour
-    /// all dependent polygons after editing"). The app turns it on; scripts repour when they ask.
-    pub follow_pours: bool,
+    /// Commands that add copper across a pour (a via, a route, teardrops, stitching) or change what
+    /// it was poured from (its properties, a fab's rules) also refill it, so that a script ends with
+    /// a board it can export. The app turns this off: there a fill changes only when the user
+    /// repours, and those commands list what they put out of date in `stale_pours`.
+    pub refill_pours: bool,
     /// Folders searched for device sheets besides `Device Sheets` beside the project (Altium's
     /// Device Sheets preference; `preferences.device_sheets` sets it, the app from its preferences).
     pub device_sheet_folders: Vec<std::path::PathBuf>,
@@ -222,7 +222,7 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()) };
+        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()) };
         s.refresh_stamp();
         s
     }
@@ -506,17 +506,11 @@ impl Session {
             return result.map(said);
         }
         let (before, parts, generation, replacement) = (self.project.clone(), self.editing.clone(), self.project_generation, self.project_replacement);
-        let ran = (cmd.run)(self, params).and_then(|v| {
-            // A via or pad that copper has come to join gets its pad back, however the copper
-            // came, and before the pours refill so that they keep clear of it.
-            if self.project_replacement == replacement {
-                (self.hooks.restore_joined_pads)(&before, &mut self.project);
-            }
-            if self.follow_pours && !id.starts_with("pcb.pour.") { (self.hooks.follow_pours)(&before, &mut self.project).map(|()| v) } else { Ok(v) }
-        });
-        match ran {
+        match (cmd.run)(self, params) {
             Ok(mut v) => {
                 if self.project_replacement == replacement {
+                    // A via or pad that copper has come to join gets its pad back, however the copper came.
+                    (self.hooks.restore_joined_pads)(&before, &mut self.project);
                     (self.hooks.after_edit)(&before, &mut self.project, &mut v);
                 }
                 if self.project != before || self.editing != parts {

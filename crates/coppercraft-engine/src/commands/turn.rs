@@ -149,6 +149,10 @@ fn extent_of(s: &Session, sel: Sel) -> Option<Extent> {
             if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
                 return Some((footprint_box(&c.footprint, &c.placement.xf()), vec![], vec![at]));
             }
+            if let Some(a) = super::array(s, sel) {
+                let r = coppercraft_model::panel::array_box(&s.project, a);
+                return Some((r, vec![], vec![r.centre()]));
+            }
             let kind = &b.items.iter().find(|i| i.id == Id(id))?.kind;
             Some((kind_box(kind), vec![], vec![if let pcb::Kind::Region { polygon, .. } = kind { *polygon.outline.first()? } else { at }]))
         }

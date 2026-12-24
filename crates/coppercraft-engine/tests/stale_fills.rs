@@ -1,0 +1,116 @@
+//! With `Session::refill_pours` off, as in the app, no edit changes a fill: the commands that would
+//! have refilled a pour name it in `stale_pours`, and only a repour brings it up to date.
+
+use coppercraft_engine::Session;
+use coppercraft_model::Id;
+use coppercraft_model::pcb::Kind;
+use serde_json::{Value, json};
+
+/// examples/usb-4layer up to its save: routed, poured and clean.
+fn board() -> Session {
+    let script: Value = serde_json::from_str(include_str!("../../../examples/usb-4layer/design.json")).unwrap();
+    let steps = script.as_array().unwrap();
+    let at = steps.iter().position(|c| c["command"] == "project.save").unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run_script(&Value::Array(steps[..at].to_vec())).unwrap();
+    s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+    s
+}
+
+fn fills(s: &Session) -> Vec<(Id, String)> {
+    s.project.boards[0].items.iter().filter_map(|i| match &i.kind {
+        Kind::Pour(p) => Some((i.id, serde_json::to_string(&p.fill).unwrap())),
+        _ => None,
+    }).collect()
+}
+
+fn stale(s: &Session) -> Vec<u64> {
+    coppercraft_pour::stale(&s.project.boards[0]).iter().map(|i| i.0).collect()
+}
+
+/// Two parts to route between, with another net's pour in the way.
+fn crossed() -> Session {
+    let mut s = super::route::session();
+    s.run("pcb.pour.add", json!({"net": "B", "layer": "top", "points": [["8mm", "6mm"], ["22mm", "6mm"], ["22mm", "14mm"], ["8mm", "14mm"]], "settings": {"remove_islands": false}})).unwrap();
+    s
+}
+
+#[test]
+fn deleting_a_track_leaves_every_fill_and_repour_modified_catches_up() {
+    let mut s = crossed();
+    let id = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1"})).unwrap()["ids"][0].clone();
+    s.refill_pours = false;
+    let before = fills(&s);
+    s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+    assert!(fills(&s) == before);
+    let old = stale(&s);
+    assert!(!old.is_empty());
+    let r = s.run("pcb.tools.polygon_pours.repour_modified", json!({"board": 0})).unwrap();
+    assert!(old.iter().all(|i| r["repoured"].as_array().unwrap().contains(&json!(i))), "{r}");
+    assert!(stale(&s).is_empty() && fills(&s) != before);
+    s.undo();
+    assert!(fills(&s) == before && !stale(&s).is_empty(), "undoing the repour brings the old fill back");
+    s.undo();
+    assert!(fills(&s) == before && stale(&s).is_empty(), "undoing the edit changes no fill");
+}
+
+#[test]
+fn no_command_that_adds_copper_changes_a_fill() {
+    let clean = board();
+    let b = &clean.project.boards[0];
+    let pour = b.items.iter().find(|i| matches!(i.kind, Kind::Pour(_))).unwrap().id.0;
+    let at = b.items.iter().find_map(|i| match &i.kind {
+        Kind::Pour(p) if b.net_name(p.net?) == Some("GND") => Some(p.outline.iter().copied().collect::<coppercraft_model::geom::Rect>().centre()),
+        _ => None,
+    }).unwrap();
+    for (id, params) in [
+        ("pcb.place.via", json!({"board": 0, "at": [at.x, at.y], "diameter": "0.6mm", "hole": "0.3mm", "net": "SIG"})),
+        ("pcb.route.unroute", json!({"board": 0, "net": "GND"})),
+        ("pcb.teardrops", json!({"board": 0})),
+        ("pcb.via_stitch", json!({"board": 0, "net": "GND", "grid": "3mm"})),
+        ("pcb.via_shield", json!({"board": 0, "net": "GND", "nets": ["USB_D+", "USB_D-"], "pitch": "1.5mm"})),
+        ("project.add_template", json!({"kind": "rules", "name": "PCBWay 2-layer", "board": 0})),
+        ("pcb.pour.set", json!({"board": 0, "id": pour, "settings": {"clearance": "0.6mm"}})),
+    ] {
+        let mut s = clean.clone();
+        s.refill_pours = false;
+        let before = fills(&s);
+        let r = s.run(id, params.clone()).unwrap();
+        assert!(fills(&s) == before, "{id} changed a fill");
+        if id != "pcb.route.unroute" {
+            let said: Vec<u64> = serde_json::from_value(r["stale_pours"].clone()).unwrap_or_else(|e| panic!("{id}: {e} in {r}"));
+            assert_eq!(said, stale(&s), "{id}");
+            assert!(r["repoured"].as_array().is_none_or(|v| v.is_empty()), "{id}: {r}");
+        }
+        // The same copper as a script gets, whose pours follow.
+        let mut script = clean.clone();
+        let other = script.run(id, params).unwrap();
+        for k in ["added", "ids", "dropped_by_drc", "blocked"] {
+            assert_eq!(other[k], r[k], "{id} {k}");
+        }
+        if id != "pcb.route.unroute" {
+            assert_eq!(other["stale_pours"], json!([]), "{id}: {other}");
+            assert_eq!(stale(&script), Vec::<u64>::new(), "{id}");
+        }
+    }
+}
+
+#[test]
+fn routing_and_fan_out_leave_the_fills_to_the_user() {
+    let mut s = super::stale_export::session();
+    s.refill_pours = false;
+    let before = fills(&s);
+    let r = s.run("pcb.fanout", json!({"net": "SIG"})).unwrap();
+    assert!(fills(&s) == before);
+    assert_eq!((&r["repoured"], &r["stale_pours"]), (&json!([]), &json!(stale(&s))), "{r}");
+    assert!(!stale(&s).is_empty());
+    assert!(s.run("export.gerbers", json!({"dir": "/nowhere"})).unwrap_err().to_string().contains("out-of-date pour"));
+
+    let mut s = crossed();
+    s.refill_pours = false;
+    let before = fills(&s);
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1"})).unwrap();
+    assert!(fills(&s) == before);
+    assert_eq!((&r["repoured"], &r["stale_pours"]), (&json!([]), &json!(stale(&s))), "{r}");
+    assert!(!stale(&s).is_empty());
+}

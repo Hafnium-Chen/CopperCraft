@@ -5,36 +5,6 @@
 use super::*;
 use crate::routing::layer_key;
 
-/// A differential pair by its two nets.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Pair {
-    pub name: String,
-    pub pos: NetId,
-    pub neg: NetId,
-}
-
-const SUFFIXES: [(&str, &str); 3] = [("+", "-"), ("_P", "_N"), ("P", "N")];
-
-/// The pairs defined in the Differential Pairs Editor (`board.pairs`), then every other pair of
-/// nets named like a differential pair: `D+`/`D-`, `USB_P`/`USB_N`, `DP`/`DN`.
-pub fn diff_pairs(board: &Board) -> Vec<Pair> {
-    let mut out: Vec<Pair> = board.pairs.iter().filter_map(|d| Some(Pair { name: d.name.clone(), pos: board.net(&d.positive)?, neg: board.net(&d.negative)? })).collect();
-    for (i, n) in board.nets.iter().enumerate() {
-        if out.iter().any(|q| q.pos.0 as usize == i || q.neg.0 as usize == i) {
-            continue;
-        }
-        for (p, m) in SUFFIXES {
-            let Some(stem) = n.name.strip_suffix(p).filter(|s| !s.is_empty()) else { continue };
-            if let Some(neg) = board.net(&format!("{stem}{m}")) {
-                let name = stem.trim_end_matches('_');
-                out.push(Pair { name: if name.is_empty() { stem } else { name }.to_string(), pos: NetId(i as u32), neg });
-                break;
-            }
-        }
-    }
-    out
-}
-
 /// The routed nets one MatchedLengths rule holds to the same length.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LengthGroup {
@@ -265,7 +235,7 @@ impl<'a> Ctx<'a> {
 
     fn run_info(&self, board: &Board, r: &Run) -> Info {
         let item = board.items.iter().find(|i| i.id == r.id).expect("run comes from the board");
-        self.info(item, Place::FREE, None)
+        self.info(item, None)
     }
 
     /// Assign layers to the rule that routes them. A rule may cover multiple layers and
@@ -279,8 +249,8 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             let Some(layer) = self.layer_name(run.layer, false) else { continue };
-            let positive = world::free_copper_info(board, ObjectKind::Track, Some(p.pos), layer.clone(), None);
-            let negative = world::free_copper_info(board, ObjectKind::Track, Some(p.neg), layer, None);
+            let positive = Info { layer: Some(layer.clone()), ..Info::new(ObjectKind::Track).on(board, &self.nets, Some(p.pos)) };
+            let negative = Info { layer: Some(layer), ..Info::new(ObjectKind::Track).on(board, &self.nets, Some(p.neg)) };
             let Some(rule) = applicable(self.rules, &RuleKind::DiffPairsRouting, &InPair { info: &positive, pair: Some(&p.name) }, None) else { continue };
             let clearance = world::copper_clearance(self.rules, &positive, &negative);
             if let Some((_, layers)) = groups.iter_mut().find(|(r, _)| std::ptr::eq(*r, rule)) {

@@ -39,6 +39,8 @@ enum Geo {
     Path(Vec<Point>, Coord),
     /// The outlines of a placed part's own pads, silk and body.
     Rings(Vec<Vec<Point>>),
+    /// The outlines of every copy of an embedded board array.
+    Boards(Vec<Vec<Point>>),
     /// A filled area (pour, region): touched by crossing its outline or lying wholly inside, clicked anywhere in it.
     Area(Vec<Point>),
 }
@@ -48,7 +50,7 @@ impl Geo {
         match self {
             Geo::Boxed(r) => *r,
             Geo::Path(p, w) => p.iter().copied().collect::<Rect>().inflate(*w),
-            Geo::Rings(rs) => rs.iter().flatten().copied().collect(),
+            Geo::Rings(rs) | Geo::Boards(rs) => rs.iter().flatten().copied().collect(),
             Geo::Area(p) => p.iter().copied().collect(),
         }
     }
@@ -62,7 +64,7 @@ impl Geo {
         match self {
             Geo::Boxed(b) => b.intersects(&r),
             Geo::Path(p, w) => p.windows(2).any(|s| seg_touches_rect(s[0], s[1], r, *w)) || (p.len() == 1 && r.inflate(*w).contains(p[0])),
-            Geo::Rings(rs) => rs.iter().any(|g| ring_edges(g).any(|(a, b)| seg_touches_rect(a, b, r, 0)) || coppercraft_model::outline::contains(g, r.min)),
+            Geo::Rings(rs) | Geo::Boards(rs) => rs.iter().any(|g| ring_edges(g).any(|(a, b)| seg_touches_rect(a, b, r, 0)) || coppercraft_model::outline::contains(g, r.min)),
             Geo::Area(p) => ring_edges(p).any(|(a, b)| seg_touches_rect(a, b, r, 0)) || self.inside(r),
         }
     }
@@ -71,7 +73,7 @@ impl Geo {
         match self {
             Geo::Boxed(r) => seg_touches_rect(a, b, *r, 0),
             Geo::Path(p, w) => p.windows(2).any(|s| segment_distance(s[0], s[1], a, b) <= *w as f64),
-            Geo::Rings(rs) => rs.iter().any(|g| ring_edges(g).any(|(c, d)| segment_distance(c, d, a, b) == 0.0) || coppercraft_model::outline::contains(g, a)),
+            Geo::Rings(rs) | Geo::Boards(rs) => rs.iter().any(|g| ring_edges(g).any(|(c, d)| segment_distance(c, d, a, b) == 0.0) || coppercraft_model::outline::contains(g, a)),
             Geo::Area(p) => ring_edges(p).any(|(c, d)| segment_distance(c, d, a, b) == 0.0),
         }
     }
@@ -82,6 +84,8 @@ impl Geo {
             Geo::Path(p, w) => p.windows(2).any(|s| coppercraft_model::geom::distance_to_segment(q, s[0], s[1]) <= (tol + w) as f64),
             Geo::Rings(rs) => coppercraft_model::outline::near(&coppercraft_model::outline::hull(rs), q, tol),
             Geo::Area(p) => coppercraft_model::outline::near(p, q, tol),
+            // Each copy on its own: between two of them is the panel.
+            Geo::Boards(rs) => rs.iter().any(|g| coppercraft_model::outline::near(g, q, tol)),
         }
     }
 
@@ -91,7 +95,7 @@ impl Geo {
             Geo::Boxed(r) => vec![r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)],
             Geo::Path(p, w) if *w > 0 => Geo::Boxed(p.iter().copied().collect::<Rect>().inflate(*w)).points(),
             Geo::Path(p, _) | Geo::Area(p) => p.clone(),
-            Geo::Rings(rs) => rs.iter().flatten().copied().collect(),
+            Geo::Rings(rs) | Geo::Boards(rs) => rs.iter().flatten().copied().collect(),
         }
     }
 
@@ -157,13 +161,15 @@ fn sheet_geo(item: &sch::Item) -> Geo {
     }
 }
 
-/// Every object of the document with what it covers, bottom to top.
+/// Every object of the document with what it covers, bottom to top: the arrays of a panel lie
+/// under everything of its own.
 fn geos(s: &Session, doc: Doc) -> Vec<(Sel, Geo)> {
     match doc {
         Doc::Sheet(sheet) => s.project.sheets.get(sheet).map(|sh| sh.items.iter().map(|i| (Sel::Sheet { sheet, id: i.id.0 }, sheet_geo(i))).collect()).unwrap_or_default(),
         Doc::Board(board) => {
             let Some(b) = s.project.boards.get(board) else { return vec![] };
-            let mut out: Vec<(Sel, Geo)> = vec![];
+            let array = |a: &pcb::EmbeddedBoard| (Sel::Board { board, id: a.id.0 }, Geo::Boards(coppercraft_model::panel::outlines(&s.project, a)));
+            let mut out: Vec<(Sel, Geo)> = b.arrays.iter().map(array).filter(|(_, g)| matches!(g, Geo::Boards(rs) if !rs.is_empty())).collect();
             for c in &b.components {
                 let sel = Sel::Board { board, id: c.id.0 };
                 let rings = coppercraft_model::outline::component_rings(c, 0);
@@ -245,6 +251,7 @@ fn picked(s: &Session, id: &str, a: &A, doc: Doc, geos: &[(Sel, Geo)]) -> Result
         let rank = |i: usize| match (doc, &geos[i].1) {
             (Doc::Sheet(_), g) if g.is_path() => 1,
             (Doc::Sheet(_), Geo::Boxed(r)) if r.width().max(r.height()) < 6_000_000 => 0,
+            (_, Geo::Boards(_)) => 4,
             (_, Geo::Area(_)) => 3,
             _ => 2,
         };
