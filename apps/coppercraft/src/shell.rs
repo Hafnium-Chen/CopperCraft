@@ -466,6 +466,20 @@ impl Shell {
         self.rebuild_docs();
     }
 
+    /// No project: only the Home page, until one is opened or made. A sheet or board added now starts one.
+    fn no_project(&mut self) {
+        let mut s = coppercraft_engine::session();
+        s.project.name = "Untitled".into();
+        self.replace_project_session(s);
+        self.rebuild_docs();
+    }
+
+    /// Nothing is open: no file, no sheet, no board, and no part in the editor.
+    fn nothing_open(&self) -> bool {
+        let (s, p) = (&self.session, &self.session.project);
+        s.path.is_none() && !s.dirty && p.sheets.is_empty() && p.boards.is_empty() && s.editing.is_empty()
+    }
+
     fn sheet_cache_key(
         edits: u64, index: usize, sheet: &coppercraft_model::sch::Sheet,
         preview: Option<(coppercraft_model::geom::Point, bool)>,
@@ -1402,6 +1416,12 @@ impl eframe::App for Shell {
 }
 
 /// The line under the name on the Home page.
+/// Whether a start with no file shows only Home. Scripted runs get an empty project to draw in,
+/// unless they ask for Home.
+pub(crate) fn starts_at_home() -> bool {
+    home::at_start(false) && (!recovery::automated() || std::env::var_os("COPPERCRAFT_HOME").is_some())
+}
+
 pub(crate) fn home_version_line() -> String {
     format!("Schematic capture and PCB design  ·  Version {}", crate::version_label())
 }

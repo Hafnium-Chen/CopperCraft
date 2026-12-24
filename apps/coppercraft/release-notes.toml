@@ -24,6 +24,14 @@ title = "Panels you can work with"
 about = "The boards on a panel can be selected and moved, they show their parts in 3D, and rounded rails and slots draw correctly in 2D. A new panel is named after its board and the number of copies, such as sensor-node-x12."
 
 [[release.item]]
+title = "Panels of boards that are not rectangles"
+about = "A card with notches or a connector tongue can be V-scored: the notches are routed out. Tabs go where the board's edge is, and a panel can hold a single board with rails."
+
+[[release.item]]
+title = "Starts where you left off"
+about = "CopperCraft opens at Home with the project you had open last time behind it. It no longer makes an empty project at every start."
+
+[[release.item]]
 title = "Documents in their own windows"
 about = "Drag a tab out of the window to put the schematic on one screen and the board on another."
 

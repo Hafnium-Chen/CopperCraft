@@ -250,6 +250,7 @@ impl Shell {
         if automated() {
             return self.title(ctx);
         }
+        self.home.keep_open(self.session.path.as_deref());
         if !self.rec.started {
             self.rec.started = true;
             if self.session.path.is_none() && self.rec.offer.is_none() && self.dev.frame == 0 {
@@ -334,7 +335,7 @@ impl Shell {
                 self.restart_to_update(ctx);
             }
             After::Close => {
-                self.new_project();
+                self.no_project();
                 self.home_show();
                 self.messages.push("closed the project".into());
             }
@@ -352,7 +353,7 @@ impl Shell {
 
     /// "LED Board.ccprj* - Coppercraft": the star marks unsaved changes.
     fn title(&mut self, ctx: &egui::Context) {
-        let title = format!("{}{} - CopperCraft", self.display_name(), if self.session.dirty { "*" } else { "" });
+        let title = if self.nothing_open() { "CopperCraft".into() } else { format!("{}{} - CopperCraft", self.display_name(), if self.session.dirty { "*" } else { "" }) };
         if title != self.rec.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.rec.title = title;
