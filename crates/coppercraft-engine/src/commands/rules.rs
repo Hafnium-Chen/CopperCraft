@@ -283,14 +283,25 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
             r.set_comment(c);
         }
         let mut replaced = false;
+        let mut gap: Option<String> = None;
         for (k, val) in &a.values {
             let key = k.to_ascii_uppercase();
             check_key(r, &kind, &key)?;
             let text = value_text(&kind, &key, val)?;
-            // Altium's table by object type wins over GAP: a new GAP is for every pair, so it goes.
-            if kind == RuleKind::Clearance && key == "GAP" {
+            // GENERICCLEARANCE is Altium's second copy of GAP. Its table by object type wins over
+            // both: a new GAP is for every pair, so the table goes.
+            if kind == RuleKind::Clearance && ["GAP", "GENERICCLEARANCE"].contains(&key.as_str()) {
+                match &gap {
+                    Some(g) if parse_length(g) != parse_length(&text) => {
+                        return Err(Error::Refused(format!("GAP and GENERICCLEARANCE are two copies of one clearance, but they are {g} and {text} here: give GAP only")));
+                    }
+                    Some(_) => continue,
+                    None => {}
+                }
                 replaced = r.get("OBJECTCLEARANCES").is_some_and(|t| !t.trim().is_empty());
-                r.remove("OBJECTCLEARANCES");
+                r.set_gap(&text);
+                gap = Some(text);
+                continue;
             }
             r.set(&key, text);
         }
