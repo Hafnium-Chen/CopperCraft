@@ -164,7 +164,6 @@ pub mod sheet_sync;
 mod select;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
-pub(crate) use pour::follow as follow_pours;
 pub mod stackup;
 mod stitch;
 mod stack_layer;
@@ -920,13 +919,13 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured. Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
+cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
     example: json!({"board": 0, "at": ["1500mil", "1000mil"], "diameter": "24mil", "hole": "12mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
-        let id = s.project.new_id();
+        let (id, refill) = (s.project.new_id(), s.refill_pours);
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let at = a.at.pt();
@@ -944,10 +943,8 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
             },
         };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) }.into());
-        let set = coppercraft_pour::Settings::from_board(b);
-        let stale = coppercraft_pour::stale(b);
-        coppercraft_pour::repour_many(b, &stale, &set).map_err(|e| Error::Refused(format!("could not repour the pours around the via: {e}")))?;
-        Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
+        let pours = pour::touch(b, coppercraft_pour::stale(b), refill)?;
+        Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
 
 cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is the same number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,

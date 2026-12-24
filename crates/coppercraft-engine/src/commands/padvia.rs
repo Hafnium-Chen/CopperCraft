@@ -672,8 +672,8 @@ mod tests {
         let flags = s.project.boards[0].stripped.clone();
         s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
         assert_eq!(s.project.boards[0].stripped, flags, "a pour never brings a pad back");
-        s.follow_pours = true;
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["10mm", "10mm"], ["14mm", "10mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+        s.run("pcb.tools.polygon_pours.repour_modified", json!({"board": 0})).unwrap();
         let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, pcb::Kind::Via(_))).unwrap().id;
         assert_eq!(s.project.boards[0].stripped_layers(id, None), [pcb::Layer::Copper(2)]);
         let r = s.run("pcb.drc", json!({"board": 0})).unwrap().to_string();

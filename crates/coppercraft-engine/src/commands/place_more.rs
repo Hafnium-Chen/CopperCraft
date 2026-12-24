@@ -439,12 +439,10 @@ cmd!(REPOUR_MODIFIED, "pcb.tools.polygon_pours.repour_modified", "Repour Modifie
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.tools.polygon_pours.repour_modified", v)?;
         let b = board_mut(s, a.board)?;
-        let stale = coppercraft_pour::stale(b);
-        let set = coppercraft_pour::Settings::from_board(b);
-        // In pour order, since earlier pours are obstacles to later ones.
-        let ordered: Vec<Id> = pour_item_ids(b).into_iter().filter(|id| stale.contains(id)).collect();
-        coppercraft_pour::repour_many(b, &ordered, &set).map_err(|e| Error::Refused(e.to_string()))?;
-        Ok(json!({"repoured": ordered.iter().map(|i| i.0).collect::<Vec<_>>()}))
+        let (ids, set) = (pour_item_ids(b), coppercraft_pour::Settings::from_board(b));
+        // A refilled pour is new copper for the pours after it, so each is judged when its turn comes.
+        let done = coppercraft_pour::repour_changed(b, &ids, &set).map_err(|e| Error::Refused(e.to_string()))?;
+        Ok(json!({"repoured": done.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
 #[derive(Deserialize)]

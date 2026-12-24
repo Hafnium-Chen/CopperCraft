@@ -89,7 +89,7 @@ fn merge(board: &mut Vec<Rule>, rules: Vec<Rule>) -> (usize, usize) {
     (added, replaced)
 }
 
-cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-in fab template to the project. `kind: \"outjob\"` copies an output job (JLCPCB or PCBWay: the BOM and pick-and-place columns, file names and zip layout that fab asks for) into the project folder as <name>.ccoutjob, for outjob.run `job`; save the project first. `kind: \"rules\"` imports design rules at a fab's minimums (\"JLCPCB 2-layer\", \"PCBWay 2-layer\") into board `board`, replacing rules of the same name, refills the pours the new clearances made out of date, and records the template so design.check reports against it, silkscreen limits included. Each template names the page its numbers come from and the date they were checked.", edits: true, effect: Files,
+cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-in fab template to the project. `kind: \"outjob\"` copies an output job (JLCPCB or PCBWay: the BOM and pick-and-place columns, file names and zip layout that fab asks for) into the project folder as <name>.ccoutjob, for outjob.run `job`; save the project first. `kind: \"rules\"` imports design rules at a fab's minimums (\"JLCPCB 2-layer\", \"PCBWay 2-layer\") into board `board`, replacing rules of the same name, refills the pours the new clearances made out of date (in the app they wait for a repour, and `stale_pours` names them), and records the template so design.check reports against it, silkscreen limits included. Each template names the page its numbers come from and the date they were checked.", edits: true, effect: Files,
     example: json!({"kind": "rules", "name": "JLCPCB 2-layer", "board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -111,6 +111,7 @@ cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-
         let text = |k: &str| head[k].as_str().unwrap_or("").to_string();
         let len = |k: &str| super::parse_len(head[k].as_str().unwrap_or("")).unwrap_or(0);
         let info = FabRules { name: t.name.into(), source: text("source"), checked: text("checked"), silk_min_width: len("silk_min_width"), silk_min_text_height: len("silk_min_text_height") };
+        let refill = s.refill_pours;
         let b = board_mut(s, a.board)?;
         let was_stale = coppercraft_pour::stale(b);
         let (added, replaced) = merge(&mut b.rules, rules);
@@ -118,12 +119,11 @@ cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-
         // New clearances change what a pour should look like: refill the pours that were up to
         // date, so importing a fab's rules never leaves a clean board failing DRC. Pours that were
         // already stale stay as the designer left them.
-        let set = coppercraft_pour::Settings::from_board(b);
-        let repoured: Vec<_> = coppercraft_pour::stale(b).into_iter().filter(|id| !was_stale.contains(id)).collect();
-        coppercraft_pour::repour_many(b, &repoured, &set).map_err(|e| Error::Refused(e.to_string()))?;
-        let repoured: Vec<u64> = repoured.iter().map(|id| id.0).collect();
+        let mut old = coppercraft_pour::stale(b);
+        old.retain(|id| !was_stale.contains(id));
+        let pours = super::pour::touch(b, old, refill)?;
         let limits: Vec<Value> = b.rules.iter().filter(|r| r.props().iter().any(|(k, v)| k.eq_ignore_ascii_case("COMMENT") && v.contains(&info.source))).map(|r| json!(r.name())).collect();
-        Ok(json!({"kind": "rules", "name": t.name, "source": info.source, "checked": info.checked, "added": added, "replaced": replaced, "rules": limits, "repoured": repoured,
+        Ok(json!({"kind": "rules", "name": t.name, "source": info.source, "checked": info.checked, "added": added, "replaced": replaced, "rules": limits, "repoured": pours.repoured, "stale_pours": pours.stale,
             "silk_min_width": format!("{}mm", to_mm(info.silk_min_width)), "silk_min_text_height": format!("{}mm", to_mm(info.silk_min_text_height))}))
     });
 
