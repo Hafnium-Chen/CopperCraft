@@ -19,7 +19,7 @@ mod diff;
 pub mod merge;
 mod nets;
 mod remote;
-pub use diff::{Change, ChangeKind, diff, sch_object};
+pub use diff::{Change, ChangeKind, diff, pcb_object, sch_object};
 pub use remote::{FileConflict, Pulled, Pushed, REMOTE, hide, redact, shown};
 
 /// The author used when git has no `user.name` / `user.email` configured.

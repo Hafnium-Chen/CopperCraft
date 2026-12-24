@@ -376,6 +376,8 @@ fn net_moved(ba: &Board, a: Option<pcb::NetId>, bb: &Board, b: Option<pcb::NetId
 /// one before it is added or removed.
 fn same_nets(a: &Board, b: &Board) -> (Board, BTreeMap<String, String>) {
     let mut renamed = super::nets::renames(a, b);
+    // Copper that all left a net for a new one did not rename it when the net is still there.
+    renamed.retain(|old, _| b.net(old).is_none());
     // One with nothing on it keeps its place when it is only renamed.
     if a.nets.len() == b.nets.len() {
         for (x, y) in a.nets.iter().zip(&b.nets).filter(|(x, y)| b.net(&x.name).is_none() && a.net(&y.name).is_none()) {
@@ -455,7 +457,7 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
                 } else if x.footprint != y.footprint {
                     let (fx, fy) = (&x.footprint.items, &y.footprint.items);
                     let nets = fx.len() == fy.len() && fx.iter().zip(fy).any(|(p, q)| net_moved(a, p.net, b, q.net));
-                    let same = fx.len() == fy.len() && fx.iter().zip(fy).all(|(p, q)| p.kind == q.kind) && x.footprint.bodies == y.footprint.bodies && x.footprint.description == y.footprint.description;
+                    let same = fx.len() == fy.len() && fx.iter().zip(fy).all(|(p, q)| p.kind == q.kind || alike(&p.kind, &q.kind)) && x.footprint.bodies == y.footprint.bodies && x.footprint.description == y.footprint.description;
                     if nets {
                         parts.push("pad nets changed".into());
                     }
@@ -486,7 +488,8 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
     }
 }
 
-fn pcb_object(k: &pcb::Kind) -> &'static str {
+/// What a board object is called in a [`Change`].
+pub fn pcb_object(k: &pcb::Kind) -> &'static str {
     use pcb::Kind::*;
     match k {
         Track { .. } => "track",
@@ -499,6 +502,23 @@ fn pcb_object(k: &pcb::Kind) -> &'static str {
         Pour(_) => "pour",
         Dimension(_) => "dimension",
     }
+}
+
+/// The same but for places a nanometre or two apart, which is no edit: Altium counts in 2.54 nm, so
+/// a part that only moved there comes back with its pads rounded another way.
+fn alike(a: &pcb::Kind, b: &pcb::Kind) -> bool {
+    use serde_json::Value;
+    fn near(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| match (k.as_str(), v.as_i64(), w.as_i64()) {
+                ("x" | "y", Some(v), Some(w)) => v.abs_diff(w) <= 2,
+                _ => near(v, w),
+            })),
+            (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| near(v, w)),
+            _ => a == b,
+        }
+    }
+    matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if near(&a, &b))
 }
 
 fn pcb_label(board: &Board, it: &pcb::Item) -> String {

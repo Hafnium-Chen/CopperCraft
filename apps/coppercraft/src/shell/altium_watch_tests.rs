@@ -15,6 +15,8 @@ fn the_message_says_what_can_be_kept() {
     // Nothing changed here: not saved yet is no change to lose.
     let w = words(&found(json!([]), json!([]), true), false, true);
     assert!(!w.mine && !w.text.contains("not saved") && w.rows[2].1 == "Nothing");
+    let w = words(&found(json!(["R5 moved 1 mm, locked", "U1 moved"]), json!([]), true), false, true);
+    assert_eq!(w.rows[1].1, "R5 moved 1 mm, locked; U1 moved");
     let w = words(&found(json!(["R5 moved"]), json!(["R5 was changed on both sides"]), false), true, false);
     assert!(w.mine && !w.can_keep && w.text.contains("after this design was imported"));
     assert_eq!(w.rows[2].1, "R5 was changed on both sides");
@@ -57,7 +59,9 @@ fn a_change_in_altium_is_marked_asked_about_and_loaded() {
         frame(s, vec![]);
         let at = frame(s, vec![]).iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text}")).1.center();
         for events in fake::click(at) {
-            frame(s, events);
+            let down = !events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. })) && s.altium.ask.is_some();
+            let seen = frame(s, events);
+            assert!(!down || seen.iter().any(|t| t.0 == text), "the message went away under the mouse");
         }
     };
     // What the first look finds changed before the design was opened, and is only marked.

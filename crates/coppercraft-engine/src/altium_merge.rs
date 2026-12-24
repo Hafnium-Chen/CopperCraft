@@ -121,7 +121,7 @@ impl<'a> Look<'a> {
     }
 
     fn item(&self, i: &pcb::Item) -> Obj {
-        Obj { id: i.id, key: came_from(&i.origin).filter(|_| self.origins), same: hash(&self.plain(i)), kind: kind_name(&i.kind) }
+        Obj { id: i.id, key: came_from(&i.origin).filter(|_| self.origins), same: hash(&self.plain(i)), kind: coppercraft_vcs::pcb_object(&i.kind) }
     }
 
     fn component(&self, c: &pcb::Component) -> Obj {
@@ -133,21 +133,6 @@ impl<'a> Look<'a> {
         let models: Vec<Option<&&str>> = c.footprint.bodies.iter().map(|b| self.models.get(&b.model?)).collect();
         let own = || Some(c.unique_id.clone()).filter(|u| !u.is_empty() && !u.starts_with(LINK));
         Obj { id: c.id, key: if self.origins { came_from(&c.origin) } else { own() }, same: hash(&(p, models)), kind: "component" }
-    }
-}
-
-fn kind_name(k: &pcb::Kind) -> &'static str {
-    use pcb::Kind::*;
-    match k {
-        Track { .. } => "track",
-        Arc { .. } => "arc",
-        Via(_) => "via",
-        Pad(_) => "pad",
-        Fill { .. } => "fill",
-        Region { .. } => "region",
-        Text(_) => "text",
-        Pour(_) => "pour",
-        Dimension(_) => "dimension",
     }
 }
 

@@ -469,6 +469,26 @@ mod merging {
         assert_eq!(ids, [Some(Id(11))]);
     }
 
+    /// A part moved in Altium comes back with its pads a nanometre off, which is no footprint edit;
+    /// a pad on another layer or further away is.
+    #[test]
+    fn a_moved_part_whose_pads_round_another_way_only_moved() {
+        use coppercraft_model::pcb::{Component, Footprint};
+        let with = |x: i64, pad: i64, layer: Layer| {
+            let kind = Kind::Track { layer, a: pt(pad, 0), b: pt(pad, 1000), width: 100 };
+            let footprint = Footprint { items: vec![Item { id: Id(3), origin: None, net: None, kind }], ..Default::default() };
+            let placement = coppercraft_model::geom::BoardPlacement { at: pt(x, 0), rotation: 0.0, mirror: false };
+            let mut b = board(&[], &[]);
+            b.components.push(Component { id: Id(2), origin: None, designator: "C1".into(), placement, footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into());
+            coppercraft_model::Project { boards: vec![b.into()], ..Default::default() }
+        };
+        let was = with(0, 977_499, Layer::Copper(0));
+        let said = |now| crate::diff::diff(&was, &now).into_iter().map(|c| c.summary).collect::<Vec<_>>();
+        assert_eq!(said(with(1_000_000, 977_498, Layer::Copper(0))), ["C1 moved 1.0 mm"]);
+        assert_eq!(said(with(0, 977_499, Layer::Copper(1))), ["C1 footprint edited"]);
+        assert_eq!(said(with(0, 977_509, Layer::Copper(0))), ["C1 footprint edited"]);
+    }
+
     /// The same track moved to different nets is still a conflict, and either choice is a real net.
     #[test]
     fn copper_put_on_two_different_nets_conflicts() {

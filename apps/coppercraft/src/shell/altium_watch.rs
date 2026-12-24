@@ -38,6 +38,8 @@ pub struct State {
     /// The edits when the look began.
     edits: u64,
     ask: Option<Value>,
+    /// The message is on the screen.
+    open: bool,
 }
 
 type Sign = Vec<Option<(SystemTime, u64)>>;
@@ -97,7 +99,10 @@ fn words(v: &Value, before: bool, dirty: bool) -> Words {
         if more > 0 {
             all.push(format!("and {more} more"));
         }
-        if all.is_empty() { "Nothing".to_string() } else { all.join(", ") }
+        if all.is_empty() { "Nothing".to_string() } else {
+            // "C12 moved 3 mm, turned 90" is one of them.
+            all.join(if all.iter().any(|t| t.contains(", ")) { "; " } else { ", " })
+        }
     };
     let mut files: Vec<String> = list(&v["files"]).iter().map(|f| file_name(f)).collect();
     // The documents say more than the project file that lists them.
@@ -168,14 +173,17 @@ impl Shell {
             self.altium.look = None;
             self.altium_looked(done.and_then(|v| v));
         }
-        let free = !self.job_running() && !self.rec.asks() && !ctx.input(|i| i.pointer.any_down());
+        // It does not open under a drag; once open, a press is for its own buttons.
+        let clear = !self.job_running() && !self.rec.asks();
+        let free = clear && !ctx.input(|i| i.pointer.any_down());
         if self.altium.due && self.altium.look.is_none() && free {
             self.altium.due = false;
             let mut copy = self.session.clone();
             self.altium.edits = copy.edits;
             self.altium.look = Some(Job::start("Reading the Altium files", ctx, move |_| copy.run("project.altium_changes", json!({})).map_err(|e| e.to_string())));
         }
-        if free {
+        self.altium.open = self.altium.ask.is_some() && clear && (self.altium.open || free);
+        if self.altium.open {
             self.altium_message(ctx);
         }
     }
