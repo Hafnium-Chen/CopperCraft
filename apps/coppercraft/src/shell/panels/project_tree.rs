@@ -208,6 +208,10 @@ fn toolbar(ui: &mut Ui, status: &str, can_save: bool, text: &mut String, todo: &
 }
 
 fn search(ui: &mut Ui, text: &mut String, t: &Tokens) {
+    let look = &mut ui.visuals_mut().widgets;
+    for w in [&mut look.inactive, &mut look.hovered, &mut look.active, &mut look.open] {
+        w.corner_radius = egui::CornerRadius::ZERO;
+    }
     let edit = egui::TextEdit::singleline(text).hint_text("Search").font(FontId::proportional(TEXT)).align(Align2::LEFT_CENTER).margin(vec2(6.0, 0.0)).min_size(vec2(0.0, ROW)).desired_width(f32::INFINITY);
     let r = ui.add(edit).on_hover_text("Find files, parts and nets");
     if !r.has_focus() {

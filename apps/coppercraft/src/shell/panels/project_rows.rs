@@ -2,9 +2,9 @@
 //! and the check and git marks at the right edge.
 
 use super::project_marks::{Check, Git, Mark};
+use crate::shell::eco::view::bold;
 use egui::{Align, Color32, FontId, Id, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
-use solidcraft_ui_kit::type_face;
 
 pub(super) const ROW: f32 = 20.0;
 pub(super) const TEXT: f32 = 12.0;
@@ -248,7 +248,7 @@ impl<'a> Row<'a> {
             what.paint(ui.painter(), Rect::from_min_size(at, vec2(PICTURE, PICTURE)), Stroke::new(1.1, what.ink(t)));
             left += PICTURE + 5.0;
         }
-        let font = if self.strong { type_face::medium(TEXT) } else { FontId::proportional(TEXT) };
+        let font = if self.strong { bold(ui, TEXT) } else { FontId::proportional(TEXT) };
         let star = if self.dirty { 9.0 } else { 0.0 };
         let mut name = right;
         if !self.note.is_empty() {
