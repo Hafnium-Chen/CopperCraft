@@ -31,6 +31,18 @@ pub(super) fn set_text<const P: usize>(rec: &mut PropRec<P>, key: &str, value: &
     true
 }
 
+/// A Clearance rule's gaps by object type. Altium always writes the key, empty when there are none
+/// (39 rules in nine public boards).
+const TABLE: &str = "OBJECTCLEARANCES";
+
+/// Give a Clearance rule without the key an empty table, where Altium's file `has` one: a rule made
+/// here has none, nor has one changed before `Rule::set_gap` emptied it instead of removing it.
+fn with_table(r: &mut Rule, has: bool) {
+    if has && r.kind() == RuleKind::Clearance && r.get(TABLE).is_none() {
+        r.set(TABLE, "");
+    }
+}
+
 /// Make Altium's second copy of a Clearance rule's gap the same as `GAP`, which is the one we check.
 fn one_gap(r: &mut Rule) {
     if r.kind() == RuleKind::Clearance
@@ -45,6 +57,7 @@ fn one_gap(r: &mut Rule) {
 pub(super) fn rule_record(code: u16, r: &Rule) -> RuleRecord {
     let mut r = r.clone();
     one_gap(&mut r);
+    with_table(&mut r, true);
     let mut raw = RuleRecord::from_pairs(r.props()).raw().to_vec();
     raw[..2].copy_from_slice(&code.to_le_bytes());
     RuleRecord::from_raw(raw)
@@ -139,6 +152,7 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         let differs = |key: &str| r.get(key) != old.get(key) && !(first_import && r.get(key).is_none());
         if differs("GAP") {
             one_gap(&mut now);
+            with_table(&mut now, old.get(TABLE).is_some());
         }
         if differs("DRCCHECK") {
             unwritten.push((r.name().into(), "whether the batch check covers it (Altium sets that per kind, under Tools > Design Rule Check)".into()));
