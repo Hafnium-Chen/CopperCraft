@@ -36,12 +36,22 @@ fn moved(file: &Path, designator: &str, dx: i64, message: &str) {
 
 #[test]
 fn two_clones_push_pull_and_merge() {
+    two_clones("false");
+}
+
+/// Issue 951: the same with the line endings Git for Windows starts with.
+#[test]
+fn two_clones_push_pull_and_merge_with_windows_line_endings() {
+    two_clones("true");
+}
+
+fn two_clones(autocrlf: &str) {
     if Command::new("git").arg("--version").output().is_err() {
         eprintln!("git not installed; skipped");
         return;
     }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
-    let dir = std::env::temp_dir().join(format!("coppercraft-cli-remote-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("coppercraft-cli-remote-{autocrlf}-{}-{nanos}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let hub = dir.join("hub.git");
@@ -53,7 +63,7 @@ fn two_clones_push_pull_and_merge() {
     let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
     s.run("project.save", json!({"path": a})).unwrap();
-    assert!(git(a.parent().unwrap(), &["checkout", "-q", "-B", "main"]));
+    assert!(git(a.parent().unwrap(), &["checkout", "-q", "-B", "main"]) && git(a.parent().unwrap(), &["config", "core.autocrlf", autocrlf]));
     s.run("vcs.commit", json!({"message": "LED board"})).unwrap();
     let e = s.run("vcs.push", json!({})).unwrap_err().to_string();
     assert!(e.contains("no remote is set"), "{e}");
@@ -63,7 +73,7 @@ fn two_clones_push_pull_and_merge() {
     assert_eq!((p["branch"].as_str(), p["revisions"].as_u64()), (Some("main"), Some(1)));
 
     // Bob clones it.
-    assert!(git(&dir, &["clone", "-q", "hub.git", "bob"]));
+    assert!(git(&dir, &["clone", "-q", "-c", &format!("core.autocrlf={autocrlf}"), "hub.git", "bob"]));
     let b = dir.join("bob").join("LED Board.ccprj");
     let (r1, d1) = (at(&open(&a), "R1"), at(&open(&a), "D1"));
 
