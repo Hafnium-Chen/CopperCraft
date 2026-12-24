@@ -313,6 +313,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     };
     let hz = harness::analyse_scoped(project, local_labels, global_ports);
     let mut harness_nodes: Vec<(usize, usize, String, usize)> = vec![]; // (sheet, item, entry, node)
+    let mut signals: HashMap<(usize, &str), &str> = HashMap::new(); // the signal each `HARNESS.SIGNAL` label on a sheet names
     let label_key = |si: usize, text: &str| if local_labels { format!("{si}/{}", fold(text)) } else { fold(text) };
     let mut uf = Uf(vec![]);
     let mut pins: Vec<(usize, PinRef)> = vec![];
@@ -392,6 +393,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     let n = uf.add();
                     item_nodes.push((si, item.id, n));
                     names.push((n, Strength::Label, l.text.clone(), si));
+                    if let Some(signal) = hz.signal_of.get(&(si, ii)) {
+                        harness_nodes.push((si, ii, signal.clone(), n));
+                        signals.insert((si, &l.text), signal);
+                    }
                     let g = group(&mut uf, &mut global, (Strength::Label, label_key(si, &l.text)));
                     uf.join(n, g);
                     points.push((n, l.at, true));
@@ -644,6 +649,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         if pins.is_empty() {
             continue;
         }
+        harness::drop_addresses(&mut nm, &signals);
         nm.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)).then(a.2.cmp(&b.2)));
         // A name local to one channel carries the channel; one that channels share does not.
         let suffix = nm.iter().take_while(|x| (x.0, x.1) == (nm[0].0, nm[0].1)).map(|x| suffix_of(x.2).to_string()).reduce(|a, b| channels::common(&a, &b)).unwrap_or_default();

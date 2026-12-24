@@ -604,6 +604,21 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
             },
         )
     };
+    // One connector, and labels that name its harness and a signal of it.
+    let signals = || {
+        two(
+            &|d| {
+                d.connector(150.0, 100.0, sch::Side::Right);
+                d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(180.0), mm(90.0))], name: "SPI".into() }));
+                d.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]).r("R2", 100.0, 90.0).wire(&[(105.08, 90.0), (150.0, 90.0)]);
+                d.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]).label(215.0, 95.0, "SPI.SCK");
+                d.r("R4", 230.0, 90.0).wire(&[(210.0, 90.0), (224.92, 90.0)]).label(215.0, 90.0, "SPI.MOSI");
+            },
+            &|d| {
+                d.r("R9", 100.0, 100.0);
+            },
+        )
+    };
     let powers = || two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); }, &|d| { d.pair("R3", "R4", 100.0).power(120.0, 100.0, "VCC"); });
     // SIG names one net by a port and another by a label.
     let same = || two(&|d| { d.pair("R1", "R2", 100.0).port(120.0, 100.0, "SIG"); d.pair("R3", "R4", 60.0).label(120.0, 60.0, "SIG"); }, &|d| { d.r("R9", 100.0, 100.0); });
@@ -636,6 +651,7 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
     vec![
         ("harness", harness(false), vec!["signal harness", "R1.2 to R3.1", "R2.2 to R4.1"]),
         ("harness-labelled", harness(true), vec![]),
+        ("harness-signals", signals(), vec!["signal harness", "R1.2 to R3.1", "R2.2 to R4.1"]),
         // Power ports that stay on their sheets are written as net labels, which do too.
         ("strict", scoped(powers(), "Strict Hierarchical"), vec![]),
         ("not-strict", scoped(powers(), "Hierarchical"), vec![]),
