@@ -1099,7 +1099,8 @@ mod tests {
     /// Altium's documentation: labels `abc` and `ABC` are one net.
     #[test]
     fn names_that_differ_only_in_capital_letters_are_one_net() {
-        let named_by = |scope: &str, kinds: [fn(&mut sch::Sheet, &str, (f64, f64)); 2], sheets: usize| {
+        type Place = fn(&mut sch::Sheet, &str, (f64, f64));
+        let named_by = |scope: &str, kinds: [Place; 2], sheets: usize| {
             let mut p = Project::new("t");
             p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: scope.into() });
             let mut drawn = vec![named("One"), named("Two")];
@@ -1113,7 +1114,7 @@ mod tests {
             netlist(&p)
         };
         for (scope, kinds, sheets, one) in [
-            ("Global", [label as fn(&mut _, &_, _), label], 1, true),
+            ("Global", [label as Place, label], 1, true),
             ("Global", [label, label], 2, true),
             ("Hierarchical", [label, label], 2, false),
             ("Hierarchical", [label, power], 1, true),
