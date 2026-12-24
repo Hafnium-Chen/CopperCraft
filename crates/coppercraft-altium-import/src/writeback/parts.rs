@@ -87,6 +87,32 @@ pub(super) fn remove(doc: &PcbDoc, lost: &BTreeSet<u16>, swapped: &BTreeSet<u16>
     }
 }
 
+/// Components `gone` are about to be removed: take their lists out of PrimitiveParameters, and give
+/// the lists of later parts their new number. A list is a record with a `COUNT`, then that many
+/// parameters. It names its part as `Component#3`, or in some files by unique id only.
+pub(super) fn close_lists(doc: &mut PcbDoc, gone: &BTreeSet<usize>) {
+    let ids = |lost: bool| doc.components().iter().enumerate().filter(|(k, _)| gone.contains(k) == lost).filter_map(|(_, c)| c.get("UNIQUEID")).collect::<BTreeSet<_>>();
+    let lost: BTreeSet<_> = ids(true).difference(&ids(false)).cloned().collect();
+    let Some(Data::Props(r)) = doc.streams.get_mut("PrimitiveParameters") else { return };
+    let (mut left, mut drop) = (0, false);
+    r.items.retain_mut(|r| {
+        if left > 0 {
+            left -= 1;
+            return !drop;
+        }
+        left = r.get_i64("COUNT").and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+        let part = r.get("ID").and_then(|v| v.strip_prefix("Component#")?.parse::<usize>().ok());
+        drop = part.map_or_else(|| r.get("PRIMITIVEID").is_some_and(|id| lost.contains(&id)), |k| gone.contains(&k));
+        if let Some(k) = part.filter(|_| !drop) {
+            let before = gone.range(..k).count();
+            if before > 0 {
+                r.set("ID", &format!("Component#{}", k - before));
+            }
+        }
+        !drop
+    });
+}
+
 /// Components `gone` were removed: give every object that belongs to a later one its new number.
 pub(super) fn renumber(doc: &mut PcbDoc, gone: &BTreeSet<usize>) {
     for data in doc.streams.values_mut() {

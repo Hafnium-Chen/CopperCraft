@@ -1695,6 +1695,7 @@ fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
         "ComponentBodies6" => remove_at(doc.bodies_mut(), &gone),
         "ShapeBasedComponentBodies6" => remove_at(doc.shape_bodies_mut(), &gone),
         "Components6" => {
+            parts::close_lists(doc, &gone);
             remove_at(doc.components_mut(), &gone);
             parts::renumber(doc, &gone);
         }

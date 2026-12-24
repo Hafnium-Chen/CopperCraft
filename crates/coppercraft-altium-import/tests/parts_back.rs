@@ -108,10 +108,59 @@ fn others_kept(was: &PcbDoc, now: &PcbDoc, of: &[&str]) {
     assert!(rest(was) == rest(now), "a record of something else changed");
     // As a list: LimeSDR-USB has the same id on many objects.
     assert!(ids(was, of) == ids(now, of), "a unique id is on another object");
+    assert!(lists(was, of) == lists(now, of), "a list of parameters is of another part");
 }
 
 fn pads(d: &PcbDoc, designator: &str) -> usize {
     owned(d).iter().filter(|(s, c, _)| *s == "Pads6" && c == designator).count()
+}
+
+/// The parameter lists of parts other than `of`: whose each is, by number and by unique id, and what
+/// is in it. A list that names no part of the file fails.
+fn lists(d: &PcbDoc, of: &[&str]) -> Vec<(String, Vec<(String, String)>)> {
+    let Some(coppercraft_altium::pcb::Data::Props(r)) = d.streams.get("PrimitiveParameters") else { return vec![] };
+    let uid = |k: usize| d.components().get(k).and_then(|c| c.get("UNIQUEID"));
+    let (mut out, mut items) = (vec![], r.items.iter());
+    while let Some(head) = items.next() {
+        let id = head.get("PRIMITIVEID").unwrap();
+        let by_id = (0..d.components().len()).find(|&k| uid(k).as_ref() == Some(&id)).expect("a list of a part that is not there");
+        let k = head.get("ID").map_or(by_id, |v| v.strip_prefix("Component#").unwrap().parse().unwrap());
+        assert_eq!(uid(k), Some(id), "a list has the number of another part");
+        let mut all: Vec<_> = head.pairs().into_iter().filter(|(k, _)| k != "ID").collect();
+        items.by_ref().take(head.get_i64("COUNT").unwrap() as usize).for_each(|r| all.extend(r.pairs()));
+        out.push((d.designator(k).unwrap(), all));
+    }
+    out.retain(|(c, _)| !of.contains(&c.as_str()));
+    out
+}
+
+/// The list of parameters a part has in Altium names the part by its number (#979).
+#[test]
+fn the_parameter_lists_of_other_parts_stay_theirs() {
+    use coppercraft_altium::ole::Stream;
+    use coppercraft_altium::pcb::{Data, PropRecord, Records};
+    for numbered in [true, false] {
+        let (mut p, src) = board(if numbered { "lists" } else { "lists-by-id" });
+        let d = PcbDoc::read(&src).unwrap();
+        let mut items = vec![];
+        for k in [2, 0, 1] {
+            let id = d.components()[k].get("UNIQUEID").unwrap();
+            let number = format!("Component#{k}");
+            let head = [("PRIMITIVEID", id.as_str()), ("ID", &number), ("VARIANTGUID", ""), ("COUNT", "2")];
+            items.push(PropRecord::from_pairs(&head.into_iter().filter(|(k, _)| numbered || *k != "ID").collect::<Vec<_>>()));
+            items.extend(["Value", "Maker"].map(|n| PropRecord::from_pairs(&[("NAME", n), ("VALUE", &format!("{n} {k}")), ("ISIMPORTED", "TRUE")])));
+        }
+        let mut c = d.to_compound();
+        c.storages.push("/PrimitiveParameters".into());
+        c.streams.push(Stream { path: "/PrimitiveParameters/Header".into(), data: (items.len() as u32).to_le_bytes().to_vec() });
+        c.streams.push(Stream { path: "/PrimitiveParameters/Data".into(), data: Data::Props(Records { items, ..Default::default() }).encode() });
+        c.write(&src).unwrap();
+        let was = PcbDoc::read(&src).unwrap();
+        assert_eq!(lists(&was, &[]).len(), 3);
+        p.boards[0].components.retain(|c| c.designator != "R1");
+        let (now, _) = written(&p, &src);
+        assert_eq!(lists(&now, &[]), lists(&was, &["R1"]));
+    }
 }
 
 #[test]
