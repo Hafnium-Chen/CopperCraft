@@ -17,7 +17,7 @@
 //! thickness on that side. The guide calls it an approximation; it is gentle for thin masks,
 //! which field solvers put a little lower still.
 
-use crate::pcb::{Layer, LayerStack, StackKind};
+use crate::pcb::{Board, Layer, LayerStack, StackKind};
 use crate::rules::Rule;
 use coppercraft_geom::Coord;
 use serde::{Deserialize, Serialize};
@@ -347,7 +347,8 @@ pub fn profile_guid(name: &str) -> String {
 /// The profile whose solved widths and gaps `rule` asks for. `None` when it names none, and when
 /// it came from Altium with the sizes Altium solved for the profile: those stand, as another
 /// solver's answer differs by a few micrometres. Naming another profile, or giving this one
-/// another target, makes the rule follow our solution.
+/// another target, makes the rule follow our solution, and so does a change to the stack or the
+/// profile that moves its sizes ([`follow_changed`]).
 pub fn followed<'a>(rule: &Rule, profiles: &'a [ImpedanceProfile]) -> Option<&'a ImpedanceProfile> {
     let name = rule.get("IMPEDANCEPROFILE")?;
     let p = profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name))?;
@@ -356,6 +357,32 @@ pub fn followed<'a>(rule: &Rule, profiles: &'a [ImpedanceProfile]) -> Option<&'a
         && number("IMPEDANCEPROFILEVALUE").is_some_and(|z| (z - p.target).abs() < 0.01)
         && rule.get("IMPEDANCEPROFILEID").is_some_and(|id| !id.eq_ignore_ascii_case(&profile_guid(&p.name)));
     (!altiums).then_some(p)
+}
+
+/// The width and gap a profile solves to on each signal layer; None where it cannot be solved.
+pub type Sizes = Vec<Option<(Coord, Option<Coord>)>>;
+
+/// The sizes of every profile of `board`.
+pub fn sizes(board: &Board) -> Vec<Sizes> {
+    let of = |p| solve(&board.stack, p).into_iter().map(|s| s.ok().map(|s| (s.width, s.gap))).collect();
+    board.impedance.iter().map(of).collect()
+}
+
+/// After the stack or a profile changed: a rule still on the widths Altium solved for a profile
+/// whose sizes are no longer those of `before` ([`sizes`]) follows our solution from now on.
+/// Returns the names of those rules.
+pub fn follow_changed(board: &mut Board, before: &[Sizes]) -> Vec<String> {
+    let after = sizes(board);
+    let mut moved = vec![];
+    for (p, _) in board.impedance.iter().zip(before.iter().zip(&after)).filter(|(_, (old, new))| old != new) {
+        for r in board.rules.iter_mut().filter(|r| r.get("IMPEDANCEPROFILE").is_some_and(|n| n.eq_ignore_ascii_case(&p.name))) {
+            if followed(r, std::slice::from_ref(p)).is_none() {
+                r.set("IMPEDANCEPROFILEID", profile_guid(&p.name));
+                moved.push(r.name().to_string());
+            }
+        }
+    }
+    moved
 }
 
 /// Parse a target such as `50`, `"90R"`, `"90 ohm"` or `"100Ω"`.

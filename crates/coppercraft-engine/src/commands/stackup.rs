@@ -428,6 +428,7 @@ cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layer
         struct A { #[serde(default)] board: usize, preset: Option<String>, layers: Option<LayersArg>, thickness: Option<Len>, copper: Option<Value>, inner_copper: Option<Value>, finish: Option<String>, mask: Option<String>, silk: Option<String> }
         let a: A = params("pcb.stackup", v)?;
         let b = board_mut(s, a.board)?;
+        let sizes = coppercraft_model::impedance::sizes(b);
         if let Some(p) = &a.preset {
             if a.layers.is_some() {
                 return Err(Error::Refused("a preset sets the copper layers itself: give `preset` or `layers`, not both".into()));
@@ -483,6 +484,7 @@ cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layer
         if let Some(p) = &a.preset {
             r["preset"] = json!(preset(p)?.name);
         }
+        super::impedance::follow_changed(b, &sizes, &mut r);
         Ok(r)
     });
 
