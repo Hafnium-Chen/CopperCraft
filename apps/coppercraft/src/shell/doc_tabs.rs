@@ -9,7 +9,7 @@ use egui::{Color32, Response, Sense, Ui, Vec2};
 use serde_json::json;
 
 /// The document types, by icon name (see [`icons::doc`]), with their grouped tab label.
-const TYPES: [(&str, &str); 8] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("outjob", "Output Job"), ("gerber", "Gerber"), ("drc", "DRC Report")];
+const TYPES: [(&str, &str); 9] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("bom", "Bill of Materials"), ("outjob", "Output Job"), ("gerber", "Gerber"), ("drc", "DRC Report")];
 
 /// What a click on the tabs asked for, done after they are drawn.
 enum Act {
@@ -137,6 +137,7 @@ fn icon_of(ty: &str) -> &str {
     match ty {
         "symbol" | "footprint" => "library",
         "drc" => "rules",
+        "bom" => "outjob",
         _ => ty,
     }
 }
@@ -155,6 +156,9 @@ impl Shell {
         }
         if index >= super::stack_doc::STACK_DOC {
             return self.pn.stacks.get(index - super::stack_doc::STACK_DOC).map(|&id| DocKey::Stack(id));
+        }
+        if index >= super::bom_doc::BOM_DOC {
+            return Some(DocKey::Bom);
         }
         if index >= PART_DOC {
             return self.session.editing.get(index - PART_DOC).map(|p| DocKey::Part(kind, p.id.clone()));
@@ -176,6 +180,9 @@ impl Shell {
         }
         if self.st_is(i) {
             return "pcb";
+        }
+        if self.bom_is(i) {
+            return "bom";
         }
         match (d.kind, d.index >= PART_DOC) {
             (DocKind::Schematic, true) => "symbol",
@@ -225,7 +232,7 @@ impl Shell {
     /// The colour of the active document's editor, which its tab takes.
     fn dt_fill(&self) -> Color32 {
         let i = self.main_doc().unwrap_or(self.active);
-        match (self.docs.get(i).map(|d| d.kind), self.oj_is(i) || self.gv_is(i) || self.dr_is(i) || self.st_is(i)) {
+        match (self.docs.get(i).map(|d| d.kind), self.oj_is(i) || self.gv_is(i) || self.dr_is(i) || self.st_is(i) || self.bom_is(i)) {
             (Some(DocKind::Schematic), false) => Color32::from_gray(0xD8),
             (Some(DocKind::Pcb), false) => Color32::from_gray(0x1C),
             _ => solidcraft_theme::Tokens::get().file_background,
@@ -445,6 +452,8 @@ impl Shell {
             self.dr_close(i);
         } else if self.st_is(i) {
             self.st_close(i);
+        } else if self.bom_is(i) {
+            self.bom_close();
         } else if index >= PART_DOC {
             if let Some(part) = self.session.editing.get(index - PART_DOC) {
                 let id = part.id.clone();

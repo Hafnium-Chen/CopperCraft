@@ -10,6 +10,8 @@ pub mod jlc;
 pub mod ipc2581;
 pub mod step;
 mod outputs;
+mod rows;
+mod pdf_table;
 pub mod pdfs;
 mod run;
 mod xlsx;
@@ -21,13 +23,15 @@ mod preview_tests;
 mod step_tests;
 
 pub use altium::import_altium;
-pub use outputs::{bom_table, bom_text, bom_xlsx, built_params, csv_field, is_dnp, not_fitted, pnp_table, schematic_part, schematic_parts, xml_escape};
+pub use outputs::{Bill, BillLine, Table, bom_file, bom_table, bom_text, bom_xlsx, csv_field, pnp_table, xml_escape};
+pub use pdf_table::{share, wrap};
+pub use rows::{Finding, Line, ONLY_ON_BOARD, Parts, Rows, behind, built_params, is_dnp, only_on_board};
 
 /// A one-sheet Excel workbook of a table (header row in bold, Quantity and Item # as numbers).
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
     xlsx::workbook(sheet, header, rows, &["Quantity", "Qty", "Item #", "Item"])
 }
-pub use run::{Made, OutputReport, Report, date_from_epoch_days, run, run_with, today};
+pub use run::{bills, variants_exist, Made, OutputReport, Report, date_from_epoch_days, run, run_with, today};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -73,6 +77,9 @@ pub enum Error {
     /// An output reads a board the project does not have.
     #[error("output `{0}` is made from board `{1}`, which the project does not have: choose another data source")]
     NoSource(String, String),
+    /// A variant the project does not have, and those it has.
+    #[error("there is no variant `{0}` in the project ({1}), and the base design is not built in its place: choose the variant again (outjob.set_variant for an output job)")]
+    NoVariant(String, String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -87,7 +94,7 @@ fn yes() -> bool {
 pub struct OutJob {
     pub format: String,
     pub name: String,
-    /// The project variant to build for; none means the base design.
+    /// The project variant to build for; none means the one that is active, empty the base design.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
     /// Run the validation outputs (design rules, electrical rules, design check) first, and stop
@@ -98,6 +105,14 @@ pub struct OutJob {
     /// Fields this version does not know, kept so a save does not lose them.
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl OutJob {
+    /// The variant `output` builds (with none, the variant of the job itself): its own, else the
+    /// job's, else `active`, the project's current one. `None` is the base design.
+    pub fn builds<'a>(&'a self, output: Option<&'a Output>, active: Option<&'a str>) -> Option<&'a str> {
+        output.and_then(|o| o.variant.as_deref()).or(self.variant.as_deref()).or(active).filter(|v| !v.is_empty())
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -122,7 +137,7 @@ pub struct Output {
     #[serde(default = "yes")]
     pub enabled: bool,
     pub name: String,
-    /// The variant this output builds, over the job's; none means the job's variant.
+    /// The variant this output builds, over the job's; none means the job's variant, empty the base design.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
     /// The board this output is made from (its Data Source), by name; none means the board the job runs for.
@@ -149,6 +164,8 @@ pub enum BomFormat {
     /// Tab-separated text, one line per BOM row (opens in any spreadsheet).
     Tsv,
     Html,
+    /// Pages with a title block, as the drawings have.
+    Pdf,
 }
 
 impl BomFormat {
@@ -158,6 +175,7 @@ impl BomFormat {
             BomFormat::Xlsx => "xlsx",
             BomFormat::Tsv => "tsv",
             BomFormat::Html => "html",
+            BomFormat::Pdf => "pdf",
         }
     }
 }
@@ -193,7 +211,8 @@ impl Default for GerberSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BomSettings {
-    /// Column names: Designator, Value (or Comment), Footprint (or Package), Quantity (or Qty), MPN (or Mfg Part #),
+    /// Column names, by default [`BomSettings::altium_columns`]: Designator, Value, Comment (each stands in
+    /// for the other when that is empty), Footprint (or Package), Quantity (or Qty), MPN (or Mfg Part #),
     /// Manufacturer, Verified (yes, reference-checked,
     /// no), Description, Item # (the line number), LCSC Part # (from an `LCSC` parameter), or any component parameter
     /// name. `Header=Source` writes the header `Header` filled from `Source` (`LCSC Part #=LCSC`).
@@ -217,7 +236,7 @@ pub struct BomSettings {
 impl Default for BomSettings {
     fn default() -> Self {
         BomSettings {
-            columns: ["Designator", "Value", "Footprint", "Quantity", "MPN", "Manufacturer", "Verified"].iter().map(|s| s.to_string()).collect(),
+            columns: BomSettings::altium_columns(),
             group: true,
             group_by: BomSettings::default_group_by(),
             sort: vec![],
@@ -545,6 +564,11 @@ impl Kind {
         !matches!(self, Kind::OdbPlusPlus | Kind::Unsupported { .. })
     }
 
+    /// Whether the output is not the same in every variant, so it has one to choose.
+    pub fn follows_variant(&self) -> bool {
+        matches!(self, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::SchematicPdf(_) | Kind::AssemblyPdf | Kind::Ipc2581 | Kind::Step | Kind::DesignCheck)
+    }
+
     /// Whether the output is made from one board, so it has a board to choose as its data source.
     /// The check reports run on the board the job runs for; the others read the whole project.
     pub fn from_board(&self) -> bool {
@@ -676,6 +700,15 @@ impl OutJob {
         let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
         s.push('\n');
         s
+    }
+
+    /// The job in `path`, a .ccoutjob or an Altium .OutJob, with what the import left out.
+    pub fn read(path: &std::path::Path) -> std::result::Result<(OutJob, Vec<String>), String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("outjob")) {
+            return Ok(import_altium(&text));
+        }
+        OutJob::parse(&text).map(|j| (j, vec![])).map_err(|e| e.to_string())
     }
 
     pub fn parse(text: &str) -> Result<OutJob> {

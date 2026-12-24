@@ -111,11 +111,36 @@ impl Shell {
     }
 
     fn cross_counterparts(&mut self, sel: &[Sel]) -> Vec<Sel> {
-        let (edits, p) = (self.session.edits, &self.session.project);
-        let drawn = self.cross.drawn.take().filter(|d| d.0 == edits).unwrap_or_else(|| (edits, drawn_names(p)));
-        let out = counterparts_by(p, &drawn.1, sel);
-        self.cross.drawn = Some(drawn);
-        out
+        self.cross_drawn();
+        counterparts_by(&self.session.project, &self.cross.drawn.as_ref().expect("just set").1, sel)
+    }
+
+    fn cross_drawn(&mut self) -> &Names {
+        let edits = self.session.edits;
+        let drawn = self.cross.drawn.take().filter(|d| d.0 == edits).unwrap_or_else(|| (edits, drawn_names(&self.session.project)));
+        &self.cross.drawn.insert(drawn).1
+    }
+
+    /// Open the document `designator` is on, with the part selected and in view: its sheet first or
+    /// its board first, the other when it is not there. False when it is on neither.
+    pub(super) fn show_part(&mut self, designator: &str, board: usize, sheet_first: bool) -> bool {
+        let drawn = self.cross_drawn().get(designator).cloned().unwrap_or_else(|| designator.to_string());
+        let p = &self.session.project;
+        let on_board = p.boards.get(board).is_some_and(|b| b.components.iter().any(|c| c.designator == designator));
+        let sheet = p.sheets.iter().position(|s| s.items.iter().any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == drawn)));
+        self.be.jump = match sheet {
+            Some(i) if sheet_first || !on_board => {
+                self.pn_open_doc(DocKind::Schematic, i);
+                drawn
+            }
+            _ if on_board => {
+                self.pn_open_doc(DocKind::Pcb, board);
+                designator.to_string()
+            }
+            _ => return false,
+        };
+        self.be_jump();
+        true
     }
 
     /// A net highlighted on the board lights up on the sheets too (Preferences > Cross Probing).

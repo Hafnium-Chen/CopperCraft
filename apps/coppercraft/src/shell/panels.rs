@@ -152,16 +152,11 @@ pub struct State {
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
     similar: Option<objects::Similar>,
-    /// The Bill of Materials window shows pick and place; one line per part instead of grouped.
-    bom_pnp: bool,
-    /// The Bill of Materials window is open.
-    bom_open: bool,
-    bom_flat: bool,
-    /// The BOM columns shown, in order, and the columns that make two parts one line.
-    bom_cols: Vec<String>,
-    bom_group_by: Vec<String>,
-    /// The last table, keyed by the edit count, the project and the request that made it.
-    bom_table: Option<((u64, u64, String), Result<serde_json::Value, String>)>,
+    /// The Pick and Place window is open.
+    pnp_open: bool,
+    /// Its table, keyed by the edit count, the project and the request that made it.
+    pnp_table: Option<((u64, u64, String), Result<(std::rc::Rc<super::bom_table::Bill>, Vec<String>), String>)>,
+    pnp_drawn: super::bom_table::Table,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
     /// The panel at the front of the bottom dock last frame, to size the dock when it changes.
@@ -227,7 +222,7 @@ type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_m
 impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
-        (self.nav_cache, self.net_cache, self.bom_table, self.checked, self.lit) = (None, None, None, None, None);
+        (self.nav_cache, self.net_cache, self.pnp_table, self.checked, self.lit) = (None, None, None, None, None);
         self.rules = Default::default();
         self.nav.forget();
         self.pcb = Default::default();

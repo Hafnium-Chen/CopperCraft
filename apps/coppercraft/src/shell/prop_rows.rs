@@ -369,6 +369,21 @@ fn arrow(name: &str) -> Option<egui::Vec2> {
     })
 }
 
+fn paint_arrow(ui: &Ui, at: egui::Pos2, to: egui::Vec2, color: egui::Color32) {
+    let (tip, side) = (at + to * 5.5, to.rot90() * 4.0);
+    ui.painter().line_segment([at - to * 5.5, tip], Stroke::new(1.5, color));
+    ui.painter().line(vec![tip - to * 4.0 + side, tip, tip - to * 4.0 - side], Stroke::new(1.5, color));
+}
+
+/// A small button that is one arrow, which `tip` says in words.
+pub fn arrow_button(ui: &mut Ui, enabled: bool, name: &str, tip: &str) -> egui::Response {
+    let r = ui.add_enabled(enabled, egui::Button::new("").min_size(vec2(26.0, 24.0))).on_hover_text(tip);
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, tip));
+    let t = Tokens::get();
+    paint_arrow(ui, r.rect.center(), arrow(name).unwrap_or_default(), if enabled { t.text } else { t.text_dim.gamma_multiply(0.5) });
+    r
+}
+
 /// Either/or in one box, the chosen one filled. Each choice is its value, name and hover text. A
 /// name that is one arrow is drawn as one.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, width: f32, now: T, choices: &[(T, &str, &str)]) -> Option<T> {
@@ -396,11 +411,7 @@ pub fn segmented_in<T: PartialEq + Copy>(ui: &mut Ui, size: egui::Vec2, now: T, 
         }
         let c = if on || r.hovered() { t.text } else { t.text.lerp_to_gamma(t.text_dim, 0.4) };
         match arrow(name) {
-            Some(to) => {
-                let (tip, side) = (at.center() + to * 5.5, to.rot90() * 4.0);
-                ui.painter().line_segment([at.center() - to * 5.5, tip], Stroke::new(1.5, c));
-                ui.painter().line(vec![tip - to * 4.0 + side, tip, tip - to * 4.0 - side], Stroke::new(1.5, c));
-            }
+            Some(to) => paint_arrow(ui, at.center(), to, c),
             None => {
                 ui.painter().text(at.center(), Align2::CENTER_CENTER, name, FontId::proportional(font_of(size.y)), c);
             }

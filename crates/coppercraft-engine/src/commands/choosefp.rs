@@ -127,6 +127,15 @@ pub(super) fn same_pads(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
     pads(a) == pads(b)
 }
 
+/// What footprint `c` has when alternate part `alt` has another, or one of that name with other pads.
+pub(super) fn another_land(s: &Session, c: &sch::Component, alt: &Part) -> Option<String> {
+    let named = c.footprints.first().map_or("", |f| f.trim());
+    if !named.is_empty() && named != alt.footprint.name {
+        return Some(named.to_string());
+    }
+    land(s, c).filter(|p| !same_pads(&p.footprint, &alt.footprint)).map(|p| format!("the {} with other pads", p.footprint.name))
+}
+
 /// The part whose footprint a placed component has: the one chosen for it, else its own. None
 /// when the sheet names another footprint than its part has, or the part is in no library.
 pub(super) fn land<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a Part> {

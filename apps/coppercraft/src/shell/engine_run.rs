@@ -3,7 +3,7 @@
 //! the standard progress popup (jobs.rs). What follows a command is the same for both.
 
 use super::jobs::Worker;
-use super::{Shell, file_menu, msgs, short};
+use super::{Shell, export_anyway, file_menu, msgs, short};
 use coppercraft_engine::{Effect, Error, Session};
 use serde_json::Value;
 
@@ -11,7 +11,7 @@ type Outcome = Result<Value, Error>;
 
 /// Commands that can take more than about 0.2 s on a large board: the window never waits for these.
 const SLOW: &[&str] = &[
-    "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
+    "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.bom", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
     "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "sch.update_from_pcb",
 ];
 
@@ -56,6 +56,7 @@ impl Shell {
         let (seen, mut copy) = (Seen::of(&self.session), self.session.clone());
         // Later frames have a source and document of their own; this result goes under today's.
         let (source, doc) = (self.messages.source.clone(), self.messages.doc.clone());
+        let asked = params.clone();
         let work = move |worker: &Worker<(Session, Outcome)>| {
             let result = worker.watch(|| copy.run(command.id, params));
             (copy, result)
@@ -72,8 +73,14 @@ impl Shell {
                 Ok((_, Ok(_))) if command.effect() == Effect::Edits || command.edits => Err(Error::Refused("the design changed while this ran, so its result was left out: run it again".into())),
                 Ok((_, result)) => result,
             };
-            let value = shell.engine_done(command.id, (seen.generation, seen.replacement), result);
-            then(shell, value);
+            let before = (seen.generation, seen.replacement);
+            match result {
+                Err(e) if export_anyway::asks(&e) => shell.stopped = Some(export_anyway::Stopped::new(command, asked, before, e, Box::new(then))),
+                result => {
+                    let value = shell.engine_done(command.id, before, result);
+                    then(shell, value);
+                }
+            }
             (shell.messages.source, shell.messages.doc) = now;
         };
         self.run_job_writing(command.title, writes, work, done);
@@ -94,7 +101,7 @@ impl Shell {
 
     /// What follows an engine command: the refreshes, the line in Messages and the notice.
     /// `before`: the project's generation and replacement before it ran.
-    fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
+    pub(super) fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
         self.refresh_project_references(before.0, before.1);
         if id.starts_with("part.") || id.starts_with("library.") {
             self.pn_library_changed();

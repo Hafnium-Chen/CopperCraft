@@ -35,6 +35,7 @@ impl Shell {
         docs.extend(self.pe_docs());
         docs.extend(self.dr_docs());
         docs.extend(self.st_docs());
+        docs.extend(self.bom_docs());
         docs.extend(crate::shell::gerber_doc::docs());
         docs.extend(crate::shell::outjob_doc::docs(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref()));
         // Keep a backing document when there are no actual tabs.

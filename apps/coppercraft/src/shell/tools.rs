@@ -909,7 +909,7 @@ impl Shell {
             let committed = self.cross.netlist.as_ref()
                 .filter(|(edits, _)| *edits == self.session.edits && self.drag_view.is_none())
                 .map(|(_, nets)| nets);
-            self.sheet_cache.update(key, project, index, committed);
+            self.sheet_cache.update(key, project, index, committed, self.rep.marks.built());
         }
         let selection = self.box_live().unwrap_or(&self.session.selection);
         // Sheet objects light up along their own lines, text and bodies; wires show a grip at

@@ -298,21 +298,6 @@ fn board_bbox(b: &pcb::Board) -> Rect {
     }).collect()
 }
 
-/// Give a footprint its schematic part's parameters, as Update PCB does (ones set only on the
-/// board stay); returns how many changed. design.check asks what this would change.
-pub(super) fn follow_params(sheet: &[Param], board: &mut Vec<Param>) -> usize {
-    let mut changed = 0;
-    for p in sheet.iter().filter(|p| !p.name.starts_with('_')) {
-        match board.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
-            Some(q) if q.value == p.value => continue,
-            Some(q) => q.value = p.value.clone(),
-            None => board.push(p.clone()),
-        }
-        changed += 1;
-    }
-    changed
-}
-
 /// Give a footprint its schematic part's Type (Net Tie, Jumper, ...), kept as the `ComponentKind`
 /// parameter and dropped for a Standard part; returns 1 when it changed. The board check reads it
 /// to let the copper inside a net tie join its nets.
@@ -490,19 +475,14 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     let mut params_changed = 0;
     for comp in &mut b.components {
         let Some(w) = wanted.iter().find(|w| w.designator == comp.designator) else { continue };
-        params_changed += follow_params(&w.params, &mut comp.params) + follow_kind(w.attrs.kind, &mut comp.params);
+        params_changed += coppercraft_model::params::follow(&w.params, &mut comp.params) + follow_kind(w.attrs.kind, &mut comp.params);
     }
     // What only the board says about ordering and fitting is kept (an imported board may have
     // its own), but the BOM uses it, so say so: it may be left from a part since replaced.
     let mut only_board = vec![];
     for comp in &b.components {
         let Some(w) = wanted.iter().find(|w| w.designator == comp.designator) else { continue };
-        for name in super::sch_audit::ORDER_FIELDS.iter().chain(&["DNP", "Do Not Populate"]) {
-            let Some(p) = comp.params.iter().find(|p| p.name.eq_ignore_ascii_case(name) && !p.value.is_empty()) else { continue };
-            if !w.params.iter().any(|q| q.name.eq_ignore_ascii_case(name)) {
-                only_board.push(format!("{}: {} {}", comp.designator, p.name, p.value));
-            }
-        }
+        only_board.extend(coppercraft_outjob::only_on_board(&comp.params, w).into_iter().map(|(n, v)| format!("{}: {n} {v}", comp.designator)));
     }
     if !only_board.is_empty() {
         let more = only_board.len().saturating_sub(10);
@@ -740,11 +720,11 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         Ok(out)
     });
 
-cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder). `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false, effect: Files,
+cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder). `only` runs one container or output by name. A relative path is taken from the project's folder. Nothing is written when a BOM, pick and place, assembly drawing or IPC-2581 output has errors in the `problems` of reports.bill_of_materials (a part deleted from the schematic, a value that is not the part number's, an alternate with another footprint); `export_anyway: true` writes them as they are, with the errors in `warnings`.", edits: false, effect: Files,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, dir: Option<std::path::PathBuf>, job: Option<std::path::PathBuf>, only: Option<String> }
+        struct A { #[serde(default)] board: usize, dir: Option<std::path::PathBuf>, job: Option<std::path::PathBuf>, only: Option<String>, #[serde(default)] export_anyway: bool }
         let a: A = params("outjob.run", v)?;
         let base = s.path.as_deref().map(project_dir);
         let rel = |p: &std::path::Path| match (&base, p.is_relative()) { (Some(b), true) => b.join(p), _ => p.to_path_buf() };
@@ -760,17 +740,13 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
         let job = match &a.job {
             None => coppercraft_outjob::OutJob::default_fab(&project.name),
             Some(p) => {
-                let text = std::fs::read_to_string(rel(p)).map_err(|e| Error::Refused(format!("{}: {e}", p.display())))?;
-                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("outjob")) {
-                    let (j, w) = coppercraft_outjob::import_altium(&text);
-                    warnings = w;
-                    j
-                } else {
-                    coppercraft_outjob::OutJob::parse(&text).map_err(|e| Error::Refused(e.to_string()))?
-                }
+                let (job, w) = coppercraft_outjob::OutJob::read(&rel(p)).map_err(Error::Refused)?;
+                warnings = w;
+                job
             }
         };
         let only = a.only.as_deref();
+        coppercraft_outjob::variants_exist(&job, project, only).map_err(|e| Error::Refused(e.to_string()))?;
         let chosen = |c: &coppercraft_outjob::Container, o: &coppercraft_outjob::Output| o.enabled && only.is_none_or(|n| c.name.eq_ignore_ascii_case(n) || o.name.eq_ignore_ascii_case(n));
         if job.containers.iter().any(|c| c.outputs.iter().any(|o| chosen(c, o) && ["Fabrication", "Assembly"].contains(&o.kind.category()))) {
             super::needs::ready(s)?;
@@ -780,7 +756,7 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
             c.outputs.iter().any(|o| o.kind.category() != "Validation" && chosen(c, o))
         }) { None } else { only };
         let (reports, failed) = super::outjob_edit::check_reports(s, &job, a.board, checks_only)?;
-        let made = |k: &coppercraft_outjob::Kind| reports.get(k.id()).cloned();
+        let made = |k: &coppercraft_outjob::Kind, variant: Option<&str>| reports.get(&(k.id(), variant.filter(|_| k.follows_variant()).map(str::to_string))).cloned();
         if job.stop_on_validation_errors && !failed.is_empty() {
             // Write the validation reports so the failures can be read, and nothing else.
             let mut checks = job.clone();
@@ -801,6 +777,18 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
             };
             return Err(Error::Refused(format!("validation failed, so no other outputs were made: {}{details}", failed.join("; "))));
         }
+        let mut problems = vec![];
+        for (board, variant) in coppercraft_outjob::bills(&job, project, a.board, only) {
+            // A project with no board yet takes its BOM from the schematic, and a missing one is refused below.
+            let flat = if project.boards.get(board).is_some() { &coppercraft_model::panel::flatten_project(project, board).map_err(Error::Refused)? } else { project };
+            for f in super::bom_checks::findings(s, flat, flat.boards.get(board).map(|b| &**b), variant.as_deref())? {
+                if !problems.contains(&f) {
+                    problems.push(f);
+                }
+            }
+        }
+        super::bom_checks::stop(&problems, a.export_anyway)?;
+        warnings.extend(problems.iter().map(coppercraft_outjob::Finding::text));
         let report = coppercraft_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));
         // The BOM and the assembly drawing find the same problems: say each once.

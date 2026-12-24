@@ -582,6 +582,12 @@ pub(crate) fn special_types(d: &SchDoc, sh: &Sheet) -> Vec<String> {
     }).collect()
 }
 
+/// The Altium unique id of each sheet symbol on `sh`, which starts the ids of the board parts under it.
+pub(crate) fn symbol_ids(d: &SchDoc, sh: &Sheet) -> Vec<(coppercraft_model::Id, String)> {
+    let objs = d.objects();
+    sh.items.iter().filter(|it| matches!(it.kind, Kind::SheetSymbol(_))).filter_map(|it| Some((it.id, text(objs.get(it.origin.as_ref()?.index as usize)?, "UNIQUEID")))).collect()
+}
+
 /// Altium gives a blanket its parameters through a Parameter Set directive touching its edge:
 /// the first such directive becomes the blanket's name and parameters.
 fn attach_to_blankets(items: &mut Vec<coppercraft_model::Shared<Item>>) {

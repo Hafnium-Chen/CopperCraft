@@ -53,7 +53,7 @@ impl Shell {
         match &d.key {
             DocKey::Gerber(_) | DocKey::OutputJob(_) => None,
             DocKey::Erc => Some(Editor::Schematic),
-            DocKey::Drc(_) | DocKey::Stack(_) => Some(Editor::Board),
+            DocKey::Bom | DocKey::Drc(_) | DocKey::Stack(_) => Some(Editor::Board),
             DocKey::Part(..) => Some(if d.kind == DocKind::Pcb { Editor::Footprint } else { Editor::Symbol }),
             DocKey::Design(..) => Some(if d.kind == DocKind::Pcb { Editor::Board } else { Editor::Schematic }),
         }

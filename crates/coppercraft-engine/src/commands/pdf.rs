@@ -1,5 +1,5 @@
-//! PDF documents (File > Smart PDF): the schematic, the assembly drawing and the fabrication
-//! drawing, each with a title block whose revision comes from version control.
+//! PDF documents (File > Smart PDF): the schematic, the assembly drawing, the fabrication
+//! drawing and the bill of materials, each with a title block whose revision comes from version control.
 
 use super::design::{output_name, project_dir};
 use crate::{Command, Error, Result, Session, params};
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&EXPORT_PDF_SCHEMATIC, &EXPORT_PDF_ASSEMBLY, &EXPORT_PDF_FAB_DRAWING]
+    vec![&EXPORT_PDF_SCHEMATIC, &EXPORT_PDF_ASSEMBLY, &EXPORT_PDF_FAB_DRAWING, &EXPORT_PDF_BOM]
 }
 
 /// The revision a title block shows: the project's `Revision` parameter if set, else the
@@ -89,6 +89,8 @@ cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write 
         let p = document_project(s);
         let mut warnings = vec![];
         let bytes = coppercraft_outjob::pdfs::assembly(&p, a.board, a.variant.as_deref(), &coppercraft_outjob::today(), &mut warnings).map_err(Error::Refused)?;
+        let flat = coppercraft_model::panel::flatten_project(&p, a.board).map_err(Error::Refused)?;
+        super::bom_checks::warn(s, &flat, a.board, a.variant.as_deref(), &mut warnings)?;
         write(&target(s, a.path, &format!("{}-Assembly.pdf", p.name)), &bytes, warnings)
     });
 
@@ -100,6 +102,29 @@ cmd!(EXPORT_PDF_FAB_DRAWING, "export.pdf.fab_drawing", "Fabrication Drawing PDF"
         let p = document_project(s);
         let bytes = coppercraft_outjob::pdfs::fab_drawing(&p, a.board, &coppercraft_outjob::today()).map_err(Error::Refused)?;
         write(&target(s, a.path, &format!("{}-Fab-Drawing.pdf", p.name)), &bytes, vec![])
+    });
+
+cmd!(EXPORT_PDF_BOM, "export.pdf.bom", "Bill of Materials PDF", "Write the bill of materials of board `board` to a PDF on its own: the same table as reports.bill_of_materials, with the same `variant`, `columns`, `group`, `group_by`, `sort` and `include_not_fitted` params, on numbered pages whose title block names the project, the variant, the revision and the date. `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-BOM.pdf`. Returns the path, the page and row counts and the table's `warnings` and `problems`. A table with errors in `problems` is refused; `export_anyway: true` writes it as it is.", edits: false, effect: Files,
+    example: json!({"board": 0, "path": "Project Outputs"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct BomArgs { path: Option<PathBuf> }
+        let a: BomArgs = params("export.pdf.bom", v.clone())?;
+        let mut sub = v;
+        if let Some(o) = sub.as_object_mut() {
+            o.remove("path");
+            o.entry("export_anyway").or_insert(json!(false));
+        }
+        let mut t = s.run("reports.bill_of_materials", sub)?;
+        let bad = |e: serde_json::Error| Error::Refused(format!("could not read the table: {e}"));
+        let table = (serde_json::from_value(t["columns"].take()).map_err(bad)?, serde_json::from_value::<Vec<Vec<String>>>(t["rows"].take()).map_err(bad)?);
+        let (p, rows) = (document_project(s), table.1.len());
+        let bytes = coppercraft_outjob::bom_file(&p, t["variant"].as_str(), table, coppercraft_outjob::BomFormat::Pdf).map_err(|e| Error::Refused(e.to_string()))?;
+        let mut out = write(&target(s, a.path, &format!("{}-BOM.pdf", p.name)), &bytes, vec![])?;
+        for (k, v) in [("rows", json!(rows)), ("variant", t["variant"].take()), ("warnings", t["warnings"].take()), ("problems", t["problems"].take())] {
+            out[k] = v;
+        }
+        Ok(out)
     });
 
 #[cfg(test)]
@@ -115,7 +140,7 @@ mod tests {
         s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
         s.run("vcs.commit", json!({"message": "first"})).unwrap();
         let short = s.run("vcs.log", json!({})).unwrap()["commits"][0]["short"].as_str().unwrap().to_string();
-        for (cmd, file, pages) in [("export.pdf.schematic", "Schematic", 1), ("export.pdf.assembly", "Assembly", 2), ("export.pdf.fab_drawing", "Fab-Drawing", 1)] {
+        for (cmd, file, pages) in [("export.pdf.schematic", "Schematic", 1), ("export.pdf.assembly", "Assembly", 2), ("export.pdf.fab_drawing", "Fab-Drawing", 1), ("export.pdf.bom", "BOM", 1)] {
             let r = s.run(cmd, json!({"board": 0})).unwrap();
             let path = std::path::PathBuf::from(r["path"].as_str().unwrap());
             assert!(path.ends_with(format!("Project Outputs/{}-{file}.pdf", s.project.name)), "{path:?}");

@@ -1059,14 +1059,14 @@ fn shown(s: &mut Session, d: &str) -> [String; 2] {
 
 #[test]
 fn an_override_set_on_the_new_name_before_the_update_wins() {
-    // What moves from R1.2, what is set on R5.2, what R5.2 has after the update, and the value shown.
+    // What moves from R1.2, what is set on R5.2, what R5.2 has after the update, and the Comment shown.
     type Case = (&'static [(&'static str, &'static str)], (&'static str, &'static str), &'static [&'static str], &'static str);
     const CASES: [Case; 5] = [
         (&[("Value", "4k7")], ("Value", "1k"), &["Value=1k"], "1k"),
         (&[("Value", "4k7")], ("value", "1k"), &["value=1k"], "1k"),
         (&[("Value", "4k7")], ("MPN", "NEW-1"), &["MPN=NEW-1", "Value=4k7"], "4k7"),
-        (&[("Value", "4k7"), ("MPN", "OLD-1")], ("Comment", "1k"), &["Comment=1k", "MPN=OLD-1", "Value=4k7"], "4k7"),
-        (&[("Comment", "4k7")], ("Value", "1k"), &["Comment=4k7", "Value=1k"], "1k"),
+        (&[("Value", "4k7"), ("MPN", "OLD-1")], ("Comment", "1k"), &["Comment=1k", "MPN=OLD-1", "Value=4k7"], "1k"),
+        (&[("Comment", "4k7")], ("Value", "1k"), &["Comment=4k7", "Value=1k"], "4k7"),
     ];
     for (old, new, want, value) in CASES {
         let old: Vec<_> = old.iter().map(|(n, v)| ("R1.2", *n, *v)).collect();

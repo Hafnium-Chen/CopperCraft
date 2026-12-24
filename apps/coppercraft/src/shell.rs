@@ -9,6 +9,11 @@ mod project_options;
 mod sheet_marks;
 mod component_links;
 mod component_mgmt;
+mod bom_doc;
+mod bom_export;
+mod bom_table;
+#[cfg(test)]
+mod bom_tests;
 mod stack_doc;
 mod back_annotate;
 mod board_open;
@@ -31,6 +36,7 @@ mod panels;
 mod part_wizard;
 mod recovery;
 mod compare;
+mod export_anyway;
 mod file_menu;
 mod control;
 mod guide;
@@ -126,6 +132,8 @@ mod drc_doc;
 mod gerber_doc;
 mod libdoc;
 mod viewcmds;
+mod variant_marks;
+mod variant_mgmt;
 mod view3d;
 mod planning;
 mod updates;
@@ -160,6 +168,7 @@ enum DocKey {
     Drc(coppercraft_model::Id),
     Gerber(std::path::PathBuf),
     Stack(u64),
+    Bom,
     OutputJob(std::path::PathBuf),
 }
 
@@ -351,6 +360,7 @@ pub struct Shell {
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
+    bom: bom_doc::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
@@ -402,6 +412,8 @@ pub struct Shell {
     home: home::State,
     /// The one task the window waits for, and its progress popup.
     jobs: jobs::Jobs,
+    /// An export that was stopped, while the window that asks about it is open.
+    stopped: Option<export_anyway::Stopped>,
     updates: updates::Updates,
     np: new_project::Dialog,
     /// Schematic annotation preview.
@@ -414,6 +426,8 @@ pub struct Shell {
     be: board_edit::State,
     /// The Reports menu dialogs, Project > Variants and Measure Distance (shell/reports.rs).
     rep: reports::State,
+    /// Project > Variants.
+    variants: variant_mgmt::State,
     /// The Agents panel (shell/agents.rs).
     agents: agents::State,
 }
@@ -467,6 +481,7 @@ impl Shell {
             drc: None,
             check_reports: vec![],
             pn: Default::default(),
+            bom: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
             two: Default::default(),
@@ -495,6 +510,7 @@ impl Shell {
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
+            stopped: None,
             updates: Default::default(),
             np: Default::default(),
             annotation: None,
@@ -503,6 +519,7 @@ impl Shell {
             prefs_ui: Default::default(),
             be: Default::default(),
             rep: Default::default(),
+            variants: Default::default(),
             agents: Default::default(),
         };
         match open {
@@ -564,7 +581,7 @@ impl Shell {
         self.notice.clear();
         // Compare and its chooser are about the old project's documents.
         self.cmp = Default::default();
-        self.forget_variant_part();
+        self.variants = Default::default();
         self.docs.clear();
         self.closed_part_tabs.clear();
         self.cancel_pending_tab_close();
@@ -574,6 +591,7 @@ impl Shell {
         self.st.sheet_sync = None;
         self.pn.fpm = None;
         self.pn.forget_tree();
+        self.bom = Default::default();
         self.session.refill_pours = false;
         self.session.device_sheet_folders = prefs::device_sheet_folders();
         self.reset_project_references();
@@ -590,6 +608,7 @@ impl Shell {
         // These are kept by edit count, which another project may have too.
         self.forget_variant_rows();
         self.pn.forget();
+        self.bom.forget();
         self.align.pours.forget();
         self.page.forget();
         outjob_doc::forget();
@@ -610,8 +629,9 @@ impl Shell {
             self.rules_ed = Default::default();
             // Compare and its chooser are about the old project's documents.
             self.cmp = Default::default();
-            self.forget_variant_part();
+            self.variants = Default::default();
             self.pn.forget_tree();
+            self.bom = Default::default();
             self.docs.clear();
             self.closed_part_tabs.clear();
             self.cancel_pending_tab_close();
@@ -1016,6 +1036,7 @@ impl Shell {
             if self.kind() == DocKind::Pcb
                 && !self.dr_is(self.active)
                 && !self.st_is(self.active)
+                && !self.bom_is(self.active)
             {
                 if let Some((_, rats)) = &self.rats {
                     ui.separator();
@@ -1045,7 +1066,7 @@ impl Shell {
             self.pause_overlay(ui, whole);
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
-        if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
+        if self.dr_canvas(ui) || self.st_canvas(ui) || self.bom_canvas(ui) || self.gv_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
             // Nothing here shows a pause, so none is left on.
             self.opts.resume();
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
@@ -1061,6 +1082,7 @@ impl Shell {
         }
         let cover = self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index).and_then(|si| self.covered(si));
         let nav_lit = self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| self.nav_lit(d.index)).unwrap_or_default();
+        self.ready_variant();
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         // The first frame has no panel layout yet: fit on the next one, clear of the panels.
@@ -1086,7 +1108,7 @@ impl Shell {
                     let key = Self::sheet_cache_key(self.session.edits, doc.index, sheet, preview);
                     let committed = self.cross.netlist.as_ref()
                         .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
-                    self.sheet_cache.update(key, project, doc.index, committed);
+                    self.sheet_cache.update(key, project, doc.index, committed, self.rep.marks.built());
                     view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                     sch_snap::draw_guides(&p, &xf, rect, sheet);
@@ -1471,7 +1493,7 @@ impl eframe::App for Shell {
         // over the canvas between them.
         self.doc_tab_strip(ui);
         let none = self.pn_none_open();
-        if let Some(i) = self.main_doc().filter(|&i| !none && self.docs[i].kind == DocKind::Pcb && !self.dr_is(i) && !self.st_is(i)) {
+        if let Some(i) = self.main_doc().filter(|&i| !none && self.docs[i].kind == DocKind::Pcb && !self.dr_is(i) && !self.st_is(i) && !self.bom_is(i)) {
             self.layer_strip(ui, i);
         }
         self.docks(ui, |this, ui, documents, over_panel| {
@@ -1504,7 +1526,9 @@ impl eframe::App for Shell {
         self.schlib_prompt(&ctx);
         self.fp_prompt(&ctx);
         self.close_documents_window(&ctx);
-        self.bom_window(&ctx);
+        self.pick_place_window(&ctx);
+        self.bom_export_window(&ctx);
+        self.export_anyway_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);
         self.compare_chooser(&ctx);
@@ -1619,10 +1643,10 @@ mod sheet_cache_tests {
             sheets: vec![coppercraft_model::sch::Sheet::default().into()],
             ..Default::default()
         };
-        assert!(shell.sheet_cache.update(42, &project, 0, None));
-        assert!(!shell.sheet_cache.update(42, &project, 0, None));
+        assert!(shell.sheet_cache.update(42, &project, 0, None, None));
+        assert!(!shell.sheet_cache.update(42, &project, 0, None, None));
         shell.replace_project_session(coppercraft_engine::session());
-        assert!(shell.sheet_cache.update(42, &project, 0, None));
+        assert!(shell.sheet_cache.update(42, &project, 0, None, None));
     }
 
     /// A board opens without the layers it hides, and comes back as it was left (#849).

@@ -10,7 +10,7 @@
 
 use super::dialog::{Part, Popup, Size, button, keep_focus, main_button};
 use super::{DocKind, Shell, icons, jobs::Job, panels::PART_DOC};
-use coppercraft_outjob::{Container, Kind, OutJob};
+use coppercraft_outjob::{Container, Kind, OutJob, Output};
 use egui::{Align, Color32, Layout, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -68,6 +68,9 @@ struct Config {
     large: bool,
 }
 
+/// What a readiness check is of: the edit count, the board and the variant (empty for the base design).
+type Checked = (u64, usize, String);
+
 /// The open Output Job tabs, by file, and what the last run wrote.
 struct State {
     open: Vec<PathBuf>,
@@ -76,10 +79,10 @@ struct State {
     board: usize,
     log: Vec<String>,
     done: Option<Done>,
-    /// The readiness strip, for (edit count, board, JLC job).
-    ready: Option<((u64, usize, bool), Vec<Ready>)>,
-    /// The check the readiness strip waits for, and the edit count and board it is of.
-    checking: Option<((u64, usize), Job<Value>)>,
+    /// The readiness strip, and whether it is for a JLC job.
+    ready: Option<((Checked, bool), Vec<Ready>)>,
+    /// The check the readiness strip waits for, and what it is of.
+    checking: Option<(Checked, Job<Value>)>,
     config: Option<Config>,
     /// The output picked in the table ("Container/Output"), for Properties.
     selected: Option<(PathBuf, String)>,
@@ -346,7 +349,7 @@ fn fields(settings: &Value) -> Vec<(String, Field, Value)> {
     settings.as_object().into_iter().flatten().map(|(k, v)| {
         let f = match (k.as_str(), v) {
             ("units", Value::String(s)) => Field::Choice(s.clone(), &["mm", "mil"]),
-            ("format", Value::String(s)) => Field::Choice(s.clone(), &["csv", "xlsx", "tsv", "html"]),
+            ("format", Value::String(s)) => Field::Choice(s.clone(), &["csv", "xlsx", "pdf", "tsv", "html"]),
             (_, Value::Bool(b)) => Field::Bool(*b),
             (_, Value::Number(n)) => Field::Num(n.as_f64().unwrap_or(0.0)),
             ("mechanical", Value::Null) => Field::Nums(String::new()),
@@ -570,19 +573,40 @@ fn faded(c: Color32, a: f32) -> Color32 {
     c.gamma_multiply(a)
 }
 
-/// A variant picker: `none` is the choice that names no variant. Returns the pick when it changes.
-fn variant_combo(ui: &mut Ui, id: String, current: Option<&str>, none: &str, names: &[String]) -> Option<String> {
+/// How a variant picker says the base design, as Altium does.
+const BASE: &str = "[No Variations]";
+
+/// What a picker says when it names no variant, with the one that means now: the project's current
+/// one, or for an output the one its job names.
+fn follows(job: &OutJob, output: Option<&Output>, active: Option<&str>) -> String {
+    let whose = if output.is_some() && job.variant.is_some() { "[Job Variant]" } else { "[Current Variant]" };
+    let v = if output.is_some() { job.builds(None, active) } else { active };
+    format!("{whose} ({})", v.unwrap_or("base design"))
+}
+
+/// The picker of the variant `output`, or with none the whole job, builds: what it says is what is
+/// built. One the project does not have is in red. Returns the pick when it changes.
+fn variant_combo(ui: &mut Ui, id: String, width: f32, job: &OutJob, output: Option<&Output>, active: Option<&str>, names: &[String]) -> Option<String> {
+    let own = output.map_or(job.variant.as_deref(), |o| o.variant.as_deref());
+    let none = follows(job, output, active);
+    let missing = job.builds(output, active).filter(|v| !names.iter().any(|n| n == v));
+    let says = match own {
+        Some("") => BASE,
+        Some(n) => n,
+        None => &none,
+    };
+    let text = RichText::new(says);
+    let text = if missing.is_some() { text.color(solidcraft_theme::Tokens::get().error) } else { text };
     let mut pick = None;
-    egui::ComboBox::from_id_salt(id).selected_text(current.unwrap_or(none)).show_ui(ui, |ui| {
-        if ui.selectable_label(current.is_none(), none).clicked() && current.is_some() {
-            pick = Some(String::new());
-        }
-        for n in names {
-            if ui.selectable_label(current == Some(n.as_str()), n).clicked() && current != Some(n.as_str()) {
-                pick = Some(n.clone());
+    let combo = egui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(text).show_ui(ui, |ui| {
+        let choices = [(None, none.as_str()), (Some(""), BASE)].into_iter().chain(names.iter().map(|n| (Some(n.as_str()), n.as_str())));
+        for (value, label) in choices {
+            if ui.selectable_label(own == value, label).clicked() && own != value {
+                pick = Some(value.map_or(String::new(), |_| label.to_string()));
             }
         }
     });
+    combo.response.on_hover_text(missing.map_or_else(|| says.to_string(), |v| format!("The project has no variant {v}: it was renamed or removed. Choose another, because the job does not run without it")));
     pick
 }
 
@@ -844,18 +868,19 @@ impl Shell {
         }
     }
 
-    /// The readiness strip for `board`, worked out again only after an edit. The check can take
+    /// The readiness strip for `board` built as `variant`, worked out again only after an edit. The check can take
     /// seconds, so it runs in the background and the strip is empty until it is done.
-    fn oj_readiness(&mut self, ctx: &egui::Context, board: usize, jlc: bool) -> Vec<Ready> {
-        let key = (self.session.edits, board, jlc);
+    fn oj_readiness(&mut self, ctx: &egui::Context, board: usize, jlc: bool, variant: &str) -> Vec<Ready> {
+        let of: Checked = (self.session.edits, board, variant.to_string());
+        let key = (of.clone(), jlc);
         if let Some(r) = state(|s| s.ready.as_ref().filter(|(k, _)| *k == key).map(|(_, r)| r.clone())) {
             return r;
         }
         let check = state(|s| {
-            let of = (self.session.edits, board);
             if s.checking.as_ref().is_none_or(|(at, _)| *at != of) {
                 let mut copy = self.session.clone();
-                s.checking = Some((of, Job::start("Check Design for Fabrication", ctx, move |_| copy.run("design.check", json!({"board": board})).unwrap_or(Value::Null))));
+                let ask = json!({"board": board, "variant": variant});
+                s.checking = Some((of, Job::start("Check Design for Fabrication", ctx, move |_| copy.run("design.check", ask).unwrap_or(Value::Null))));
             }
             let done = s.checking.as_mut().and_then(|(_, job)| job.poll_done())?;
             s.checking = None;
@@ -891,6 +916,9 @@ impl Shell {
         };
         let mut act = None;
         let variants: Vec<String> = self.session.project.variants.iter().map(|v| v.name.clone()).collect();
+        let active = self.session.project.active_variant().map(|v| v.name.clone());
+        // With no variants there is nothing to choose, unless the job still names one that is gone.
+        let choose = !variants.is_empty() || job.variant.iter().chain(job.containers.iter().flat_map(|c| &c.outputs).filter_map(|o| o.variant.as_ref())).any(|v| !v.is_empty());
         let boards: Vec<String> = self.session.project.boards.iter().map(|b| b.name.clone()).collect();
         let board = state(|s| {
             s.board = s.board.min(boards.len().saturating_sub(1));
@@ -901,12 +929,12 @@ impl Shell {
         let proj_dir = project_dir(self.session.path.as_deref());
         let outputs_rel = super::prefs::get().output_dir;
         let jlc = job.name.to_ascii_lowercase().contains("jlc") || job.containers.iter().flat_map(|c| &c.outputs).any(|o| matches!(&o.kind, Kind::PickAndPlace(p) if p.jlcpcb));
-        let ready = if boards.is_empty() { vec![] } else { self.oj_readiness(ui.ctx(), board, jlc) };
+        let ready = if boards.is_empty() { vec![] } else { self.oj_readiness(ui.ctx(), board, jlc, job.builds(None, active.as_deref()).filter(|v| variants.iter().any(|n| n == v)).unwrap_or("")) };
         let done = state(|s| s.done.clone());
         let desc = job.extra.get("description").and_then(Value::as_str).unwrap_or("").to_string();
         let row_h = t.control_height.max(24.0);
 
-        egui::ScrollArea::vertical().id_salt("outjob-editor").auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::both().id_salt("outjob-editor").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
             let w = ui.available_width();
             // Header: the job, its fab, board and variant, and Generate All.
@@ -940,10 +968,10 @@ impl Shell {
                 // Variant and data source for the whole job, as the top of Altium's editor.
                 ui.add_space(t.space_8);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Variant Choice").color(t.text_dim)).on_hover_text("The variant the BOM, pick and place and assembly drawing build; an output can choose its own");
-                    if variants.is_empty() {
-                        ui.add_enabled(false, egui::Button::new("[No Variations]")).on_disabled_hover_text("The project has no variants: add one in the Variants panel");
-                    } else if let Some(v) = variant_combo(ui, "outjob-variant".into(), job.variant.as_deref(), "[No Variations]", &variants) {
+                    ui.label(RichText::new("Variant Choice").color(t.text_dim)).on_hover_text("The variant the outputs build; each output that follows one can choose its own");
+                    if !choose {
+                        ui.add_enabled(false, egui::Button::new(BASE)).on_disabled_hover_text("The project has no variants: add one in the Variants panel");
+                    } else if let Some(v) = variant_combo(ui, "outjob-variant".into(), 220.0, &job, None, active.as_deref(), &variants) {
                         act = Some(Act::Variant(None, v));
                     }
                     ui.add_space(t.space_16);
@@ -988,9 +1016,13 @@ impl Shell {
             ui.add_space(t.space_12);
 
             // Three columns, as Altium's editor: the outputs, the wires, and the containers they write into.
-            let cards_w = 320.0_f32.min(w * 0.32);
-            let gutter = 96.0_f32;
-            let table_w = w - cards_w - gutter;
+            let cards_w = 320.0_f32.min(w * 0.32).max(220.0);
+            let gutter = 96.0_f32.min(w * 0.08);
+            let [src_w, on_w, cfg_w, port_w] = [150.0, 58.0, 84.0, 18.0];
+            let var_w = if choose { 190.0 } else { 0.0 };
+            // Where the page is too narrow for every column it scrolls sideways, so the wires never cross them.
+            let fixed_w = 14.0 + 24.0 + src_w + var_w + on_w + cfg_w + port_w + 7.0 * t.space_8;
+            let table_w = (w - cards_w - gutter).max(fixed_w + 110.0);
             let sel = state(|s| s.selected.clone()).filter(|(p, _)| *p == path).map(|(_, id)| id);
             let focus = state(|s| s.focus.clone()).filter(|(p, _)| *p == path).map(|(_, c)| c);
             let by_name = |n: &str| job.containers.iter().position(|c| c.name == n);
@@ -1009,12 +1041,7 @@ impl Shell {
                 ui.allocate_ui_with_layout(vec2(table_w, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.x = t.space_8;
                     ui.set_width(table_w);
-                    let src_w = 150.0;
-                    let var_w = if variants.is_empty() { 0.0 } else { 130.0 };
-                    let on_w = 58.0;
-                    let cfg_w = 84.0;
-                    let port_w = 18.0;
-                    let name_w = (table_w - 14.0 - 24.0 - src_w - var_w - on_w - cfg_w - port_w - 7.0 * t.space_8).max(110.0);
+                    let name_w = table_w - fixed_w;
                     ui.horizontal(|ui| {
                         cell(ui, 14.0 + 24.0 + t.space_8, 18.0, |_| {});
                         for (label, cw) in [("Name", name_w), ("Data Source", src_w), ("Variant", var_w), ("Enabled", on_w)] {
@@ -1104,10 +1131,8 @@ impl Shell {
                                 });
                                 if var_w > 0.0 {
                                     cell(rui, var_w, row_h, |ui| {
-                                        if matches!(o.kind, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::AssemblyPdf | Kind::Ipc2581) {
-                                            if let Some(v) = variant_combo(ui, format!("outjob-variant-{id}"), o.variant.as_deref(), "[Job Variant]", &variants) {
-                                                act = Some(Act::Variant(Some(id.clone()), v));
-                                            }
+                                        if o.kind.follows_variant() && let Some(v) = variant_combo(ui, format!("outjob-variant-{id}"), var_w - 8.0, &job, Some(o), active.as_deref(), &variants) {
+                                            act = Some(Act::Variant(Some(id.clone()), v));
                                         }
                                     });
                                 }
@@ -1180,7 +1205,7 @@ impl Shell {
                     for (ci, c) in job.containers.iter().enumerate() {
                         let colour = container_colour(ci);
                         let on = c.outputs.iter().filter(|o| o.enabled).count();
-                        let dest = destination(c, &outputs_rel, &project, &board_name, job.variant.as_deref().unwrap_or(""));
+                        let dest = destination(c, &outputs_rel, &project, &board_name, job.builds(None, active.as_deref()).unwrap_or(""));
                         let picked = focus.as_deref() == Some(c.name.as_str());
                         let card = egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_12).show(ui, |ui| {
                             ui.set_width(cards_w - 2.0 * t.space_12 - 4.0);
@@ -1657,6 +1682,21 @@ mod tests {
         assert!(add_choices("Export").contains(&("STEP 3D Model", Some("step"))));
         let fab = &job.containers[0];
         assert_eq!(destination(fab, "Project Outputs", "LED Board", "LED", ""), format!("Project Outputs/Fab/LED_Board-{}.zip", coppercraft_outjob::today()));
+    }
+
+    #[test]
+    fn a_variant_picker_that_names_none_says_which_is_built() {
+        let mut job = OutJob::default_fab("p");
+        let bom = |j: &OutJob| j.containers.iter().flat_map(|c| &c.outputs).find(|o| matches!(o.kind, Kind::Bom(_))).unwrap().clone();
+        let o = bom(&job);
+        assert_eq!(follows(&job, None, Some("Lite")), "[Current Variant] (Lite)");
+        assert_eq!(follows(&job, Some(&o), None), "[Current Variant] (base design)");
+        job.variant = Some("Full".into());
+        assert_eq!(follows(&job, Some(&o), Some("Lite")), "[Job Variant] (Full)");
+        assert_eq!(follows(&job, None, Some("Lite")), "[Current Variant] (Lite)", "what the choice would mean");
+        job.variant = Some(String::new());
+        assert_eq!(follows(&job, Some(&o), Some("Lite")), "[Job Variant] (base design)");
+        assert_eq!(destination(&coppercraft_outjob::Container { folder: "{variant}".into(), ..job.containers[0].clone() }, "O", "p", "b", job.builds(None, Some("Lite")).unwrap_or("")), "O/.zip");
     }
 
     #[test]

@@ -11,13 +11,6 @@ fn run(s: &mut Session, id: &str, p: Value) -> Value {
     s.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"))
 }
 
-fn refusal(s: &mut Session, id: &str, p: Value) -> String {
-    let before = s.project.clone();
-    let e = s.run(id, p).unwrap_err().to_string();
-    assert!(before == s.project, "a refused command changes nothing");
-    e
-}
-
 fn place(s: &mut Session, sheet: usize, des: &str, x: i64) {
     run(s, "sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [format!("{x}mil"), "2000mil"], "designator": des, "value": "10k"}));
 }
@@ -96,7 +89,7 @@ fn three() -> (Session, Vec<u64>) {
 }
 
 /// Where the parts Lite leaves off a board are, in mm, which the BOM, the pick and place,
-/// IPC-2581, STEP and the assembly drawing must all agree on. No output asks for Update PCB.
+/// IPC-2581, STEP and the assembly drawing must all agree on. No output says the variant applies to none of them.
 fn off_at(s: &mut Session, board: usize) -> Vec<i64> {
     let parts: Vec<(String, i64)> = s.project.boards[board].components.iter().map(|c| (c.designator.clone(), c.placement.at.x / 1_000_000)).collect();
     let missing = |listed: &BTreeSet<String>| -> BTreeSet<i64> { parts.iter().filter(|(d, _)| !listed.contains(d)).map(|(_, x)| *x).collect() };
@@ -116,7 +109,7 @@ fn off_at(s: &mut Session, board: usize) -> Vec<i64> {
     let by_pdf = missing(&tokens(&coppercraft_render::pdf::text(&pdf)));
 
     assert_eq!((&by_pnp, &by_ipc, &by_step, &by_pdf), (&by_bom, &by_bom, &by_bom, &by_bom), "pick and place, IPC-2581, STEP, assembly PDF against the BOM");
-    let asks: Vec<&String> = warnings.iter().filter(|w| w.contains("Update PCB")).collect();
+    let asks: Vec<&String> = warnings.iter().filter(|w| w.contains("applies to none of")).collect();
     assert!(asks.is_empty(), "{asks:?}");
     by_bom.into_iter().collect()
 }
@@ -212,7 +205,7 @@ fn r155_a_new_name_works_before_update_pcb() {
     assert!(off_at(&mut s, 0).is_empty());
 }
 
-/// R156: a panel of the board says nothing about Update PCB after a rename, and leaves off the
+/// R156: a panel of the board still knows its parts after a rename, and leaves off the
 /// same part in every copy.
 #[test]
 fn r156_a_panel_needs_no_warning() {
@@ -222,7 +215,7 @@ fn r156_a_panel_needs_no_warning() {
     let r = run(&mut s, "reports.bill_of_materials", json!({"board": panel, "columns": ["Designator"], "group": false}));
     let listed: Vec<&str> = r["rows"].as_array().unwrap().iter().map(|r| r[0].as_str().unwrap()).collect();
     assert!(listed.len() == 2 && listed.iter().all(|d| d.starts_with("R2")), "{listed:?}");
-    assert!(!r["warnings"].to_string().contains("Update PCB"), "{r}");
+    assert!(!r["warnings"].to_string().contains("applies to none of"), "{r}");
 }
 
 /// R157: a second board added and updated before the first one.
