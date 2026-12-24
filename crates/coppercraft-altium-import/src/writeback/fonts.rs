@@ -16,7 +16,7 @@ const CELL: [&str; 4] = ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"];
 /// schematic default is Altium's Times New Roman.
 fn entry(doc: &mut SchDoc, like: i64, height: Option<i64>, face: &TextFont) -> Result<i64, &'static str> {
     let sheet = doc.objects().first().filter(|r| r.kind() == Some(T::Sheet) && r.is_text()).ok_or(NO_TABLE)?;
-    let count = sheet.get_i64("FONTIDCOUNT").unwrap_or(0).max(0);
+    let count = sheet.count("FONTIDCOUNT");
     let like = like.clamp(1, count.max(1));
     let field = |k: &str, j: i64| sheet.get_str(&format!("{k}{j}")).unwrap_or_default();
     let flag = |k: &str, j: i64| sheet.get_bool(&format!("{k}{j}")).unwrap_or(false);

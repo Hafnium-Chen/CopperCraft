@@ -7,6 +7,7 @@
 //! label, then a power port, a port, a sheet entry, or the first pin.
 
 pub mod built;
+pub mod channel_names;
 pub mod channels;
 pub mod directives;
 pub mod erc_kinds;
@@ -218,6 +219,10 @@ pub fn net_scope(project: &Project) -> NetScope {
     coppercraft_model::param(&project.params, SCOPE_PARAM).and_then(NetScope::parse).unwrap_or_default()
 }
 
+/// The most nets of a bus that are listed. A wider range is a slip or a hostile file:
+/// `D[0..999999999]` would fill the memory.
+pub const MAX_BUS: u64 = 4096;
+
 fn bus_range(name: &str) -> Option<(&str, i64, i64, &str)> {
     let (prefix, rest) = name.split_once('[')?;
     let (range, suffix) = rest.split_once(']')?;
@@ -225,9 +230,10 @@ fn bus_range(name: &str) -> Option<(&str, i64, i64, &str)> {
     Some((prefix, first.trim().parse().ok()?, last.trim().parse().ok()?, suffix))
 }
 
-/// `D[0..7]` -> D0..D7 (and `D[7..0]` -> D7..D0); a name without a range is itself.
+/// `D[0..7]` -> D0..D7 (and `D[7..0]` -> D7..D0); a name without a range, or with one
+/// wider than [`MAX_BUS`], is itself.
 pub fn expand(name: &str) -> Vec<String> {
-    let Some((prefix, first, last, suffix)) = bus_range(name) else { return vec![name.to_string()] };
+    let Some((prefix, first, last, suffix)) = bus_range(name).filter(|r| r.1.abs_diff(r.2) < MAX_BUS) else { return vec![name.to_string()] };
     let indices: Vec<_> = if first <= last { (first..=last).collect() } else { (last..=first).rev().collect() };
     indices.into_iter().map(|index| format!("{prefix}{index}{suffix}")).collect()
 }
@@ -606,7 +612,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         };
         let (_, a, b, _) = bus_range(bus).unwrap_or_default();
         if a.abs_diff(b) < ch.last.abs_diff(ch.first) {
-            warnings.push(format!("bus {bus} on {parent} has {} nets but Repeat({name}) needs {}, one for each channel", a.abs_diff(b) + 1, ch.last - ch.first + 1));
+            warnings.push(format!("bus {bus} on {parent} has {} nets but Repeat({name}) needs {}, one for each channel", a.abs_diff(b).saturating_add(1), ch.last - ch.first + 1));
         }
         let Some(member) = fan_member(bus, ch) else { continue };
         let net = group(&mut uf, &mut global, (Strength::Label, label_key(*si, &member)));
@@ -788,10 +794,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     }
     // A drawn sheet's own index holds its first channel.
     let mut first_channel = BTreeMap::new();
-    for (k, i) in design.instances.iter().enumerate().filter(|(k, i)| *k == i.sheet && !i.suffix.is_empty()) {
+    for (k, _) in design.instances.iter().enumerate().filter(|(k, i)| *k == i.sheet && !i.suffix.is_empty()) {
         for item in &project.sheets[k].items {
-            if let Kind::Component(c) = &item.kind && let Some(d) = c.designator.strip_suffix(i.suffix.as_str()) {
-                first_channel.insert(d.to_string(), c.designator.clone());
+            if let Kind::Component(c) = &item.kind && let Some(d) = design.drawn.get(&c.designator) {
+                first_channel.insert(d.clone(), c.designator.clone());
             }
         }
     }
@@ -806,10 +812,11 @@ fn at_mm(p: Point) -> String {
 /// The member of `bus` that channel `ch` of a Repeat takes. Channel 3 takes member 3; when the bus
 /// counts differently (D[0..3] for channels 1 to 4), the third takes the third.
 fn fan_member(bus: &str, ch: &channels::Repeat) -> Option<String> {
-    let (_, a, b, _) = bus_range(bus).unwrap_or_default();
+    let (prefix, a, b, suffix) = bus_range(bus)?;
     let within = |n: i64| (a.min(b)..=a.max(b)).contains(&n);
-    let k = if within(ch.first) && within(ch.last) { (ch.index - a).unsigned_abs() } else { (ch.index - ch.first) as u64 };
-    expand(bus).into_iter().nth(k as usize)
+    let k = if within(ch.first) && within(ch.last) { ch.index.abs_diff(a) } else { ch.index.abs_diff(ch.first) };
+    let index = if a <= b { a.checked_add_unsigned(k) } else { a.checked_sub_unsigned(k) };
+    index.filter(|i| within(*i)).map(|i| format!("{prefix}{i}{suffix}"))
 }
 
 /// The net label that names what the `Repeat(port)` entry `e` of `ss` gives channel `ch` on the
@@ -1452,6 +1459,18 @@ mod tests {
         assert_ne!(nets.net_of("R6", "1").unwrap(), d1);
     }
 
+    /// One label must not be able to ask for a billion nets.
+    #[test]
+    fn an_absurd_bus_range_is_one_name() {
+        assert_eq!(expand("D[0..4095]").len(), 4096);
+        for name in ["D[0..4096]", "D[99999..0]", "D[-9223372036854775808..9223372036854775807]"] {
+            assert_eq!(expand(name), [name]);
+        }
+        // A channel still finds its own net in one.
+        let ch = channels::Repeat { first: 1, last: 4, index: 3 };
+        assert_eq!(["D[0..999999999]", "D[4..1]", "D[0..3]", "D[0..1]"].map(|b| fan_member(b, &ch)), [Some("D3".into()), Some("D3".into()), Some("D2".into()), None]);
+    }
+
     #[test]
     fn bus_ranges_expand_and_join_member_nets() {
         assert_eq!(expand("D[0..3]"), ["D0", "D1", "D2", "D3"]);
@@ -1631,6 +1650,50 @@ mod tests {
         p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: "Global".into() });
         let n = netlist(&p);
         assert_eq!((n.net_of("R2.1", "2"), n.net_of("R2.2", "2")), (Some("MID"), Some("MID")));
+    }
+
+    #[test]
+    fn channels_take_the_names_of_the_projects_format() {
+        let mut p = repeated(&[("A", &["SIG"]), ("B", &["SIG"])]);
+        let format = |p: &mut Project, f: &str| {
+            p.params.retain(|q| q.name != channel_names::FORMAT_PARAM);
+            p.params.push(coppercraft_model::Param { name: channel_names::FORMAT_PARAM.into(), value: f.into() });
+        };
+        format(&mut p, "$Component$ChannelAlpha");
+        assert_eq!(parts(&p), ["R2A", "R2B"]);
+        assert_eq!(channels::names(&p, "R2"), ["R2A", "R2B"]);
+        assert_eq!(channels::expand(&p).drawn_names(), [("R2A", "R2"), ("R2B", "R2")].map(|(a, b)| (a.to_string(), b.to_string())).into());
+        // Nets keep CopperCraft's own names, and the drawn part still stands for its first channel.
+        let n = netlist(&p);
+        assert_eq!((n.net_of("R2A", "2"), n.net_of("R2B", "2"), n.net_of("R2", "2")), (Some("MID.1"), Some("MID.2"), Some("MID.1")));
+        format(&mut p, "$Component_$ChannelPrefix$ChannelIndex");
+        assert_eq!(parts(&p), ["R2_A1", "R2_B2"]);
+        let mut p = repeated(&[("Repeat(Ch, 2, 3)", &["SIG"])]);
+        format(&mut p, "$Component_$ChannelPrefix$ChannelIndex");
+        assert_eq!(parts(&p), ["R2_Ch2", "R2_Ch3"]);
+        // A room's name is not known, so such a format changes nothing.
+        format(&mut p, "$Component_$RoomName");
+        assert_eq!(parts(&p), ["R2.2", "R2.3"]);
+    }
+
+    /// The AFC v3 board: one copy is inside a sheet whose symbol comes first, and is channel A there.
+    #[test]
+    fn an_altium_channel_inside_an_earlier_symbol_comes_first() {
+        let mut p = repeated(&[]);
+        let mut mid = named("Mid");
+        for y in [1000.0, 2000.0, 3000.0] {
+            wire(&mut mid, &[(1000.0, y), (1200.0, y)]);
+        }
+        symbol(&mut mid, "Child", (1600.0, 4000.0), &[]);
+        symbol(&mut p.sheets[0], "Mid", (1600.0, 4000.0), &[]);
+        symbol(&mut p.sheets[0], "Child", (1600.0, 2000.0), &[]);
+        p.sheets.push(mid.into());
+        let at = |p: &Project| channels::expand(p).instances.iter().filter(|i| i.sheet == 1).map(|i| (i.name("R2"), i.path.clone())).collect::<BTreeMap<_, _>>();
+        let want = |v: [(&str, &str); 2]| v.map(|(a, b)| (a.to_string(), b.to_string())).into();
+        // CopperCraft's own numbers go by age, so a new copy never renumbers the others.
+        assert_eq!(at(&p), want([("R2.1", "2"), ("R2.2", "1/4")]));
+        p.params.push(coppercraft_model::Param { name: channel_names::FORMAT_PARAM.into(), value: "$Component$ChannelAlpha".into() });
+        assert_eq!(at(&p), want([("R2A", "1/4"), ("R2B", "2")]));
     }
 
     #[test]

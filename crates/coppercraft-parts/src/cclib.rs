@@ -226,6 +226,7 @@ pub fn parse_all(text: &str) -> Result<Contents, Error> {
                 let id = body["id"].as_str().ok_or_else(|| bad(n + 1, "a footprint with no id"))?.to_string();
                 fps.insert(id, serde_json::from_value(body["footprint"].clone())?);
             }
+            "part" if !body.is_object() => return Err(bad(n + 1, "a part that is not an object with an id, a symbol and a footprint: get a new copy of the library, or remove the line")),
             "part" => raw.push((n + 1, body.clone())),
             other => return Err(bad(n + 1, format!("unknown kind `{other}`"))),
         }
@@ -303,6 +304,16 @@ pub fn merge_into(path: &Path, parts: impl IntoIterator<Item = Part>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_is_no_object_is_refused_with_its_number() {
+        for kind in ["part", "symbol", "footprint"] {
+            for body in ["5", "null", "[]", "\"R1\""] {
+                let said = parse(&format!("{{\"format\":\"{FORMAT}\"}}\n{{\"{kind}\":{body}}}\n")).unwrap_err().to_string();
+                assert!(said.contains("line 2") && said.contains(kind), "{kind} {body}: {said}");
+            }
+        }
+    }
 
     #[cfg(unix)]
     #[test]
