@@ -61,8 +61,9 @@ impl Finding {
 
     /// The whole of it as one warning.
     pub fn text(&self) -> String {
-        let said = if self.details.is_empty() { self.parts.join(", ") } else { self.details.iter().take(10).cloned().collect::<Vec<_>>().join("; ") };
-        let more = self.details.len().saturating_sub(10);
+        let (list, sep) = if self.details.is_empty() { (&self.parts, ", ") } else { (&self.details, "; ") };
+        let said = list.iter().take(10).cloned().collect::<Vec<_>>().join(sep);
+        let more = list.len().saturating_sub(10);
         let more = if more > 0 { format!("; and {more} more") } else { String::new() };
         format!("{}: {said}{more}. {}", self.title, self.fix)
     }
