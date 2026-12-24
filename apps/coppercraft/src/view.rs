@@ -536,7 +536,7 @@ impl SheetCache {
         use std::hash::{Hash, Hasher};
         let sheet = &project.sheets[index];
         let (auto, over_on) = (SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed), NET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed));
-        let over = if over_on { NET_COLOR_MAP.lock().unwrap().clone() } else { Default::default() };
+        let over = if over_on { NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Default::default() };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (key, auto, over_on, &over, built.is_some()).hash(&mut h);
         let key = h.finish();
