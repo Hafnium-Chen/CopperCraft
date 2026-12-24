@@ -363,6 +363,14 @@ fn seen_names_only_the_files_that_changed() {
     let sheet = header.with_file_name("Main.ccsch");
     std::fs::write(&sheet, "changed").unwrap();
     assert_eq!(seen.changed(), std::slice::from_ref(&sheet));
+    // A file longer than one read, and one letter near its end.
+    let mut long = vec![b'a'; 700_000];
+    std::fs::write(&sheet, &long).unwrap();
+    let seen = Seen::now(&header);
+    assert!(seen.changed().is_empty());
+    long[699_000] = b'b';
+    std::fs::write(&sheet, &long).unwrap();
+    assert_eq!(seen.changed(), std::slice::from_ref(&sheet));
     std::fs::remove_file(&sheet).unwrap();
     assert!(seen.changed().is_empty(), "a file that is gone has nothing to lose");
 }
