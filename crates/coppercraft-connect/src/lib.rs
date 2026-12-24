@@ -7,6 +7,7 @@
 //! label, then a power port, a port, a sheet entry, or the first pin.
 
 pub mod built;
+pub mod channel_names;
 pub mod channels;
 pub mod directives;
 pub mod erc_kinds;
@@ -788,10 +789,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     }
     // A drawn sheet's own index holds its first channel.
     let mut first_channel = BTreeMap::new();
-    for (k, i) in design.instances.iter().enumerate().filter(|(k, i)| *k == i.sheet && !i.suffix.is_empty()) {
+    for (k, _) in design.instances.iter().enumerate().filter(|(k, i)| *k == i.sheet && !i.suffix.is_empty()) {
         for item in &project.sheets[k].items {
-            if let Kind::Component(c) = &item.kind && let Some(d) = c.designator.strip_suffix(i.suffix.as_str()) {
-                first_channel.insert(d.to_string(), c.designator.clone());
+            if let Kind::Component(c) = &item.kind && let Some(d) = design.drawn.get(&c.designator) {
+                first_channel.insert(d.clone(), c.designator.clone());
             }
         }
     }
@@ -1631,6 +1632,50 @@ mod tests {
         p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: "Global".into() });
         let n = netlist(&p);
         assert_eq!((n.net_of("R2.1", "2"), n.net_of("R2.2", "2")), (Some("MID"), Some("MID")));
+    }
+
+    #[test]
+    fn channels_take_the_names_of_the_projects_format() {
+        let mut p = repeated(&[("A", &["SIG"]), ("B", &["SIG"])]);
+        let format = |p: &mut Project, f: &str| {
+            p.params.retain(|q| q.name != channel_names::FORMAT_PARAM);
+            p.params.push(coppercraft_model::Param { name: channel_names::FORMAT_PARAM.into(), value: f.into() });
+        };
+        format(&mut p, "$Component$ChannelAlpha");
+        assert_eq!(parts(&p), ["R2A", "R2B"]);
+        assert_eq!(channels::names(&p, "R2"), ["R2A", "R2B"]);
+        assert_eq!(channels::expand(&p).drawn_names(), [("R2A", "R2"), ("R2B", "R2")].map(|(a, b)| (a.to_string(), b.to_string())).into());
+        // Nets keep CopperCraft's own names, and the drawn part still stands for its first channel.
+        let n = netlist(&p);
+        assert_eq!((n.net_of("R2A", "2"), n.net_of("R2B", "2"), n.net_of("R2", "2")), (Some("MID.1"), Some("MID.2"), Some("MID.1")));
+        format(&mut p, "$Component_$ChannelPrefix$ChannelIndex");
+        assert_eq!(parts(&p), ["R2_A1", "R2_B2"]);
+        let mut p = repeated(&[("Repeat(Ch, 2, 3)", &["SIG"])]);
+        format(&mut p, "$Component_$ChannelPrefix$ChannelIndex");
+        assert_eq!(parts(&p), ["R2_Ch2", "R2_Ch3"]);
+        // A room's name is not known, so such a format changes nothing.
+        format(&mut p, "$Component_$RoomName");
+        assert_eq!(parts(&p), ["R2.2", "R2.3"]);
+    }
+
+    /// The AFC v3 board: one copy is inside a sheet whose symbol comes first, and is channel A there.
+    #[test]
+    fn an_altium_channel_inside_an_earlier_symbol_comes_first() {
+        let mut p = repeated(&[]);
+        let mut mid = named("Mid");
+        for y in [1000.0, 2000.0, 3000.0] {
+            wire(&mut mid, &[(1000.0, y), (1200.0, y)]);
+        }
+        symbol(&mut mid, "Child", (1600.0, 4000.0), &[]);
+        symbol(&mut p.sheets[0], "Mid", (1600.0, 4000.0), &[]);
+        symbol(&mut p.sheets[0], "Child", (1600.0, 2000.0), &[]);
+        p.sheets.push(mid.into());
+        let at = |p: &Project| channels::expand(p).instances.iter().filter(|i| i.sheet == 1).map(|i| (i.name("R2"), i.path.clone())).collect::<BTreeMap<_, _>>();
+        let want = |v: [(&str, &str); 2]| v.map(|(a, b)| (a.to_string(), b.to_string())).into();
+        // CopperCraft's own numbers go by age, so a new copy never renumbers the others.
+        assert_eq!(at(&p), want([("R2.1", "2"), ("R2.2", "1/4")]));
+        p.params.push(coppercraft_model::Param { name: channel_names::FORMAT_PARAM.into(), value: "$Component$ChannelAlpha".into() });
+        assert_eq!(at(&p), want([("R2A", "1/4"), ("R2B", "2")]));
     }
 
     #[test]

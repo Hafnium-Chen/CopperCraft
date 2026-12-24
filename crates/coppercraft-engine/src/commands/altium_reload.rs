@@ -482,6 +482,43 @@ mod tests {
         assert!(r["can_keep"] == false && why.contains("more than one document called Main.SchDoc") && why.contains("import it again"), "{r}");
     }
 
+    /// Before revision 11 a part of a repeated sheet had its name on the sheet. A design read so
+    /// cannot tell a new name from that one; without repeated sheets nothing was read otherwise.
+    #[test]
+    fn an_older_import_of_repeated_sheets_is_to_be_imported_again() {
+        let b = Bench::new("one-of-each");
+        let mut s = b.open();
+        s.project.boards[0].imported = 10;
+        place(&mut s, "R1", "10mm", "20mm");
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((at(&s, "R1"), at(&s, "R2")), ((10, 20), (25, 10)));
+
+        let b = Bench::new("repeated");
+        let mut s = crate::session();
+        s.run("project.new", json!({"name": "L"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Ch, 1, 2)", "file": "Child", "entries": []})).unwrap();
+        s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "40mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        std::fs::remove_dir_all(b.root.join("altium")).unwrap();
+        s.run("export.altium", json!({"dir": b.root.join("altium")})).unwrap();
+        let (mut now, mut older) = (b.open(), b.open());
+        let names: Vec<String> = now.project.boards[0].components.iter().map(|c| c.designator.clone()).collect();
+        assert!(names.len() == 2 && names.iter().all(|n| n != "R1") && names[0] != names[1], "{names:?}");
+        older.project.boards[0].imported = 10;
+        older.project.boards[0].components.iter_mut().for_each(|c| c.designator = "R1".into());
+        b.in_altium(|s| place(s, &names[1], "25mm", "10mm"));
+        let r = changes(&mut now);
+        assert!(r["can_keep"] == true && r["here"] == json!([]), "{r}");
+        let r = changes(&mut older);
+        let why = r["why"].as_str().unwrap_or_default();
+        assert!(r["can_keep"] == false && why.contains("repeated sheets") && why.contains("(R1)") && why.contains("import it again"), "{r}");
+    }
+
     /// One part moved on both sides is named and never merged; dropping the changes here gives
     /// Altium's files.
     #[test]

@@ -67,7 +67,8 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     }
     let scope = crate::prj::scope_line(coppercraft_connect::net_scope(project));
     let naming: String = coppercraft_connect::NAMING_PARAMS.iter().map(|n| crate::prj::naming_line(project, n) + "\r\n").collect();
-    let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\n{naming}ChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
+    let format = coppercraft_model::param(&project.params, coppercraft_connect::channel_names::FORMAT_PARAM).map(|f| format!("{}={f}\r\n", coppercraft_connect::channel_names::FORMAT_PARAM)).unwrap_or_default();
+    let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\n{naming}{format}ChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
     for (k, f) in sheet_files.iter().chain(&board_files).chain(&harness_files).enumerate() {
         text.push_str(&crate::prj::document(k + 1, f));
     }

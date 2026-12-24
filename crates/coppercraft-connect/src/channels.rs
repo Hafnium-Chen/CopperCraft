@@ -3,10 +3,12 @@
 //!
 //! The drawing keeps one copy of the sheet and its parts (R1). [`expand`] makes the compiler's
 //! view: one sheet per channel, whose parts are called component.channel (R1.1, R1.2; nested
-//! R1.2.1 is channel 1 inside channel 2). A sheet used once keeps its plain names. The first
+//! R1.2.1 is channel 1 inside channel 2), or as an Altium project's own format says
+//! ([`crate::channel_names`]). A sheet used once keeps its plain names. The first
 //! channel of a sheet stays at the drawn sheet's index and further channels follow after the
 //! drawn sheets, so (sheet, item id) of a drawn object always means its first channel.
 
+use crate::channel_names::{Channel, usable_format};
 use crate::{child_sheet, compiled, top};
 use coppercraft_model::sch::{Kind, SheetSymbol};
 use coppercraft_model::{pcb, Id, Project};
@@ -21,8 +23,11 @@ pub const MAX_SHEETS: usize = 4096;
 pub struct Instance {
     /// The drawn sheet, as an index into the project's sheets.
     pub sheet: usize,
-    /// What its designators end in: `.2`, `.1.2` when nested, empty for a sheet used once.
+    /// What its nets end in, and its designators unless `channel` names them: `.2`, `.1.2` when
+    /// nested, empty for a sheet used once.
     pub suffix: String,
+    /// The channel, where the project's own format names its parts.
+    pub channel: Option<Channel>,
     /// The sheet symbols that lead here from the top, by item id (`12/40:3` is channel 3 of the
     /// Repeat symbol 40, inside symbol 12). It stays the same when symbols move or are added.
     pub path: String,
@@ -61,6 +66,8 @@ pub struct Design<'a> {
     pub issues: Vec<Issue>,
     /// The channel of each compiled symbol of a Repeat, by (sheet, index in its items).
     pub repeats: HashMap<(usize, usize), Repeat>,
+    /// The drawn designator (R1) of every part that has a channel name (R1.2).
+    pub drawn: BTreeMap<String, String>,
 }
 
 impl Design<'_> {
@@ -70,7 +77,7 @@ impl Design<'_> {
     }
     /// What a drawn designator is called in each channel of its sheet.
     pub fn designators(&self, drawn: usize, designator: &str) -> Vec<String> {
-        self.uses(drawn).map(|k| named(designator, &self.instances[k].suffix)).collect()
+        self.uses(drawn).map(|k| self.instances[k].name(designator)).collect()
     }
     /// Whether any sheet is there more than once, or could be (its parts have channel names).
     pub fn repeated(&self) -> bool {
@@ -78,15 +85,7 @@ impl Design<'_> {
     }
     /// The drawn designator (R1) of every part that has a channel name (R1.2).
     pub fn drawn_names(&self) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        for (sheet, i) in self.project.sheets.iter().zip(&self.instances).filter(|(_, i)| !i.suffix.is_empty()) {
-            for item in &sheet.items {
-                if let Kind::Component(c) = &item.kind && let Some(d) = c.designator.strip_suffix(i.suffix.as_str()) {
-                    out.insert(c.designator.clone(), d.to_string());
-                }
-            }
-        }
-        out
+        self.drawn.clone()
     }
     /// The channel names (R1.1, R1.2) of every drawn part that has them, by drawn designator. A
     /// name that a part outside the channels has as well is left out.
@@ -162,12 +161,19 @@ pub fn key_board_by_path(drawn: &Project, symbols: &HashMap<Id, String>, d: &Des
     key_board(d, board);
 }
 
-/// The key of every part by its Altium path of unique ids: `\\SYMBOL\\SYMBOL\\PART`.
+/// A step of a key (`40:3`) as a step of Altium's path: `\\3SYMBOL`.
+pub fn id_step<'a>(step: &str, uid: impl Fn(Id) -> Option<&'a str>) -> Option<String> {
+    let (id, number) = step.split_once(':').unwrap_or((step, ""));
+    uid(Id(id.parse().ok()?)).filter(|u| !u.is_empty()).map(|u| format!("\\{number}{u}"))
+}
+
+/// The key of every part by its Altium path of unique ids: `\\SYMBOL\\SYMBOL\\PART`, with the
+/// channel's number before the id of a Repeat symbol (`\\2SYMBOL\\PART`).
 pub fn parts_by_path(drawn: &Project, symbols: &HashMap<Id, String>, d: &Design) -> HashMap<String, String> {
     let index = crate::variants::Index::new(d);
     let mut by_path: HashMap<String, String> = HashMap::new();
     for i in &d.instances {
-        let step = |s: &str| symbols.get(&Id(s.split(':').next()?.parse().ok()?)).filter(|u| !u.is_empty()).map(|u| format!("\\{u}"));
+        let step = |s: &str| id_step(s, |id| symbols.get(&id).map(String::as_str));
         let Some(above) = i.path.split('/').filter(|s| !s.is_empty()).map(step).collect::<Option<String>>() else { continue };
         for item in &drawn.sheets[i.sheet].items {
             let key = i.key(item.id);
@@ -237,11 +243,6 @@ pub fn names(project: &Project, designator: &str) -> Vec<String> {
     out
 }
 
-/// The designator of a drawn part in the channel with `suffix`. Unnumbered parts stay as they are.
-pub fn named(designator: &str, suffix: &str) -> String {
-    if designator.is_empty() || designator.ends_with('?') { designator.to_string() } else { format!("{designator}{suffix}") }
-}
-
 fn call<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let t = text.trim();
     let head = t.get(..name.len())?;
@@ -295,6 +296,7 @@ struct Use {
 struct Node {
     sheet: usize,
     suffix: String,
+    channel: Option<Channel>,
     path: String,
     rank: Vec<i64>,
     children: Vec<(usize, Option<Repeat>, usize)>, // (symbol's item, channel, node)
@@ -302,6 +304,7 @@ struct Node {
 
 struct Walk<'a> {
     project: &'a Project,
+    format: Option<&'a str>,
     uses: Vec<Vec<Use>>,
     count: Vec<usize>,
     nodes: Vec<Node>,
@@ -311,12 +314,12 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     /// Compile `sheet` and what is below it; `None` when the design is too big.
-    fn go(&mut self, sheet: usize, suffix: String, path: String, rank: Vec<i64>) -> Option<usize> {
+    fn go(&mut self, sheet: usize, suffix: String, channel: Option<&Channel>, path: String, rank: Vec<i64>) -> Option<usize> {
         if self.nodes.len() >= MAX_SHEETS {
             return None;
         }
         let me = self.nodes.len();
-        self.nodes.push(Node { sheet, suffix: suffix.clone(), path: path.clone(), rank: rank.clone(), children: vec![] });
+        self.nodes.push(Node { sheet, suffix: suffix.clone(), channel: channel.cloned(), path: path.clone(), rank: rank.clone(), children: vec![] });
         self.stack.push(sheet);
         for u in 0..self.uses[sheet].len() {
             let Use { item, child, number, repeat } = self.uses[sheet][u];
@@ -324,11 +327,18 @@ impl Walk<'_> {
                 self.looped.insert((sheet, item));
                 continue;
             }
-            let suffix = if self.count[child] > 1 { format!("{suffix}.{number}") } else { suffix.clone() };
-            let id = self.project.sheets[sheet].items[item].id.0;
+            let symbol = &self.project.sheets[sheet].items[item];
+            let (suffix, channel) = if self.count[child] < 2 {
+                (suffix.clone(), channel.cloned())
+            } else {
+                // Altium's documents do not say how it names a channel inside a channel.
+                let one = self.format.filter(|_| suffix.is_empty()).zip(if let Kind::SheetSymbol(s) = &symbol.kind { Some(s) } else { None });
+                (format!("{suffix}.{number}"), one.map(|(format, s)| Channel { number, symbol: symbol_name(&s.name).into(), format: format.into() }))
+            };
+            let id = symbol.id.0;
             let step = repeat.map_or_else(|| id.to_string(), |r| format!("{id}:{}", r.index));
             let path = if path.is_empty() { step } else { format!("{path}/{step}") };
-            let n = self.go(child, suffix, path, rank.iter().copied().chain([number]).collect())?;
+            let n = self.go(child, suffix, channel.as_ref(), path, rank.iter().copied().chain([number]).collect())?;
             self.nodes[me].children.push((item, repeat, n));
         }
         self.stack.pop();
@@ -348,7 +358,7 @@ fn plain<'a>(project: Cow<'a, Project>, issues: Vec<Issue>, symbols: &[(usize, u
         steps.join("/")
     };
     let instances = (0..project.sheets.len()).map(|sheet| Instance { sheet, path: path(sheet), ..Default::default() }).collect();
-    Design { project, instances, issues, repeats: HashMap::new() }
+    Design { project, instances, issues, repeats: HashMap::new(), drawn: BTreeMap::new() }
 }
 
 /// The compiler's view of the project. Borrows it unchanged when no sheet is used more than once.
@@ -380,9 +390,24 @@ pub fn expand(project: &Project) -> Design<'_> {
     for &(si, ii, c) in &symbols {
         by_child.entry(c).or_default().push((si, ii));
     }
+    // Altium goes down into each symbol before the next one, as the letters on real boards show.
+    let format = usable_format(&project);
+    let way = |mut sheet: usize| {
+        let mut ids = vec![];
+        while let Some(&(si, ii, _)) = symbols.iter().find(|s| s.2 == sheet).filter(|_| format.is_some() && ids.len() < project.sheets.len()) {
+            ids.push(project.sheets[si].items[ii].id);
+            sheet = si;
+        }
+        ids.reverse();
+        ids
+    };
     for (child, mut at) in by_child {
         // By item id, so moving or reordering symbols keeps their numbers and new ones go last.
-        at.sort_by_key(|&(si, ii)| (project.sheets[si].items[ii].id, si));
+        at.sort_by_cached_key(|&(si, ii)| {
+            let mut ids = way(si);
+            ids.push(project.sheets[si].items[ii].id);
+            (ids, si)
+        });
         let mut taken: BTreeMap<i64, (usize, usize)> = BTreeMap::new();
         let mut ordinary = vec![];
         for (si, ii) in at {
@@ -423,14 +448,14 @@ pub fn expand(project: &Project) -> Design<'_> {
             opened[u.child] = true;
         }
     }
-    let mut w = Walk { project: &project, uses, count, nodes: vec![], stack: vec![], looped: BTreeSet::new() };
+    let mut w = Walk { project: &project, format, uses, count, nodes: vec![], stack: vec![], looped: BTreeSet::new() };
     let mut seen = vec![false; project.sheets.len()];
     for top in (0..seen.len()).filter(|&s| !opened[s]).chain(0..seen.len()) {
         if seen[top] {
             continue;
         }
         let from = w.nodes.len();
-        if w.go(top, String::new(), String::new(), vec![]).is_none() {
+        if w.go(top, String::new(), None, String::new(), vec![]).is_none() {
             let (si, ii) = (0..seen.len()).flat_map(|si| w.uses[si].iter().map(move |u| (si, u.item))).next().unwrap_or_default();
             issue(si, ii, format!("the repeated sheets come to more than {MAX_SHEETS} sheets, so they are not repeated"), "use fewer channels, or shorter Repeat ranges");
             return plain(project, issues, &symbols);
@@ -455,9 +480,11 @@ pub fn expand(project: &Project) -> Design<'_> {
     out.sheets.resize_with(nodes.len(), Default::default);
     let mut instances = vec![Instance::default(); nodes.len()];
     let mut repeats = HashMap::new();
+    let mut drawn = BTreeMap::new();
     // Each compiled sheet gets a file name of its own, which the symbols above it open.
     let file = |n: usize| format!("{}#{}", project.sheets[nodes[n].sheet].file, place[n]);
     for (n, node) in nodes.iter().enumerate() {
+        let instance = Instance { sheet: node.sheet, suffix: node.suffix.clone(), channel: node.channel.clone(), path: node.path.clone() };
         let mut sheet = project.sheets[node.sheet].clone();
         if !node.path.is_empty() {
             sheet.file = file(n);
@@ -481,7 +508,10 @@ pub fn expand(project: &Project) -> Design<'_> {
                     let mut copy = item.clone();
                     match &mut copy.kind {
                         Kind::Component(c) => {
-                            c.designator = named(&c.designator, &node.suffix);
+                            let name = instance.name(&c.designator);
+                            if name != c.designator {
+                                drawn.insert(name.clone(), std::mem::replace(&mut c.designator, name));
+                            }
                             c.unique_id = link(&node.path, item.id);
                         }
                         // Each channel has its own pair.
@@ -495,9 +525,9 @@ pub fn expand(project: &Project) -> Design<'_> {
         }
         sheet.items = items;
         out.sheets[place[n]] = sheet;
-        instances[place[n]] = Instance { sheet: node.sheet, suffix: node.suffix.clone(), path: node.path.clone() };
+        instances[place[n]] = instance;
     }
-    Design { project: Cow::Owned(out), instances, issues, repeats }
+    Design { project: Cow::Owned(out), instances, issues, repeats, drawn }
 }
 
 /// Whether the symbols lead from a sheet back to itself.
