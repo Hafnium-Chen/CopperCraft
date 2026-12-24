@@ -188,16 +188,20 @@ mod tests {
         assert!(too_long(&e) && start.elapsed() < Duration::from_secs(10), "{e}");
     }
 
+    /// It looks for signs of life, not for the process: one that was stopped keeps its number until
+    /// its parent asks after it, which nothing does in a small container.
     #[cfg(unix)]
     #[test]
     fn what_git_started_is_stopped_with_it() {
         let mark = std::env::temp_dir().join(format!("coppercraft-git-late-{}", std::process::id()));
-        let alias = format!("alias.wait=!sh -c 'sleep 60 & echo $! > \"{}\"; wait'", mark.display());
+        let alias = format!("alias.wait=!sh -c 'for i in $(seq 200); do echo $i >> \"{}\"; sleep 0.05; done & wait'", mark.display());
         assert!(too_long(&git_within(None, &["-c", &alias, "wait"], &[], Duration::from_secs(2)).unwrap_err()));
-        let id = std::fs::read_to_string(&mark).unwrap();
+        let written = || std::fs::metadata(&mark).unwrap().len();
+        let before = written();
+        std::thread::sleep(Duration::from_millis(500));
+        let after = written();
         let _ = std::fs::remove_file(&mark);
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(!Command::new("kill").args(["-0", id.trim()]).stderr(Stdio::null()).status().unwrap().success(), "sleep {id} goes on");
+        assert!(before > 0 && after == before, "what git started goes on: {before} then {after} bytes");
     }
 
     #[test]
