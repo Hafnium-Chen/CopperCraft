@@ -42,7 +42,6 @@ struct Offer {
 #[serde(default)]
 struct Price {
     from: u64,
-    to: u64,
     usd: f64,
 }
 
@@ -255,7 +254,7 @@ impl Shell {
             }
         });
         if let Some(act) = act {
-            self.supplier_do(ui.ctx(), act, target_name(&self.pn.sup));
+            self.supplier_do(ui.ctx(), act, &target_name(&self.pn.sup));
         }
     }
 
@@ -285,7 +284,7 @@ impl Shell {
         (!name.is_empty()).then(|| name.clone())
     }
 
-    fn supplier_do(&mut self, ctx: &egui::Context, act: Do, target: String) {
+    fn supplier_do(&mut self, ctx: &egui::Context, act: Do, target: &str) {
         let at = self.selected_component();
         let sup = &mut self.pn.sup;
         let (pick, pins) = (|i: usize| if let Some(Ok(f)) = &sup.found { f.offers.get(i) } else { None }, &sup.about.pins);
@@ -456,8 +455,7 @@ fn offer_details(ui: &mut Ui, o: &Offer, at: usize, about: &mut About, target: O
                 rows::note(ui, "LCSC gives no price.");
             }
             for p in &o.prices {
-                let range = if p.to > p.from { format!("{} to {}", grouped(p.from), grouped(p.to)) } else { format!("{} or more", grouped(p.from)) };
-                rows::say(ui, &range, "", &format!("${:.4} each", p.usd), t.text);
+                rows::say(ui, &format!("From {}", grouped(p.from)), "", &format!("${:.4} each", p.usd), t.text);
             }
         });
     }

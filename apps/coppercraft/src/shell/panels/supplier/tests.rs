@@ -80,7 +80,7 @@ fn chips_hide_offers_and_the_pick_follows() {
     }
     s.pn.sup.sift();
     assert!(says(&ctx, &mut s, "All of them are hidden"));
-    s.supplier_do(&ctx, Do::Widen, String::new());
+    s.supplier_do(&ctx, Do::Widen, "");
     assert_eq!(found(&s).shown.len(), 6);
 }
 
@@ -90,11 +90,11 @@ fn a_part_without_its_pins_says_what_to_paste_and_is_added_with_them() {
     let file = std::env::temp_dir().join(format!("coppercraft-supplier-add-{}.ccprj", std::process::id()));
     s.session.run("project.save", json!({"path": file})).unwrap();
     let at = found(&s).offers.iter().position(|o| o.in_library.is_none() && o.needs_pins).unwrap();
-    s.supplier_do(&ctx, Do::Pick(at), String::new());
-    s.supplier_do(&ctx, Do::Add(at), String::new());
+    s.supplier_do(&ctx, Do::Pick(at), "");
+    s.supplier_do(&ctx, Do::Add(at), "");
     assert!(s.pn.sup.about.out.as_ref().unwrap().as_ref().unwrap_err().starts_with("Paste the pin table"));
     s.pn.sup.about.pins = "1, GND, power_in\n2, VOUT, power_out\n3, VIN, power_in".into();
-    s.supplier_do(&ctx, Do::Add(at), String::new());
+    s.supplier_do(&ctx, Do::Add(at), "");
     assert!(s.pn.sup.about.out.as_ref().unwrap().is_ok(), "{:?}", s.pn.sup.about.out);
     assert!(says(&ctx, &mut s, "Place"), "it is in the library now, with no new search");
     for f in [file.with_extension("cclib"), file] {
@@ -108,7 +108,7 @@ fn a_result_is_put_on_the_selected_component() {
     let id = s.engine("sch.place.part", json!({"sheet": 0, "part": "AMS1117-3.3", "at": ["1000mil", "1000mil"], "designator": "U9"})).unwrap()["id"].as_u64().unwrap();
     s.session.selection = vec![Sel::Sheet { sheet: 0, id }];
     assert!(says(&ctx, &mut s, "Use for U9"));
-    s.supplier_do(&ctx, Do::Use(0), "U9".into());
+    s.supplier_do(&ctx, Do::Use(0), "U9");
     assert!(s.pn.sup.about.out.as_ref().unwrap().as_ref().unwrap().starts_with("U9 is now AMS1117"));
     s.session.selection.clear();
     assert!(says(&ctx, &mut s, "Use for selected part"));
