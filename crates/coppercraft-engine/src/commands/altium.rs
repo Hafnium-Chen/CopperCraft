@@ -4,6 +4,7 @@ use crate::{Command, Error, params};
 use coppercraft_model::{pcb::Kind, sch};
 use serde::Deserialize;
 use serde_json::json;
+use std::path::PathBuf;
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_IMPORT_ALTIUM, &EXPORT_ALTIUM, &LIB_EXPORT_ALTIUM]
@@ -39,7 +40,6 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
             out["parts_closed"] = json!(closed);
         }
         s.replace(imp.project, None);
-        s.altium_source = Some(a.path.clone());
         s.dirty = true;
         // The import fills no library, and Update PCB needs each part it places.
         let missing: std::collections::BTreeSet<&str> = s.project.sch_components().map(|(_, c)| c.lib_ref.as_str()).filter(|r| !r.is_empty() && s.library.get(r).is_none()).collect();
@@ -53,23 +53,22 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
         Ok(out)
     });
 
-cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as Altium files into the folder `dir`, starting from the Altium originals it was imported from (`source`, default the file given to project.import_altium). Only what was edited changes: an untouched board comes back byte for byte, a moved track changes only that track's record. Written back on boards: tracks, arcs, vias and fills (position, size, layer, net), vias' removed inner pad shapes (where the via's record is the long form that can hold them; otherwise `warnings` says where), pads (position, size, shape, net, name, mask and paste expansion), texts (position, height, stroke, layer, net, mirror, string), component designators (their designator texts follow), comments, descriptions and locks, component moves, rotations and flips to the other side with everything they own, pours (net, name, order, island removal, a moved vertex or a moved pour; the fill stays as Altium poured it, so repour in Altium as `warnings` says), deleted primitives, and new objects: tracks, arcs, vias, pads, fills, texts, pours, nets and components with their footprints. On sheets: parts moved, rotated or mirrored with their designators and parameter values, wires, buses, junctions, net labels, power ports, ports, texts and sheet symbols with their entries, deleted objects (with what they own), and new wires, labels, ports, power ports, texts and copies of parts already on the sheet. On boards also the design rules (changed, added and deleted) and the layer stack's names, thicknesses, materials, Dk and core or prepreg types. In the project file only the levels of the electrical checks and the connection matrix are written, where they were changed. A board whose copper layer count no longer matches its original is refused, as copper layers are not added to or removed from the file. A design that did not come from Altium (no `source`) is written from scratch instead: a .PrjPcb, a .SchDoc per sheet (parts with their symbols, pins, parameters and footprint links, wires, buses, junctions, net labels, power ports, ports, sheet symbols, texts and graphics) and a .PcbDoc per board (layer stack, outline, board cutouts, nets, net classes, design rules, components with their pads and 3D bodies with embedded STEP models, tracks, arcs, vias, fills, texts and pours, which Altium fills on the next repour; differential pairs and signal integrity rules are left out). `unwritten` lists each design rule and layer stack edit the file cannot hold (file, object, what), such as a dielectric added to the stack or a signal layer made a plane. `warnings` lists what was not written back: edits that cannot be written yet (sheet parameters, paper size, template, frame and system font, some fonts), sheets and boards added since the import (not written) or removed (still copied), off-sheet connectors (written as Unspecified ports) and, from scratch, the embedded copies of a panel. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false, effect: Files,
+cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as Altium files into the folder `dir`, starting from the Altium originals it was imported from (`source`, default the file given to project.import_altium, which the saved project remembers with a hash of each file. Refused when those files have changed since; a `source` that was moved is remembered in its new place; `new_files`: true writes new files without them). Only what was edited changes: an untouched board comes back byte for byte, a moved track changes only that track's record. Written back on boards: tracks, arcs, vias and fills (position, size, layer, net), vias' removed inner pad shapes (where the via's record is the long form that can hold them; otherwise `warnings` says where), pads (position, size, shape, net, name, mask and paste expansion), texts (position, height, stroke, layer, net, mirror, string), component designators (their designator texts follow), comments, descriptions and locks, component moves, rotations and flips to the other side with everything they own, pours (net, name, order, island removal, a moved vertex or a moved pour; the fill stays as Altium poured it, so repour in Altium as `warnings` says), deleted primitives, and new objects: tracks, arcs, vias, pads, fills, texts, pours, nets and components with their footprints. On sheets: parts moved, rotated or mirrored with their designators and parameter values, wires, buses, junctions, net labels, power ports, ports, texts and sheet symbols with their entries, deleted objects (with what they own), and new wires, labels, ports, power ports, texts and copies of parts already on the sheet. On boards also the design rules (changed, added and deleted) and the layer stack's names, thicknesses, materials, Dk and core or prepreg types. In the project file only the levels of the electrical checks and the connection matrix are written, where they were changed. A board whose copper layer count no longer matches its original is refused, as copper layers are not added to or removed from the file. A design that did not come from Altium (no `source`) is written from scratch instead: a .PrjPcb, a .SchDoc per sheet (parts with their symbols, pins, parameters and footprint links, wires, buses, junctions, net labels, power ports, ports, sheet symbols, texts and graphics) and a .PcbDoc per board (layer stack, outline, board cutouts, nets, net classes, design rules, components with their pads and 3D bodies with embedded STEP models, tracks, arcs, vias, fills, texts and pours, which Altium fills on the next repour; differential pairs and signal integrity rules are left out). `unwritten` lists each design rule and layer stack edit the file cannot hold (file, object, what), such as a dielectric added to the stack or a signal layer made a plane. `warnings` lists what was not written back: edits that cannot be written yet (sheet parameters, paper size, template, frame and system font, some fonts), sheets and boards added since the import (not written) or removed (still copied), off-sheet connectors (written as Unspecified ports) and, from scratch, the embedded copies of a panel. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false, effect: Files,
     example: json!({"dir": "altium-out"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { dir: std::path::PathBuf, #[serde(default)] source: Option<std::path::PathBuf> }
+        struct A { dir: std::path::PathBuf, #[serde(default)] source: Option<std::path::PathBuf>, #[serde(default)] new_files: bool }
         let a: A = params("export.altium", v)?;
         let dir = match (&s.path, a.dir.is_relative()) {
             (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.dir),
             _ => a.dir.clone(),
         };
-        let r = match a.source.or_else(|| s.altium_source.clone()) {
+        let (source, said) = if a.new_files { (None, None) } else { originals(s, a.source)? };
+        let r = match source {
             Some(source) => coppercraft_altium_import::writeback::export(&coppercraft_model::panel::with_text(&s.project), &source, &dir),
             None if s.project.sheets.is_empty() && s.project.boards.is_empty() => return Err(Error::Refused("the project has no sheets and no boards to write; add a sheet (sch.sheet.add) or a board (pcb.board.add), or give `source`, an Altium .PrjPcb or .PcbDoc this design came from".into())),
             None => coppercraft_altium_import::writeback::export_new(&with_models(&coppercraft_model::panel::with_text(&s.project)), &dir).map(|mut r| {
-                if s.came_from_altium() {
-                    r.warnings.insert(0, "this design came from Altium, but with no `source` new files were written from scratch: give `source`, the original .PrjPcb, to keep what Altium had".into());
-                }
+                r.warnings.splice(0..0, said);
                 r
             }),
         }
@@ -77,6 +76,36 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         Ok(json!({ "dir": dir, "files": r.files, "changed": r.changed, "added": r.added, "deleted": r.deleted, "warnings": r.warnings,
             "unwritten": r.unwritten.iter().map(|u| json!({"file": u.file, "object": u.object, "what": u.what})).collect::<Vec<_>>() }))
     });
+
+/// The Altium originals an export starts from: `given`, or the ones the project remembers. Refused
+/// when they are not what was imported, as records would be patched that are no longer the same
+/// objects. With none to start from, what to say about the new files.
+fn originals(s: &mut crate::Session, given: Option<PathBuf>) -> crate::Result<(Option<PathBuf>, Option<String>)> {
+    let Some(link) = s.project.altium.clone() else {
+        let lost = given.is_none() && s.came_from_altium();
+        return Ok((given, lost.then(|| "this design came from Altium, but with no `source` new files were written from scratch: give `source`, the original .PrjPcb, to keep what Altium had".into())));
+    };
+    if given.is_none() && !link.path.exists() {
+        return Ok((None, Some(format!("the Altium original {} is not there any more, so new files were written from scratch, without what only the original held: give `source`, where it is now, to keep that", link.path.display()))));
+    }
+    let source = given.unwrap_or_else(|| link.path.clone());
+    let now = link.differs(&source);
+    if !now.is_empty() {
+        let named = |what: &str, files: &[String]| (!files.is_empty()).then(|| format!("{what}: {}", files.join(", ")));
+        let which = [named("changed", &now.changed), named("missing", &now.missing)].into_iter().flatten().collect::<Vec<_>>().join("; ");
+        return Err(Error::Refused(format!(
+            "nothing was written: the Altium files at {} are not the ones this design was imported from ({which}), so the edits made here cannot be matched to them. Give `source`, a copy of the files as they were at the import (from a backup or git); or import them again with project.import_altium to take what changed in them (edits made here are lost); or pass \"new_files\": true to write new Altium files from this design alone",
+            source.display()
+        )));
+    }
+    // The same files in another place: that is where they are from now on.
+    let moved = link.moved_to(&source);
+    if source.file_name() == link.path.file_name() && moved != link {
+        s.project.altium = Some(moved);
+        s.dirty = true;
+    }
+    Ok((Some(source), None))
+}
 
 /// The project with every 3D model it can read in it, as Altium holds them.
 fn with_models(p: &coppercraft_model::Project) -> std::borrow::Cow<'_, coppercraft_model::Project> {
@@ -198,6 +227,58 @@ mod tests {
         assert!(e.contains("sch.sheet.add") && e.contains("source"), "{e}");
         let e = s.run("export.altium", json!({"dir": std::env::temp_dir(), "source": "/nonexistent/x.PcbDoc"})).unwrap_err().to_string();
         assert!(e.contains("x.PcbDoc"), "{e}");
+    }
+
+    /// #619: the link to the originals lasts through a save, a move of both folders and a reopen, and
+    /// files that are not what was imported are never patched.
+    #[test]
+    fn the_altium_originals_are_remembered_and_checked() {
+        let root = std::env::temp_dir().join(format!("coppercraft-altium-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run("project.new", json!({"name": "L"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("export.altium", json!({"dir": root.join("a/altium")})).unwrap();
+        s.run("project.import_altium", json!({"path": root.join("a/altium/L.PrjPcb")})).unwrap();
+        s.run("project.save", json!({"path": root.join("a/cc/L.ccprj")})).unwrap();
+        let header = std::fs::read_to_string(root.join("a/cc/L.ccprj")).unwrap().lines().next().unwrap().to_string();
+        assert!(header.contains(r#""path":"../altium/L.PrjPcb""#) && header.contains(r#""Main.SchDoc":""#), "{header}");
+
+        std::fs::rename(root.join("a"), root.join("b")).unwrap();
+        let (sheet, prj) = (root.join("b/altium/Main.SchDoc"), root.join("b/altium/L.PrjPcb"));
+        let was = std::fs::read(&sheet).unwrap();
+        let mut s = crate::session();
+        s.run("project.open", json!({"path": root.join("b/cc/L.ccprj")})).unwrap();
+        let r = s.run("export.altium", json!({"dir": root.join("same")})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert_eq!(std::fs::read(root.join("same/Main.SchDoc")).unwrap(), was);
+
+        // Changed outside: refused by name, nothing written, unless new files are asked for.
+        std::fs::write(&sheet, [&was[..], b" "].concat()).unwrap();
+        for a in [json!({"dir": root.join("no")}), json!({"dir": root.join("no"), "source": prj}), json!({"dir": root.join("no"), "source": sheet})] {
+            let e = s.run("export.altium", a).unwrap_err().to_string();
+            assert!(e.contains("changed: Main.SchDoc)") && e.contains("new_files") && e.contains("project.import_altium"), "{e}");
+        }
+        assert!(!root.join("no").exists());
+        s.run("export.altium", json!({"dir": root.join("new"), "new_files": true})).unwrap();
+        std::fs::remove_file(&sheet).unwrap();
+        let e = s.run("export.altium", json!({"dir": root.join("no")})).unwrap_err().to_string();
+        assert!(e.contains("missing: Main.SchDoc)"), "{e}");
+        std::fs::write(&sheet, &was).unwrap();
+
+        // Moved: the export says it wrote new files; told where they are, it remembers.
+        std::fs::rename(root.join("b/altium"), root.join("moved")).unwrap();
+        let r = s.run("export.altium", json!({"dir": root.join("scratch")})).unwrap();
+        assert!(r["warnings"][0].as_str().unwrap().contains("L.PrjPcb is not there any more"), "{r}");
+        s.run("export.altium", json!({"dir": root.join("found"), "source": root.join("moved/L.PrjPcb")})).unwrap();
+        assert!(s.dirty);
+        s.run("project.save", json!({})).unwrap();
+        s.run("project.open", json!({"path": root.join("b/cc/L.ccprj")})).unwrap();
+        let r = s.run("export.altium", json!({"dir": root.join("again")})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert_eq!(std::fs::read(root.join("again/Main.SchDoc")).unwrap(), was);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
