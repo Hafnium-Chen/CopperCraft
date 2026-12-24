@@ -59,7 +59,10 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     let renamed: BTreeMap<String, String> = project.sheets.iter().zip(&sheet_files).map(|(s, f)| (s.file.to_ascii_lowercase(), f.clone())).collect();
     // Designator to the unique id its schematic part was written with, so board parts link to it.
     let mut links = BTreeMap::new();
-    for (sheet, file) in project.sheets.iter().zip(&sheet_files) {
+    let flow = coppercraft_connect::harness::analyse(project, coppercraft_connect::hierarchical(project));
+    let mut harness_files = vec![];
+    for (si, (sheet, file)) in project.sheets.iter().zip(&sheet_files).enumerate() {
+        let carried = flow.carried.iter().filter(|(k, _)| k.0 == si).map(|(k, t)| ((k.1, k.2), t.clone())).collect();
         // Data the Altium sheet format here cannot hold is refused, not dropped.
         if sheet.frame.border_color.is_some() {
             return Err(Error::Read { path: file.clone(), msg: format!("sheet {} has a border colour, which Altium export cannot write yet (clear it with sch.sheet.set border_color \"\" or export to a KiCad project)", sheet.name) });
@@ -67,9 +70,14 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if c.attrs.locked || crate::part_type::field(c.attrs.kind).is_err() => Some(c), _ => None }) {
             return Err(Error::Read { path: file.clone(), msg: format!("part {} is locked or has the Type Jumper, which Altium export cannot write yet (unlock it, or set another Type, with sch.set_property)", c.designator) });
         }
-        let bytes = sheet_doc(sheet, &project.images, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
+        let bytes = sheet_doc(sheet, &project.images, file, (&renamed, &carried), &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
         report.warnings.extend(super::sch::sheet_warnings(file, sheet));
         files.push((file.clone(), bytes));
+        if let Some(text) = harness::definitions(project, sheet) {
+            let name = format!("{}.Harness", file.rsplit_once('.').map_or(file.as_str(), |f| f.0));
+            files.push((name.clone(), text.into_bytes()));
+            harness_files.push(name);
+        }
     }
     for (board, file) in project.boards.iter().zip(&board_files) {
         if !board.arrays.is_empty() {
@@ -80,7 +88,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     }
     let scope = crate::prj::scope_line(coppercraft_connect::net_scope(project));
     let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
-    for (k, f) in sheet_files.iter().chain(&board_files).enumerate() {
+    for (k, f) in sheet_files.iter().chain(&board_files).chain(&harness_files).enumerate() {
         text.push_str(&format!("\r\n[Document{}]\r\nDocumentPath={f}\r\nAnnotationEnabled=1\r\n", k + 1));
     }
     if !project.variants.is_empty() {
@@ -644,6 +652,16 @@ impl Frame {
 
 const SHEET_FRAME: Frame = Frame(Placement { at: Point::ZERO, rotation: 0.0, mirror: false });
 
+/// The first field of every sheet stream.
+const HEADER: &[u8] = b"Protel for Windows - Schematic Capture Binary File Version 5.0";
+
+/// How far an entry sits from the top (or left end) of its box, in 100 mil steps, with `FRAC1` a
+/// millionth of a step. Altium leaves out either when it is 0.
+fn from_top(r: R, offset: i64) -> R {
+    let step = 2_540_000;
+    r.int("DISTANCEFROMTOP", offset.div_euclid(step)).int("DISTANCEFROMTOP_FRAC1", offset.rem_euclid(step) * 100 / 254)
+}
+
 /// The writer of one sheet: records in order and the font table they use.
 struct W {
     recs: Vec<Record>,
@@ -696,6 +714,10 @@ impl W {
             let below = Point { x: at.x, y: at.y - 2_540_000 * (k as i64 + 1) };
             self.push(R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", LINE).s("FONTID", font).flag("ISHIDDEN", hidden.contains(&p.name)).at(below).text("NAME", &p.name).text("TEXT", &p.value).done());
         }
+    }
+    fn net_label(&mut self, l: &coppercraft_model::sch::Label, color: Option<u32>) -> R {
+        let font = self.font_in(l.height(), &l.font, false);
+        R::new(T::NetLabel).int("COLOR", ink(color, LINE)).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).int("JUSTIFICATION", justification(l.justify)).text("TEXT", &l.text)
     }
     fn unique(&mut self, native: &str, seed: &str) -> String {
         let want = if native.is_empty() { letters(seed, 0) } else { altium_id(native) };
@@ -851,7 +873,10 @@ fn io_type(io: PortIo) -> i64 {
     IO.iter().position(|&x| x == io).unwrap_or(0) as i64
 }
 
-fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, renamed: &BTreeMap<String, String>, links: &mut BTreeMap<String, String>, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
+/// The harness types the ports and sheet entries of one sheet carry, by item and entry.
+type Carried = BTreeMap<(usize, usize), String>;
+
+fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, (renamed, carried): (&BTreeMap<String, String>, &Carried), links: &mut BTreeMap<String, String>, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
     let mut w = W { recs: vec![], fonts: vec![], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new() };
     // Font 1 is the system font, which pins and everything without a font of its own use.
     w.font(sheet.system_font.height());
@@ -894,17 +919,14 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
             Kind::BusEntry { a, b } => R::new(T::BusEntry).s("LINEWIDTH", 1).s("COLOR", BLUE).at(*a).corner(*b),
             Kind::Junction { at } => R::new(T::Junction).s("COLOR", BLUE).at(*at),
             Kind::NoErc { at, violation: None } => R::new(T::NoErc).s("COLOR", LINE).at(*at),
-            Kind::NetLabel(l) => {
-                let font = w.font_in(l.height(), &l.font, false);
-                R::new(T::NetLabel).int("COLOR", ink(it.style.color, LINE)).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).int("JUSTIFICATION", justification(l.justify)).text("TEXT", &l.text)
-            }
+            Kind::NetLabel(l) => w.net_label(l, it.style.color),
             Kind::PowerPort(p) => {
                 let style = PowerStyle::ALL.iter().position(|&s| s == p.style).unwrap_or(2);
                 let r = w.label_font(R::new(T::PowerPort), &p.font);
                 r.int("COLOR", ink(it.style.color, LINE)).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
             Kind::Port(p) => {
-                w.label_font(R::new(T::Port), &p.font)
+                let r = w.label_font(R::new(T::Port), &p.font)
                 .int("STYLE", p.style_code())
                 .int("IOTYPE", io_type(p.io))
                 .int("ALIGNMENT", p.align.code())
@@ -914,7 +936,8 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 .int("COLOR", ink(it.style.color, LINE))
                 .int("TEXTCOLOR", ink(p.text_color, LINE))
                 .at(p.at)
-                .text("NAME", &p.name)
+                .text("NAME", &p.name);
+                harness::typed(r, carried.get(&(n, 0)))
             }
             Kind::SheetSymbol(s) => {
                 let me = w.recs.len() - 1;
@@ -925,12 +948,10 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 w.push(R::new(T::SheetName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", font).at(Point { x: s.at.x, y: s.at.y + 500_000 }).text("TEXT", &s.name).done());
                 let child = renamed.get(&s.file.to_ascii_lowercase()).cloned().unwrap_or_else(|| s.file.clone());
                 w.push(R::new(T::FileName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", font).at(below).text("TEXT", &child).done());
-                for e in &s.entries {
-                    // DISTANCEFROMTOP counts 100 mil steps; FRAC1 a millionth of a step.
-                    let step = 2_540_000;
+                for (k, e) in s.entries.iter().enumerate() {
                     let side = [Side::Left, Side::Right, Side::Top, Side::Bottom].iter().position(|&x| x == e.side).unwrap_or(0);
-                    let r = R::new(T::SheetEntry).s("OWNERINDEX", me).s("OWNERPARTID", -1).int("SIDE", side as i64).s("DISTANCEFROMTOP", e.offset.div_euclid(step)).int("DISTANCEFROMTOP_FRAC1", e.offset.rem_euclid(step) * 100 / 254).int("IOTYPE", io_type(e.io)).s("STYLE", 3).s("COLOR", LINE).s("AREACOLOR", BODY).s("TEXTCOLOR", LINE).text("NAME", &e.name);
-                    w.push(r.done());
+                    let r = from_top(R::new(T::SheetEntry).s("OWNERINDEX", me).s("OWNERPARTID", -1).int("SIDE", side as i64), e.offset).int("IOTYPE", io_type(e.io)).s("STYLE", 3).s("COLOR", LINE).s("AREACOLOR", BODY).s("TEXTCOLOR", LINE).text("NAME", &e.name);
+                    w.push(harness::typed(r, carried.get(&(n, k))).done());
                 }
                 continue;
             }
@@ -963,6 +984,12 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 }
                 w.push(picture_record(m, &name));
                 continue;
+            }
+            // Written to a stream of their own below; a name becomes a net label on the harness.
+            Kind::HarnessConnector(_) => continue,
+            Kind::SignalHarness { points, name } => {
+                let Some(l) = harness::label(points, name) else { continue };
+                w.net_label(&l, None)
             }
             other => {
                 *w.skipped.entry(kind_name(other)).or_default() += 1;
@@ -1011,13 +1038,17 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("CUSTOMMARGINWIDTH", if sheet.frame.margin > 0 { (sheet.frame.margin / 254_000).max(1) } else { 20 })
         .s("DISPLAY_UNIT", 4);
     w.recs[1] = sh.done();
-    w.recs[0] = R(vec![("HEADER".into(), b"Protel for Windows - Schematic Capture Binary File Version 5.0".to_vec())]).s("WEIGHT", w.recs.len() - 1).done();
+    w.recs[0] = R(vec![("HEADER".into(), HEADER.to_vec())]).s("WEIGHT", w.recs.len() - 1).done();
+    let extra = harness::stream(&mut w, sheet, file);
     *links = w.links;
     let header = coppercraft_altium::sch::RecordStream { records: w.recs, trailing: vec![] };
     let storage = storage_stream(None, &w.pictures)?;
     let mut c = coppercraft_altium::ole::Compound::default();
     c.streams.push(coppercraft_altium::ole::Stream { path: "/FileHeader".into(), data: header.encode()? });
     c.streams.push(coppercraft_altium::ole::Stream { path: "/Storage".into(), data: storage });
+    if let Some(extra) = extra {
+        c.streams.push(coppercraft_altium::ole::Stream { path: "/Additional".into(), data: extra.encode()? });
+    }
     c.to_bytes()
 }
 
@@ -1026,13 +1057,12 @@ pub(super) fn mask_record(a: Point, b: Point) -> Record {
     R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", LINE).s("AREACOLOR", BODY).done()
 }
 
+mod harness;
 mod libs;
 pub use libs::{Models, export_library, render_library};
 
 fn kind_name(k: &Kind) -> &'static str {
     match k {
-        Kind::HarnessConnector(_) => "harness connectors",
-        Kind::SignalHarness { .. } => "signal harnesses",
         Kind::NoErc { violation: Some(_), .. } => "specific ERC waivers",
         _ => "objects of other kinds",
     }
@@ -1105,7 +1135,7 @@ mod tests {
         let m = coppercraft_model::sch::Image { a: pt(0, 0), b: pt(20_320_000, 10_160_000), hash: hash.clone(), keep_aspect: true, border: false };
         let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: vec![Item { id: Default::default(), origin: None, style: Default::default(), kind: Kind::Image(m.clone()) }.into()], ..Default::default() };
         let mut report = Report::default();
-        let bytes = sheet_doc(&sheet, &p.images, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let bytes = sheet_doc(&sheet, &p.images, "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut report).unwrap();
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let mut q = Project::new("back");
@@ -1127,7 +1157,7 @@ mod tests {
         let hash = p.add_image(crate::pictures::to_png(&bmp()).unwrap());
         let m = coppercraft_model::sch::Image { a: pt(0, 0), b: pt(20_320_000, 10_160_000), hash, keep_aspect: true, border: false };
         let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: vec![Item { id: Default::default(), origin: None, style: Default::default(), kind: Kind::Image(m) }.into()], ..Default::default() };
-        let bytes = sheet_doc(&sheet, &p.images, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&sheet, &p.images, "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         // The title block logo of an Altium sheet is a picture that a template record owns.
         let picture = doc.objects().iter().position(|r| r.kind() == Some(coppercraft_altium::sch::RecordType::Image)).expect("the picture record");
@@ -1149,7 +1179,7 @@ mod tests {
         let kinds = [Kind::TextFrame(frame(false)), Kind::TextFrame(frame(true)), Kind::ParameterSet(set.clone())];
         let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: kinds.iter().cloned().map(|kind| Item { id: Default::default(), origin: None, style: Default::default(), kind }.into()).collect(), ..Default::default() };
         let mut report = Report::default();
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut report).unwrap();
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let back = crate::sch::sheet(&mut Project::new("back"), &doc, "Main.SchDoc", &mut vec![]);
@@ -1169,7 +1199,7 @@ mod tests {
         c.params.push(Param { name: "_FootprintName".into(), value: "R0402".into() });
         c.params.push(Param { name: "Tolerance".into(), value: "1%".into() });
         let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: vec![Item { id: Default::default(), origin: None, style: Default::default(), kind: Kind::Component(c) }.into()], ..Default::default() };
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let names: Vec<_> = doc.objects().iter().filter(|r| r.kind() == Some(T::Parameter)).filter_map(|r| r.get_str("NAME")).collect();
         assert!(names.iter().any(|n| *n == "Comment") && names.iter().any(|n| *n == "Tolerance"), "{names:?}");
@@ -1182,7 +1212,7 @@ mod tests {
         let mut c = part();
         c.params = vec![coppercraft_model::Param { name: "Value".into(), value: "5.1k".into() }];
         let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: vec![Item { id: Default::default(), origin: None, style: Default::default(), kind: Kind::Component(c) }.into()], ..Default::default() };
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
         let Kind::Component(c) = &back.items[0].kind else { panic!("no part") };
@@ -1205,7 +1235,7 @@ mod tests {
         let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(|kind| Item { id: Default::default(), origin: None, style: Default::default(), kind }.into()).collect(), ..Default::default() };
         p.sheets.push(sheet.clone().into());
         let mut report = Report::default();
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut report).unwrap();
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
@@ -1246,7 +1276,7 @@ mod tests {
             Kind::Bus { points: line.clone(), style: Default::default() },
         ]);
         let mut p = Project::new("scratch");
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
         let kinds: Vec<&Kind> = back.items.iter().map(|i| &i.kind).collect();
@@ -1257,7 +1287,7 @@ mod tests {
     fn an_untouched_part_writes_back_and_only_a_changed_type_or_lock_is_refused() {
         use coppercraft_model::geom::Placement;
         let sheet = one_sheet(vec![Kind::Component(part())]);
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let n = doc.objects().len();
         let kids: Vec<Vec<usize>> = (0..n).map(|i| doc.children(i).collect()).collect();
@@ -1284,7 +1314,7 @@ mod tests {
             label(Kind::Port(port), Some(0x0000FF), Some(0x00FF00)),
         ].map(Into::into).into();
         (sheet.frame.sheet_color, sheet.frame.hide_border) = (Some(0x0000FF), true);
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let get = |t: T, k: &str| doc.objects().iter().find(|r| r.kind() == Some(t)).unwrap().get_i64(k);
         // Altium numbers colours blue first.
@@ -1330,7 +1360,7 @@ mod tests {
         ];
         let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(|kind| Item { id: Default::default(), origin: None, style: Default::default(), kind }.into()).collect(), ..Default::default() };
         let mut report = Report::default();
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut report).unwrap();
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let names: Vec<String> = doc.objects()[0].fields().iter().filter(|(k, _)| k.starts_with("FONTNAME")).map(|(_, v)| String::from_utf8_lossy(v).into_owned()).collect();
         assert!(names.iter().any(|n| n == "Arial") && names.iter().any(|n| n == "Courier New") && names.iter().any(|n| n == "Inter"), "{names:?}");
@@ -1386,7 +1416,7 @@ mod tests {
         let kinds = want.iter().enumerate().map(|(n, &(s, a, v))| port(&format!("P{n}"), n as i64 * 5_080_000, s, a, v)).collect();
         let sheet = one_sheet(kinds);
         let mut report = Report::default();
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut report).unwrap();
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         // The records carry Altium's own codes: ALIGNMENT 0 Center, 1 Left, 2 Right.
         let codes: Vec<(i64, i64)> = doc.objects().iter().filter(|r| r.kind() == Some(T::Port)).map(|r| (r.get_i64("STYLE").unwrap_or(0), r.get_i64("ALIGNMENT").unwrap_or(0))).collect();
@@ -1404,7 +1434,7 @@ mod tests {
         let mask = Kind::CompileMask { a: pt(0, 0), b: pt(12_700_000, 7_620_000) };
         let sheet = one_sheet(vec![Kind::Component(c), mask.clone()]);
         let mut report = Report::default();
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut report).unwrap();
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
@@ -1418,7 +1448,7 @@ mod tests {
         let port = Port { at: pt(0, 0), name: "SIG".into(), io: PortIo::Input, width: 15_240_000, height: 2_540_000, vertical: false, text_color: Some(0x11_2233), ..Default::default() };
         let mut sheet = one_sheet(vec![Kind::Port(port)]);
         (sheet.items[0].style.color, sheet.items[0].style.fill) = (Some(0xFF_0000), Some(0x00_FF00));
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let mut p = Project::new("scratch");
         let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
@@ -1453,7 +1483,7 @@ mod tests {
             style: FrameStyle { underline: true, collapsed: true, border_color: Some(0x44_5566), fill_color: Some(0x77_8899), ..Default::default() },
         }));
         let mut report = Report::default();
-        let bytes = sheet_doc(&one_sheet(kinds.clone()), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let bytes = sheet_doc(&one_sheet(kinds.clone()), &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut report).unwrap();
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let codes: Vec<_> = doc.objects().iter().filter(|r| r.kind() == Some(T::PowerPort)).map(|r| r.get_i64("STYLE")).collect();
@@ -1467,7 +1497,7 @@ mod tests {
         use coppercraft_model::sch::TextFrame;
         let note = TextFrame { a: pt(0, 20_320_000), b: pt(30_480_000, 0), text: "Line one\nLine two".into(), size: 2_032_000, border: true, fill: true, note: true, author: "TH".into(), font: Default::default(), color: None, style: Default::default() };
         let sheet = one_sheet(vec![Kind::TextFrame(note)]);
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let mut p = Project::new("scratch");
         let mut edited = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
@@ -1486,7 +1516,7 @@ mod tests {
     fn a_text_frames_colours_and_wrap_are_written_and_an_object_style_change_is_reported() {
         use coppercraft_model::sch::TextFrame;
         let note = TextFrame { a: pt(0, 20_320_000), b: pt(30_480_000, 0), text: "Note".into(), size: 2_032_000, border: true, fill: true, note: false, author: String::new(), font: Default::default(), color: None, style: Default::default() };
-        let bytes = sheet_doc(&one_sheet(vec![Kind::TextFrame(note)]), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&one_sheet(vec![Kind::TextFrame(note)]), &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let mut p = Project::new("scratch");
         let mut edited = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
@@ -1510,7 +1540,7 @@ mod tests {
     fn an_untouched_project_name_label_is_not_written_back() {
         use coppercraft_model::sch::Text;
         let label = Text { at: pt(2_540_000, 2_540_000), text: "=ProjectName".into(), size: 2_540_000, angle: 0.0, justify: Default::default(), font: Default::default() };
-        let bytes = sheet_doc(&one_sheet(vec![Kind::Text(label)]), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&one_sheet(vec![Kind::Text(label)]), &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let imported = Project::new("Board");
         let mut p = imported.clone();
@@ -1528,7 +1558,7 @@ mod tests {
 
     #[test]
     fn a_sheet_from_an_older_import_is_refused_and_nothing_written() {
-        let bytes = sheet_doc(&one_sheet(vec![]), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let bytes = sheet_doc(&one_sheet(vec![]), &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
         let dir = std::env::temp_dir().join(format!("coppercraft-old-import-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (source, out) = (dir.join("Main.SchDoc"), dir.join("out"));
@@ -1556,7 +1586,7 @@ mod tests {
         let mut p = Project::new("scratch");
         let sheet = one_sheet(vec![port("CLK", 0, PortStyle::Right, PortAlign::Left, false), port("DATA", 5_080_000, PortStyle::Right, PortAlign::Left, false)]);
         let mut report = Report::default();
-        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut report).unwrap();
         let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
         let mut edited = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
         let before = doc.header.records.clone();
@@ -1579,7 +1609,7 @@ mod tests {
     fn sheet_templates_round_trip_through_the_border_flags() {
         for template in ["Standard", "Edge Border", "None"] {
             let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), template: template.into(), ..Default::default() };
-            let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+            let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", (&BTreeMap::new(), &BTreeMap::new()), &mut BTreeMap::new(), &mut Report::default()).unwrap();
             let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
             let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
             assert_eq!(back.template, template, "the border style survives export and import");
