@@ -4,7 +4,7 @@
 use crate::shell::panel_parts::{list, section};
 use crate::shell::panel_rows::Row;
 use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc};
-use egui::{RichText, Ui};
+use egui::Ui;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
