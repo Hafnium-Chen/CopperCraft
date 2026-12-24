@@ -30,6 +30,7 @@ pub(super) fn sheet(project: &Project, si: usize, file: &str, renamed: &BTreeMap
     }
     let bytes = sheet_doc(sheet, &project.images, file, renamed, links, report).map_err(|e| Error::Read { path: file.into(), msg: e.to_string() })?;
     report.warnings.extend(crate::writeback::sch::sheet_warnings(file, sheet));
+    report.warnings.extend(crate::writeback::sch::bar_warning(file, sheet.items.iter().map(|i| &**i)));
     let mut out = vec![(file.to_string(), bytes)];
     if let Some(text) = harness::definitions(project, sheet) {
         out.push((format!("{}.Harness", file.rsplit_once('.').map_or(file, |f| f.0)), text.into_bytes()));

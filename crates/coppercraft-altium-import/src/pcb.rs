@@ -270,8 +270,10 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
-/// 9 reads solder mask openings ([`MASK_REV`]).
-pub(crate) const BOARD_REV: u32 = MASK_REV;
+/// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`].
+pub(crate) const BOARD_REV: u32 = NAMES_REV;
+/// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
+pub(crate) const NAMES_REV: u32 = MASK_REV + 1;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -453,7 +455,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
 pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
-    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
+    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
 
     let waived = d.compound.stream("/WaivedViolations/Header").and_then(|h| Some(u32::from_le_bytes(h.get(..4)?.try_into().ok()?))).unwrap_or(0);
     if waived > 0 {

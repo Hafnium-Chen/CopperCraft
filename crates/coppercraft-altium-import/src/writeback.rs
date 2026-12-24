@@ -102,14 +102,45 @@ pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Er
         return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() });
     }
     let (files, report) = render(project, source)?;
-    for (rel, bytes) in files {
-        let to = dir.join(&rel);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(io(parent))?;
-        }
-        std::fs::write(&to, bytes).map_err(io(&to))?;
-    }
+    put_files(&files, dir)?;
     Ok(report)
+}
+
+/// Write `files` below `dir`: each beside its place first, and once all are written each is renamed
+/// into it. So an export that is refused, or fails while it writes, leaves what was there as it
+/// was. Only when a rename fails are the files renamed before it already the new ones. A file that
+/// already holds the same bytes is not touched.
+fn put_files(files: &[(String, Vec<u8>)], dir: &Path) -> Result<(), Error> {
+    let mut staged: Vec<(PathBuf, PathBuf)> = vec![];
+    let run = |staged: &mut Vec<(PathBuf, PathBuf)>| {
+        let refused = |to: &Path, msg: &str| Err(Error::Read { path: to.display().to_string(), msg: msg.into() });
+        for (rel, _) in files {
+            let to = dir.join(rel);
+            match std::fs::symlink_metadata(&to) {
+                Ok(m) if m.is_dir() => return refused(&to, "a folder is in the way; move it or pick another `dir` or `name`"),
+                Ok(m) if m.file_type().is_symlink() => return refused(&to, "it is a symbolic link; delete the link or pick another `dir` or `name`"),
+                _ => {}
+            }
+        }
+        std::fs::create_dir_all(dir).map_err(io(dir))?;
+        for (rel, bytes) in files {
+            let to = dir.join(rel);
+            if std::fs::read(&to).is_ok_and(|b| b == *bytes) {
+                continue;
+            }
+            let parent = to.parent().unwrap_or(dir);
+            std::fs::create_dir_all(parent).map_err(io(parent))?;
+            let tmp = parent.join(format!(".{}.tmp", file_name(&to)));
+            staged.push((tmp.clone(), to));
+            std::fs::write(&tmp, bytes).map_err(io(&tmp))?;
+        }
+        staged.iter().try_for_each(|(tmp, to)| std::fs::rename(tmp, to).map_err(io(to)))
+    };
+    let done = run(&mut staged);
+    if done.is_err() {
+        staged.iter().for_each(|(tmp, _)| drop(std::fs::remove_file(tmp)));
+    }
+    done
 }
 
 /// The folder `source` is in: "." for a bare file name, whose `parent` is empty.
@@ -184,8 +215,14 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
         let text = std::fs::read(source).map_err(io(source))?;
         crate::prj::Prj::parse(&String::from_utf8_lossy(&text)).apply(&mut imported);
     }
-    for r in &rel {
-        let name = file_name(r);
+    let names = crate::document_names(Path::new(""), &rel);
+    let twice = |file: &str| rel.iter().filter(|r| file_name(r).eq_ignore_ascii_case(file)).count() > 1;
+    let mixed = project.sheets.iter().filter(|s| s.imported < crate::sch::NAMES_REV).map(|s| (&s.name, &s.file)).chain(project.boards.iter().filter(|b| b.imported < crate::pcb::NAMES_REV).map(|b| (&b.name, &b.file)));
+    if let Some((name, file)) = mixed.into_iter().find(|(_, file)| twice(file)) {
+        return Err(Error::ReimportNames(name.clone(), file.clone()));
+    }
+    for (r, name) in rel.iter().zip(&names) {
+        let name = name.clone();
         if ext(r) == "schdoc"
             && let Some(s) = project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name))
             && s.imported < 1
@@ -226,32 +263,30 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let mut report = Report::default();
     report.warnings.extend(changed_params);
     report.warnings.append(&mut outside);
-    report.warnings.extend(documents_left_out(project, source, &rel));
+    report.warnings.extend(documents_left_out(project, source, &names));
     let mut files = vec![];
     let whole = ext(source) == "prjpcb";
-    let has: Vec<String> = if whole { rel.iter().map(|r| file_name(r)).collect() } else { project.sheets.iter().map(|s| s.file.clone()).chain(project.boards.iter().map(|b| b.file.clone())).collect() };
+    let has: Vec<String> = if whole { names.clone() } else { project.sheets.iter().map(|s| s.file.clone()).chain(project.boards.iter().map(|b| b.file.clone())).collect() };
     let mut added = new::added::Added::new(project, &has);
     // The sheets as the import read them, for the part parameters it gave each board.
     let mut sheets: Vec<coppercraft_model::Shared<coppercraft_model::sch::Sheet>> = vec![];
     if !project.variants.is_empty() || rel.iter().any(|r| ext(r) == "pcbdoc") {
         let mut scratch = imported.clone();
-        for r in rel.iter().filter(|r| ext(r) == "schdoc") {
-            let from = src_dir.join(r);
-            let doc = coppercraft_altium::sch::SchDoc::read(&from).map_err(|e| Error::Read { path: file_name(&from), msg: e.to_string() })?;
-            sheets.push(crate::sheet(&mut scratch, &doc, &file_name(&from), &mut vec![]).into());
+        for (r, name) in rel.iter().zip(&names).filter(|(r, _)| ext(r) == "schdoc") {
+            let doc = coppercraft_altium::sch::SchDoc::read(&src_dir.join(r)).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+            sheets.push(crate::sheet(&mut scratch, &doc, name, &mut vec![]).into());
         }
     }
     // Boards after the sheets, whose parts theirs link to.
-    let (boards, others): (Vec<_>, Vec<_>) = rel.iter().cloned().partition(|r| ext(r) == "pcbdoc");
+    let (boards, others): (Vec<_>, Vec<_>) = rel.iter().cloned().zip(names).partition(|(r, _)| ext(r) == "pcbdoc");
     let first_board = others.len();
     let mut new = vec![];
-    for (k, r) in others.into_iter().chain(boards).enumerate() {
+    for (k, (r, name)) in others.into_iter().chain(boards).enumerate() {
         if k == first_board {
             new = added.sheets(&mut report)?;
         }
         let from = src_dir.join(&r);
         let bytes = std::fs::read(&from).map_err(io(&from))?;
-        let name = file_name(&from);
         let out = match (ext(&from).as_str(), project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))) {
             ("pcbdoc", Some(board)) => {
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
@@ -306,23 +341,22 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
 
 /// With a lone document as `source`, name the sheets or boards that it is not (a project gets them
 /// as new files). And name the documents of `source` that the design no longer has.
-fn documents_left_out(project: &Project, source: &Path, rel: &[PathBuf]) -> Vec<String> {
+fn documents_left_out(project: &Project, source: &Path, names: &[String]) -> Vec<String> {
     let lone = ext(source);
     let sheets = project.sheets.iter().map(|s| ("schdoc", "sheet", &s.file, &s.name));
     let boards = project.boards.iter().map(|b| ("pcbdoc", "board", &b.file, &b.name));
     let design: Vec<_> = sheets.chain(boards).filter(|d| lone == d.0).collect();
     let mut out: Vec<String> = design.iter()
-        .filter(|(_, _, file, _)| !rel.iter().any(|r| file_name(r).eq_ignore_ascii_case(file)))
+        .filter(|(_, _, file, _)| !names.iter().any(|r| r.eq_ignore_ascii_case(file)))
         .map(|(_, kind, file, name)| {
             let doc = if file.is_empty() { name } else { file };
             format!("{doc}: {kind} {name} is not in the Altium original, so it was not written: export.altium writes only the document that `source` names (give the .PrjPcb as `source`, or export the whole design as new files with no `source`)")
         })
         .collect();
     let listed = if lone == "prjpcb" { " and the .PrjPcb still lists it" } else { "" };
-    for r in rel.iter().filter(|r| matches!(ext(r).as_str(), "schdoc" | "pcbdoc")) {
-        let name = file_name(r);
-        let kind = ext(r);
-        let kept = project.sheets.iter().any(|s| kind == "schdoc" && s.file.eq_ignore_ascii_case(&name)) || project.boards.iter().any(|b| kind == "pcbdoc" && b.file.eq_ignore_ascii_case(&name));
+    for name in names.iter().filter(|r| matches!(ext(Path::new(r)).as_str(), "schdoc" | "pcbdoc")) {
+        let kind = ext(Path::new(name));
+        let kept = project.sheets.iter().any(|s| kind == "schdoc" && s.file.eq_ignore_ascii_case(name)) || project.boards.iter().any(|b| kind == "pcbdoc" && b.file.eq_ignore_ascii_case(name));
         if !kept {
             out.push(format!("{name}: no longer in the design, but it was copied as the original has it{listed}: remove it in Altium"));
         }
@@ -732,10 +766,19 @@ fn param<'a>(c: &'a coppercraft_model::pcb::Component, name: &str) -> Option<&'a
     c.params.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.value.as_str())
 }
 
+/// Altium separates the values of a record with `|`, so a part's texts cannot hold one.
+fn bars(file: &str, c: &coppercraft_model::pcb::Component) -> Option<String> {
+    let has = c.designator.contains('|') || c.footprint.name.contains('|') || param(c, "Description").is_some_and(|d| d.contains('|'));
+    has.then(|| format!("{file}: part {} has a | in its designator, description or footprint name, which Altium's records cannot hold: it was written as ?", c.designator))
+}
+
 /// Write the properties of a kept component that are not its placement: designator (with its
 /// designator texts), comment (with its comment texts), description and lock.
 fn put_component_props(doc: &mut PcbDoc, i: usize, c: &coppercraft_model::pcb::Component, was: &coppercraft_model::pcb::Component, file: &str, report: &mut Report) -> bool {
     let mut any = false;
+    if (&c.designator, param(c, "Description")) != (&was.designator, param(was, "Description")) {
+        report.warnings.extend(bars(file, c));
+    }
     let texts = |doc: &PcbDoc, designator: bool, old: &str| -> Vec<usize> {
         (0..doc.texts().len()).filter(|&t| doc.texts()[t].component() == Some(i as u16) && special_text(doc, t) == Some(designator) && doc.text_string(&doc.texts()[t]) == old).collect()
     };
@@ -1863,6 +1906,7 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
                     report.warnings.push(format!("{file}: {} was not written: the file has no room for more components", c.designator));
                     continue;
                 }
+                report.warnings.extend(bars(file, c));
                 let rec = component_record(&mut fresh, c, file, ci);
                 doc.components_mut().push(rec);
                 *report.added.entry("Components6".into()).or_default() += 1;

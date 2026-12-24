@@ -55,32 +55,7 @@ pub type Models = BTreeMap<(String, String), (String, Vec<u8>)>;
 /// PcbLib, each on its footprint's body.
 pub fn export_library(parts: &[Part], models: &Models, name: &str, dir: &Path) -> Result<Report, Error> {
     let (files, report) = render_library(parts, models, name)?;
-    std::fs::create_dir_all(dir).map_err(super::super::io(dir))?;
-    for (rel, _) in &files {
-        let to = dir.join(rel);
-        match std::fs::symlink_metadata(&to) {
-            Ok(m) if m.is_dir() => return Err(Error::Read { path: to.display().to_string(), msg: "a folder is in the way; move it or pick another `dir` or `name`".into() }),
-            Ok(m) if m.file_type().is_symlink() => return Err(Error::Read { path: to.display().to_string(), msg: "it is a symbolic link; delete the link or pick another `dir` or `name`".into() }),
-            _ => {}
-        }
-    }
-    let mut staged = vec![];
-    for (rel, bytes) in &files {
-        let tmp = dir.join(format!(".{rel}.tmp"));
-        if let Err(e) = std::fs::write(&tmp, bytes) {
-            staged.iter().for_each(|t: &std::path::PathBuf| drop(std::fs::remove_file(t)));
-            let _ = std::fs::remove_file(&tmp);
-            return Err(super::super::io(&tmp)(e));
-        }
-        staged.push(tmp);
-    }
-    for ((rel, _), tmp) in files.iter().zip(&staged) {
-        let to = dir.join(rel);
-        if let Err(e) = std::fs::rename(tmp, &to) {
-            staged.iter().for_each(|t| drop(std::fs::remove_file(t)));
-            return Err(super::super::io(&to)(e));
-        }
-    }
+    super::super::put_files(&files, dir)?;
     Ok(report)
 }
 
