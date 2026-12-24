@@ -258,6 +258,28 @@ fn a_hand_edited_project_cannot_make_save_delete_other_files() {
     assert!(open(&dir.join("y.ccprj")).is_err());
 }
 
+/// A project may use a sheet of another folder, but that sheet is not its own to delete.
+#[test]
+fn a_save_deletes_nothing_outside_the_project_folder() {
+    let root = scratch("outside");
+    let dir = root.join("mine");
+    std::fs::create_dir_all(root.join("theirs")).unwrap();
+    let sheet = sch::Sheet { id: Id(1), name: "Main".into(), ..Default::default() };
+    std::fs::write(root.join("theirs/Main.ccsch"), write_sheet(&sheet).unwrap()).unwrap();
+    std::fs::write(root.join("theirs/box.step"), "mine\n").unwrap();
+    let header = save(&Project::new("x"), &dir.join("x.ccprj")).unwrap();
+    let lines = "{\"sheet\":{\"id\":1,\"path\":\"../theirs/Main.ccsch\"}}\n{\"model\":{\"id\":2,\"name\":\"box\",\"path\":\"models/../../theirs/box.step\"}}\n";
+    std::fs::write(&header, std::fs::read_to_string(&header).unwrap() + lines).unwrap();
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    let mut p = open(&header).unwrap();
+    assert_eq!((p.sheets.len(), p.models.len()), (1, 1));
+    p.sheets.clear();
+    p.models.clear();
+    save(&p, &header).unwrap();
+    assert!(open(&header).unwrap().sheets.is_empty());
+    assert!(root.join("theirs/Main.ccsch").is_file() && root.join("theirs/box.step").is_file(), "{:?}", tree(&root).keys());
+}
+
 /// Two branches that each draw on a sheet of their own hand out the same item ids.
 #[test]
 fn items_of_two_sheets_with_one_id_get_their_own_on_opening() {

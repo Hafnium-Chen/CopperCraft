@@ -462,3 +462,15 @@ fn multi_layer_copper_is_on_both_faces() {
     let flat = board::Flat::of(&b);
     assert!(flat.copper.iter().all(|c| !c.is_empty()));
 }
+
+#[test]
+fn a_picture_is_no_larger_than_those_of_the_flat_board() {
+    let b = build(&usb_board(), &NoModels);
+    let size = |w, h| {
+        let png = png(&b, "iso", w, h).unwrap();
+        [16, 20].map(|at| u32::from_be_bytes(png[at..at + 4].try_into().unwrap()))
+    };
+    assert_eq!(size(240, 160), [240, 160]);
+    assert_eq!(size(6000, 4000), [4096, 2731]);
+    assert_eq!(size(4000, 6000), [2731, 4096]);
+}

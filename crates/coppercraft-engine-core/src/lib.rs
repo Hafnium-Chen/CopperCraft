@@ -397,6 +397,8 @@ impl Session {
         self.pinned.clear();
         for pin in self.project.libraries.clone().iter().filter(|l| !l.path.is_empty()) {
             let at = match &dir {
+                // The project may be somebody else's: its libraries are read from their checkouts only.
+                _ if !pin.url.is_empty() && !(footprints::usable_name(&pin.name) && footprints::usable_path(&pin.path)) => continue,
                 _ if !pin.url.is_empty() => self.cache.join(&pin.name).join(&pin.path),
                 Some(dir) => dir.join(&pin.path),
                 None if std::path::Path::new(&pin.path).is_absolute() => pin.path.clone().into(),

@@ -414,8 +414,15 @@ pub fn render(b: &Board3d, cam: &Camera, w: usize, h: usize) -> solidcraft_viewp
     solidcraft_viewport::render(&scene(b), cam, w.max(1), h.max(1))
 }
 
-/// A PNG picture of the board from a named view ([`camera`]).
+/// The longest side of a PNG picture, as for those of the flat board: one of 100,000 needs 30 GB.
+const MAX_SIDE: usize = 4096;
+
+/// A PNG picture of the board from a named view ([`camera`]), made smaller in the same shape when
+/// it would be longer than [`MAX_SIDE`].
 pub fn png(b: &Board3d, view: &str, w: usize, h: usize) -> Result<Vec<u8>, String> {
+    let most = w.max(h);
+    let fit = |n: usize| if most > MAX_SIDE { (n as f64 * MAX_SIDE as f64 / most as f64).round() as usize } else { n };
+    let (w, h) = (fit(w), fit(h));
     let cam = camera(b, view, w as f64 / h.max(1) as f64)?;
     solidcraft_viewport::render_png(&scene(b), &cam, w.max(1), h.max(1)).ok_or_else(|| "could not encode the 3D picture".into())
 }

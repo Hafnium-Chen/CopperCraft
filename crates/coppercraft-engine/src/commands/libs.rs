@@ -24,21 +24,36 @@ pub(super) fn refuse(e: String) -> Error {
 }
 
 pub(super) fn check_name(name: &str) -> Result<()> {
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) || name.starts_with('.') {
+    if !usable_name(name) {
         return Err(refuse(format!("`{name}` is not a usable library name; use letters, digits, `-`, `_` or `.` (for example \"team-parts\")")));
     }
     Ok(())
 }
 
 pub(super) fn check_path(path: &str) -> Result<()> {
-    let p = Path::new(path);
-    if path.is_empty() || path.contains(['\\', ':']) || path.chars().any(char::is_control) || p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if !usable_path(path) {
         return Err(refuse(format!("`path` is the .cclib file inside the repository (\"parts.cclib\", \"libs/team.cclib\"), a folder in it whose .cclib files all load (\"passives\"), or \".\" for every .cclib in it; not `{path}`")));
     }
     Ok(())
 }
 
 pub use coppercraft_engine_core::footprints::is_folder;
+use coppercraft_engine_core::footprints::{usable_name, usable_path};
+
+/// Refuse a git library whose entry could lead outside its checkout or be read by git as an
+/// option: the entry comes with the project, which may be somebody else's.
+pub(super) fn check_pin(pin: &LibraryPin) -> Result<()> {
+    let (what, value) = if !usable_name(&pin.name) {
+        ("name", &pin.name)
+    } else if !usable_path(&pin.path) {
+        ("path", &pin.path)
+    } else if !pin.rev.chars().all(|c| c.is_ascii_hexdigit()) {
+        ("commit", &pin.rev)
+    } else {
+        return Ok(());
+    };
+    Err(refuse(format!("library `{0}` cannot be used: the project gives `{value}` as its {what}, which no library added here has. Nothing was read or fetched. Take it off the project (library.remove {{\"name\": \"{0}\"}}) and add it again with library.add", pin.name)))
+}
 
 pub(super) fn verify_checkout(dir: &Path, name: &str, url: &str) -> Result<()> {
     let origin = git(Some(dir), &["remote", "get-url", "origin"]).map_err(refuse)?;
@@ -176,8 +191,7 @@ pub(super) fn pinned_write_destination(s: &Session, path: &Path) -> Result<Optio
 /// or for a pinned folder `file` (a .cclib under it, made if missing), or its only .cclib.
 pub(crate) fn target_file(s: &Session, name: &str, file: Option<&str>) -> Result<(String, PathBuf)> {
     let pin = pin_of(s, name)?;
-    check_name(&pin.name)?;
-    check_path(&pin.path)?;
+    check_pin(&pin)?;
     let dir = s.cache.join(&pin.name);
     if !dir.join(".git").exists() {
         return Err(refuse(format!("library `{}` has no checkout in {}; library.update {{\"name\": \"{}\"}} fetches it again", pin.name, s.cache.display(), pin.name)));
@@ -328,6 +342,7 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
         struct A { name: String, #[serde(default)] rev: Option<String>, #[serde(default)] apply: bool, #[serde(default)] use_library: bool }
         let a: A = params("library.update", v)?;
         let pin = pin_of(s, &a.name)?;
+        check_pin(&pin)?;
         let dir = ensure_checkout(&s.cache, &pin.name, &pin.url)?;
         let target = resolve(&dir, a.rev.as_deref())?;
         if target == pin.rev {
@@ -410,8 +425,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         struct A { name: String, #[serde(default)] message: Option<String>, #[serde(default)] branch: Option<String> }
         let a: A = params("library.commit", v)?;
         let pin = pin_of(s, &a.name)?;
-        check_name(&pin.name)?;
-        check_path(&pin.path)?;
+        check_pin(&pin)?;
         let dir = ensure_checkout(&s.cache, &pin.name, &pin.url)?;
         let files = changed_library_paths(&dir, &pin)?;
         if files.is_empty() {
@@ -479,6 +493,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
 
 #[cfg(test)]
 mod tests {
+    use coppercraft_model::LibraryPin;
     use serde_json::json;
     use std::path::Path;
 
@@ -885,6 +900,43 @@ mod tests {
         let err = s.run("part.save", json!({"part": "EXPLICIT-PART", "path": explicit})).unwrap_err().to_string();
         assert!(err.contains("different repository"), "{err}");
         assert!(!explicit.exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A project from someone else names its libraries, and these names become folders and git arguments.
+    #[test]
+    fn a_library_a_project_names_oddly_is_neither_read_nor_fetched() {
+        let (root, _) = remote("odd-pin");
+        let mut s = crate::session();
+        s.cache = root.join("cache/deep");
+        s.run("library.add", json!({"name": "team", "url": root.join("team.git"), "path": "parts.cclib"})).unwrap();
+        let good = s.project.libraries[0].clone();
+        std::fs::create_dir(root.join("private")).unwrap();
+        std::fs::copy(s.cache.join("team/parts.cclib"), root.join("private/parts.cclib")).unwrap();
+        let private = root.join("private").to_string_lossy().to_string();
+        let odd = [
+            LibraryPin { name: "../../private".into(), ..good.clone() },
+            LibraryPin { name: private.clone(), ..good.clone() },
+            LibraryPin { path: "../../../private/parts.cclib".into(), ..good.clone() },
+            LibraryPin { path: private, ..good.clone() },
+            LibraryPin { rev: format!("--output={}/written", root.display()), ..good.clone() },
+            LibraryPin { rev: "a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".into(), ..good.clone() },
+        ];
+        let files = || std::fs::read_dir(&root).unwrap().map(|f| f.unwrap().file_name()).collect::<BTreeSet<_>>();
+        let before = files();
+        for pin in odd {
+            s.project.libraries = vec![pin.clone()];
+            s.load_project_parts();
+            assert!(pin.rev != good.rev || s.library.get("TEAM-R1").is_none(), "read from outside the cache: {pin:?}");
+            for command in ["library.update", "library.commit"] {
+                let e = s.run(command, json!({"name": pin.name})).unwrap_err().to_string();
+                assert!(e.contains("cannot be used") && e.contains("library.remove") && e.contains("library.add"), "{command} {pin:?}: {e}");
+            }
+            assert!(pin.rev != good.rev || s.run("library.update_from", json!({"library": pin.name})).is_err(), "{pin:?}");
+            assert_eq!(files(), before, "{pin:?}");
+            // The way out that the refusal names.
+            s.run("library.remove", json!({"name": pin.name})).unwrap();
+        }
         std::fs::remove_dir_all(root).ok();
     }
 
