@@ -11,7 +11,9 @@ mod found;
 mod fp_wizard;
 pub(super) use fp_wizard::{Wizard, draw_land};
 mod impedance;
+mod components;
 mod libfilter;
+mod libs_window;
 mod library;
 mod navigator;
 mod netprops;
@@ -168,27 +170,19 @@ pub struct State {
     lib_pick: Option<String>,
     /// The library the Components list is scoped to (empty: all of them).
     lib_scope: String,
-    /// The Libraries section of the Components panel: the add form and the last result.
+    /// Add/Remove Library: the form for a git library and the last result.
     lib_form: [String; 3],
     lib_out: Option<Result<String, String>>,
-    lib_open: bool,
-    /// The Manufacturer Part Search panel: query, last answer, picked row and last action result.
+    /// The Manufacturer Part Search panel: the text typed, the running background search (its
+    /// answer arrives here) and the rest of it.
     pub(super) sup_query: String,
-    /// The pin table pasted for the picked result.
-    sup_pins: String,
-    sup_result: Option<Result<serde_json::Value, String>>,
-    sup_pick: Option<usize>,
-    /// The running background search (its answer arrives here) and the query it was started for.
     pub(super) sup_job: Option<supplier::SupplierJob>,
-    sup_asked: String,
-    sup_out: Option<Result<String, String>>,
+    sup: supplier::Panel,
     /// Tools > Footprint Manager, while it is open.
     pub fpm: Option<super::fp_manager::FpManager>,
-    /// The last Components search: (query, library size, indices into `library.parts` in display order).
-    lib_hits: Option<(String, usize, Vec<usize>)>,
-    /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).
+    /// What the Components panel worked out, and which of its folds are open.
+    comps: components::Panel,
     lib_filter: coppercraft_parts::Filter,
-    lib_dups: Option<(usize, std::collections::HashSet<String>)>,
     /// The parameter names the library's parts have, for the parameter filter (with that size too).
     lib_params: Option<(usize, Vec<String>)>,
     /// Components panel: list parts under Source / Kind folders; `lib_closed` holds the folded ones.
@@ -385,15 +379,10 @@ impl Shell {
                 p if p.starts_with("query:") => self.pn.finds[query::BOARD].set(&p[6..].replace('+', " "), true),
                 p if p.starts_with("supplier:") => {
                     self.pn.sup_query = p[9..].replace('+', " ");
-                    self.opts.search = self.pn.sup_query.clone();
                     let q = self.pn.sup_query.clone();
-                    self.pn.sup_result = Some(self.session.run("part.search.supplier", serde_json::json!({"query": q, "limit": 25})).map_err(|e| e.to_string()));
-                    self.pn.sup_pick = Some(1);
-                    if std::env::var_os("COPPERCRAFT_SUPPLIER_IN_COMPONENTS").is_some() {
-                        self.show_panel("view.panel.components");
-                    } else {
-                        self.show_panel("view.panel.manufacturer_part_search");
-                    }
+                    let found = self.session.run("part.search.supplier", serde_json::json!({"query": q, "limit": 25})).map_err(|e| e.to_string());
+                    self.supplier_show(&q, found);
+                    self.show_panel("view.panel.manufacturer_part_search");
                 }
                 p if p.starts_with("hl:") => self.set_net_hl(Some(p[3..].to_string())),
                 p if p.starts_with("be:") => self.be_dev(&p[3..]),

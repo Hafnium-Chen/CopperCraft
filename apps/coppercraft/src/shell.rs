@@ -61,6 +61,7 @@ mod net_pick;
 mod panel_fields;
 mod panel_parts;
 mod panel_rows;
+mod part_rows;
 mod pause;
 mod boardtools;
 mod pair_tools;

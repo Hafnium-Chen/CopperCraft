@@ -985,10 +985,9 @@ impl Shell {
         self.pn.pe.check.is_some() && self.pe_active().is_some()
     }
 
-    /// The Libraries section of the Components panel, where a git library is added.
+    /// Add/Remove Library, where a git library is added.
     pub(in crate::shell) fn pn_add_library(&mut self) {
-        self.pn.lib_open = true;
-        self.show_panel("view.panel.components");
+        self.pn.libs_open = true;
     }
 }
 

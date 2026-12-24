@@ -518,7 +518,7 @@ mod tests {
         let seen = super::super::Seen::of(&shell.session);
         shell.keep_check(Some(0), seen, &v);
         text(&ctx, &mut shell);
-        let kept = |s: &Shell| (s.pn.rules.classes.get_kept().unwrap().clone(), s.pn.rules.shown.get_kept().unwrap().clone());
+        let kept = |s: &Shell| (s.pn.rules.classes.now().unwrap().clone(), s.pn.rules.shown.now().unwrap().clone());
         let first = kept(&shell);
         assert_eq!(first.1.len(), 50_000);
         let drawn = frame(&ctx, &mut shell, vec![]).iter().filter(|t| t.0.starts_with("Problem ")).count();

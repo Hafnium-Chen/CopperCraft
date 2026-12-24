@@ -265,7 +265,7 @@ impl Part {
 
 /// What a search is narrowed to (`library.search`, the Components panel filters). Every field
 /// that is set must hold; empty means no limit.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
     /// A word of the footprint name, any case: `0603`, `SOIC`.
     pub package: String,

@@ -1,10 +1,8 @@
 //! The libraries of the Projects panel: the project's own (with what is open and not saved yet),
 //! then every library added to the project. Each lists its parts and, on their own, its
 //! footprints: a part links to a footprint, and several parts may link to one.
-//! Also the Design > Add/Remove Library window.
 
 use super::project_nodes::{Group, stem};
-use crate::shell::dialog::{Part as Area, Popup, Size, button};
 use crate::shell::footprint_tools::{Ask, What, parts_text};
 use crate::shell::fp_choose::Target;
 use crate::shell::{DocKind, Shell};
@@ -304,44 +302,6 @@ impl Shell {
     pub(in crate::shell) fn lib_add(&mut self, path: &std::path::Path) {
         if self.engine("library.add", json!({"path": path})).is_some() {
             self.show_panel("view.panel.projects");
-        }
-    }
-
-    /// Design > Add/Remove Library: the project's libraries, while the window is open.
-    pub(in crate::shell) fn libs_window(&mut self, ctx: &egui::Context) {
-        if !self.pn.libs_open {
-            return;
-        }
-        let libs: Vec<(String, String)> = self.session.project.libraries.iter().filter(|l| l.name != "project").map(|l| (l.name.clone(), if l.url.is_empty() { l.path.clone() } else { format!("{} in {}", l.path, l.url) })).collect();
-        let (mut close, mut add, mut remove) = (false, false, None);
-        let shown = Popup { id: "libs_window", title: "Add/Remove Library", subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
-            Area::Body => {
-                ui.label("Libraries added to this project. Their parts show in the Projects and Components panels.");
-                if libs.is_empty() {
-                    ui.weak("None yet. The project's own library is always there.");
-                }
-                for (name, at) in &libs {
-                    ui.horizontal(|ui| {
-                        if ui.button("Remove").clicked() {
-                            remove = Some(name.clone());
-                        }
-                        ui.strong(name);
-                        ui.weak(at);
-                    });
-                }
-            }
-            Area::Buttons => {
-                close |= button(ui, "Close").clicked();
-                add |= button(ui, "Add Library...").on_hover_text("A .cclib file on this computer (a git library is added in the Components panel)").clicked();
-            }
-            Area::Status => {}
-        });
-        self.pn.libs_open = !shown.close && !close;
-        if add {
-            self.lib_add_dialog();
-        }
-        if let Some(name) = remove {
-            self.engine("library.remove", json!({"name": name}));
         }
     }
 }

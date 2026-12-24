@@ -127,6 +127,19 @@ pub fn button(ui: &mut Ui, text: &str, size: f32) -> Response {
     button_in(ui, text, size, if size < 14.0 { 32.0 } else { CONTROL })
 }
 
+/// The one filled button of a panel: what is most often done next. True when it was clicked.
+pub fn primary(ui: &mut Ui, text: &str, tip: &str) -> bool {
+    let t = Tokens::get();
+    let galley = ui.painter().layout_no_wrap(text.into(), bold(ui, 14.0), t.on_accent);
+    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 32.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
+    let lit = r.hovered() || r.has_focus();
+    ui.painter().rect_filled(rect, 6.0, if lit { t.accent.gamma_multiply(0.85) } else { t.accent });
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, t.on_accent);
+    let r = r.on_hover_cursor(CursorIcon::PointingHand);
+    if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() }
+}
+
 /// A [`button`] of a set height.
 pub fn button_in(ui: &mut Ui, text: &str, size: f32, height: f32) -> Response {
     ui.scope(|ui| {
@@ -238,12 +251,17 @@ pub fn link(ui: &mut Ui, text: &str) -> bool {
 
 /// An action at the right of an open [`fold`]. True when it was clicked.
 pub fn fold_link(ui: &Ui, fold: &Response, text: &str) -> bool {
+    fold_link_tip(ui, fold, text, "")
+}
+
+/// A [`fold_link`] that says what it does when the pointer rests on it.
+pub fn fold_link_tip(ui: &Ui, fold: &Response, text: &str, tip: &str) -> bool {
     let galley = elided(ui, text, 13.0, Tokens::get().accent, fold.rect.width());
     let at = Rect::from_min_size(pos2(fold.rect.right() - galley.size().x, fold.rect.center().y - galley.size().y / 2.0), galley.size());
     let r = ui.interact(at.expand(6.0), fold.id.with("link"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, text));
     ui.painter().galley(at.min, galley, Tokens::get().accent);
-    r.clicked()
+    if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() }
 }
 
 fn box_frame(focused: bool, wrong: bool, right: i8) -> egui::Frame {
@@ -429,6 +447,11 @@ pub fn toggle_in(ui: &mut Ui, height: f32, label: &str, tip: &str, on: impl Into
 
 /// A pill that is lit while it is on. Put them in `horizontal_wrapped`.
 pub fn chip(ui: &mut Ui, label: &str, tip: &str, on: bool) -> bool {
+    chip_in(ui, label, tip, on).clicked()
+}
+
+/// A [`chip`] to hang a menu on.
+pub fn chip_in(ui: &mut Ui, label: &str, tip: &str, on: bool) -> Response {
     let t = Tokens::get();
     let c = if on { t.text } else { t.text_dim };
     let galley = ui.painter().layout_no_wrap(label.into(), FontId::proportional(13.0), c);
@@ -437,5 +460,5 @@ pub fn chip(ui: &mut Ui, label: &str, tip: &str, on: bool) -> bool {
     let edge = if on || r.hovered() || r.has_focus() { t.accent } else { t.control_border };
     ui.painter().rect(rect, 14.0, if on { t.accent_soft } else { Color32::TRANSPARENT }, Stroke::new(1.0, edge), StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c);
-    r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked()
+    r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip)
 }

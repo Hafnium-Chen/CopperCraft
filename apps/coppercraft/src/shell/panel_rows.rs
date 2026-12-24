@@ -101,7 +101,7 @@ impl Glyph {
         }
     }
 
-    fn paint(self, p: &Painter, r: Rect, stroke: Stroke) {
+    pub fn paint(self, p: &Painter, r: Rect, stroke: Stroke) {
         let s = r.width() / 16.0;
         for line in self.lines() {
             p.add(Shape::line(line.iter().map(|&(x, y)| r.min + vec2(x * s, y * s)).collect(), stroke));
@@ -109,8 +109,19 @@ impl Glyph {
     }
 }
 
+/// The ground of a row that is picked, under the pointer or has the keyboard.
+pub fn lit(ui: &Ui, row: &Response, selected: bool, round: f32) {
+    let t = Tokens::get();
+    if selected || row.hovered() || row.has_focus() || row.context_menu_opened() {
+        ui.painter().rect_filled(row.rect, round, if selected { t.accent_soft } else { t.hover });
+    }
+    if row.has_focus() {
+        ui.painter().rect_stroke(row.rect, round, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+    }
+}
+
 /// Amber that reads as text on the card in both themes.
-fn warn_ink(t: &Tokens) -> Color32 {
+pub fn warn_ink(t: &Tokens) -> Color32 {
     if solidcraft_theme::is_dark() { t.warning } else { t.pref_note }
 }
 
@@ -193,12 +204,7 @@ impl<'a> Row<'a> {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
         let resp = ui.interact(r, id, Sense::click());
         resp.widget_info(|| WidgetInfo::selected(Role::Button, true, self.selected, self.said()));
-        if self.selected || resp.hovered() || resp.has_focus() || resp.context_menu_opened() {
-            ui.painter().rect_filled(r, 0.0, if self.selected { t.accent_soft } else { t.hover });
-        }
-        if resp.has_focus() {
-            ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-        }
+        lit(ui, &resp, self.selected, 0.0);
         let marks = self.marks(ui, r, &t);
         let right = marks.map_or(r.right() - RIGHT, |m| m.0.left());
         self.text(ui, r, right, &t);

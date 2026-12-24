@@ -400,17 +400,17 @@ mod tests {
         assert!(!all.iter().any(|t| t.starts_with("Primitives in")));
         s.pn.pcb.class = Some("Power".into());
         texts(&mut s, &ctx);
-        assert_eq!(s.pn.pcb.shown.get_kept().unwrap().len(), 2);
+        assert_eq!(s.pn.pcb.shown.now().unwrap().len(), 2);
         s.pn.pcb.search = "vin".into();
         texts(&mut s, &ctx);
-        assert_eq!(s.pn.pcb.shown.get_kept().unwrap().len(), 1);
+        assert_eq!(s.pn.pcb.shown.now().unwrap().len(), 1);
         let vin = s.session.project.boards[0].net("VIN").unwrap();
         s.pcb_pick_net(0, vin);
         texts(&mut s, &ctx);
         let shown = texts(&mut s, &ctx);
         assert!(has(&shown, "Primitives in VIN") && shown.iter().any(|t| t.starts_with("Pad ")), "{shown:?}");
         // Idle frames keep every list.
-        let kept = |s: &Shell| (Rc::as_ptr(s.pn.pcb.nets.get_kept().unwrap()), Rc::as_ptr(s.pn.pcb.primitives.get_kept().unwrap()));
+        let kept = |s: &Shell| (Rc::as_ptr(s.pn.pcb.nets.now().unwrap()), Rc::as_ptr(s.pn.pcb.primitives.now().unwrap()));
         let before = kept(&s);
         texts(&mut s, &ctx);
         assert_eq!(kept(&s), before);

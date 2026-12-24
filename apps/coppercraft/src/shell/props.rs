@@ -349,7 +349,7 @@ impl Look<'_> {
             }
             Ed::Trust => {
                 let (name, colour, tip) = trust_badge(Some(&f.now));
-                rows::say(ui, label, "", if name == "Unverified" { "Not verified" } else { name }, colour).on_hover_text(tip);
+                rows::say(ui, label, "", name, colour).on_hover_text(tip);
             }
             Ed::Info => {
                 rows::say(ui, label, tip, &f.now, Tokens::get().text);

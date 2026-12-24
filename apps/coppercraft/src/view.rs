@@ -2549,12 +2549,17 @@ pub fn component_ghost(p: &egui::Painter, xf: &Xf, c: &sch::Component, pins: &sc
 
 /// A footprint at `pl`, drawn faintly, for the place tool.
 pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &coppercraft_model::geom::Placement, designator: &str) {
+    footprint_shapes(fp, pl, designator).draw(p, xf, Point::ZERO);
+}
+
+/// What [`footprint_ghost`] draws, to keep while the footprint is the same.
+pub fn footprint_shapes(fp: &pcb::Footprint, pl: &coppercraft_model::geom::Placement, designator: &str) -> BoardGhost {
     let placement = coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror };
     let mut fp = fp.clone();
     coppercraft_parts::label::name_texts(&mut fp, designator, &placement.xf());
     let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement, footprint: fp, params: vec![], unique_id: String::new(), locked: false };
     let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
-    BoardGhost::new(&b).draw(p, xf, Point::ZERO);
+    BoardGhost::new(&b)
 }
 
 /// Copied board objects drawn as they will land, for the paste tool: built once per clipboard.

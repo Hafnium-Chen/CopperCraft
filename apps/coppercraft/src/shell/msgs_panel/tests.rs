@@ -112,7 +112,7 @@ fn fifty_thousand_messages_are_counted_and_sorted_once() {
     }
     let size = vec2(320.0, 400.0);
     texts(&ctx, &mut shell, size, 0.0, vec![]);
-    let kept = |s: &Shell| (s.msg_lists.order.get_kept().unwrap().clone(), s.msg_lists.tops.get_kept().unwrap().clone(), s.msg_lists.counts.get_kept().unwrap().chips);
+    let kept = |s: &Shell| (s.msg_lists.order.now().unwrap().clone(), s.msg_lists.tops.now().unwrap().clone(), s.msg_lists.counts.now().unwrap().chips);
     let first = kept(&shell);
     assert_eq!((first.0.len(), first.2[0], first.2[1]), (50_000, 25_000, 25_000));
     for i in 1..20 {
