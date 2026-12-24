@@ -6,6 +6,7 @@ use super::{Report, letters};
 use crate::pcb::{STACK_REV, Ctx, checked_kinds, stack_rev1, stack_rows};
 use coppercraft_altium::pcb::stack::{CORE, PREPREG};
 use coppercraft_altium::pcb::{PcbDoc, PropRec, Record, RuleRecord, build::mil, nm_to_units, units};
+use coppercraft_model::impedance;
 use coppercraft_model::pcb::{Board, Layer, Ply, StackKind, StackLayer};
 use coppercraft_model::rules::{Rule, RuleKind, query::nets_named};
 use std::collections::BTreeSet;
@@ -54,8 +55,16 @@ pub(super) fn rule_record(code: u16, r: &Rule) -> RuleRecord {
 // Rules
 
 /// Properties of ours on a rule: whether Altium's batch check covers its kind, the impedance
-/// profile by name (Altium's own keys point at it by id), and [`BOUNDARY`].
-const OURS: [&str; 3] = ["DRCCHECK", "IMPEDANCEPROFILE", BOUNDARY];
+/// profile by name (Altium's own keys point at it by id) and what its sizes are for, and [`BOUNDARY`].
+const OURS: [&str; 4] = ["DRCCHECK", "IMPEDANCEPROFILE", impedance::BASIS, BOUNDARY];
+
+/// What to say of a rule from Altium whose sizes in the file are not those it now asks for. They
+/// are not written: Altium takes them from its own solution of the profile.
+pub(super) fn stale_sizes(r: &Rule, b: &Board) -> Option<String> {
+    let on: Vec<&str> = impedance::sources(r, &b.stack, &b.impedance).into_iter().filter(|(_, s)| *s != impedance::Source::Altium)
+        .filter_map(|(l, _)| b.stack.layers.iter().find(|x| x.layer == Some(l)).map(|x| x.name.as_str())).collect();
+    (!on.is_empty()).then(|| format!("its impedance sizes on {}: the file keeps those Altium worked out for an earlier stack or profile (have Altium work them out again under Design > Layer Stack Manager > Impedance)", on.join(", ")))
+}
 
 /// Component Clearance's "Check clearance by component boundary". No Altium file seen so far shows
 /// a key for it (66 such rules in 42 public boards), so it is reported, not written.
@@ -132,6 +141,9 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
     let mut changed = 0;
     for (r, k) in rules.iter().zip(&pairs).filter_map(|(r, k)| Some((r, (*k)?))) {
         let old = &was[k];
+        if let Some(what) = stale_sizes(r, board).filter(|w| stale_sizes(old, reference).as_ref() != Some(w)) {
+            unwritten.push((r.name().into(), what));
+        }
         if r == old {
             continue;
         }

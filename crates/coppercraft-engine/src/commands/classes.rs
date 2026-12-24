@@ -120,7 +120,7 @@ fn describe_parts(b: &pcb::Board) -> Value {
 }
 
 /// After an edit, keep each board's component classes on their parts: a renamed part stays in
-/// its classes and a deleted one leaves them. Then the variants' own upkeep.
+/// its classes and a deleted one leaves them. Then the impedance rules' and the variants' own upkeep.
 pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
     let names = |b: &pcb::Board| b.components.iter().map(|c| (c.id, c.designator.clone())).collect::<Vec<_>>();
     for b in &mut after.boards {
@@ -129,6 +129,7 @@ pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Val
             b.follow_components(old);
         }
     }
+    super::impedance::after_edit(before, after, result);
     super::variants::after_edit(before, after, result);
 }
 

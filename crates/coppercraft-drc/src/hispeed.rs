@@ -273,9 +273,7 @@ impl<'a> Ctx<'a> {
         let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
         // A rule that names an impedance profile asks for the width and gap that profile solves
         // to on each layer, not its own numbers, unless Altium solved those from the profile.
-        let solutions: Vec<_> = coppercraft_model::impedance::followed(rule, &board.impedance)
-            .map(|profile| coppercraft_model::impedance::solve(&board.stack, profile).into_iter().flatten().collect())
-            .unwrap_or_default();
+        let solutions = coppercraft_model::impedance::asked(rule, &board.stack, &board.impedance);
         let profile = |layer: Layer| solutions.iter().find(|solution| solution.layer == layer);
         let mut found = vec![];
         for r in pos.iter().chain(neg).filter(|r| layers.contains_key(&r.layer)) {

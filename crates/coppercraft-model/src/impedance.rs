@@ -342,27 +342,118 @@ pub fn resolve(stack: &LayerStack, profiles: &[ImpedanceProfile], name: &str, la
     solve(stack, p).into_iter().flatten().find(|s| s.layer == layer).map(|s| (s.width, s.gap))
 }
 
+/// 64 bit FNV-1a of `text` from `basis`.
+fn fnv(basis: u64, text: &str) -> u64 {
+    text.bytes().fold(basis, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
+
 /// The GUID a profile goes by in Altium files we write: fixed by its name, so every export of
 /// the same board gives the same id.
 pub fn profile_guid(name: &str) -> String {
     let name = name.to_ascii_lowercase();
-    let fnv = |basis: u64| name.bytes().fold(basis, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    let (a, b) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142));
+    let (a, b) = (fnv(0xcbf2_9ce4_8422_2325, &name), fnv(0x6c62_272e_07bb_0142, &name));
     format!("{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}", a >> 32, (a >> 16) & 0xFFFF, a & 0xFFFF, b >> 48, b & 0xFFFF_FFFF_FFFF)
 }
 
-/// The profile whose solved widths and gaps `rule` asks for. `None` when it names none, and when
-/// it came from Altium with the sizes Altium solved for the profile: those stand, as another
-/// solver's answer differs by a few micrometres. Naming another profile, or giving this one
-/// another target, makes the rule follow our solution.
-pub fn followed<'a>(rule: &Rule, profiles: &'a [ImpedanceProfile]) -> Option<&'a ImpedanceProfile> {
+/// Our own key on a rule from Altium, beside Altium's: what its sizes were worked out for, as
+/// `layer:hash` for each signal layer. Where the board still gives the same hash Altium's sizes
+/// stand; elsewhere the rule asks for ours.
+pub const BASIS: &str = "IMPEDANCEBASIS";
+
+/// What `p` is solved from on each signal layer, as [`BASIS`] has it: the geometry and the
+/// profile's own numbers. Without a geometry it is the whole stack, as any change to it may matter.
+fn basis(stack: &LayerStack, p: &ImpedanceProfile) -> Vec<(Layer, String)> {
+    let layers = signal_layers(stack);
+    let last = stack.layers.iter().rposition(|l| is_copper(l.kind));
+    let one = |(si, layer): (usize, Layer)| {
+        let set = p.layers.iter().find(|x| x.layer == layer);
+        let (top, bot) = set.map_or_else(|| default_refs(stack, si), |x| (x.top_ref, x.bottom_ref));
+        let nm = |x: f64| (x * 1e6).round();
+        let from = match geometry(stack, si, top, bot, p.solder_mask) {
+            _ if set.is_some_and(|x| x.off) => "off".into(),
+            Ok(g) => format!("{:?} {} {} {} {:.3} {}", g.structure, nm(g.h1), nm(g.h2), nm(g.t), g.er, nm(g.coat)),
+            Err(e) => format!("{e} {:?}", stack.layers.iter().filter(|l| is_copper(l.kind) || l.kind == StackKind::Dielectric).map(|l| (l.kind, l.thickness, l.dielectric_constant)).collect::<Vec<_>>()),
+        };
+        let hash = fnv(0xcbf2_9ce4_8422_2325, &format!("{from} {:.3} {} {:?} {:?}", p.target, p.differential, p.gap, p.gap_ratio));
+        let at = match layer {
+            _ if Some(si) == last => "BOTTOM".into(),
+            Layer::Copper(0) => "TOP".into(),
+            Layer::Copper(n) => format!("MID{n}"),
+            l => format!("{l:?}"),
+        };
+        (layer, format!("{at}:{hash:016x}"))
+    };
+    layers.into_iter().map(one).collect()
+}
+
+fn named<'a>(rule: &Rule, profiles: &'a [ImpedanceProfile]) -> Option<&'a ImpedanceProfile> {
     let name = rule.get("IMPEDANCEPROFILE")?;
-    let p = profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name))?;
-    let number = |key| rule.get(key).and_then(|v| v.trim().parse::<f64>().ok());
-    let altiums = rule.get("IMPEDANCEPROFILEDRIVEN").is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
-        && number("IMPEDANCEPROFILEVALUE").is_some_and(|z| (z - p.target).abs() < 0.01)
-        && rule.get("IMPEDANCEPROFILEID").is_some_and(|id| !id.eq_ignore_ascii_case(&profile_guid(&p.name)));
-    (!altiums).then_some(p)
+    profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+}
+
+/// Whether Altium worked out `rule`'s sizes from a profile of its own (one with our id is from a
+/// file we wrote, whose sizes nobody worked out).
+fn from_altium(rule: &Rule, profiles: &[ImpedanceProfile]) -> bool {
+    rule.get("IMPEDANCEPROFILEDRIVEN").is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
+        && rule.get("IMPEDANCEPROFILEID").is_some_and(|id| !profiles.iter().any(|p| id.eq_ignore_ascii_case(&profile_guid(&p.name))))
+}
+
+/// The layers where the sizes Altium worked out for `rule` still stand, as another solver's answer
+/// differs by a few micrometres: those where the profile `p` it names is solved from the same
+/// numbers as then. All of them for a rule whose [`BASIS`] is not known.
+fn altiums(rule: &Rule, stack: &LayerStack, profiles: &[ImpedanceProfile], p: &ImpedanceProfile) -> Vec<Layer> {
+    let target = rule.get("IMPEDANCEPROFILEVALUE").and_then(|v| v.trim().parse::<f64>().ok());
+    if !from_altium(rule, profiles) || !target.is_some_and(|z| (z - p.target).abs() < 0.01) {
+        return vec![];
+    }
+    let known = rule.get(BASIS);
+    basis(stack, p).into_iter().filter(|(_, b)| known.is_none_or(|k| k.split(' ').any(|k| k == b))).map(|(l, _)| l).collect()
+}
+
+/// The [`BASIS`] of `rule` on this board, for a rule Altium worked out the sizes of.
+pub fn basis_of(rule: &Rule, stack: &LayerStack, profiles: &[ImpedanceProfile]) -> Option<String> {
+    let p = named(rule, profiles).filter(|_| from_altium(rule, profiles))?;
+    Some(basis(stack, p).into_iter().map(|(_, b)| b).collect::<Vec<_>>().join(" "))
+}
+
+/// The solved widths and gaps `rule` asks for, by layer: its impedance profile's, where the profile
+/// can be solved and the sizes Altium worked out do not stand. On other layers the rule's own hold.
+pub fn asked(rule: &Rule, stack: &LayerStack, profiles: &[ImpedanceProfile]) -> Vec<Solved> {
+    let Some(p) = named(rule, profiles) else { return vec![] };
+    let stand = altiums(rule, stack, profiles, p);
+    if signal_layers(stack).iter().all(|(_, l)| stand.contains(l)) {
+        return vec![];
+    }
+    solve(stack, p).into_iter().flatten().filter(|s| !stand.contains(&s.layer)).collect()
+}
+
+/// Where the sizes a rule from Altium asks for on a layer come from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// Altium worked them out, and what it did so from is unchanged.
+    Altium,
+    /// Our solution: width and gap.
+    Ours(Coord, Option<Coord>),
+    /// Altium's, though they are for another stack or profile: ours cannot be solved, and why.
+    Stale(String),
+}
+
+/// The [`Source`] of `rule`'s sizes on each signal layer, for a rule whose sizes came from Altium.
+pub fn sources(rule: &Rule, stack: &LayerStack, profiles: &[ImpedanceProfile]) -> Vec<(Layer, Source)> {
+    let Some(name) = rule.get("IMPEDANCEPROFILE").filter(|_| from_altium(rule, profiles)) else { return vec![] };
+    let p = named(rule, profiles);
+    let stand = p.map(|p| altiums(rule, stack, profiles, p)).unwrap_or_default();
+    let solved = p.map(|p| solve(stack, p));
+    let of = |l: Layer| match &solved {
+        _ if stand.contains(&l) => Source::Altium,
+        None => Source::Stale(format!("the board has no impedance profile {name}")),
+        Some(all) => all.iter().find_map(|s| match s {
+            Ok(s) if s.layer == l => Some(Source::Ours(s.width, s.gap)),
+            Err(e) if e.layer == l => Some(Source::Stale(e.error.clone())),
+            _ => None,
+        }).unwrap_or_else(|| Source::Stale("the profile is off there".into())),
+    };
+    signal_layers(stack).into_iter().map(|(_, l)| (l, of(l))).collect()
 }
 
 /// Parse a target such as `50`, `"90R"`, `"90 ohm"` or `"100Ω"`.

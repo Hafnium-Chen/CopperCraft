@@ -487,7 +487,9 @@ A project imported by an older version keeps the pin's own name: import it again
     microstrip on outer layers (bare copper; `"solder_mask": true` applies IPC-2251's coated-microstrip correction from the stack's mask, 10 um when the stack lists none), stripline between two planes. References default to the nearest copper
     above and below; `{"layer": "Bottom Layer", "top_ref": "GND", "bottom_ref": "none"}` changes them and `"off": true` drops a layer.
     `pcb.impedance {"board": 0}` lists every profile with each layer's `width`, `gap` and achieved `z` (nm and ohms), or the
-    `error` that stopped it (no Dk, no reference). It follows the stack: change a dielectric and the widths change. Profiles
+    `error` that stopped it (no Dk, no reference). It follows the stack: change a dielectric and the widths change.
+    On a board from Altium a rule keeps the sizes Altium worked out, on each layer where the stack and the profile are
+    still as Altium had them. The command that changes them names the rule in `warnings` and says whether to run `pcb.drc`. Profiles
     save in the .ccpcb; `pcb.impedance.delete` removes one. Thickness and Dk go into the job file (`DielectricConstant`) and the fab drawing's stackup table. The stackup also goes into the
     Gerber job file and a `readme.txt` in the Fab zip with a drill table. The zip uploads as is to JLCPCB or PCBWay
     (KiCad-style names, no spaces). The default job's Assembly folder has a generic BOM and an Altium-style pick-and-place file

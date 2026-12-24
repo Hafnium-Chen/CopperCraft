@@ -131,7 +131,7 @@ impl Shell {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
                         }
                     }
-                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" => {
+                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" => {
                         for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
                         }
@@ -190,6 +190,23 @@ mod tests {
             }
         }
         shell
+    }
+
+    #[test]
+    fn a_stack_change_that_moves_an_impedance_rule_off_altiums_sizes_is_a_warning_row() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.session.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
+        shell.session.run("rules.set", json!({"board": 0, "name": "Z", "kind": "Width", "values": {"MINLIMIT": "0.1mm", "MAXLIMIT": "0.1mm"}})).unwrap();
+        // As a board from Altium has them.
+        let rule = shell.session.project.boards[0].rules.iter_mut().find(|r| r.name() == "Z").unwrap();
+        for (k, v) in [("IMPEDANCEPROFILE", "50R"), ("IMPEDANCEPROFILEDRIVEN", "TRUE"), ("IMPEDANCEPROFILEID", "{BDEF7C71-D2E7-4D47-A912-49F6A8C457FD}"), ("IMPEDANCEPROFILEVALUE", "50")] {
+            rule.set(k, v);
+        }
+        let warned = |shell: &Shell| shell.messages.items.iter().any(|m| m.sev == super::msgs::Sev::Warning && m.text.contains("rule `Z`"));
+        assert!(!warned(&shell));
+        shell.engine("pcb.stackup", json!({"board": 0, "thickness": "0.8mm"}));
+        assert!(warned(&shell));
     }
 
     fn bytes(shell: &Shell) -> String {

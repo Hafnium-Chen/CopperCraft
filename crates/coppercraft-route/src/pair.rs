@@ -114,10 +114,9 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
         if let Some(name) = r.get("IMPEDANCEPROFILE") {
             target = board.impedance.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.target);
             if let Some(&layer) = w.layers.get(l)
-                && let Some(p) = coppercraft_model::impedance::followed(r, &board.impedance)
-                && let Some((pw, pg)) = coppercraft_model::impedance::resolve(&board.stack, &board.impedance, &p.name, layer)
+                && let Some(s) = coppercraft_model::impedance::asked(r, &board.stack, &board.impedance).into_iter().find(|s| s.layer == layer)
             {
-                (width, gap, solved) = (Some(pw), pg.or(gap), true);
+                (width, gap, solved) = (Some(s.width), s.gap.or(gap), true);
             }
         }
     }
