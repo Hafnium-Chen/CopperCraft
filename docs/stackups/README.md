@@ -58,26 +58,36 @@ Dielectrics in mm, top to bottom. Widths in mm; in brackets, the range across th
 
 | Name | Dielectrics | Fabs that match | Largest ply difference | Layer | 50 ohm | 90 ohm pair | 100 ohm pair | Impedance |
 |---|---|---|---|---|---|---|---|---|
-| Simple 2-layer | 1.5 | OSH Park, Bittele (7pcb) | 3.5 % | outer | 2.800 (2.844 to 2.845) | 1.117 (1.132 to 1.160) | 0.863 (0.874 to 0.902) | not suitable |
-| Everyday 4-layer | 0.2 / 1.05 / 0.2 | JLCPCB, PCBWay, OSH Park, Elecrow, NextPCB, Bay Area Circuits | 7.2 % | outer | 0.367 (0.321 to 0.420) | 0.274 (0.246 to 0.316) | 0.221 (0.199 to 0.257) | rough |
-| 4-layer for USB and Ethernet | 0.12 / 1.2 / 0.12 | JLCPCB, CircuitHub, NextPCB | 11.7 % | outer | 0.223 (0.218 to 0.223) | 0.204 (0.201 to 0.204) | 0.167 (0.165 to 0.167) | rough |
-| 6-layer, general | 0.23 / 0.3 / 0.345 / 0.3 / 0.23 | AISLER, Multi-CB, JLCPCB | 7.1 % | outer | 0.435 (0.435 to 0.474) | 0.307 (0.307 to 0.326) | 0.248 (0.248 to 0.263) | rough |
-|  |  |  |  | inner | 0.333 (0.332 to 0.357) | 0.235 (0.234 to 0.260) | 0.176 (0.176 to 0.201) |  |
-| 6-layer, dense or high-speed | 0.118 / 0.46 / 0.165 / 0.46 / 0.118 | PCBWay, JLCPCB | 8.7 % | outer | 0.215 (0.213 to 0.218) | 0.198 (0.195 to 0.201) | 0.162 (0.159 to 0.165) | rough |
-|  |  |  |  | inner | 0.447 (0.398 to 0.487) | 0.313 (0.271 to 0.337) | 0.240 (0.202 to 0.260) |  |
-| 8-layer | 0.14 / 0.2 / 0.255 / 0.2 / 0.255 / 0.2 / 0.14 | AISLER, Multi-CB | 0 % | outer | 0.272 (0.272 to 0.272) | 0.234 (0.234 to 0.234) | 0.192 (0.192 to 0.192) | not suitable |
-|  |  |  |  | inner | 0.168 (0.168 to 0.168) | 0.149 (0.149 to 0.149) | 0.113 (0.112 to 0.113) |  |
-| 4-layer power, 2 oz outer | 0.185 / 0.93 / 0.185 | PCBWay | 0.3 % | outer | 0.312 (0.311 to 0.311) | 0.237 (0.235 to 0.235) | 0.189 (0.188 to 0.188) | not suitable |
+| Simple 2-layer | 1.5 | OSH Park, Bittele (7pcb) | 3.5 % | outer | 2.809 (2.852 to 2.854) | 0.610 (0.608 to 0.673) | 0.395 (0.393 to 0.437) | not suitable |
+| Everyday 4-layer | 0.2 / 1.05 / 0.2 | JLCPCB, PCBWay, OSH Park, Elecrow, NextPCB, Bay Area Circuits | 7.2 % | outer | 0.354 (0.308 to 0.406) | 0.273 (0.241 to 0.312) | 0.211 (0.186 to 0.242) | rough |
+| 4-layer for USB and Ethernet | 0.12 / 1.2 / 0.12 | JLCPCB, CircuitHub, NextPCB | 11.7 % | outer | 0.211 (0.206 to 0.211) | 0.192 (0.189 to 0.192) | 0.152 (0.150 to 0.152) | rough |
+| 6-layer, general | 0.23 / 0.3 / 0.345 / 0.3 / 0.23 | AISLER, Multi-CB, JLCPCB | 7.1 % | outer | 0.422 (0.422 to 0.462) | 0.310 (0.310 to 0.332) | 0.239 (0.239 to 0.254) | rough |
+|  |  |  |  | inner | 0.317 (0.316 to 0.338) | 0.144 (0.144 to 0.194) | 0.094 (0.094 to 0.138) |  |
+| 6-layer, dense or high-speed | 0.118 / 0.46 / 0.165 / 0.46 / 0.118 | PCBWay, JLCPCB | 8.7 % | outer | 0.204 (0.201 to 0.206) | 0.185 (0.182 to 0.189) | 0.147 (0.143 to 0.150) | rough |
+|  |  |  |  | inner | 0.443 (0.395 to 0.483) | 0.203 (0.146 to 0.217) | 0.139 (0.093 to 0.150) |  |
+| 8-layer | 0.14 / 0.2 / 0.255 / 0.2 / 0.255 / 0.2 / 0.14 | AISLER, Multi-CB | 0 % | outer | 0.260 (0.260 to 0.260) | 0.227 (0.227 to 0.227) | 0.179 (0.179 to 0.179) | not suitable |
+|  |  |  |  | inner | 0.165 (0.165 to 0.165) | 0.119 (0.119 to 0.119) | 0.082 (0.082 to 0.082) |  |
+| 4-layer power, 2 oz outer | 0.185 / 0.93 / 0.185 | PCBWay | 0.3 % | outer | 0.288 (0.287 to 0.287) | 0.195 (0.194 to 0.194) | 0.142 (0.141 to 0.141) | not suitable |
 
 Most fabs publish no tolerance for each ply, so "match" means our limit: each ply within about 12 %, not a promise from the fab.
 
 **No portable stackup is good enough for controlled impedance.** "Rough" is fine for a first layout; then choose the fab's own stackup and recalculate. "Not suitable" means do not try.
 
-- Everyday 4-layer: the 50 ohm width moves by about 13 % either way, mostly because OSH Park's Dk is 3.61 and PCBWay's is 4.74.
+- Everyday 4-layer: the 50 ohm width moves by about 14 % either way, mostly because OSH Park's Dk is 3.61 and PCBWay's is 4.74.
 - 4-layer for USB and Ethernet: AISLER and Multi-CB make the same build with a 17 % thicker prepreg (2 x 1080).
 - 8-layer: only two European fabs match, and the plies add up to 1.67 mm. PCBWay and Bittele differ by up to 35 %.
 - 2 oz: only PCBWay publishes the plies, so this is **not yet proven portable**.
-- Check: Multi-CB publishes 245 um for 50 ohm on its 4-layer build (0.14 mm, Dk 4.0, 35 um copper) and CopperCraft gives 272 um. CopperCraft computes the Hammerstad-Jensen formula correctly: a second program gives 272 um too. A finite-difference field solution of the same cross-section gives about 260 um for bare copper, as Wheeler's 1977 formula does, and about 245 um under 20 to 25 um of solder mask, which Multi-CB's drawing shows. So about half of the 11 % is the mask, and about half is Hammerstad-Jensen's correction for copper that is thick next to a thin prepreg. The IPC-2251 mask correction (`solder_mask`) takes off only 1 to 2 %, too little. Their stripline widths (6L-01, L3: 255 and 320 um) are within 4 % of ours (246 and 333).
+- Check: Multi-CB publishes 245 um for 50 ohm on its 4-layer build (0.14 mm, Dk 4.0, 35 um copper). CopperCraft gives 260 um for bare copper and 241 um under 20 um of solder mask, which Multi-CB's drawing shows. Their stripline widths (6L-01, L3: 255 and 320 um) are within 4 % of ours (246 and 317).
+
+## Accuracy of the widths
+
+CopperCraft solves the electric field of the cross-section (`crates/coppercraft-model/src/field.rs`, #892), with the copper's thickness, the solder mask and both tracks of a pair in it. Against other solutions the impedance is within:
+
+- 0.4 % of Cohn's exact stripline, and 0.6 % for a pair of them;
+- 0.7 % of a finite-difference solution of eight cross-sections: bare, masked, 1 and 2 oz, pairs down to a 0.03 mm gap, and stripline off the middle;
+- 0.8 % of its own answer on a much finer mesh, over 816 cross-sections: 0.5 to 3 oz, 0.075 to 1.5 mm to the plane, Dk 3 to 4.8.
+
+The window says 1 %. The formulas used before it (Hammerstad-Jensen, Wheeler and IPC-2141A) were off by up to 11 % for one bare track, 13 % for a stripline off the middle, 19 % under mask with IPC-2251's correction, and 55 to 68 % for pairs with a narrow gap, nearly always too high. Widths on this page were worked out again: 50 ohm tracks are typically 6 % narrower on outer layers and 2 % on inner ones, and 100 ohm pairs 22 % and 37 %. With 3 oz copper and more, some inner 90 and 100 ohm pairs cannot be made at a 0.15 mm gap at all; they have no width here.
 
 Give each signal layer a ground plane on the next layer, and keep the pair of outer layers and their planes close together.
 

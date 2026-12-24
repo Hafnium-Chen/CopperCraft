@@ -133,6 +133,11 @@ impl Shell {
                 format!("the sheet {name}")
             }
         };
+        self.compare_with(label, from);
+    }
+
+    /// Compare the design with `from`, which has its ids.
+    pub(super) fn compare_with(&mut self, label: String, from: Project) {
         let changes = coppercraft_vcs::diff(&from, &self.session.project);
         self.messages.push(format!("Comparing with {label}: {} changes", changes.len()));
         self.cmp.on = Some(Compare { label, path: self.session.path.clone(), from, changes, edits: self.session.edits });

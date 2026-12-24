@@ -74,7 +74,7 @@ fn the_plan_shown_is_the_commands_own() {
     assert_eq!(s.project.boards[0].stack, stack, "the drawing showed the stack the board got");
     // The board changed, so the plan is made again.
     p.plan_for(&s.project.boards[0], (s.edits, 0));
-    assert!(p.plan().unwrap().changes[1].1.ends_with("50R stays 0.186 mm."), "{:?}", p.plan().unwrap().changes);
+    assert!(p.plan().unwrap().changes[1].1.ends_with("50R stays 0.175 mm."), "{:?}", p.plan().unwrap().changes);
 }
 
 #[test]

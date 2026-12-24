@@ -148,6 +148,28 @@ fn an_agents_check_marks_the_panel_too() {
     assert!(s.pn.marks.checks(&s.session).doc(board).mark().is_some());
 }
 
+/// A sheet whose Altium file was changed outside says so, and so does the folded row it is in; a
+/// click on the word asks what changed.
+#[test]
+fn a_file_changed_in_altium_is_marked() {
+    let ctx = egui::Context::default();
+    let mut s = example("rp2040-hierarchy");
+    let file = "Changed Outside.SchDoc".to_string();
+    s.session.project.sheets[0].file = file.clone();
+    frame(&ctx, &mut s, vec![]);
+    let marks = |texts: &[(String, Rect)]| texts.iter().filter(|t| t.0 == "Changed").count();
+    assert_eq!(marks(&frame(&ctx, &mut s, vec![])), 0);
+    s.pn.marks.set_outside(vec![file]);
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert_eq!(marks(&texts), 1, "{texts:?}");
+    s.pn.tree.folds.insert("src".into(), false);
+    s.pn.tree.folded += 1;
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert_eq!(marks(&texts), 1, "{texts:?}");
+    s.pn.marks.set_outside(vec![]);
+    assert_eq!(marks(&frame(&ctx, &mut s, vec![])), 0);
+}
+
 #[test]
 fn a_folded_row_adds_up_what_is_inside_it() {
     use super::super::project_marks::{Check, Git};

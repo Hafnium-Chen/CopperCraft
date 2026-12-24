@@ -198,6 +198,11 @@ impl<'a> Row<'a> {
         r.interact_pointer_pos().is_some_and(|p| p.x < r.rect.left() + Self::indent(depth) + 2.0)
     }
 
+    /// Whether the pointer is on the note at the right of a row.
+    pub fn on_note(r: &Response) -> bool {
+        r.interact_pointer_pos().is_some_and(|p| p.x > r.rect.right() - 90.0)
+    }
+
     /// Draw it. `tip` is what resting the pointer on the row says; on a mark, the mark says itself.
     pub fn show(&self, ui: &mut Ui, id: Id, tip: impl FnOnce() -> String) -> Response {
         let t = Tokens::get();

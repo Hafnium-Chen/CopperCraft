@@ -112,6 +112,12 @@ pub(crate) fn document(dir: &Path, d: &str) -> PathBuf {
     at
 }
 
+/// A board length as it comes back from an Altium file, which counts in 2.54 nm.
+pub fn on_grid(nm: coppercraft_model::geom::Coord) -> coppercraft_model::geom::Coord {
+    use coppercraft_altium::pcb::units::{nm_to_units, units_to_nm};
+    units_to_nm(nm_to_units(nm))
+}
+
 /// Import a `.PrjPcb` (with every SchDoc and PcbDoc it lists) or a single `.SchDoc`/`.PcbDoc`.
 pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());

@@ -155,7 +155,7 @@ fn ends(b: &Board) -> BTreeMap<(Id, String), Option<NetId>> {
 /// The nets `side` gave another name (old to new). The file does not say so, but the objects do:
 /// everything that was on the net and is still there is now on one net the base did not have, and
 /// nothing is left on the old name. Without such an object it is one net deleted and one added.
-fn renames(base: &Board, side: &Board) -> BTreeMap<String, String> {
+pub(super) fn renames(base: &Board, side: &Board) -> BTreeMap<String, String> {
     let (was, now) = (ends(base), ends(side));
     let mut went: BTreeMap<NetId, BTreeSet<Option<NetId>>> = BTreeMap::new();
     for (end, net) in &was {

@@ -5,14 +5,16 @@
 //! label, port or sheet entry on a harness gives it a name, and same-named harnesses are one,
 //! across sheets as nets are (ports in a sheet symbol's child sheet carry it down the
 //! hierarchy). Every connector of one harness shares its signals: an entry on one connector
-//! is the same net as the same-named entry on the others (`netlist` does the joining).
+//! is the same net as the same-named entry on the others (`netlist` does the joining). A net
+//! label with the harness's name and a signal's, as `SPI0.SCK` on a sheet with a harness SPI0,
+//! is that signal too, with or without a connector on its sheet.
 
 use crate::spelling::{fold, same};
-use crate::{child_sheet, on};
+use crate::{Strength, child_sheet, on};
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::sch::{HarnessConnector, Kind, Side};
 use coppercraft_model::{Id, Project};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub use coppercraft_model::contact::{harness_entry_point as entry_point, harness_entry_side as entry_side};
 
@@ -50,13 +52,18 @@ pub struct Issue {
 #[derive(Debug, Default)]
 pub struct Harnesses {
     /// Harness group of each connector, by (sheet, index in the sheet's items).
+    /// Harness group of each net label that names a harness and a signal of it, the same way.
     pub group_of: HashMap<(usize, usize), usize>,
     /// The harness type each port or sheet entry on a harness carries, by (sheet, index in the
     /// sheet's items, index of the entry; 0 for a port). The connectors on the same sheet
     /// decide, then for an entry those on the sheet below it, then all. Left out where the harness reaches no connector, or
     /// connectors of different types.
     pub carried: HashMap<(usize, usize, usize), String>,
+    /// The signal each of those net labels names: `SCK` for `SPI0.SCK`.
+    pub signal_of: HashMap<(usize, usize), String>,
     pub issues: Vec<Issue>,
+    /// The (sheet, group) of each harness that a port takes off its sheet.
+    pub(crate) leaving: HashSet<(usize, usize)>,
 }
 
 struct U(Vec<usize>);
@@ -82,6 +89,26 @@ fn mm(p: Point) -> String {
     format!("({:.2}, {:.2}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6)
 }
 
+/// The harness and the signal of it that a net label names: `SPI0.SCK` is SCK of the one harness
+/// called SPI0 on the label's sheet. None when no harness there has the name, or several do.
+fn signal_named<'a>(text: &'a str, called: &HashMap<String, Vec<usize>>, u: &mut U) -> Option<(usize, &'a str)> {
+    let (harnesses, signal) = text.rmatch_indices('.').filter(|(dot, _)| dot + 1 < text.len()).find_map(|(dot, _)| Some((called.get(&fold(&text[..dot]))?, &text[dot + 1..])))?;
+    let group = u.find(harnesses[0]);
+    harnesses.iter().all(|&h| u.find(h) == group).then_some((group, signal))
+}
+
+/// Leave out of a net's names the labels that say which signal of a harness it is (`signals`, by
+/// sheet and text), when it has a name of its own. Two different signals on one net stay, to be
+/// told as any two names are.
+pub(crate) fn drop_addresses<'a>(names: &mut Vec<(Strength, &'a str, usize)>, signals: &HashMap<(usize, &'a str), &'a str>) {
+    let signal = |n: &(Strength, &'a str, usize)| (n.0 == Strength::Label).then(|| signals.get(&(n.2, n.1)).copied()).flatten();
+    let mut said = names.iter().filter_map(signal);
+    let Some(first) = said.next() else { return };
+    if said.all(|s| same(s, first)) && names.iter().any(|n| n.0 > Strength::Entry && signal(n).is_none()) {
+        names.retain(|n| signal(n).is_none());
+    }
+}
+
 /// Group the harness connectors of `project` and find what is wrong. `hier` says whether net
 /// labels stay on their sheet (the same flag `netlist` works out).
 pub fn analyse(project: &Project, hier: bool) -> Harnesses {
@@ -96,10 +123,13 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
     let label_key = |si: usize, t: &str| if local_labels { format!("L/{si}/{}", fold(t)) } else { format!("L/{}", fold(t)) };
     let mut conns: Vec<(usize, usize, usize)> = vec![]; // (sheet, item, node)
     let mut held: Vec<((usize, usize, usize), Option<usize>, usize)> = vec![]; // (a port or entry on a harness, the sheet below the entry, node)
+    let mut called: Vec<HashMap<String, Vec<usize>>> = vec![]; // the harnesses of each name on each sheet
+    let mut dotted: Vec<(usize, usize, &str)> = vec![]; // net labels that may name a signal of one
     let mut out = Harnesses::default();
 
     for (si, sheet) in project.sheets.iter().enumerate() {
         let mut lines: Vec<(usize, usize, &[Point])> = vec![];
+        let mut named: HashMap<String, Vec<usize>> = HashMap::new();
         for (ii, item) in sheet.items.iter().enumerate() {
             match &item.kind {
                 Kind::SignalHarness { points, name } => {
@@ -107,6 +137,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                     if !name.is_empty() {
                         let k = key(&mut u, label_key(si, name));
                         u.join(n, k);
+                        named.entry(fold(name)).or_default().push(n);
                     }
                     lines.push((n, ii, points));
                 }
@@ -136,10 +167,13 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         }
         // Names carried by labels, ports and sheet entries sitting on a harness.
         for (ii, item) in sheet.items.iter().enumerate() {
-            let mut carry = |at: &[Point], keys_: Vec<String>, entry: Option<(usize, Option<usize>)>, u: &mut U| {
+            let mut carry = |at: &[Point], keys_: Vec<String>, name: Option<&str>, entry: Option<(usize, Option<usize>)>, u: &mut U| {
                 for l in &lines {
                     if at.iter().any(|p| touch(*p, l)) {
                         held.extend(entry.map(|(e, below)| ((si, ii, e), below, l.0)));
+                        if let Some(name) = name {
+                            named.entry(fold(name)).or_default().push(l.0);
+                        }
                         for k in &keys_ {
                             let kn = key(u, k.clone());
                             u.join(l.0, kn);
@@ -148,18 +182,19 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                 }
             };
             match &item.kind {
-                Kind::NetLabel(l) => carry(&[l.at], vec![label_key(si, &l.text)], None, &mut u),
+                Kind::NetLabel(l) if lines.iter().any(|h| touch(l.at, h)) => carry(&[l.at], vec![label_key(si, &l.text)], Some(&l.text), None, &mut u),
+                Kind::NetLabel(l) if l.text.contains('.') && crate::bus_range(&l.text).is_none() => dotted.push((si, ii, &l.text)),
                 Kind::Port(p) => {
                     let mut ks = vec![format!("P/{si}/{}", fold(&p.name))];
                     if global_ports {
                         ks.push(format!("PG/{}", fold(&p.name)));
                     }
-                    carry(&crate::port_ends(p), ks, Some((0, None)), &mut u)
+                    carry(&crate::port_ends(p), ks, Some(&p.name), Some((0, None)), &mut u)
                 }
                 Kind::SheetSymbol(ss) => {
                     if let Some(child) = child_sheet(project, ss).filter(|&c| c != si) {
                         for (k, e) in ss.entries.iter().enumerate() {
-                            carry(&[crate::entry_point(ss, e)], vec![format!("P/{child}/{}", fold(&e.name))], Some((k, Some(child))), &mut u);
+                            carry(&[crate::entry_point(ss, e)], vec![format!("P/{child}/{}", fold(&e.name))], None, Some((k, Some(child))), &mut u);
                         }
                     }
                 }
@@ -194,8 +229,12 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                     let kn = key(&mut u, k);
                     u.join(n, kn);
                 }
+                if let Kind::Port(p) = &item.kind {
+                    named.entry(fold(&p.name)).or_default().push(n);
+                }
             }
         }
+        called.push(named);
         // A harness end that touches nothing.
         for l in &lines {
             let Some(first) = l.2.first() else { continue };
@@ -222,6 +261,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         }
     }
 
+    out.leaving = keys.iter().filter_map(|(k, n)| Some((k.strip_prefix("P/")?.split_once('/')?.0.parse().ok()?, u.find(*n)))).collect();
     // Hierarchy: a port below a sheet entry is on the same harness as the entry (keys already
     // match by name). Group the connectors.
     let mut groups: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
@@ -230,32 +270,59 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         out.group_of.insert((si, ii), r);
         groups.entry(r).or_default().push((si, ii));
     }
-    let conn = |(si, ii): (usize, usize)| match &project.sheets[si].items[ii].kind {
-        Kind::HarnessConnector(c) => c,
-        _ => unreachable!(),
-    };
+    let mut labels: HashMap<usize, Vec<(usize, usize, &str)>> = HashMap::new();
+    for (si, ii, text) in dotted {
+        let Some((group, signal)) = signal_named(text, &called[si], &mut u) else { continue };
+        out.group_of.insert((si, ii), group);
+        out.signal_of.insert((si, ii), signal.to_string());
+        labels.entry(group).or_default().push((si, ii, signal));
+    }
     for (key, below, n) in held {
         let Some(members) = groups.get(&u.find(n)) else { continue };
         let one = |on: Option<usize>| {
-            let mut types = members.iter().filter(|m| on.is_none_or(|s| m.0 == s)).map(|&m| conn(m).type_name.as_str());
+            let mut types = members.iter().filter(|m| on.is_none_or(|s| m.0 == s)).map(|&m| connector(project, m).type_name.as_str());
             types.next().filter(|t| !t.is_empty() && types.all(|x| x == *t))
         };
         if let Some(t) = one(Some(key.0)).or_else(|| below.and_then(|s| one(Some(s)))).or_else(|| one(None)) {
             out.carried.insert(key, t.to_string());
         }
     }
+    group_issues(project, &groups, &labels, &mut out.issues);
+    out
+}
+
+fn connector(project: &Project, (si, ii): (usize, usize)) -> &HarnessConnector {
+    match &project.sheets[si].items[ii].kind {
+        Kind::HarnessConnector(c) => c,
+        _ => unreachable!(),
+    }
+}
+
+/// What is wrong with each harness: `groups` has its connectors and `labels` the net labels that name
+/// a signal of it, both by (sheet, item).
+fn group_issues(project: &Project, groups: &HashMap<usize, Vec<(usize, usize)>>, labels: &HashMap<usize, Vec<(usize, usize, &str)>>, out: &mut Vec<Issue>) {
+    let conn = |at| connector(project, at);
     let mut roots: Vec<_> = groups.keys().copied().collect();
     roots.sort();
     for r in roots {
         let members = &groups[&r];
         let first = members[0];
+        let labels = labels.get(&r).map_or(&[][..], Vec::as_slice);
+        for &(si, ii, signal) in labels {
+            if !members.iter().any(|&m| conn(m).entries.iter().any(|e| same(&e.name, signal)))
+                && let Kind::NetLabel(l) = &project.sheets[si].items[ii].kind
+            {
+                let message = format!("net label {} on {} names {signal}, which no {} harness connector on its harness has as an entry", l.text, project.sheets[si].name, conn(first).type_name);
+                out.push(Issue { kind: IssueKind::UnmatchedEntry, sheet: si, id: project.sheets[si].items[ii].id, at: l.at, message });
+            }
+        }
         let at_of = |m: (usize, usize)| (project.sheets[m.0].items[m.1].id, conn(m).at);
-        if members.len() < 2 {
+        if members.len() < 2 && labels.is_empty() {
             let (id, at) = at_of(first);
             let c = conn(first);
             let touching = project.sheets[first.0].items.iter().any(|i| matches!(&i.kind, Kind::SignalHarness { points, .. } if points.windows(2).any(|w| on(exit_point(c), w[0], w[1]))));
             let msg = if touching { format!("harness connector {} on {} is not joined to another connector; draw the harness to one", c.type_name, project.sheets[first.0].name) } else { format!("harness connector {} on {} has no signal harness at {}; draw one from the {:?} edge", c.type_name, project.sheets[first.0].name, mm(exit_point(c)), c.side) };
-            out.issues.push(Issue { kind: IssueKind::Dangling, sheet: first.0, id, at, message: msg });
+            out.push(Issue { kind: IssueKind::Dangling, sheet: first.0, id, at, message: msg });
             continue;
         }
         let mut types: Vec<&str> = members.iter().map(|&m| conn(m).type_name.as_str()).collect();
@@ -263,7 +330,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         types.dedup();
         if types.len() > 1 {
             let (id, at) = at_of(first);
-            out.issues.push(Issue { kind: IssueKind::TypeMismatch, sheet: first.0, id, at, message: format!("one signal harness joins connectors of different types ({}); give them one harness type", types.join(", ")) });
+            out.push(Issue { kind: IssueKind::TypeMismatch, sheet: first.0, id, at, message: format!("one signal harness joins connectors of different types ({}); give them one harness type", types.join(", ")) });
         }
         for &m in members {
             let c = conn(m);
@@ -274,16 +341,15 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                 if let Some(d) = def
                     && !d.signals.iter().any(|s| same(s, &e.name))
                 {
-                    out.issues.push(Issue { kind: IssueKind::TypeMismatch, sheet: m.0, id, at, message: format!("entry {} on the {} harness connector on {sheet_name} is not a signal of type {} ({}); rename it or add it to the type", e.name, c.type_name, d.name, d.signals.join(", ")) });
+                    out.push(Issue { kind: IssueKind::TypeMismatch, sheet: m.0, id, at, message: format!("entry {} on the {} harness connector on {sheet_name} is not a signal of type {} ({}); rename it or add it to the type", e.name, c.type_name, d.name, d.signals.join(", ")) });
                 }
                 let others = members.iter().filter(|&&o| o != m).filter(|&&o| conn(o).entries.iter().any(|x| same(&x.name, &e.name))).count();
-                if others == 0 {
-                    out.issues.push(Issue { kind: IssueKind::UnmatchedEntry, sheet: m.0, id, at, message: format!("entry {} on the {} harness connector on {sheet_name} has no matching entry on the other side of the harness", e.name, c.type_name) });
+                if others == 0 && !labels.iter().any(|l| same(l.2, &e.name)) {
+                    out.push(Issue { kind: IssueKind::UnmatchedEntry, sheet: m.0, id, at, message: format!("entry {} on the {} harness connector on {sheet_name} has no matching entry on the other side of the harness", e.name, c.type_name) });
                 }
             }
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -444,6 +510,114 @@ mod tests {
         assert!(h.issues.iter().any(|i| i.kind == IssueKind::Dangling && i.message.contains("loose end")), "{:?}", h.issues);
         // The first harness's own ends are fine: no loose-end report for it.
         assert_eq!(h.issues.iter().filter(|i| i.message.contains("loose end")).count(), 1);
+    }
+
+    fn label(s: &mut sch::Sheet, at: (f64, f64), text: &str) {
+        push(s, Kind::NetLabel(sch::Label { at: pt(mil(at.0), mil(at.1)), text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() }));
+    }
+
+    /// A harness called SPI0 with one connector, and R2 and R3 on wires labelled as its signals.
+    #[test]
+    fn a_label_with_the_harness_name_is_that_signal_of_it() {
+        let build = |sck: &str| {
+            let mut s = named("Main");
+            connector(&mut s, "SPI", (1000.0, 2000.0), Side::Right, &["SCK", "MOSI"]);
+            harness(&mut s, &[(2000.0, 1500.0), (2500.0, 1500.0)], "");
+            label(&mut s, (2500.0, 1500.0), "SPI0");
+            for (r, y) in [("R1", 1800.0), ("R4", 1600.0)] {
+                res(&mut s, r, (400.0, y));
+                wire(&mut s, &[(600.0, y), (1000.0, y)]);
+            }
+            for (r, y, text) in [("R2", 3000.0, sck), ("R3", 3500.0, "SPI0.MOSI")] {
+                res(&mut s, r, (4400.0, y));
+                wire(&mut s, &[(3800.0, y), (4200.0, y)]);
+                label(&mut s, (3800.0, y), text);
+            }
+            let mut p = Project::new("t");
+            p.sheets.push(s.into());
+            p
+        };
+        for sck in ["SPI0.SCK", "spi0.sck"] {
+            let p = build(sck);
+            let n = netlist(&p);
+            assert!(n.net_of("R1", "2").is_some());
+            assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{n:#?}");
+            assert_eq!(n.net_of("R4", "2"), n.net_of("R3", "1"), "{n:#?}");
+            assert_ne!(n.net_of("R2", "1"), n.net_of("R3", "1"), "SCK and MOSI stay apart");
+            assert!(!analyse(&p, false).issues.iter().any(|i| i.kind == IssueKind::UnmatchedEntry || i.message.contains("not joined to another")), "{:?}", analyse(&p, false).issues);
+        }
+        // Another harness's name, or no harness of the name, joins nothing.
+        for other in ["SPI1.SCK", "SCK", "SPI0SCK"] {
+            let n = netlist(&build(other));
+            assert_ne!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{other}: {n:#?}");
+        }
+        // A signal the harness has not got is worth a word.
+        let h = analyse(&build("SPI0.CLK"), false);
+        assert!(h.issues.iter().any(|i| i.kind == IssueKind::UnmatchedEntry && i.message.contains("SPI0.CLK")), "{:?}", h.issues);
+    }
+
+    #[test]
+    fn two_signals_of_a_harness_on_one_net_are_told() {
+        let mut p = one_sheet();
+        let s = &mut *p.sheets[0];
+        label(s, (2500.0, 1500.0), "SPI0");
+        for (r, y) in [("R5", 3000.0), ("R6", 3400.0)] {
+            res(s, r, (4400.0, y));
+            wire(s, &[(3800.0, y), (4200.0, y)]);
+            label(s, (3800.0, y), "SPI0.SCK");
+        }
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R5", "1"), n.net_of("R2", "1"));
+        assert_eq!(n.warnings, Vec::<String>::new());
+        label(&mut p.sheets[0], (4100.0, 3000.0), "SPI0.MOSI");
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R3", "1"), n.net_of("R2", "1"), "the wire does join them");
+        assert!(n.warnings.iter().any(|w| w.contains("SPI0.SCK") && w.contains("SPI0.MOSI")), "{:?}", n.warnings);
+    }
+
+    /// As AFC v4 draws its RTM harness: the connector is on one sheet, and two sheets away there
+    /// are only labels.
+    #[test]
+    fn labels_reach_their_harness_through_ports_and_entries() {
+        let port = |s: &mut sch::Sheet, at: (f64, f64), name: &str| push(s, Kind::Port(sch::Port { at: pt(mil(at.0), mil(at.1)), name: name.into(), io: PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false, ..Default::default() }));
+        let symbol = |s: &mut sch::Sheet, x: f64, name: &str, side: Side| push(s, Kind::SheetSymbol(SheetSymbol { at: pt(mil(x), mil(1700.0)), size: pt(mil(1000.0), mil(1000.0)), name: name.into(), file: format!("{name}.SchDoc"), entries: vec![SheetEntry { name: "RTM".into(), side, offset: mil(200.0), io: PortIo::Bidirectional, ..Default::default() }], ..Default::default() }));
+        let mut top = named("Top");
+        symbol(&mut top, 1000.0, "Con", Side::Right);
+        symbol(&mut top, 3000.0, "Mid", Side::Left);
+        harness(&mut top, &[(2000.0, 1500.0), (3000.0, 1500.0)], "");
+        let mut con = named("Con");
+        connector(&mut con, "RTM", (1000.0, 2000.0), Side::Right, &["TX", "RX"]);
+        harness(&mut con, &[(2000.0, 1500.0), (2500.0, 1500.0)], "");
+        port(&mut con, (2500.0, 1500.0), "RTM");
+        res(&mut con, "R1", (400.0, 1800.0));
+        wire(&mut con, &[(600.0, 1800.0), (1000.0, 1800.0)]);
+        label(&mut con, (800.0, 1800.0), "TX");
+        let mut mid = named("Mid");
+        port(&mut mid, (500.0, 1500.0), "RTM");
+        harness(&mut mid, &[(600.0, 1500.0), (3000.0, 1500.0)], "");
+        symbol(&mut mid, 3000.0, "Low", Side::Left);
+        let mut low = named("Low");
+        port(&mut low, (500.0, 1000.0), "RTM");
+        harness(&mut low, &[(600.0, 1000.0), (1000.0, 1000.0)], "");
+        for (r, y, text) in [("R2", 3000.0, "RTM.TX"), ("R3", 3500.0, "RTM.RX")] {
+            res(&mut low, r, (4400.0, y));
+            wire(&mut low, &[(3800.0, y), (4200.0, y)]);
+            label(&mut low, (3800.0, y), text);
+        }
+        let mut p = Project::new("t");
+        p.sheets = vec![top.into(), con.into(), mid.into(), low.into()];
+        let n = netlist(&p);
+        assert!(n.net_of("R1", "2").is_some());
+        assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{n:#?}");
+        assert_ne!(n.net_of("R2", "1"), n.net_of("R3", "1"));
+        // RTM.TX says which signal it is: it is no second name for the net TX.
+        assert_eq!(n.net_of("R1", "2"), Some("TX"));
+        assert!(!n.warnings.iter().any(|w| w.contains("RTM.TX")), "{:?}", n.warnings);
+        assert!(!analyse(&p, true).issues.iter().any(|i| i.message.contains("not joined to another")), "{:?}", analyse(&p, true).issues);
+        // Without the port on the way the labels are on their own again.
+        p.sheets[2].items.retain(|i| !matches!(i.kind, Kind::Port(_)));
+        let n = netlist(&p);
+        assert_ne!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{n:#?}");
     }
 
     #[test]

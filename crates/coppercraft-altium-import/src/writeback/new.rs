@@ -65,7 +65,8 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         files.push((file.clone(), added::board(project, board, file, &links, &mut report)?));
     }
     let scope = crate::prj::scope_line(coppercraft_connect::net_scope(project));
-    let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
+    let naming: String = coppercraft_connect::NAMING_PARAMS.iter().map(|n| crate::prj::naming_line(project, n) + "\r\n").collect();
+    let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\n{naming}ChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
     for (k, f) in sheet_files.iter().chain(&board_files).chain(&harness_files).enumerate() {
         text.push_str(&crate::prj::document(k + 1, f));
     }
@@ -76,9 +77,9 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         text = String::from_utf8_lossy(&with).trim_start_matches('\u{feff}').to_string();
         report.warnings.extend(crate::variants::warnings(&prj, &[], &variants, &left));
     }
-    // The scope has its own line above and the check levels sections of their own; only what those
+    // The net options have their own lines above and the check levels sections of their own; only what those
     // cannot hold is a parameter. Altium has the parameters first.
-    let params: Vec<_> = project.params.iter().filter(|p| !crate::erc_levels::fits(p) && !p.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).collect();
+    let params: Vec<_> = project.params.iter().filter(|p| !crate::erc_levels::fits(p) && !coppercraft_connect::is_net_option(&p.name)).collect();
     if !params.is_empty() {
         text.push_str("\r\n");
         for (k, p) in params.iter().enumerate() {
@@ -93,6 +94,14 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
     Ok((files, report))
+}
+
+/// `sheet` as it comes back from a new Altium file: with the fonts and colours Altium spells out,
+/// and lengths as it counts them. None when it cannot be written.
+pub fn there_and_back(project: &Project, sheet: &Sheet) -> Option<Sheet> {
+    let bytes = sheet_doc(sheet, &project.images, &sheet.file, &BTreeMap::new(), &mut Links::default(), &mut Report::default()).ok()?;
+    let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).ok()?).ok()?;
+    Some(crate::sheet(&mut Project::new(""), &doc, &sheet.file, &mut vec![]))
 }
 
 // ---------------------------------------------------------------------------------------------

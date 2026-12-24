@@ -1,5 +1,6 @@
 //! Import an Altium project or document into a new native project, and write it back.
 
+use super::altium_reload::OVER_ORIGINALS;
 use crate::{Command, Error, params};
 use coppercraft_model::{pcb::Kind, sch};
 use serde::Deserialize;
@@ -41,6 +42,9 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
         }
         s.replace(imp.project, None);
         s.dirty = true;
+        if let (Some(w), Some(warnings)) = (super::altium_reload::keep_originals(s), out["warnings"].as_array_mut()) {
+            warnings.push(json!(w));
+        }
         // The import fills no library, and Update PCB needs each part it places.
         let missing: std::collections::BTreeSet<&str> = s.project.sch_components().map(|(_, c)| c.lib_ref.as_str()).filter(|r| !r.is_empty() && s.library.get(r).is_none()).collect();
         if !missing.is_empty()
@@ -64,6 +68,12 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             _ => a.dir.clone(),
         };
         let (source, said) = if a.new_files { (None, None) } else { originals(s, a.source)? };
+        let real = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+        let theirs = source.as_deref().or(s.project.altium.as_ref().map(|l| l.path.as_path())).and_then(|p| real(p.parent()?));
+        if (source.is_none() || !OVER_ORIGINALS) && theirs.is_some() && real(&dir) == theirs {
+            let why = if source.is_none() { "new files would replace them" } else { "saving over them is not available yet" };
+            return Err(Error::Refused(format!("nothing was written: {} is the folder the Altium originals are in, and {why}. Give another `dir`", dir.display())));
+        }
         let r = match source {
             Some(source) => coppercraft_altium_import::writeback::export(&coppercraft_model::panel::with_text(&s.project), &source, &dir),
             None if s.project.sheets.is_empty() && s.project.boards.is_empty() => return Err(Error::Refused("the project has no sheets and no boards to write; add a sheet (sch.sheet.add) or a board (pcb.board.add), or give `source`, an Altium .PrjPcb or .PcbDoc this design came from".into())),
@@ -166,6 +176,7 @@ cmd!(LIB_EXPORT_ALTIUM, "library.export.altium", "Export Altium Library", "Write
 
 #[cfg(test)]
 mod tests {
+    use super::OVER_ORIGINALS;
     use crate::Session;
     use serde_json::json;
 
@@ -253,6 +264,10 @@ mod tests {
         let r = s.run("export.altium", json!({"dir": root.join("same")})).unwrap();
         assert_eq!(r["warnings"], json!([]), "{r}");
         assert_eq!(std::fs::read(root.join("same/Main.SchDoc")).unwrap(), was);
+        let over = s.run("export.altium", json!({"dir": root.join("b/altium")}));
+        assert_eq!(over.is_ok(), OVER_ORIGINALS, "{over:?}");
+        assert!(over.is_ok() || over.unwrap_err().to_string().contains("saving over them is not available yet"));
+        assert_eq!(std::fs::read(&sheet).unwrap(), was);
 
         // Changed outside: refused by name, nothing written, unless new files are asked for.
         std::fs::write(&sheet, [&was[..], b" "].concat()).unwrap();
@@ -261,6 +276,9 @@ mod tests {
             assert!(e.contains("changed: Main.SchDoc)") && e.contains("new_files") && e.contains("project.import_altium"), "{e}");
         }
         assert!(!root.join("no").exists());
+        let e = s.run("export.altium", json!({"dir": root.join("b/altium"), "new_files": true})).unwrap_err().to_string();
+        assert!(e.contains("the folder the Altium originals are in"), "{e}");
+        assert_eq!(std::fs::read(&sheet).unwrap().len(), was.len() + 1);
         s.run("export.altium", json!({"dir": root.join("new"), "new_files": true})).unwrap();
         std::fs::remove_file(&sheet).unwrap();
         let e = s.run("export.altium", json!({"dir": root.join("no")})).unwrap_err().to_string();
@@ -279,6 +297,86 @@ mod tests {
         assert_eq!(r["warnings"], json!([]), "{r}");
         assert_eq!(std::fs::read(root.join("again/Main.SchDoc")).unwrap(), was);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A folder of Altium files made here, with its one sheet in the subfolder `Sheets`.
+    fn altium_files(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("coppercraft-altium-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run("project.new", json!({"name": "L"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("export.altium", json!({"dir": root.join("a")})).unwrap();
+        std::fs::create_dir_all(root.join("a/Sheets")).unwrap();
+        std::fs::rename(root.join("a/Main.SchDoc"), root.join("a/Sheets/Main.SchDoc")).unwrap();
+        let prj = root.join("a/L.PrjPcb");
+        let text = std::fs::read_to_string(&prj).unwrap();
+        assert!(text.contains("DocumentPath=Main.SchDoc") && text.contains("\r\n"));
+        std::fs::write(&prj, text.replace("DocumentPath=Main.SchDoc", "DocumentPath=Sheets\\Main.SchDoc")).unwrap();
+        root
+    }
+
+    /// Where the originals are is no edit: undoing one does not bring the old place back.
+    #[test]
+    fn undo_leaves_the_place_of_the_originals() {
+        let root = altium_files("undo");
+        let mut s = crate::session();
+        s.run("project.import_altium", json!({"path": root.join("a/L.PrjPcb")})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Extra"})).unwrap();
+        std::fs::rename(root.join("a"), root.join("b")).unwrap();
+        s.run("export.altium", json!({"dir": root.join("out"), "source": root.join("b/L.PrjPcb")})).unwrap();
+        let link = s.project.altium.clone();
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!((s.project.sheets.len(), &s.project.altium), (1, &link));
+        s.run("edit.redo", json!({})).unwrap();
+        assert_eq!((s.project.sheets.len(), &s.project.altium), (2, &link));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// One sheet of the import given as `source` is checked against that sheet, in whatever folder.
+    #[test]
+    fn a_sheet_in_a_subfolder_is_a_source() {
+        let root = altium_files("subfolder");
+        let mut s = crate::session();
+        s.run("project.import_altium", json!({"path": root.join("a/L.PrjPcb")})).unwrap();
+        let sheet = root.join("a/Sheets/Main.SchDoc");
+        s.run("export.altium", json!({"dir": root.join("out"), "source": sheet})).unwrap();
+        let was = std::fs::read(&sheet).unwrap();
+        std::fs::write(&sheet, [&was[..], b" "].concat()).unwrap();
+        let e = s.run("export.altium", json!({"dir": root.join("no"), "source": sheet})).unwrap_err().to_string();
+        assert!(e.contains("changed: Sheets/Main.SchDoc)"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Git can turn the line endings of a .PrjPcb round; the design in it is the same.
+    #[test]
+    fn other_line_endings_are_no_change() {
+        let root = altium_files("eol");
+        let prj = root.join("a/L.PrjPcb");
+        let mut s = crate::session();
+        s.run("project.import_altium", json!({"path": prj})).unwrap();
+        let text = std::fs::read_to_string(&prj).unwrap();
+        std::fs::write(&prj, text.replace("\r\n", "\n")).unwrap();
+        s.run("export.altium", json!({"dir": root.join("out")})).unwrap();
+        std::fs::write(&prj, text.replace("\r\n", "\n").replace("Main.SchDoc", "Moin.SchDoc")).unwrap();
+        let e = s.run("export.altium", json!({"dir": root.join("no")})).unwrap_err().to_string();
+        assert!(e.contains("changed: L.PrjPcb"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// One imported document can be saved as one document, and the save says what stays behind.
+    #[test]
+    fn an_imported_sheet_saves_as_a_lone_sheet() {
+        let root = altium_files("lone");
+        let mut s = crate::session();
+        s.run("project.import_altium", json!({"path": root.join("a/Sheets/Main.SchDoc")})).unwrap();
+        let r = s.run("project.save", json!({"path": root.join("Main.ccsch")})).unwrap();
+        assert!(r["warnings"][0].as_str().unwrap().contains("Altium"), "{r}");
+        s.run("project.open", json!({"path": root.join("Main.ccsch")})).unwrap();
+        assert!(s.project.altium.is_none() && s.project.sheets.len() == 1);
+        assert_eq!(s.run("project.save", json!({})).unwrap()["warnings"], json!([]));
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -498,6 +596,7 @@ mod tests {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.set_net_scope", json!({"scope": "Global"})).unwrap();
+        s.run("sch.set_net_naming", json!({"power_ports_first": true})).unwrap();
         s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Power", "level": "Fatal Error"})).unwrap();
         s.project.params.push(coppercraft_model::Param { name: "Title".into(), value: "Demo = one".into() });
         let r = s.run("export.altium", json!({"dir": out})).unwrap();
@@ -529,6 +628,12 @@ mod tests {
             assert!(!r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
             assert_eq!(std::fs::read_to_string(out.join(dir).join(prj.file_name().unwrap())).unwrap(), was.replace("HierarchyMode=3", line));
         }
+        // A naming option turned off here is turned off in the file, on its own line.
+        assert!(was.contains("PowerPortNamesTakePriority=1") && !was.contains("Name=PowerPort"), "{was}");
+        back.run("sch.set_net_naming", json!({"power_ports_first": false})).unwrap();
+        let r = back.run("export.altium", json!({"dir": out.join("fourth")})).unwrap();
+        assert!(!r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
+        assert_eq!(std::fs::read_to_string(out.join("fourth").join(prj.file_name().unwrap())).unwrap(), was.replace("HierarchyMode=3", "HierarchyMode=1").replace("PowerPortNamesTakePriority=1", "PowerPortNamesTakePriority=0"));
         std::fs::remove_dir_all(&out).ok();
     }
 }

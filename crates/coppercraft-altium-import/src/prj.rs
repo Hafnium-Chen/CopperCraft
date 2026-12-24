@@ -1,6 +1,6 @@
 //! PrjPcb: an INI file listing the documents, variants and project parameters.
 
-use coppercraft_connect::{NetScope, SCOPE_PARAM, net_scope};
+use coppercraft_connect::{NAMING_PARAMS, NetScope, SCOPE_PARAM, naming_option, net_scope};
 use coppercraft_model::{Param, PartRef, Project, StoredVariant};
 use std::collections::BTreeMap;
 
@@ -35,7 +35,12 @@ impl Prj {
 
     /// The Net Identifier Scope number the project file sets.
     fn scope_mode(&self) -> Option<&str> {
-        self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Design")).find_map(|(_, kv)| get(kv, "HierarchyMode"))
+        self.design("HierarchyMode")
+    }
+
+    /// The value of `key` in the project's own section.
+    fn design(&self, key: &str) -> Option<&str> {
+        self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Design")).find_map(|(_, kv)| get(kv, key))
     }
 
     /// A warning when the project sets a net identifier scope Altium does not document.
@@ -99,6 +104,10 @@ impl Prj {
             p.params.retain(|q| !q.name.eq_ignore_ascii_case(SCOPE_PARAM));
             p.params.insert(0, Param { name: SCOPE_PARAM.into(), value: scope.name().into() });
         }
+        for name in NAMING_PARAMS.into_iter().filter(|n| self.design(n).is_some_and(|v| v == "1")) {
+            p.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
+            p.params.insert(0, Param { name: name.into(), value: "1".into() });
+        }
         for kv in self.sections("ProjectVariant") {
             let mut v = StoredVariant { name: get(kv, "Description").unwrap_or_default().to_string(), ..Default::default() };
             for (k, val) in kv {
@@ -157,7 +166,26 @@ pub fn with_scope(file: &[u8], scope: NetScope) -> Vec<u8> {
     if net_scope(&was) == scope {
         return file.to_vec();
     }
-    let line = scope_line(scope);
+    set_design(file, &scope_line(scope))
+}
+
+/// The project file with its net naming options set to `project`'s, each only when it reads as the
+/// other way now.
+pub fn with_naming(file: &[u8], project: &Project) -> Vec<u8> {
+    let mut was = Project::new("");
+    Prj::parse(&String::from_utf8_lossy(file)).apply(&mut was);
+    let changed = NAMING_PARAMS.into_iter().filter(|n| naming_option(&was.params, n) != naming_option(&project.params, n));
+    changed.fold(file.to_vec(), |file, name| set_design(&file, &naming_line(project, name)))
+}
+
+/// The `[Design]` line for the naming option `name`.
+pub fn naming_line(project: &Project, name: &str) -> String {
+    format!("{name}={}", u8::from(naming_option(&project.params, name)))
+}
+
+/// The file with `line` (`Key=Value`) in its `[Design]` section, in place of the one with that key.
+fn set_design(file: &[u8], line: &str) -> Vec<u8> {
+    let key = line.split('=').next().unwrap_or_default().as_bytes();
     let eol: &[u8] = if file.windows(2).any(|w| w == b"\r\n") { b"\r\n" } else { b"\n" };
     let (mut out, mut design, mut found, mut after) = (Vec::with_capacity(file.len() + 20), false, false, None);
     for raw in file.split_inclusive(|c| *c == b'\n') {
@@ -166,7 +194,7 @@ pub fn with_scope(file: &[u8], scope: NetScope) -> Vec<u8> {
         if is.starts_with(b"[") {
             design = is.eq_ignore_ascii_case(b"[Design]");
         }
-        if design && is.split(|c| *c == b'=').next().is_some_and(|k| k.trim_ascii().eq_ignore_ascii_case(b"HierarchyMode")) {
+        if design && is.split(|c| *c == b'=').next().is_some_and(|k| k.trim_ascii().eq_ignore_ascii_case(key)) {
             out.extend_from_slice(line.as_bytes());
             out.extend_from_slice(&raw[text.len()..]);
             (design, found) = (false, true);
@@ -275,6 +303,24 @@ mod tests {
         let old = b"[Design]\nHierarchyMode=0\n[Parameter1]\nName=NetIdentifierScope\nValue=Global\n";
         assert_eq!((read(old).0, with_scope(old, Global)), (Global, old.to_vec()));
         assert_eq!(read(&with_scope(old, Flat)).0, Flat);
+    }
+
+    /// Only `1` turns a naming option on, and only the line of one that changed is written.
+    #[test]
+    fn the_net_naming_options_are_read_and_written_in_place() {
+        let read = |b: &[u8]| {
+            let mut p = Project::new("x");
+            Prj::parse(&String::from_utf8_lossy(b)).apply(&mut p);
+            p
+        };
+        let file = |power: u8, numbers: u8| format!("[Design]\r\nPowerPortNamesTakePriority={power}\r\nAppendSheetNumberToLocalNets={numbers}\r\nX=2\r\n").into_bytes();
+        let p = read(&file(0, 1));
+        assert_eq!(NAMING_PARAMS.map(|n| naming_option(&p.params, n)), [true, false, false]);
+        assert_eq!(with_naming(&file(0, 1), &p), file(0, 1));
+        assert_eq!(with_naming(&file(1, 0), &p), file(0, 1));
+        // A file without a line gets it only when the option is on.
+        assert_eq!(with_naming(b"[Design]\nX=2\n", &read(b"")), b"[Design]\nX=2\n");
+        assert_eq!(with_naming(b"[Design]\nX=2\n", &p), b"[Design]\nAppendSheetNumberToLocalNets=1\nX=2\n");
     }
 
     #[test]

@@ -327,11 +327,15 @@ impl Stackup {
         }
     }
 
-    /// The nearest plane above and below copper layer `i`; on 2 layers, the other side.
+    /// The copper layers that copper layer `i` refers to: the rule of every impedance profile, for
+    /// [`Self::planes`].
     fn references(&self, i: usize) -> [Option<usize>; 2] {
-        let (planes, n) = (self.planes(), self.copper());
-        let plane = |k: &usize| planes.contains(k) || n == 2;
-        [(0..i).rev().find(plane), (i + 1..n).find(plane)]
+        let planes = self.planes();
+        let stack = self.stack(|k| (String::new(), if planes.contains(&k) && k != i { StackKind::Plane } else { StackKind::Signal }));
+        let row = stack.layers.iter().position(|l| l.layer == Some(Layer::Copper(i as u8))).unwrap_or(0);
+        let index = |l: Option<Layer>| l.and_then(|l| if let Layer::Copper(k) = l { Some(k as usize) } else { None });
+        let (top, bottom) = imp::default_refs(&stack, row);
+        [index(top), index(bottom)]
     }
 
     /// Whether the widths on copper layer `i` rest on an assumed Dk.
@@ -426,12 +430,12 @@ mod tests {
     fn widths_are_the_ones_the_research_recorded() {
         let near = |got: Widths, want: [Coord; 3]| got.iter().zip(want).all(|(g, w)| (g.unwrap() - w).abs() <= 200);
         let s = find("jlcpcb-jlc06161h-3313").unwrap();
-        assert!(near(s.widths(0), [186_200, 181_600, 149_400]), "{:?}", s.widths(0));
-        assert!(near(s.widths(2), [511_200, 349_100, 268_200]), "{:?}", s.widths(2));
+        assert!(near(s.widths(0), [175_200, 166_700, 132_700]), "{:?}", s.widths(0));
+        assert!(near(s.widths(2), [509_300, 217_300, 148_800]), "{:?}", s.widths(2));
         assert!(!s.guessed(0) && !s.guessed(2));
         let s = find("JLC06161H-2116").unwrap();
         assert!(s.guessed(0) && !s.guessed(2), "the 2313 is only under the outer layers");
         assert_eq!(s.first_gap(), (223_400, true));
-        assert!(near(find("everyday").unwrap().widths(0), [367_000, 273_500, 221_400]));
+        assert!(near(find("everyday").unwrap().widths(0), [354_300, 273_000, 210_900]));
     }
 }

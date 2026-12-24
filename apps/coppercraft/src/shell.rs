@@ -4,6 +4,7 @@
 
 mod accel;
 mod agents;
+mod altium_watch;
 mod annotation;
 mod project_options;
 mod sheet_marks;
@@ -412,6 +413,7 @@ pub struct Shell {
     rec: recovery::State,
     /// Compare mode: the design against a saved revision.
     cmp: compare::State,
+    altium: altium_watch::State,
     /// Open, Save As, Recent Projects, Close and the Undo History window (shell/file_menu.rs).
     fm: file_menu::State,
     /// The Home page tab (shell/home.rs) and File > New > Project (shell/new_project.rs).
@@ -446,7 +448,7 @@ impl Shell {
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
         let mut shell = Self {
-            session: { let mut s = coppercraft_engine::session(); s.refill_pours = false; s.device_sheet_folders = prefs::device_sheet_folders(); s },
+            session: { let mut s = coppercraft_engine::session(); s.refill_pours = false; s.device_sheet_folders = prefs::device_sheet_folders(); s.altium_originals = originals(); s },
             docs: vec![],
             closed_part_tabs: vec![],
             document_changes: Default::default(),
@@ -516,6 +518,7 @@ impl Shell {
             live: None,
             rec: Default::default(),
             cmp: Default::default(),
+            altium: Default::default(),
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
@@ -603,6 +606,7 @@ impl Shell {
         self.bom = Default::default();
         self.session.refill_pours = false;
         self.session.device_sheet_folders = prefs::device_sheet_folders();
+        self.session.altium_originals = originals();
         self.reset_project_references();
     }
 
@@ -1558,6 +1562,7 @@ impl eframe::App for Shell {
         self.replace_window(&ctx);
         self.fpm_window(&ctx);
         self.view_windows(&ctx);
+        self.altium_window(&ctx);
         self.project_options_window(&ctx);
         self.sheet_marks_poll();
         self.windows_show(&ctx);
@@ -1565,13 +1570,18 @@ impl eframe::App for Shell {
     }
 }
 
-/// The line under the name on the Home page.
+/// Where the copies of imported Altium files go. Tests give their own place.
+fn originals() -> Option<std::path::PathBuf> {
+    (!cfg!(test)).then(coppercraft_engine::altium_originals)
+}
+
 /// Whether a start with no file shows only Home. Scripted runs get an empty project to draw in,
 /// unless they ask for Home.
 pub(crate) fn starts_at_home() -> bool {
     home::at_start(false) && (!recovery::automated() || std::env::var_os("COPPERCRAFT_HOME").is_some())
 }
 
+/// The line under the name on the Home page.
 pub(crate) fn home_version_line() -> String {
     format!("Schematic capture and PCB design  ·  Version {}", crate::version_label())
 }
