@@ -679,14 +679,17 @@ fn scaled(m: &Mesh, [x, y, z]: [f64; 3]) -> Mesh {
 /// A component's body in board space (mm): every model it has that can be read, else a body
 /// made from its footprint.
 pub fn body(c: &Component, frame: &Frame, models: &dyn Models) -> Body3d {
-    let placed = placed(c, frame, models);
+    body_of(c, frame, &placed(c, frame, models))
+}
+
+fn body_of(c: &Component, frame: &Frame, placed: &[Placed]) -> Body3d {
     let Some(first) = placed.first() else { return generated(c, frame) };
     let pieces = placed.iter().map(|pl| {
         let mut out = Builder::default();
         out.append(&pl.mesh, |p| pl.xf.p(p), |n| pl.xf.d(n), pl.xf.flips());
         (pl.colour, out.mesh)
     }).collect();
-    Body3d { designator: c.designator.clone(), source: Source::Model(first.model.clone()), height: tallest(&placed), bottom: frame.bottom, pieces }
+    Body3d { designator: c.designator.clone(), source: Source::Model(first.model.clone()), height: tallest(placed), bottom: frame.bottom, pieces }
 }
 
 /// How far the models of a part reach above the board, mm.
@@ -745,13 +748,19 @@ pub fn generated(c: &Component, frame: &Frame) -> Body3d {
 /// the models alone; here an extruded body beside a model counts too, and so does the outline
 /// Altium keeps round an embedded model that cannot be read (it holds all of the model).
 pub(crate) fn shapes(c: &Component, frame: &Frame, models: &dyn Models) -> (Vec<Mesh>, bool) {
-    let body = body(c, frame, models);
+    // Each model is asked for once: looking one up reads all of its file.
+    let mut read: Vec<&pcb::Body> = vec![];
+    let placed: Vec<Placed> = models_of(c).into_iter().filter_map(|(r, b)| {
+        let mesh = models.mesh(&r)?;
+        read.extend(b);
+        Some(place(c, frame, r, b, mesh))
+    }).collect();
+    let body = body_of(c, frame, &placed);
     let mut pieces = body.pieces;
     let own = &c.footprint.bodies;
     let all = match body.source {
         Source::Model(_) => {
-            let read = |b: &pcb::Body| models_of(c).iter().any(|(r, of)| of.is_some_and(|o| std::ptr::eq(o, b)) && models.mesh(r).is_some());
-            let (rest, none): (Vec<_>, Vec<_>) = own.iter().filter(|b| !read(b)).partition(|b| b.file.is_empty() && b.outline.len() > 2);
+            let (rest, none): (Vec<_>, Vec<_>) = own.iter().filter(|b| !read.iter().any(|r| std::ptr::eq(*r, *b))).partition(|b| b.file.is_empty() && b.outline.len() > 2);
             let mut l = Local { pieces: vec![] };
             extrude(&mut l, rest, default_height(c));
             pieces.extend(l.on_board(frame));

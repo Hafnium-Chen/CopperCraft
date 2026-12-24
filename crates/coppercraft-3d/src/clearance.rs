@@ -438,11 +438,13 @@ mod tests {
         assert!(boxes(Some("50mil"), Some((SMALL, 0.0, 1.0))).is_empty());
     }
 
-    /// Reads the model file `box.step` as a 1 mm cube, and no other.
-    struct OneBox;
+    /// Reads the model file `box.step` as a 1 mm cube, and no other. Counts how often it is asked.
+    #[derive(Default)]
+    struct OneBox(std::cell::Cell<usize>);
 
     impl Models for OneBox {
         fn mesh(&self, m: &bodies::ModelRef) -> Option<std::sync::Arc<Mesh>> {
+            self.0.set(self.0.get() + 1);
             let mut b = Builder::default();
             b.cuboid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 1.0));
             (*m == bodies::ModelRef::Path("box.step".into())).then(|| b.mesh.into())
@@ -455,7 +457,10 @@ mod tests {
             let mut c = part(0.0, None, vec![]);
             c.footprint.bodies = files.iter().map(|f| pcb::Body { file: (*f).into(), height: 1_000_000, ..pcb::Body::for_model(SMALL.iter().map(|p| pt((p.0 * 9e6) as i64, (p.1 * 9e6) as i64)).collect(), None) }).collect();
             let b = pcb::Board { components: vec![c.into()], ..Default::default() };
-            let kinds: Vec<_> = slabs(&b, &OneBox).into_iter().map(|s| s.kind).collect();
+            let models = OneBox::default();
+            let kinds: Vec<_> = slabs(&b, &models).into_iter().map(|s| s.kind).collect();
+            // Looking a model up reads all of its file, so once for each is enough.
+            assert_eq!(models.0.get(), files.iter().filter(|f| !f.is_empty()).count());
             assert!(!kinds.is_empty() && kinds.iter().all(|k| *k == kinds[0]), "{kinds:?}");
             kinds[0]
         };
@@ -479,7 +484,7 @@ mod tests {
             let small = pcb::Body { file: "box.step".into(), height: 1_000_000, ..pcb::Body::for_model(ring(1), None) };
             c.footprint.bodies = vec![small, pcb::Body { height: 2_000_000, model: unread, ..pcb::Body::for_model(ring(9), None) }];
             let b = pcb::Board { components: vec![c.into()], ..Default::default() };
-            let wide = slabs(&b, &OneBox).into_iter().map(|s| (s.hull.into_iter().collect::<Rect>().width(), s.kind)).max_by_key(|s| s.0);
+            let wide = slabs(&b, &OneBox::default()).into_iter().map(|s| (s.hull.into_iter().collect::<Rect>().width(), s.kind)).max_by_key(|s| s.0);
             assert_eq!(wide, Some((18_000_000, SlabKind::Body)), "{unread:?}");
         }
     }
