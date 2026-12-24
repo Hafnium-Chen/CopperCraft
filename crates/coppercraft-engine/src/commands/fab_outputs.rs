@@ -56,7 +56,7 @@ cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill f
         one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(coppercraft_outjob::GerberSettings { absolute: a.absolute, ..Default::default() }))
     });
 
-cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false, effect: Files,
+cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y (the middle of its pad centres, as Altium writes them) from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;

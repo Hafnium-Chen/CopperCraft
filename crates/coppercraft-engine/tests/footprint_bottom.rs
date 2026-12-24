@@ -15,7 +15,7 @@ fn a_library_footprints_bottom_lands_on_the_boards_bottom() {
     back.id = s.project.new_id();
     let Kind::Pad(p) = &mut back.kind else { panic!("not a pad") };
     (p.name, p.layer) = ("B".into(), Layer::Copper(1));
-    let via = Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) };
+    let via = Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() };
     part.footprint.items.push(back);
     part.footprint.items.push(Item { id: s.project.new_id(), origin: None, net: None, kind: Kind::Via(via) });
     s.library.parts.push(part);

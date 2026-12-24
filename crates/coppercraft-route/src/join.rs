@@ -65,7 +65,7 @@ impl Ties {
                 for &at in &t.vias {
                     let id = ids.next().unwrap_or_default();
                     out.push(id);
-                    board.items.push(pcb::Item { id, origin: None, net: Some(t.net), kind: pcb::Kind::Via(pcb::Via { at, diameter: self.via.0, hole: self.via.1, from, to }) }.into());
+                    board.items.push(pcb::Item { id, origin: None, net: Some(t.net), kind: pcb::Kind::Via(pcb::Via { at, diameter: self.via.0, hole: self.via.1, from, to, mask: Default::default() }) }.into());
                 }
             }
         }

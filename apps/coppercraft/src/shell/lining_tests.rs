@@ -114,7 +114,7 @@ fn drawing_and_vias_line_up_with_what_is_near_and_ctrl_is_free() {
 #[test]
 fn a_track_lines_up_only_with_its_own_net() {
     let mut s = board();
-    let at = |net: u32, y: Coord| pcb::Item { id: Id(9_000 + net as u64), origin: None, net: Some(pcb::NetId(net)), kind: pcb::Kind::Via(pcb::Via { at: pt(12 * MM + OFF, y), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) }) };
+    let at = |net: u32, y: Coord| pcb::Item { id: Id(9_000 + net as u64), origin: None, net: Some(pcb::NetId(net)), kind: pcb::Kind::Via(pcb::Via { at: pt(12 * MM + OFF, y), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() }) };
     let b = &mut *s.session.project.boards[0];
     b.nets = ["A", "B"].map(|n| pcb::Net { name: n.into() }).to_vec();
     b.items.extend([at(0, 12 * MM + OFF).into(), at(1, 16 * MM + OFF).into()]);
