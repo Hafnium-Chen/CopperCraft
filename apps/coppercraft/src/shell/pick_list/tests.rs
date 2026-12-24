@@ -148,9 +148,9 @@ fn a_region_is_offered_last_and_a_box_can_start_inside_it() {
     b.click(VIA);
     assert_eq!(b.selected(), [b.via], "what lies on a region is taken first");
     let l = b.r.s.opts.pick_list.as_ref().unwrap();
-    assert_eq!([l.rows[2].sel, l.rows[3].sel], [keepout, copper]);
+    assert_eq!(l.rows[2..].iter().map(|r| r.sel).collect::<Vec<_>>(), [keepout], "the copper hidden behind the via is not offered");
     let words: Vec<_> = l.rows[2..].iter().map(|r| (r.title.as_str(), r.detail.as_str(), r.picture.is_empty())).collect();
-    assert_eq!(words, [("Keepout", "Keep-Out Layer", false), ("Region", "No Net, Top Layer", false)]);
+    assert_eq!(words, [("Keepout", "Keep-Out Layer", false)]);
     // On its own it is picked by a click, moved by its edge, and gives a box from inside.
     b.r.press(Key::Escape);
     let inside = VIA + pt(0, 5_500_000);
@@ -189,11 +189,11 @@ fn an_ordinary_click_on_a_pad_or_a_part_opens_nothing() {
     let (mut b, pad, pour, at) = pad_over_a_pour();
     b.click(at);
     assert_eq!((b.selected(), b.list()), (&[pad][..], None), "its own part and the pour behind are no choice");
-    // The next click there takes the next one, and offers them all.
+    // The next click there takes the next one, and offers all but the pour, which the pad hides.
     b.click(at);
-    assert_eq!((b.selected(), b.list()), (&[b.part][..], Some(vec![pad, b.part, pour])));
+    assert_eq!((b.selected(), b.list()), (&[b.part][..], Some(vec![pad, b.part])));
     b.click(at);
-    assert_eq!((b.selected(), b.list()), (&[pour][..], Some(vec![pad, b.part, pour])));
+    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.part])));
     // Shift+click is a first click too.
     b.r.press(Key::Escape);
     b.click(pt(26_000_000, 10_000_000));
@@ -212,7 +212,7 @@ fn a_pad_with_a_text_or_a_track_on_it_opens_at_once_with_everything() {
     b.r.s.session.run("pcb.text.move", json!({"board": b.board, "designator": "U1", "at": [at.x - 500_000, at.y - 500_000]})).unwrap();
     b.settle();
     b.click(at);
-    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.text, b.part, pour])));
+    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.text, b.part])));
 
     let (mut b, pad, pour, at) = pad_over_a_pour();
     let made = b.r.s.session.run("pcb.place.line", json!({"board": b.board, "layer": 1, "points": [[at.x, at.y - 3_000_000], [at.x, at.y + 3_000_000]], "width": "0.25mm"})).unwrap();
@@ -220,7 +220,39 @@ fn a_pad_with_a_text_or_a_track_on_it_opens_at_once_with_everything() {
     b.r.s.session.run("edit.select", json!({"items": []})).unwrap();
     b.settle();
     b.click(at);
-    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.part, track, pour])));
+    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.part, track])));
+}
+
+/// Pours of other layers behind a track or another pour are not offered, however often one clicks;
+/// their own layer or their edge picks them.
+#[test]
+fn pours_hidden_behind_something_are_not_offered() {
+    let mut b = Bench::new();
+    let at = pt(26_000_000, 10_000_000);
+    for (id, layer, half) in [(9001, 0, 4_000_000), (9002, 1, 6_000_000)] {
+        let outline = [(-1, -1), (1, -1), (1, 1), (-1, 1)].map(|(x, y)| at + pt(x * half, y * half)).to_vec();
+        let kind = Kind::Pour(pcb::Pour { name: "GND".into(), layer: Layer::Copper(layer), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 });
+        b.r.s.session.project.boards[b.board].items.push(pcb::Item { id: coppercraft_model::Id(id), origin: None, net: None, kind }.into());
+    }
+    b.r.s.session.edits += 1;
+    b.settle();
+    let (top, bottom) = (Sel::Board { board: b.board, id: 9001 }, Sel::Board { board: b.board, id: 9002 });
+    b.click(at);
+    let track = b.selected().to_vec();
+    assert!(track.len() == 1 && ![top, bottom].contains(&track[0]));
+    b.click(at);
+    assert_eq!((b.selected(), b.list()), (&track[..], None), "the track is all there is to see there");
+    let clear = at + pt(0, 2_000_000);
+    for _ in 0..2 {
+        b.click(clear);
+        assert_eq!((b.selected(), b.list()), (&[top][..], None), "one pour over another is no choice");
+    }
+    b.r.s.active_layer = b.r.s.layers.iter().position(|l| l.id == Layer::Copper(1)).unwrap();
+    b.click(clear + pt(1_000_000, 0));
+    assert_eq!((b.selected(), b.list()), (&[bottom][..], None), "with its layer active it is the one on top");
+    b.r.s.active_layer = b.r.s.layers.iter().position(|l| l.id == Layer::Copper(0)).unwrap();
+    b.click(at + pt(0, 5_000_000));
+    assert_eq!(b.selected(), [bottom], "nothing covers it there");
 }
 
 #[test]
