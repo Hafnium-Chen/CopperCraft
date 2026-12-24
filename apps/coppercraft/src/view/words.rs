@@ -70,7 +70,7 @@ pub fn hovered_label(cache: &SheetCache, sheet: &sch::Sheet, q: Point, tol: Coor
 mod tests {
     use super::*;
     use crate::view::{align, text_in};
-    use coppercraft_model::geom::pt;
+    use coppercraft_model::{geom::pt, sch::Justify};
     use egui::{Pos2, Shape};
 
     /// The letters of the text shapes in `shapes`, as drawn: the box round their ink, turned with them.
@@ -103,7 +103,7 @@ mod tests {
         let mut wrong = vec![];
         for font in [TextFont::Stroke, TextFont::TrueType { family: "Arial".into(), bold: false, italic: false }] {
             for text in ["24MHZ", "R2", "VCC3V3", "220NF", "USB_DP"] {
-                for angle in [0.0, 90.0] {
+                for angle in [0.0, 90.0, 180.0, 270.0] {
                     for anchor in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (0.0, 1.0), (1.0, 0.0)] {
                         let l = sch::LabelPlace { text: text.into(), at: pt(0, 0), anchor, size: h, angle, flipped: false };
                         let drawn = ink(&crate::view::tests::scene(|p| text_in(p, &xf, &font, l.at, text, h, align(anchor), angle, Color32::BLACK)));
@@ -120,6 +120,21 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Free text turned half round reads upright on the canvas, as in the PDF and in Altium, inside its box.
+    #[test]
+    fn upside_down_free_text_reads_upright() {
+        let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::ZERO, zoom: 1.0 };
+        for (justify, angle, reads) in [(Justify::BottomLeft, 180.0, 0.0), (Justify::TopRight, 180.0, 0.0), (Justify::MiddleCentre, 180.0, 0.0), (Justify::BottomLeft, 0.0, 0.0), (Justify::BottomLeft, 270.0, 90.0_f32)] {
+            let t = sch::Text { at: pt(0, 0), text: "VCC3V3".into(), size: 2_540_000, angle, justify, font: TextFont::Stroke };
+            let shapes = crate::view::tests::scene(|p| crate::view::free_text(p, &xf, &t, &t.text, Color32::BLACK));
+            let turn = shapes.iter().find_map(|s| if let Shape::Text(t) = s { Some(-t.angle.to_degrees()) } else { None });
+            assert!((turn.unwrap() - reads).abs() < 0.01, "{angle}: drawn at {turn:?}");
+            let r = label_box(&t.font, &t.place());
+            let want = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)).expand(0.15 * xf.len(t.size));
+            assert!(want.contains_rect(ink(&shapes)), "{justify:?} at {angle}: {:?} not in {want:?}", ink(&shapes));
+        }
     }
 
     /// Selected free text, net labels and power names all get the same box, round their letters.
