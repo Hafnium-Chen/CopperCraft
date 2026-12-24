@@ -527,7 +527,12 @@ pub(crate) fn common(a: &str, b: &str) -> String {
 /// A net's name in a channel. The channel goes before `_P`/`_N` and `+`/`-`, so both sides of a
 /// differential pair still pair up by name.
 pub(crate) fn net_name(name: &str, suffix: &str) -> String {
-    let side = ["_DP", "_DN", "_POS", "_NEG", "_P", "_N", "+", "-"].into_iter().find(|s| name.len() > s.len() && name.is_char_boundary(name.len() - s.len()) && name[name.len() - s.len()..].eq_ignore_ascii_case(s));
-    let at = name.len() - if suffix.is_empty() { 0 } else { side.map_or(0, str::len) };
+    before_side(name, suffix, &["_DP", "_DN", "_POS", "_NEG", "_P", "_N", "+", "-"])
+}
+
+/// `name` with `suffix` after it, or before the first of `sides` that it ends in.
+pub(crate) fn before_side(name: &str, suffix: &str, sides: &[&str]) -> String {
+    let side = sides.iter().find(|s| name.len() > s.len() && name.is_char_boundary(name.len() - s.len()) && name[name.len() - s.len()..].eq_ignore_ascii_case(s));
+    let at = name.len() - if suffix.is_empty() { 0 } else { side.map_or(0, |s| s.len()) };
     format!("{}{suffix}{}", &name[..at], &name[at..])
 }

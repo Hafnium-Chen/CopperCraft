@@ -9,7 +9,7 @@ Guidance for AI agents working in this repository, and the rules that keep Coppe
 
 ## Working in this repo
 
-Use a separate worktree and branch per task, merged into `staging`. `staging` goes to `main` in one merge request with an independent review and passing CI checks. See [the agent workflow](docs/agent-workflow.md).
+Use a separate worktree and branch per task, merged into `staging`. `staging` goes to `main` in one merge request with an independent review and passing CI checks. See [the agent workflow](docs/agent-workflow.md). Skills for landing a branch, cutting a beta and the release audit are in `.claude/skills/`.
 
 ```sh
 cargo build                       # whole workspace
