@@ -750,7 +750,6 @@ fn a_lone_document_that_would_lose_project_data_is_refused() {
     };
     add("parameters", &|p| p.params = full.params.clone());
     add("variants", &|p| p.variants.push(Default::default()));
-    add("link to its Altium files", &|p| p.altium = Some(Default::default()));
     add("harness types", &|p| p.harness_types = full.harness_types.clone());
     add("libraries", &|p| p.libraries.push(crate::LibraryPin { name: "vendor".into(), url: "git:x".into(), rev: String::new(), path: String::new() }));
     add("a logo", &|p| p.logo = full.logo.clone());
@@ -760,8 +759,10 @@ fn a_lone_document_that_would_lose_project_data_is_refused() {
         assert!(e.contains(what) && e.contains(".ccprj"), "{what}: {e}");
         assert_eq!(std::fs::read(&file).unwrap(), before, "{what}");
     }
-    // The project library the save itself writes beside the file is not a loss.
+    // The project library the save itself writes beside the file is not a loss, and the link to the
+    // Altium files is one that project.save tells of.
     let mut own = sheet.clone();
+    own.altium = Some(Default::default());
     own.libraries.push(crate::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: "s.cclib".into() });
     save(&own, &file).unwrap();
 }

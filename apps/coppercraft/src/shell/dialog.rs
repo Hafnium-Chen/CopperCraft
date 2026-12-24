@@ -153,6 +153,8 @@ pub fn launch(path: &Path) -> std::io::Result<()> {
 pub enum Size {
     /// Confirmations and one-line prompts.
     Small,
+    /// As Small, this wide, with a line under the buttons.
+    Note { width: u16, foot: &'static str },
     /// Properties and forms.
     Medium,
     /// Tables and lists: ECO, Footprint Manager, Rules, and the like.
@@ -164,10 +166,16 @@ pub enum Size {
 }
 
 impl Size {
+    /// Whether it is as high as what it shows.
+    fn fits(self) -> bool {
+        matches!(self, Size::Small | Size::Note { .. })
+    }
+
     /// The opening size, capped at 90% of the window.
     pub fn of(self, ctx: &egui::Context) -> egui::Vec2 {
         let (w, h): (f32, f32) = match self {
             Size::Small => (420.0, 200.0),
+            Size::Note { width, .. } => (width.into(), 200.0),
             Size::Medium => (640.0, 480.0),
             Size::Large => (1000.0, 680.0),
             Size::Wide(h) => (1180.0, h.into()),
@@ -312,7 +320,7 @@ impl Popup<'_> {
             .frame(frame())
             .pivot(egui::Align2::CENTER_CENTER);
         window = match self.size {
-            Size::Small => window.resizable(false),
+            s if s.fits() => window.resizable(false),
             _ => window.resizable(true).default_size(s).min_size(s * 0.5).max_size(ctx.content_rect().size()),
         };
         // Read before the body: a drop-down it holds takes Esc for itself.
@@ -345,7 +353,7 @@ impl Popup<'_> {
         let keys = Keys::read(ctx);
         let r = modal(egui::Id::unique(("popup", self.id))).frame(frame()).show(ctx, |ui| {
             ui.set_width(s.x);
-            if self.size != Size::Small {
+            if !self.size.fits() {
                 ui.set_height(s.y);
             }
             self.contents(ui, s, Place::Modal, content)
@@ -360,7 +368,7 @@ impl Popup<'_> {
     /// Draws all three parts; true when the close button was pressed.
     fn contents(&self, ui: &mut egui::Ui, size: egui::Vec2, place: Place<'_>, mut content: impl FnMut(&mut egui::Ui, Part)) -> bool {
         let t = solidcraft_theme::Tokens::get();
-        let fit = self.size == Size::Small && !matches!(place, Place::Out(_));
+        let fit = self.size.fits() && !matches!(place, Place::Out(_));
         if fit {
             ui.set_width(size.x);
         }
@@ -407,6 +415,9 @@ impl Popup<'_> {
             ui.visuals_mut().override_text_color = Some(t.text_dim);
             content(ui, Part::Status);
         });
+        if let Size::Note { foot, .. } = self.size {
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 14 }).show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(foot).color(t.text_dim)).wrap()));
+        }
         close
     }
 }

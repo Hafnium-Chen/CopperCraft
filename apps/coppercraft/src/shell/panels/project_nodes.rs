@@ -58,6 +58,8 @@ pub(super) struct Node {
     pub dirty: bool,
     pub check: Check,
     pub git: Option<Git>,
+    /// Its Altium original was changed outside.
+    pub outside: bool,
     up: Option<usize>,
     /// The rows inside it are the ones after it, up to here.
     pub end: usize,
@@ -80,6 +82,8 @@ pub(super) struct Facts<'a> {
     pub dirty: bool,
     pub checks: &'a Checks,
     pub git: &'a HashMap<PathBuf, Git>,
+    /// The Altium files that were changed outside, by name.
+    pub outside: &'a [String],
 }
 
 /// A file's name without its ending.
@@ -99,7 +103,7 @@ struct Tree(Vec<Node>);
 impl Tree {
     fn add(&mut self, up: Option<usize>, what: What, key: String, glyph: impl Into<Option<Glyph>>, label: impl Into<String>) -> &mut Node {
         let depth = up.map_or(0, |u| self.0[u].depth + 1);
-        self.0.push(Node { what, key, glyph: glyph.into(), depth, label: label.into(), file: String::new(), note: String::new(), dirty: false, check: Check::default(), git: None, up, end: 0, shut: false });
+        self.0.push(Node { what, key, glyph: glyph.into(), depth, label: label.into(), file: String::new(), note: String::new(), dirty: false, check: Check::default(), git: None, outside: false, up, end: 0, shut: false });
         self.0.last_mut().expect("just added")
     }
 
@@ -114,15 +118,17 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
     let git = |file: &Path| f.dir.and_then(|d| f.git.get(&d.join(file))).copied();
     let mut t = Tree::default();
     let top = t.add(None, What::Project, "project".into(), Glyph::Project, stem(Path::new(&f.names.project)));
+    top.outside = f.outside.iter().any(|o| o.to_lowercase().ends_with(".prjpcb"));
     (top.file, top.dirty, top.git) = (f.names.project.clone(), f.dirty, git(Path::new(&f.names.project)));
 
     let sources = t.folder(0, What::Sources, "src", "Source Documents");
     t.0[sources].check = f.checks.rest;
-    let doc = |t: &mut Tree, up: usize, kind, i: usize, id: u64, name: &str, file: Option<&String>, glyph| {
+    let doc = |t: &mut Tree, up: usize, kind, i: usize, id: u64, (name, from): (&str, &str), file: Option<&String>, glyph| {
         let file = file.cloned().unwrap_or_default();
         let label = if name.trim().is_empty() { stem(Path::new(&file)) } else { bare(name).to_string() };
         let node = t.add(Some(up), What::Doc(kind, i), format!("doc:{id}"), glyph, label);
         (node.dirty, node.check, node.git) = ((f.changed)(kind, i), f.checks.doc(id), git(Path::new(&file)));
+        node.outside = f.outside.iter().any(|o| o == from);
         node.file = file;
     };
     // The row each depth of the hierarchy goes under.
@@ -130,11 +136,11 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
     for &(i, depth) in f.order {
         let Some(s) = p.sheets.get(i) else { continue };
         above.truncate(depth + 1);
-        doc(&mut t, above[above.len() - 1], DocKind::Schematic, i, s.id.0, &s.name, f.names.sheets.get(i), Glyph::Sheet);
+        doc(&mut t, above[above.len() - 1], DocKind::Schematic, i, s.id.0, (&s.name, &s.file), f.names.sheets.get(i), Glyph::Sheet);
         above.push(t.0.len() - 1);
     }
     for (i, b) in p.boards.iter().enumerate() {
-        doc(&mut t, sources, DocKind::Pcb, i, b.id.0, &b.name, f.names.boards.get(i), if b.arrays.is_empty() { Glyph::Board } else { Glyph::Panel });
+        doc(&mut t, sources, DocKind::Pcb, i, b.id.0, (&b.name, &b.file), f.names.boards.get(i), if b.arrays.is_empty() { Glyph::Board } else { Glyph::Panel });
     }
 
     let libs = t.folder(0, What::Libraries, "libs", "Component Libraries");
@@ -230,11 +236,12 @@ pub(super) struct Line {
     pub fold: Fold,
     pub check: Check,
     pub git: Option<Git>,
+    pub outside: bool,
 }
 
 impl Line {
     fn new(at: At, depth: usize) -> Line {
-        Line { at, depth, fold: Fold::Leaf, check: Check::default(), git: None }
+        Line { at, depth, fold: Fold::Leaf, check: Check::default(), git: None, outside: false }
     }
 }
 
@@ -302,7 +309,7 @@ pub(super) fn flatten(nodes: &[Node], libs: &[Lib], folds: &Folds, want: &str, f
             i += 1;
             continue;
         }
-        let mut line = Line { check: n.check, git: n.git, ..Line::new(At::Node(i), n.depth) };
+        let mut line = Line { check: n.check, git: n.git, outside: n.outside, ..Line::new(At::Node(i), n.depth) };
         let open = searching || n.is_open(folds);
         if n.holds_rows(i, libs) {
             line.fold = if open { Fold::Open } else { Fold::Shut };
@@ -311,6 +318,7 @@ pub(super) fn flatten(nodes: &[Node], libs: &[Lib], folds: &Folds, want: &str, f
             for inside in &nodes[i + 1..n.end] {
                 line.check.add(inside.check);
                 line.git = line.git.max(inside.git);
+                line.outside |= inside.outside;
             }
             i = n.end;
             lines.push(line);

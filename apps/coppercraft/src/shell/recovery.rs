@@ -83,6 +83,13 @@ pub(super) fn automated() -> bool {
     }
 }
 
+impl State {
+    /// Whether a question of this file is open.
+    pub(super) fn asks(&self) -> bool {
+        self.confirm.is_some() || self.closing.is_some()
+    }
+}
+
 impl Shell {
     /// After opening `path` (None: a new project), offer its autosave if one is newer than its files.
     pub(super) fn offer_recovery(&mut self, path: Option<&Path>) {
@@ -135,6 +142,25 @@ impl Shell {
         });
     }
 
+    /// An export refused as the Altium originals are not what was imported (`error`) can still
+    /// write new files: offer that.
+    pub(super) fn ask_new_altium_files(&mut self, error: &str, mut params: serde_json::Value) {
+        if !error.contains("\"new_files\": true") {
+            return;
+        }
+        if let Some(p) = params.as_object_mut() {
+            p.remove("source");
+            p.insert("new_files".into(), json!(true));
+        }
+        self.confirm(Confirm {
+            title: "The Altium Files Have Changed",
+            text: "Nothing was exported. The Altium files are not the ones this design was imported from, so your edits cannot be matched to them.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held. The originals are left as they are.".into(),
+            yes: "Write New Files",
+            run: ("export.altium", params),
+            reload: None,
+        });
+    }
+
     /// The question asked now, for tests.
     #[cfg(test)]
     pub(super) fn asking(&self) -> Option<&'static str> {
@@ -162,7 +188,11 @@ impl Shell {
         }
         let Some(c) = self.rec.confirm.take() else { return };
         if go {
-            self.engine(c.run.0, c.run.1);
+            if super::engine_run::slow(c.run.0) {
+                self.engine_start(c.run.0, c.run.1);
+            } else {
+                self.engine(c.run.0, c.run.1);
+            }
         } else if let Some(path) = c.reload.filter(|_| reload) {
             self.rec.reloading = Some(path.clone());
             self.open_reporting(&path);
@@ -493,6 +523,18 @@ mod tests {
             }
             assert_eq!((s.asking(), sheets(&s)), (None, left), "{button}");
         }
+    }
+
+    /// A refused export offers new files, and only when the refusal says they would do.
+    #[test]
+    fn an_export_beside_changed_altium_files_offers_new_ones() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.ask_new_altium_files("the folder cannot be written", serde_json::json!({"dir": "out"}));
+        assert_eq!(s.asking(), None);
+        s.ask_new_altium_files("L.PcbDoc has changed. {\"new_files\": true} writes new files", serde_json::json!({"dir": "out", "source": "L.PrjPcb"}));
+        assert_eq!(s.asking(), Some("The Altium Files Have Changed"));
+        let run = s.rec.confirm.as_ref().map(|c| c.run.clone());
+        assert_eq!(run, Some(("export.altium", serde_json::json!({"dir": "out", "new_files": true}))));
     }
 
     /// Saving over files something else changed asks: Cancel leaves both as they are, Reload opens
