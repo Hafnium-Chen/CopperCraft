@@ -13,7 +13,7 @@ use crate::shell::rules_editor::kinds;
 use coppercraft_model::geom::Rect as GRect;
 use coppercraft_model::pcb::{self, RuleKind};
 use egui::{Color32, Rect, Stroke, vec2};
-use serde_json::json;
+use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 use std::rc::Rc;
 
@@ -269,11 +269,7 @@ impl Shell {
         match act {
             Some(Act::Go(i)) => self.pn_zoom_to(GRect::new(checked.found[i].at, checked.found[i].at).inflate(1_000_000)),
             Some(Act::Waive(i, reason)) => self.waive(bi, i, &reason),
-            Some(Act::Restore(i)) => {
-                if self.engine("pcb.drc.unwaive", json!({"board": bi, "violation": checked.found[i].raw})).is_some() {
-                    self.run_drc_then(bi, false, |_, _| {});
-                }
-            }
+            Some(Act::Restore(i)) => self.restore(bi, &checked.found[i].raw),
             None => {}
         }
     }
@@ -379,6 +375,13 @@ impl Shell {
             self.pn.rules.waiving = None;
         }
         act
+    }
+
+    /// List a waived violation again.
+    fn restore(&mut self, bi: usize, raw: &Value) {
+        if self.engine("pcb.drc.unwaive", json!({"board": bi, "violation": raw})).is_some() {
+            self.run_drc_then(bi, false, |_, _| {});
+        }
     }
 
     /// Waive violation `i` of the last check. Nothing on the board moved, so the check still holds

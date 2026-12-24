@@ -172,7 +172,7 @@ impl Shell {
         };
         let sets = self.draw_view(ui, &mut v);
         for (group, set) in sets {
-            self.apply(&v, group, set);
+            self.apply(&v, group, &set);
         }
         self.pn.props = Some(v);
         true
@@ -322,7 +322,7 @@ impl Shell {
     }
 
     /// Run the command for one change, on `group` or on all of them.
-    fn apply(&mut self, v: &View, group: Option<usize>, set: Set) {
+    fn apply(&mut self, v: &View, group: Option<usize>, set: &Set) {
         let g = &v.groups[group.unwrap_or(0)];
         let one = g.items.first().copied();
         if set.ed == Ed::Opener {
@@ -344,7 +344,7 @@ impl Shell {
             return self.array_set(board, &a, &set.prop, set.value.as_str().unwrap_or_default());
         }
         // Text of the sheet's own, such as "100mil", is read by its command.
-        let value = if matches!(g.run, Run::Sheet) && set.ed == Ed::Len { set.value.as_str().map(|t| json!(super::with_unit(t, self.units_mm))) } else { self.typed(&set) };
+        let value = if matches!(g.run, Run::Sheet) && set.ed == Ed::Len { set.value.as_str().map(|t| json!(super::with_unit(t, self.units_mm))) } else { self.typed(set) };
         let Some(value) = value else { return };
         let items = v.items(group);
         let prop = set.prop.as_str();
@@ -410,7 +410,7 @@ impl Shell {
         let v = self.view().expect("something is selected");
         let of = |rows: &[Field]| rows.iter().find(|r| r.prop == prop).map(|r| r.ed);
         let (group, ed) = of(&v.common).map(|e| (None, e)).or_else(|| (0..v.groups.len()).find_map(|n| Some((Some(n), of(&v.groups[n].rows)?)))).unwrap_or_else(|| panic!("no {prop} row"));
-        self.apply(&v, group, Set { prop: prop.into(), ed, value });
+        self.apply(&v, group, &Set { prop: prop.into(), ed, value });
         self.pn.props = Some(v);
     }
 

@@ -135,9 +135,9 @@ impl View {
     /// any, and DRC or ERC while it is turned off.
     fn chips(&mut self, ui: &mut Ui, c: &Counts) {
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-        for i in 0..CHIPS.len() {
+        for (i, label) in CHIPS.into_iter().enumerate() {
             let tip = if i < 3 { "Show or hide them" } else { "Hidden: click to show them again" };
-            if (i < 3 || !self.on[i]) && chip(ui, CHIPS[i], Some(c.chips[i]), tip, self.on[i]) {
+            if (i < 3 || !self.on[i]) && chip(ui, label, Some(c.chips[i]), tip, self.on[i]) {
                 self.turn(Show::Chip(i));
             }
         }

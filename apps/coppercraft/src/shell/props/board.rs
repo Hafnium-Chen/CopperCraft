@@ -292,7 +292,7 @@ impl Shell {
         }
     }
 
-    fn write(&self, b: &pcb::Board, r: Row, read_only: bool) -> Field {
+    fn write(&self, b: &pcb::Board, r: &Row, read_only: bool) -> Field {
         let now = match &r.now {
             None => MIXED.into(),
             Some(V::Len(v)) => len_text(*v, self.units_mm),
@@ -381,7 +381,7 @@ impl Shell {
                 What::Primitive => Run::Nothing,
                 _ => Run::Items,
             };
-            Group { one, rows: k.rows.0.into_iter().map(|r| self.write(b, r, kind == What::Primitive)).collect(), items: k.items, run }
+            Group { one, rows: k.rows.0.into_iter().map(|r| self.write(b, &r, kind == What::Primitive)).collect(), items: k.items, run }
         }).collect();
         let mut v = View { groups, lists: self.board_lists(board), ..Default::default() };
         if let [s] = *sel {

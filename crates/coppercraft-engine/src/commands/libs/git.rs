@@ -39,7 +39,7 @@ pub(crate) fn git_bytes(dir: Option<&Path>, args: &[&str], env: &[(&str, &OsStr)
         };
         c.stdin(file().map_err(|e| format!("cannot write a temporary file: {e}"))?);
     }
-    said(c.output().map_err(missing)?, args)
+    said(c.output().map_err(|e| missing(&e))?, args)
 }
 
 /// [`git`] that talks to a server: stopped with everything it started when it takes longer than
@@ -66,7 +66,7 @@ fn command(dir: Option<&Path>, args: &[&str]) -> Command {
     c
 }
 
-fn missing(e: std::io::Error) -> String {
+fn missing(e: &std::io::Error) -> String {
     format!("cannot run git ({e}); install git and try again")
 }
 
@@ -86,7 +86,7 @@ fn within(mut c: Command, limit: Duration) -> Out<Output> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
     let start = Instant::now();
-    let mut child = c.spawn().map_err(missing)?;
+    let mut child = c.spawn().map_err(|e| missing(&e))?;
     let (tx, rx) = channel();
     let read = |n: usize, pipe: Option<Box<dyn Read + Send>>| {
         let tx = tx.clone();
