@@ -553,7 +553,7 @@ mod tests {
         let via = |id: u64, x: f64, from: Layer, to: Layer| item(id, None, pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from, to, mask: Default::default() }));
         let stack = LayerStack {
             layers: (0..4)
-                .map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 0, material: String::new(), dielectric_constant: None, ply: None })
+                .map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 0, material: String::new(), dielectric_constant: None, ply: None, altium: None })
                 .collect(),
         };
         let mut b = Board { stack, ..Default::default() };

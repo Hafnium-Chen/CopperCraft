@@ -602,7 +602,7 @@ mod tests {
 
     #[test]
     fn details_give_thickness_weight_and_dk() {
-        let row = |kind, thickness, dk| StackLayer { layer: None, name: "x".into(), kind, thickness, material: String::new(), dielectric_constant: dk, ply: None };
+        let row = |kind, thickness, dk| StackLayer { layer: None, name: "x".into(), kind, thickness, material: String::new(), dielectric_constant: dk, ply: None, altium: None };
         assert_eq!(detail(&row(StackKind::Signal, 35_000, None), true).join("|"), "1oz (0.035mm)||");
         assert_eq!(detail(&row(StackKind::Dielectric, 1_500_000, Some(4.5)), true).join("|"), "1.5mm|Dk 4.50|");
         assert_eq!(detail(&row(StackKind::Dielectric, 200_000, None), true).join("|"), "0.2mm||");
