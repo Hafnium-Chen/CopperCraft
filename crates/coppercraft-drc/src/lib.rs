@@ -287,12 +287,14 @@ pub enum Kind {
     /// A rule whose scope names a component class the board does not have, so it checks no part. A warning.
     /// Also a rule whose scope uses a function or property that cannot be evaluated.
     UncheckedScope,
+    /// Parts under a rule that tests 3D bodies that hold nothing to test. A warning, one for the board.
+    UncheckedPart,
 }
 
 impl Kind {
     /// "error", or "warning" for findings that do not stop a board being made.
     pub fn severity(self) -> &'static str {
-        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope) { "warning" } else { "error" }
+        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope | Kind::UncheckedPart) { "warning" } else { "error" }
     }
 }
 
@@ -828,8 +830,14 @@ impl<'a> Ctx<'a> {
                         }
                         (Kind::Short, format!("{}: {{a}} and {{b}} on different nets touch", label(r, "")))
                     } else {
-                        // No clearance rule asks for more than `margin`. Altium lets copper come up to a bare hole of its own net.
-                        if d + SLACK >= margin as f64 || ia.net.is_some() && ia.net == ib.net {
+                        // Altium lets copper come up to a bare hole of its own net, and an area run over it. The
+                        // drill must not cut a track, nor part an area.
+                        let whole = || {
+                            let (hole, copper, of) = if oi.net.is_none() { (oi, oj, ib) } else { (oj, oi, ia) };
+                            d + SLACK >= 0.0 || !matches!(of.kind, ObjectKind::Track | ObjectKind::Arc) && !copper.geo.parted_by(&hole.geo)
+                        };
+                        // No clearance rule asks for more than `margin`.
+                        if d + SLACK >= margin as f64 || ia.net.is_some() && ia.net == ib.net && whole() {
                             continue;
                         }
                         let Some((r, gap)) = clearances.between(ia, ib) else { continue };

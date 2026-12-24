@@ -5,7 +5,7 @@
 //! part may stand in the hollow of another (an LED in its light pipe).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use cad_mesh::Mesh;
@@ -13,9 +13,11 @@ use cad_values::Vec3;
 use coppercraft_geom::{Point, Rect, pt};
 use coppercraft_model::pcb;
 
-use crate::bodies::Source;
 use crate::geo::Builder;
 use crate::{Models, board, bodies};
+
+/// Within this of a face of the board (mm) counts as on it: leads stand on their pads.
+const FACE: f64 = 1e-3;
 
 type Tri = [Vec3; 3];
 type Bounds = (Vec3, Vec3);
@@ -39,7 +41,7 @@ impl Piece {
 pub struct Exact<'a> {
     board: &'a pcb::Board,
     models: &'a dyn Models,
-    built: RefCell<HashMap<(usize, bool), Pieces>>,
+    built: RefCell<HashMap<(usize, SlabKind), Pieces>>,
 }
 
 impl<'a> Exact<'a> {
@@ -48,12 +50,21 @@ impl<'a> Exact<'a> {
     }
 
     fn pieces(&self, component: usize, kind: SlabKind) -> Pieces {
-        let boxed = kind == SlabKind::Box;
-        self.built.borrow_mut().entry((component, boxed)).or_insert_with(|| {
+        // A body is all there is to it, made up or not.
+        let kind = if kind == SlabKind::Body { SlabKind::MadeUp } else { kind };
+        self.built.borrow_mut().entry((component, kind)).or_insert_with(|| {
             let t = board::thickness(self.board);
             let c = &self.board.components[component];
-            let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
-            let pieces: Vec<Mesh> = if boxed { stand_in(c, &frame).into_iter().collect() } else { bodies::body(c, &frame, self.models).pieces.into_iter().map(|(_, m)| m).collect() };
+            let (top, under) = (t + board::COPPER, -board::COPPER);
+            let frame = bodies::Frame::new(c, top, under);
+            let mut pieces: Vec<Mesh> = if kind == SlabKind::Box { stand_in(c, &frame).into_iter().collect() } else { bodies::shapes(c, &frame, self.models).0 };
+            if kind == SlabKind::Leads {
+                let out = |z: f64| if c.placement.mirror { z >= top - FACE } else { z <= under + FACE };
+                for m in &mut pieces {
+                    let keep: HashSet<usize> = parts(m).into_iter().filter(|g| g.iter().any(|&i| out(m.positions[i].z))).flatten().collect();
+                    m.triangles.retain(|t| keep.contains(&(t[0] as usize)));
+                }
+            }
             Rc::new(pieces.iter().map(|m| Piece::new(m.triangles.iter().map(|t| t.map(|i| m.positions[i as usize])))).collect())
         }).clone()
     }
@@ -193,12 +204,15 @@ pub struct Slab {
 }
 
 /// Where the shape of a [`Slab`] comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlabKind {
-    /// A 3D body the part holds: a model or an extruded shape.
+    /// A 3D body the part holds: models or extruded shapes, none of them missing.
     Body,
-    /// Made up from the footprint, as the 3D view shows a part that holds none.
+    /// Made up from the footprint, as the 3D view shows a part that holds none, or only some of
+    /// the bodies a part holds.
     MadeUp,
+    /// What of a made-up body comes out on the side of the board away from the part: its leads.
+    Leads,
     /// Altium's stand-in for a part that holds none: the box round all its footprint draws, as
     /// high as its Height. Flat when it has no height. Only where the height is known.
     Box,
@@ -256,27 +270,25 @@ pub fn slabs(b: &pcb::Board, models: &dyn Models) -> Vec<Slab> {
     let mut out = vec![];
     for (i, c) in b.components.iter().enumerate() {
         let frame = bodies::Frame::new(c, top, under);
-        let body = bodies::body(c, &frame, models);
-        let held = !c.footprint.bodies.is_empty() && matches!(body.source, Source::Model(_) | Source::Generated { from: bodies::OUTLINES });
+        let (shapes, held) = bodies::shapes(c, &frame, models);
         let stand_in = stand_in(c, &frame);
         // Each connected part of the mesh (a moulded body, one lead) on its own, so the space
-        // between a through-hole part's leads under the board stays free. Within 1 um of a face
-        // counts as on it: leads stand on their pads.
-        let shown = body.pieces.iter().map(|(_, m)| (m, if held { SlabKind::Body } else { SlabKind::MadeUp }));
+        // between a through-hole part's leads under the board stays free.
+        let shown = shapes.iter().map(|m| (m, if held { SlabKind::Body } else { SlabKind::MadeUp }));
         for (m, kind) in shown.chain(stand_in.iter().map(|m| (m, SlabKind::Box))) {
             for group in parts(m) {
                 let (mut above, mut below) = (vec![], vec![]);
                 for v in group.iter().map(|&i| m.positions[i]) {
-                    if v.z >= top - 1e-3 {
+                    if v.z >= top - FACE {
                         above.push(v);
-                    } else if v.z <= under + 1e-3 {
+                    } else if v.z <= under + FACE {
                         below.push(v);
                     }
                 }
                 // A lead through the board has vertices only at its ends: each side still reaches
                 // the face it comes out of.
                 let spans = !above.is_empty() && !below.is_empty();
-                for (vs, face) in [(above, top), (below, under)] {
+                for (vs, face, far) in [(above, top, c.placement.mirror), (below, under, !c.placement.mirror)] {
                     if vs.len() < 3 {
                         continue;
                     }
@@ -285,7 +297,7 @@ pub fn slabs(b: &pcb::Board, models: &dyn Models) -> Vec<Slab> {
                     let (lo, hi) = vs.iter().fold(start, |(lo, hi), v| (lo.min(v.z), hi.max(v.z)));
                     let hull = hull(vs.iter().map(|v| pt(nm(v.x), nm(v.y))).collect());
                     if hull.len() >= 3 {
-                        out.push(Slab { component: i, designator: c.designator.clone(), hull, z: (nm(lo), nm(hi)), kind });
+                        out.push(Slab { component: i, designator: c.designator.clone(), hull, z: (nm(lo), nm(hi)), kind: if far && kind == SlabKind::MadeUp { SlabKind::Leads } else { kind } });
                     }
                 }
             }
@@ -451,8 +463,24 @@ mod tests {
         assert_eq!(kind(&["box.step", "box.step"]), SlabKind::Body);
         // Extruded shapes alone.
         assert_eq!(kind(&["", ""]), SlabKind::Body);
-        // One is missing, or is an extruded shape that is not drawn beside a model.
+        // An extruded shape beside a model, which the 3D view does not draw.
+        assert_eq!(kind(&["box.step", ""]), SlabKind::Body);
+        // One is missing.
         assert_eq!(kind(&["box.step", "missing.step"]), SlabKind::MadeUp);
-        assert_eq!(kind(&["box.step", ""]), SlabKind::MadeUp);
+    }
+
+    /// A plain extrusion beside a model, and an embedded model that cannot be read, are tested by
+    /// the outline and heights the file gives them.
+    #[test]
+    fn every_body_with_an_outline_is_part_of_the_shape() {
+        for unread in [None, Some(coppercraft_model::Id(7))] {
+            let mut c = part(0.0, None, vec![]);
+            let ring = |r: i64| [(-r, -r), (r, -r), (r, r), (-r, r)].map(|p| pt(p.0 * 1_000_000, p.1 * 1_000_000)).to_vec();
+            let small = pcb::Body { file: "box.step".into(), height: 1_000_000, ..pcb::Body::for_model(ring(1), None) };
+            c.footprint.bodies = vec![small, pcb::Body { height: 2_000_000, model: unread, ..pcb::Body::for_model(ring(9), None) }];
+            let b = pcb::Board { components: vec![c.into()], ..Default::default() };
+            let wide = slabs(&b, &OneBox).into_iter().map(|s| (s.hull.into_iter().collect::<Rect>().width(), s.kind)).max_by_key(|s| s.0);
+            assert_eq!(wide, Some((18_000_000, SlabKind::Body)), "{unread:?}");
+        }
     }
 }

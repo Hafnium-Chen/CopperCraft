@@ -127,6 +127,29 @@ impl Geo {
             None => self.rings.iter().zip(&self.ring_bounds).filter(|(ring, bounds)| bounds.contains(p) && ring_contains(ring, p)).count() % 2 == 1,
         }
     }
+
+    /// Whether drilling `hole` (a segment with a radius) parts this copper: going round the
+    /// hole's edge, the copper is met more than once. A plane round a hole, or one that ends on
+    /// it, stays in one piece; a neck across it does not.
+    pub fn parted_by(&self, hole: &Geo) -> bool {
+        const STEP: f64 = 20_000.0;
+        // Copper drawn along the edge is not in the hole.
+        let r = hole.r - crate::SLACK;
+        let Some(&(a, b)) = hole.segs.first() else { return false };
+        let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let (length, along) = (dx.hypot(dy), dy.atan2(dx));
+        let n = (std::f64::consts::PI * r / STEP).ceil().max(8.0) as usize;
+        let m = (length / STEP).ceil() as usize;
+        let mut edge = vec![];
+        for (from, to, turn) in [(b, a, along - std::f64::consts::FRAC_PI_2), (a, b, along + std::f64::consts::FRAC_PI_2)] {
+            let at = |c: (f64, f64), t: f64| pt((c.0 + r * t.cos()).round() as i64, (c.1 + r * t.sin()).round() as i64);
+            let (from, to) = ((from.x as f64, from.y as f64), (to.x as f64, to.y as f64));
+            edge.extend((0..=n).map(|i| at(from, turn + std::f64::consts::PI * i as f64 / n as f64)));
+            edge.extend((1..m).map(|i| i as f64 / m as f64).map(|f| at((from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f), turn + std::f64::consts::PI)));
+        }
+        let on: Vec<bool> = edge.into_iter().map(|p| self.filled_contains(p) || self.r > 0.0 && self.segs.iter().any(|&(a, b)| project(p, a, b).0 <= self.r)).collect();
+        (0..on.len()).filter(|&i| on[i] && !on[(i + 1) % on.len()]).count() > 1
+    }
 }
 
 /// The closest pair of points between edges `segs` and `other` (within `other_core`), as the

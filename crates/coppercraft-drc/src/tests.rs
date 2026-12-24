@@ -448,4 +448,10 @@ fn a_bare_hole_is_still_on_its_pads_net() {
         b.items = vec![hole.clone().into(), track(2, n(0), (-2.0, y), (2.0, y), 0.2).into()];
         assert_eq!(clearance(&b), cut, "{y}: {:?}", run(&b));
     }
+    // An area round the hole or ending on it stays whole; a neck across it is parted.
+    for (from, to, cut) in [((-3.0, -3.0), (3.0, 3.0), 0), ((-3.0, -3.0), (0.2, 3.0), 0), ((-3.0, -0.2), (3.0, 0.2), 1)] {
+        let area = pcb::Kind::Fill { layer: Layer::Copper(0), a: pt(mm(from.0), mm(from.1)), b: pt(mm(to.0), mm(to.1)), angle: 0.0 };
+        b.items = vec![hole.clone().into(), pcb::Item { id: Id(2), origin: None, net: n(0), kind: area }.into()];
+        assert_eq!(clearance(&b), cut, "{from:?} {to:?}: {:?}", run(&b));
+    }
 }

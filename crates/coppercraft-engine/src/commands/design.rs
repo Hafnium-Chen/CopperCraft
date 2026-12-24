@@ -672,11 +672,17 @@ pub(crate) fn drc(p: &coppercraft_model::Project, b: &coppercraft_model::pcb::Bo
     let kind = |k| match k {
         SlabKind::Body => BodyKind::Body,
         SlabKind::MadeUp => BodyKind::MadeUp,
+        SlabKind::Leads => BodyKind::Leads,
         SlabKind::Box => BodyKind::Box,
     };
     let bodies: Vec<BodyShape> = slabs(b, &models).into_iter().map(|x| BodyShape { component: x.component, hull: x.hull, z: x.z, kind: kind(x.kind) }).collect();
     let exact = Exact::new(b, &models);
-    let which = |s: &BodyShape| (s.component, if s.kind == BodyKind::Box { SlabKind::Box } else { SlabKind::Body });
+    let which = |(c, k): (usize, BodyKind)| (c, match k {
+        BodyKind::Body => SlabKind::Body,
+        BodyKind::MadeUp => SlabKind::MadeUp,
+        BodyKind::Leads => SlabKind::Leads,
+        BodyKind::Box => SlabKind::Box,
+    });
     coppercraft_drc::body_clearance(b, &bodies, &|i, j, reach, up| exact.distance(which(i), which(j), reach, up), &mut found);
     super::drc_waive::split(b, found)
 }

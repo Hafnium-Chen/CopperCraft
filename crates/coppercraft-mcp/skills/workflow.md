@@ -410,7 +410,9 @@ A project imported by an older version keeps the pin's own name: import it again
     models where a part has one, touch: also a through-hole part's leads under the board against a bottom part;
     ComponentClearance rule, default gap 0, vertical gap 0; a negative gap turns it off. On an imported Altium board whose
     rule has `COLLISIONCHECKMODE` 3, two parts that each have a 3D body or a `ComponentHeight` parameter are judged by those
-    alone, not by their courtyards: a part with no body and height 0, such as a fiducial, is never reported there),
+    alone, and by the leads under a through-hole part with no body, not by their courtyards. A part with no body and
+    height 0, such as a fiducial, or with its body placed away from it, cannot be judged there: one `unchecked_part`
+    warning lists them all, so look at those parts yourself),
     `silk_to_solder_mask` (silkscreen, text included, on a mask opening; SilkToSolderMaskClearance rule), `keep_out`,
     `silk_to_silk` (silk of two parts, or free text, too close; SilkToSilkClearance), `mask_sliver` (a mask web between
     openings thinner than MinimumSolderMaskSliver, starter 0.05 mm), `hole_to_hole` (drills closer than

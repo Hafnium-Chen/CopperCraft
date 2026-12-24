@@ -44,6 +44,17 @@ impl Path<'_> {
         }
     }
 
+    /// The spot on the path beside `c`, square to it.
+    fn beside(&self, c: Point) -> Option<Point> {
+        let (t, _) = self.along(c)?;
+        let from = |o: Point, d: Point, f: f64| pt(o.x + (d.x as f64 * f).round() as Coord, o.y + (d.y as f64 * f).round() as Coord);
+        match self.kind {
+            pcb::Kind::Track { a, b, .. } => Some(from(*a, *b - *a, t / self.len)),
+            pcb::Kind::Arc { arc, .. } if c != arc.centre => Some(from(arc.centre, c - arc.centre, arc.radius as f64 / c.distance(arc.centre))),
+            _ => None,
+        }
+    }
+
     /// Where a straight path leaves the circle around `c`, once: its other end is inside.
     fn leaves(&self, c: Point, radius: f64) -> Option<Point> {
         let pcb::Kind::Track { a, b, .. } = self.kind else { return None };
@@ -64,6 +75,8 @@ struct Net<'a> {
     paths: Vec<Path<'a>>,
     /// Joins of known length: up a via or plated pad, and across a pad.
     links: Vec<(usize, usize, f64)>,
+    /// Joins of a pad to copper that only overlaps it.
+    laps: Vec<(usize, usize, f64)>,
     /// One node for each pad.
     pads: Vec<usize>,
 }
@@ -117,25 +130,38 @@ impl<'a> Net<'a> {
 
     /// A pad, with everything that ends on it joined straight to its centre.
     fn pad(&mut self, p: &Pad, place: Place, copper: &Copper, heights: &[f64]) {
-        let at = place.p(p.at);
-        let (long, short) = (p.size.x.max(p.size.y) as f64 / 2.0, p.size.x.min(p.size.y) as f64 / 2.0);
-        let mut on: Vec<usize> = copper.pad(p, place).filter(|o| o.here).map(|o| o.at).collect();
-        on.sort_unstable();
+        let (at, angle) = (place.p(p.at), place.angle(p.angle));
+        let mut on: Vec<_> = copper.pad(p, place).filter(|o| o.here).map(|o| (o.at, o.size, pad_geo(at, angle, o.shape, o.size))).collect();
+        on.sort_unstable_by_key(|o| o.0);
         let others = self.nodes.len();
-        let mine = self.barrel(at, on.into_iter(), 0.0, heights);
+        let mine = self.barrel(at, on.iter().map(|o| o.0), 0.0, heights);
         self.pads.extend(mine.first());
-        for m in mine {
-            let layer = self.nodes[m].layer;
+        for (m, (layer, size, geo)) in mine.into_iter().zip(on) {
+            let Some(geo) = geo else { continue };
+            // How far a spot is from the pad's copper, when that is within `reach`.
+            let off = |q: Point, reach: f64| geo.bbox.inflate(reach.ceil() as Coord).contains(q).then(|| distance(&Geo::capsule(q, q, 0), &geo).0).filter(|d| *d <= reach);
             for k in 0..others {
-                let d = self.nodes[k].at.distance(at);
-                if self.nodes[k].layer == layer && d <= long {
-                    self.links.push((m, k, d));
+                let n = &self.nodes[k];
+                if n.layer == layer && let Some(d) = off(n.at, n.reach.max(MEET)) {
+                    let to = if d <= MEET { &mut self.links } else { &mut self.laps };
+                    to.push((m, k, n.at.distance(at)));
                 }
             }
+            let short = size.x.min(size.y) as f64 / 2.0;
             for k in 0..self.paths.len() {
-                if self.nodes[self.paths[k].ends.0].layer == layer && let Some(edge) = self.paths[k].leaves(at, short) {
-                    let e = self.node(edge, layer, 0.0);
-                    self.links.push((m, e, edge.distance(at)));
+                let p = &self.paths[k];
+                if self.nodes[p.ends.0].layer != layer {
+                    continue;
+                }
+                // A track that crosses the pad at a slant can miss it square to its centre.
+                let slant = || match p.kind {
+                    pcb::Kind::Track { a, b, .. } if Rect::new(*a, *b).intersects(&geo.bbox) => Some(distance(&Geo::capsule(*a, *b, 0), &geo)).filter(|(d, _)| *d <= 0.0).map(|(_, q)| q),
+                    _ => None,
+                };
+                let across = p.beside(at).filter(|q| off(*q, MEET).is_some()).or_else(slant);
+                for q in [p.leaves(at, short), across].into_iter().flatten() {
+                    let e = self.node(q, layer, 0.0);
+                    self.links.push((m, e, q.distance(at)));
                 }
             }
         }
@@ -151,6 +177,9 @@ impl<'a> Net<'a> {
         };
         let joined = |a: usize, b: usize, d: f64, reach: f64| d <= MEET || d <= reach && pieces.is_some_and(|p| p[a] != p[b]);
         for &(a, b, d) in &self.links {
+            join(a, b, d);
+        }
+        for &(a, b, d) in self.laps.iter().filter(|l| pieces.is_some_and(|p| p[l.0] != p[l.1])) {
             join(a, b, d);
         }
         // The nodes from `lo` to `hi` across.
