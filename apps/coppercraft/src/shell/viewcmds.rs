@@ -66,7 +66,6 @@ struct View {
     grid_win: bool,
     snap_win: bool,
     grid_text: String,
-    options: bool,
 }
 
 static VIEW: LazyLock<Mutex<View>> = LazyLock::new(Default::default);
@@ -233,7 +232,7 @@ impl Shell {
                     self.engine("project.add_existing_to_project", json!({"path": path}));
                 }
             }
-            "project.project_options" | "sch.tools.net_identifier_scope" => vw().options = true,
+            "project.project_options" | "sch.tools.net_identifier_scope" => self.project_options_open(None),
             "project.version_control.diff" => self.compare_start("HEAD"),
             "project.version_control.revert" => {
                 if self.session.path.is_none() {
@@ -434,11 +433,7 @@ impl Shell {
             let on = ctx.input(|i| i.viewport().fullscreen).unwrap_or(false);
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
         }
-        let (grid_win, options) = {
-            let v = vw();
-            (v.grid_win, v.options)
-        };
-        if grid_win {
+        if vw().grid_win {
             self.vw_grid_window(ctx);
         }
         if vw().snap_win {
@@ -449,9 +444,6 @@ impl Shell {
                 Part::Status => {}
             });
             vw().snap_win &= !shown.close && !close;
-        }
-        if options {
-            self.vw_options_window(ctx);
         }
         self.confirm_window(ctx);
     }
@@ -501,58 +493,6 @@ impl Shell {
         }
         let mut v = vw();
         (v.grid_win, v.grid_text) = (!shown.close && !close, text);
-    }
-
-    fn vw_options_window(&mut self, ctx: &egui::Context) {
-        let mut close = false;
-        let mut scope_pick: Option<&'static str> = None;
-        let mut erc = vec![];
-        let s = &self.session;
-        let p = &s.project;
-        let scope = coppercraft_model::param(&p.params, "NetIdentifierScope").unwrap_or("Automatic").to_string();
-        let shown = Popup { id: "project_options", title: "Project Options", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
-            Part::Body => {
-                if super::erc_tabs::show(ui, &p.params, &mut erc) {
-                    return;
-                }
-                egui::Grid::new("vw_options").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                    let mut row = |k: &str, v: String| {
-                        ui.label(k);
-                        ui.label(v);
-                        ui.end_row();
-                    };
-                    row("Name", p.name.clone());
-                    row("File", s.path.as_ref().map_or("not saved yet".into(), |f| f.display().to_string()));
-                    row("Schematic sheets", p.sheets.len().to_string());
-                    row("Boards", p.boards.len().to_string());
-                    row("Variants", p.variants.len().to_string());
-                    row("Output folder", s.path.as_ref().map_or("-".into(), |f| prefs::output_dir(f).display().to_string()));
-                    row("Unsaved changes", if s.dirty { "yes" } else { "no" }.into());
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Net Identifier Scope");
-                    egui::ComboBox::from_id_salt("net_scope").selected_text(&scope).show_ui(ui, |ui| {
-                        for o in ["Automatic", "Flat", "Hierarchical", "Strict Hierarchical", "Global"] {
-                            if ui.selectable_label(scope == o, o).clicked() {
-                                scope_pick = Some(o);
-                            }
-                        }
-                    });
-                });
-                ui.label(egui::RichText::new("Parameters, variants and outputs are edited in Properties, Project > Variants and Output Jobs.").small());
-            }
-            Part::Buttons => {
-                close = button(ui, "Close").clicked();
-            }
-            Part::Status => {}
-        });
-        vw().options = !shown.close && !close;
-        for (command, params) in erc {
-            self.engine(command, params);
-        }
-        if let Some(o) = scope_pick.filter(|o| *o != scope) {
-            self.engine("sch.set_net_scope", json!({"scope": o}));
-        }
     }
 }
 

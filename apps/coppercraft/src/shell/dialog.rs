@@ -395,7 +395,7 @@ impl Popup<'_> {
     }
 }
 
-fn frame() -> egui::Frame {
+pub fn frame() -> egui::Frame {
     let t = solidcraft_theme::Tokens::get();
     egui::Frame::NONE.fill(t.dialog_bg).stroke(egui::Stroke::new(1.0, t.dialog_border)).corner_radius(10).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(80) })
 }

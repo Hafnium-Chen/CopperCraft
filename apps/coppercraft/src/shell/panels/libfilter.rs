@@ -87,6 +87,7 @@ impl Shell {
     /// have changed a part without changing how many there are.
     pub(in crate::shell) fn pn_library_changed(&mut self) {
         (self.pn.lib_hits, self.pn.lib_dups, self.pn.lib_params) = (None, None, None);
+        self.sheet_marks.stale();
     }
 }
 

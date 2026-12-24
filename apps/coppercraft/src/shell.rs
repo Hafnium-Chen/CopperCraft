@@ -5,7 +5,8 @@
 mod accel;
 mod agents;
 mod annotation;
-mod erc_tabs;
+mod project_options;
+mod sheet_marks;
 mod component_links;
 mod component_mgmt;
 mod stack_doc;
@@ -323,6 +324,10 @@ pub struct Shell {
     cross: cross::Cross,
     /// What the selected blanket covers (shell/cover.rs).
     cover: cover::Cover,
+    /// What the electrical check finds, marked on the sheet as you edit (shell/sheet_marks.rs).
+    sheet_marks: sheet_marks::State,
+    /// Project > Project Options while it is open (shell/project_options.rs).
+    project_options: Option<project_options::Draft>,
     /// Area tool settings and the Polygon Pour Manager (shell/areas.rs).
     areas: areas::Areas,
     /// Paste Special and Paste Array on boards (shell/boardpaste.rs).
@@ -423,6 +428,8 @@ impl Shell {
             findbox: Default::default(),
             cross: Default::default(),
             cover: Default::default(),
+            sheet_marks: Default::default(),
+            project_options: None,
             areas: Default::default(),
             bpaste: Default::default(),
             page: page_setup::PageSetup::remembered(),
@@ -1050,6 +1057,8 @@ impl Shell {
             let si = self.docs.get(self.active).map_or(0, |d| d.index);
             view::port_xrefs(&p, &xf, &self.session.project, si);
             self.cross_draw_sheet(&p, &xf, si);
+            let pointer = resp.hover_pos().filter(|_| !over_panel && self.tool == tools::Tool::Select && !self.opts.paused);
+            self.sheet_marks_draw(&p, &xf, si, Some(pointer));
         }
         if let Some(d) = self.docs.get(self.active) {
             self.variant_marks(&p, &xf, kind, d.index);
@@ -1402,6 +1411,8 @@ impl eframe::App for Shell {
         self.replace_window(&ctx);
         self.fpm_window(&ctx);
         self.view_windows(&ctx);
+        self.project_options_window(&ctx);
+        self.sheet_marks_poll();
         self.windows_show(&ctx);
         self.finish_key_save(&ctx);
     }

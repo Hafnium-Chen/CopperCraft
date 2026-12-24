@@ -221,6 +221,7 @@ impl Shell {
                 view::sheet_glow(&p, &xf, &pane.sheet, sheet, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
                 view::port_xrefs(&p, &xf, project, index);
                 self.cross_draw_sheet(&p, &xf, index);
+                self.sheet_marks_draw(&p, &xf, index, None);
             }
             DocKind::Pcb if design => {
                 let Some(board) = project.boards.get(index) else { return };

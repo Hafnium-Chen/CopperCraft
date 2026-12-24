@@ -256,7 +256,7 @@ fn add_menu(ui: &mut Ui, todo: &mut Option<Do>) {
 
 /// Altium's right-click menu of a project.
 fn project_menu(ui: &mut Ui, todo: &mut Option<Do>) {
-    entry(ui, "Compile PCB Project", "", "project.compile_pcb_project", todo);
+    entry(ui, "Validate PCB Project", "", "project.compile_pcb_project", todo);
     ui.menu_button("Add New to Project", |ui| new_menu(ui, todo));
     entry(ui, "Add Existing to Project...", "A sheet, a board or a .cclib library from disk", "project.add_existing_to_project", todo);
     entry(ui, "Save Project", "", "app.save_project", todo);

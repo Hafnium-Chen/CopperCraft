@@ -13,8 +13,22 @@ use egui::{Color32, Pos2, Stroke, pos2, vec2};
 use std::collections::HashMap;
 use serde_json::json;
 
+/// The end of the pin ERC calls `R1.2`, when it is a pin of `c`.
+pub(super) fn pin_end(c: &sch::Component, pin: &str) -> Option<Point> {
+    let number = pin.strip_prefix(c.designator.as_str())?.strip_prefix('.')?.rsplit('.').next()?;
+    let pin = c.symbol.pins.iter().find(|p| p.number == number && (p.part == 0 || p.part == c.part))?;
+    Some(c.placement.apply(pin.hot()))
+}
+
+/// The kind of `violation` when a No ERC marker can waive it where [`erc_target`] says. A marker only
+/// takes effect on the pin or edge ERC names, not on a guessed centre.
+pub(super) fn waivable(violation: &serde_json::Value) -> Option<&str> {
+    let exact = violation["at"]["x"].is_i64() || violation["items"].as_array().into_iter().flatten().any(|r| r["pin"].is_string());
+    violation["kind"].as_str().filter(|k| exact && NO_ERC_RULES.iter().any(|(rule, _)| rule == k))
+}
+
 /// A point from ERC itself, or the first referenced pin or object's location.
-fn erc_target(project: &Project, violation: &serde_json::Value) -> Option<(Id, Point)> {
+pub(super) fn erc_target(project: &Project, violation: &serde_json::Value) -> Option<(Id, Point)> {
     let exact = violation["at"]["x"].as_i64().zip(violation["at"]["y"].as_i64())
         .map(|(x, y)| Point { x, y });
     violation["items"].as_array()?.iter().find_map(|r| {
@@ -24,11 +38,10 @@ fn erc_target(project: &Project, violation: &serde_json::Value) -> Option<(Id, P
         }
         let id = Id(r["id"].as_u64()?);
         let item = sheet.items.iter().find(|i| i.id == id)?;
-        if let (sch::Kind::Component(c), Some(pin)) = (&item.kind, r["pin"].as_str())
-            && let Some(number) = pin.strip_prefix(c.designator.as_str()).and_then(|s| s.strip_prefix('.')).map(|s| s.rsplit('.').next().unwrap_or(s))
-            && let Some(pin) = c.symbol.pins.iter().find(|p| p.number == number && (p.part == 0 || p.part == c.part))
+        if let sch::Kind::Component(c) = &item.kind
+            && let Some(at) = r["pin"].as_str().and_then(|pin| pin_end(c, pin))
         {
-            return Some((sheet.id, c.placement.apply(pin.hot())));
+            return Some((sheet.id, at));
         }
         let bounds = view::sheet_item_box(item);
         (!bounds.is_empty()).then(|| (sheet.id, bounds.centre()))
@@ -249,7 +262,7 @@ impl Shell {
     }
 
     /// Fix text from the engine with command ids turned into menu paths (or titles).
-    fn for_people(&self, text: &str) -> String {
+    pub(super) fn for_people(&self, text: &str) -> String {
         super::summary::for_people(text, |id| {
             let menu = super::summary::menu_id(id);
             let path = super::guide::menu_path(&self.ui.pcb_menus, menu).or_else(|| super::guide::menu_path(&self.ui.sch_menus, menu));
@@ -332,11 +345,9 @@ impl Shell {
             m.source = "Electrical Rules Check".into();
             m.sch = target;
             m.suppressed = suppressed;
-            // A marker only takes effect on the pin or edge ERC names, not on a guessed centre.
             let pin = x["items"].as_array().into_iter().flatten().find_map(|r| r["pin"].as_str());
-            let exact = x["at"]["x"].is_i64() || pin.is_some();
             let place = || pin.map_or_else(|| x["objects"][0].as_str().unwrap_or("this place").to_string(), |p| format!("pin {p}"));
-            m.waive = x["kind"].as_str().filter(|k| exact && !suppressed && NO_ERC_RULES.iter().any(|(rule, _)| rule == k)).map(|k| (k.to_string(), place()));
+            m.waive = waivable(x).filter(|_| !suppressed).map(|k| (k.to_string(), place()));
         }
         if list.is_empty() {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();

@@ -209,7 +209,7 @@ View
   Clear Highlights                              view.clear_highlights
 Project
   Compile Document                              project.compile_document
-  Compile PCB Project                           project.compile_pcb_project
+  Validate PCB Project                          project.compile_pcb_project
   Add New to Project
     Schematic                                   project.add_new_to_project.schematic
     PCB                                         project.add_new_to_project.pcb
