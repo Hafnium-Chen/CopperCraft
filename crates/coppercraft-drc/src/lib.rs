@@ -819,11 +819,6 @@ impl<'a> Ctx<'a> {
                     }
                     let both = oi.net.is_some() && oj.net.is_some();
                     let (ia, ib) = (&self.infos[oi.info], &self.infos[oj.info]);
-                    // A hole that is not plated joins nothing, but it is still its pad's: Altium lets the
-                    // copper of that net come up to it.
-                    if !both && ia.net.is_some() && ia.net == ib.net {
-                        continue;
-                    }
                     let (kind, message) = if both && d <= TOUCH {
                         let Some(r) = applicable(self.rules, &RuleKind::ShortCircuit, ia, Some(ib)) else { continue };
                         if matches!(r.values(), RuleValues::ShortCircuit(sc) if sc.allowed == Some(true)) {
@@ -831,8 +826,8 @@ impl<'a> Ctx<'a> {
                         }
                         (Kind::Short, format!("{}: {{a}} and {{b}} on different nets touch", label(r, "")))
                     } else {
-                        // No clearance rule asks for more than `margin`.
-                        if d + SLACK >= margin as f64 {
+                        // No clearance rule asks for more than `margin`. Altium lets copper come up to a bare hole of its own net.
+                        if d + SLACK >= margin as f64 || ia.net.is_some() && ia.net == ib.net {
                             continue;
                         }
                         let Some((r, gap)) = clearances.between(ia, ib) else { continue };
