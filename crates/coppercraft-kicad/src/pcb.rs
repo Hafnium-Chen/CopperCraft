@@ -6,9 +6,10 @@ use crate::slit::bridged;
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
 use crate::models::Written;
+use coppercraft_model::expansion::Expansions;
 use coppercraft_model::param;
 use coppercraft_model::pcb::{
-    Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind,
+    Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via,
 };
 use std::collections::HashMap;
 
@@ -67,16 +68,29 @@ impl Nets<'_> {
     }
 }
 
+/// The kind of pad and the layers it is on: its copper, the mask openings on the sides it is not
+/// tented on, and paste for one without a hole. A pad on any other layer is a shape drawn there.
 fn pad_layers(lm: &LayerMap, pad: &Pad, flip: bool) -> (&'static str, Vec<String>) {
+    let covered = |side: usize| pad.expansion.tented.on(side, flip);
     let through = pad.hole.is_some() || pad.layer == Layer::MultiLayer;
     if through {
         let kind = if pad.hole.as_ref().is_some_and(|h| !h.plated) { "np_thru_hole" } else { "thru_hole" };
-        (kind, vec!["*.Cu".into(), "*.Mask".into()])
+        let mask = match (covered(0), covered(1)) {
+            (false, false) => Some("*.Mask"),
+            (false, true) => Some("F.Mask"),
+            (true, false) => Some("B.Mask"),
+            (true, true) => None,
+        };
+        (kind, ["*.Cu"].into_iter().chain(mask).map(String::from).collect())
     } else {
-        let cu = lm.name(pad.layer, flip);
-        let back = cu.starts_with("B.");
-        let (mask, paste) = if back { ("B.Mask", "B.Paste") } else { ("F.Mask", "F.Paste") };
-        ("smd", vec![cu, mask.into(), paste.into()])
+        let on = lm.name(pad.layer, flip);
+        let (side, mask, paste) = match on.as_str() {
+            "F.Cu" => (0, "F.Mask", "F.Paste"),
+            "B.Cu" => (1, "B.Mask", "B.Paste"),
+            _ => return ("smd", vec![on]),
+        };
+        let mask = (!covered(side)).then(|| mask.into());
+        ("smd", [on].into_iter().chain(mask).chain([paste.into()]).collect())
     }
 }
 
@@ -388,6 +402,26 @@ fn component_node(
         .child(node("embedded_fonts").atom("no"))
 }
 
+/// The sides a via is open on. KiCad covers a via that does not say, as we do.
+fn via_tenting(v: &Via) -> Option<Node> {
+    let side = |name: &str, open: bool| node(name).atom(if open { "no" } else { "yes" });
+    (!v.mask.open.is_none()).then(|| node("tenting").child(side("front", v.mask.open.top)).child(side("back", v.mask.open.bottom)))
+}
+
+/// KiCad opens the mask over every via by the board's own expansion: a warning for the open vias
+/// of `b` that have another.
+fn via_openings(b: &Board) -> Option<String> {
+    let (wide, expansions) = (wide_expansions(b).mask.unwrap_or(0), Expansions::of(b));
+    let mut other = b.items.iter().filter_map(|it| match &it.kind {
+        Kind::Via(v) if !v.mask.open.is_none() && expansions.of_item(it, None).mask.unwrap_or(0) != wide => Some(v.at),
+        _ => None,
+    });
+    let first = other.next()?;
+    let (n, at) = (1 + other.count(), format!("{}, {} mm", mm(first.x), mm(first.y)));
+    let which = if n == 1 { format!("the via at {at} has") } else { format!("{n} vias (the first at {at}) have") };
+    Some(format!("{which} a solder mask expansion other than the board's, which KiCad cannot keep: it opens the mask {} mm past every open via; change it for the whole board in KiCad's Board Setup, or cover the vias", mm(wide)))
+}
+
 /// What `board_file` cannot write of `b`'s copper and mask: one warning per kind, naming the parts.
 pub fn unwritten(b: &Board) -> Vec<String> {
     const KINDS: [&str; 3] = [
@@ -417,7 +451,7 @@ pub fn unwritten(b: &Board) -> Vec<String> {
             note(0, &format!("H{}", i + 1));
         }
     }
-    KINDS.iter().zip(named).filter(|(_, n)| !n.is_empty()).map(|(what, n)| format!("{}: {what}", n.join(", "))).collect()
+    KINDS.iter().zip(named).filter(|(_, n)| !n.is_empty()).map(|(what, n)| format!("{}: {what}", n.join(", "))).chain(via_openings(b)).collect()
 }
 
 fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, ps: &coppercraft_pour::Settings, seed: &str) -> Node {
@@ -680,6 +714,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
                         .child(node("size").num(mm(v.diameter)))
                         .child(node("drill").num(mm(v.hole)))
                         .child(if through { node("layers").str("F.Cu").str("B.Cu") } else { node("layers").str(&a).str(&z) })
+                        .children(via_tenting(v))
                         .children(removed_pads(&lm, b, it.id, None))
                         .child(node("net").int(net))
                         .child(node("uuid").str(&uuid(&s))),
