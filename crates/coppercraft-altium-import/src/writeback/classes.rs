@@ -6,7 +6,8 @@ use super::nets::{members, set_members};
 use super::setup::set_text;
 use super::{Report, letters};
 use coppercraft_altium::pcb::{PcbDoc, PropRecord};
-use coppercraft_model::pcb::Board;
+use coppercraft_model::{Id, Origin};
+use coppercraft_model::pcb::{Board, Kind};
 
 /// Altium's KIND of a net class and of a component class.
 pub(crate) const NET: u8 = 0;
@@ -109,12 +110,32 @@ pub(super) fn sync(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &st
         sync_kind(doc, COMPONENT, &parts(board), &parts(reference), file, report);
     }
     // Nothing deletes these here, so a board with none was imported before they were read.
-    if !board.pad_classes.is_empty() {
-        sync_kind(doc, PAD, &pads(board), &pads(reference), file, report);
-    }
-    if !board.polygon_classes.is_empty() {
-        sync_kind(doc, POLYGON, &polygons(board), &polygons(reference), file, report);
-    }
+    let none = |b: &Board| (b.pad_classes.is_empty(), b.polygon_classes.is_empty());
+    let (had, have) = (none(reference), none(board));
+    let read = (!had.0 && have.0 || !had.1 && have.1).then(|| followed(board, reference, file));
+    let of = |unread: bool| read.as_ref().filter(|_| unread).unwrap_or(board);
+    sync_kind(doc, PAD, &pads(of(have.0)), &pads(reference), file, report);
+    sync_kind(doc, POLYGON, &polygons(of(have.1)), &polygons(reference), file, report);
+}
+
+/// `board` with the pad and polygon classes of its file, as `reference` has them, their members
+/// under the names used here. Parts and pours are matched by the record they came from.
+fn followed(board: &Board, reference: &Board, file: &str) -> Board {
+    let by_record = |b: &Board| {
+        let mut b = b.clone();
+        let mut new = u64::MAX;
+        let mut id = |o: &Option<Origin>| {
+            o.as_ref().filter(|o| o.file == file).map_or_else(|| { new -= 1; Id(new) }, |o| Id(o.index.into()))
+        };
+        b.components.iter_mut().for_each(|c| c.id = id(&c.origin));
+        b.items.iter_mut().chain(&mut b.shelved).filter(|i| matches!(i.kind, Kind::Pour(_))).for_each(|i| i.id = id(&i.origin));
+        b
+    };
+    let (mut now, was) = (by_record(board), by_record(reference));
+    (now.pad_classes, now.polygon_classes) = (was.pad_classes.clone(), was.polygon_classes.clone());
+    now.follow_components(&was);
+    now.follow_polygons(&was);
+    now
 }
 
 /// Whether the file has a component class this board cannot have read: the board was imported

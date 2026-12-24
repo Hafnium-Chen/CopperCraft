@@ -169,7 +169,8 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
 #[cfg(test)]
 mod tests {
     use crate::Session;
-    use coppercraft_model::pcb::Kind;
+    use coppercraft_model::pcb::{Board, Kind, PadClass, PairClass, PolygonClass};
+    use coppercraft_model::rules::{Rule, RuleKind};
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
 
@@ -332,14 +333,18 @@ mod tests {
         assert_eq!((at(&s, "R1"), at(&s, "R2"), at(&s, "R3")), ((10, 20), (25, 10), (35, 10)));
     }
 
-    /// A design imported before pad, polygon and pair classes were read has none, while the files
-    /// read now give some: that is no change on either side. Loading a real change brings them in,
-    /// their members under the names used here.
-    #[test]
-    fn classes_an_older_import_did_not_read_are_no_change() {
-        use coppercraft_model::pcb::{Board, PadClass, PairClass, PolygonClass};
-        let b = Bench::new("classes");
-        let names = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    type Classes = (Vec<PadClass>, Vec<PolygonClass>, Vec<PairClass>);
+
+    fn classes(b: &Board) -> Classes {
+        (b.pad_classes.clone(), b.polygon_classes.clone(), b.pair_classes.clone())
+    }
+
+    /// Give Altium's files a pour, a pad, a polygon and a pair class, and a rule for each class.
+    fn in_classes(b: &Bench) {
         b.in_altium(|s| {
             s.run("pcb.pour.add", json!({"board": 0, "layer": "top", "points": [["5mm", "5mm"], ["55mm", "5mm"], ["55mm", "35mm"], ["5mm", "35mm"]]})).unwrap();
             let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, Kind::Pour(_))).unwrap().id;
@@ -348,17 +353,65 @@ mod tests {
             b.pad_classes = vec![PadClass { name: "Hot".into(), pads: names(&["R1-1", "R2-1"]) }];
             b.polygon_classes = vec![PolygonClass { name: "ToEdge".into(), polygons: names(&["rim"]) }];
             b.pair_classes = vec![PairClass { name: "USB".into(), pairs: names(&["D"]) }];
+            for (n, scope) in SCOPES.into_iter().enumerate() {
+                let mut r = Rule::new(RuleKind::Clearance, scope, n as i64 + 1);
+                r.set_scope1(scope);
+                b.rules.push(r);
+            }
             // Written as new files: pair classes do not go into a file that is there.
             s.project.altium = None;
         });
-        let classes = |b: &Board| (b.pad_classes.clone(), b.polygon_classes.clone(), b.pair_classes.clone());
-        let old = || {
-            let mut s = b.open();
-            let b = &mut *s.project.boards[0];
-            assert!(!b.pad_classes.is_empty() && !b.polygon_classes.is_empty() && !b.pair_classes.is_empty());
-            (b.pad_classes, b.polygon_classes, b.pair_classes) = (vec![], vec![], vec![]);
-            s
+    }
+
+    const SCOPES: [&str; 3] = ["InPadClass('Hot')", "InPolygonClass('ToEdge')", "InDifferentialPairClass('USB')"];
+
+    /// The design as an import from before those classes were read has it.
+    fn older(b: &Bench) -> Session {
+        let mut s = b.open();
+        let b = &mut *s.project.boards[0];
+        assert!(!b.pad_classes.is_empty() && !b.polygon_classes.is_empty() && !b.pair_classes.is_empty());
+        (b.pad_classes, b.polygon_classes, b.pair_classes) = Default::default();
+        s
+    }
+
+    /// Exported over Altium's files with no reload first, it leaves the classes in them, their
+    /// members under the names used here, and the rules for them.
+    #[test]
+    fn classes_an_older_import_did_not_read_stay_in_the_files() {
+        let b = Bench::new("classes-out");
+        in_classes(&b);
+        let exported = |s: &mut Session, name: &str| {
+            let out = b.root.join(name);
+            s.run("export.altium", json!({"dir": out})).unwrap();
+            let mut back = crate::session();
+            back.run("project.import_altium", json!({"path": out.join("L.PrjPcb")})).unwrap();
+            let b = &back.project.boards[0];
+            for scope in SCOPES {
+                assert!(b.rules.iter().any(|r| r.get("SCOPE1EXPRESSION").as_deref() == Some(scope)), "{scope} is gone");
+            }
+            classes(b)
         };
+        let was = classes(&b.open().project.boards[0]);
+        let mut s = older(&b);
+        assert_eq!(exported(&mut s, "same"), was);
+        assert!(same_files(&b.root.join("same"), &b.root.join("altium")));
+        place(&mut s, "R2", "25mm", "10mm");
+        assert_eq!(exported(&mut s, "moved"), was);
+        s.run("pcb.component.set", json!({"board": 0, "designator": "R1", "new_designator": "R9"})).unwrap();
+        let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, Kind::Pour(_))).unwrap().id;
+        s.run("pcb.pour.set", json!({"board": 0, "id": id, "name": "edge"})).unwrap();
+        let (pads, polygons, pairs) = exported(&mut s, "renamed");
+        assert_eq!((&pads[0].pads, &polygons[0].polygons, pairs), (&names(&["R9-1", "R2-1"]), &names(&["edge"]), was.2));
+    }
+
+    /// A design imported before pad, polygon and pair classes were read has none, while the files
+    /// read now give some: that is no change on either side. Loading a real change brings them in,
+    /// their members under the names used here.
+    #[test]
+    fn classes_an_older_import_did_not_read_are_no_change() {
+        let b = Bench::new("classes");
+        in_classes(&b);
+        let old = || older(&b);
         let (mut plain, mut renamed, mut fresh) = (old(), old(), b.open());
         renamed.run("pcb.component.set", json!({"board": 0, "designator": "R1", "new_designator": "R9"})).unwrap();
         let was = classes(&fresh.project.boards[0]);
