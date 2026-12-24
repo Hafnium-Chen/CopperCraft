@@ -597,8 +597,8 @@ impl Shell {
         let mut export = false;
         let mut export_xlsx = false;
         if self.pn.bom_cols.is_empty() {
-            self.pn.bom_cols = ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"].map(String::from).to_vec();
-            self.pn.bom_group_by = ["Comment", "Footprint", "MPN"].map(String::from).to_vec();
+            self.pn.bom_cols = coppercraft_outjob::BomSettings::altium_columns();
+            self.pn.bom_group_by = coppercraft_outjob::BomSettings::default_group_by();
         }
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.pn.bom_pnp, false, "Bill of Materials");
@@ -638,7 +638,12 @@ impl Shell {
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
         let columns: Vec<String> = v["columns"].as_array().into_iter().flatten().map(text).collect();
         let rows: Vec<Vec<String>> = v["rows"].as_array().into_iter().flatten().map(|r| r.as_array().into_iter().flatten().map(text).collect()).collect();
-        let warnings: Vec<String> = v["warnings"].as_array().into_iter().flatten().map(text).collect();
+        // What would build the wrong board goes above the table, the rest below it.
+        let wrong: Vec<&str> = v["problems"].as_array().into_iter().flatten().filter(|p| p["severity"] == "error").filter_map(|p| p["title"].as_str()).collect();
+        let (errors, warnings): (Vec<String>, Vec<String>) = v["warnings"].as_array().into_iter().flatten().map(text).partition(|w| wrong.iter().any(|t| w.starts_with(t)));
+        for e in &errors {
+            ui.colored_label(solidcraft_theme::Tokens::get().error, e);
+        }
         let dnp: Vec<String> = v["not_fitted"].as_array().into_iter().flatten().map(text).collect();
         if !dnp.is_empty() {
             ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Not fitted (DNP) in this variant: {}", dnp.join(", ")));

@@ -572,7 +572,7 @@ fn faded(c: Color32, a: f32) -> Color32 {
 /// A variant picker: `none` is the choice that names no variant. Returns the pick when it changes.
 fn variant_combo(ui: &mut Ui, id: String, current: Option<&str>, none: &str, names: &[String]) -> Option<String> {
     let mut pick = None;
-    egui::ComboBox::from_id_salt(id).selected_text(current.unwrap_or(none)).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).selected_text(current.map_or(none, |n| if n.is_empty() { "[No Variations]" } else { n })).show_ui(ui, |ui| {
         if ui.selectable_label(current.is_none(), none).clicked() && current.is_some() {
             pick = Some(String::new());
         }
@@ -945,7 +945,7 @@ impl Shell {
                     ui.label(RichText::new("Variant Choice").color(t.text_dim)).on_hover_text("The variant the BOM, pick and place and assembly drawing build; an output can choose its own");
                     if variants.is_empty() {
                         ui.add_enabled(false, egui::Button::new("[No Variations]")).on_disabled_hover_text("The project has no variants: add one in the Variants panel");
-                    } else if let Some(v) = variant_combo(ui, "outjob-variant".into(), job.variant.as_deref(), "[No Variations]", &variants) {
+                    } else if let Some(v) = variant_combo(ui, "outjob-variant".into(), job.variant.as_deref(), "[Current Variant]", &variants) {
                         act = Some(Act::Variant(None, v));
                     }
                     ui.add_space(t.space_16);

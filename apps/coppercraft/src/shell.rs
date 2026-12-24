@@ -27,6 +27,7 @@ mod panels;
 mod part_wizard;
 mod recovery;
 mod compare;
+mod export_anyway;
 mod file_menu;
 mod control;
 mod guide;
@@ -311,6 +312,8 @@ pub struct Shell {
     home: home::State,
     /// The one task the window waits for, and its progress popup.
     jobs: jobs::Jobs,
+    /// An export that was stopped, while the window that asks about it is open.
+    stopped: Option<export_anyway::Stopped>,
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
@@ -394,6 +397,7 @@ impl Shell {
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
+            stopped: None,
             np: Default::default(),
             annotation: None,
             back_annotate: None,
@@ -1338,6 +1342,7 @@ impl eframe::App for Shell {
         self.schlib_prompt(&ctx);
         self.close_documents_window(&ctx);
         self.bom_window(&ctx);
+        self.export_anyway_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);
         self.compare_chooser(&ctx);
