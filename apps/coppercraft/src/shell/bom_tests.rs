@@ -44,7 +44,7 @@ fn finish(ctx: &egui::Context, shell: &mut Shell) {
 }
 
 /// The texts one frame of `show` paints in a window `size` large, each with where it is and what of it is seen.
-fn painted(ctx: &egui::Context, size: egui::Vec2, mut show: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect, egui::Rect, u32)> {
+pub(super) fn painted(ctx: &egui::Context, size: egui::Vec2, mut show: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect, egui::Rect, u32)> {
     fn texts(clip: egui::Rect, s: &egui::Shape, out: &mut Vec<(String, egui::Rect, egui::Rect, u32)>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| texts(clip, s, out)),
@@ -68,7 +68,7 @@ fn painted(ctx: &egui::Context, size: egui::Vec2, mut show: impl FnMut(&mut egui
 }
 
 /// Every wanted text is there, whole; and there are at most two sizes of text.
-fn whole(texts: &[(String, egui::Rect, egui::Rect, u32)], wanted: &[&str]) {
+pub(super) fn whole(texts: &[(String, egui::Rect, egui::Rect, u32)], wanted: &[&str]) {
     for w in wanted {
         let t = texts.iter().find(|t| t.0.replace('\n', " ").contains(w)).unwrap_or_else(|| panic!("no `{w}` in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>()));
         assert!(t.2.expand(1.0).contains_rect(t.1), "`{w}` is cut off: {:?} in {:?}", t.1, t.2);

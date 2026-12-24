@@ -2,7 +2,8 @@
 //! variant with what is wrong with each, the checks they fail, and the way to put them right. The rows
 //! are those of `reports.bill_of_materials`, which every export writes.
 
-use super::bom_table::{Bill, CHECKS, Col, Filter, Line, Status, Table, count, square, title};
+use super::bom_table::{Bill, CHECKS, Col, Filter, Line, Look, Status, Table, count, square, title};
+use super::prop_rows::arrow_button;
 use super::dialog::{Kept, Part, Popup, Size, button, main_button};
 use super::reports::{VariantPick, variant_choice};
 use super::{DocKind, Shell, bom_export, panels::PART_DOC};
@@ -163,7 +164,7 @@ fn say(bill: &Bill, kind: &str, parts: &[String], changed: bool) -> Option<Said>
 
 /// The problems of a line, errors first.
 fn of_line(bill: &Bill, l: &Line) -> Vec<Said> {
-    let mut out: Vec<Said> = l.problems.iter().filter_map(|k| say(bill, k, &l.parts, !l.changed.is_empty())).collect();
+    let mut out: Vec<Said> = l.problems.iter().filter_map(|k| say(bill, k, &l.parts, l.looks.iter().any(|l| l.1 == Look::Changed))).collect();
     out.sort_by_key(|s| !s.error);
     out
 }
@@ -330,7 +331,7 @@ impl Shell {
         let selected = self.bom.line.as_ref().and_then(|d| bill.lines.iter().position(|l| l.parts.contains(d)));
         let mut table = ui.new_child(UiBuilder::new().max_rect(middle).id_salt("bom_table"));
         table.set_clip_rect(middle.intersect(ui.clip_rect()));
-        if let Some(i) = self.bom.table.show(&mut table, bill, &self.bom.filter, &cols, selected) {
+        if let Some(i) = self.bom.table.show(&mut table, bill, &self.bom.filter, &cols, selected).and_then(|h| h.line) {
             *act = Some(Act::Select(i));
         }
         if self.bom.table.shown.is_empty() && !bill.lines.is_empty() {
@@ -391,9 +392,7 @@ impl Shell {
         let board = self.bom_board();
         match fix {
             Fix::UpdatePcb => self.open_eco(board),
-            Fix::Variant => {
-                self.reports_command("project.variants");
-            }
+            Fix::Variant => self.variants_open(Some(part)),
             Fix::Choose if self.show_part(part, board, true) => self.replace_ask(),
             Fix::Edit if self.show_part(part, board, true) => self.show_panel("view.panel.properties"),
             Fix::Choose | Fix::Edit => {}
@@ -522,10 +521,10 @@ fn columns(ui: &mut Ui, cols: &mut Vec<String>, by: &mut Vec<String>, available:
         for (i, name) in cols.iter().enumerate() {
             ui.label(name);
             ui.horizontal(|ui| {
-                if ui.add_enabled(i > 0, egui::Button::new("\u{25B2}")).on_hover_text("Move left").clicked() {
+                if arrow_button(ui, i > 0, "\u{2190}", "Move left").clicked() {
                     swap = Some((i, i - 1));
                 }
-                if ui.add_enabled(i + 1 < n, egui::Button::new("\u{25BC}")).on_hover_text("Move right").clicked() {
+                if arrow_button(ui, i + 1 < n, "\u{2192}", "Move right").clicked() {
                     swap = Some((i, i + 1));
                 }
             });

@@ -1,5 +1,6 @@
 //! A bill of materials as the app shows it: the rows `reports.bill_of_materials` gives, what is wrong
-//! with each, and the table that the BOM tab and the preview of an export draw them in.
+//! with each, and the table that the BOM tab, the preview of an export, Pick and Place and Variant
+//! Management draw their rows in.
 
 use coppercraft_outjob::{share, wrap};
 use egui::{Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -35,9 +36,19 @@ pub struct Line {
     pub status: Status,
     /// The kinds of its problems.
     pub problems: Vec<String>,
-    /// The columns the variant changes, by place.
-    pub changed: Vec<usize>,
+    /// The columns that look different here, by place.
+    pub looks: Vec<(usize, Look)>,
     pub cells: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// The variant changes it.
+    Changed,
+    Dim,
+    /// Something the buyer misses.
+    Missing,
+    Error,
 }
 
 pub struct Problem {
@@ -76,7 +87,7 @@ impl Bill {
                 _ => Status::Ok,
             },
             problems: words(&l["problems"]),
-            changed: words(&l["changed"]).iter().filter_map(|c| columns.iter().position(|x| x == c)).collect(),
+            looks: words(&l["changed"]).iter().filter_map(|c| Some((columns.iter().position(|x| x == c)?, Look::Changed))).collect(),
             cells: words(r),
         }).collect();
         let problems = v["problems"].as_array().into_iter().flatten().map(|p| Problem {
@@ -86,6 +97,17 @@ impl Bill {
             details: words(&p["details"]),
         }).collect();
         Bill { columns, lines, problems, available: words(&v["available"]) }
+    }
+
+    /// A table with nothing wrong in it, each line about the part in its first cell.
+    pub fn plain(columns: Vec<String>, rows: impl Iterator<Item = (Vec<String>, Vec<(usize, Look)>)>) -> Bill {
+        let lines = rows.zip(1..).map(|((cells, looks), number)| Line { number, parts: cells.first().cloned().into_iter().collect(), status: Status::Ok, problems: vec![], looks, cells }).collect();
+        Bill { columns, lines, problems: vec![], available: vec![] }
+    }
+
+    /// Every column under its own name.
+    pub fn cols(&self) -> Vec<Col> {
+        self.columns.iter().enumerate().map(|(i, c)| Col::Cell(i, c.clone())).collect()
     }
 
     /// How many lines fail the check `kind`; the parts themselves when they are on no line.
@@ -169,6 +191,8 @@ impl Col {
 }
 
 const PAD: egui::Vec2 = vec2(8.0, 6.0);
+/// What the square before a text takes.
+const MARK: f32 = 18.0;
 
 /// A table of a bill: only the rows in view are drawn, and the layout is kept until the bill, what is
 /// shown of it or the width changes.
@@ -183,6 +207,21 @@ pub struct Table {
     head: f32,
     widths: Vec<f32>,
     glyphs: HashMap<char, f32>,
+    /// The column of the bill whose heading stands out.
+    pub current: Option<usize>,
+    /// A cell with a frame around it, by line and column shown, and where it was drawn.
+    pub at: Option<(usize, usize)>,
+    pub at_rect: Option<Rect>,
+}
+
+/// What was clicked in a [`Table`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Hit {
+    /// The line of the bill, or none for the heading.
+    pub line: Option<usize>,
+    /// The column shown.
+    pub col: usize,
+    pub double: bool,
 }
 
 impl Table {
@@ -210,7 +249,9 @@ impl Table {
                 self.glyphs.entry(c).or_insert_with(|| f.glyph_width(font, c));
             }
         });
-        let widest = |of: &dyn Fn(&str) -> f32| texts.iter().map(|c| c.iter().map(|s| of(s)).fold(0.0, f32::max) + 2.0 * PAD.x + 1.0).collect::<Vec<f32>>();
+        let marked = |c: &Col| matches!(c, Col::Cell(n, _) if bill.lines.iter().any(|l| l.looks.contains(&(*n, Look::Missing)) || l.looks.contains(&(*n, Look::Error))));
+        let marks: Vec<f32> = cols.iter().map(|c| if marked(c) { MARK } else { 0.0 }).collect();
+        let widest = |of: &dyn Fn(&str) -> f32| texts.iter().zip(&marks).map(|(c, m)| c.iter().map(|s| of(s)).fold(0.0, f32::max) + 2.0 * PAD.x + 1.0 + m).collect::<Vec<f32>>();
         let mut widths: Vec<f32> = widest(&|s| self.width(s)).into_iter().map(|w| w.min(avail * 0.5)).collect();
         let spare = avail - widths.iter().sum::<f32>();
         if spare < 0.0 {
@@ -227,7 +268,7 @@ impl Table {
         }
         self.shown = bill.shown(filter);
         // The first text of every column is its title.
-        let height = |i: usize| texts.iter().zip(&widths).map(|(c, w)| self.lines(&c[i], *w).len()).max().unwrap_or(1) as f32 * line + 2.0 * PAD.y;
+        let height = |i: usize| texts.iter().zip(widths.iter().zip(&marks)).map(|(c, (w, m))| self.lines(&c[i], w - m).len()).max().unwrap_or(1) as f32 * line + 2.0 * PAD.y;
         let head = height(0);
         let mut tops = vec![0.0];
         for &i in &self.shown {
@@ -238,59 +279,92 @@ impl Table {
         (self.bill, self.key) = (Some(bill.clone()), Some(key));
     }
 
-    /// Draw the table in what is left of `ui`; returns the line that was clicked.
-    pub fn show(&mut self, ui: &mut Ui, bill: &Rc<Bill>, filter: &Filter, cols: &[Col], selected: Option<usize>) -> Option<usize> {
+    fn col_at(&self, x: f32) -> usize {
+        let mut end = 0.0;
+        self.widths.iter().position(|w| { end += w; x < end }).unwrap_or(self.widths.len().saturating_sub(1))
+    }
+
+    /// Draw the table in what is left of `ui`; returns what was clicked.
+    pub fn show(&mut self, ui: &mut Ui, bill: &Rc<Bill>, filter: &Filter, cols: &[Col], selected: Option<usize>) -> Option<Hit> {
         let t = Tokens::get();
         let font = egui::TextStyle::Body.resolve(ui.style());
         let line = ui.fonts_mut(|f| f.row_height(&font)).ceil();
         self.lay_out(ui, bill, filter, cols, &font, line);
         let head = self.head;
         let total = vec2(self.widths.iter().sum(), head + self.tops[self.shown.len()]);
-        let mut clicked = None;
+        if total.x > ui.available_width() {
+            // More columns than there is room for: the bar says so without the mouse over it.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        }
+        let (mut hit, mut at_rect) = (None, None);
         egui::ScrollArea::both().auto_shrink([false, false]).show_viewport(ui, |ui, view| {
             let (all, _) = ui.allocate_exact_size(total, Sense::hover());
-            let top = all.top() + view.top();
+            let (top, end) = (all.top() + view.top(), all.left() + total.x.max(view.right()));
+            let clicked = |r: &egui::Response, line| {
+                let p = r.interact_pointer_pos().filter(|_| r.clicked())?;
+                Some(Hit { line, col: self.col_at(p.x - all.left()), double: r.double_clicked() })
+            };
             let first = self.tops.partition_point(|y| *y <= view.top()).saturating_sub(1);
             let rows = self.shown.iter().enumerate().skip(first).take_while(|(k, _)| self.tops[*k] < view.bottom());
             for (k, &i) in rows {
                 let l = &bill.lines[i];
-                let r = Rect::from_min_max(pos2(all.left(), all.top() + head + self.tops[k]), pos2(all.right(), all.top() + head + self.tops[k + 1]));
+                let r = Rect::from_min_max(pos2(all.left(), all.top() + head + self.tops[k]), pos2(end, all.top() + head + self.tops[k + 1]));
                 let mut resp = ui.interact(r, ui.scope_id().with(("bom-line", i)), Sense::click());
-                let on_head = |p: egui::Pos2| p.y < top + head;
-                if resp.clicked() && !resp.interact_pointer_pos().is_some_and(on_head) {
-                    clicked = Some(i);
-                }
+                hit = clicked(&resp, Some(i)).or(hit);
                 if selected == Some(i) {
                     ui.painter().rect_filled(r, 0.0, t.selected_bg);
                 }
                 let mut x = r.left();
-                for (c, w) in cols.iter().zip(&self.widths) {
-                    let cell = Rect::from_min_size(pos2(x, r.top()), vec2(*w, r.height()));
+                for (n, (c, w)) in cols.iter().zip(&self.widths).enumerate() {
+                    let mut cell = Rect::from_min_size(pos2(x, r.top()), vec2(*w, r.height()));
+                    x += w;
+                    if self.at == Some((i, n)) {
+                        ui.painter().rect_stroke(cell.shrink(1.0), 2.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+                        at_rect = Some(cell);
+                    }
                     if *c == Col::Status && l.status != Status::NotFitted {
-                        square(ui, pos2(x + PAD.x + 7.0, r.top() + PAD.y + line / 2.0), l.status.color());
-                        if !l.problems.is_empty() && resp.hover_pos().is_some_and(|p| cell.contains(p) && !on_head(p)) {
+                        square(ui, pos2(cell.left() + PAD.x + 7.0, r.top() + PAD.y + line / 2.0), l.status.color());
+                        if !l.problems.is_empty() && resp.hover_pos().is_some_and(|p| cell.contains(p) && p.y > top + head) {
                             let said: Vec<&str> = l.problems.iter().map(|k| title(k)).collect();
                             resp = resp.on_hover_text(said.join("\n"));
                         }
                     }
-                    let color = if l.status == Status::NotFitted { t.text_dim } else if c.missing(l) { t.warning } else { t.text };
-                    let bold = matches!(c, Col::Cell(n, _) if l.changed.contains(n));
-                    self.cell(ui, cell, &c.text(l), c, (color, bold), &font);
-                    x += w;
+                    let look = |k| matches!(c, Col::Cell(n, _) if l.looks.contains(&(*n, k)));
+                    if let Some(color) = look(Look::Missing).then_some(t.warning).or(look(Look::Error).then_some(t.error)) {
+                        square(ui, pos2(cell.left() + PAD.x + 6.0, r.top() + PAD.y + line / 2.0), color);
+                        cell.min.x += MARK;
+                    }
+                    let color = if l.status == Status::NotFitted || look(Look::Dim) { t.text_dim } else if c.missing(l) { t.warning } else { t.text };
+                    self.cell(ui, cell, &c.text(l), c, (color, look(Look::Changed) || look(Look::Error)), &font);
                 }
                 ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, t.file_border));
             }
             // The heading stays in view, over the rows.
-            let bar = Rect::from_min_size(pos2(all.left(), top), vec2(total.x.max(view.right()), head));
+            let bar = Rect::from_min_max(pos2(all.left(), top), pos2(end, top + head));
+            hit = clicked(&ui.interact(bar, ui.scope_id().with("bom-head"), Sense::click()), None).or(hit);
             ui.painter().rect_filled(bar, 0.0, t.panel_header);
             ui.painter().hline(bar.x_range(), bar.bottom(), Stroke::new(1.0, t.file_border));
             let mut x = all.left();
             for (c, w) in cols.iter().zip(&self.widths) {
-                self.cell(ui, Rect::from_min_size(pos2(x, top), vec2(*w, head)), c.title(), c, (t.text_dim, false), &font);
+                let on = matches!(c, Col::Cell(n, _) if self.current == Some(*n));
+                self.cell(ui, Rect::from_min_size(pos2(x, top), vec2(*w, head)), c.title(), c, (if on { t.text } else { t.text_dim }, on), &font);
                 x += w;
             }
+            // A cell under the heading or out of view is no place to type in.
+            at_rect = at_rect.filter(|r| r.top() >= bar.bottom() - 1.0 && ui.clip_rect().contains_rect(r.shrink(2.0)));
         });
-        clicked
+        self.at_rect = at_rect;
+        hit
+    }
+
+    /// [`Table::show`] in `frame`, with a line around it.
+    #[allow(clippy::too_many_arguments, reason = "those of show, and where")]
+    pub fn show_in(&mut self, ui: &mut Ui, id: &str, frame: Rect, bill: &Rc<Bill>, filter: &Filter, cols: &[Col], selected: Option<usize>) -> Option<Hit> {
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(frame.shrink(1.0)).id_salt(id));
+        inner.set_clip_rect(frame.shrink(1.0).intersect(ui.clip_rect()));
+        let hit = self.show(&mut inner, bill, filter, cols, selected);
+        ui.painter().rect_stroke(frame, 4.0, Stroke::new(1.0, Tokens::get().dialog_border), egui::StrokeKind::Inside);
+        hit
     }
 
     fn cell(&self, ui: &Ui, r: Rect, text: &str, col: &Col, (color, bold): (Color32, bool), font: &egui::FontId) {
@@ -305,6 +379,12 @@ impl Table {
             ui.painter().galley(pos2(x + dx, r.top() + PAD.y), galley.clone(), color);
         }
     }
+}
+
+/// The rest of a popup's body, which a table fills and scrolls by itself.
+pub fn rest(ui: &Ui) -> Rect {
+    let (at, clip) = (ui.cursor().min, ui.clip_rect());
+    Rect::from_min_max(at, pos2(at.x + ui.available_width(), clip.bottom().max(at.y + 160.0)))
 }
 
 /// The coloured square that marks a line or a check.

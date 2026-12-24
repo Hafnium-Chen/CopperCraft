@@ -505,6 +505,10 @@ pub struct SheetCache {
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
     boxes: Vec<Option<coppercraft_model::geom::Rect>>,
+    /// The parts the active variant gives other values, drawn in place of the items at those
+    /// indexes, and the text it changes.
+    built: std::collections::HashMap<usize, coppercraft_model::Shared<sch::Item>>,
+    changed: Vec<coppercraft_model::geom::Rect>,
 }
 
 /// Bounds for primitives whose entire drawing stays close to their model geometry.
@@ -519,24 +523,26 @@ fn sheet_cull_box(item: &sch::Item) -> Option<coppercraft_model::geom::Rect> {
 impl SheetCache {
     /// Rebuild for `sheet` unless `key` (anything that changes when the sheet does, such as the
     /// session's edit count) and the net colour settings are the ones it was built for; says
-    /// whether it rebuilt.
+    /// whether it rebuilt. With `built` it draws the sheet as the active variant builds it.
     pub fn update(
         &mut self, key: u64, project: &coppercraft_model::Project, index: usize,
-        compiled: Option<&coppercraft_connect::Netlist>,
+        compiled: Option<&coppercraft_connect::Netlist>, built: Option<&coppercraft_connect::built::Built>,
     ) -> bool {
         use std::hash::{Hash, Hasher};
         let sheet = &project.sheets[index];
         let (auto, over_on) = (SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed), NET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed));
         let over = if over_on { NET_COLOR_MAP.lock().unwrap().clone() } else { Default::default() };
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (key, auto, over_on, &over).hash(&mut h);
+        (key, auto, over_on, &over, built.is_some()).hash(&mut h);
         let key = h.finish();
         if self.key == Some(key) {
             return false;
         }
         self.key = Some(key);
-        let room = sch::LabelRoom::new(sheet);
-        self.labels = sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
+        let drawn = built.and_then(|b| b.draw(index, sheet));
+        let shown = drawn.as_ref().map_or(&**sheet, |d| &d.sheet);
+        let room = sch::LabelRoom::new(shown);
+        self.labels = shown.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
         self.wire_joints = wire_joints(sheet);
         self.colors = (auto || over_on).then(|| {
@@ -554,6 +560,7 @@ impl SheetCache {
             junction_colours(sheet, &self.junctions, colors)
         });
         self.boxes = sheet.items.iter().map(|i| sheet_cull_box(i)).collect();
+        (self.built, self.changed) = drawn.map(|d| (d.sheet.items.into_iter().enumerate().filter(|(k, i)| *i != sheet.items[*k]).collect(), d.changed)).unwrap_or_default();
         true
     }
 }
@@ -589,6 +596,9 @@ pub fn label_mark(p: &egui::Painter, xf: &Xf, at: Point) {
 /// Draw a sheet from a cache built from it; items whose box is outside the painter's clip
 /// rectangle are skipped.
 pub fn sheet_cached(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet) {
+    for r in &cache.changed {
+        p.rect_filled(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)).expand(2.0), 2.0, VARIANT.gamma_multiply(0.35));
+    }
     let view = sheet_items(p, xf, cache, sheet, None);
     for q in cache.junctions.iter().filter(|q| view.contains(**q)) {
         let colour = cache.junction_colours.get(q).copied().unwrap_or_else(|| rgb(WIRE));
@@ -614,6 +624,7 @@ fn sheet_items(
         if !sch_shown(&item.kind) {
             continue;
         }
+        let item = cache.built.get(&idx).unwrap_or(item);
         match &item.kind {
             sch::Kind::Wire { points, style } => {
                 let w = colors.as_ref().and_then(|c| c[idx]).map_or(w, |c| xf.stroke(254_000, 1.0, c));
@@ -2162,6 +2173,8 @@ use coppercraft_model::outline as shape;
 use coppercraft_model::geom::pt;
 
 /// The colour of what is selected.
+/// What the active variant changes.
+pub const VARIANT: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x20);
 pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0xB4, 0xFF);
 
 /// The outline `line` of `sel`, an object of board `index` or one inside a part of it: around its
@@ -2721,7 +2734,7 @@ mod tests {
             let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }]);
             let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
             let mut cache = SheetCache::default();
-            cache.update(0, &project, 0, None);
+            cache.update(0, &project, 0, None, None);
             let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
             let words: Vec<(String, Pos2)> = shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some((t.galley.text().to_string(), t.pos)) } else { None }).collect();
             (words, shapes.len())
@@ -2751,7 +2764,7 @@ mod tests {
             let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }]);
             let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
             let mut cache = SheetCache::default();
-            cache.update(0, &project, 0, None);
+            cache.update(0, &project, 0, None, None);
             let r = scene(|p| sheet_cached(p, &xf, &cache, &sheet)).iter().filter_map(|s| match s {
                 Shape::Text(t) => Some(t.galley.mesh_bounds.translate(t.pos.to_vec2())),
                 s => Some(s.visual_bounding_rect()).filter(|r| kept(*r)),
@@ -2808,7 +2821,7 @@ mod tests {
         let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::new(400.0, 400.0), zoom: 1.0 };
         let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
         let mut cache = SheetCache::default();
-        cache.update(0, &project, 0, None);
+        cache.update(0, &project, 0, None, None);
         let drawn = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
         assert!(!drawn.iter().any(|s| matches!(s, Shape::Rect(r) if (r.rect.width() - 7.0).abs() < 0.01)));
         // The same size at every zoom, centred on the point.
@@ -2885,7 +2898,7 @@ mod tests {
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 0.02 };
         let mut draw = |on: bool| {
             SHOW_NET_COLORS.store(on, std::sync::atomic::Ordering::Relaxed);
-            assert!(cache.update(0, &project, 0, None));
+            assert!(cache.update(0, &project, 0, None, None));
             let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
             SHOW_NET_COLORS.store(false, std::sync::atomic::Ordering::Relaxed);
             let lines_to_match = [
@@ -3324,15 +3337,15 @@ mod tests {
             ..Default::default()
         };
         let mut c = SheetCache::default();
-        assert!(c.update(1, &project, 0, None));
+        assert!(c.update(1, &project, 0, None, None));
         assert!(c.junctions.is_empty());
         let near = coppercraft_model::geom::Rect::new(pt(-1_000_000, -1_000_000), pt(12_000_000, 1_000_000));
         let shown: Vec<bool> = c.boxes.iter().map(|b| b.is_none_or(|b| b.intersects(&near))).collect();
         assert_eq!(shown, vec![true, false], "the far wire is culled");
         // The same key keeps the old work; a new key (an edit) picks up the tee and its dot.
         project.sheets[0].items.push(tee.into());
-        assert!(!c.update(1, &project, 0, None));
-        assert!(c.update(2, &project, 0, None));
+        assert!(!c.update(1, &project, 0, None, None));
+        assert!(c.update(2, &project, 0, None, None));
         assert_eq!(c.junctions, vec![pt(5_000_000, 0)]);
         assert_eq!(c.boxes.len(), 3);
     }

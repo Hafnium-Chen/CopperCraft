@@ -87,6 +87,11 @@ fn preview(bill: &Bill, as_tab: bool) -> (Vec<Col>, Vec<String>) {
 }
 
 impl Shell {
+    /// The name of the project's file, for the title of a window about the project.
+    pub(super) fn project_file(&self) -> String {
+        self.session.path.as_deref().and_then(|p| p.file_name()).map_or_else(|| self.session.project.name.clone(), |n| n.to_string_lossy().into_owned())
+    }
+
     pub(super) fn bom_export_open(&mut self) {
         self.bom.export.variant = self.session.project.active_variant().map(|v| v.name.clone());
         self.bom.export.open = true;
@@ -123,7 +128,7 @@ impl Shell {
         let params = self.bom_export_params();
         let bill = self.bom.export.report.get(&mut self.session, &params);
         let (file, project) = (self.bom_export_name(), &self.session.project);
-        let subtitle = self.session.path.as_deref().and_then(|p| p.file_name()).map_or_else(|| project.name.clone(), |n| n.to_string_lossy().into_owned());
+        let subtitle = self.project_file();
         let (mut write, mut close, mut show) = (false, false, false);
         let x = &mut self.bom.export;
         let shown = Popup { id: "bom_export", title: "Bill of Materials", subtitle: &subtitle, size: Size::Large }.show(ctx, |ui, part| match part {
@@ -254,10 +259,7 @@ impl State {
         let all = ui.available_rect_before_wrap();
         let note = ui.painter().layout(said, egui::TextStyle::Body.resolve(ui.style()), t.text_dim, all.width());
         let frame = Rect::from_min_max(all.min, pos2(all.right(), all.bottom() - note.size().y - 8.0));
-        let mut inner = ui.new_child(UiBuilder::new().max_rect(frame.shrink(1.0)).id_salt("rows"));
-        inner.set_clip_rect(frame.shrink(1.0).intersect(ui.clip_rect()));
-        self.table.show(&mut inner, bill, &Filter { not_fitted: true, ..Default::default() }, &cols, None);
-        ui.painter().rect_stroke(frame, 4.0, Stroke::new(1.0, t.dialog_border), egui::StrokeKind::Inside);
+        self.table.show_in(ui, "rows", frame, bill, &Filter { not_fitted: true, ..Default::default() }, &cols, None);
         ui.painter().galley(pos2(all.left(), frame.bottom() + 8.0), note, t.text_dim);
     }
 }

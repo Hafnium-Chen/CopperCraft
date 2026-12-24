@@ -4,6 +4,7 @@
 
 use crate::shell::dialog::{Part, Popup, Size, button, main_button, take_enter};
 use super::{cell, len_text};
+use crate::shell::bom_table::{self, Bill};
 use crate::shell::{DocKind, Shell, tools};
 use crate::view;
 use coppercraft_engine::Sel;
@@ -12,6 +13,7 @@ use coppercraft_model::pcb;
 use egui::{Ui, vec2};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The open Find Similar Objects window.
 pub struct Similar {
@@ -599,47 +601,34 @@ impl Shell {
         // Worked out again when the design or the request changes, not on every frame.
         let key = (self.session.edits, self.session.project_replacement(), params.to_string());
         if self.pn.pnp_table.as_ref().is_none_or(|(k, _)| *k != key) {
+            let list = |v: &Value| v.as_array().into_iter().flatten().map(|v| v.as_str().unwrap_or_default().to_string()).collect::<Vec<String>>();
             let r = self.session.run("reports.pick_place", params.clone()).map_err(|e| e.to_string());
+            let r = r.map(|v| (Rc::new(Bill::plain(list(&v["columns"]), v["rows"].as_array().into_iter().flatten().map(|r| (list(r), vec![])))), list(&v["warnings"])));
             self.pn.pnp_table = Some((key, r));
         }
         let table = self.pn.pnp_table.as_ref().expect("just set").1.as_ref();
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let list = |v: &Value| v.as_array().into_iter().flatten().map(text).collect::<Vec<String>>();
+        let drawn = &mut self.pn.pnp_drawn;
         let (mut close, mut export, mut pick) = (false, false, None);
         let variant = self.session.project.active_variant().map_or("[No Variations]", |v| v.name.as_str());
         let shown = Popup { id: "pick_place", title: "Pick and Place", subtitle: variant, size: Size::Large }.show(ctx, |ui, part| match (part, table) {
             (Part::Body, Err(e)) => {
                 ui.label(e);
             }
-            (Part::Body, Ok(v)) => {
-                for w in list(&v["warnings"]) {
-                    ui.colored_label(solidcraft_theme::Tokens::get().warning, w);
+            (Part::Body, Ok((bill, warnings))) => {
+                for w in warnings {
+                    ui.add(egui::Label::new(egui::RichText::new(w).color(solidcraft_theme::Tokens::get().warning)).wrap());
                 }
-                let columns = list(&v["columns"]);
-                egui::Grid::new("pn_pick_place").striped(true).num_columns(columns.len()).spacing(vec2(14.0, 3.0)).show(ui, |ui| {
-                    for c in &columns {
-                        ui.strong(c);
-                    }
-                    ui.end_row();
-                    for r in v["rows"].as_array().into_iter().flatten().map(list) {
-                        for (c, name) in r.into_iter().zip(&columns) {
-                            if name != "Designator" {
-                                ui.label(c);
-                            } else if ui.selectable_label(false, &c).on_hover_text("Select on the board").clicked() {
-                                pick = Some(c);
-                            }
-                        }
-                        ui.end_row();
-                    }
-                });
+                if let Some(i) = drawn.show_in(ui, "rows", bom_table::rest(ui), bill, &Default::default(), &bill.cols(), None).and_then(|h| h.line) {
+                    pick = bill.lines[i].parts.first().cloned();
+                }
             }
             (Part::Buttons, _) => {
                 close |= button(ui, "Close").clicked();
                 export |= button(ui, "Export CSV...").on_hover_text("Write this table to a CSV file (reports.export_csv)").clicked();
             }
             (Part::Status, _) => {
-                let n = table.ok().and_then(|v| v["rows"].as_array()).map_or(0, Vec::len);
-                ui.label(format!("{n} placements, as Output Jobs write them for assembly"));
+                let n = table.map_or(0, |t| t.0.lines.len());
+                ui.label(format!("{n} placements, as Output Jobs write them. Click one to select it on the board."));
             }
         });
         self.pn.pnp_open = !shown.close && !close;

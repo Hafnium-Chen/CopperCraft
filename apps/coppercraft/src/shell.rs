@@ -120,6 +120,8 @@ mod drc_doc;
 mod gerber_doc;
 mod libdoc;
 mod viewcmds;
+mod variant_marks;
+mod variant_mgmt;
 mod view3d;
 mod planning;
 mod updates;
@@ -368,6 +370,8 @@ pub struct Shell {
     be: board_edit::State,
     /// The Reports menu dialogs, Project > Variants and Measure Distance (shell/reports.rs).
     rep: reports::State,
+    /// Project > Variants.
+    variants: variant_mgmt::State,
     /// The Agents panel (shell/agents.rs).
     agents: agents::State,
 }
@@ -453,6 +457,7 @@ impl Shell {
             prefs_ui: Default::default(),
             be: Default::default(),
             rep: Default::default(),
+            variants: Default::default(),
             agents: Default::default(),
         };
         match open {
@@ -514,7 +519,7 @@ impl Shell {
         self.notice.clear();
         // Compare and its chooser are about the old project's documents.
         self.cmp = Default::default();
-        self.forget_variant_part();
+        self.variants = Default::default();
         self.docs.clear();
         self.closed_part_tabs.clear();
         self.cancel_pending_tab_close();
@@ -561,7 +566,7 @@ impl Shell {
             self.rules_ed = Default::default();
             // Compare and its chooser are about the old project's documents.
             self.cmp = Default::default();
-            self.forget_variant_part();
+            self.variants = Default::default();
             self.pn.forget_tree();
             self.bom = Default::default();
             self.docs.clear();
@@ -1007,6 +1012,7 @@ impl Shell {
             self.sheet_netlist();
         }
         let nav_lit = self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| self.nav_lit(d.index)).unwrap_or_default();
+        self.ready_variant();
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         // The first frame has no panel layout yet: fit on the next one, clear of the panels.
@@ -1032,7 +1038,7 @@ impl Shell {
                     let key = Self::sheet_cache_key(self.session.edits, doc.index, sheet, preview);
                     let committed = self.cross.netlist.as_ref()
                         .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
-                    self.sheet_cache.update(key, project, doc.index, committed);
+                    self.sheet_cache.update(key, project, doc.index, committed, self.rep.marks.built());
                     view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                     sch_snap::draw_guides(&p, &xf, rect, sheet);
@@ -1524,9 +1530,9 @@ mod sheet_cache_tests {
             sheets: vec![coppercraft_model::sch::Sheet::default().into()],
             ..Default::default()
         };
-        assert!(shell.sheet_cache.update(42, &project, 0, None));
-        assert!(!shell.sheet_cache.update(42, &project, 0, None));
+        assert!(shell.sheet_cache.update(42, &project, 0, None, None));
+        assert!(!shell.sheet_cache.update(42, &project, 0, None, None));
         shell.replace_project_session(coppercraft_engine::session());
-        assert!(shell.sheet_cache.update(42, &project, 0, None));
+        assert!(shell.sheet_cache.update(42, &project, 0, None, None));
     }
 }

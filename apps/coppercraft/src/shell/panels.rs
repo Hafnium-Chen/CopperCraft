@@ -139,7 +139,8 @@ pub struct State {
     /// The Pick and Place window is open.
     pnp_open: bool,
     /// Its table, keyed by the edit count, the project and the request that made it.
-    pnp_table: Option<((u64, u64, String), Result<serde_json::Value, String>)>,
+    pnp_table: Option<((u64, u64, String), Result<(std::rc::Rc<super::bom_table::Bill>, Vec<String>), String>)>,
+    pnp_drawn: super::bom_table::Table,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
     /// The panel at the front of the bottom dock last frame, to size the dock when it changes.

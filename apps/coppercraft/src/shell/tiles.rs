@@ -199,6 +199,7 @@ impl Shell {
     /// What a document that is not being worked in shows, in a tile or a window: its sheet or board
     /// as last left, with what is selected on it and the parts and net cross-probed from elsewhere.
     pub(super) fn tile_picture(&mut self, ui: &Ui, rect: Rect, i: usize) {
+        self.ready_variant();
         let marked = self.marked_on(i);
         let committed = self.cross.netlist.as_ref().filter(|_| view::net_colours()).map(|(_, nets)| nets);
         let project = &self.session.project;
@@ -214,7 +215,7 @@ impl Shell {
             DocKind::Schematic if design => {
                 let Some(sheet) = project.sheets.get(index) else { return };
                 sheet_ground(&p, rect, doc, project);
-                pane.sheet.update(Self::sheet_cache_key(self.session.edits, index, sheet, None), project, index, committed);
+                pane.sheet.update(Self::sheet_cache_key(self.session.edits, index, sheet, None), project, index, committed, self.rep.marks.built());
                 view::load_pictures(p.ctx(), &project.images);
                 view::sheet_cached(&p, &xf, &pane.sheet, sheet);
                 let ids: Vec<u64> = marked.iter().filter_map(|s| if let Sel::Sheet { id, .. } = *s { Some(id) } else { None }).collect();
