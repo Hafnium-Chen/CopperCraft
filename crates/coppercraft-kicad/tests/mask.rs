@@ -127,22 +127,58 @@ fn a_via_opening_of_another_size_is_warned_about() {
     assert!(warnings.len() == 1 && warnings[0].contains("2 vias (the first at 6, 40 mm)"), "{warnings:?}");
 }
 
-/// The round openings of one layer of a Gerber: where, and how wide, in thousandths of a millimetre.
-fn openings(gerber: &str) -> Vec<(i64, i64, i64)> {
-    let mut sizes = std::collections::HashMap::new();
-    let (mut now, mut out) = (0, vec![]);
+/// The openings of one layer of a Gerber: where, how wide and how high, in thousandths of a millimetre.
+fn openings(gerber: &str) -> Vec<[i64; 4]> {
     let um = |mm: f64| (mm * 1e3).round() as i64;
+    let numbers = |s: &str, by: char| s.trim_end_matches(['*', '%']).split(by).filter_map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>();
+    // Ours writes a macro for each rounded size, its body boxes (primitive 21); KiCad writes one
+    // macro, given the radius and the four corners.
+    let (mut macros, mut sizes) = (std::collections::HashMap::<&str, [f64; 2]>::new(), std::collections::HashMap::new());
+    let (mut name, mut now, mut out) = ("", [0; 2], vec![]);
     for l in gerber.lines() {
-        if let Some((code, size)) = l.strip_prefix("%ADD").and_then(|a| a.split_once("C,")) {
-            sizes.insert(code.to_string(), um(size.trim_end_matches("*%").parse().unwrap()));
+        if let Some(n) = l.strip_prefix("%AM") {
+            name = n.trim_end_matches('*');
+        } else if l.starts_with("21,1,") {
+            let (v, m) = (numbers(l, ','), macros.entry(name).or_default());
+            *m = [m[0].max(v[2]), m[1].max(v[3])];
+        } else if let Some(d) = l.strip_prefix("%ADD") {
+            let (code, shape) = d.split_at(d.find(|c: char| !c.is_ascii_digit()).unwrap());
+            let (kind, v) = shape.split_once(',').map_or((shape.trim_end_matches("*%"), vec![]), |(k, v)| (k, numbers(v, 'X')));
+            let reach = |from: usize| v[from..9].iter().step_by(2).fold(0.0, |m: f64, x| m.max(x.abs()));
+            let size = match kind {
+                "C" => [v[0]; 2],
+                "R" | "O" => [v[0], v[1]],
+                "RoundRect" => [2.0 * (v[0] + reach(1)), 2.0 * (v[0] + reach(2))],
+                _ => macros[kind],
+            };
+            sizes.insert(code, size.map(um));
         } else if let Some(size) = l.strip_prefix('D').and_then(|d| sizes.get(d.trim_end_matches('*'))) {
             now = *size;
         } else if let Some((x, y)) = l.strip_prefix('X').and_then(|l| l.strip_suffix("D03*")).and_then(|l| l.split_once('Y')) {
-            out.push((um(x.parse::<f64>().unwrap() / 1e6), um(y.parse::<f64>().unwrap() / 1e6), now));
+            out.push([um(x.parse::<f64>().unwrap() / 1e6), um(y.parse::<f64>().unwrap() / 1e6), now[0], now[1]]);
         }
     }
     out.sort_unstable();
     out
+}
+
+/// The mask and paste openings of `p`'s board are the same in our Gerbers and in KiCad's, `counts`
+/// of them on the top mask, bottom mask, top paste and bottom paste.
+fn plots_the_same(cli: &std::path::Path, p: &Project, counts: [usize; 4]) {
+    let ours = coppercraft_gerber::render(&p.boards[0], &Default::default());
+    let dir = temp_dir("mask-plot");
+    let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+    let out = dir.join("gerbers");
+    let o = run(cli, &["pcb", "export", "gerbers", "--layers", "F.Mask,B.Mask,F.Paste,B.Paste", "--no-protel-ext", "-o", out.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+    assert!(o.status.success(), "{}", out_text(&o));
+    for (layer, count) in ["F_Mask", "B_Mask", "F_Paste", "B_Paste"].into_iter().zip(counts) {
+        let end = format!("{layer}.gbr");
+        let mine = ours.iter().find(|(n, _)| n.ends_with(&end)).map_or(vec![], |(_, g)| openings(g));
+        let file = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(&end)).unwrap();
+        assert_eq!(openings(&std::fs::read_to_string(file).unwrap()), mine, "{layer}");
+        assert_eq!(mine.len(), count, "{layer}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -151,20 +187,30 @@ fn kicad_plots_the_openings_our_gerbers_have() {
         eprintln!("kicad-cli not found, skipping");
         return;
     };
-    let p = project();
-    let ours = coppercraft_gerber::render(&p.boards[0], &Default::default());
-    let dir = temp_dir("mask-plot");
-    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
-    let out = dir.join("gerbers");
-    let o = run(&cli, &["pcb", "export", "gerbers", "--layers", "F.Mask,B.Mask,F.Paste,B.Paste", "--no-protel-ext", "-o", out.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
-    assert!(o.status.success(), "{}", out_text(&o));
-    for (layer, count) in [("F_Mask", 14), ("B_Mask", 12), ("F_Paste", 8), ("B_Paste", 7)] {
-        let end = format!("{layer}.gbr");
-        let mine = openings(&ours.iter().find(|(n, _)| n.ends_with(&end)).unwrap().1);
-        let file = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(&end)).unwrap();
-        assert_eq!(openings(&std::fs::read_to_string(file).unwrap()), mine, "{layer}");
-        assert_eq!(mine.len(), count, "{layer}");
+    plots_the_same(&cli, &project(), [14, 12, 8, 7]);
+    // Example boards, with the rules they start with and with none for the mask and paste.
+    for (script, counts) in [(include_str!("../../../examples/led-board/design.json"), [8, 2, 6, 0]), (include_str!("../../../examples/usb-4layer/design.json"), [36, 10, 26, 0])] {
+        let mut s = coppercraft_engine::session();
+        // The board alone: from its save on, an example writes files.
+        let mut steps: Vec<serde_json::Value> = serde_json::from_str(script).unwrap();
+        steps.truncate(steps.iter().position(|x| x["command"] == "project.save").unwrap_or(steps.len()));
+        s.run_script(&steps.into()).unwrap();
+        let mut p = s.project.clone();
+        plots_the_same(&cli, &p, counts);
+        p.boards[0].rules.retain(|r| !matches!(r.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion));
+        plots_the_same(&cli, &p, counts);
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
+/// With no rule, a pad and a via open the mask by what our Gerbers use, and the paste not at all.
+#[test]
+fn a_board_without_rules_gets_the_openings_of_our_gerbers() {
+    let mut p = project();
+    p.boards[0].rules.clear();
+    let (board, warnings) = board_node(&p, "unruled");
+    let setup = |k: &str| board.find("setup").and_then(|s| s.find(k)).and_then(|n| n.arg(0)).map(String::from);
+    let ours = coppercraft_gerber::Options::default();
+    assert_eq!((ours.mask_expansion, ours.paste_expansion), (mm(0.05), 0));
+    assert_eq!((setup("pad_to_mask_clearance").as_deref(), setup("pad_to_paste_clearance").as_deref()), (Some("0.05"), Some("0")));
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

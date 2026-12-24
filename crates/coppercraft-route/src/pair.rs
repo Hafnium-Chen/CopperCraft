@@ -114,10 +114,9 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
         if let Some(name) = r.get("IMPEDANCEPROFILE") {
             target = board.impedance.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.target);
             if let Some(&layer) = w.layers.get(l)
-                && let Some(p) = coppercraft_model::impedance::followed(r, &board.impedance)
-                && let Some((pw, pg)) = coppercraft_model::impedance::resolve(&board.stack, &board.impedance, &p.name, layer)
+                && let Some(s) = coppercraft_model::impedance::asked(r, &board.stack, &board.impedance).into_iter().find(|s| s.layer == layer)
             {
-                (width, gap, solved) = (Some(pw), pg.or(gap), true);
+                (width, gap, solved) = (Some(s.width), s.gap.or(gap), true);
             }
         }
     }
@@ -173,19 +172,6 @@ pub(crate) fn max_uncoupled(w: &World, board: &Board, pair: &Pair, l: usize) -> 
         Some(RuleValues::DiffPairsRouting(d)) => d.gaps.max_uncoupled_length.map(|v| v.0),
         _ => None,
     }
-}
-
-/// Routed length of a net: its free tracks and arcs.
-pub fn net_length(board: &Board, net: NetId) -> Coord {
-    let mut len = 0.0;
-    for it in board.items.iter().filter(|i| i.net == Some(net)) {
-        match &it.kind {
-            pcb::Kind::Track { a, b, .. } => len += a.distance(*b),
-            pcb::Kind::Arc { arc, .. } => len += arc.radius as f64 * arc.sweep.abs().to_radians(),
-            _ => {}
-        }
-    }
-    len.round() as Coord
 }
 
 /// One end of a pair: the pad refs of its two nets, `"J1.A6"`.

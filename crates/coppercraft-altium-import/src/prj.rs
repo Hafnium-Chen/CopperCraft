@@ -223,6 +223,62 @@ fn set_design(file: &[u8], line: &str) -> Vec<u8> {
     out
 }
 
+/// The section of a project file for document number `n`.
+pub fn document(n: usize, path: &str) -> String {
+    format!("\r\n[Document{n}]\r\nDocumentPath={path}\r\nAnnotationEnabled=1\r\n")
+}
+
+/// The project file with documents `new` after the ones it has, every other byte kept. One that
+/// it lists already is not listed again.
+pub fn with_documents(file: &[u8], new: &[String]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(file);
+    let listed = Prj::parse(&text).documents();
+    let new: Vec<&String> = new.iter().filter(|f| !listed.iter().any(|d| d.rsplit(['\\', '/']).next().is_some_and(|d| d.eq_ignore_ascii_case(f)))).collect();
+    if new.is_empty() {
+        return file.to_vec();
+    }
+    let number = |line: &[u8]| -> Option<usize> {
+        let line = std::str::from_utf8(line.trim_ascii()).ok()?;
+        line.strip_prefix("[Document")?.strip_suffix(']')?.parse().ok()
+    };
+    // Where the section after the last document starts, or the file ends.
+    let (mut at, mut end, mut last, mut inside) = (0, file.len(), 0, false);
+    for raw in file.split_inclusive(|c| *c == b'\n') {
+        if raw.trim_ascii().starts_with(b"[") {
+            if inside {
+                end = at;
+            }
+            inside = false;
+            if let Some(n) = number(raw) {
+                (last, inside) = (last.max(n), true);
+            }
+        }
+        at += raw.len();
+    }
+    if inside {
+        end = file.len();
+    }
+    let mut add: String = new.iter().enumerate().map(|(k, f)| document(last + k + 1, f)).collect();
+    if file[..end].ends_with(b"\n") {
+        // The document before ends in the empty line that comes between two.
+        if file[..end].trim_ascii_end().len() + 2 < end {
+            add = format!("{}\r\n", &add[2..]);
+        }
+    } else {
+        add.insert_str(0, "\r\n");
+    }
+    if !file.windows(2).any(|w| w == b"\r\n") {
+        add = add.replace("\r\n", "\n");
+    }
+    let mut out = file.to_vec();
+    out.splice(end..end, add.into_bytes());
+    // Altium marks a project file with letters outside ASCII as UTF-8.
+    if file.is_ascii() && !out.is_ascii() {
+        out.splice(0..0, *b"\xef\xbb\xbf");
+    }
+    out
+}
+
 fn get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
     kv.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())
 }

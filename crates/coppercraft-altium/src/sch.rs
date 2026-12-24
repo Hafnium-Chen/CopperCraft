@@ -151,6 +151,18 @@ impl Record {
         self.rebuild();
     }
 
+    /// Set a text as Altium stores it: Windows-1252, after a `%UTF8%` copy when it is not all ASCII.
+    pub fn set_text(&mut self, key: &str, text: &str) {
+        let utf8_key = format!("%UTF8%{key}");
+        self.fields.retain(|(k, _)| !k.eq_ignore_ascii_case(&utf8_key));
+        self.set(key, encode_cp1252(text).0);
+        if !text.is_ascii() {
+            let at = self.fields.iter().position(|(k, _)| k.eq_ignore_ascii_case(key)).unwrap_or(0);
+            self.fields.insert(at, (utf8_key, text.as_bytes().to_vec()));
+            self.rebuild();
+        }
+    }
+
     /// Remove a field (and its `%UTF8%` duplicate) and re-encode this record only.
     pub fn remove(&mut self, key: &str) {
         let utf8_key = format!("%UTF8%{key}");
