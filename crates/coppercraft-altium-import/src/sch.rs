@@ -427,6 +427,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 name: text(r, "NAME"),
                 params: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter)).map(|k| Param { name: text(k, "NAME"), value: text(k, "TEXT") }).collect(),
                 hidden: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter) && flag(k, "ISHIDDEN")).map(|k| text(k, "NAME")).collect(),
+                ..Default::default()
             }),
             // A collapsed mask is switched off in Altium, so it hides nothing.
             Some(T::CompileMask) if flag(r, "COLLAPSED") => {

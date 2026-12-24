@@ -97,7 +97,8 @@ fn what_is_not_written_back_is_warned_about() {
     }).collect();
     assert_eq!(ids, ["ABCDEFGH"]);
 
-    // From scratch: off-sheet connectors and panels are warned about too.
+    // From scratch: off-sheet connectors, panels and the types of parameters are warned about too.
+    s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [0, 0], "params": {"MaxCurrent": 3}, "types": {"MaxCurrent": "Integer"}})).unwrap();
     let child = s.project.boards[0].name.clone();
     s.run("pcb.board.add", json!({"name": "Panel"})).unwrap();
     let id = s.project.new_id();
@@ -107,6 +108,7 @@ fn what_is_not_written_back_is_warned_about() {
     let w = export(&mut s, &root.join("new"), None).join("\n");
     assert!(w.contains("`source`"), "{w}");
     assert!(w.contains("FAR") && w.contains("panel") && w.contains("Panel"), "{w}");
+    assert!(w.contains("parameter MaxCurrent is written without its type"), "{w}");
 
     // An import from before revisions were recorded is still known to be one.
     s.project.sheets.iter_mut().for_each(|x| x.imported = 0);

@@ -2679,7 +2679,7 @@ mod tests {
         // Text centred on its pin's line: it and the same text a pin away keep 10 mil between them.
         let port = sch::Kind::Port(sch::Port { at: Point::ZERO, name: name.into(), width: 1000 * mil, height: 100 * mil, ..Default::default() });
         let power = |angle| sch::Kind::PowerPort(sch::PowerPort { at: Point::ZERO, net: name.into(), show_net: true, angle, ..Default::default() });
-        let set = |angle| sch::Kind::ParameterSet(sch::ParameterSet { at: Point::ZERO, name: "Agpyj_".into(), angle, params: vec![], hidden: vec![] });
+        let set = |angle| sch::Kind::ParameterSet(sch::ParameterSet { at: Point::ZERO, name: "Agpyj_".into(), angle, params: vec![], ..Default::default() });
         for (what, kind) in [("port", port), ("power port", power(0.0)), ("power port", power(180.0)), ("directive", set(0.0)), ("directive", set(180.0))] {
             // Of the lines, only the bar over the name counts: it is flat and off the pin's line.
             let (low, high) = ink(kind, &|r| r.height() < 8.0 && r.center().y < 990.0 && r.width() < 400.0 && r.width() > 100.0);
@@ -2970,7 +2970,7 @@ mod tests {
         assert_eq!(hidden, shown - 1);
         // Show Differential Pair Identifiers off hides the directive CopperCraft places (it has no name).
         let q = coppercraft_model::Param { name: "DifferentialPair".into(), value: "USB".into() };
-        let pair = sch::Kind::ParameterSet(sch::ParameterSet { at: Point { x: 0, y: 0 }, angle: 0.0, name: String::new(), params: vec![q], hidden: vec![] });
+        let pair = sch::Kind::ParameterSet(sch::ParameterSet { at: Point { x: 0, y: 0 }, angle: 0.0, name: String::new(), params: vec![q], ..Default::default() });
         let set = |on| SHOW_DIFF_PAIRS.store(on, std::sync::atomic::Ordering::Relaxed);
         set(false);
         let off = sch_shown(&pair);

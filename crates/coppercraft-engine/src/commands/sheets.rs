@@ -789,6 +789,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                     if !text.is_empty() {
                         p.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
                     }
+                    p.tidy();
                 }
             },
             sch::Kind::Blanket(bl) => match key.as_str() {

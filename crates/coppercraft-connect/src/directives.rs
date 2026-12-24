@@ -105,7 +105,7 @@ mod tests {
         let on = |label_dy: i64, dy: i64| {
             let mut s = sheet(vec![wire(0)]);
             let label = coppercraft_model::sch::Label { at: pt(-300 * MIL, label_dy), text: "RF".into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() };
-            let set = ParameterSet { at: pt(-200 * MIL, dy), angle: 0.0, name: String::new(), params: vec![Param { name: "ClassName".into(), value: "RF".into() }], hidden: vec![] };
+            let set = ParameterSet { at: pt(-200 * MIL, dy), angle: 0.0, name: String::new(), params: vec![Param { name: "ClassName".into(), value: "RF".into() }], ..Default::default() };
             // A resistor pin at the wire's end, so the net has a pin.
             let part = coppercraft_parts::Library::default().get("RES-0603").unwrap().clone();
             let mut c = Component { designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: part.symbol, lib_ref: part.id, description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };

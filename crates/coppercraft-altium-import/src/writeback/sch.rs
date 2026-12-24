@@ -517,9 +517,22 @@ fn font_changed(was: &Kind, now: &Kind) -> bool {
     }
 }
 
+/// What of a sheet Altium's file does not get in full.
+pub(super) fn sheet_warnings(file: &str, sheet: &Sheet) -> Vec<String> {
+    off_sheet_warning(file, sheet).into_iter().chain(typed_parameter_warning(file, sheet)).collect()
+}
+
+/// Parameters go out as text: where a SchDoc keeps their type is not known.
+fn typed_parameter_warning(file: &str, sheet: &Sheet) -> Option<String> {
+    let mut names: Vec<&str> = sheet.items.iter().filter_map(|i| if let Kind::ParameterSet(p) = &i.kind { Some(p.types.keys().map(String::as_str)) } else { None }).flatten().collect();
+    names.sort_unstable();
+    names.dedup();
+    (!names.is_empty()).then(|| format!("{file}: parameter {} is written without its type, so Altium has it as a String: set the type there in the directive's Properties", names.join(", ")))
+}
+
 /// Altium's off sheet connectors are not written: they go out as Unspecified ports, and Unspecified
 /// sheet entries. Names them.
-pub(super) fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
+fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
     let mut names: Vec<&str> = sheet.items.iter().flat_map(|i| match &i.kind {
         Kind::Port(p) if p.io == PortIo::OffSheet => vec![p.name.as_str()],
         Kind::SheetSymbol(s) => s.entries.iter().filter(|e| e.io == PortIo::OffSheet).map(|e| e.name.as_str()).collect(),
@@ -968,7 +981,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     if !settings.is_empty() {
         report.warnings.push(format!("{file}: changes to the {} are not written back to the SchDoc yet: make them in Altium under Document Options", settings.join(", ")));
     }
-    report.warnings.extend(off_sheet_warning(file, sheet));
+    report.warnings.extend(sheet_warnings(file, sheet));
     let mut fonts = 0;
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),

@@ -108,6 +108,13 @@ fn frame(s: &mut Session, at: (i64, i64)) {
     s.run("sch.place.part", json!({"sheet": 0, "at": [at.0 * MIL, at.1 * MIL], "part": "RES-0603", "designator": "R1"})).unwrap();
 }
 
+/// Two directives that set MaxCurrent on one net: to 3, and to 3 as a `second`.
+fn typed_twice(s: &mut Session, second: &str) {
+    let p = pin_wire(s);
+    set(s, (p.0 - 500 * MIL, p.1), json!({"MaxCurrent": "3"}));
+    s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [p.0 - 1500 * MIL, p.1], "params": {"MaxCurrent": "3"}, "types": {"maxcurrent": second}})).unwrap();
+}
+
 /// R1 with pins 1 and 2 shown, and Alternate 1 drawn with `pins`.
 fn second_mode(s: &mut Session, pins: &[&str]) {
     part(s, 0, 2000, "RES-0603", "R1");
@@ -144,6 +151,7 @@ pub(super) fn waivable() -> Vec<(&'static str, Fixture)> {
             s.run("sch.place.power_port", json!({"sheet": 0, "at": [at.x, at.y], "net": "VDD"})).unwrap();
         }),
         ("diff_pair_unconnected_pin", half_a_pair),
+        ("parameter_type_conflict", |s| typed_twice(s, "Integer")),
         ("extra_mode_pin", |s| second_mode(s, &["1", "2", "3"])),
         ("missing_mode_pin", |s| second_mode(s, &["1"])),
         ("bus_type_mismatch", |s| bus_below(s, "D[0..7]", "output", "input")),
@@ -413,4 +421,31 @@ fn display_modes_are_compared_with_normal_whichever_is_shown() {
     assert_eq!(found(&mut s), [None, None]);
     edit(&mut s, "R1", |c| c.symbol.modes = None);
     assert_eq!(found(&mut s), [None, None]);
+}
+
+#[test]
+fn a_net_parameter_has_one_type() {
+    let mut s = top();
+    typed_twice(&mut s, "Integer");
+    s.run("sch.erc.set_level", json!({"kind": "parameter_value_conflict", "level": "Warning"})).unwrap();
+    let v = violations(&mut s, "parameter_type_conflict");
+    assert_eq!((v.len(), v[0]["severity"].as_str()), (1, Some("error")));
+    assert_eq!(v[0]["message"], "net N1: MaxCurrent is of type String in one directive and Integer in another");
+    assert_eq!(violations(&mut s, "parameter_value_conflict").len(), 0, "the values are the same, and types come first");
+    // The fix it names leaves one directive with the parameter, and its type.
+    s.run("sch.tools.set_net_parameter", json!({"net": "N1", "name": "MaxCurrent", "value": "4", "type": "Integer"})).unwrap();
+    assert_eq!(violations(&mut s, "parameter_type_conflict").len(), 0);
+    let types = |s: &Session| s.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::ParameterSet(p) = &i.kind { Some(p.type_of("maxcurrent")) } else { None }).collect::<Vec<_>>();
+    assert_eq!(types(&s), [sch::ParamType::Integer]);
+    s.run("sch.tools.set_net_parameter", json!({"net": "N1", "name": "MaxCurrent", "value": "5"})).unwrap();
+    assert_eq!(types(&s), [sch::ParamType::Integer], "a new value keeps the type");
+    // A value that is not of the type, and a type nobody knows, are refused with what to give.
+    for (value, kind, says) in [("lots", "Float", "a number"), ("3", "Boolean", "True or False"), ("3", "Colour", "String, Boolean, Integer or Float")] {
+        let e = s.run("sch.tools.set_net_parameter", json!({"net": "N1", "name": "MaxCurrent", "value": value, "type": kind})).unwrap_err().to_string();
+        assert!(e.contains("MaxCurrent") && e.contains(says), "{e}");
+    }
+    // Two directives that agree.
+    let mut s = top();
+    typed_twice(&mut s, "String");
+    assert_eq!(violations(&mut s, "parameter_type_conflict").len(), 0);
 }

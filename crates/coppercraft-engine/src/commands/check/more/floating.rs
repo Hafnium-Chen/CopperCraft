@@ -59,10 +59,10 @@ fn directive(c: &Ctx, v: &View, item: &sch::Item, set: &sch::ParameterSet, out: 
     }
 }
 
-/// One parameter given two values on one net, by two directives. The pair and its polarity are
+/// One parameter given two types on one net by two directives, or two values of one type. The pair and its polarity are
 /// checked as a differential pair.
 pub(super) fn parameters(c: &Ctx, out: &mut Vec<ErcViolation>) {
-    let mut first: BTreeMap<(&str, String), (&str, Spot)> = BTreeMap::new();
+    let mut first: BTreeMap<(&str, String), (&str, sch::ParamType, Spot)> = BTreeMap::new();
     let mut said = HashSet::new();
     for d in directives(c) {
         for x in d.set.params.iter().filter(|x| !x.name.trim().is_empty() && !x.value.trim().is_empty()) {
@@ -70,11 +70,18 @@ pub(super) fn parameters(c: &Ctx, out: &mut Vec<ErcViolation>) {
             if matches!(key.1.as_str(), "differentialpair" | "polarity") {
                 continue;
             }
+            let kind = d.set.type_of(&x.name);
             match first.get(&key) {
                 None => {
-                    first.insert(key, (x.value.trim(), d.spot));
+                    first.insert(key, (x.value.trim(), kind, d.spot));
                 }
-                Some((value, other)) if *value != x.value.trim() && said.insert(key.clone()) => {
+                Some((_, was, other)) if *was != kind => {
+                    report(out, "parameter_type_conflict", d.spot, format!("net {}: {} is of type {was:?} in one directive and {kind:?} in another", d.net, x.name), format!("give {} one type and value on the net: sch.tools.set_net_parameter {{\"net\": \"{}\", \"name\": \"{}\", \"value\": ..., \"type\": \"{was:?}\"}}", x.name, d.net, x.name));
+                    if let Some(v) = out.last_mut() {
+                        v.items.push(other.item());
+                    }
+                }
+                Some((value, _, other)) if *value != x.value.trim() && said.insert(key.clone()) => {
                     report(out, "parameter_value_conflict", d.spot, format!("net {}: one directive sets {} to {value} and another to {}", d.net, x.name, x.value.trim()), format!("give {} one value on the net: delete one of the two directives (edit.delete)", x.name));
                     if let Some(v) = out.last_mut() {
                         v.items.push(other.item());

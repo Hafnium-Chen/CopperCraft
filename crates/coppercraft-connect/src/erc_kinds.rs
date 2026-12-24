@@ -104,6 +104,7 @@ pub const KINDS: &[Check] = &[
     check("Harnesses", "harness_invalid_connection", "Invalid Connection to a Harness Connector", "A wire on a harness connector's exit", Some(Warning), 153, true),
     check("Harnesses", "harness_entry_unmatched", "Harness entry with no partner", "A harness entry the other connector lacks", Some(Warning), 0, true),
     check("Harnesses", "harness_dangling", "Harness connector left unconnected", "A harness connector left unconnected", Some(Warning), 0, true),
+    check("Parameters", "parameter_type_conflict", "Same parameter containing different types", "A net parameter with two types", Some(Error), 42, true),
     check("Parameters", "parameter_value_conflict", "Same parameter containing different values", "A net parameter with two values", Some(NoReport), 41, true),
     check("Others", "floating_directive", "Floating Directive Object", "A directive on no net", Some(Warning), 125, true),
     check("Others", "outside_sheet", "Object not completely within sheet boundaries", "An object outside the sheet border", Some(Warning), 2, true),

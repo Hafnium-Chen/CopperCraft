@@ -198,17 +198,24 @@ cmd!(GRAPHIC, "sch.place.drawing_tools.graphic", "Image", "Place a picture on a 
         Ok(out)
     });
 
-cmd!(PARAMETER_SET, "sch.place.directives.parameter_set", "Parameter Set", "Give a net parameters: place the directive with its tip `at` a point on a wire of that net. `params` is an object of name and value; `ClassName` puts the net in that PCB net class on the next Update PCB (so class rules apply to it). `name` is a label shown on the flag. The result names the net it landed on.", edits: true,
+cmd!(PARAMETER_SET, "sch.place.directives.parameter_set", "Parameter Set", "Give a net parameters: place the directive with its tip `at` a point on a wire of that net. `params` is an object of name and value; `ClassName` puts the net in that PCB net class on the next Update PCB (so class rules apply to it). `types` gives a parameter a type by name, as in {\"MaxCurrent\": \"Float\"}: String (the default), Boolean, Integer or Float. `name` is a label shown on the flag. The result names the net it landed on.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "1000mil"], "params": {"ClassName": "Power"}}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, #[serde(default)] name: String, #[serde(default)] params: serde_json::Map<String, Value>, #[serde(default)] angle: f64 }
+        struct A { sheet: usize, at: P, #[serde(default)] name: String, #[serde(default)] params: serde_json::Map<String, Value>, #[serde(default)] types: serde_json::Map<String, Value>, #[serde(default)] angle: f64 }
         let a: A = params("sch.place.directives.parameter_set", v)?;
         if a.params.is_empty() {
             return Err(Error::Refused("give the parameter set at least one parameter, e.g. \"params\": {\"ClassName\": \"Power\"}".into()));
         }
         let ps: Vec<Param> = a.params.into_iter().map(|(name, v)| Param { name, value: v.as_str().map_or_else(|| v.to_string(), str::to_string) }).collect();
-        let mut out = push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet { at: a.at.pt(), angle: a.angle, name: a.name, params: ps, hidden: vec![] }))?;
+        let mut set = sch::ParameterSet { at: a.at.pt(), angle: a.angle, name: a.name, params: ps, ..Default::default() };
+        for (name, t) in &a.types {
+            let Some(p) = set.params.iter().find(|p| p.name.eq_ignore_ascii_case(name)).cloned() else {
+                return Err(Error::Refused(format!("`types` names {name}, which is not one of `params`: give it a value there")));
+            };
+            set.set_type(&p.name, super::netparams::param_type(&p.name, t, &p.value)?);
+        }
+        let mut out = push_sch(s, a.sheet, sch::Kind::ParameterSet(set))?;
         let netlist = coppercraft_connect::netlist(&s.project);
         let id = coppercraft_model::Id(out["id"].as_u64().unwrap_or(0));
         let on = touching_net(s, a.sheet, id, &netlist);

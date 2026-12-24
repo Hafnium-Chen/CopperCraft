@@ -68,7 +68,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
             return Err(Error::Read { path: file.clone(), msg: format!("part {} is locked or has the Type Jumper, which Altium export cannot write yet (unlock it, or set another Type, with sch.set_property)", c.designator) });
         }
         let bytes = sheet_doc(sheet, &project.images, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
-        report.warnings.extend(super::sch::off_sheet_warning(file, sheet));
+        report.warnings.extend(super::sch::sheet_warnings(file, sheet));
         files.push((file.clone(), bytes));
     }
     for (board, file) in project.boards.iter().zip(&board_files) {
@@ -1121,7 +1121,7 @@ mod tests {
     fn notes_frames_and_hidden_directive_parameters_survive_a_fresh_export() {
         use coppercraft_model::sch::{ParameterSet, TextFrame};
         let frame = |note: bool| TextFrame { a: pt(0, 20_320_000), b: pt(30_480_000, 0), text: "Line one\nLine two".into(), size: 2_032_000, border: !note, fill: false, note, author: if note { "TH".into() } else { String::new() }, font: Default::default(), color: None, style: Default::default() };
-        let set = ParameterSet { at: pt(50_800_000, 0), angle: 0.0, name: "Net".into(), params: vec![Param { name: "A".into(), value: "1".into() }, Param { name: "B".into(), value: "2".into() }], hidden: vec!["B".into()] };
+        let set = ParameterSet { at: pt(50_800_000, 0), angle: 0.0, name: "Net".into(), params: vec![Param { name: "A".into(), value: "1".into() }, Param { name: "B".into(), value: "2".into() }], hidden: vec!["B".into()], ..Default::default() };
         let kinds = [Kind::TextFrame(frame(false)), Kind::TextFrame(frame(true)), Kind::ParameterSet(set.clone())];
         let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: kinds.iter().cloned().map(|kind| Item { id: Default::default(), origin: None, style: Default::default(), kind }.into()).collect(), ..Default::default() };
         let mut report = Report::default();
