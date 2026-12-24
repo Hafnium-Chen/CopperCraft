@@ -1053,10 +1053,10 @@ impl Shell {
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         focus::take_keyboard(&resp);
-        // Net colours and the boxes on unconnected net labels need the netlist (kept until the next edit).
+        // Net colours need the netlist (kept until the next edit). The boxes on unconnected net labels
+        // take the one that comes with the marks, so an edit does not wait for it.
         let net_colours = view::net_colours();
-        let labels = |d: &Doc| self.session.project.sheets.get(d.index).is_some_and(|s| s.items.iter().any(|i| matches!(i.kind, coppercraft_model::sch::Kind::NetLabel(_))));
-        if self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic && (net_colours || labels(d))) {
+        if net_colours && self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic) {
             self.sheet_netlist();
         }
         let cover = self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index).and_then(|si| self.covered(si));

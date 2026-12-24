@@ -50,10 +50,10 @@ fn chips_and_search_list_the_checks_they_name() {
 fn a_finding_opens_the_square_or_the_check_that_decides() {
     let (.., mut d) = draft(&[]);
     let pair = (slot(PinType::Input), UNCONNECTED);
-    d.show(Show { kind: "unconnected_pin".into(), types: Some(pair) });
+    d.show(&Show { kind: "unconnected_pin".into(), types: Some(pair) });
     assert_eq!((d.tab, d.cell), (Tab::Matrix, pair));
     d.set(kind("unconnected_pin").unwrap(), Some(Level::Error));
-    d.show(Show { kind: "unconnected_pin".into(), types: Some(pair) });
+    d.show(&Show { kind: "unconnected_pin".into(), types: Some(pair) });
     assert_eq!((d.tab, d.listed(Filter::All).any(|k| k.id == "unconnected_pin")), (Tab::Errors, true));
 }
 

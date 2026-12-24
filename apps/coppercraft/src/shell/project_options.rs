@@ -186,7 +186,7 @@ impl Draft {
         self.job.is_some()
     }
 
-    fn show(&mut self, what: Show) {
+    fn show(&mut self, what: &Show) {
         // The square decides, unless a level is set for the kind itself.
         match what.types.filter(|_| self.now.level_of(&what.kind).is_none()) {
             Some(cell) => (self.tab, self.cell) = (Tab::Matrix, cell),
@@ -502,7 +502,7 @@ impl Shell {
         let ctx = self.jobs.ctx().clone();
         let draft = self.project_options.get_or_insert_with(|| Draft::new(&self.session, &ctx));
         if let Some(what) = what {
-            draft.show(what);
+            draft.show(&what);
         }
     }
 

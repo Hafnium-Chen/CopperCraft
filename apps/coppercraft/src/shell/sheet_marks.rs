@@ -6,6 +6,7 @@
 use super::jobs::Job;
 use super::project_options::{Show, level_square};
 use super::{Shell, checks, dialog, view};
+use coppercraft_connect::Netlist;
 use coppercraft_connect::erc_options::{self, Level, slot_named};
 use coppercraft_engine::{Sel, Session};
 use coppercraft_model::geom::{Point, Rect as Box2, distance_to_segment};
@@ -59,6 +60,8 @@ struct Mark {
 struct Checked {
     found: Vec<Found>,
     marks: Vec<Mark>,
+    /// The nets of the same design, for the boxes on net labels that touch nothing.
+    nets: Option<Netlist>,
 }
 
 /// The mark the pointer is on, and its card once it is open.
@@ -100,8 +103,13 @@ fn seen(s: &Session) -> Seen {
 
 /// The check, and where its findings are drawn.
 fn check(mut session: Session) -> Checked {
-    let Ok(v) = session.run("sch.erc", json!({})) else { return Checked::default() };
-    marks(&session.project, &v)
+    let project = session.project.clone();
+    std::thread::scope(|s| {
+        let nets = s.spawn(|| coppercraft_connect::netlist(&project));
+        let mut out = session.run("sch.erc", json!({})).map_or_else(|_| Checked::default(), |v| marks(&project, &v));
+        out.nets = nets.join().ok();
+        out
+    })
 }
 
 fn capital(text: &str) -> String {
@@ -289,8 +297,9 @@ enum Ask {
 }
 
 impl Shell {
-    /// Take the marks of a check that has finished.
+    /// Take the marks and nets of a check that has finished.
     pub(super) fn sheet_marks_poll(&mut self) {
+        let now = seen(&self.session);
         let m = &mut self.sheet_marks;
         let Some((seen, job)) = &mut m.job else { return };
         let Some(result) = job.poll_done() else { return };
@@ -298,6 +307,9 @@ impl Shell {
         m.job = None;
         // A check that fell over leaves no marks: they would be about a design that is gone.
         (m.now, m.card) = (result.unwrap_or_default(), None);
+        if let Some(nets) = m.now.nets.take().filter(|_| m.seen == Some(now)) {
+            self.cross.netlist = Some((now.0, nets));
+        }
     }
 
     /// Start a check when the design has changed since the last one. One runs at a time.

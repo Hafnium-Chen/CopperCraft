@@ -33,6 +33,19 @@ fn settle(ctx: &egui::Context, s: &mut Shell) {
     }
 }
 
+#[test]
+fn the_nets_come_with_the_marks_so_a_frame_after_an_edit_does_not_wait_for_them() {
+    let (ctx, mut s) = sheet();
+    settle(&ctx, &mut s);
+    s.engine("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "LOST"})).unwrap();
+    let edits = s.session.edits;
+    frame(&ctx, &mut s, vec![]);
+    assert_ne!(s.cross.netlist.as_ref().map(|n| n.0), Some(edits), "worked out in the frame");
+    settle(&ctx, &mut s);
+    let (at, nets) = s.cross.netlist.as_ref().unwrap();
+    assert_eq!((*at, nets.loose_labels.len()), (edits, 1), "the label gets its box");
+}
+
 fn shapes_of(s: &Shell, kind: &str) -> Vec<Shape> {
     let m = &s.sheet_marks.now;
     m.marks.iter().filter(|x| x.found.iter().any(|&f| m.found[f].kind == kind)).map(|x| x.shape.clone()).collect()
