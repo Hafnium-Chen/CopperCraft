@@ -371,7 +371,7 @@ fn a_scoped_mask_rule_opens_the_mask_over_its_pads() {
     };
     let before = width(&b);
     let mut rule = pcb::Rule::new(pcb::RuleKind::SolderMaskExpansion, "R1Mask", 1);
-    rule.set("EXPANSION", "0.05mm");
+    rule.set("EXPANSION", "0.1mm");
     rule.set_scope1("InComponent('R2')");
     b.rules.push(rule);
     assert_eq!(width(&b), before, "a rule for another part");
@@ -391,6 +391,30 @@ fn a_bare_via_opens_the_mask_and_a_tented_pad_closes_it() {
     assert_eq!(open(&b), [false, false]);
     b.items = vec![top.into()];
     assert_eq!(open(&b), [true, false]);
+}
+
+/// With no mask rule a pad and an open via open as wide in 3D as in the Gerbers.
+#[test]
+fn mask_openings_without_a_rule_are_those_of_the_gerbers() {
+    use coppercraft_gerber::{Ap, Options, Prim, collect};
+    let mut b = usb_board();
+    let at = b.components[0].placement.at;
+    b.components.clear();
+    b.rules.clear();
+    let top = pcb::Layer::Copper(0);
+    let kinds = [
+        pcb::Kind::Pad(pcb::Pad { name: "1".into(), at, angle: 0.0, layer: top, shape: pcb::PadShape::Round, size: coppercraft_model::geom::pt(1_000_000, 1_000_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
+        pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: top, to: pcb::Layer::Copper(1), mask: pcb::ViaMask { open: pcb::Sides { top: true, bottom: false }, expansion: None } }),
+    ];
+    for kind in kinds {
+        b.items = vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }.into()];
+        let fab = collect(&b, &Options::default());
+        let [Prim::Flash(_, Ap::C(wide))] = fab.mask[0][..] else { panic!("one round opening") };
+        let shown = board::Flat::of(&b).openings;
+        let x: Vec<i64> = shown[0].iter().flatten().flatten().map(|p| p.x).collect();
+        let drawn = x.iter().max().unwrap() - x.iter().min().unwrap();
+        assert!((drawn - wide).abs() <= 2, "{drawn} in 3D, {wide} in the Gerbers");
+    }
 }
 
 /// The area in mm2 of the flat faces at the top of the pieces of `what`.
