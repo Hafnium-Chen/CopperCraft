@@ -519,7 +519,7 @@ fn a_pour_whose_outline_encloses_nothing_is_not_stale() {
 #[test]
 fn a_plane_clears_whole_antipads_and_relieves_its_own_holes() {
     use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = plain();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
     let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
@@ -549,7 +549,7 @@ fn a_plane_clears_whole_antipads_and_relieves_its_own_holes() {
 #[test]
 fn a_relief_gap_cuts_a_neighbouring_relief() {
     use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = plain();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
     let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
@@ -569,7 +569,7 @@ fn a_relief_gap_cuts_a_neighbouring_relief() {
 #[test]
 fn a_hole_in_a_split_of_a_plane_joins_by_the_split_net() {
     use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = plain();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
     let id = add_pour(&mut b, Layer::Plane(0), None, pt(0, 0), pt(mm(10.0), mm(10.0)));
@@ -592,7 +592,7 @@ fn a_hole_in_a_split_of_a_plane_joins_by_the_split_net() {
 #[test]
 fn a_plane_clearance_rule_change_makes_the_plane_stale() {
     use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = plain();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
     let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
@@ -617,7 +617,7 @@ fn a_plane_clearance_rule_change_makes_the_plane_stale() {
 #[test]
 fn a_via_through_a_plane_of_another_net_passes_clearance() {
     use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = plain();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
     add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
@@ -651,7 +651,7 @@ fn a_repour_tells_how_far_it_is_and_can_be_stopped() {
 /// A 10 mm board with an internal plane between two signal layers, as an Altium import has it.
 fn plane_board() -> Board {
     use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = plain();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
     b
@@ -687,6 +687,7 @@ fn a_split_keeps_the_plane_around_it_off_its_holes_in_either_pour_order() {
         assert!(at(plane, 2.0) && !at(plane, 9.0) && at(split, 9.0) && at(split, x + 0.2), "each net fills its own side: {case}");
         let shorts: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Short).map(|v| v.message).collect();
         assert!(shorts.is_empty(), "{case}: {shorts:?}");
+        assert!(blocked(&b).is_empty(), "a plane gives a split its area whatever the order: {case}");
         assert!(stale(&b).is_empty(), "{case}");
     }
 }
@@ -722,7 +723,7 @@ fn a_plane_with_no_net_never_joins_its_splits_in_either_pour_order() {
 #[test]
 fn a_split_stored_by_copper_number_still_splits_the_plane() {
     use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     for (whole, half) in [(Layer::Plane(1), Layer::Copper(2)), (Layer::Copper(2), Layer::Plane(1)), (Layer::Copper(2), Layer::Copper(2)), (Layer::Plane(1), Layer::Plane(1))] {
         let mut b = plain();
         b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Plane(1), StackKind::Plane), sl(Layer::Copper(3), StackKind::Signal)] };

@@ -306,7 +306,7 @@ pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
         let r = at.map(|i| &file.rows[i]);
         let mask = r.filter(|_| kind == StackKind::SolderMask);
         let thickness = if kind == StackKind::SolderMask { thick(out, r, name, 10_000) } else { 0 };
-        let l = StackLayer { layer: Some(cx.layer(al)), name: name.into(), kind, thickness, material: mask.and_then(|r| r.material.value.clone()).unwrap_or_default(), dielectric_constant: mask.and_then(|r| r.constant.value), ply: None };
+        let l = StackLayer { layer: Some(cx.layer(al)), name: name.into(), kind, thickness, material: mask.and_then(|r| r.material.value.clone()).unwrap_or_default(), dielectric_constant: mask.and_then(|r| r.constant.value), ply: None, altium: None };
         out.push(l, at);
     };
     side(&mut out, AL::TopOverlay, "Top Overlay", StackKind::Overlay);
@@ -315,19 +315,19 @@ pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
     let is_copper = |r: &Row| matches!(r.kind, RowKind::Copper(_));
     let first = file.rows.iter().position(is_copper).unwrap_or(0);
     let last = file.rows.iter().rposition(is_copper).unwrap_or(0);
-    let copper = |name: &str, layer: Layer, plane: bool, thickness: Coord| StackLayer { layer: Some(layer), name: name.into(), kind: if plane { StackKind::Plane } else { StackKind::Signal }, thickness, material: "Copper".into(), dielectric_constant: None, ply: None };
+    let copper = |name: &str, al: AL, thickness: Coord| StackLayer { layer: Some(cx.layer(al)), name: name.into(), kind: if matches!(al, AL::Plane(_)) { StackKind::Plane } else { StackKind::Signal }, thickness, material: "Copper".into(), dielectric_constant: None, ply: None, altium: al.id() };
     let (mut n, mut plies) = (0usize, 0usize);
     for (i, r) in file.rows.iter().enumerate() {
         match r.kind {
             RowKind::Copper(al) => {
                 if n > 0 && plies == 0 {
                     let name = format!("Dielectric {n}");
-                    let l = StackLayer { layer: None, thickness: thick(&mut out, None, &name, 200_000), name, kind: StackKind::Dielectric, material: String::new(), dielectric_constant: None, ply: None };
+                    let l = StackLayer { layer: None, thickness: thick(&mut out, None, &name, 200_000), name, kind: StackKind::Dielectric, material: String::new(), dielectric_constant: None, ply: None, altium: None };
                     out.push(l, None);
                 }
                 let name = r.name.value.clone().unwrap_or_else(|| al.name());
                 let t = thick(&mut out, Some(r), &name, 35_000);
-                out.push(copper(&name, cx.layer(al), matches!(al, AL::Plane(_)), t), Some(i));
+                out.push(copper(&name, al, t), Some(i));
                 (n, plies) = (n + 1, 0);
             }
             RowKind::Dielectric if i > first && i < last => {
@@ -339,7 +339,7 @@ pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
                     _ => None,
                 };
                 let thickness = thick(&mut out, Some(r), &name, 200_000);
-                out.push(StackLayer { layer: None, name, kind: StackKind::Dielectric, thickness, material: r.material.value.clone().unwrap_or_default(), dielectric_constant: r.constant.value, ply }, Some(i));
+                out.push(StackLayer { layer: None, name, kind: StackKind::Dielectric, thickness, material: r.material.value.clone().unwrap_or_default(), dielectric_constant: r.constant.value, ply, altium: None }, Some(i));
             }
             RowKind::Side(_) => {}
             RowKind::Dielectric | RowKind::Other => out.skipped.push(r.name.value.clone().unwrap_or_else(|| format!("row {}", i + 1))),
@@ -347,8 +347,7 @@ pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
     }
     if n == 0 {
         for l in d.copper_layers() {
-            let al = AL::from_id(l.id);
-            out.push(copper(&l.name, cx.layer(al), matches!(al, AL::Plane(_)), 35_000), None);
+            out.push(copper(&l.name, AL::from_id(l.id), 35_000), None);
         }
     }
     side(&mut out, AL::BottomSolder, "Bottom Solder", StackKind::SolderMask);
@@ -384,7 +383,7 @@ fn stack(d: &PcbDoc, cx: &Ctx, warnings: &mut Vec<String>) -> LayerStack {
 pub(crate) fn stack_rev1(d: &PcbDoc, cx: &Ctx) -> LayerStack {
     let b = d.board();
     let key = |k: String| b.and_then(|b| b.get(&k));
-    let side = |layer, name: &str, kind, thick: Coord| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: thick, material: String::new(), dielectric_constant: None, ply: None };
+    let side = |layer, name: &str, kind, thick: Coord| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: thick, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut layers = vec![
         side(Layer::TopOverlay, "Top Overlay", StackKind::Overlay, 0),
         side(Layer::TopPaste, "Top Paste", StackKind::Paste, 0),
@@ -402,6 +401,7 @@ pub(crate) fn stack_rev1(d: &PcbDoc, cx: &Ctx) -> LayerStack {
             material: "Copper".into(),
             dielectric_constant: None,
             ply: None,
+            altium: None,
         });
         if i + 1 < cx.copper.len() {
             layers.push(StackLayer {
@@ -412,6 +412,7 @@ pub(crate) fn stack_rev1(d: &PcbDoc, cx: &Ctx) -> LayerStack {
                 material: key(format!("LAYER{}DIELMATERIAL", l.id)).unwrap_or_default(),
                 dielectric_constant: key(format!("LAYER{}DIELCONST", l.id)).and_then(|v| v.trim().parse().ok()),
                 ply: None,
+                altium: None,
             });
         }
     }
@@ -969,7 +970,7 @@ mod tests {
     #[test]
     fn a_plane_fills_positive_with_clearance_and_split_lines() {
         let mm = |v: f64| (v * 1e6) as Coord;
-        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let mut b = Board { stack: LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] }, ..Default::default() };
         let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
         b.outline = (0..4).map(|k| Edge::Line { a: c[k], b: c[(k + 1) % 4] }).collect();
@@ -1009,7 +1010,7 @@ mod tests {
     #[test]
     fn a_plane_keeps_its_necks_through_a_repour() {
         let mm = |v: f64| (v * 1e6) as Coord;
-        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let fill = |min_width| {
             let mut b = Board { stack: LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] }, ..Default::default() };
             let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];

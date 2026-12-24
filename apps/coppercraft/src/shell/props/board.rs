@@ -160,9 +160,9 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, f: &mut Rows) {
             f.at("Shape", ["Size X", "Size Y"], ["size_x", "size_y"], p.size);
         }
         Kind::Pour(p) => {
-            f.add(G, "Name", "name", Ed::Text, V::Word(p.name.clone()));
-            f.add(G, "Layer", "layer", Ed::From(Of::Copper), V::Layer(p.layer));
             f.add(G, "Net", "net", Ed::Net, V::Net(net));
+            f.add(G, "Layer", "layer", Ed::From(Of::Copper), V::Layer(p.layer));
+            f.add(G, "Name", "name", Ed::Text, V::Word(p.name.clone()));
             let connect = match p.settings.pads {
                 None => 0,
                 Some(pcb::PourConnect::Relief { angle, .. }) => 1 + usize::from(angle != 0.0),
@@ -289,6 +289,7 @@ impl Shell {
             print: of(&|l| matches!(l, Layer::Copper(_) | Layer::TopOverlay | Layer::BottomOverlay)),
             drawing: of(&|l| !matches!(l, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer)),
             boards: self.session.project.boards.iter().enumerate().filter(|(n, b)| *n != board && b.arrays.is_empty()).map(|(_, b)| (b.name.clone(), json!(b.file))).collect(),
+            order: vec![],
         }
     }
 
@@ -428,6 +429,10 @@ impl Shell {
                             v.title = format!("Pad {}", p.name);
                         }
                     }
+                    Kind::Pour(p) => {
+                        under.push(format!("{} Layer", self.layer_name(p.layer).trim_end_matches(" Layer")));
+                        order_row(v, b, i.id);
+                    }
                     Kind::Text(_) => under = vec![format!("On {}", b.name)],
                     Kind::Dimension(d) => {
                         under = vec![format!("On {}", b.name)];
@@ -467,6 +472,17 @@ impl Shell {
             Sel::Sheet { .. } => {}
         }
     }
+}
+
+/// The pour's place among all of the board's, as Polygon Pour Manager numbers them.
+fn order_row(v: &mut View, b: &pcb::Board, id: Id) {
+    let ids = coppercraft_pour::pour_ids(b);
+    let place = |n: usize| format!("{} of {}", n + 1, ids.len());
+    let Some(now) = ids.iter().position(|i| *i == id).map(place) else { return };
+    let rows = &mut v.groups[0].rows;
+    let at = rows.iter().position(|r| r.prop == "name").map_or(rows.len(), |n| n + 1);
+    rows.insert(at, Field { section: "General", label: "Pour order".into(), prop: "order".into(), ed: Ed::From(Of::Order), now });
+    v.lists.order = (0..ids.len()).map(|n| (place(n), json!(n))).collect();
 }
 
 /// What the Width rule asks of copper on `net`.

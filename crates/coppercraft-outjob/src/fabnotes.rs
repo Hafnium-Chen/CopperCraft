@@ -173,7 +173,7 @@ mod material_tests {
 
     #[test]
     fn the_readme_and_fab_drawing_name_the_stacks_material() {
-        let diel = |material: &str| StackLayer { layer: None, name: "D".into(), kind: StackKind::Dielectric, thickness: 500_000, material: material.into(), dielectric_constant: None, ply: None };
+        let diel = |material: &str| StackLayer { layer: None, name: "D".into(), kind: StackKind::Dielectric, thickness: 500_000, material: material.into(), dielectric_constant: None, ply: None, altium: None };
         for (stack, want) in [
             (vec!["Rogers 4350B"], "Rogers 4350B"),
             (vec!["7628 prepreg", "FR-4 core", "7628 prepreg"], "7628 prepreg, FR-4 core"),

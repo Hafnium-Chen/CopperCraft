@@ -58,6 +58,7 @@ pub enum Of {
     Print,
     Drawing,
     Boards,
+    Order,
 }
 
 /// What the lists of the panel offer: the name and the value a command takes.
@@ -68,6 +69,8 @@ pub struct Lists {
     pub print: Vec<(String, Value)>,
     pub drawing: Vec<(String, Value)>,
     pub boards: Vec<(String, Value)>,
+    /// The places in the pour order.
+    pub order: Vec<(String, Value)>,
 }
 
 /// One row: its section, label, the property it sets, editor and current value (text for Text, Len
@@ -331,6 +334,7 @@ impl Look<'_> {
                     Of::Print => &self.lists.print,
                     Of::Drawing => &self.lists.drawing,
                     Of::Boards => &self.lists.boards,
+                    Of::Order => &self.lists.order,
                 };
                 let shown = if mixed { "Mixed" } else { &f.now };
                 if let Some(v) = rows::row(ui, label, tip, |ui| choose(ui, ui.available_width(), shown, list.iter().map(|(n, v)| (n.as_str(), *n == f.now, v)))) {

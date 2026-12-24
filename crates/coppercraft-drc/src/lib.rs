@@ -358,8 +358,11 @@ impl Near {
 struct Ctx<'a> {
     board: &'a Board,
     rules: &'a [Rule],
-    /// The width each Width rule's impedance profile solves to, by the rule's place in `rules`.
-    profile_widths: HashMap<(usize, Layer), Option<Coord>>,
+    /// The smallest and largest width each Width rule allows, by the rule's place in `rules` and
+    /// the copper position.
+    widths: HashMap<(usize, usize), (Option<Coord>, Option<Coord>)>,
+    /// What the rules' per-layer values call each copper position.
+    rule_layers: Vec<Option<String>>,
     infos: Vec<Info>,
     nets: Nets,
     copper: Copper,
@@ -393,6 +396,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     step(0, "Checking sizes");
     let mut cx = Ctx::flatten(board, rules);
     cx.unsupported_scopes();
+    cx.unknown_layers();
     step(1, "Checking clearances");
     cx.pairs(board);
     step(2, "Checking the board edge");
@@ -449,7 +453,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
+        Ctx { board, rules, widths: HashMap::new(), rule_layers: coppercraft_model::copper::rule_layers(board), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -557,18 +561,16 @@ impl<'a> Ctx<'a> {
 
     fn width(&mut self, owner: usize, (layer, mirror): (Layer, bool), width: Coord, key: &ItemRef, at: Point) {
         let Some(r) = applicable(self.rules, &RuleKind::Width, &self.infos[owner], None) else { return };
-        let RuleValues::Width(w) = r.values() else { return };
-        let profile = r.get("IMPEDANCEPROFILE").and_then(|_| {
-            let rule = self.rules.iter().position(|x| std::ptr::eq(x, r))?;
-            let position = *self.copper.targets(layer, mirror).first()?;
-            let layer = self.copper.0[position];
-            *self.profile_widths.entry((rule, layer))
-                .or_insert_with(|| world::profile_width(r, &self.board.stack, &self.board.impedance, layer))
+        let Some(&position) = self.copper.targets(layer, mirror).first() else { return };
+        let Some(rule) = self.rules.iter().position(|x| std::ptr::eq(x, r)) else { return };
+        let (min, max) = *self.widths.entry((rule, position)).or_insert_with(|| {
+            if let Some(width) = world::profile_width(r, &self.board.stack, &self.board.impedance, self.copper.0[position]) {
+                return (Some(width - SLACK as Coord), Some(width + SLACK as Coord));
+            }
+            let RuleValues::Width(w) = r.values() else { return (None, None) };
+            let w = routing::width_there(&w, self.rule_layers[position].as_ref());
+            (w.min.map(|l| l.0), w.max.map(|l| l.0))
         });
-        let (min, max) = profile.map_or_else(
-            || (w.limits.min.map(|l| l.0), w.limits.max.map(|l| l.0)),
-            |width| (Some(width - SLACK as Coord), Some(width + SLACK as Coord)),
-        );
         let range = match (min, max) {
             (Some(a), Some(b)) => format!("{}..{}", mm_str(a), mm_str(b)),
             (Some(a), None) => format!("min {}", mm_str(a)),
@@ -733,11 +735,49 @@ impl<'a> Ctx<'a> {
         out
     }
 
+    /// The nets that each piece of net tie copper on no net joins: those of the tie's pads that it
+    /// touches, itself or through other copper of the tie. A pad is no such piece.
+    fn tie_nets(&self) -> HashMap<usize, HashSet<NetId>> {
+        let mut parts: HashMap<(Id, usize), Vec<usize>> = HashMap::new();
+        for (i, o) in self.objs.iter().enumerate() {
+            if let Some(&tie) = self.ties.get(&o.owner) {
+                parts.entry((tie, o.layer)).or_default().push(i);
+            }
+        }
+        if parts.is_empty() {
+            return HashMap::new();
+        }
+        let (mut uf, mut at_pads) = (self.copper_islands(), vec![]);
+        for part in parts.values() {
+            for (n, &i) in part.iter().enumerate() {
+                for &j in &part[n + 1..] {
+                    let (a, b) = (&self.objs[i], &self.objs[j]);
+                    if a.is_pad && b.is_pad || distance_within(&a.geo, &b.geo, TOUCH + 1.0).is_none_or(|(d, _)| d > TOUCH) {
+                        continue;
+                    }
+                    match (a.is_pad, b.is_pad) {
+                        (true, _) => at_pads.push((j, a.net)),
+                        (_, true) => at_pads.push((i, b.net)),
+                        _ => uf.union(i, j),
+                    }
+                }
+            }
+        }
+        let mut nets: HashMap<usize, HashSet<NetId>> = HashMap::new();
+        for (i, net) in at_pads {
+            nets.entry(uf.find(i)).or_default().extend(net);
+        }
+        let bare = parts.into_values().flatten().filter(|&i| !self.objs[i].is_pad && self.objs[i].net.is_none());
+        bare.filter_map(|i| Some((i, nets.get(&uf.find(i))?.clone()))).collect()
+    }
+
     /// Clearance, shorts and connectivity, from one sweep over each layer.
     fn pairs(&mut self, board: &Board) {
         let clearances = Clearances::of(self.rules);
         let margin = clearances.reach();
         let mut uf = self.copper_islands();
+        let tie_nets = self.tie_nets();
+        let tie_joins = |copper: usize, net: Option<NetId>| net.is_some_and(|n| tie_nets.get(&copper).is_some_and(|nets| nets.contains(&n)));
         // One violation per pair of items, at their closest pieces (a pour is many pieces).
         let mut seen: HashMap<(Kind, ItemRef, ItemRef), (usize, f64)> = HashMap::new();
         let mut found = vec![];
@@ -761,7 +801,7 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     // A net tie joins its nets on purpose.
-                    if !same && self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) {
+                    if !same && (self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) || tie_joins(i, oj.net) || tie_joins(j, oi.net)) {
                         continue;
                     }
                     // Nothing at `margin` or beyond can short or break a clearance.
