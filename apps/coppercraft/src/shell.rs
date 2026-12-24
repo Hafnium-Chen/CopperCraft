@@ -435,7 +435,7 @@ pub struct Shell {
 impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
         solidcraft_theme::set_dark(prefs::get().dark);
-        solidcraft_theme::apply(ctx);
+        prefs::apply_theme(ctx);
         let mut ui = outline::Ui::load();
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
