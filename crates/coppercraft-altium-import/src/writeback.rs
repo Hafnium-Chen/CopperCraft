@@ -870,17 +870,22 @@ fn move_keepout(doc: &mut PcbDoc, cv: &Conv, stream: &str, i: usize, m: &Move) {
         "Tracks6" => {
             let t = &mut doc.tracks_mut()[i];
             let (a, b) = (p(t.x1(), t.y1()), p(t.x2(), t.y2()));
-            (t.set_x1(a.0), t.set_y1(a.1), t.set_x2(b.0), t.set_y2(b.1));
+            t.set_x1(a.0);
+            t.set_y1(a.1);
+            t.set_x2(b.0);
+            t.set_y2(b.1);
             side(t.layer()).into_iter().for_each(|l| t.set_layer_id(l));
         }
         "Arcs6" => {
             let t = &mut doc.arcs_mut()[i];
             let (c, (s, e)) = (p(t.cx(), t.cy()), (t.start_angle(), t.end_angle()));
-            (t.set_cx(c.0), t.set_cy(c.1));
+            t.set_cx(c.0);
+            t.set_cy(c.1);
             // Seen from the other side it runs the other way; a full circle starts anywhere.
             if (e - s).abs() < 360.0 && s != e {
                 let (s, e) = if flips { (e, s) } else { (s, e) };
-                (t.set_start_angle(m.angle(s)), t.set_end_angle(m.angle(e)));
+                t.set_start_angle(m.angle(s));
+                t.set_end_angle(m.angle(e));
             }
             side(t.layer()).into_iter().for_each(|l| t.set_layer_id(l));
         }
@@ -889,7 +894,10 @@ fn move_keepout(doc: &mut PcbDoc, cv: &Conv, stream: &str, i: usize, m: &Move) {
             let (x, y) = m.p((f64::from(t.x1()) + f64::from(t.x2())) / 2.0, (f64::from(t.y1()) + f64::from(t.y2())) / 2.0);
             let (w, h) = (f64::from(t.x2() - t.x1()).abs() / 2.0, f64::from(t.y2() - t.y1()).abs() / 2.0);
             let (a, b, turn) = (r((x - w, y - h)), r((x + w, y + h)), m.angle(t.rotation()));
-            (t.set_x1(a.0), t.set_y1(a.1), t.set_x2(b.0), t.set_y2(b.1));
+            t.set_x1(a.0);
+            t.set_y1(a.1);
+            t.set_x2(b.0);
+            t.set_y2(b.1);
             t.set_rotation(if flips { norm(turn - 180.0) } else { turn });
             side(t.layer()).into_iter().for_each(|l| t.set_layer_id(l));
         }
