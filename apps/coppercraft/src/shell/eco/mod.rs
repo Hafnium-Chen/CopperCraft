@@ -8,7 +8,7 @@ mod list;
 mod report;
 #[cfg(test)]
 mod tests;
-mod view;
+pub(super) mod view;
 
 pub(super) use list::Line;
 use super::update_symbols::{self, LibraryUpdate};

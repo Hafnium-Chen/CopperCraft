@@ -2,7 +2,7 @@
 //! colour set. The same settings go to Print and Smart PDF (`export.pdf.schematic`), and the
 //! preview draws each sheet on the paper they describe, starting at the current one.
 
-use super::dialog::{self, Part, Popup, Size};
+use super::dialog::{self, Part, Popup, Size, button};
 use super::{Shell, prefs};
 use coppercraft_outjob::{ColourSet, Orientation, Paper, ScaleMode, SchematicPdfSettings};
 use egui::{Color32, Stroke, vec2};
@@ -92,57 +92,55 @@ impl Shell {
 
     pub(super) fn page_setup_window(&mut self, ctx: &egui::Context) {
         if self.page.setup_open {
-            let (mut open, mut preview, mut close) = (true, false, false);
+            let (mut preview, mut close) = (false, false);
             let s = &mut self.page.settings;
-            super::dialog::window(ctx, "Page Setup", super::dialog::Size::Small).id(egui::Id::new("page_setup")).open(&mut open).show(ctx, |ui| {
-                egui::Grid::new("page_setup_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label("Paper");
-                    egui::ComboBox::from_id_salt("page_paper").selected_text(s.paper.label()).show_ui(ui, |ui| {
-                        for p in Paper::ALL {
-                            ui.selectable_value(&mut s.paper, p, p.label());
-                        }
+            let shown = Popup { id: "page_setup", title: "Page Setup", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+                Part::Body => {
+                    egui::Grid::new("page_setup_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        ui.label("Paper");
+                        egui::ComboBox::from_id_salt("page_paper").selected_text(s.paper.label()).show_ui(ui, |ui| {
+                            for p in Paper::ALL {
+                                ui.selectable_value(&mut s.paper, p, p.label());
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Orientation");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut s.orientation, Orientation::Auto, "As drawn");
+                            ui.radio_value(&mut s.orientation, Orientation::Portrait, "Portrait");
+                            ui.radio_value(&mut s.orientation, Orientation::Landscape, "Landscape");
+                        });
+                        ui.end_row();
+                        ui.label("Scaling");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut s.scale_mode, ScaleMode::Fit, "Fit document on page");
+                            ui.radio_value(&mut s.scale_mode, ScaleMode::Percent, "Scale");
+                            ui.add_enabled(s.scale_mode == ScaleMode::Percent, egui::DragValue::new(&mut s.scale_percent).range(1.0..=1000.0).suffix(" %"));
+                        });
+                        ui.end_row();
+                        ui.label("Margins");
+                        ui.add(egui::DragValue::new(&mut s.margin_mm).range(0.0..=100.0).suffix(" mm"));
+                        ui.end_row();
+                        ui.label("Colour set");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut s.colour_set, ColourSet::Colour, "Colour");
+                            ui.radio_value(&mut s.colour_set, ColourSet::Gray, "Gray");
+                            ui.radio_value(&mut s.colour_set, ColourSet::Mono, "Mono");
+                        });
+                        ui.end_row();
                     });
-                    ui.end_row();
-                    ui.label("Orientation");
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut s.orientation, Orientation::Auto, "As drawn");
-                        ui.radio_value(&mut s.orientation, Orientation::Portrait, "Portrait");
-                        ui.radio_value(&mut s.orientation, Orientation::Landscape, "Landscape");
-                    });
-                    ui.end_row();
-                    ui.label("Scaling");
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut s.scale_mode, ScaleMode::Fit, "Fit document on page");
-                        ui.radio_value(&mut s.scale_mode, ScaleMode::Percent, "Scale");
-                        ui.add_enabled(s.scale_mode == ScaleMode::Percent, egui::DragValue::new(&mut s.scale_percent).range(1.0..=1000.0).suffix(" %"));
-                    });
-                    ui.end_row();
-                    ui.label("Margins");
-                    ui.add(egui::DragValue::new(&mut s.margin_mm).range(0.0..=100.0).suffix(" mm"));
-                    ui.end_row();
-                    ui.label("Colour set");
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut s.colour_set, ColourSet::Colour, "Colour");
-                        ui.radio_value(&mut s.colour_set, ColourSet::Gray, "Gray");
-                        ui.radio_value(&mut s.colour_set, ColourSet::Mono, "Mono");
-                    });
-                    ui.end_row();
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Print Preview...").clicked() {
-                        preview = true;
-                    }
-                    if ui.button("Reset").clicked() {
+                }
+                Part::Buttons => {
+                    close |= button(ui, "Close").clicked();
+                    if button(ui, "Reset").clicked() {
                         *s = SchematicPdfSettings::default();
                     }
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                });
+                    preview |= button(ui, "Print Preview...").clicked();
+                }
+                Part::Status => {}
             });
             self.page.preview_open |= preview;
-            self.page.setup_open = open && !close;
+            self.page.setup_open = !shown.close && !close;
         }
         // Saved once a drag has ended (or the dialog closed), not on every step of a drag.
         if !ctx.input(|i| i.pointer.any_down()) && self.page.settings != prefs::get().page

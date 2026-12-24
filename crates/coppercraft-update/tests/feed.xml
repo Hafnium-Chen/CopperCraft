@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>CopperCraft</title>
+    <sparkle:bundleIdentifier>com.coppercraft.app</sparkle:bundleIdentifier>
+    <item>
+      <title>CopperCraft 0.1.2</title>
+      <sparkle:version>1.34.10</sparkle:version>
+      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
+      <pubDate>Wed, 23 Dec 2026 23:03:58 +0000</pubDate>
+      <enclosure url="https://git.example.com/public/coppercraft-downloads/releases/download/v0.1.2/CopperCraft-0.1.2-linux-amd64.deb" sparkle:os="linux" sparkle:edSignature="VtrfbvFwMqZCfbH1Jwx/ARNqtm6SvoYacg5fAD509eyIj5Gy9xbMqIkqrRcJRnmCWGbmQ9Fg+6AsCEo85zcqDQ==" length="10" type="application/octet-stream"></enclosure>
+    </item>
+    <item>
+      <title>CopperCraft 0.1.2</title>
+      <sparkle:version>1.34.10</sparkle:version>
+      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <pubDate>Wed, 23 Dec 2026 23:03:58 +0000</pubDate>
+      <enclosure url="https://git.example.com/public/coppercraft-downloads/releases/download/v0.1.2/CopperCraft-0.1.2-macos-universal.zip" sparkle:os="macos" sparkle:edSignature="fusIyt/2PjvLOXVlGKXeKtmO6/waDuo9uyIUZvVmQsuOQ6qMfCurImrd2nf6QrAjrSgwoBpW3XIv85mv9t77BA==" length="7" type="application/octet-stream"></enclosure>
+    </item>
+    <item>
+      <title>CopperCraft 0.1.2</title>
+      <sparkle:version>1.34.10</sparkle:version>
+      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
+      <pubDate>Wed, 23 Dec 2026 23:03:58 +0000</pubDate>
+      <enclosure url="https://git.example.com/public/coppercraft-downloads/releases/download/v0.1.2/CopperCraft-0.1.2-windows-x64-Setup.exe" sparkle:os="windows" sparkle:edSignature="gTVDvMS/JYTw3IAdwQPmA2UXcUhxzwpT9VyOdn69dxwAvG/fqBX7VKh2c5Ahbxqp2qTco/QNuz/nAMt/46lWDg==" length="13" type="application/octet-stream"></enclosure>
+    </item>
+  </channel>
+</rss><!-- sparkle-signatures:
+edSignature: qkBNpBUGehGZBx7+Jac5GSTNwInnSd0xvKzpX0kaR4Tl71l4Up1zLfq73pQ53LkyY82VLb0WOTFy41SQQn80Cg==
+length: 2284
+-->

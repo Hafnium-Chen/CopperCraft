@@ -1,0 +1,275 @@
+//! What the Projects panel lists: one tree for a project (its sheets as the sheet symbols nest
+//! them, its boards, libraries, variants and output jobs), and the lines of it that show with
+//! some rows folded or while searching. Made when something changes, not on every frame.
+
+use super::project_find::{Hit, holds};
+use super::project_libs::Lib;
+use super::project_marks::{Check, Checks, Git};
+use super::project_rows::{Fold, Glyph};
+use crate::shell::DocKind;
+use coppercraft_model::Project;
+use coppercraft_model::file::DocNames;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Parts listed under one library; search finds the rest of a whole KiCad import.
+const SHOWN: usize = 200;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum What {
+    Project,
+    Sources,
+    Doc(DocKind, usize),
+    Libraries,
+    Lib(usize),
+    Variants,
+    /// None: the base design.
+    Variant(Option<String>),
+    Outputs,
+    Job(PathBuf),
+}
+
+pub(super) struct Node {
+    pub what: What,
+    /// The same row keeps the same key while the design changes.
+    pub key: String,
+    pub glyph: Option<Glyph>,
+    pub depth: usize,
+    pub label: String,
+    /// Its full file name, or what it is, for the pointer resting on it.
+    pub file: String,
+    pub note: String,
+    pub dirty: bool,
+    pub check: Check,
+    pub git: Option<Git>,
+    up: Option<usize>,
+    /// The rows inside it are the ones after it, up to here.
+    pub end: usize,
+    /// Folded until someone opens it.
+    shut: bool,
+}
+
+/// What the tree shows that is not in the project itself.
+pub(super) struct Facts<'a> {
+    pub names: &'a DocNames,
+    /// Each sheet and how deep it is in the hierarchy, in order.
+    pub order: &'a [(usize, usize)],
+    /// Whether a sheet or board has changes that are not saved.
+    pub changed: &'a dyn Fn(DocKind, usize) -> bool,
+    pub libs: &'a [Lib],
+    pub jobs: &'a [PathBuf],
+    /// The folder of a saved project.
+    pub dir: Option<&'a Path>,
+    /// The project file itself is not saved.
+    pub dirty: bool,
+    pub checks: &'a Checks,
+    pub git: &'a HashMap<PathBuf, Git>,
+}
+
+/// A file's name without its ending.
+pub(super) fn stem(file: &Path) -> String {
+    file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// A document's name without the file ending an imported one can carry.
+fn bare(name: &str) -> &str {
+    let ending = |(_, e): &(&str, &str)| ["ccsch", "ccpcb", "schdoc", "pcbdoc", "kicad_sch", "kicad_pcb"].contains(&e.to_lowercase().as_str());
+    name.rsplit_once('.').filter(ending).map_or(name, |n| n.0)
+}
+
+#[derive(Default)]
+struct Tree(Vec<Node>);
+
+impl Tree {
+    fn add(&mut self, up: Option<usize>, what: What, key: String, glyph: impl Into<Option<Glyph>>, label: impl Into<String>) -> &mut Node {
+        let depth = up.map_or(0, |u| self.0[u].depth + 1);
+        self.0.push(Node { what, key, glyph: glyph.into(), depth, label: label.into(), file: String::new(), note: String::new(), dirty: false, check: Check::default(), git: None, up, end: 0, shut: false });
+        self.0.last_mut().expect("just added")
+    }
+
+    fn folder(&mut self, up: usize, what: What, key: &str, label: &str) -> usize {
+        self.add(Some(up), what, key.into(), Glyph::Folder, label);
+        self.0.len() - 1
+    }
+}
+
+/// The tree of one project.
+pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
+    let git = |file: &Path| f.dir.and_then(|d| f.git.get(&d.join(file))).copied();
+    let mut t = Tree::default();
+    let top = t.add(None, What::Project, "project".into(), Glyph::Project, stem(Path::new(&f.names.project)));
+    (top.file, top.dirty, top.git) = (f.names.project.clone(), f.dirty, git(Path::new(&f.names.project)));
+
+    let sources = t.folder(0, What::Sources, "src", "Source Documents");
+    t.0[sources].check = f.checks.rest;
+    let doc = |t: &mut Tree, up: usize, kind, i: usize, id: u64, name: &str, file: Option<&String>, glyph| {
+        let file = file.cloned().unwrap_or_default();
+        let label = if name.trim().is_empty() { stem(Path::new(&file)) } else { bare(name).to_string() };
+        let node = t.add(Some(up), What::Doc(kind, i), format!("doc:{id}"), glyph, label);
+        (node.dirty, node.check, node.git) = ((f.changed)(kind, i), f.checks.doc(id), git(Path::new(&file)));
+        node.file = file;
+    };
+    // The row each depth of the hierarchy goes under.
+    let mut above = vec![sources];
+    for &(i, depth) in f.order {
+        let Some(s) = p.sheets.get(i) else { continue };
+        above.truncate(depth + 1);
+        doc(&mut t, above[above.len() - 1], DocKind::Schematic, i, s.id.0, &s.name, f.names.sheets.get(i), Glyph::Sheet);
+        above.push(t.0.len() - 1);
+    }
+    for (i, b) in p.boards.iter().enumerate() {
+        doc(&mut t, sources, DocKind::Pcb, i, b.id.0, &b.name, f.names.boards.get(i), if b.arrays.is_empty() { Glyph::Board } else { Glyph::Panel });
+    }
+
+    let libs = t.folder(0, What::Libraries, "libs", "Component Libraries");
+    for (i, l) in f.libs.iter().enumerate() {
+        let node = t.add(Some(libs), What::Lib(i), format!("lib:{}", l.remove.as_deref().unwrap_or_default()), Glyph::Library, &l.title);
+        (node.file, node.dirty, node.shut) = (l.file.clone(), l.parts.iter().any(|p| p.dirty), l.remove.is_some());
+        node.note = if l.parts.is_empty() { "Empty".into() } else { l.parts.len().to_string() };
+        node.git = l.path.as_deref().and_then(git);
+    }
+
+    let variants = t.folder(0, What::Variants, "variants", "Variants");
+    let active = p.variants.iter().find(|v| v.active);
+    t.0[variants].shut = true;
+    t.0[variants].note = active.map_or(if p.variants.is_empty() { "None" } else { "[No Variations]" }, |v| &v.name).into();
+    if !p.variants.is_empty() {
+        let mut variant = |name: Option<&str>, on: bool, file: String| {
+            let node = t.add(Some(variants), What::Variant(name.map(str::to_string)), format!("variant:{name:?}"), Glyph::Variant, name.unwrap_or("[No Variations]"));
+            (node.note, node.file) = (if on { "Current" } else { "" }.into(), file);
+        };
+        variant(None, active.is_none(), "The base design: every part fitted".into());
+        for v in &p.variants {
+            variant(Some(&v.name), v.active, format!("{} parts not fitted", v.not_fitted.len()));
+        }
+    }
+
+    let outputs = t.folder(0, What::Outputs, "out", "Outputs");
+    (t.0[outputs].shut, t.0[outputs].note) = (true, if f.jobs.is_empty() { "None" } else { "" }.into());
+    for j in f.jobs {
+        let node = t.add(Some(outputs), What::Job(j.clone()), format!("job:{}", j.display()), Glyph::Job, stem(j));
+        (node.file, node.git) = (j.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), git(j));
+    }
+
+    for i in (0..t.0.len()).rev() {
+        t.0[i].end = t.0[i].end.max(i + 1);
+        if let Some(up) = t.0[i].up {
+            t.0[up].end = t.0[up].end.max(t.0[i].end);
+        }
+    }
+    t.0
+}
+
+/// The rows someone folded (false) or opened (true), by key.
+pub(super) type Folds = HashMap<String, bool>;
+
+impl Node {
+    pub fn is_open(&self, folds: &Folds) -> bool {
+        folds.get(&self.key).copied().unwrap_or(!self.shut)
+    }
+
+    fn holds_rows(&self, i: usize, libs: &[Lib]) -> bool {
+        self.end > i + 1 || matches!(self.what, What::Lib(l) if !libs[l].parts.is_empty())
+    }
+}
+
+/// Fold every row but the project, or open them all if none is open.
+pub(super) fn fold_all(nodes: &[Node], libs: &[Lib], folds: &mut Folds) {
+    let rows: Vec<&Node> = nodes.iter().enumerate().filter(|(i, n)| n.what != What::Project && n.holds_rows(*i, libs)).map(|(_, n)| n).collect();
+    let open = !rows.iter().any(|n| n.is_open(folds));
+    folds.insert("project".into(), true);
+    folds.extend(rows.iter().map(|n| (n.key.clone(), open)));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum At {
+    Node(usize),
+    /// A library, and a part in it.
+    Part(usize, usize),
+    /// This many more parts are not listed.
+    More(usize),
+    Heading(&'static str),
+    /// A placed part or net the search found.
+    Found(usize),
+    Nothing,
+}
+
+/// A row to draw. A folded one carries the marks of everything inside it.
+pub(super) struct Line {
+    pub at: At,
+    pub depth: usize,
+    pub fold: Fold,
+    pub check: Check,
+    pub git: Option<Git>,
+}
+
+impl Line {
+    fn new(at: At, depth: usize) -> Line {
+        Line { at, depth, fold: Fold::Leaf, check: Check::default(), git: None }
+    }
+}
+
+/// The rows that show. With `want` (lower case), those whose name holds it, with what they are
+/// inside, then what the search `found` in the design.
+pub(super) fn flatten(nodes: &[Node], libs: &[Lib], folds: &Folds, want: &str, found: &[Hit]) -> Vec<Line> {
+    let searching = !want.is_empty();
+    let named = |n: &Node| match n.what {
+        What::Project | What::Sources | What::Libraries | What::Variants | What::Outputs => false,
+        _ => holds(&n.label, want) || holds(&n.file, want),
+    };
+    // The parts that match, by library; a library that matches itself shows all of its parts.
+    let parts = |n: &Node| -> Vec<(usize, usize)> {
+        let What::Lib(l) = n.what else { return vec![] };
+        let all = !searching || named(n);
+        libs[l].parts.iter().enumerate().filter(|(_, p)| all || holds(&p.id, want) || holds(&p.footprint, want)).map(|(i, _)| (l, i)).collect()
+    };
+    let mut keep = vec![!searching; nodes.len()];
+    for (i, n) in nodes.iter().enumerate().filter(|(_, n)| searching && (named(n) || !parts(n).is_empty())) {
+        keep[i] = true;
+        let mut up = n.up;
+        while let Some(u) = up.filter(|&u| !std::mem::replace(&mut keep[u], true)) {
+            up = nodes[u].up;
+        }
+    }
+    let mut lines = vec![];
+    let mut i = 0;
+    while i < nodes.len() {
+        let n = &nodes[i];
+        if !keep[i] {
+            i += 1;
+            continue;
+        }
+        let mut line = Line { check: n.check, git: n.git, ..Line::new(At::Node(i), n.depth) };
+        let open = searching || n.is_open(folds);
+        if n.holds_rows(i, libs) {
+            line.fold = if open { Fold::Open } else { Fold::Shut };
+        }
+        if line.fold == Fold::Shut {
+            for inside in &nodes[i + 1..n.end] {
+                line.check.add(inside.check);
+                line.git = line.git.max(inside.git);
+            }
+            i = n.end;
+            lines.push(line);
+            continue;
+        }
+        lines.push(line);
+        let inside = parts(n);
+        lines.extend(inside.iter().take(SHOWN).map(|&(l, p)| Line::new(At::Part(l, p), n.depth + 1)));
+        if inside.len() > SHOWN {
+            lines.push(Line::new(At::More(inside.len() - SHOWN), n.depth + 1));
+        }
+        i += 1;
+    }
+    for (net, title) in [(false, "Placed parts"), (true, "Nets")] {
+        let hits: Vec<usize> = (0..found.len()).filter(|&i| searching && found[i].net == net).collect();
+        if !hits.is_empty() {
+            lines.push(Line::new(At::Heading(title), 0));
+            lines.extend(hits.into_iter().map(|i| Line::new(At::Found(i), 1)));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line::new(At::Nothing, 0));
+    }
+    lines
+}

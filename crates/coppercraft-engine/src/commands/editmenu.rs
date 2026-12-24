@@ -32,6 +32,9 @@ fn words(s: &Session, sel: Sel) -> Option<String> {
             if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
                 return Some(c.designator.clone());
             }
+            if let Some(a) = super::array(s, sel) {
+                return Some(a.child.clone());
+            }
             match &b.items.iter().find(|i| i.id.0 == id)?.kind {
                 pcb::Kind::Text(t) => Some(t.text.clone()),
                 _ => None,
@@ -52,7 +55,7 @@ cmd!(EDIT_CHANGE, "edit.change", "Change", "Edit > Change: pick the object under
         s.selection = vec![sel];
         let kind = match sel {
             Sel::Sheet { sheet, id } => s.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).map(|i| i.kind.title()),
-            Sel::Board { board, id } => s.project.boards[board].components.iter().any(|c| c.id.0 == id).then_some("Component").or(Some("Object")),
+            Sel::Board { board, id } => s.project.boards[board].components.iter().any(|c| c.id.0 == id).then_some("Component").or(super::array(s, sel).map(|_| "Embedded Board Array")).or(Some("Object")),
             Sel::Part { .. } => Some("Object"),
         };
         Ok(json!({"item": sel, "kind": kind, "text": words(s, sel)}))

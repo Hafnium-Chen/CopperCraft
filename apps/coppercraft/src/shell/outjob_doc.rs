@@ -8,6 +8,7 @@
 //! from each output to the container it writes into: point at either end (or select it) to light
 //! up the pair, and drag an output's port onto another card to make it write there.
 
+use super::dialog::{Part, Popup, Size, button, keep_focus, main_button};
 use super::{DocKind, Shell, icons, jobs::Job, panels::PART_DOC};
 use coppercraft_outjob::{Container, Kind, OutJob};
 use egui::{Align, Color32, Layout, RichText, Sense, Ui, vec2};
@@ -707,30 +708,27 @@ impl Shell {
         let Some(mut name) = state(|s| s.naming.clone()) else { return };
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel) = (false, false);
-        let mut open = true;
-        super::dialog::window(ctx, "Custom Output Job", super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
-            ui.label("Name");
-            let mut field = egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).show(ui);
-            if field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                ok = true;
-            } else if !field.response.has_focus() && !field.response.lost_focus() {
-                field.response.request_focus();
+        let shown = Popup { id: "outjob_custom", title: "Custom Output Job", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.label("Name");
+                let mut field = egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).show(ui);
+                keep_focus(ui, &field.response);
+                // The offered name is selected, so typing replaces it.
+                if field.response.gained_focus() {
+                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()));
+                    field.state.cursor.set_char_range(Some(all));
+                    field.state.store(ui.ctx(), field.response.id);
+                }
+                ui.label(RichText::new("A job for any fab: Gerbers, drill, BOM, pick and place and drawings. Change its outputs afterwards.").color(t.text_dim).size(t.font_small));
             }
-            // The offered name is selected, so typing replaces it.
-            if field.response.gained_focus() {
-                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()));
-                field.state.cursor.set_char_range(Some(all));
-                field.state.store(ui.ctx(), field.response.id);
+            Part::Buttons => {
+                ok |= main_button(ui, "Create", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
             }
-            ui.label(RichText::new("A job for any fab: Gerbers, drill, BOM, pick and place and drawings. Change its outputs afterwards.").color(t.text_dim).size(t.font_small));
-            ui.add_space(t.space_8);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ok |= primary(ui, "Create", vec2(80.0, 0.0)).clicked();
-                cancel |= ui.button("Cancel").clicked();
-            });
-            cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+            Part::Status => {}
         });
-        state(|s| s.naming = (!ok && !cancel && open).then(|| name.clone()));
+        ok |= shown.enter;
+        state(|s| s.naming = (!ok && !cancel && !shown.close).then(|| name.clone()));
         if ok && let Some(v) = self.engine("template.outjob.custom", json!({"name": name})) {
             self.opened_template(&v);
         }
@@ -1428,21 +1426,20 @@ impl Shell {
     /// The Rename window of one output.
     fn oj_rename_window(&mut self, ctx: &egui::Context) {
         let Some((job, output, mut name, container)) = state(|s| s.rename.clone()) else { return };
-        let t = solidcraft_theme::Tokens::get();
-        let (mut ok, mut cancel, mut open) = (false, false, true);
-        super::dialog::window(ctx, if container { "Rename Container" } else { "Rename Output" }, super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0));
-            if !r.has_focus() && !r.lost_focus() {
-                r.request_focus();
+        let (mut ok, mut cancel) = (false, false);
+        let title = if container { "Rename Container" } else { "Rename Output" };
+        let shown = Popup { id: "outjob_rename", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0));
+                keep_focus(ui, &r);
             }
-            ok = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(t.space_8);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ok |= primary(ui, "OK", vec2(80.0, 0.0)).clicked();
-                cancel = ui.button("Cancel").clicked();
-            });
+            Part::Buttons => {
+                ok |= main_button(ui, "OK", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
         });
-        if ok {
+        if ok || shown.enter {
             let done = if container {
                 self.engine("outjob.container.set", json!({"job": job, "container": output, "name": name.trim()})).map(|v| (v["container"].as_str().map(String::from), None))
             } else {
@@ -1461,7 +1458,7 @@ impl Shell {
                 // Keep the window open so the name can be fixed; Messages says what is wrong.
                 None => state(|s| s.rename = Some((job, output, name, container))),
             }
-        } else if cancel || !open {
+        } else if cancel || shown.close {
             state(|s| s.rename = None);
         } else {
             state(|s| s.rename = Some((job, output, name, container)));
@@ -1549,58 +1546,59 @@ impl Shell {
         let Some((title, mut fields, large)) = state(|s| s.config.as_ref().map(|c| (c.title.clone(), c.fields.clone(), c.large))) else { return };
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel) = (false, false);
-        let mut open = true;
-        super::dialog::window(ctx, title, if large { super::dialog::Size::Large } else { super::dialog::Size::Medium }).open(&mut open).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
-            if fields.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("This output has no settings yet: it draws every sheet and layer it needs.").color(t.text_dim));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Choose sheets and pages");
-                    let r = ui.min_rect();
-                    super::soon::pill(ui, r.right() + 44.0, r.center().y);
-                });
-            } else {
-                egui::Grid::new("outjob-configure-grid").num_columns(2).spacing(vec2(t.space_12, t.space_6)).show(ui, |ui| {
-                    for (k, f, _) in fields.iter_mut() {
-                        ui.label(setting_label(k)).on_hover_text(k.as_str());
-                        match f {
-                            Field::Bool(b) => {
-                                ui.checkbox(b, "");
+        let shown = Popup { id: "outjob_config", title: &title, subtitle: "", size: if large { Size::Large } else { Size::Medium } }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
+                if fields.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("This output has no settings yet: it draws every sheet and layer it needs.").color(t.text_dim));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Choose sheets and pages");
+                        let r = ui.min_rect();
+                        super::soon::pill(ui, r.right() + 44.0, r.center().y);
+                    });
+                } else {
+                    egui::Grid::new("outjob-configure-grid").num_columns(2).spacing(vec2(t.space_12, t.space_6)).show(ui, |ui| {
+                        for (k, f, _) in fields.iter_mut() {
+                            ui.label(setting_label(k)).on_hover_text(k.as_str());
+                            match f {
+                                Field::Bool(b) => {
+                                    ui.checkbox(b, "");
+                                }
+                                Field::Num(n) => {
+                                    ui.add(egui::DragValue::new(n).speed(0.01).max_decimals(3));
+                                }
+                                Field::Text(s) => {
+                                    ui.add(egui::TextEdit::singleline(s).desired_width(240.0).hint_text("default"));
+                                }
+                                Field::Nums(s) | Field::Words(s) => {
+                                    ui.add(egui::TextEdit::singleline(s).desired_width(240.0).hint_text("comma separated"));
+                                }
+                                Field::Choice(s, choices) => {
+                                    egui::ComboBox::from_id_salt(("outjob-cfg", k.as_str())).selected_text(s.as_str()).show_ui(ui, |ui| {
+                                        for c in choices.iter() {
+                                            ui.selectable_value(s, c.to_string(), *c);
+                                        }
+                                    });
+                                }
                             }
-                            Field::Num(n) => {
-                                ui.add(egui::DragValue::new(n).speed(0.01).max_decimals(3));
-                            }
-                            Field::Text(s) => {
-                                ui.add(egui::TextEdit::singleline(s).desired_width(240.0).hint_text("default"));
-                            }
-                            Field::Nums(s) | Field::Words(s) => {
-                                ui.add(egui::TextEdit::singleline(s).desired_width(240.0).hint_text("comma separated"));
-                            }
-                            Field::Choice(s, choices) => {
-                                egui::ComboBox::from_id_salt(("outjob-cfg", k.as_str())).selected_text(s.as_str()).show_ui(ui, |ui| {
-                                    for c in choices.iter() {
-                                        ui.selectable_value(s, c.to_string(), *c);
-                                    }
-                                });
-                            }
+                            ui.end_row();
                         }
-                        ui.end_row();
+                    });
+                    if fields.iter().any(|(k, _, _)| k == "include_hover_notes") {
+                        ui.add_space(t.space_4);
+                        ui.label(RichText::new("The variant is chosen on the output's row: parts it leaves off are crossed out in red. Each kind of object is its own PDF layer a reader can hide.").color(t.text_dim).size(t.font_small));
                     }
-                });
-                if fields.iter().any(|(k, _, _)| k == "include_hover_notes") {
-                    ui.add_space(t.space_4);
-                    ui.label(RichText::new("The variant is chosen on the output's row: parts it leaves off are crossed out in red. Each kind of object is its own PDF layer a reader can hide.").color(t.text_dim).size(t.font_small));
                 }
             }
-            ui.add_space(t.space_8);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ok = primary(ui, "OK", vec2(80.0, 0.0)).clicked();
-                cancel = ui.button("Cancel").clicked();
-            });
+            Part::Buttons => {
+                ok |= main_button(ui, "OK", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
         });
-        if ok {
+        if ok || shown.enter {
             let cfg = state(|s| s.config.take());
             if let Some(c) = cfg {
                 let settings = changed(&fields);
@@ -1609,7 +1607,7 @@ impl Shell {
                     state(|s| s.config = Some(Config { fields, ..c }));
                 }
             }
-        } else if cancel || !open {
+        } else if cancel || shown.close {
             state(|s| s.config = None);
         } else {
             state(|s| {

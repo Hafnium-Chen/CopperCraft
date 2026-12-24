@@ -28,12 +28,14 @@ def items(prj, name):
     return [json.loads(line)["item"] for line in f.read_text().splitlines()[1:] if '"item"' in line[:10]]
 
 
+def pins(c):
+    """The pins a part shows (a multi-part symbol shows only its own part's pins)."""
+    return [q for q in c["symbol"].get("pins", []) if q.get("part", 0) in (0, c.get("part", 0))]
+
+
 def script(index, objs, save_to):
     sel = lambda i: {"id": i, "in": "sheet", "sheet": index}
-    parts = [o for o in objs if o["kind"]["type"] == "component"]
-    # The part with the most pins drawn (a multi-part symbol shows only its own part's pins).
-    shown = lambda c: sum(1 for q in c["symbol"].get("pins", []) if q.get("part", 0) in (0, c.get("part", 0)))
-    big = max(parts, key=lambda o: shown(o["kind"]))
+    big = max((o for o in objs if o["kind"]["type"] == "component"), key=lambda o: len(pins(o["kind"])))
     label = next((o for o in objs if o["kind"]["type"] == "net_label"), None)
     wire = next((o for o in objs if o["kind"]["type"] == "wire"), None)
     steps = [("compile", "design.netlist", {}), ("compile again", "design.netlist", {}), ("ERC", "sch.erc", {})]

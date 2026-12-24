@@ -19,4 +19,4 @@ pub use coppercraft_model::copper::position as layer_pos;
 pub use hole::{Drill, covers, drills, hole_ends, slot_length, span_name};
 pub use pad::{Corners, PadOutline, corner_radius, octagon, pad_outline, pad_ring, rounded_rect};
 pub use place::Place;
-pub use shape::{Shape, cutouts, rings};
+pub use shape::{Shape, cutouts, less, rings};

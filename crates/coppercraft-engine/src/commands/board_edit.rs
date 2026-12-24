@@ -50,7 +50,7 @@ fn net_named(b: &pcb::Board, name: &str) -> Result<pcb::NetId> {
     })
 }
 
-cmd!(SELECT_ALL, "pcb.select.all", "Select All", "Select every free object and component on the board, or only the free objects on `layer` (top, bottom, top_silk, ...).", edits: false, effect: Selects,
+cmd!(SELECT_ALL, "pcb.select.all", "Select All", "Select every free object, component and embedded board array on the board, or only the free objects on `layer` (top, bottom, top_silk, ...).", edits: false, effect: Selects,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -60,7 +60,7 @@ cmd!(SELECT_ALL, "pcb.select.all", "Select All", "Select every free object and c
         let only = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
         let mut sel: Vec<Sel> = b.items.iter().filter(|i| only.is_none_or(|l| item_layer(&i.kind) == Some(l) || (l.is_copper() && matches!(i.kind, pcb::Kind::Via(_))))).map(|i| Sel::Board { board: a.board, id: i.id.0 }).collect();
         if only.is_none() {
-            sel.extend(b.components.iter().map(|c| Sel::Board { board: a.board, id: c.id.0 }));
+            sel.extend(b.components.iter().map(|c| c.id).chain(b.arrays.iter().map(|x| x.id)).map(|id| Sel::Board { board: a.board, id: id.0 }));
         }
         s.selection = sel.clone();
         Ok(json!({"selected": sel.len()}))

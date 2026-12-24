@@ -1,7 +1,11 @@
 use crate::Place;
-use coppercraft_geom::{Arc, Coord, Point, Polygon};
+use coppercraft_geom::{Arc, Coord, Point, Polygon, pt, ring_area};
 use coppercraft_model::outline::fill_ring;
 use coppercraft_model::pcb::{Board, Kind, Layer, RegionKind};
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay::{Overlay, ShapeType};
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::i_float::int::point::IntPoint;
 
 /// What a track, arc, fill or region covers on the board, exactly.
 pub enum Shape {
@@ -42,4 +46,31 @@ pub fn cutouts(board: &Board) -> Vec<Vec<Point>> {
     let placed = board.items.iter().filter_map(|i| one(&i.kind, Place::FREE));
     let in_parts = board.components.iter().flat_map(|c| c.footprint.items.iter().filter_map(move |i| one(&i.kind, Place::of(c))));
     placed.chain(in_parts).collect()
+}
+
+/// What is left of the area inside `outline` once each of `cuts` is taken out: one polygon per
+/// piece. A cut may cross or touch the outline or another cut. With no cuts it is the outline as given.
+pub fn less(outline: Vec<Point>, cuts: &[Vec<Point>]) -> Vec<Polygon> {
+    if cuts.is_empty() {
+        return vec![Polygon::new(outline)];
+    }
+    let mut o: Overlay<i64> = Overlay::new(outline.len() + cuts.iter().map(Vec::len).sum::<usize>());
+    // All wound one way, so two cuts that overlap never cancel out.
+    let ring = |r: &[Point]| {
+        let points = r.iter().map(|p| IntPoint::new(p.x, p.y));
+        if ring_area(r) < 0.0 { points.rev().collect() } else { points.collect::<Vec<_>>() }
+    };
+    o.add_contour(&ring(&outline), ShapeType::Subject);
+    for c in cuts {
+        o.add_contour(&ring(c), ShapeType::Clip);
+    }
+    polygons(o.overlay(OverlayRule::Difference, FillRule::NonZero))
+}
+
+/// The shapes an overlay gives, as polygons: its first ring is the outline, the others are holes.
+pub(crate) fn polygons(shapes: Vec<Vec<Vec<IntPoint<i64>>>>) -> Vec<Polygon> {
+    shapes.into_iter().filter_map(|shape| {
+        let mut rings = shape.into_iter().map(|r| r.into_iter().map(|p| pt(p.x, p.y)).collect::<Vec<Point>>());
+        Some(Polygon { outline: rings.next()?, holes: rings.collect() })
+    }).collect()
 }

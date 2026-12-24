@@ -411,14 +411,7 @@ pub fn outlines(text: &str, family: &str, bold: bool, italic: bool, height: Coor
     for c in &contours {
         o.add_contour(c, ShapeType::Subject);
     }
-    o.overlay(OverlayRule::Subject, FillRule::NonZero)
-        .into_iter()
-        .filter_map(|shape| {
-            let mut rings = shape.into_iter().map(|r| r.into_iter().map(|p| pt(p.x, p.y)).collect::<Vec<Point>>());
-            let outline = rings.next()?;
-            Some(Polygon { outline, holes: rings.collect() })
-        })
-        .collect()
+    crate::shape::polygons(o.overlay(OverlayRule::Subject, FillRule::NonZero))
 }
 
 /// The pen advance of `text` (its width before any slant), in nanometres.

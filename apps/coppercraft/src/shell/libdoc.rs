@@ -8,6 +8,7 @@
 //! a footprint tab (P,P pad, P,L line, P,A arc, E,F,C / E,F,1 / E,F,L Set Reference), Tab while
 //! placing, the shared-footprint warning and Update From Library for placed copies after a save.
 
+use super::dialog::{Part, Popup, Size, button, main_button};
 use super::{DocKind, Fit, Shell, panels::PART_DOC, prop_rows as rows, tools::Tool};
 use coppercraft_engine::commands::{libupdate::{part_to_edit, saved_users}, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
@@ -349,22 +350,30 @@ impl Shell {
         }
         let Some(p) = state(|s| s.prompt.clone()) else { return };
         let mut choice = None;
-        super::dialog::window(ui.ctx(), "Update From Library", super::dialog::Size::Small).show(ui.ctx(), |ui| {
-            ui.label(format!("Give {} component{} the saved footprint of {}?", p.placed.len(), if p.placed.len() == 1 { "" } else { "s" }, p.part));
-            ui.strong(p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
-            ui.label(match p.others.is_empty() {
-                true => format!("This is {}. Their pads keep their nets.", p.scope()),
-                false => format!("{}. The updated pads keep their nets.", p.scope()),
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Update...").on_hover_text("List the changes first (pcb.tools.update_footprint_from_library)").clicked() {
+        let shown = Popup { id: "update_from_library", title: "Update From Library", subtitle: "", size: Size::Small }.show(ui.ctx(), |ui, part| match part {
+            Part::Body => {
+                ui.label(format!("Give {} component{} the saved footprint of {}?", p.placed.len(), if p.placed.len() == 1 { "" } else { "s" }, p.part));
+                ui.strong(p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
+                ui.label(match p.others.is_empty() {
+                    true => format!("This is {}. Their pads keep their nets.", p.scope()),
+                    false => format!("{}. The updated pads keep their nets.", p.scope()),
+                });
+            }
+            Part::Buttons => {
+                if main_button(ui, "Update...", true).on_hover_text("List the changes first (pcb.tools.update_footprint_from_library)").clicked() {
                     choice = Some("part.update_placed");
                 }
-                if ui.button("Not Now").clicked() {
+                if button(ui, "Not Now").clicked() {
                     choice = Some("part.update_placed.skip");
                 }
-            });
+            }
+            Part::Status => {}
         });
+        if shown.enter {
+            choice = Some("part.update_placed");
+        } else if shown.close {
+            choice = Some("part.update_placed.skip");
+        }
         if let Some(c) = choice {
             self.lib_command(c);
         }
