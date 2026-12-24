@@ -401,8 +401,8 @@ A project imported by an older version keeps the pin's own name: import it again
     `component_clearance` (courtyards of two parts on the same side overlap, or the 3D bodies the 3D view shows, STEP
     models where a part has one, touch: also a through-hole part's leads under the board against a bottom part;
     ComponentClearance rule, default gap 0, vertical gap 0; a negative gap turns it off. On an imported Altium board whose
-    rule has `COLLISIONCHECKMODE` 3, two parts that each have a 3D body, or a `ComponentHeight` parameter over 0, are judged by
-    those shapes and heights alone, not by their courtyards),
+    rule has `COLLISIONCHECKMODE` 3, two parts that each have a 3D body or a `ComponentHeight` parameter are judged by those
+    alone, not by their courtyards: a part with no body and height 0, such as a fiducial, is never reported there),
     `silk_to_solder_mask` (silkscreen, text included, on a mask opening; SilkToSolderMaskClearance rule), `keep_out`,
     `silk_to_silk` (silk of two parts, or free text, too close; SilkToSilkClearance), `mask_sliver` (a mask web between
     openings thinner than MinimumSolderMaskSliver, starter 0.05 mm), `hole_to_hole` (drills closer than
