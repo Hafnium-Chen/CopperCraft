@@ -70,6 +70,23 @@ impl Tool {
         }
     }
 
+    /// The corners clicked so far with a tool that draws straight edges, and whether they close a shape.
+    pub(super) fn corners(&self) -> Option<(&[Point], bool)> {
+        match self {
+            Self::Draw { kind, points } => match DRAWS[*kind].0 {
+                "sch.place.drawing_tools.line" => Some((points, false)),
+                "sch.place.drawing_tools.polygon" => Some((points, true)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether a `Draw` tool places a directive or connector, which stays on the grid.
+    pub(super) fn has_grid_draw(&self) -> bool {
+        matches!(self, Self::Draw { kind, .. } if !DRAWS[*kind].0.starts_with("sch.place.drawing_tools."))
+    }
+
     pub(super) fn has_directive_name_field(&self) -> bool {
         matches!(self, Self::Draw { kind, .. } if matches!(DRAWS[*kind].0, "sch.place.directives.blanket" | "sch.place.directives.parameter_set" | "sch.place.directives.net_class"))
     }
@@ -684,6 +701,7 @@ impl Shell {
     /// Canvas input and preview while one of these tools is active. Returns false when none is,
     /// so the normal tools run instead.
     pub(super) fn sch_tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) -> bool {
+        self.lining_zoom(&xf);
         // A part dragged from the Components panel and let go over the canvas goes down where it lands.
         if let Some(drag) = resp.dnd_release_payload::<super::panels::PartDrag>()
             && let Some(at) = resp.hover_pos().or(resp.interact_pointer_pos())
@@ -732,7 +750,9 @@ impl Shell {
     }
 
     fn sch_tool_draw(&self, p: &egui::Painter, xf: &view::Xf, tool: &Tool, raw: Point) {
-        let at = self.sch_point(raw);
+        let (at, guides) = self.sch_line(raw);
+        self.draw_lines_up(p, xf, &guides);
+        self.draw_edge_size(p, xf, at);
         let navy = Color32::from_rgb(0x00, 0x00, 0x80);
         let c = xf.p(at);
         let thin = Stroke::new(1.0, navy);

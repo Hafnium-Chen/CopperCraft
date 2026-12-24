@@ -31,6 +31,8 @@ pub(super) struct Ctx<'a> {
     /// The sheets as drawn, without what compile masks cover. A drawn sheet has the index of its
     /// first use in `p`, which is how `netlist` knows it.
     pub drawing: &'a Project,
+    /// The project itself, with the sheets that are not under its top sheet.
+    pub whole: &'a Project,
     pub design: &'a coppercraft_connect::channels::Design<'a>,
     pub netlist: &'a coppercraft_connect::Netlist,
     pub pins: &'a BTreeMap<(String, String), PinInfo>,

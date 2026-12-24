@@ -145,10 +145,10 @@ cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper
         struct A { #[serde(default)] sheet: usize, name: Option<String>, #[serde(flatten)] f: SheetFields }
         let a: A = params("sch.sheet.set", v)?;
         let templates = coppercraft_model::frame::templates(&s.project);
-        let sh = sheet_mut(s, a.sheet)?;
         if let Some(n) = a.name {
-            sh.name = n;
+            super::top_sheet::rename(s, a.sheet, n)?;
         }
+        let sh = sheet_mut(s, a.sheet)?;
         apply_sheet_fields(&templates, sh, a.f)?;
         Ok(super::frames::sheet_json(sh))
     });

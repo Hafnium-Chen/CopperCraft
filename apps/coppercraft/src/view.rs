@@ -6,7 +6,7 @@ mod pick;
 mod thumb;
 mod words;
 
-pub use pick::{BoardPickCache, Look, Under, under};
+pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
 pub use words::{hovered_label, label_box, text_mark};
 
