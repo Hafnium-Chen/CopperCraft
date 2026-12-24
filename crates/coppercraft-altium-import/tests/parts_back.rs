@@ -76,12 +76,17 @@ fn owned(d: &PcbDoc) -> Vec<(&'static str, String, Vec<u8>)> {
     out
 }
 
-/// The unique id of every object, with what it is on.
-fn ids(d: &PcbDoc) -> Vec<(String, Vec<u8>)> {
+/// The unique id of every object that is not of parts `of`, with what it is on.
+fn ids(d: &PcbDoc, of: &[&str]) -> Vec<(String, Vec<u8>)> {
     let Some(coppercraft_altium::pcb::Data::Props(r)) = d.streams.get(INDEXED[0]) else { return vec![] };
     // Without the part's number, which is of no interest here.
     macro_rules! raw {
-        ($x:expr) => {{ let mut x = $x.clone(); x.set_component(None); x.raw().to_vec() }};
+        ($x:expr) => {{
+            let mut x = $x.clone();
+            let theirs = x.component().and_then(|c| d.designator(c as usize)).is_some_and(|c| of.contains(&c.as_str()));
+            x.set_component(None);
+            (!theirs).then(|| x.raw().to_vec())
+        }};
     }
     let raw = |kind: &str, k: usize| match kind.to_ascii_lowercase().as_str() {
         "track" => raw!(d.tracks()[k]),
@@ -92,18 +97,17 @@ fn ids(d: &PcbDoc) -> Vec<(String, Vec<u8>)> {
         "text" => raw!(d.texts()[k]),
         "region" => raw!(d.regions()[k]),
         "componentbody" => raw!(d.bodies()[k]),
-        _ => vec![],
+        _ => Some(vec![]),
     };
-    r.items.iter().map(|r| (r.get("UNIQUEID").unwrap(), raw(&r.get("PRIMITIVEOBJECTID").unwrap(), r.get_i64("PRIMITIVEINDEX").unwrap() as usize))).collect()
+    r.items.iter().filter_map(|r| Some((r.get("UNIQUEID").unwrap(), raw(&r.get("PRIMITIVEOBJECTID").unwrap(), r.get_i64("PRIMITIVEINDEX").unwrap() as usize)?))).collect()
 }
 
 /// Everything in `was` that is not of parts `of` is in `now` as it was, in the same order.
 fn others_kept(was: &PcbDoc, now: &PcbDoc, of: &[&str]) {
     let rest = |d: &PcbDoc| owned(d).into_iter().filter(|(_, c, _)| !of.contains(&c.as_str())).collect::<Vec<_>>();
     assert!(rest(was) == rest(now), "a record of something else changed");
-    let (was, now) = (ids(was), ids(now));
-    let was: std::collections::BTreeMap<_, _> = was.into_iter().collect();
-    assert!(now.iter().all(|(id, what)| was.get(id).is_none_or(|w| w == what)), "a unique id is on another object");
+    // As a list: LimeSDR-USB has the same id on many objects.
+    assert!(ids(was, of) == ids(now, of), "a unique id is on another object");
 }
 
 fn pads(d: &PcbDoc, designator: &str) -> usize {
