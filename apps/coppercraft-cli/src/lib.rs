@@ -77,6 +77,7 @@ fn flag(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
 
 fn session(open: Option<String>) -> Result<Session, String> {
     let mut s = coppercraft_engine::session();
+    s.altium_originals = Some(coppercraft_engine::altium_originals());
     if let Some(p) = open {
         let t = std::time::Instant::now();
         let project = coppercraft_model::file::open(std::path::Path::new(&p)).map_err(|e| format!("{p}: {e}"))?;

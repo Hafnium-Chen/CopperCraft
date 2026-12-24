@@ -323,6 +323,7 @@ impl Tools for CoppercraftTools {
 /// `project.save` writes when it does not yet).
 pub fn server(project: Option<&Path>, core_only: bool) -> Result<Server<CoppercraftTools>, String> {
     let mut session = coppercraft_engine::session();
+    session.altium_originals = Some(coppercraft_engine::altium_originals());
     if let Some(p) = project {
         if p.exists() {
             let proj = coppercraft_model::file::open(p).map_err(|e| format!("{}: {e}", p.display()))?;

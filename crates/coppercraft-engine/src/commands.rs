@@ -53,6 +53,7 @@ impl P {
 }
 
 mod altium;
+pub mod altium_reload;
 mod dimension_more;
 mod fab_table;
 mod impedance;
@@ -155,7 +156,7 @@ pub mod pour_manage;
 mod recover;
 mod history;
 mod save_as;
-mod add_existing;
+pub(crate) mod add_existing;
 pub mod pcb_route;
 mod ipc2581;
 mod step;
@@ -198,6 +199,7 @@ pub fn all() -> Vec<&'static Command> {
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(altium::all());
+    v.extend(altium_reload::all());
     v.extend(fab_outputs::all());
     v.extend(areas::all());
     v.extend(align::all());
@@ -340,6 +342,9 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let recovery = crate::autosave::pending(s, Some(&a.path));
         let closed = close_parts(s);
         s.replace(p, Some(a.path.clone()));
+        if let (Some(link), Some(store)) = (&s.project.altium, &s.altium_originals) {
+            link.used(store);
+        }
         if let Some(found) = &recovery {
             crate::autosave::wait_for(s, &a.path, found);
         }
@@ -354,7 +359,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit). An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`.", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -390,7 +395,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         s.dirty = false;
         let waiting = crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
-        let mut out = json!({"path": path, "new_repository": repo});
+        let mut out = json!({"path": path, "new_repository": repo, "warnings": save_as::not_saved(s, &path)});
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
         }

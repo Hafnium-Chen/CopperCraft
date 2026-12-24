@@ -1,11 +1,12 @@
 //! Project > Project Options: which violations are reported and how (Error Reporting), the
-//! Connection Matrix, and the project's facts and net scope (Options). Nothing changes until OK,
+//! Connection Matrix, and the project's facts, net scope and net names (Options). Nothing changes until OK,
 //! which runs one sch.erc.set_options with only what is different.
 
 use super::dialog::{Part, Popup, Size, button, chip, field, main_button, take_enter};
 use super::jobs::Job;
 use super::{Shell, prefs};
 use coppercraft_connect::erc_options::{Check, ErcOptions, KINDS, Level, SLOT_NAMES, SLOTS, UNCONNECTED, kind, slot, slot_named};
+use coppercraft_connect::{HIGHER_PARAM, NUMBERS_PARAM, POWER_PARAM, naming_option};
 use coppercraft_engine::Session;
 use coppercraft_model::sch::PinType;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -27,6 +28,14 @@ const GROUPS: [(&str, &str); 8] = [
 ];
 
 const SCOPES: [&str; 5] = ["Automatic", "Flat", "Hierarchical", "Strict Hierarchical", "Global"];
+
+/// The options for net names: the parameter, what `sch.set_net_naming` calls it, the text of its
+/// box and what it does.
+const NAMING: [(&str, &str, &str, &str); 3] = [
+    (NUMBERS_PARAM, "sheet_numbers", "Append Sheet Numbers to Local Nets", "A net that a net label names and that stays on one sheet gets the sheet's number: CLK on sheet 3 is CLK_3"),
+    (HIGHER_PARAM, "higher_level_first", "Higher Level Names Take Priority", "Of two names of the same kind on a net, the one on the higher sheet names it"),
+    (POWER_PARAM, "power_ports_first", "Power Port Names Take Priority", "A power port names its net even when a net label is on it"),
+];
 
 /// The rows and columns of the matrix as shown: Power Output beside the other pins, though it is
 /// stored last.
@@ -74,6 +83,9 @@ pub(super) struct Draft {
     now: ErcOptions,
     start_scope: String,
     scope: String,
+    /// The options of [`NAMING`], as they were and as they are now.
+    start_naming: [bool; 3],
+    naming: [bool; 3],
     search: String,
     filter: Filter,
     open: BTreeSet<&'static str>,
@@ -166,6 +178,7 @@ impl Draft {
         let params = &session.project.params;
         let now = ErcOptions::from_params(params);
         let scope = coppercraft_model::param(params, "NetIdentifierScope").unwrap_or(SCOPES[0]).to_string();
+        let naming = NAMING.map(|n| naming_option(params, n.0));
         let copy = session.clone();
         Draft {
             tab: Tab::Errors,
@@ -173,6 +186,8 @@ impl Draft {
             now,
             start_scope: scope.clone(),
             scope,
+            start_naming: naming,
+            naming,
             search: String::new(),
             filter: Filter::All,
             open: ["Nets", "Components"].into(),
@@ -251,6 +266,10 @@ impl Draft {
         }
         if self.scope != self.start_scope {
             out.push(("sch.set_net_scope", json!({"scope": self.scope})));
+        }
+        let naming: Map<String, Value> = (0..NAMING.len()).filter(|&i| self.naming[i] != self.start_naming[i]).map(|i| (NAMING[i].1.into(), json!(self.naming[i]))).collect();
+        if !naming.is_empty() {
+            out.push(("sch.set_net_naming", Value::Object(naming)));
         }
         out
     }
@@ -498,6 +517,9 @@ fn options(ui: &mut Ui, session: &Session, d: &mut Draft) {
             }
         });
     });
+    for ((.., text, help), on) in NAMING.iter().zip(&mut d.naming) {
+        ui.checkbox(on, *text).on_hover_text(*help);
+    }
     ui.label(egui::RichText::new("Parameters, variants and outputs are edited in Properties, Project > Variants and Output Jobs.").small());
 }
 

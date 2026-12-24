@@ -157,6 +157,8 @@ pub struct Marks {
     /// By board id.
     drc: HashMap<u64, (Seen, Found)>,
     git: Watch,
+    /// The Altium files behind the design that were changed outside, by name.
+    outside: Vec<String>,
     /// Goes up whenever a mark may have changed.
     pub(super) revision: u64,
 }
@@ -238,6 +240,17 @@ impl Marks {
     /// Read git again: a revision was made, or files were put back.
     pub(super) fn git_changed(&mut self) {
         self.git.stale = true;
+    }
+
+    pub(in crate::shell) fn outside(&self) -> &[String] {
+        &self.outside
+    }
+
+    pub(in crate::shell) fn set_outside(&mut self, files: Vec<String>) {
+        if self.outside != files {
+            self.outside = files;
+            self.revision += 1;
+        }
     }
 
     #[cfg(test)]
