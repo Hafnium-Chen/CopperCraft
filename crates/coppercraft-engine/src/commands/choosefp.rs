@@ -15,12 +15,11 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 
-/// Pin numbers with no pad of that name, and pad names with no pin. Unnamed pads are
-/// mechanical and need none.
-pub fn pairing<'a>(pins: impl IntoIterator<Item = &'a str>, fp: &pcb::Footprint) -> (Vec<String>, Vec<String>) {
-    let pins: BTreeSet<&str> = pins.into_iter().collect();
-    let pads: BTreeSet<&str> = fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.name.as_str()) } else { None }).filter(|n| !n.is_empty()).collect();
-    (pins.difference(&pads).map(|s| s.to_string()).collect(), pads.difference(&pins).map(|s| s.to_string()).collect())
+/// Pin numbers with no pad, and pad names with no pin. Unnamed pads are mechanical and need none.
+pub fn pairing<'a>(pins: impl IntoIterator<Item = &'a str>, fp: &'a pcb::Footprint) -> (Vec<String>, Vec<String>) {
+    let (pins, pads) = fp.unpaired(pins);
+    let own = |names: Vec<&str>| names.into_iter().map(str::to_string).collect();
+    (own(pins), own(pads))
 }
 
 /// The id of the library part (or `footprint:NAME`) whose footprint was chosen for a placed component.
