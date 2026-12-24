@@ -11,13 +11,6 @@ fn run(s: &mut Session, id: &str, p: Value) -> Value {
     s.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"))
 }
 
-fn refusal(s: &mut Session, id: &str, p: Value) -> String {
-    let before = s.project.clone();
-    let e = s.run(id, p).unwrap_err().to_string();
-    assert!(before == s.project, "a refused command changes nothing");
-    e
-}
-
 fn place(s: &mut Session, sheet: usize, des: &str, x: i64) {
     run(s, "sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [format!("{x}mil"), "2000mil"], "designator": des, "value": "10k"}));
 }
