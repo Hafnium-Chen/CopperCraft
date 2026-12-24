@@ -21,13 +21,7 @@ pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
     if let Some(to) = files.iter().map(|(rel, _)| dir.join(rel)).find(|to| to.symlink_metadata().is_ok()) {
         return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() });
     }
-    for (rel, bytes) in files {
-        let to = dir.join(&rel);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(super::io(parent))?;
-        }
-        std::fs::write(&to, bytes).map_err(super::io(&to))?;
-    }
+    super::put_files(&files, dir)?;
     Ok(report)
 }
 
@@ -1297,16 +1291,16 @@ mod tests {
         let n = doc.objects().len();
         let kids: Vec<Vec<usize>> = (0..n).map(|i| doc.children(i).collect()).collect();
         let at = (0..n).find(|&i| doc.objects()[i].kind() == Some(coppercraft_altium::sch::RecordType::Component)).unwrap();
-        let was = Kind::Component(part());
+        let was = part();
         // Moved, attributes as imported: written.
         let mut moved = part();
         moved.placement = Placement { at: moved.placement.at + pt(2_540_000, 0), ..moved.placement };
-        super::super::sch::write_item(&mut doc, &kids, at, &was, &Kind::Component(moved)).unwrap();
+        assert_eq!(super::super::sch::component(&mut doc, &kids, at, &was, &moved), (vec![], true));
         // Lock changed by the user: refused, naming what could not be written.
         let mut locked = part();
         locked.attrs.locked = true;
-        let e = super::super::sch::write_item(&mut doc, &kids, at, &was, &Kind::Component(locked)).unwrap_err();
-        assert!(e.contains("lock"), "{e}");
+        let (left, there) = super::super::sch::component(&mut doc, &kids, at, &was, &locked);
+        assert!(there && left.len() == 1 && left[0].contains("lock"), "{left:?}");
     }
 
     #[test]
