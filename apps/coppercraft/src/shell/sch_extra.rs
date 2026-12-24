@@ -43,7 +43,7 @@ impl Shell {
                 use std::sync::atomic::Ordering::Relaxed;
                 let on = !view::NET_OVERRIDE.fetch_xor(true, Relaxed);
                 self.messages.push(format!("Net Color Override: {}", if on { "on" } else { "off" }));
-                if on && view::NET_COLOR_MAP.lock().unwrap().is_empty() {
+                if on && view::NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
                     self.sx_ask(Ask::NetColor, "");
                 }
             }
@@ -88,7 +88,7 @@ impl Shell {
     }
 
     fn sx_ask(&mut self, ask: Ask, text: &str) {
-        let mut g = SX.lock().unwrap();
+        let mut g = SX.lock().unwrap_or_else(|e| e.into_inner());
         g.ask = Some(ask);
         g.a = text.into();
         g.b.clear();
@@ -97,7 +97,7 @@ impl Shell {
     /// The question windows.
     pub(super) fn sx_windows(&mut self, ctx: &egui::Context) {
         let (ask, mut a, mut b) = {
-            let g = SX.lock().unwrap();
+            let g = SX.lock().unwrap_or_else(|e| e.into_inner());
             (g.ask, g.a.clone(), g.b.clone())
         };
         if let Some(kind) = ask {
@@ -125,7 +125,7 @@ impl Shell {
             });
             go |= shown.enter;
             {
-                let mut g = SX.lock().unwrap();
+                let mut g = SX.lock().unwrap_or_else(|e| e.into_inner());
                 g.a = a.clone();
                 g.b = b.clone();
                 if shown.close || cancel || go {
@@ -172,10 +172,10 @@ impl Shell {
                 if a.is_empty() {
                     self.messages.push("Net Color Override: give the net name".into());
                 } else if b.is_empty() {
-                    view::NET_COLOR_MAP.lock().unwrap().remove(a);
+                    view::NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
                     self.messages.push(format!("Net Color Override: cleared the colour of {a}"));
                 } else if let Some(c) = view::parse_colour(b) {
-                    view::NET_COLOR_MAP.lock().unwrap().insert(a.to_string(), c);
+                    view::NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).insert(a.to_string(), c);
                     view::NET_OVERRIDE.store(true, std::sync::atomic::Ordering::Relaxed);
                     self.messages.push(format!("Net Color Override: {a} is #{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
                 } else {
