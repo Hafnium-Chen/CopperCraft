@@ -5,6 +5,7 @@
 //! fixes the length, so untouched pairs, odd spacing and encodings survive an edit.
 
 use super::record::{Record, rd_u32};
+use crate::sch::{decode_cp1252, encode_cp1252};
 
 /// A property record with `P` prefix bytes before the length (Rules6 has a 2 byte rule kind).
 #[derive(Debug, Clone, PartialEq)]
@@ -43,14 +44,17 @@ impl<const P: usize> PropRec<P> {
         &self.raw[..P]
     }
 
-    /// Build a record from `(key, value)` pairs.
+    /// Build a record from `(key, value)` pairs. Text is written as [`PropRec::set`] writes it.
     pub fn from_pairs<K: AsRef<str>, V: AsRef<str>>(pairs: &[(K, V)]) -> Self {
         let mut body = Vec::new();
         for (k, v) in pairs {
-            body.push(b'|');
-            body.extend_from_slice(k.as_ref().as_bytes());
-            body.push(b'=');
-            body.extend_from_slice(v.as_ref().as_bytes());
+            let (k, v) = (k.as_ref(), v.as_ref());
+            let (bytes, fits) = value_bytes(k, v);
+            push_pair(&mut body, k, &bytes);
+            let utf = format!("%UTF8%{k}");
+            if !fits && !pairs.iter().any(|p| p.0.as_ref() == utf) {
+                push_pair(&mut body, &utf, v.as_bytes());
+            }
         }
         body.push(0);
         let mut raw = vec![0; P];
@@ -131,18 +135,27 @@ impl<const P: usize> PropRec<P> {
         self.find(key).is_some()
     }
 
-    /// Set `key` to `value`, replacing the existing value in place or appending a new pair.
+    /// Set `key` to `value`, replacing the existing value in place or appending a new pair. The
+    /// text is Windows-1252, as Altium writes it, with a `%UTF8%` twin when a letter is not in
+    /// that; a twin already there follows.
     pub fn set(&mut self, key: &str, value: &str) {
+        let (bytes, fits) = value_bytes(key, value);
+        self.put(key, &bytes);
+        let utf = format!("%UTF8%{key}");
+        if !fits || self.contains(&utf) {
+            self.put(&utf, value.as_bytes());
+        }
+    }
+
+    fn put(&mut self, key: &str, value: &[u8]) {
         match self.find(key) {
             Some((s, e)) => {
-                self.raw.splice(s..e, value.bytes());
+                self.raw.splice(s..e, value.iter().copied());
             }
             None => {
                 let at = P + 4 + self.body().len();
-                let mut add = vec![b'|'];
-                add.extend_from_slice(key.as_bytes());
-                add.push(b'=');
-                add.extend_from_slice(value.as_bytes());
+                let mut add = vec![];
+                push_pair(&mut add, key, value);
                 if at == P + 4 {
                     // empty body: it still needs the trailing NUL
                     add.push(0);
@@ -179,11 +192,22 @@ impl<const P: usize> PropRec<P> {
     }
 }
 
+fn push_pair(out: &mut Vec<u8>, key: &str, value: &[u8]) {
+    out.push(b'|');
+    out.extend_from_slice(key.as_bytes());
+    out.push(b'=');
+    out.extend_from_slice(value);
+}
+
+/// The bytes of `value` under `key`, and whether they hold every letter of it.
+fn value_bytes(key: &str, value: &str) -> (Vec<u8>, bool) {
+    if key.starts_with("%UTF8%") { (value.as_bytes().to_vec(), true) } else { encode_cp1252(value) }
+}
+
 fn lossy(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
         Ok(s) => s.to_string(),
-        // Windows-1252 text: map bytes to the same code points (exact for ASCII and Latin-1).
-        Err(_) => b.iter().map(|&c| c as char).collect(),
+        Err(_) => decode_cp1252(b),
     }
 }
 
@@ -224,6 +248,19 @@ mod tests {
         assert!(r.remove("A"));
         assert_eq!(r.get("A"), None);
         assert_eq!(r.pairs().len(), 3);
+    }
+
+    /// Real boards hold "±1%" and "™" as one byte a letter, with no twin.
+    #[test]
+    fn text_is_written_as_windows_1252() {
+        let mut r = PropRecord::from_pairs(&[("A", "\u{b1}1% \u{2122}"), ("B", "10 k\u{3a9}")]);
+        assert_eq!(r.body(), b"|A=\xb11% \x99|B=10 k?|%UTF8%B=10 k\xce\xa9");
+        assert_eq!((r.get("A").as_deref(), r.get("B").as_deref()), (Some("\u{b1}1% \u{2122}"), Some("10 k\u{3a9}")));
+        r.set("A", "\u{3a9}");
+        r.set("B", "5 \u{b0}");
+        assert_eq!(r.body(), b"|A=?|B=5 \xb0|%UTF8%B=5 \xc2\xb0|%UTF8%A=\xce\xa9");
+        // Text read before the bytes 80 to 9F were read as letters goes back to the same byte.
+        assert_eq!(encode_cp1252("\u{99}"), (vec![0x99], true));
     }
 
     #[test]
