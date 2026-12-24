@@ -18,6 +18,7 @@
 //! approximation; it is gentle for thin masks, which field solvers put a little lower still.
 
 use crate::pcb::{DEFAULT_MASK, Layer, LayerStack, StackKind};
+use crate::rules::Rule;
 use coppercraft_geom::Coord;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{E, PI};
@@ -339,6 +340,29 @@ fn round2(x: f64) -> f64 {
 pub fn resolve(stack: &LayerStack, profiles: &[ImpedanceProfile], name: &str, layer: Layer) -> Option<(Coord, Option<Coord>)> {
     let p = profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name))?;
     solve(stack, p).into_iter().flatten().find(|s| s.layer == layer).map(|s| (s.width, s.gap))
+}
+
+/// The GUID a profile goes by in Altium files we write: fixed by its name, so every export of
+/// the same board gives the same id.
+pub fn profile_guid(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    let fnv = |basis: u64| name.bytes().fold(basis, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let (a, b) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142));
+    format!("{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}", a >> 32, (a >> 16) & 0xFFFF, a & 0xFFFF, b >> 48, b & 0xFFFF_FFFF_FFFF)
+}
+
+/// The profile whose solved widths and gaps `rule` asks for. `None` when it names none, and when
+/// it came from Altium with the sizes Altium solved for the profile: those stand, as another
+/// solver's answer differs by a few micrometres. Naming another profile, or giving this one
+/// another target, makes the rule follow our solution.
+pub fn followed<'a>(rule: &Rule, profiles: &'a [ImpedanceProfile]) -> Option<&'a ImpedanceProfile> {
+    let name = rule.get("IMPEDANCEPROFILE")?;
+    let p = profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name))?;
+    let number = |key| rule.get(key).and_then(|v| v.trim().parse::<f64>().ok());
+    let altiums = rule.get("IMPEDANCEPROFILEDRIVEN").is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
+        && number("IMPEDANCEPROFILEVALUE").is_some_and(|z| (z - p.target).abs() < 0.01)
+        && rule.get("IMPEDANCEPROFILEID").is_some_and(|id| !id.eq_ignore_ascii_case(&profile_guid(&p.name)));
+    (!altiums).then_some(p)
 }
 
 /// Parse a target such as `50`, `"90R"`, `"90 ohm"` or `"100Ω"`.
