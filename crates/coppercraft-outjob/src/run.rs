@@ -111,7 +111,7 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
         Kind::NcDrill(s) => gerber_files(board, s, &[".drl"], false),
         Kind::GerberJob(s) => gerber_files(board, s, &[".gbrjob"], false),
         Kind::Bom(s) => vec![(file_name(&s.file, &format!("{{project}}-BOM.{}", s.format.extension()), ctx), outputs::bom(project, board_index.map(|_| &**board), variant, s, warnings)?)],
-        Kind::PickAndPlace(s) => vec![(file_name(&s.file, "{project}-PnP.csv", ctx), outputs::pnp(project, board, variant, s, warnings).into_bytes())],
+        Kind::PickAndPlace(s) => vec![(file_name(&s.file, "{project}-PnP.csv", ctx), outputs::pnp(project, board, variant, s, warnings)?.into_bytes())],
         Kind::Netlist(s) => vec![(file_name(&s.file, &format!("{{project}}-netlist.{}", s.format.extension()), ctx), outputs::netlist(project, s, warnings).into_bytes())],
         Kind::FabNotes(s) => {
             let files = coppercraft_gerber::render(board, &Options { stem: s.stem.clone(), ..Options::default() });
@@ -121,7 +121,7 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
             warnings.push("no schematic sheets, so no schematic PDF (add sheets with sch.sheet.add, or turn this output off)".into());
             vec![]
         }
-        Kind::SchematicPdf(settings) => vec![(ctx.expand("{project}-Schematic.pdf"), crate::pdfs::schematic_variant(project, &ctx.date, settings.unwrap_or_default(), variant).map_err(Error::Pdf)?)],
+        Kind::SchematicPdf(settings) => vec![(ctx.expand("{project}-Schematic.pdf"), crate::pdfs::schematic_variant(project, &ctx.date, settings.unwrap_or_default(), Some(variant.unwrap_or(""))).map_err(Error::Pdf)?)],
         Kind::AssemblyPdf => vec![(ctx.expand("{project}-Assembly.pdf"), crate::pdfs::assembly(project, bi, variant, &ctx.date, warnings).map_err(Error::Pdf)?)],
         Kind::FabDrawingPdf => vec![(ctx.expand("{project}-Fab-Drawing.pdf"), crate::pdfs::fab_drawing(project, bi, &ctx.date).map_err(Error::Pdf)?)],
         Kind::Ipc2581 => vec![(ctx.expand("{project}-IPC-2581C.xml"), crate::ipc2581::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Ipc2581)?.into_bytes())],
@@ -168,6 +168,20 @@ fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
     o.enabled && only.is_none_or(|w| c.name.eq_ignore_ascii_case(w) || o.name.eq_ignore_ascii_case(w))
 }
 
+/// The bills this run makes files of: the board and variant of each BOM, pick and place, assembly
+/// drawing and IPC-2581 output, once each.
+pub fn bills(job: &OutJob, project: &Project, board_index: usize, only: Option<&str>) -> Vec<(usize, Option<String>)> {
+    let active = project.active_variant().map(|v| &v.name);
+    let mut out = vec![];
+    for o in job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).filter(|o| matches!(o.kind, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::AssemblyPdf | Kind::Ipc2581)) {
+        // A board that is not there stops the run itself.
+        let board = o.source.as_deref().filter(|n| !n.is_empty()).map_or(Some(board_index), |n| project.boards.iter().position(|b| b.name == n));
+        let one = board.map(|b| (b, o.variant.as_ref().or(job.variant.as_ref()).or(active).filter(|v| !v.is_empty()).cloned()));
+        out.extend(one.filter(|x| !out.contains(x)));
+    }
+    out
+}
+
 /// Run the job's enabled outputs for one board. `only` limits the run to the container or
 /// output of that name. An enabled output that is not implemented yet fails with
 /// [`Error::Soon`] before anything is written for it.
@@ -177,6 +191,11 @@ pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path,
 
 /// [`run`], with `made` making the check reports.
 pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made) -> Result<Report> {
+    // Nor is a variant that is gone built as the base design.
+    let named = job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).filter_map(|o| o.variant.as_deref());
+    for v in job.variant.as_deref().into_iter().chain(named) {
+        crate::rows::variant_named(project, Some(v))?;
+    }
     // A project with no board yet still makes its schematic outputs (BOM, netlist, PDF, ERC) on a
     // blank board.
     let blank;
@@ -210,8 +229,8 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     }
     let project = &flat;
     let board = &project.boards[board_index];
-    // A job that names no variant builds the project's active one.
-    let variant = job.variant.as_deref().or(project.active_variant().map(|v| v.name.as_str()));
+    // A job that names no variant builds the project's active one; an empty name is the base design.
+    let variant = job.variant.as_deref().or(project.active_variant().map(|v| v.name.as_str())).filter(|v| !v.is_empty());
     let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today() };
     let mut report = Report::default();
     let (mut number, total) = (0usize.., job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).count());
@@ -237,7 +256,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             coppercraft_model::progress::report(&format!("Making {}", o.name), number.next().unwrap_or(0), total);
             let mut warnings = vec![];
             // An output that names its own variant builds that one instead of the job's.
-            let variant = o.variant.as_deref().or(variant);
+            let variant = o.variant.as_deref().or(variant).filter(|v| !v.is_empty());
             let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), ..ctx };
             if boardless && !matches!(o.kind, Kind::Bom(_) | Kind::Netlist(_) | Kind::SchematicPdf(_) | Kind::ErcReport) {
                 generated.push((o, vec![], vec!["needs a board, and the project has none yet".into()]));

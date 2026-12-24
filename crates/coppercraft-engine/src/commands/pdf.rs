@@ -88,6 +88,8 @@ cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write 
         let p = document_project(s);
         let mut warnings = vec![];
         let bytes = coppercraft_outjob::pdfs::assembly(&p, a.board, a.variant.as_deref(), &coppercraft_outjob::today(), &mut warnings).map_err(Error::Refused)?;
+        let flat = coppercraft_model::panel::flatten_project(&p, a.board).map_err(Error::Refused)?;
+        super::bom_checks::warn(s, &flat, a.board, a.variant.as_deref(), &mut warnings)?;
         write(&target(s, a.path, &format!("{}-Assembly.pdf", p.name)), &bytes, warnings)
     });
 

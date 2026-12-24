@@ -1,0 +1,364 @@
+//! One bill of materials, taken from the schematic, whichever output asks for it; and what it
+//! says when the board, a variant or a part number does not agree.
+
+use coppercraft_engine::Session;
+use coppercraft_model::sch;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// R1 and R2 (10k) and C1 (100n) on a sheet and a board that is up to date.
+fn design() -> Session {
+    let mut s = coppercraft_engine::session();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    for (d, part, value, y) in [("R1", "RES-0603", "10k", "1000mil"), ("R2", "RES-0603", "10k", "2000mil"), ("C1", "CAP-0603", "100n", "3000mil")] {
+        s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": ["1000mil", y], "designator": d, "value": value})).unwrap();
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+    update(&mut s);
+    s
+}
+
+fn update(s: &mut Session) {
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+}
+
+fn set(s: &mut Session, designator: &str, name: &str, value: &str) {
+    s.run("sch.set_param", json!({"designator": designator, "name": name, "value": value})).unwrap();
+}
+
+/// Change the schematic part `designator` by hand.
+fn part(s: &mut Session, designator: &str, f: impl Fn(&mut sch::Component)) {
+    for it in &mut s.project.sheets[0].items {
+        if let sch::Kind::Component(c) = &mut it.kind && c.designator == designator {
+            f(c);
+        }
+    }
+}
+
+fn delete(s: &mut Session, designator: &str) {
+    s.project.sheets[0].items.retain(|i| !matches!(&i.kind, sch::Kind::Component(c) if c.designator == designator));
+}
+
+/// The bill, one row per part.
+fn bom(s: &mut Session, columns: &[&str], more: Value) -> Value {
+    let mut p = json!({"group": false, "columns": columns});
+    p.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+    s.run("reports.bill_of_materials", p).unwrap()
+}
+
+fn cells(t: &Value, designator: &str) -> Vec<String> {
+    let row = t["rows"].as_array().unwrap().iter().find(|r| r[0] == designator).unwrap_or_else(|| panic!("no {designator} in {t}"));
+    row.as_array().unwrap().iter().skip(1).map(|c| c.as_str().unwrap().to_string()).collect()
+}
+
+/// The problem of this kind, which must be there.
+fn problem<'a>(t: &'a Value, kind: &str) -> &'a Value {
+    t["problems"].as_array().unwrap_or(&vec![]).iter().position(|p| p["kind"] == kind).map(|i| &t["problems"][i]).unwrap_or_else(|| panic!("no {kind} in {t}"))
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("coppercraft-bomrows-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A job with a BOM of the designators and values only, for `variant` as the file has it.
+fn job(dir: &Path, variant: Option<&str>) -> PathBuf {
+    let mut j = json!({"format": "ccoutjob 1", "name": "J", "containers": [{"name": "A", "folder": "out", "outputs": [
+        {"name": "BOM", "kind": "bom", "settings": {"columns": ["Designator", "Value"], "group": false, "file": "bom.csv"}}]}]});
+    if let Some(v) = variant {
+        j["variant"] = json!(v);
+    }
+    let path = dir.join("j.ccoutjob");
+    std::fs::write(&path, j.to_string()).unwrap();
+    path
+}
+
+fn lite_without_r2(s: &mut Session) {
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["R2"], "fitted": false})).unwrap();
+}
+
+#[test]
+fn a_job_of_the_base_design_is_not_built_as_the_active_variant() {
+    let mut s = design();
+    lite_without_r2(&mut s);
+    let dir = scratch("base");
+    let mut run = |variant| {
+        s.run("outjob.run", json!({"job": job(&dir, variant), "dir": dir})).unwrap();
+        std::fs::read_to_string(dir.join("out/bom.csv")).unwrap().contains("R2")
+    };
+    assert!(run(Some("")), "No Variations builds every part");
+    assert!(!run(Some("Lite")));
+    assert!(!run(None), "a job from before builds the current variant");
+    // An Altium job says so too.
+    std::fs::write(dir.join("a.OutJob"), "[OutputJobFile]\nVersion=1.0\nVariantName=[No Variations]\n[OutputGroup1]\nName=G\nOutputType1=BOM_PartType\nOutputName1=BOM\nOutputEnabled1=1\nOutputType2=Pick Place\nOutputName2=PnP\nOutputEnabled2=1\n").unwrap();
+    let r = s.run("outjob.run", json!({"job": dir.join("a.OutJob"), "dir": dir})).unwrap();
+    for o in r["outputs"].as_array().unwrap() {
+        let text = std::fs::read_to_string(Path::new(o["path"].as_str().unwrap()).join(o["files"][0].as_str().unwrap())).unwrap();
+        assert!(text.contains("R2"), "{o}: {text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_bill_takes_the_schematics_value_and_says_the_board_is_behind() {
+    let mut s = design();
+    assert_eq!(bom(&mut s, &["Designator"], json!({}))["problems"], json!([]));
+    set(&mut s, "R1", "Value", "22k");
+    set(&mut s, "R1", "MPN", "NEW-22K");
+    let t = bom(&mut s, &["Designator", "Value", "MPN"], json!({}));
+    assert_eq!(cells(&t, "R1"), ["22k", "NEW-22K"]);
+    let p = problem(&t, "board_differs");
+    assert_eq!((p["severity"].as_str(), &p["parts"]), (Some("warning"), &json!(["R1"])), "{p}");
+    assert!(p["details"][0].as_str().unwrap().contains("`10k` on the board but `22k` in the schematic"), "{p}");
+    assert!(p["fix"].as_str().unwrap().contains("pcb.update_from_schematic"), "{p}");
+    // The number of 10k it still has at the supplier is found too.
+    assert!(problem(&t, "value_part_number")["details"][0].as_str().unwrap().contains("C98220"), "{t}");
+    set(&mut s, "R1", "LCSC", "");
+    assert!(t["warnings"].to_string().contains("R1"), "{t}");
+    update(&mut s);
+    assert_eq!(bom(&mut s, &["Designator"], json!({}))["problems"], json!([]));
+}
+
+#[test]
+fn a_part_deleted_from_the_schematic_stops_the_export() {
+    let mut s = design();
+    delete(&mut s, "R2");
+    let t = bom(&mut s, &["Designator"], json!({}));
+    let p = problem(&t, "not_in_schematic");
+    assert_eq!((p["severity"].as_str(), &p["parts"], t["errors"].as_u64()), (Some("error"), &json!(["R2"]), Some(1)), "{p}");
+    let dir = scratch("gone");
+    let pnp = s.run("reports.pick_place", json!({})).unwrap();
+    assert_eq!(problem(&pnp, "not_in_schematic")["parts"], json!(["R2"]));
+    for (id, mut p) in [
+        ("reports.export_csv", json!({"path": dir.join("b.csv")})),
+        ("reports.export_csv", json!({"path": dir.join("p.csv"), "report": "pick_place"})),
+        ("reports.export_xlsx", json!({"path": dir.join("b.xlsx")})),
+        ("outjob.run", json!({"job": job(&dir, None), "dir": dir})),
+    ] {
+        let e = s.run(id, p.clone()).unwrap_err().to_string();
+        assert!(e.contains("R2") && e.contains("pcb.update_from_schematic") && e.contains("export_anyway"), "{id}: {e}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().filter(|f| !f.as_ref().unwrap().file_name().to_string_lossy().ends_with("ccoutjob")).count(), 0, "{id}");
+        p["export_anyway"] = json!(true);
+        let r = s.run(id, p).unwrap();
+        assert!(r["warnings"].to_string().contains("R2"), "{id}: {r}");
+        for f in std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()) {
+            if f.is_dir() { std::fs::remove_dir_all(f).unwrap() } else if !f.extension().is_some_and(|x| x == "ccoutjob") { std::fs::remove_file(f).unwrap() }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // One that only ever was on the board is named, and does not stop anything.
+    for c in &mut s.project.boards[0].components {
+        c.part = String::new();
+    }
+    let t = bom(&mut s, &["Designator"], json!({}));
+    assert_eq!((problem(&t, "not_in_schematic")["severity"].as_str(), t["errors"].as_u64()), (Some("warning"), Some(0)), "{t}");
+}
+
+#[test]
+fn a_variant_that_is_gone_stops_every_output() {
+    let mut s = design();
+    lite_without_r2(&mut s);
+    let dir = scratch("renamed");
+    let j = job(&dir, Some("Lite"));
+    s.path = Some(dir.clone());
+    let r = s.run("project.variant.rename", json!({"variant": "Lite", "name": "Basic"})).unwrap();
+    assert!(r["warning"].as_str().unwrap().contains("j.ccoutjob"), "{r}");
+    let gone = json!({"variant": "Lite", "path": dir.join("x.csv"), "board": 0});
+    let run = json!({"job": j, "dir": dir, "export_anyway": true});
+    let xml = json!({"variant": "Lite", "path": dir.join("x.xml")});
+    let xlsx = json!({"variant": "Lite", "path": dir.join("x.xlsx"), "export_anyway": true});
+    for (id, p) in [("outjob.run", &run), ("reports.export_csv", &gone), ("reports.export_xlsx", &xlsx), ("reports.bill_of_materials", &gone), ("reports.pick_place", &gone), ("export.ipc2581", &xml), ("export.step", &xml)] {
+        let e = s.run(id, p.clone()).unwrap_err().to_string();
+        assert!(e.contains("Lite") && e.contains("Basic"), "{id}: {e}");
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing was written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_part_number_is_read_under_the_names_libraries_give_it() {
+    let mut s = design();
+    for name in ["Manufacturer Part Number", "Manufacturer Part Number 1", "Manufacturer1 Part Number", "Mfr. Part #", "Part Number"] {
+        part(&mut s, "R1", |c| {
+            c.params.retain(|p| p.name == "Value");
+            for (n, v) in [(name, "ACME-10K"), ("Manufacturer 1", "Acme"), ("Supplier 1", "Shop"), ("Supplier Part Number 1", "S-77")] {
+                c.params.push(coppercraft_model::Param { name: n.into(), value: v.into() });
+            }
+        });
+        s.project.boards[0].components.iter_mut().for_each(|c| c.params.clear());
+        update(&mut s);
+        let t = bom(&mut s, &["Designator", "MPN", "Manufacturer", "Supplier", "Supplier PN"], json!({}));
+        assert_eq!(cells(&t, "R1"), ["ACME-10K", "Acme", "Shop", "S-77"], "{name}");
+        let check = s.run("design.check", json!({})).unwrap();
+        let mpn = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap();
+        assert!(!mpn["details"].to_string().contains("R1"), "{name}: {mpn}");
+    }
+    // The maker's number, not the library's own, when a part has both.
+    part(&mut s, "R1", |c| c.params.push(coppercraft_model::Param { name: "Manufacturer Part Number".into(), value: "REAL".into() }));
+    update(&mut s);
+    assert_eq!(cells(&bom(&mut s, &["Designator", "MPN"], json!({})), "R1"), ["REAL"]);
+    // An MPN emptied by hand is empty.
+    set(&mut s, "R1", "MPN", "");
+    assert_eq!(cells(&bom(&mut s, &["Designator", "MPN"], json!({})), "R1"), [""]);
+}
+
+#[test]
+fn an_alternate_never_has_the_originals_number_under_another_name() {
+    let mut s = design();
+    part(&mut s, "R1", |c| {
+        for (n, v) in [("Manufacturer Part Number 1", "OLD-A"), ("Manufacturer 1", "OldCo"), ("Supplier 1", "OldShop"), ("Supplier Part Number 1", "OLD-S1"), ("Supplier Part Number 2", "OLD-S2"), ("Digikey PN", "OLD-DK")] {
+            c.params.push(coppercraft_model::Param { name: n.into(), value: v.into() });
+        }
+    });
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "CAP-0603", "confirm_footprint": true})).unwrap();
+    let columns = ["Designator", "MPN", "Manufacturer", "Supplier", "Supplier PN", "Manufacturer Part Number 1", "Supplier Part Number 2", "Digikey PN"];
+    let t = bom(&mut s, &columns, json!({"variant": "Lite"}));
+    assert!(!t["rows"].to_string().contains("OLD") && !t["rows"].to_string().contains("Old"), "{t}");
+    // What the variant gives under such a name is the number.
+    s.run("project.variant.set_param", json!({"variant": "Lite", "designator": "R1", "name": "Manufacturer Part Number", "value": "NEW-A"})).unwrap();
+    assert_eq!(cells(&bom(&mut s, &["Designator", "MPN"], json!({"variant": "Lite"})), "R1"), ["NEW-A"]);
+}
+
+#[test]
+fn exports_return_the_warnings_the_table_has() {
+    let mut s = design();
+    part(&mut s, "C1", |c| c.params.retain(|p| p.name != "MPN"));
+    s.project.boards[0].components.iter_mut().for_each(|c| c.params.clear());
+    update(&mut s);
+    let dir = scratch("warn");
+    let want = s.run("reports.bill_of_materials", json!({})).unwrap();
+    assert!(want["warnings"].to_string().contains("no MPN: C1"), "{want}");
+    for (id, file) in [("reports.export_csv", "b.csv"), ("reports.export_xlsx", "b.xlsx")] {
+        let r = s.run(id, json!({"path": dir.join(file)})).unwrap();
+        assert_eq!((&r["warnings"], &r["problems"]), (&want["warnings"], &want["problems"]), "{id}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_value_that_is_not_the_part_numbers_is_an_error() {
+    let mut s = design();
+    // The starter resistor's number is that of 10k.
+    let mpn = cells(&bom(&mut s, &["Designator", "MPN"], json!({})), "R1").remove(0);
+    assert!(!mpn.is_empty());
+    set(&mut s, "R1", "Value", "4.7k");
+    update(&mut s);
+    let t = bom(&mut s, &["Designator"], json!({}));
+    let p = problem(&t, "value_part_number");
+    assert_eq!((p["severity"].as_str(), &p["parts"]), (Some("error"), &json!(["R1"])));
+    let said = p["details"][0].as_str().unwrap();
+    assert!(said.contains("4.7k") && said.contains(&mpn) && said.contains("10k"), "{said}");
+    let check = s.run("design.check", json!({})).unwrap();
+    let c = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "value_part_number").unwrap();
+    assert_eq!((c["ok"].as_bool(), c["blocking"].as_bool()), (Some(false), Some(false)), "{c}");
+    // The same value written another way is no difference.
+    set(&mut s, "R1", "Value", "10K 1%");
+    update(&mut s);
+    assert_eq!(bom(&mut s, &["Designator"], json!({}))["problems"], json!([]));
+}
+
+#[test]
+fn an_alternate_with_another_footprint_stops_the_export_until_confirmed() {
+    let mut s = design();
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-0805"})).unwrap();
+    let t = bom(&mut s, &["Designator"], json!({"variant": "Lite"}));
+    let p = problem(&t, "alternate_footprint");
+    assert_eq!((p["severity"].as_str(), &p["parts"]), (Some("error"), &json!(["R1"])), "{p}");
+    assert!(p["fix"].as_str().unwrap().contains("confirm_footprint"), "{p}");
+    assert!(!bom(&mut s, &["Designator"], json!({"variant": ""}))["problems"].to_string().contains("alternate"), "the base design has no alternate");
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-0805", "confirm_footprint": true})).unwrap();
+    let t = bom(&mut s, &["Designator"], json!({"variant": "Lite"}));
+    assert_eq!(t["errors"], 0, "{t}");
+    // It was that part that was confirmed, not the next.
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-1206"})).unwrap();
+    assert_eq!(bom(&mut s, &["Designator"], json!({"variant": "Lite"}))["errors"], 1);
+}
+
+#[test]
+fn value_and_comment_each_show_their_own() {
+    let mut s = design();
+    set(&mut s, "R1", "Comment", "pull-up");
+    set(&mut s, "R2", "Comment", "=Value");
+    let t = bom(&mut s, &["Designator", "Value", "Comment"], json!({}));
+    assert_eq!(cells(&t, "R1"), ["10k", "pull-up"]);
+    assert_eq!(cells(&t, "R2"), ["10k", "10k"]);
+    assert_eq!(cells(&t, "C1"), ["100n", "100n"], "the value stands in for no comment");
+    part(&mut s, "R1", |c| c.params.retain(|p| p.name != "Value"));
+    assert_eq!(cells(&bom(&mut s, &["Designator", "Value", "Comment"], json!({})), "R1"), ["pull-up", "pull-up"]);
+    // Two values never share a line because they share a comment.
+    set(&mut s, "R1", "Value", "22k");
+    set(&mut s, "R2", "Comment", "pull-up");
+    set(&mut s, "R1", "MPN", "");
+    set(&mut s, "R2", "MPN", "");
+    let t = s.run("reports.bill_of_materials", json!({"columns": ["Designator", "Value"]})).unwrap();
+    assert_eq!((cells(&t, "R1"), cells(&t, "R2")), (vec!["22k".to_string()], vec!["10k".to_string()]));
+    // A variant that changes the value does not leave the old one in the comment.
+    set(&mut s, "R2", "Comment", "10k");
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("project.variant.set_param", json!({"variant": "Lite", "designator": "R2", "name": "Value", "value": "47k"})).unwrap();
+    assert_eq!(cells(&bom(&mut s, &["Designator", "Value", "Comment"], json!({"variant": "Lite"})), "R2"), ["47k", "47k"]);
+}
+
+#[test]
+fn a_field_left_only_on_the_board_is_said_where_the_bill_is() {
+    let mut s = design();
+    set(&mut s, "R1", "DNP", "yes");
+    set(&mut s, "R2", "LCSC", "C1234");
+    update(&mut s);
+    // Deleted, not emptied: the board keeps both.
+    for (d, name) in [("R1", "DNP"), ("R2", "LCSC")] {
+        part(&mut s, d, |c| c.params.retain(|p| p.name != name));
+    }
+    update(&mut s);
+    let t = bom(&mut s, &["Designator", "LCSC"], json!({}));
+    let p = problem(&t, "only_on_board");
+    assert_eq!((p["severity"].as_str(), &p["parts"]), (Some("warning"), &json!(["R1", "R2"])), "{p}");
+    assert!(p["details"].to_string().contains("DNP yes") && p["details"].to_string().contains("LCSC C1234") && p["fix"].as_str().unwrap().contains("sch.set_param"), "{p}");
+    let check = s.run("design.check", json!({})).unwrap();
+    let c = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "only_on_board").unwrap();
+    assert_eq!((c["count"].as_u64(), c["blocking"].as_bool()), (Some(2), Some(false)), "{c}");
+    set(&mut s, "R1", "DNP", "");
+    set(&mut s, "R2", "LCSC", "");
+    let t = bom(&mut s, &["Designator", "LCSC"], json!({}));
+    assert_eq!(cells(&t, "R1").len() + cells(&t, "R2").len(), 2);
+    assert_eq!(cells(&t, "R2"), [""]);
+}
+
+#[test]
+fn a_renamed_part_is_the_same_part_before_the_board_is_updated() {
+    let mut s = design();
+    part(&mut s, "R1", |c| c.designator = "R9".into());
+    set(&mut s, "R9", "Value", "33k");
+    let t = bom(&mut s, &["Designator", "Value"], json!({}));
+    assert_eq!(cells(&t, "R1"), ["33k"], "the board still calls it R1");
+    let p = problem(&t, "board_differs");
+    assert!(p["details"].to_string().contains("R1 is called R9 in the schematic"), "{p}");
+    assert!(!t["warnings"].to_string().contains("not on the board: R9"), "{t}");
+}
+
+#[test]
+fn every_output_has_the_same_rows() {
+    let mut s = design();
+    set(&mut s, "R1", "Value", "22k");
+    let dir = scratch("same");
+    let columns = json!(["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]);
+    let t = s.run("reports.bill_of_materials", json!({"export_anyway": true})).unwrap();
+    assert_eq!(t["columns"], columns, "nine columns when none are named");
+    let csv = std::iter::once(&t["columns"]).chain(t["rows"].as_array().unwrap()).map(|r| r.as_array().unwrap().iter().map(|c| { let c = c.as_str().unwrap(); if c.contains(',') { format!("\"{c}\"") } else { c.to_string() } }).collect::<Vec<_>>().join(",") + "\n").collect::<String>();
+    s.run("reports.export_csv", json!({"path": dir.join("b.csv"), "export_anyway": true})).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("b.csv")).unwrap(), csv);
+    std::fs::write(dir.join("j.ccoutjob"), json!({"format": "ccoutjob 1", "name": "J", "containers": [{"name": "A", "folder": "out", "outputs": [{"name": "BOM", "kind": "bom", "settings": {"file": "bom.csv"}}]}]}).to_string()).unwrap();
+    s.run("outjob.run", json!({"job": dir.join("j.ccoutjob"), "dir": dir, "export_anyway": true})).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("out/bom.csv")).unwrap(), csv);
+    // Pick and place names the same parts with the same values.
+    let pnp = s.run("reports.pick_place", json!({})).unwrap();
+    assert_eq!(cells(&pnp, "R1")[0], "22k", "{pnp}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

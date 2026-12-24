@@ -397,15 +397,17 @@ pub(super) fn variant_or_active(p: &coppercraft_model::Project, named: Option<St
     named.or_else(|| p.active_variant().map(|v| v.name.clone())).filter(|v| !v.is_empty())
 }
 
-cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts (left off by the variant or a DNP parameter) listed apart, with `warnings` such as parts that have no MPN, and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; the usual set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. outjob.run and reports.export_xlsx write the same table to a file (xlsx, csv, tsv or html; PDF and XML BOM outputs are not built).", edits: false, effect: Reads,
+cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts (left off by the variant or a DNP parameter) listed apart, with `warnings` such as parts that have no MPN, `problems` and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; the default set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. What each part is comes from the schematic, even when the board is behind it. `problems` lists what does not agree, each with its `kind`, `severity`, `parts`, `details` and `fix`: a part deleted from the schematic (not_in_schematic), a value that is not the part number's (value_part_number) or an alternate with another footprint (alternate_footprint) is an error, counted in `errors`, and stops an export until it is fixed or asked for with `export_anyway: true`; a board that is behind (board_differs) or has a field of its own (only_on_board) is a warning. `export_anyway: false` refuses here too when there are errors. outjob.run and reports.export_xlsx write the same table to a file (xlsx, csv, tsv or html; PDF and XML BOM outputs are not built).", edits: false, effect: Reads,
     example: json!({"board": 0, "group": true, "group_by": ["Comment", "Footprint", "MPN"], "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, variant: Option<String>, #[serde(default = "yes")] group: bool, columns: Option<Vec<String>>, group_by: Option<Vec<String>>, #[serde(default)] sort: Vec<String>, #[serde(default)] include_not_fitted: bool }
+        struct A { #[serde(default)] board: usize, variant: Option<String>, #[serde(default = "yes")] group: bool, columns: Option<Vec<String>>, group_by: Option<Vec<String>>, #[serde(default)] sort: Vec<String>, #[serde(default)] include_not_fitted: bool, export_anyway: Option<bool> }
         let a: A = params("reports.bill_of_materials", v)?;
         let variant = variant_or_active(&s.project, a.variant);
         let project = coppercraft_model::panel::flatten_project(&s.project, a.board).map_err(Error::Refused)?;
         let b = project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
+        let bill = super::bom_checks::rows(s, &project, Some(b), variant.as_deref())?;
+        super::bom_checks::stop(&bill.findings, a.export_anyway != Some(false))?;
         let mut set = coppercraft_outjob::BomSettings { group: a.group, sort: a.sort, include_not_fitted: a.include_not_fitted, ..Default::default() };
         if let Some(c) = a.columns {
             set.columns = c;
@@ -414,30 +416,33 @@ cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of
             set.group_by = g;
         }
         let mut warnings = vec![];
-        let (columns, rows) = coppercraft_outjob::bom_table(&project, b, variant.as_deref(), &set, &mut warnings);
+        let (columns, rows) = bill.bom(&set, &mut warnings);
         let mut available: Vec<String> = ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN", "LCSC Part #", "Verified", "Item #"].map(String::from).to_vec();
         for p in b.components.iter().flat_map(|c| c.params.iter()).chain(project.sch_components().flat_map(|(_, k)| k.params.iter())) {
             if !available.iter().any(|x| x.eq_ignore_ascii_case(&p.name)) && !p.name.is_empty() && !p.name.starts_with('_') {
                 available.push(p.name.clone());
             }
         }
-        let not_fitted = coppercraft_outjob::not_fitted(&project, b, variant.as_deref());
-        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant, "not_fitted": not_fitted, "available": available}))
+        let errors = bill.findings.iter().filter(|f| f.is_error()).count();
+        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "problems": bill.findings, "errors": errors, "variant": variant, "not_fitted": bill.not_fitted(), "available": available}))
     });
 
-cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`, for `variant` (default the active variant). Positions are from the board's user origin, as the Gerbers are; `absolute: true` measures from the board's absolute zero.", edits: false, effect: Reads,
+cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`, for `variant` (default the active variant; \"\" for the base design), with the same `problems`, `errors` and `export_anyway` as reports.bill_of_materials. Positions are from the board's user origin, as the Gerbers are; `absolute: true` measures from the board's absolute zero.", edits: false, effect: Reads,
     example: json!({"board": 0, "units": "mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, variant: Option<String>, units: Option<coppercraft_outjob::Units>, #[serde(default)] absolute: bool }
+        struct A { #[serde(default)] board: usize, variant: Option<String>, units: Option<coppercraft_outjob::Units>, #[serde(default)] absolute: bool, export_anyway: Option<bool> }
         let a: A = params("reports.pick_place", v)?;
         let variant = variant_or_active(&s.project, a.variant);
         let project = coppercraft_model::panel::flatten_project(&s.project, a.board).map_err(Error::Refused)?;
         let b = project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
+        let bill = super::bom_checks::rows(s, &project, Some(b), variant.as_deref())?;
+        super::bom_checks::stop(&bill.findings, a.export_anyway != Some(false))?;
         let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), absolute: a.absolute, ..Default::default() };
         let mut warnings = vec![];
-        let (columns, rows) = coppercraft_outjob::pnp_table(&project, b, variant.as_deref(), &set, &mut warnings);
-        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant}))
+        let (columns, rows) = bill.pnp(b, &set, &mut warnings);
+        let errors = bill.findings.iter().filter(|f| f.is_error()).count();
+        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "problems": bill.findings, "errors": errors, "variant": variant}))
     });
 
 #[cfg(test)]
@@ -574,7 +579,7 @@ mod tests {
         let b = s.run("reports.bill_of_materials", json!({})).unwrap();
         assert_eq!(b["rows"].as_array().unwrap().len(), 1, "{b}");
         assert_eq!(b["rows"][0][0], "R1, R2");
-        assert_eq!(b["rows"][0][3], "2");
+        assert_eq!(b["rows"][0][4], "2");
         let p = s.run("reports.pick_place", json!({"units": "mil"})).unwrap();
         assert_eq!(p["rows"].as_array().unwrap().len(), 2);
         assert_eq!(p["columns"][0], "Designator");
@@ -610,7 +615,7 @@ mod tests {
         assert!(rows.iter().all(|r| !r[0].as_str().unwrap().contains('A')), "no U1A in the BOM: {b}");
         let g = s.run("reports.bill_of_materials", json!({})).unwrap();
         assert_eq!(g["rows"].as_array().unwrap().len(), 1);
-        assert_eq!(g["rows"][0][3], "2", "quantity counts packages: {g}");
+        assert_eq!(g["rows"][0][4], "2", "quantity counts packages: {g}");
         let p = s.run("reports.pick_place", json!({"units": "mil"})).unwrap();
         assert_eq!(p["rows"].as_array().unwrap().len(), 2, "one placement per package");
     }

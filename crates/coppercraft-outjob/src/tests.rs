@@ -104,7 +104,7 @@ fn default_fab_runs_on_led_board() {
     for d in ["J1", "C1", "R1", "D1"] {
         assert!(rows.iter().any(|r| r.starts_with(d)), "{d} in {bom}");
     }
-    assert!(bom.starts_with("Designator,Value,Footprint,Quantity,MPN,Manufacturer,Verified\n"));
+    assert!(bom.starts_with("Designator,Comment,Description,Footprint,Quantity,Manufacturer,MPN,Supplier,Supplier PN\n"));
 
     let pnp_rep = &rep.outputs[6];
     let pnp = std::fs::read_to_string(pnp_rep.path.join(&pnp_rep.files[0])).unwrap();
@@ -269,6 +269,9 @@ fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
     s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
     s.run("pcb.update_from_schematic", json!({})).unwrap();
     for c in &mut s.project.boards[0].components { c.params.retain(|p| p.name != "MPN") }
+    for i in &mut s.project.sheets[0].items {
+        if let Item::Component(c) = &mut i.kind { c.params.retain(|p| p.name != "MPN") }
+    }
     let id = s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, Item::Component(c) if c.designator == "R2")).unwrap().id;
     let settings = BomSettings { format: BomFormat::Csv, columns: vec!["Designator".into(), "Quantity".into()], include_not_fitted: true, ..Default::default() };
     for kind in PartType::ALL {
@@ -279,9 +282,9 @@ fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
             let csv = String::from_utf8(crate::outputs::bom(&s.project, from, None, &settings, &mut vec![]).unwrap()).unwrap();
             assert!(csv.contains("R1") && csv.contains("R2") == listed, "{kind:?}: {csv}");
         }
-        let (_, rows) = crate::pnp_table(&s.project, board, None, &Default::default(), &mut vec![]);
+        let (_, rows) = crate::pnp_table(&s.project, board, None, &Default::default(), &mut vec![]).unwrap();
         assert_eq!(rows.len(), 2, "{kind:?}");
-        assert!(crate::not_fitted(&s.project, board, None).is_empty(), "{kind:?}");
+        assert!(crate::Rows::build(&s.project, Some(board), None).unwrap().not_fitted().is_empty(), "{kind:?}");
         // Nobody orders it, so the design check does not ask for its part number.
         let check = s.run("design.check", json!({})).unwrap();
         let mpn = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap_or_else(|| panic!("{check}")).to_string();
@@ -319,7 +322,7 @@ fn altium_import_maps_types() {
     let b = &job.containers[1];
     let kinds: Vec<&str> = b.outputs.iter().map(|o| o.kind.id()).collect();
     assert_eq!(kinds, ["bom", "pick_and_place", "assembly_pdf", "step", "schematic_pdf", "ipc2581"]);
-    assert_eq!((b.outputs[0].variant.as_deref(), b.outputs[1].variant.as_deref()), (Some("Lite"), None));
+    assert_eq!((b.outputs[0].variant.as_deref(), b.outputs[1].variant.as_deref()), (Some("Lite"), Some("")));
     assert!(warnings.iter().any(|w| w.contains("Test Point Report")));
     // The imported job survives a save and load.
     assert_eq!(OutJob::parse(&job.to_text()).unwrap(), job);
@@ -339,20 +342,23 @@ fn altium_import_reads_the_variant_an_output_group_names() {
     // Groups that differ keep their own, and one that names none stays on the base design.
     let text = bom(1, "VariantName=Lite\n") + &bom(2, "VariantName=Full\n") + &bom(3, "VariantName=[No Variations]\n") + &bom(4, "VariantName=Lite\nOutputVariantName1=Full\n");
     let (job, warnings) = import_altium(&text);
-    assert_eq!((job.variant.clone(), outputs(&job)), (None, vec![some("Lite"), some("Full"), None, some("Full")]));
+    assert_eq!((job.variant.clone(), outputs(&job)), (None, vec![some("Lite"), some("Full"), some(""), some("Full")]));
     assert!(warnings.iter().any(|w| w.contains("different variants")), "{warnings:?}");
     assert!(warnings.iter().any(|w| w.starts_with("G4 / Bill of Materials:") && w.contains("check it")), "{warnings:?}");
 
     // An output set to the base design in a group that names a variant is reported.
     let text = bom(1, "VariantName=Lite\nOutputVariantName1=[No Variations]\n") + &bom(2, "VariantName=Full\n");
     let (job, warnings) = import_altium(&text);
-    assert_eq!(outputs(&job), vec![None, some("Full")]);
+    assert_eq!(outputs(&job), vec![some(""), some("Full")]);
     assert!(warnings.iter().any(|w| w.starts_with("G1 / Bill of Materials:") && w.contains("check it")), "{warnings:?}");
 
-    // The file's own variant still wins, and an output set to the base design is called out.
+    // An output set to the base design is held there over the file's variant, and called out.
     let (job, warnings) = import_altium(&("[OutputJobFile]\nVariantName=Full\n".to_string() + &bom(1, "VariantName=Lite\nOutputVariantName1=[No Variations]\n")));
-    assert_eq!(job.variant, some("Full"));
-    assert!(warnings.iter().any(|w| w.contains("set to the base design")), "{warnings:?}");
+    assert_eq!((job.variant.clone(), outputs(&job)), (some("Full"), vec![some("")]));
+    assert!(warnings.iter().any(|w| w.contains("builds the base design")), "{warnings:?}");
+    // One that names none anywhere builds the current variant, and [No Variations] the base design.
+    assert_eq!(import_altium(&bom(1, "")).0.variant, None);
+    assert_eq!(import_altium(&bom(1, "VariantName=[No Variations]\n")).0.variant, some(""));
 }
 
 #[test]
@@ -923,7 +929,7 @@ fn pick_and_place_is_measured_from_the_user_origin_like_the_gerbers() {
     let mut p = led_project();
     let s = PnpSettings::default();
     let x = |p: &coppercraft_model::Project| {
-        let (head, rows) = crate::outputs::pnp_table(p, &p.boards[0], None, &s, &mut vec![]);
+        let (head, rows) = crate::outputs::pnp_table(p, &p.boards[0], None, &s, &mut vec![]).unwrap();
         let i = head.iter().position(|h| h.to_ascii_lowercase().contains('x')).expect("an X column");
         rows[0][i].trim_end_matches(char::is_alphabetic).parse::<f64>().unwrap()
     };

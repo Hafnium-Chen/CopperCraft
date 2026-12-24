@@ -8,7 +8,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&EXPORT_XLSX]
 }
 
-cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "Write the bill of materials of board `board` to an Excel workbook (.xlsx) that Excel, Numbers and LibreOffice open, or by the extension of `path` to tab-separated text (.tsv or .txt) or an HTML table (.html): the same table as reports.bill_of_materials, with the same `variant`, `columns`, `group` and `group_by` params. A relative `path` is taken from the project's folder (or the working folder when unsaved). PDF and XML BOM outputs are not built. Returns the path and the row count.", edits: false, effect: Files,
+cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "Write the bill of materials of board `board` to an Excel workbook (.xlsx) that Excel, Numbers and LibreOffice open, or by the extension of `path` to tab-separated text (.tsv or .txt) or an HTML table (.html): the same table as reports.bill_of_materials, with the same `variant`, `columns`, `group` and `group_by` params. A relative `path` is taken from the project's folder (or the working folder when unsaved). PDF and XML BOM outputs are not built. Returns the path, the row count and the table's `warnings` and `problems`. A table with errors in `problems` is refused; `export_anyway: true` writes it as it is.", edits: false, effect: Files,
     example: json!({"path": "bom.xlsx", "board": 0, "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -24,7 +24,7 @@ cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "W
         let mut sub = v;
         if let Some(o) = sub.as_object_mut() {
             o.remove("path");
-            o.entry("columns").or_insert_with(|| json!(coppercraft_outjob::BomSettings::altium_columns()));
+            o.entry("export_anyway").or_insert(json!(false));
         }
         let t = s.run("reports.bill_of_materials", sub)?;
         let text = |x: &serde_json::Value| x.as_str().unwrap_or_default().to_string();
@@ -40,7 +40,7 @@ cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "W
             _ => a.path.clone(),
         };
         std::fs::write(&path, bytes).map_err(|e| Error::Refused(format!("could not write {}: {e} (pick a folder you can write to)", path.display())))?;
-        Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"]}))
+        Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"], "warnings": t["warnings"], "problems": t["problems"]}))
     });
 
 #[cfg(test)]
@@ -90,10 +90,7 @@ mod tests {
         let mut s = board(true);
         let b = s.run("reports.bill_of_materials", json!({"columns": ["Designator", "Quantity"]})).unwrap();
         assert_eq!(b["rows"][0][0], "R1", "R2 is DNP: {b}");
-        let k = s.project.boards[0].components.iter().position(|c| c.designator == "R3").unwrap();
-        let ps = &mut s.project.boards[0].components[k].params;
-        ps.retain(|p| p.name != "LCSC");
-        ps.push(coppercraft_model::Param { name: "LCSC".into(), value: "C25804".into() });
+        s.run("sch.set_param", json!({"designator": "R3", "name": "LCSC", "value": "C25804"})).unwrap();
         let b = s.run("reports.bill_of_materials", json!({"columns": ["Designator", "Supplier", "Supplier PN"]})).unwrap();
         let r3 = b["rows"].as_array().unwrap().iter().find(|r| r[0] == "R3").unwrap();
         assert_eq!((r3[1].as_str(), r3[2].as_str()), (Some("LCSC"), Some("C25804")), "{b}");

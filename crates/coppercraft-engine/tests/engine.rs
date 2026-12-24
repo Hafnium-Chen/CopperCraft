@@ -17,6 +17,7 @@ mod altium_writeback_warnings;
 mod blind_drill;
 mod board_planning;
 mod body_clearance;
+mod bom_rows;
 mod channels;
 mod choose_footprint;
 mod component_classes;

@@ -341,7 +341,7 @@ fn an_alternate_shows_the_comment_typed_for_it_until_another_is_chosen() {
     assert_eq!((cell(&mut s, "Lite", "Value"), cell(&mut s, "Lite", "Comment"), cell(&mut s, "", "Comment")), ("22k 1%".into(), "22k 1%".into(), "10k".into()));
     assert!(ipc(&s).contains("22k 1%"));
     s.run("project.variant.set_param", json!({"designator": "R1", "name": "Value", "value": "22k"})).unwrap();
-    assert_eq!(cell(&mut s, "Lite", "Comment"), "22k");
+    assert_eq!((cell(&mut s, "Lite", "Value"), cell(&mut s, "Lite", "Comment")), ("22k".into(), "22k 1%".into()));
     // Emptying a value does not bring the original's back, and the comment was for that alternate.
     s.run("project.variant.set_param", json!({"designator": "R1", "name": "Value", "value": ""})).unwrap();
     assert_eq!(cell(&mut s, "Lite", "Value"), "22k 1%");
@@ -465,11 +465,13 @@ fn a_comment_an_altium_variant_changes_reaches_its_bom() {
     assert!(panel_xml.contains("\"OWN\"") && !panel_xml.contains("=MPN"));
     for (d, value, _, _, want) in CASES {
         let value = own(d, value);
-        assert_eq!(base[d], [value, value], "{d} in the base design");
+        // Comment shows its own text, which only R3 (in the variant) and R8 have beside a value.
+        let (comment, note) = (if d == "R8" { "LM1117" } else { value }, if d == "R3" { "4k7" } else { want });
+        assert_eq!(base[d], [value, comment], "{d} in the base design");
         for n in 1..=2 {
-            assert_eq!(panels.each_ref().map(|p| p[&format!("{d}_{n}")].as_str()), [value, want, want], "{d}_{n} on the panel");
+            assert_eq!(panels.each_ref().map(|p| p[&format!("{d}_{n}")].as_str()), [comment, note, note], "{d}_{n} on the panel");
         }
-        assert_eq!((&bom[d], pnp[d][0].as_str()), (&vec![want.to_string(); 2], want), "{d}");
+        assert_eq!((&bom[d], pnp[d][0].as_str()), (&vec![want.to_string(), note.to_string()], note), "{d}");
         assert!(xml.contains(&format!("\"{want}\"")), "{d}: {want}");
     }
     assert!(!xml.contains("=Value") && !xml.contains("=MPN") && !xml.contains("3.3V"));

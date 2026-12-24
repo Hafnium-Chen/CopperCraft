@@ -1,0 +1,373 @@
+//! The one bill of materials row builder. Every BOM, pick and place file and assembly drawing
+//! takes its parts from here: the board says which are placed, the schematic says what they are,
+//! and what the two (or the variant) do not agree on is a [`Finding`].
+
+use crate::{Error, Result};
+use coppercraft_connect::channels::{self, Design};
+use coppercraft_connect::variants::{Index, unkeyed};
+use coppercraft_model::order::{fill_order, order_field};
+use coppercraft_model::pcb::{self, Board};
+use coppercraft_model::{ORDER_FIELDS, Param, Project, Variant, designator_key, panel, param, params, sch};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+/// The parameters that leave a part out of the build.
+const DNP: [&str; 2] = ["DNP", "Do Not Populate"];
+
+fn yes(v: &str) -> bool {
+    matches!(v.trim().to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "dnp")
+}
+
+/// A DNP (do not populate) parameter set to yes, true or 1 leaves the part out of the build files.
+pub fn is_dnp(params: &[Param]) -> bool {
+    DNP.iter().any(|n| param(params, n).is_some_and(yes))
+}
+
+/// One part of the bill, with the variant's overrides applied.
+pub struct Line {
+    /// What the board calls it (the schematic, with no board).
+    pub designator: String,
+    /// What it is and how to order it: [`built_params`].
+    pub params: Vec<Param>,
+    pub footprint: String,
+    pub description: String,
+    /// False for a part the variant or a DNP parameter leaves off.
+    pub fitted: bool,
+    /// False for a part whose Type keeps it out of the BOM, such as Standard (No BOM).
+    pub in_bom: bool,
+    /// This part's place in `board.components` (0 on a schematic-only line): designators can repeat.
+    pub index: usize,
+}
+
+/// Something about the bill that would build the wrong board. An error stops an export until it is
+/// made right or the export is asked for anyway.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Finding {
+    pub kind: &'static str,
+    /// `error` or `warning`.
+    pub severity: &'static str,
+    pub title: String,
+    /// The designators it is about.
+    pub parts: Vec<String>,
+    /// One line for each difference; none when the title says it all.
+    pub details: Vec<String>,
+    pub fix: String,
+}
+
+impl Finding {
+    pub fn is_error(&self) -> bool {
+        self.severity == "error"
+    }
+
+    /// The whole of it as one warning.
+    pub fn text(&self) -> String {
+        let said = if self.details.is_empty() { self.parts.join(", ") } else { self.details.iter().take(10).cloned().collect::<Vec<_>>().join("; ") };
+        let more = self.details.len().saturating_sub(10);
+        let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+        format!("{}: {said}{more}. {}", self.title, self.fix)
+    }
+}
+
+/// Collects one kind of finding, which is only one when it found something.
+#[derive(Default)]
+struct Found {
+    parts: Vec<String>,
+    details: Vec<String>,
+}
+
+impl Found {
+    fn add(&mut self, designator: &str, detail: String) {
+        if self.parts.last().is_none_or(|d| d != designator) {
+            self.parts.push(designator.to_string());
+        }
+        self.details.push(detail);
+    }
+
+    fn done(self, kind: &'static str, severity: &'static str, title: &str, fix: &str) -> Option<Finding> {
+        (!self.parts.is_empty()).then(|| Finding { kind, severity, title: title.into(), parts: self.parts, details: self.details, fix: fix.into() })
+    }
+}
+
+/// With no Value, the Comment is the value, `=Name` followed; one that leads nowhere is none.
+fn value_from_comment(params: &mut Vec<Param>, sch: Option<&sch::Component>) {
+    if param(params, "Value").is_some_and(|v| !v.trim().is_empty()) {
+        return;
+    }
+    if let Some(value) = shown_comment(params, sch) {
+        match params.iter_mut().find(|p| p.name.eq_ignore_ascii_case("Value")) {
+            Some(p) => p.value = value,
+            None => params.push(Param { name: "Value".into(), value }),
+        }
+    }
+}
+
+/// The Comment with `=Name` followed, unless it is empty or leads nowhere.
+fn shown_comment(all: &[Param], sch: Option<&sch::Component>) -> Option<String> {
+    param(all, "Comment")?;
+    let comment = match sch {
+        Some(k) => params::comment_with_params(k, all),
+        None => param(all, "Comment").and_then(|c| params::reference_name(c).map_or(Some(c), |n| param(all, n))).map(str::to_string),
+    };
+    comment.filter(|c| !c.trim().is_empty() && c != "*" && params::reference_name(c).is_none())
+}
+
+/// The parameters every build file gives a part: its schematic part's, those only the board has (`own`),
+/// then what the variant changes, with the order fields read under the names libraries give them.
+/// The board's value never stands beside the schematic's. With no Value after that, its Comment is the
+/// value. An alternate always has a value by then, so it never takes the original's Comment.
+pub fn built_params(designator: &str, own: &[Param], sch: Option<&sch::Component>, variant: Option<&Variant>) -> Vec<Param> {
+    let mut all = sch.map_or_else(|| own.to_vec(), |k| k.params.clone());
+    fill_order(&mut all);
+    if sch.is_some() {
+        let is_value = |n: &str| ["Value", "Comment"].iter().any(|v| v.eq_ignore_ascii_case(n));
+        let valued = ["Value", "Comment"].iter().any(|n| param(&all, n).is_some_and(|v| !v.trim().is_empty()));
+        let before = all.len();
+        for p in own {
+            if param(&all, &p.name).is_none() && !(valued && is_value(&p.name)) {
+                all.push(p.clone());
+            }
+        }
+        if all.len() > before {
+            fill_order(&mut all);
+        }
+    }
+    // After the schematic's, so a `=Name` comment finds a parameter only the schematic part has.
+    if let Some(v) = variant {
+        v.apply(designator, &mut all);
+    }
+    value_from_comment(&mut all, sch);
+    if param(&all, "Comment").is_some_and(|c| c.trim() == "*" || params::reference_name(c).is_some()) {
+        let shown = shown_comment(&all, sch).unwrap_or_default();
+        all.iter_mut().filter(|p| p.name.eq_ignore_ascii_case("Comment")).for_each(|p| p.value.clone_from(&shown));
+    }
+    all
+}
+
+/// What Update PCB would change of a board part's value, order fields and DNP: the name, what the
+/// board has and what the schematic has. A field the board lacks is not one: the BOM takes the
+/// schematic's. Nor is DNP spelt another way, with the part fitted or left off as before.
+pub fn behind(own: &[Param], sch: &sch::Component) -> Vec<(&'static str, String, String)> {
+    let follows = |p: &&Param| !p.name.starts_with('_');
+    if sch.params.iter().filter(follows).all(|p| param(own, &p.name) == Some(p.value.as_str())) {
+        return vec![];
+    }
+    let mut now = own.to_vec();
+    let mut then = own.to_vec();
+    params::follow(&sch.params, &mut then);
+    let mut out = vec![];
+    if param(own, "Value").is_some() || param(&then, "Value").is_none_or(|v| v.trim().is_empty()) {
+        let value = |p: &[Param]| param(p, "Value").filter(|v| !v.trim().is_empty()).map(str::to_string).or_else(|| shown_comment(p, Some(sch))).unwrap_or_default();
+        out.push(("Value", value(&now), value(&then)));
+    } else if let (Some(a), Some(b)) = (shown_comment(own, Some(sch)), shown_comment(&then, Some(sch))) {
+        out.push(("Value", a, b));
+    }
+    fill_order(&mut now);
+    fill_order(&mut then);
+    let refit = is_dnp(&now) != is_dnp(&then);
+    for name in ORDER_FIELDS.into_iter().chain(DNP.into_iter().filter(|_| refit)) {
+        if let (Some(a), Some(b)) = (param(&now, name), param(&then, name)) && (ORDER_FIELDS.contains(&name) || yes(a) != yes(b)) {
+            out.push((name, a.to_string(), b.to_string()));
+        }
+    }
+    out.retain(|(_, a, b)| a != b);
+    out
+}
+
+/// The order fields and DNP that `own`, the board's, says and the schematic part does not: deleted
+/// there rather than emptied, or only ever on the board. The BOM uses them.
+pub fn only_on_board(own: &[Param], sch: &sch::Component) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for p in own.iter().filter(|p| !p.value.trim().is_empty() && param(&sch.params, &p.name).is_none()) {
+        let field = ORDER_FIELDS.iter().find(|f| f.eq_ignore_ascii_case(&p.name));
+        // One the schematic part has under another name is not the BOM's.
+        let theirs = || sch.params.iter().any(|q| order_field(&q.name).is_some_and(|(f, s)| field == Some(&f) && s != coppercraft_model::order::Source::Other) && !q.value.trim().is_empty());
+        if field.is_some() && !theirs() || DNP.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) && yes(&p.value) {
+            out.push((p.name.clone(), p.value.clone()));
+        }
+    }
+    out
+}
+
+/// What [`only_on_board`] fields are called and how they are cleared.
+pub const ONLY_ON_BOARD: (&str, &str) = ("Only on the board, and this BOM uses it", "Set the parameter on the schematic part (sch.set_param, empty to clear it), then run Update PCB (pcb.update_from_schematic)");
+
+/// The schematic parts, found by the board part that is each.
+pub struct Parts<'a> {
+    by_name: HashMap<&'a str, &'a sch::Component>,
+    index: &'a Index,
+    /// The names of those a board part says it is by key.
+    taken: HashSet<&'a str>,
+}
+
+impl<'a> Parts<'a> {
+    /// `design` is [`channels::parts`] of the project, `index` its index.
+    pub fn new(design: &'a Design, index: &'a Index, board: Option<&Board>) -> Parts<'a> {
+        let mut by_name = HashMap::new();
+        for (_, k) in design.project.sch_components() {
+            by_name.entry(k.designator.as_str()).or_insert(k);
+        }
+        let taken = board.iter().flat_map(|b| &b.components).filter_map(|c| index.name_of(&c.part)).collect();
+        Parts { by_name, index, taken }
+    }
+
+    /// The schematic part of board part `c`: the one it says it is, whatever that is called now,
+    /// else the one of its name. A panel copy (`R1_3`) takes the one of the board it came from.
+    pub fn of(&self, c: &pcb::Component) -> Option<&'a sch::Component> {
+        if let Some(k) = self.index.name_of(&c.part).and_then(|d| self.by_name.get(d)) {
+            return Some(k);
+        }
+        // One that was a part now gone is not another that took its name.
+        let free = |d: &str| c.part.is_empty() || !self.taken.contains(d);
+        let get = |d: &str| self.by_name.get(d).copied().filter(|_| free(d));
+        get(&c.designator).or_else(|| get(panel::base_designator(&c.designator)?))
+    }
+}
+
+/// The variant called `name`; none is the base design. One that is gone is refused, never built as
+/// the base design.
+pub(crate) fn variant_named<'a>(project: &'a Project, name: Option<&str>) -> Result<Option<&'a coppercraft_model::StoredVariant>> {
+    let Some(name) = name.filter(|n| !n.is_empty()) else { return Ok(None) };
+    project.variants.iter().find(|v| v.name == name).map(Some).ok_or_else(|| Error::NoVariant(name.into(), if project.variants.is_empty() { "the project has no variants".into() } else { format!("the variants are {}", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")) }))
+}
+
+/// The parts of a board, or of the schematic of a project without one, as one variant builds them.
+pub struct Rows {
+    /// Every part in designator order, the ones left off too.
+    pub lines: Vec<Line>,
+    /// What does not agree.
+    pub findings: Vec<Finding>,
+    /// The variant, by the designators of the board.
+    pub variant: Option<Variant>,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl Rows {
+    pub fn build(project: &Project, board: Option<&Board>, variant: Option<&str>) -> Result<Rows> {
+        let def = variant_named(project, variant)?;
+        // Every channel of a repeated sheet has its own parts.
+        let design = channels::parts(project);
+        let index = Index::new(&design);
+        let mut warnings = vec![];
+        if let (Some(def), Some(board)) = (def.filter(|d| !d.not_fitted.is_empty() || !d.overrides.is_empty()), board) {
+            let unkeyed = unkeyed(&index, std::slice::from_ref(def), board);
+            if !unkeyed.is_empty() {
+                warnings.push(format!("variant {} applies to none of {}: the board does not say which schematic part it is, so run Update PCB", def.name, unkeyed.join(", ")));
+            }
+        }
+        let variant = def.map(|d| index.view(&design.project, d, board));
+        let parts = Parts::new(&design, &index, board);
+        let mut rows = Rows { lines: vec![], findings: vec![], variant, warnings };
+        match board {
+            Some(board) => rows.of_board(&design.project, board, &parts),
+            None => rows.of_sheets(&design.project),
+        }
+        rows.lines.sort_by_cached_key(|l| designator_key(&l.designator));
+        Ok(rows)
+    }
+
+    /// A project without a board takes its bill from the schematic, one line per part.
+    fn of_sheets(&mut self, project: &Project) {
+        let var = self.variant.as_ref();
+        let off: HashSet<&str> = var.iter().flat_map(|v| &v.not_fitted).map(String::as_str).collect();
+        let mut seen = HashSet::new();
+        for (_, k) in project.sch_components() {
+            if !seen.insert(k.designator.as_str()) {
+                continue;
+            }
+            let mut params = built_params(&k.designator, &k.params, Some(k), var);
+            if param(&params, "Value").is_none() {
+                params.push(Param { name: "Value".into(), value: k.lib_ref.clone() });
+            }
+            self.lines.push(Line {
+                designator: k.designator.clone(),
+                fitted: !off.contains(k.designator.as_str()) && !is_dnp(&params),
+                params,
+                footprint: k.footprints.first().cloned().unwrap_or_default(),
+                description: var.map_or(k.description.as_str(), |v| v.description(&k.designator, &k.description)).to_string(),
+                in_bom: k.attrs.kind.in_bom(),
+                index: 0,
+            });
+        }
+    }
+
+    fn of_board(&mut self, project: &Project, board: &Board, parts: &Parts) {
+        let var = self.variant.as_ref();
+        let off: HashSet<&str> = var.iter().flat_map(|v| &v.not_fitted).map(String::as_str).collect();
+        let (mut differs, mut gone, mut never, mut only) = (Found::default(), Found::default(), Found::default(), Found::default());
+        // The schematic parts that are placed, on this board or another.
+        let mut placed: HashSet<&str> = project.boards.iter().flat_map(|b| &b.components).flat_map(|c| [Some(c.designator.as_str()), panel::base_designator(&c.designator)]).flatten().collect();
+        let mut order: Vec<usize> = (0..board.components.len()).collect();
+        order.sort_by_cached_key(|i| designator_key(&board.components[*i].designator));
+        for index in order {
+            let c = &board.components[index];
+            let d = c.designator.as_str();
+            let sch = parts.of(c);
+            match sch {
+                Some(k) => {
+                    let name = if panel::base_designator(d) == Some(k.designator.as_str()) { d } else { k.designator.as_str() };
+                    if name != d {
+                        placed.insert(&k.designator);
+                        differs.add(d, format!("{d} is called {} in the schematic", k.designator));
+                    }
+                    for (field, a, b) in behind(&c.params, k) {
+                        let show = |v: &str| if v.is_empty() { "empty".to_string() } else { format!("`{v}`") };
+                        differs.add(d, format!("{d} {field} is {} on the board but {} in the schematic", show(&a), show(&b)));
+                    }
+                    for (n, v) in only_on_board(&c.params, k) {
+                        only.add(d, format!("{d}: {n} {v}"));
+                    }
+                }
+                None if parts.by_name.is_empty() => {}
+                None if c.part.is_empty() => never.add(d, d.to_string()),
+                None => gone.add(d, d.to_string()),
+            }
+            let params = built_params(d, &c.params, sch, var);
+            self.lines.push(Line {
+                designator: d.to_string(),
+                fitted: !off.contains(d) && !is_dnp(&params),
+                params,
+                footprint: c.footprint.name.clone(),
+                description: { let own = sch.map_or("", |k| &k.description); var.map_or(own, |v| v.description(d, own)).to_string() },
+                in_bom: sch.is_none_or(|k| k.attrs.kind.in_bom()),
+                index,
+            });
+        }
+        const UPDATE: &str = "run Update PCB (pcb.update_from_schematic)";
+        self.findings.extend([
+            gone.done("not_in_schematic", "error", "Deleted from the schematic but still on the board, so this BOM still buys it", &format!("To take it off the board {UPDATE}; to keep it, put the part back in the schematic")),
+            differs.done("board_differs", "warning", "Board does not match the schematic, and this BOM uses the schematic", &format!("To bring the board up to date {UPDATE}")),
+            never.done("not_in_schematic", "warning", "On the board but not in the schematic", "This BOM lists it as the board has it: add it to the schematic, or run Update PCB (pcb.update_from_schematic) to take it off the board"),
+            only.done("only_on_board", "warning", ONLY_ON_BOARD.0, ONLY_ON_BOARD.1),
+        ].into_iter().flatten());
+        // Parts that would be bought and fitted but are on no board, so a bill taken from the board
+        // leaves them out: a part with no footprint (a symbol-only library part) never reaches it.
+        let mut missing: Vec<&str> = parts.by_name.iter()
+            .filter(|(d, k)| !d.ends_with('?') && !placed.contains(**d) && k.attrs.kind.in_bom() && !off.contains(**d) && !is_dnp(&k.params))
+            .map(|(d, _)| *d).collect();
+        missing.sort_by_cached_key(|d| designator_key(d));
+        self.findings.extend(Found { parts: missing.into_iter().map(str::to_string).collect(), details: vec![] }.done("not_on_board", "warning", "not in this bill, because not on the board",
+            "A part with no footprint stays off the board (sch.tools.component_rule_check names them; give it a footprint, then pcb.update_from_schematic); set DNP to yes on a part that is not to be bought"));
+    }
+
+    /// The designators the variant or a DNP parameter leaves off, in designator order.
+    pub fn not_fitted(&self) -> Vec<String> {
+        self.lines.iter().filter(|l| !l.fitted).map(|l| l.designator.clone()).collect()
+    }
+
+    /// The lines by place in `board.components`.
+    pub(crate) fn by_index(&self) -> Vec<&Line> {
+        let mut all: Vec<&Line> = self.lines.iter().collect();
+        all.sort_by_key(|l| l.index);
+        all
+    }
+
+    /// What the findings and the variant say, for a list of the parts bought (`bom`) or placed.
+    pub(crate) fn say(&self, bom: bool, warnings: &mut Vec<String>) {
+        let about = self.findings.iter().filter(|f| bom || f.kind != "not_on_board").map(Finding::text);
+        for w in self.warnings.iter().cloned().chain(about) {
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
+    }
+}

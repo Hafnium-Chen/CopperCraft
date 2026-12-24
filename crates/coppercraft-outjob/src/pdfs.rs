@@ -192,7 +192,7 @@ pub fn schematic_variant(project: &Project, date: &str, settings: crate::Schemat
     use coppercraft_connect::channels::{LeftOff, left_off};
     // Parts go by channel name (R1.2); the board decides for those it has, as for the BOM.
     let design = coppercraft_connect::channels::parts(project);
-    let mut off: std::collections::BTreeSet<String> = crate::outputs::not_fitted_on_sheets(project, variant).into_iter().collect();
+    let mut off: std::collections::BTreeSet<String> = crate::Rows::build(project, None, variant).map_err(|e| e.to_string())?.not_fitted().into_iter().collect();
     if let Some(b) = project.boards.first() {
         // By part, not name: a board not yet updated may call a part something else.
         let index = coppercraft_connect::variants::Index::new(&design);
@@ -200,7 +200,7 @@ pub fn schematic_variant(project: &Project, date: &str, settings: crate::Schemat
         for c in &b.components {
             off.remove(&here(&c.designator));
         }
-        off.extend(crate::not_fitted(project, b, variant).iter().map(|d| here(d)));
+        off.extend(crate::Rows::build(project, Some(b), variant).map_err(|e| e.to_string())?.not_fitted().iter().map(|d| here(d)));
     }
     // A repeated sheet is drawn once: cross a part out when every channel leaves it off, else name those that do.
     let mut unfitted = std::collections::BTreeSet::new();
@@ -730,7 +730,8 @@ pub fn assembly(project: &Project, board_index: usize, variant: Option<&str>, da
         return Err("the board is empty: give it an outline (pcb.outline.rect) and place parts first".into());
     }
     let info = Info::of(project, date);
-    let left_off = crate::not_fitted(project, b, variant);
+    let rows = crate::Rows::build(project, Some(b), variant).map_err(|e| e.to_string())?;
+    let left_off = rows.not_fitted();
     let fitted = |d: &str| !left_off.iter().any(|x| x == d);
     let mut pages: Vec<(Page, String)> = vec![];
     for bottom in [false, true] {
@@ -750,9 +751,9 @@ pub fn assembly(project: &Project, board_index: usize, variant: Option<&str>, da
         assembly_side(&mut p, (x, y, w, h - 32.0), b, bottom, &fitted);
         pages.push((p, name.into()));
     }
-    let s = BomSettings { columns: ["Item #", "Quantity", "Designator", "Value", "Footprint", "MPN", "Manufacturer"].iter().map(|s| s.to_string()).collect(), ..BomSettings::default() };
-    let (header, rows) = crate::bom_table(project, b, variant, &s, warnings);
-    pages.extend(table_pages(&info, "Assembly", "Bill of materials", &header, &rows, &[true, true]));
+    let (header, rows) = rows.bom(&BomSettings::default(), warnings);
+    let right: Vec<bool> = header.iter().map(|h| h == "Quantity").collect();
+    pages.extend(table_pages(&info, "Assembly", "Bill of materials", &header, &rows, &right));
     Ok(numbered(&info, "Assembly", pages).to_bytes())
 }
 
