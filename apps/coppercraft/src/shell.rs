@@ -1059,7 +1059,7 @@ impl Shell {
                     // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
                     let board = &*board;
                     let shown = self.pn.board_view(board);
-                    let key = board_key(self.session.edits, doc.index, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
+                    let key = board_key(self.flats.mark(self.session.edits), doc.index, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
                     let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
                     if ready.is_none() {
                         return board_open::notice(ui, rect, &board.name);

@@ -196,7 +196,12 @@ impl Shell {
     /// What picking keeps about board `index`, up to date.
     fn pick_cache(&self, index: usize, b: &pcb::Board) -> std::cell::RefMut<'_, view::BoardPickCache> {
         let mut cache = self.board_pick_cache.borrow_mut();
-        cache.update(self.session.edits, index, b);
+        let mark = self.flats.mark(self.session.edits);
+        if !cache.is_of(mark, index) {
+            // Text is picked where its words are drawn.
+            let own = coppercraft_model::panel::own_text(&self.session.project, index);
+            cache.update(mark, index, own.as_ref().unwrap_or(b));
+        }
         cache
     }
 

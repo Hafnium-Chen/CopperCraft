@@ -214,6 +214,7 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
         if height < mm(0.5) {
             return Err(Error::Refused("text under 0.5 mm high will not print legibly (most fabs want 0.8 mm or more)".into()));
         }
+        super::strip_text::check(&s.project, &coppercraft_model::frame::Fields::of_board(&s.project, a.board), &a.text)?;
         let b = board_ref(s, a.board)?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("top_silk".into())))?;
         let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
