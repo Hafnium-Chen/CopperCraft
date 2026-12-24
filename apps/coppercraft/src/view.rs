@@ -6,8 +6,9 @@ mod pick;
 mod thumb;
 
 pub use pick::{BoardPickCache, Look, Under, under};
-pub use thumb::{SIZE as THUMB, thumb};
+pub use thumb::{SIZE as THUMB, thumb, thumb_of};
 
+use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{Id, pcb, sch};
@@ -40,6 +41,11 @@ pub fn sch_shown(kind: &sch::Kind) -> bool {
 
 /// View > Show Hidden Pins: also draw the pins a symbol hides (power pins joined by name).
 pub static SHOW_HIDDEN_PINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether sheets are drawn in their nets' colours, for which they need the netlist.
+pub fn net_colours() -> bool {
+    [&SHOW_NET_COLORS, &NET_OVERRIDE].iter().any(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// View > Show Hidden Fields: also write a component's other parameters under it.
 pub static SHOW_HIDDEN_FIELDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -332,10 +338,10 @@ type GalleyKey = (String, u32, u32, Color32);
 thread_local! {
     /// Keep bucketed glyph layouts and at most one precise size per cached label.
     static GALLEYS: std::cell::RefCell<std::collections::HashMap<GalleyKey, CachedGalley>> = Default::default();
-    /// A small label laid out once per pass. egui drops its own galleys whenever it rebuilds
+    /// A small label laid out once per pass, by window: each has its own layouts in egui. egui drops its own galleys whenever it rebuilds
     /// the glyph atlas (atlas full, new fonts, new text options), so a probe that comes back as a
     /// different galley means the kept ones point into a stale atlas too.
-    static PROBE: std::cell::RefCell<(u64, Option<std::sync::Arc<egui::Galley>>)> = const { std::cell::RefCell::new((u64::MAX, None)) };
+    static PROBES: std::cell::RefCell<std::collections::HashMap<egui::ViewportId, (u64, std::sync::Arc<egui::Galley>)>> = Default::default();
 }
 
 fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
@@ -344,16 +350,14 @@ fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::A
         // A galley points into egui's glyph atlas, and egui rebuilds the atlas when it fills up
         // or the fonts change: a kept galley would then draw whatever glyphs took its old spots.
         // A fresh start now and then also bounds the memory; the next frames refill what is on screen.
-        let pass = p.ctx().cumulative_pass_nr();
-        let stale = PROBE.with(|probe| {
-            let mut probe = probe.borrow_mut();
-            if probe.0 == pass {
+        let (window, pass) = (p.ctx().viewport_id(), p.ctx().cumulative_pass_nr());
+        let stale = PROBES.with_borrow_mut(|probes| {
+            if probes.get(&window).is_some_and(|probe| probe.0 == pass) {
                 return false;
             }
             let now = p.layout_no_wrap("Ag".into(), FontId::proportional(13.0), Color32::WHITE);
-            let stale = !probe.1.as_ref().is_some_and(|old| std::sync::Arc::ptr_eq(old, &now));
-            *probe = (pass, Some(now));
-            stale
+            let old = probes.insert(window, (pass, now.clone()));
+            !old.is_some_and(|(_, old)| std::sync::Arc::ptr_eq(&old, &now))
         });
         if stale || g.len() > 50_000 {
             g.clear();
@@ -1252,7 +1256,7 @@ fn primitives(b: &pcb::Board, special: bool) -> Vec<(pcb::Layer, pcb::Kind, Opti
 }
 
 /// A primitive of a placed part's footprint in board space, on the layer it lands on.
-fn placed_kind(c: &pcb::Component, k: &pcb::Kind, copper: usize, special: bool) -> pcb::Kind {
+pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, copper: usize, special: bool) -> pcb::Kind {
     let pl = c.placement.xf();
     let mut k = k.clone();
     let side = |l: pcb::Layer| if pl.mirror { coppercraft_render::swap_side(l, copper) } else { l };
@@ -1305,6 +1309,37 @@ pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
         pcb::Kind::Pour(p) => p.layer,
         pcb::Kind::Dimension(d) => d.layer,
     }
+}
+
+/// The closed line through `pts` (screen points), its corners kept to the line. egui joins two
+/// edges in a point as long as they are sharp, so where a line turns back on itself the join runs
+/// right across the window. Points too close to tell apart are dropped, the last against the
+/// first too, and at a corner sharper than about 30 degrees the line ends and starts again.
+pub fn closed_line(pts: impl IntoIterator<Item = Pos2>, stroke: Stroke) -> Shape {
+    const APART: f32 = 0.25;
+    let mut ring: Vec<Pos2> = vec![];
+    for q in pts {
+        if ring.last().is_none_or(|l| l.distance(q) >= APART) {
+            ring.push(q);
+        }
+    }
+    while ring.len() > 1 && ring[0].distance(ring[ring.len() - 1]) < APART {
+        ring.pop();
+    }
+    let n = ring.len();
+    if n < 2 {
+        return Shape::Noop;
+    }
+    let sharp = |i: usize| (ring[i] - ring[(i + n - 1) % n]).normalized().dot((ring[(i + 1) % n] - ring[i]).normalized()) < -0.87;
+    let ends: Vec<usize> = (0..n).filter(|&i| sharp(i)).collect();
+    if ends.is_empty() {
+        return Shape::closed_line(ring, stroke);
+    }
+    let run = |k: usize| {
+        let (from, to) = (ends[k], ends.get(k + 1).copied().unwrap_or(ends[0] + n));
+        Shape::line((from..=to).map(|i| ring[i % n]).collect(), stroke)
+    };
+    Shape::Vec((0..ends.len()).map(run).collect())
 }
 
 pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
@@ -1502,7 +1537,9 @@ pub struct BoardCache {
     tess: Vec<Option<Tess>>,
     tree: rstar::RTree<Entry>,
     layers: Vec<(pcb::Layer, Vec<usize>)>,
-    outline: Tess,
+    /// The board less its cutouts, and every edge of it: the outline's and the openings'.
+    shape: Tess,
+    edges: Vec<Vec<Point>>,
     shown: Vec<bool>,
 }
 
@@ -1598,11 +1635,9 @@ impl BoardCache {
                 }
             }
         }
-        let pts = outline_points(b);
-        self.outline = Tess::polygons([&coppercraft_model::geom::Polygon::new(pts)]);
-        if self.outline.tris.is_empty() {
-            self.outline.pts.clear();
-        }
+        let shape = coppercraft_render::board_shape(b);
+        self.shape = Tess::polygons(&shape);
+        self.edges = if self.shape.tris.is_empty() { vec![] } else { shape.into_iter().flat_map(|p| [vec![p.outline], p.holes].concat()).collect() };
     }
 }
 
@@ -1626,17 +1661,23 @@ fn bottom_side(l: pcb::Layer) -> bool {
     matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder | pcb::Layer::BOTTOM_COURTYARD)
 }
 
-/// Paint order: bottom side and inner layers, then top, overlays. The active layer goes on
-/// top of its kind: active copper over the other copper but still under pads, mask and the
-/// overlays (copper is drawn see-through, so silk under it would turn orange); any other
-/// active layer goes last.
+/// The outer side whose copper `l` is, among `layers`: true for the bottom.
+fn outer_copper(l: pcb::Layer, layers: &[pcb::Layer]) -> Option<bool> {
+    let last = layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l { Some(*n) } else { None }).max();
+    if let pcb::Layer::Copper(n) = l { if n == 0 { Some(false) } else { (Some(n) == last).then_some(true) } } else { None }
+}
+
+/// Paint order: bottom side and inner layers, then top, overlays. The active layer goes over all of
+/// them, with only pads and vias over it, and from top or bottom copper the silk of that side:
+/// copper is drawn see-through, so silk under it would turn orange and be hard to read.
 fn paint_order(mut order: Vec<pcb::Layer>, active: pcb::Layer) -> Vec<pcb::Layer> {
+    let silk = outer_copper(active, &order).map(|bottom| if bottom { pcb::Layer::BottomOverlay } else { pcb::Layer::TopOverlay });
     order.sort_by_key(|l| match l {
-        _ if *l == active && matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) => 15,
+        pcb::Layer::MultiLayer => 31,
         _ if *l == active => 30,
+        _ if Some(*l) == silk => 32,
         _ if bottom_side(*l) => 0,
         pcb::Layer::Copper(n) => 10 - (*n as i32).min(9),
-        pcb::Layer::MultiLayer => 20,
         pcb::Layer::TopSolder | pcb::Layer::TopPaste => 21,
         pcb::Layer::TopOverlay => 22,
         _ => 23,
@@ -1655,10 +1696,11 @@ pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], a
 /// [`board`] from a cache built from `b`: only primitives inside the painter's clip rectangle
 /// are drawn.
 pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer, hl: Option<pcb::NetId>) {
-    if !cache.outline.pts.is_empty() {
-        // The board shape, dark against the darker workspace, as Altium draws it.
-        p.add(cache.outline.mesh(xf, rgb(0x000000)));
-        p.add(Shape::closed_line(cache.outline.pts.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, rgb(0x5A5A5A))));
+    if !cache.edges.is_empty() {
+        // The board shape, dark against the darker workspace, as Altium draws it. Its cutouts
+        // are open: the workspace shows through them.
+        p.add(cache.shape.mesh(xf, rgb(0x000000)));
+        p.extend(cache.edges.iter().map(|e| closed_line(e.iter().map(|q| xf.p(*q)), Stroke::new(1.0, rgb(0x5A5A5A)))));
     }
     let clip = p.clip_rect();
     let mut sink = Sink::new(p);
@@ -1667,8 +1709,7 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
     let color = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map(|x| x.color).unwrap_or(rgb(0xC0C0C0));
     let order = paint_order(layers.iter().map(|l| l.layer).collect(), active);
     let bottom = bottom_side;
-    let last_copper = layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.layer { Some(n) } else { None }).max();
-    let from_below = bottom(active) || matches!(active, pcb::Layer::Copper(n) if n > 0 && Some(n) == last_copper);
+    let from_below = bottom(active) || outer_copper(active, &order) == Some(true);
     let show_holes = visible(pcb::Layer::MultiLayer);
     let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { f32::from(color(l).a()) / 255.0 };
     for l in order {
@@ -1704,7 +1745,7 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
             for body in c.footprint.bodies.iter().filter(|x| x.outline.len() > 2) {
                 let l = if pl.mirror { coppercraft_render::swap_side(body.layer, copper) } else { body.layer };
                 if visible(l) {
-                    p.add(Shape::closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))).collect(), Stroke::new(1.0, color(l))));
+                    p.add(closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))), Stroke::new(1.0, color(l))));
                 }
             }
         }
@@ -1988,7 +2029,7 @@ fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color32, f
         // No copper here: the edge and a light hatch, so copper, pads and names under it show.
         pcb::Kind::Region { polygon, .. } => {
             for ring in std::iter::once(&polygon.outline).chain(&polygon.holes) {
-                p.add(Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c)));
+                p.add(closed_line(ring.iter().map(|q| xf.p(*q)), Stroke::new(1.0, c)));
             }
             // Zoomed far out the lines would run together into a fill: the edge is enough.
             if xf.len(coppercraft_render::hatch_pitch(polygon)) >= 4.0 {
@@ -2117,9 +2158,47 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
     }
 }
 
-pub use coppercraft_model::outline::capsule;
 use coppercraft_model::outline as shape;
 use coppercraft_model::geom::pt;
+
+/// The colour of what is selected.
+pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0xB4, 0xFF);
+
+/// The outline `line` of `sel`, an object of board `index` or one inside a part of it: around its
+/// shape, filled as strong as `fill`, else around its box.
+pub fn board_selected(p: &egui::Painter, xf: &Xf, index: usize, project: &coppercraft_model::Project, sel: &Sel, line: Stroke, fill: u8) {
+    let Some(b) = project.boards.get(index) else { return };
+    let min_r = (2.0 / xf.zoom * NM_PER_MIL) as Coord;
+    let (id, rings) = match *sel {
+        Sel::Board { board, id } if board == index => {
+            let copies = || b.arrays.iter().find(|a| a.id.0 == id).map(|a| coppercraft_model::panel::outlines(project, a));
+            (id, board_item_outline(b, id, min_r).or_else(copies))
+        }
+        Sel::Part { board, id, item } if board == index => {
+            let Some(rings) = part_item(b, id, item).and_then(|i| kind_outline(&i.1, min_r)) else { return };
+            (id, Some(rings))
+        }
+        _ => return,
+    };
+    if let Some(rings) = rings {
+        for r in rings {
+            let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
+            let n = pts.len();
+            let turns = (0..n).map(|i| {
+                let (a, b) = (pts[(i + 1) % n] - pts[i], pts[(i + 2) % n] - pts[(i + 1) % n]);
+                a.x * b.y - a.y * b.x
+            });
+            let (left, right) = turns.fold((false, false), |(l, r), c| (l || c < -1e-3, r || c > 1e-3));
+            if !(left && right) {
+                p.add(egui::Shape::convex_polygon(pts.clone(), Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, fill), Stroke::NONE));
+            }
+            p.add(closed_line(pts, line));
+        }
+    } else if let Some(r) = board_item_box(b, id).filter(|r| !r.is_empty()) {
+        let r = r.inflate((3.0 / xf.zoom * NM_PER_MIL) as Coord);
+        p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 2.0, line, egui::StrokeKind::Outside);
+    }
+}
 
 /// The rings a selected board object is outlined with: its own shape, in nm. A part is the outlines
 /// of its pads, silk and body turned with it; text is its turned box. `min_r` is the least
@@ -2163,17 +2242,6 @@ pub fn text_ring(t: &pcb::Text) -> Vec<Point> {
             t.at + pt(if t.mirror { -d.x } else { d.x }, d.y).rotated(t.angle)
         })
         .collect()
-}
-
-/// The rings a selected sheet object is outlined with when it is a line: each wire segment as a capsule.
-pub fn sheet_item_outline(item: &sch::Item, min_r: Coord) -> Option<Vec<Vec<Point>>> {
-    let r = 127_000.max(min_r);
-    match &item.kind {
-        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => Some(points.windows(2).map(|w| capsule(w[0], w[1], r)).collect()),
-        sch::Kind::BusEntry { a, b } => Some(vec![capsule(*a, *b, r)]),
-        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![capsule(*a, *b, r)]),
-        _ => None,
-    }
 }
 
 /// A boxed marker identifies a waiver scoped to one electrical rule.
@@ -2266,17 +2334,20 @@ fn wire_joints(sheet: &sch::Sheet) -> std::collections::HashSet<Point> {
     joints
 }
 
-/// Every pad on a board, of the items and parts `of` lets through: centre, half its larger side, and net.
-pub fn pads(b: &pcb::Board, of: &dyn Fn(Id) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+/// Every pad on a board, of the items and parts `of` lets through and on a layer `on` does: centre,
+/// half its larger side, and net.
+pub fn pads(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
     let half = |pad: &pcb::Pad| pad.size.x.max(pad.size.y) / 2;
+    let copper = b.stack.copper_count();
     let free = b.items.iter().filter(|i| of(i.id)).filter_map(|i| match &i.kind {
-        pcb::Kind::Pad(pad) => Some((pad.at, half(pad), i.net)),
+        pcb::Kind::Pad(pad) if on(pad.layer) => Some((pad.at, half(pad), i.net)),
         _ => None,
     });
     let placed = b.components.iter().filter(|c| of(c.id)).flat_map(|c| {
         let xf = c.placement.xf();
+        let side = move |l| if xf.mirror { coppercraft_render::swap_side(l, copper) } else { l };
         c.footprint.items.iter().filter_map(move |i| match &i.kind {
-            pcb::Kind::Pad(pad) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
+            pcb::Kind::Pad(pad) if on(side(pad.layer)) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
             _ => None,
         })
     });
@@ -2284,10 +2355,11 @@ pub fn pads(b: &pcb::Board, of: &dyn Fn(Id) -> bool) -> Vec<(Point, Coord, Optio
 }
 
 /// Every place a track may start or end on copper: pads, vias and track ends, each with the
-/// distance from its centre that still counts as on it, and its net. Only of what `of` lets through.
-pub fn anchors(b: &pcb::Board, of: &dyn Fn(Id) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
-    let mut out = pads(b, of);
-    for i in b.items.iter().filter(|i| of(i.id)) {
+/// distance from its centre that still counts as on it, and its net. Only of what `of` lets
+/// through, on the layers `on` does.
+pub fn anchors(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+    let mut out = pads(b, of, on);
+    for i in b.items.iter().filter(|i| of(i.id) && on(layer_of(&i.kind))) {
         match &i.kind {
             pcb::Kind::Via(v) => out.push((v.at, v.diameter / 2, i.net)),
             pcb::Kind::Track { a, b, width, .. } => out.extend([(*a, width / 2, i.net), (*b, width / 2, i.net)]),
@@ -2322,10 +2394,10 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
 }
 
 /// The copper under `q` (pads, vias, tracks, arcs): `Some(net)` when there is any, with `net`
-/// None for copper on no net.
-pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<Option<pcb::NetId>> {
+/// None for copper on no net. What `rank` gives no number is not there, and the least comes first.
+pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord, rank: &dyn Fn(pcb::Layer) -> Option<u8>) -> Option<Option<pcb::NetId>> {
     let tol = tol as f64;
-    primitives(b, show_special()).into_iter().rev().find(|(_, k, _)| match k {
+    primitives(b, show_special()).into_iter().rev().filter(|(_, k, _)| match k {
         pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= *width as f64 / 2.0 + tol,
         pcb::Kind::Arc { arc, width, .. } => arc.flatten(25_400).windows(2).any(|w| seg_dist(q, w[0], w[1]) <= *width as f64 / 2.0 + tol),
         pcb::Kind::Via(v) => q.distance(v.at) <= v.diameter as f64 / 2.0 + tol,
@@ -2336,7 +2408,7 @@ pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<Option<pcb::Net
             x.abs() <= pad.size.x as f64 / 2.0 + tol && y.abs() <= pad.size.y as f64 / 2.0 + tol
         }
         _ => false,
-    }).map(|x| x.2)
+    }).filter_map(|x| Some((rank(x.0)?, x.2))).min_by_key(|x| x.0).map(|x| x.1)
 }
 
 /// A footprint's pads and lines on the board.
@@ -2461,11 +2533,31 @@ mod tests {
     use super::*;
     use coppercraft_model::geom::pt;
 
+    /// Two windows drawn in turn, as the sheet and the board on two screens: each keeps its text.
+    #[test]
+    fn text_is_laid_out_once_with_two_windows() {
+        let ctx = egui::Context::default();
+        let draw = |window: egui::ViewportId, scale: f32| {
+            let info = egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() };
+            let input = egui::RawInput { viewport_id: window, viewports: [(window, info)].into_iter().collect(), ..Default::default() };
+            let mut kept = None;
+            let mut out = ctx.run_ui(input, |ui| kept = Some(laid_out(ui.painter(), "R1", 20.0, Color32::WHITE)));
+            out.textures_delta.clear();
+            kept.unwrap()
+        };
+        for scale in [1.0, 2.0] {
+            let both = || [draw(egui::ViewportId::ROOT, 1.0), draw(egui::ViewportId::from_hash_of("board"), scale)];
+            let _ = both();
+            let (before, after) = (both(), both());
+            assert!(before.iter().zip(&after).all(|(a, b)| std::sync::Arc::ptr_eq(a, b)), "scale {scale}: laid out again");
+        }
+    }
+
     /// What the first click at `q` finds with every layer shown and none active.
     fn picked(b: &pcb::Board, q: Point, tol: Coord) -> Option<(u64, Option<u64>)> {
         let mut cache = BoardPickCache::default();
         cache.update(0, 0, b);
-        under(b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, on: &|_| true }).first().map(|u| (u.id, u.item))
+        under(b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, single: false, on: &|_| true }).first().map(|u| (u.id, u.item))
     }
 
     fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
@@ -2875,6 +2967,20 @@ mod tests {
         assert_eq!(strokes, vec![glow, glow], "net-coloured wires take the highlight colour");
     }
 
+    /// The selected layer is painted over every other one; only pads, vias and holes go over it,
+    /// and from the top or the bottom that side's own silk.
+    #[test]
+    fn the_selected_layer_is_painted_over_the_others() {
+        use pcb::Layer::*;
+        let all = [Copper(0), Copper(1), Copper(2), Copper(3), Plane(1), TopOverlay, BottomOverlay, TopSolder, BottomSolder, TopPaste, KeepOut, DrillDrawing, Mechanical(13), Mechanical(15), Mechanical(16), MultiLayer];
+        for active in all.into_iter().filter(|l| *l != MultiLayer) {
+            let own = match active { Copper(0) => vec![TopOverlay], Copper(3) => vec![BottomOverlay], _ => vec![] };
+            let want: Vec<_> = [active, MultiLayer].into_iter().chain(own).collect();
+            let order = paint_order(all.to_vec(), active);
+            assert_eq!(order[order.len() - want.len()..], want, "{active:?}: {order:?}");
+        }
+    }
+
     /// A bottom-side part's courtyard is on the bottom courtyard layer, painted below the top
     /// copper and dimmed with the far side; the top one stays above.
     #[test]
@@ -2888,7 +2994,7 @@ mod tests {
         let order = paint_order(vec![Copper(0), Copper(1), Mechanical(15), Mechanical(16), TopOverlay], Copper(0));
         let at = |l| order.iter().position(|x| *x == l).unwrap();
         assert!(at(Mechanical(16)) < at(Copper(1)) && at(Mechanical(16)) < at(Copper(0)), "{order:?}");
-        assert!(at(Mechanical(15)) > at(TopOverlay), "{order:?}");
+        assert!(at(Mechanical(15)) > at(Copper(1)), "{order:?}");
         assert!(bottom_side(Mechanical(16)) && !bottom_side(Mechanical(15)));
     }
 
@@ -3111,7 +3217,7 @@ mod tests {
         cache.update(0, 0, &board);
         let q = pt(0, 0);
         let tol = 250_000;
-        let look = |cache: &BoardPickCache, board: &pcb::Board, q: Point, on: bool| under(board, q, tol, &Look { cache, active: None, shown: &|_| true, on: &|_| on }).first().map(|u| u.id);
+        let look = |cache: &BoardPickCache, board: &pcb::Board, q: Point, on: bool| under(board, q, tol, &Look { cache, active: None, shown: &|_| true, single: false, on: &|_| on }).first().map(|u| u.id);
         assert_eq!(pick_board(&board, q, tol), Some(11));
         assert_eq!(look(&cache, &board, q, true), Some(11));
         assert_eq!(look(&cache, &board, q, false), None);
@@ -3121,6 +3227,75 @@ mod tests {
         cache.update(1, 0, &board);
         assert_eq!(look(&cache, &board, q, true), None);
         assert_eq!(look(&cache, &board, pt(10_000_000, 0), true), Some(11));
+    }
+
+    /// A slot drawn as edges, one that runs over the board's edge and a cutout in a footprint are
+    /// all open: no black over them, and a line round each edge.
+    #[test]
+    fn cutouts_are_openings_in_the_board_shape() {
+        let mm = |v: i64| v * 1_000_000;
+        let rect = |x0, y0, x1, y1| vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))];
+        let edges = |r: Vec<Point>| -> Vec<pcb::Edge> { (0..4).map(|i| pcb::Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect() };
+        let cut = pcb::Kind::Region { layer: pcb::Layer::MultiLayer, polygon: coppercraft_model::geom::Polygon::new(rect(-1, -1, 1, 1)), kind: pcb::RegionKind::BoardCutout };
+        let part = pcb::Component {
+            footprint: pcb::Footprint { items: vec![pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: cut }], ..Default::default() },
+            placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(15), mm(5)), rotation: 0.0, mirror: false },
+            part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "J1".into(), params: vec![], unique_id: String::new(), locked: false,
+        };
+        let mut b = pcb::Board { outline: edges(rect(0, 0, 20, 10)), ..Default::default() };
+        let black = |b: &pcb::Board, q: Point| {
+            let mut c = BoardCache::default();
+            c.update(0, b);
+            let on = c.shape.tris.chunks(3).any(|t| inside(&[0, 1, 2].map(|i| c.shape.pts[t[i] as usize]), q));
+            (on, c.edges.len())
+        };
+        assert_eq!(black(&b, pt(mm(3), mm(4))), (true, 1));
+        b.cutouts = vec![edges(rect(2, 2, 5, 8)), edges(rect(8, 6, 10, 12))];
+        b.components.push(part.into());
+        for open in [pt(mm(3), mm(4)), pt(mm(9), mm(8)), pt(mm(15) + 100_000, mm(5))] {
+            assert_eq!(black(&b, open), (false, 3), "{open:?} is an opening");
+        }
+        assert_eq!(black(&b, pt(mm(12), mm(4))), (true, 3));
+    }
+
+    /// A large imported board with cut corners, seen from far off. Its edges meet to within a hair
+    /// (each runs `over` nm past the start of the next), so on screen the line turns back on itself
+    /// for a fraction of a pixel. No join may shoot out of the outline.
+    #[test]
+    fn a_zoomed_out_outline_stays_inside_its_own_bounds() {
+        let mm = |v: f64| (v * 1e6) as i64;
+        let (w, h, c) = (400.0, 300.0, 5.0);
+        // Far from the origin, as an imported board often is.
+        let (ox, oy) = (700.0, 500.0);
+        let ring = [(c, 0.0), (w - c, 0.0), (w, c), (w, h - c), (w - c, h), (c, h), (0.0, h - c), (0.0, c)].map(|(x, y)| pt(mm(ox + x), mm(oy + y)));
+        let ctx = egui::Context::default();
+        let (mut worst, mut lost) = ((0.0_f32, 0.0_f32, 0), 0);
+        for over in [0, 10, 100, 200, 1_000, 10_000] {
+            let outline = (0..8).map(|i| {
+                let (a, b) = (ring[i], ring[(i + 1) % 8]);
+                pcb::Edge::Line { a, b: b + pt((b.x - a.x).signum() * over, (b.y - a.y).signum() * over) }
+            }).collect();
+            let b = pcb::Board { outline, ..Default::default() };
+            let mut cache = BoardCache::default();
+            cache.update(0, &b);
+            for step in 0..400 {
+                let zoom = 0.004 * 1.01_f32.powi(step);
+                let xf = Xf { screen: Pos2::new(733.0, 411.0), centre: Pos2::new(mm(ox + w / 2.0) as f32 / NM_PER_MIL, mm(oy + h / 2.0) as f32 / NM_PER_MIL), zoom };
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1466.0, 822.0))), ..Default::default() }, |ui| {
+                    board_cached(ui.painter(), &xf, &mut cache, &b, &[], pcb::Layer::Copper(0), None);
+                });
+                out.textures_delta.clear();
+                let bounds = egui::Rect::from_two_pos(xf.p(pt(mm(ox), mm(oy))), xf.p(pt(mm(ox + w), mm(oy + h))));
+                for q in ctx.tessellate(out.shapes, 1.0).iter().filter_map(|c| if let egui::epaint::Primitive::Mesh(m) = &c.primitive { Some(m) } else { None }).flat_map(|m| &m.vertices) {
+                    let d = bounds.distance_to_pos(q.pos);
+                    lost += usize::from(!d.is_finite());
+                    if d.is_finite() && d > worst.0 {
+                        worst = (d, zoom, over);
+                    }
+                }
+            }
+        }
+        assert!(worst.0 < 4.0 && lost == 0, "the outline reaches {} px outside itself at zoom {}, {} nm over; {lost} corners are nowhere", worst.0, worst.1, worst.2);
     }
 
     #[test]
@@ -3170,11 +3345,11 @@ mod tests {
         let via = pcb::Kind::Via(pcb::Via { at: pt(0, 5_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) });
         b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: vin, kind: track }.into());
         b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: via }.into());
-        assert_eq!(copper_at(&b, pt(5_000_000, 100_000), 0), Some(vin));
-        assert_eq!(copper_at(&b, pt(0, 5_200_000), 0), Some(None));
-        assert_eq!(copper_at(&b, pt(5_000_000, 2_000_000), 0), None);
+        assert_eq!(copper_at(&b, pt(5_000_000, 100_000), 0, &|_| Some(0)), Some(vin));
+        assert_eq!(copper_at(&b, pt(0, 5_200_000), 0, &|_| Some(0)), Some(None));
+        assert_eq!(copper_at(&b, pt(5_000_000, 2_000_000), 0, &|_| Some(0)), None);
         // Track ends and the via are places a route may start, each with its net.
-        let a = anchors(&b, &|_| true);
+        let a = anchors(&b, &|_| true, &|_| true);
         assert!(a.contains(&(pt(10_000_000, 0), 125_000, vin)) && a.contains(&(pt(0, 5_000_000), 300_000, None)));
     }
     #[test]

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 mod erc_levels;
 pub mod impedance;
+mod keepout;
 pub mod library;
 mod part_type;
 mod pcb;

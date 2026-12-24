@@ -1,6 +1,7 @@
 //! Help > Getting Started: the steps from an empty project to fab files. Each step names a command;
 //! its menu path and keys are looked up in the menus and keymap, so the guide cannot drift from them.
 
+use super::dialog::{Part, Popup, Size, button};
 use super::{Shell, outline};
 use coppercraft_keymap::Context;
 use eframe::egui;
@@ -14,7 +15,7 @@ const STEPS: [(&str, &str, Context, &str); 11] = [
     ("Draw the board shape", "pcb.design.board_shape.define_from_rectangle", Context::Pcb, "Open the board tab, then click two opposite corners. This outline is the board the fab cuts out."),
     ("Place the parts on the board", "edit.rotate", Context::Pcb, "Drag each part inside the outline. To turn one, select it and use Rotate Selection. Short ratsnest lines make routing easier."),
     ("Route the tracks", "pcb.route.interactive", Context::Pcb, "Click a pad, click at each corner, and finish on the pad the ratsnest points to. The status bar counts what is still unrouted."),
-    ("Pour copper", "pcb.place.polygon_pour", Context::Pcb, "Choose the net (usually GND) in Properties, click the corners around the board, then click the first one again or press Enter to close it and fill. It refills by itself when you move parts or copper near it, and Tools > Polygon Pours > Repour All (T, G, A) refills every pour."),
+    ("Pour copper", "pcb.place.polygon_pour", Context::Pcb, "Choose the net (usually GND) in Properties, click the corners around the board, then click the first one again or press Enter to close it and fill. When copper near it changes, the status bar says how many pours are out of date: click that to refill them, or use Tools > Polygon Pours > Repour All (T, G, A)."),
     ("Check the design", "pcb.drc.run", Context::Pcb, "Problems are listed in Messages; click one to jump to it. Fix them until it says no violations."),
     ("Add the JLCPCB output job", "template.outjob.jlcpcb", Context::Pcb, "This adds JLCPCB.ccoutjob to the project: Gerbers, drill, BOM and pick and place in the shapes JLCPCB asks for. For another fab choose Custom instead."),
     ("Make the fab files", "project.output_jobs", Context::Pcb, "Open the Output Job file (Project > Output Jobs, or Settings > Output Job Files in Projects) and click Run All in its tab. The files and a zip to upload land in Project Outputs beside the project."),
@@ -36,12 +37,9 @@ pub(super) fn menu_path(nodes: &[outline::Node], command: &str) -> Option<Vec<St
 
 impl Shell {
     pub(super) fn getting_started(&mut self, ctx: &egui::Context) {
-        let mut open = true;
-        let style = ctx.global_style();
-        super::dialog::window(ctx, "Getting Started", super::dialog::Size::Medium)
-            .open(&mut open)
-            .with(|w| w.frame(egui::Frame::window(&style).fill(style.visuals.panel_fill)))
-            .show(ctx, |ui| {
+        let mut close = false;
+        let shown = Popup { id: "getting_started", title: "Getting Started", subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
+            Part::Body => {
                 ui.label("From an empty project to files a board house can make. Keys are pressed one after another, not together.");
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(ui.available_height()).show(ui, |ui| {
@@ -71,8 +69,13 @@ impl Shell {
                     ui.add_space(6.0);
                     ui.weak("Ctrl+Z undoes any step and Edit > Undo History lists them. Ctrl+S saves.");
                 });
-            });
-        self.fm.guide = open;
+            }
+            Part::Buttons => {
+                close = button(ui, "Close").clicked();
+            }
+            Part::Status => {}
+        });
+        self.fm.guide = !shown.close && !close;
     }
 }
 

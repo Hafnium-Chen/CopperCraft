@@ -10,6 +10,13 @@ use coppercraft_model::{Project, sch};
 use egui::{Color32, Stroke};
 use serde_json::json;
 
+/// The drawn designator (R1) of every part that has a channel name (R1.2).
+type Names = std::collections::BTreeMap<String, String>;
+
+fn drawn_names(p: &Project) -> Names {
+    coppercraft_connect::channels::expand(p).drawn_names()
+}
+
 #[derive(Default)]
 pub struct Cross {
     /// The selection last seen, and the document that was active then.
@@ -22,16 +29,20 @@ pub struct Cross {
     hl_seen: Option<(usize, coppercraft_model::pcb::NetId)>,
     /// The connectivity for the sheet highlight, with the edit count it was worked out at.
     pub(super) netlist: Option<(u64, coppercraft_connect::Netlist)>,
+    /// The channel names of the parts, with the edit count they were worked out at: that goes
+    /// through every sheet, too much for each click.
+    pub(super) drawn: Option<(u64, Names)>,
 }
 
 /// The board parts for selected schematic parts, and the schematic parts (every unit, every
 /// sheet) for selected board parts, matched by designator.
 pub fn counterparts(p: &Project, sel: &[Sel]) -> Vec<Sel> {
-    if sel.is_empty() {
-        return vec![];
-    }
-    // A part on a repeated sheet is one board part for each channel: R1 is R1.1 and R1.2.
-    let drawn = coppercraft_connect::channels::expand(p).drawn_names();
+    if sel.is_empty() { vec![] } else { counterparts_by(p, &drawn_names(p), sel) }
+}
+
+/// [`counterparts`] with the channel names at hand: a part on a repeated sheet is one board part
+/// for each channel, so R1 is R1.1 and R1.2.
+fn counterparts_by(p: &Project, drawn: &Names, sel: &[Sel]) -> Vec<Sel> {
     let mut names: Vec<(bool, &str)> = vec![];
     for s in sel {
         match *s {
@@ -69,7 +80,7 @@ impl Shell {
         self.on_doc(self.active, s)
     }
 
-    fn on_doc(&self, doc: usize, s: &Sel) -> bool {
+    pub(super) fn on_doc(&self, doc: usize, s: &Sel) -> bool {
         match (self.docs.get(doc), s) {
             (Some(d), Sel::Sheet { sheet, .. }) => d.kind == DocKind::Schematic && d.index == *sheet,
             (Some(d), Sel::Board { board, .. } | Sel::Part { board, .. }) => d.kind == DocKind::Pcb && d.index == *board,
@@ -84,7 +95,7 @@ impl Shell {
         if self.session.selection != self.cross.seen {
             self.cross.seen = self.session.selection.clone();
             let mine: Vec<Sel> = self.session.selection.iter().copied().filter(|s| self.on_doc(self.cross.doc, s)).collect();
-            self.cross.sel = counterparts(&self.session.project, &mine);
+            self.cross.sel = if mine.is_empty() { vec![] } else { self.cross_counterparts(&mine) };
         }
         if self.cross.doc != self.active {
             self.cross.doc = self.active;
@@ -97,6 +108,14 @@ impl Shell {
             }
         }
         self.cross_net_follow();
+    }
+
+    fn cross_counterparts(&mut self, sel: &[Sel]) -> Vec<Sel> {
+        let (edits, p) = (self.session.edits, &self.session.project);
+        let drawn = self.cross.drawn.take().filter(|d| d.0 == edits).unwrap_or_else(|| (edits, drawn_names(p)));
+        let out = counterparts_by(p, &drawn.1, sel);
+        self.cross.drawn = Some(drawn);
+        out
     }
 
     /// A net highlighted on the board lights up on the sheets too (Preferences > Cross Probing).
@@ -221,8 +240,8 @@ mod tests {
         assert!(counterparts(p, &[Sel::Sheet { sheet: 0, id: 9999 }]).is_empty());
     }
 
-    #[test]
-    fn a_part_on_a_repeated_sheet_selects_every_channel() {
+    /// R1 on a sheet that Main uses twice, with its board.
+    fn two_channels() -> coppercraft_engine::Session {
         let mut s = coppercraft_engine::session_with(Project::new("t"));
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
@@ -232,11 +251,33 @@ mod tests {
         }
         s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
         s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_part_on_a_repeated_sheet_selects_every_channel() {
+        let s = two_channels();
         let p = &s.project;
         let r1 = Sel::Sheet { sheet: 1, id: p.sheets[1].items[0].id.0 };
         let board: Vec<Sel> = p.boards[0].components.iter().map(|c| Sel::Board { board: 0, id: c.id.0 }).collect();
         assert_eq!(board.len(), 2);
         assert_eq!(counterparts(p, &[r1]), board);
         assert_eq!(counterparts(p, &board[1..]), vec![r1]);
+    }
+
+    #[test]
+    fn channel_names_are_kept_until_the_next_edit() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session = two_channels();
+        let r1 = Sel::Sheet { sheet: 1, id: s.session.project.sheets[1].items[0].id.0 };
+        assert_eq!(s.cross_counterparts(&[r1]).len(), 2);
+        // A mark in what was kept is still there: another click did not work it out again.
+        s.cross.drawn.as_mut().unwrap().1.insert("mark".into(), "mark".into());
+        assert_eq!(s.cross_counterparts(&[r1]).len(), 2);
+        assert!(s.cross.drawn.as_ref().unwrap().1.contains_key("mark"));
+        s.session.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["2000mil", "6000mil"], "child_sheet": "Channel"})).unwrap();
+        s.session.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(s.cross_counterparts(&[r1]).len(), 3);
+        assert!(!s.cross.drawn.as_ref().unwrap().1.contains_key("mark"));
     }
 }

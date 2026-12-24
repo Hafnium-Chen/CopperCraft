@@ -101,6 +101,7 @@ impl Shell {
 
     /// Read status and history through vcs.status and vcs.log (not logged in Messages).
     fn pn_read_vcs(&mut self, dir: PathBuf) {
+        self.pn.marks.git_changed();
         let message = self.pn.git.take().map(|g| g.message).unwrap_or_default();
         let mut g = Git { dir, message, ..Default::default() };
         match self.session.run("vcs.status", json!({})) {

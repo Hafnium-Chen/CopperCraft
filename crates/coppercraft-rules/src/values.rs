@@ -144,8 +144,9 @@ macro_rules! values {
 }
 
 values!(
-    /// Clearance. `OBJECTCLEARANCES` (the per object type matrix) is kept as raw text: its
-    /// encoding is not yet decoded, and `GAP` / `GENERICCLEARANCE` give the uniform gap.
+    /// Clearance. `OBJECTCLEARANCES` is the gap by object types, as text:
+    /// `ClearanceObj_THPad-ClearanceObj_Poly:118504;...` in 1/10000 mil. Types it leaves out get
+    /// `GAP`; [`Clearances`](crate::Clearances) reads both.
     Clearance {
         gap: Length = "GAP",
         generic_clearance: Length = "GENERICCLEARANCE",

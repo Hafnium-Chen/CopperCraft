@@ -77,8 +77,9 @@ fn spokes_at_least(inside: &[bool], step: f64, width: Coord) -> usize {
 }
 
 impl Ctx<'_> {
-    /// How many of a pad's spoke directions run into another pad of its footprint.
-    fn spokes_blocked_by_footprint(&self, pad: &Obj, spokes: u8, angle: f64, width: Coord, air_gap: Coord, clearance: Coord) -> usize {
+    /// How many of a pad's spoke directions run into another pad of its footprint, or the
+    /// `clearance` the pour keeps to it.
+    fn spokes_blocked_by_footprint(&self, pad: &Obj, spokes: u8, angle: f64, width: Coord, air_gap: Coord, clearance: impl Fn(&Obj) -> Coord) -> usize {
         let (ItemRef::Pad { designator, .. }, Some(&(at, axis))) = (&pad.key, self.pad_frames.get(&pad.owner)) else { return 0 };
         let siblings: Vec<&Obj> = self.objs.iter().filter(|o| o.is_pad && o.layer == pad.layer && o.owner != pad.owner && o.net != pad.net
             && matches!(&o.key, ItemRef::Pad { designator: d, .. } if d == designator)).collect();
@@ -99,7 +100,7 @@ impl Ctx<'_> {
             // Half the spoke's width: with less clear than that, less than three quarters of a
             // spoke is left, which is not one.
             let bar = Geo::capsule(at, along(lo + (air_gap + width) as f64), width / 2);
-            siblings.iter().any(|o| distance(&bar, &o.geo).0 < clearance as f64)
+            siblings.iter().any(|o| distance(&bar, &o.geo).0 < clearance(o) as f64)
         }).count()
     }
 
@@ -116,6 +117,7 @@ impl Ctx<'_> {
             let (Some(net), false) = (p.net.or(item.net), p.fill.is_empty()) else { continue };
             let Some(pos) = self.copper.pos(p.layer) else { continue };
             let s = base.with_pour(&p.settings);
+            let me = self.info(item, None);
             let outline = Polygon::new(p.outline.clone());
             // A hole belongs to the smallest split of a plane around it: `closer` ones take it.
             let plane = matches!(self.copper.0[pos], Layer::Plane(_));
@@ -159,7 +161,8 @@ impl Ctx<'_> {
                 }
                 // A spoke the pad's own footprint is in the way of cannot be had; anything else
                 // can be moved. One spoke at least is always asked for.
-                let blocked = if plane { 0 } else { self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, s.clearance) };
+                let gap = |o: &Obj| s.clearance.max(world::copper_clearance(self.rules, &me, &self.infos[o.info]));
+                let blocked = if plane { 0 } else { self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, gap) };
                 if good >= (spokes as usize).saturating_sub(blocked).max(1) {
                     continue;
                 }

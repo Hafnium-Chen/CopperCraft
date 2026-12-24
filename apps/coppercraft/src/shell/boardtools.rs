@@ -30,7 +30,17 @@ impl Shell {
             "pcb.tools.component_placement.arrange_within_rectangle" => Tool::Arrange { corner: None },
             "pcb.place.string" => Tool::Text,
             "pcb.place.hole" => Tool::Hole,
-            "pcb.tools.repour_all" | "pcb.tools.polygon_pours.repour_selected" => {
+            "pcb.tools.polygon_pours.repour_selected" => {
+                let b = &self.session.project.boards[board];
+                let pour = |id: &u64| b.items.iter().any(|i| i.id.0 == *id && matches!(i.kind, pcb::Kind::Pour(_)));
+                let ids: Vec<u64> = self.session.selection.iter().filter_map(|s| if let Sel::Board { board: at, id } = s { (*at == board).then_some(*id) } else { None }).filter(pour).collect();
+                match ids[..] {
+                    [] => self.messages.push("Repour Selected: select a polygon pour first (click its edge)".into()),
+                    _ => self.engine_start("pcb.pour.repour", json!({"board": board, "ids": ids})),
+                }
+                return true;
+            }
+            "pcb.tools.repour_all" => {
                 self.engine_start("pcb.pour.repour", json!({"board": board}));
                 return true;
             }

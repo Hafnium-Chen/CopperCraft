@@ -2,6 +2,7 @@
 //! fabrication outputs job.
 
 use super::msgs::{Kind, Sev, rule_class};
+use super::panels::Seen;
 use super::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::commands::NO_ERC_RULES;
@@ -161,17 +162,46 @@ impl Shell {
     /// Tools > Design Rule Check: every violation goes to Messages (click one to go there) and
     /// stays marked on the board until the next run.
     pub(super) fn run_drc(&mut self, board: usize) {
-        self.run_drc_then(board, |_| {});
+        self.run_drc_then(board, true, |_, _| {});
     }
 
-    fn run_drc_then(&mut self, board: usize, then: impl FnOnce(&mut Shell) + 'static) {
-        let from = self.messages.len();
+    /// `tab`: open the report. `then` hears whether the check ran.
+    fn run_drc_then(&mut self, board: usize, tab: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        let (from, seen) = (self.messages.len(), Seen::of(&self.session));
         self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
-            if let Some(v) = v {
-                shell.drc_done(board, from, &v);
+            if let Some(v) = &v {
+                shell.keep_check(Some(board), seen, v);
+                shell.drc_done(board, from, v);
+                if tab {
+                    shell.dr_open(board, v);
+                }
             }
-            then(shell);
+            then(shell, v.is_some());
         });
+    }
+
+    /// The Projects panel's tick: ERC, then DRC of every board. The results go to Messages and to
+    /// the marks in the panel, with no report tabs.
+    pub(super) fn check_project(&mut self) {
+        if !self.session.project.sheets.is_empty() {
+            self.erc(false);
+        }
+        // The board in front comes last, so its violations are the ones marked on the canvas.
+        let front = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index);
+        let mut boards: Vec<usize> = (0..self.session.project.boards.len()).collect();
+        boards.sort_by_key(|&b| Some(b) == front);
+        self.check_boards(boards.into_iter());
+    }
+
+    fn check_boards(&mut self, mut boards: std::vec::IntoIter<usize>) {
+        if let Some(board) = boards.next() {
+            self.run_drc_then(board, false, move |shell, ran| {
+                // Cancel stops the rest too.
+                if ran {
+                    shell.check_boards(boards);
+                }
+            });
+        }
     }
 
     fn drc_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
@@ -201,14 +231,13 @@ impl Shell {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
         }
         self.drc = Some((board, marks));
-        self.dr_open(board, v);
         self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
     /// Reports > Design Rule Check: the check and its report tab, and the HTML report written to
     /// Project Outputs (the temp folder for a project not saved yet) as a file for others.
     pub(super) fn run_drc_report(&mut self, board: usize) {
-        self.run_drc_then(board, move |shell| {
+        self.run_drc_then(board, true, move |shell, _| {
             let params = if shell.session.path.is_some() { json!({"board": board}) } else { json!({"board": board, "path": std::env::temp_dir()}) };
             shell.engine_start("pcb.drc.report", params);
         });
@@ -276,10 +305,15 @@ impl Shell {
 
     /// Tools > ERC: every schematic violation goes to Messages, errors first.
     pub(super) fn run_erc(&mut self) {
+        self.erc(true);
+    }
+
+    fn erc(&mut self, tab: bool) {
         use coppercraft_connect::erc_options::Level;
 
-        let from = self.messages.len();
+        let (from, seen) = (self.messages.len(), Seen::of(&self.session));
         let Some(v) = self.engine("sch.erc", json!({"show_suppressed": true})) else { return };
+        self.keep_check(None, seen, &v);
         let leveled = |key: &str| -> Vec<_> {
             let mut list: Vec<_> = v[key].as_array().into_iter().flatten().map(|x| (x, x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning))).collect();
             list.sort_by_key(|(_, level)| !level.blocking());
@@ -309,7 +343,9 @@ impl Shell {
         }
         // ERC covers the whole project, so its rows name no one document.
         self.messages.set_doc_from(from, "");
-        self.er_open(&v);
+        if tab {
+            self.er_open(&v);
+        }
     }
 
     /// Messages > right-click > Place No ERC: mark the violation's place, for one kind or every kind.
