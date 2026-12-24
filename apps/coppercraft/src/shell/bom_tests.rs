@@ -225,3 +225,33 @@ fn pick_and_place_keeps_its_size() {
     }
     assert!(at.iter().all(|w| *w < 1000.0 && *w == at[0]), "{at:?}");
 }
+
+/// Every box and button of the Columns window stands out from what is painted under it.
+#[test]
+fn the_columns_window_hides_no_box_or_button() {
+    fn rects(s: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| rects(s, out)),
+            egui::Shape::Rect(r) if r.fill.a() > 0 => out.push(r.clone()),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let _shell = Shell::new(&ctx, None);
+    let mut cols: Vec<String> = ["Designator", "Comment", "Description", "Footprint"].map(String::from).to_vec();
+    let mut by = vec!["Comment".to_string()];
+    let mut all = vec![];
+    for _ in 0..3 {
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| super::bom_doc::columns(ui, &mut cols, &mut by, &[]));
+        frame.textures_delta.clear();
+        all.clear();
+        frame.shapes.iter().for_each(|s| rects(&s.shape, &mut all));
+    }
+    // A tick box and three buttons on each row.
+    assert!(all.len() >= 4 * cols.len(), "{}", all.len());
+    for (i, r) in all.iter().enumerate() {
+        let edge = r.stroke.width > 0.0 && r.stroke.color.a() > 0 && r.stroke.color != r.fill;
+        let under = all[..i].iter().rev().find(|u| u.rect.contains_rect(r.rect));
+        assert!(edge || under.is_none_or(|u| u.fill != r.fill), "{:?} is the colour of what is under it", r.rect);
+    }
+}

@@ -513,11 +513,11 @@ fn detail(ui: &mut Ui, bill: &Bill, selected: Option<usize>, check: Option<&str>
     });
 }
 
-fn columns(ui: &mut Ui, cols: &mut Vec<String>, by: &mut Vec<String>, available: &[String]) {
+pub(super) fn columns(ui: &mut Ui, cols: &mut Vec<String>, by: &mut Vec<String>, available: &[String]) {
     ui.label("The columns of the table, first to last. Parts are one line when every column with Group By is the same.");
     let (mut swap, mut hide) = (None, None);
     let n = cols.len();
-    egui::Grid::new("bom_columns").num_columns(4).striped(true).show(ui, |ui| {
+    egui::Grid::new("bom_columns").num_columns(4).show(ui, |ui| {
         for (i, name) in cols.iter().enumerate() {
             ui.label(name);
             ui.horizontal(|ui| {
