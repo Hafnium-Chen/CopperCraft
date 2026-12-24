@@ -1124,3 +1124,44 @@ fn overrides_of_renumbered_channels_follow_their_parts() {
         assert_eq!((shown(&mut s, "R1.1"), shown(&mut s, "R1.2")), (["1k", "1k"].map(String::from), ["4k7", "4k7"].map(String::from)), "board {b}");
     }
 }
+
+/// An alternate for every channel and another for one of them, as earlier versions stored it: that
+/// channel has nothing of the first (#596).
+#[test]
+fn one_channels_alternate_shows_nothing_of_the_one_for_all() {
+    use coppercraft_model::{Param, PartRef};
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    let one = s.project.boards[0].components.iter().find(|c| c.designator == "R1.2").unwrap().part.clone();
+    let every = one.rsplit('/').next().unwrap().to_string();
+    assert_ne!(one, every);
+    let of = |part: &str, name: &str, value: &str| (PartRef::Part { part: part.into(), was: "R1".into() }, Param { name: name.into(), value: value.into() });
+    s.project.variants[0].overrides = vec![
+        of(&every, "LibReference", "RES-0805"), of(&every, "Value", "47k"), of(&every, "MPN", "FIRST-1"), of(&every, "Digikey PN", "FIRST-2"), of(&every, "Tolerance", "1%"),
+        of(&one, "LibReference", "CAP-0603"),
+    ];
+    let bom = |s: &mut Session| {
+        let r = s.run("reports.bill_of_materials", json!({"group": false, "columns": ["Designator", "Value", "MPN", "Digikey PN", "Tolerance"]})).unwrap();
+        r["rows"].as_array().unwrap().iter().filter(|r| r[0].as_str().unwrap().starts_with("R1.")).cloned().collect::<Vec<_>>()
+    };
+    let rows = bom(&mut s);
+    assert_eq!(rows[0], json!(["R1.1", "47k", "FIRST-1", "FIRST-2", "1%"]));
+    assert!(!rows[1].to_string().contains("FIRST") && rows[1][1] != "47k", "{rows:?}");
+    assert_eq!(rows[1][4], "1%", "what is not about ordering still applies to every channel");
+    // Chosen again, it says everything itself.
+    s.run("project.variant.alternate", json!({"designator": "R1.2", "part": "CAP-0603"})).unwrap();
+    assert_eq!(bom(&mut s), [json!(["R1.1", "47k", "FIRST-1", "FIRST-2", "1%"]), json!(["R1.2", "100n", "", "", "1%"])]);
+}
+
+/// A directive on a net of a repeated sheet is on that net in every channel, and the answer says so.
+#[test]
+fn a_net_parameter_says_every_net_it_is_on() {
+    let (mut s, _) = two_copies();
+    let label = s.project.sheets[1].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::NetLabel(l) if l.text == "MID")).unwrap().id.0;
+    for (value, when) in [("Fast", "placed"), ("Faster", "changed"), ("", "removed")] {
+        let r = s.run("sch.tools.set_net_parameter", json!({"sheet": 1, "item": label, "name": "ClassName", "value": value})).unwrap();
+        assert_eq!(r["nets"].as_array().map(Vec::len), Some(2), "{when}: {r}");
+        assert!(r["nets"].as_array().unwrap().contains(&r["net"]), "{when}: {r}");
+    }
+}

@@ -64,6 +64,13 @@ impl<'a> Entries<'a> {
     }
 }
 
+/// Whether a variant's parameter `name` says something of the alternate part it was set for:
+/// what it is, how it is ordered, and that its other footprint was checked.
+pub fn of_alternate(name: &str) -> bool {
+    use coppercraft_model::order::{custom_order_number, order_field};
+    ["LibReference", "Value", "Comment", "Description", "Verified", "_FootprintConfirmed"].iter().any(|n| n.eq_ignore_ascii_case(name)) || order_field(name).is_some() || custom_order_number(name)
+}
+
 impl Index {
     /// `d` is [`channels::parts`] of the project.
     pub fn new(d: &Design) -> Index {
@@ -167,17 +174,22 @@ impl Index {
         let mut not_fitted: Vec<String> = vec![];
         // An entry for one channel says more than one for all of them.
         let mut ordered: Vec<&(PartRef, Param)> = def.overrides.iter().collect();
-        ordered.sort_by_key(|(r, _)| match r {
+        let depth = |r: &PartRef| match r {
             PartRef::Part { part, .. } => part.matches('/').count(),
             _ => 0,
-        });
+        };
+        ordered.sort_by_key(|(r, _)| depth(r));
         let (off, set) = (Entries::new(def.not_fitted.iter()), Entries::new(ordered.iter().map(|(r, _)| r)));
         let mut by_name: BTreeMap<&str, Vec<&Param>> = BTreeMap::new();
         for t in self.targets(project, board) {
             if !off.about(self, t).is_empty() {
                 not_fitted.push(t.name.to_string());
             }
-            for i in set.about(self, t) {
+            let about = set.about(self, t);
+            // An alternate for this channel is another part than the one for all of them, whose
+            // value and order numbers are not its own.
+            let alternate = about.iter().map(|i| ordered[*i]).filter(|(_, q)| q.name.eq_ignore_ascii_case("LibReference") && !q.value.is_empty()).map(|(r, _)| depth(r)).max().unwrap_or(0);
+            for i in about.into_iter().filter(|i| depth(&ordered[*i].0) >= alternate || !of_alternate(&ordered[*i].1.name)) {
                 let (q, of) = (&ordered[i].1, by_name.entry(t.name).or_default());
                 of.retain(|o| !o.name.eq_ignore_ascii_case(&q.name));
                 of.push(q);

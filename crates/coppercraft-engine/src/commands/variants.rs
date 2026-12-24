@@ -5,7 +5,7 @@ use super::P;
 use super::sch_audit::{ORDER_FIELDS, order_value};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_connect::channels;
-use coppercraft_connect::variants::Index;
+use coppercraft_connect::variants::{Index, of_alternate};
 use coppercraft_model::variant::covers;
 use coppercraft_model::{Param, PartRef, Project, StoredVariant, sch};
 use serde::Deserialize;
@@ -359,9 +359,13 @@ fn variant_or_active(p: &Project, v: Option<&Value>) -> Result<usize> {
 }
 
 /// Set (or with an empty value remove) one parameter override; a part with overrides is fitted.
+/// Another alternate (a new LibReference) starts without what was said of the one before it.
 fn set_override(var: &mut StoredVariant, index: &Index, r: &PartRef, name: &str, value: &str) {
+    let alternate = name.eq_ignore_ascii_case("LibReference");
+    let same = alternate && var.overrides.iter().any(|(e, q)| e == r && q.name.eq_ignore_ascii_case(name) && q.value == value);
     var.overrides = std::mem::take(&mut var.overrides).into_iter().flat_map(|(e, q)| {
-        let left = if q.name.eq_ignore_ascii_case(name) { without(index, e, r) } else { vec![e] };
+        let about = q.name.eq_ignore_ascii_case(name) || alternate && of_alternate(&q.name) && !(same && e == *r);
+        let left = if about { without(index, e, r) } else { vec![e] };
         left.into_iter().map(move |e| (e, q.clone()))
     }).collect();
     if !value.is_empty() {
@@ -420,7 +424,7 @@ cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `de
         Ok(variant_json(&s.project, &s.project.variants[i]))
     });
 
-cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part `part` in place of `designator` in `variant` (default the active one): the variant's BOM takes that part's library reference, value (its library reference when it has none), description, order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) and Verified status, which is `no` when it was checked with another footprint than the board has. A description or order field the alternate lacks is empty in the variant, never the original's, and `warning` says when there is no number to order by. The board keeps its footprint, so pick a part with the same one (a different value, tolerance or maker). One with another footprint is an error in the BOM and stops its export until you check that it fits and give `confirm_footprint: true`. `part: \"\"` goes back to the part itself, with all its own fields.", edits: true,
+cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part `part` in place of `designator` in `variant` (default the active one): the variant's BOM takes that part's library reference, value (its library reference when it has none), description, order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) and Verified status, which is `no` when it was checked with another footprint than the board has. A description or order field the alternate lacks is empty in the variant, never the original's, and `warning` says when there is no number to order by, or when the part's own DNP parameter keeps it out of the BOM all the same. The board keeps its footprint, so pick a part with the same one (a different value, tolerance or maker). One with another footprint is an error in the BOM and stops its export until you check that it fits and give `confirm_footprint: true`. `part: \"\"` goes back to the part itself, with all its own fields.", edits: true,
     example: json!({"variant": "Lite", "designator": "R1", "part": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -465,6 +469,13 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         let view = index.view(&s.project, var, None);
         if view.unorderable(&designator).is_some() {
             warnings.push(format!("{part} has no order number, so {designator} has none in variant {}'s BOM: give it one with project.variant.set_param {{\"variant\": \"{}\", \"designator\": \"{designator}\", \"name\": \"MPN\", \"value\": ...}}", var.name, var.name));
+        }
+        // Fitting an alternate does not fit a part that says itself it is not to be.
+        let on_board = || s.project.boards.iter().flat_map(|b| &b.components).find(|c| c.designator == designator).map(|c| c.params.clone());
+        let mut params = own.map(|c| c.params).or_else(on_board).unwrap_or_default();
+        view.apply(&designator, &mut params);
+        if coppercraft_outjob::is_dnp(&params) {
+            warnings.push(format!("{designator} is marked DNP, so it stays out of variant {}'s BOM: to fit it there, use project.variant.set_param {{\"variant\": \"{}\", \"designator\": \"{designator}\", \"name\": \"DNP\", \"value\": \"no\"}}", var.name, var.name));
         }
         let mut r = variant_json(&s.project, var);
         if !warnings.is_empty() {
