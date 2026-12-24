@@ -23,7 +23,8 @@ pub struct Covered {
 /// The last answer, for the edit count, sheet and object it was worked out for.
 #[derive(Default)]
 pub struct Cover {
-    known: Option<((u64, usize, u64), Option<Rc<Covered>>)>,
+    key: Option<(u64, usize, u64)>,
+    found: Option<Rc<Covered>>,
     flash: Option<Instant>,
 }
 
@@ -36,15 +37,15 @@ impl Shell {
         if !matches!(kind, sch::Kind::Blanket(_) | sch::Kind::ParameterSet(_)) {
             return None;
         }
-        let key = (self.session.edits, sheet, id);
-        if self.cover.known.as_ref().is_none_or(|k| k.0 != key) {
+        let key = Some((self.session.edits, sheet, id));
+        if self.cover.key != key {
             let netlist = self.sheet_netlist();
-            let found = blanket_at(&project, netlist, sheet, Id(id)).map(|(blanket, plan)| {
+            self.cover.found = blanket_at(&project, netlist, sheet, Id(id)).map(|(blanket, plan)| {
                 Rc::new(Covered { ids: drawn_on(&project.sheets[sheet], netlist, sheet, blanket, &plan), plan })
             });
-            self.cover.known = Some((key, found));
+            self.cover.key = key;
         }
-        self.cover.known.as_ref()?.1.clone()
+        self.cover.found.clone()
     }
 
     /// Light the covered nets up brightly for a moment.
