@@ -227,7 +227,17 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         }
     }
     report.lost(file, "the design rules", unwritten);
+    waivers(board, file, report);
     missing_nets(doc, board, reference, file, report);
+}
+
+/// Warn that the violations accepted here stay here: Altium ties a waiver to objects by their
+/// place in its file and to a portal account, which ours do not have.
+pub(super) fn waivers(board: &Board, file: &str, report: &mut Report) {
+    let n = board.options.as_ref().map_or(0, |o| o.waivers.len());
+    if n > 0 {
+        report.warnings.push(format!("{file}: {n} waived design rule violation(s) are not written: Altium's check lists them again, so waive them there"));
+    }
 }
 
 fn has_net(b: &Board, net: &str) -> bool {

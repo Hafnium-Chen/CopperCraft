@@ -492,10 +492,11 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     }
     let mut changed = 0;
     for comp in &mut b.components {
+        let of = comp.footprint.pins_of_pads(pins.get(&comp.designator).into_iter().flatten().map(String::as_str));
         // Work out the new nets first, so a component whose pads keep theirs is not copied.
         let want: Vec<(usize, Option<pcb::NetId>)> = comp.footprint.items.iter().enumerate().filter_map(|(k, item)| {
             let pcb::Kind::Pad(pad) = &item.kind else { return None };
-            let net = netlist.net_of(&comp.designator, &pad.name).and_then(|n| b.nets.iter().position(|x| x.name == n)).map(|i| pcb::NetId(i as u32));
+            let net = netlist.net_of(&comp.designator, of.get(pad.name.as_str()).copied().unwrap_or(&pad.name)).and_then(|n| b.nets.iter().position(|x| x.name == n)).map(|i| pcb::NetId(i as u32));
             ((pad.net != net || item.net != net) && (pad.net.or(item.net) == net || gate.may(Eco::ChangePadNet, &format!("{}.{}", comp.designator, pad.name)))).then_some((k, net))
         }).collect();
         changed += want.len();
