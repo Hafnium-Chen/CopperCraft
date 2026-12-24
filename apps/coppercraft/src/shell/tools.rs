@@ -452,6 +452,9 @@ impl Shell {
             Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
                 if self.opts.shift {
+                    if self.toggle_part_text(raw, tol) {
+                        return;
+                    }
                     let all = self.choices_at(raw, tol);
                     if let Some(&hit) = all.first() {
                         self.st.selected_entry = None;
@@ -785,7 +788,11 @@ impl Shell {
         if self.opts.drag_text.is_none() && let Some(sh) = self.sheet_index().and_then(|i| self.session.project.sheets.get(i)) {
             self.opts.drag_text = view::sch_label_at(sh, start, tol);
         }
-        if self.opts.drag_text.is_some() {
+        if let Some(label) = &self.opts.drag_text {
+            // A part text that is not selected is selected alone; one that is takes the others along.
+            if label.starts_with("D:") || label.starts_with("C:") {
+                self.pick_texts(self.held_labels(label));
+            }
             (self.drag, self.drag_view) = (Some(start), None);
             return;
         }
@@ -827,10 +834,7 @@ impl Shell {
                 let (id, name) = l[2..].split_once('|').unwrap_or_default();
                 ("sch.component.set_param", json!({"sheet": self.sheet_index().unwrap_or(0), "id": id.parse::<u64>().unwrap_or(0), "name": name, "by": [d.x, d.y]}))
             },
-            Some(l) => {
-                let (des, unit) = l[2..].split_once('#').map_or((&l[2..], None), |(a, b)| (a, b.parse::<u32>().ok()));
-                ("sch.label.move", json!({"designator": des, "unit": unit, "which": if l.starts_with('C') { "comment" } else { "designator" }, "dx": d.x, "dy": d.y}))
-            },
+            Some(l) => self.move_texts(l, d),
             // A plain move leaves the wires behind; Ctrl+drag and Move > Drag keep them on.
             None if self.kind() == DocKind::Schematic && !self.ssnap.keep => ("edit.move", json!({"dx": d.x, "dy": d.y})),
             None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y})),
@@ -941,6 +945,9 @@ impl Shell {
     }
 
     fn draw_selection(&mut self, p: &egui::Painter, xf: &view::Xf, hover: Option<Point>, tol: Coord) {
+        if !self.session.selection.is_empty() {
+            self.st.part_text = None;
+        }
         let (sheet, board) = (self.sheet_index(), self.board_index());
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         if let Some((index, sheet)) = sheet.and_then(|index| project.sheets.get(index).map(|sheet| (index, sheet))) {
@@ -977,9 +984,7 @@ impl Shell {
             {
                 view::sheet_entry(p, xf, symbol, entry, true);
             }
-            if self.tool == Tool::Select
-                && let Some(r) = self.picked_text_rect()
-            {
+            for r in if self.tool == Tool::Select { self.text_marks(sh) } else { vec![] } {
                 view::text_mark(p, xf, r, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130));
             }
             view::sheet_glow(p, xf, &self.sheet_cache, sh, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
