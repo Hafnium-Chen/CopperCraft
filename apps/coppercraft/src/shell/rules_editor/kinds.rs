@@ -146,7 +146,7 @@ pub fn fields(k: &RuleKind) -> Vec<F> {
         ],
         K::SolderMaskExpansion | K::PasteMaskExpansion => vec![Len("EXPANSION", "Expansion")],
         K::PlaneClearance => vec![Len("CLEARANCE", "Clearance")],
-        K::SilkToSolderMaskClearance => vec![Len("MINSILKSCREENTOMASKGAP", "Silkscreen To Mask Opening")],
+        K::SilkToSolderMaskClearance => vec![Len("MINSILKSCREENTOMASKGAP", "Silkscreen Clearance"), Bool("CLEARANCETOEXPOSEDCOPPER", "Check To Exposed Pad Copper, Not The Mask Opening")],
         K::SilkToSilkClearance => vec![Len("SILKTOSILKCLEARANCE", "Silk To Silk Clearance")],
         K::MinimumSolderMaskSliver => vec![Len("MINSOLDERMASKWIDTH", "Minimum Solder Mask Sliver")],
         K::HoleToHoleClearance => vec![Len("GAP", "Hole To Hole Clearance")],
