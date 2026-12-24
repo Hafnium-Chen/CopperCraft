@@ -606,9 +606,8 @@ fn text_frame(r: &mut Record, a: &coppercraft_model::sch::TextFrame, b: &copperc
 
 /// Write one item's changes into record `i`; the error names what could not be written.
 pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
-    match (was, now) {
-        (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => return sheet_symbol(doc, kids, i, a, b),
-        _ => {}
+    if let (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) = (was, now) {
+        return sheet_symbol(doc, kids, i, a, b);
     }
     let r = &mut doc.objects_mut()[i];
     if !r.is_text() {

@@ -332,6 +332,47 @@ mod tests {
         assert_eq!((at(&s, "R1"), at(&s, "R2"), at(&s, "R3")), ((10, 20), (25, 10), (35, 10)));
     }
 
+    /// The revision that tells documents of one name apart reads all else as the one before it: a
+    /// design of that one still takes in Altium's changes, unless its project has such documents.
+    #[test]
+    fn a_design_of_the_revision_before_still_takes_changes_in() {
+        let older = |s: &mut Session| {
+            s.project.sheets.iter_mut().for_each(|x| x.imported = 2);
+            s.project.boards.iter_mut().for_each(|x| x.imported = 9);
+        };
+        let b = Bench::new("older");
+        let mut s = b.open();
+        older(&mut s);
+        place(&mut s, "R1", "10mm", "20mm");
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], r["here"].as_array().map(Vec::len), r["theirs"].as_array().map(Vec::len)), (&json!(true), Some(1), Some(1)), "{r}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((at(&s, "R1"), at(&s, "R2")), ((10, 20), (25, 10)));
+        assert_eq!(changes(&mut s)["state"], "same");
+
+        let mut prj = "[Design]\r\nVersion=1.0\r\n".to_string();
+        for (k, (dir, file)) in [("A", "Main.SchDoc"), ("A", "Board.PcbDoc"), ("B", "Main.SchDoc")].into_iter().enumerate() {
+            let to = b.prj.with_file_name(dir);
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::copy(b.prj.with_file_name(file), to.join(file)).unwrap();
+            prj += &format!("\r\n[Document{}]\r\nDocumentPath={dir}\\{file}\r\n", k + 1);
+        }
+        std::fs::write(&b.prj, prj).unwrap();
+        let mut s = b.session();
+        s.run("project.import_altium", json!({"path": b.prj})).unwrap();
+        s.project.sheets.iter_mut().for_each(|x| x.file = "Main.SchDoc".into());
+        older(&mut s);
+        let mut t = crate::session();
+        t.run("project.import_altium", json!({"path": b.prj})).unwrap();
+        place(&mut t, "R3", "35mm", "10mm");
+        t.run("export.altium", json!({"dir": b.root.join("moved")})).unwrap();
+        std::fs::copy(b.root.join("moved/A/Board.PcbDoc"), b.root.join("altium/A/Board.PcbDoc")).unwrap();
+        let r = changes(&mut s);
+        let why = r["why"].as_str().unwrap_or_default();
+        assert!(r["can_keep"] == false && why.contains("more than one document called Main.SchDoc") && why.contains("import it again"), "{r}");
+    }
+
     /// One part moved on both sides is named and never merged; dropping the changes here gives
     /// Altium's files.
     #[test]
