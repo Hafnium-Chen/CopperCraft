@@ -9,11 +9,11 @@ title = "Correct fabrication files for Altium boards"
 
 [[release.item]]
 title = "Import Altium boards again before you order them"
-about = "Boards imported with 0.1.2 or earlier keep the old solder mask. Import the Altium project again to get the fixes below in your fabrication files."
+about = "Boards imported with 0.1.2 or earlier keep the old solder mask. Import the Altium project again to get the fixes below in your fabrication files. A new import starts from the Altium files, so it does not include changes you made in CopperCraft since the first one."
 
 [[release.item]]
 title = "Solder mask as in the Altium file"
-about = "Vias and pads are covered or open as the Altium file says, where all vias used to be covered. Copper that Altium leaves bare, such as heat areas and shield rings, is now open in the mask."
+about = "Vias and pads are covered or open as set on each one in the Altium file, where all vias used to be covered. Copper areas that Altium leaves bare, such as heat areas, are now open in the mask. The import lists what it could not carry over, such as bare tracks and vias covered only by a design rule."
 
 [[release.item]]
 title = "Mask and paste sizes match Altium"
