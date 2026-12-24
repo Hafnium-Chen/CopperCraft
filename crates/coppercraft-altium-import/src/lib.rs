@@ -92,12 +92,18 @@ pub(crate) fn document_names(dir: &Path, docs: &[PathBuf]) -> Vec<String> {
 /// files made now, or None when it was read the same. Each revision has its own condition: what
 /// it reads differently in this project from the one before it.
 pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
-    read_otherwise(was, sch::IMPORT_REV, |rev| match rev { sch::NAMES_REV => shared_name(fresh), _ => Some(OTHERWISE.into()), })
+    read_otherwise(was, sch::IMPORT_REV, |rev| match rev {
+        sch::NAMES_REV => shared_name(fresh),
+        _ => Some(OTHERWISE.into()),
+    })
 }
 
 /// [`sheet_read_otherwise`] for a board.
 pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
-    read_otherwise(was, pcb::BOARD_REV, |rev| match rev { pcb::NAMES_REV => shared_name(fresh), _ => Some(OTHERWISE.into()), })
+    read_otherwise(was, pcb::BOARD_REV, |rev| match rev {
+        pcb::NAMES_REV => shared_name(fresh),
+        _ => Some(OTHERWISE.into()),
+    })
 }
 
 const OTHERWISE: &str = "this design was imported by another version of CopperCraft, which read the files differently";
