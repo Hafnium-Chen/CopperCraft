@@ -721,7 +721,11 @@ impl W {
     }
     /// `r` with its own FONTID, when `font` is not the default.
     fn label_font(&mut self, r: R, font: &coppercraft_model::sch::Font) -> R {
-        if *font == coppercraft_model::sch::Font::default() { r } else { r.s("FONTID", self.font_in(font.height(), &font.face, false)) }
+        if font.is_default() { r } else { r.s("FONTID", self.own_font(font)) }
+    }
+    /// The font id for a port's, sheet symbol's or the sheet's own font.
+    fn own_font(&mut self, font: &coppercraft_model::sch::Font) -> i64 {
+        self.font_in(font.height(), &font.face, false)
     }
     /// [`W::font`] in `font`: a bundled family under the name Altium knows it by.
     fn font_in(&mut self, size: i64, font: &coppercraft_model::pcb::TextFont, underline: bool) -> i64 {
@@ -982,14 +986,15 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 let unique = w.unique("", &seed);
                 w.links.items.insert(it.id, (unique.clone(), String::new()));
                 w.push(R::new(T::SheetSymbol).s("OWNERPARTID", -1).at(s.at).c("XSIZE", s.size.x).c("YSIZE", s.size.y).s("COLOR", LINE).s("AREACOLOR", BODY).flag("ISSOLID", true).s("UNIQUEID", unique).done());
-                let font = w.font(coppercraft_model::sch_look::TEXT_H);
+                let (font, file_font) = (w.own_font(&s.name_font), w.own_font(&s.file_font));
                 let below = Point { x: s.at.x, y: s.at.y - s.size.y - 1_270_000 };
                 w.push(R::new(T::SheetName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", font).at(Point { x: s.at.x, y: s.at.y + 500_000 }).text("TEXT", &s.name).done());
                 let child = renamed.get(&s.file.to_ascii_lowercase()).cloned().unwrap_or_else(|| s.file.clone());
-                w.push(R::new(T::FileName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", font).at(below).text("TEXT", &child).done());
+                w.push(R::new(T::FileName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", file_font).at(below).text("TEXT", &child).done());
                 for (k, e) in s.entries.iter().enumerate() {
                     let side = [Side::Left, Side::Right, Side::Top, Side::Bottom].iter().position(|&x| x == e.side).unwrap_or(0);
                     let r = from_top(R::new(T::SheetEntry).s("OWNERINDEX", me).s("OWNERPARTID", -1).int("SIDE", side as i64), e.offset).int("IOTYPE", io_type(e.io)).s("STYLE", 3).s("COLOR", LINE).s("AREACOLOR", BODY).s("TEXTCOLOR", LINE).text("NAME", &e.name);
+                    let r = if e.font.is_default() { r } else { r.s("TEXTFONTID", w.own_font(&e.font)) };
                     w.push(harness::typed(r, w.links.carried.get(&(n, k))).done());
                 }
                 continue;
@@ -1044,6 +1049,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         report.warnings.push(format!("{file}: {n} {what} not written (Altium files from scratch do not carry these yet)"));
     }
     // The sheet record: a custom sheet of the drawing's size and the font table.
+    let system = if sheet.system_font.is_default() { 1 } else { w.own_font(&sheet.system_font) };
     let mut sh = R::new(T::Sheet).s("FONTIDCOUNT", w.fonts.len());
     for (i, (pts, name, bold, italic, underline)) in w.fonts.iter().enumerate() {
         sh = sh.s(&format!("SIZE{}", i + 1), pts).s(&format!("FONTNAME{}", i + 1), name);
@@ -1059,7 +1065,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("ISBOC", "T")
         .s("HOTSPOTGRIDON", "T")
         .s("HOTSPOTGRIDSIZE", 4)
-        .s("SYSTEMFONT", 1)
+        .s("SYSTEMFONT", system)
         .flag("BORDERON", settings::border(sheet))
         .flag("TITLEBLOCKON", settings::title_block(&sheet.template))
         .s("SHEETNUMBERSPACESIZE", 4)
@@ -1425,10 +1431,10 @@ mod tests {
         let label = |doc: &coppercraft_altium::sch::SchDoc, text: &str| doc.objects().iter().position(|r| r.kind() == Some(T::NetLabel) && r.get_str("TEXT").as_deref() == Some(text)).unwrap();
         let n = count(&doc);
         let vin = label(&doc, "VIN");
-        super::super::sch::set_font(&mut doc, vin, &tt("JetBrains Mono", false, false)).unwrap();
+        super::super::fonts::set_face(&mut doc, vin, &tt("JetBrains Mono", false, false)).unwrap();
         assert_eq!(count(&doc), n, "the Courier New entry is reused");
         let gnd = label(&doc, "GND");
-        super::super::sch::set_font(&mut doc, gnd, &tt("Liberation Sans", true, false)).unwrap();
+        super::super::fonts::set_face(&mut doc, gnd, &tt("Liberation Sans", true, false)).unwrap();
         assert_eq!(count(&doc), n + 1);
         assert_eq!(doc.objects()[0].get_str(&format!("FONTNAME{}", n + 1)).as_deref(), Some("Arial"));
         assert_eq!(doc.objects()[0].get_bool(&format!("BOLD{}", n + 1)), Some(true));

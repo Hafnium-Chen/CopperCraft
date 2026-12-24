@@ -140,7 +140,7 @@ impl Fonts {
 
     /// Font `n` of the table (1-based) with its height, as the model stores it on ports, power
     /// ports, sheet symbols and the sheet's system font.
-    fn nth(&self, n: i64) -> coppercraft_model::sch::Font {
+    pub(crate) fn nth(&self, n: i64) -> coppercraft_model::sch::Font {
         let n = if n > 0 { n } else { self.system };
         self.table.get((n - 1) as usize).map(|e| coppercraft_model::sch::Font { size: mil(e.0 as f64 * 10.0), face: e.1.clone() }).unwrap_or_default()
     }

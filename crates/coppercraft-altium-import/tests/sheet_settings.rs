@@ -1,12 +1,13 @@
-//! A sheet's own settings (parameters, paper, border, title block, zones, colour) reach the
-//! SchDoc they were imported from (#621). Hand-made sheets, and public ones when
+//! A sheet's own settings (parameters, paper, border, title block, zones, colour, system font)
+//! and the fonts of its ports, power ports and sheet symbols reach the SchDoc they were imported from (#621). Hand-made sheets, and public ones when
 //! `COPPERCRAFT_CORPUS` names their folder.
 
 use coppercraft_altium::sch::{Record, RecordType, SchDoc};
 use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::{Report, export_new, render};
 use coppercraft_model::geom::{Point, pt};
-use coppercraft_model::sch::{Font, Item, Kind, Sheet};
+use coppercraft_model::pcb::TextFont;
+use coppercraft_model::sch::{Font, Item, Kind, Port, PortIo, PowerPort, PowerStyle, Sheet, SheetEntry, SheetSymbol, Side};
 use coppercraft_model::{Id, Param, Project};
 use std::path::{Path, PathBuf};
 
@@ -53,6 +54,16 @@ fn close(a: Point, b: Point) -> bool {
 /// Whether the record is the sheet's own or a parameter of it.
 fn setting(r: &Record) -> bool {
     r.kind() == Some(RecordType::Sheet) || (r.kind() == Some(RecordType::Parameter) && r.owner_index().is_none_or(|o| o == 0))
+}
+
+/// A port, power port or record of a sheet symbol without its font.
+fn no_font(mut r: Record) -> Record {
+    use RecordType::{FileName, Port, PowerPort, SheetEntry, SheetName};
+    if matches!(r.kind(), Some(Port | PowerPort | SheetName | FileName | SheetEntry)) {
+        r.remove("FONTID");
+        r.remove("TEXTFONTID");
+    }
+    r
 }
 
 fn head(d: &SchDoc) -> &Record {
@@ -112,17 +123,102 @@ fn what_altium_has_no_place_for_is_named() {
     let sheet = &mut p.sheets[0];
     sheet.template = "Compact".into();
     (sheet.frame.border_color, sheet.frame.hide_zones) = (Some(0x00ff_0000), true);
-    sheet.system_font = Font { size: 5_080_000, ..sheet.system_font.clone() };
     let (_, _, report) = back(&p, &src, &dir.join("out"));
     let all = report.warnings.join("\n");
-    for what in ["no sheet template Compact", "its own standard title block", "border colour, hidden reference zones, system font"] {
+    for what in ["no sheet template Compact", "its own standard title block", "border colour, hidden reference zones"] {
         assert!(all.contains(what), "{what}: {all}");
     }
     _ = std::fs::remove_dir_all(&dir);
 }
 
-/// On every public sheet: a parameter changed, one added and the paper made larger. All of it is
-/// read back, and no record but the sheet's own and its parameters changes.
+fn font(points: i64, family: &str, bold: bool) -> Font {
+    Font { size: points * 254_000, face: TextFont::TrueType { family: family.into(), bold, italic: false } }
+}
+
+/// The fonts of the sheet's ports, power ports and sheet symbols, in order.
+fn fonts(s: &Sheet) -> Vec<Font> {
+    s.items.iter().flat_map(|i| match &i.kind {
+        Kind::Port(p) => vec![p.font.clone()],
+        Kind::PowerPort(p) => vec![p.font.clone()],
+        Kind::SheetSymbol(s) => [&s.name_font, &s.file_font].into_iter().chain(s.entries.iter().map(|e| &e.font)).cloned().collect(),
+        _ => vec![],
+    }).collect()
+}
+
+fn fonts_mut(s: &mut Sheet) -> Vec<&mut Font> {
+    s.items.iter_mut().flat_map(|i| match &mut i.kind {
+        Kind::Port(p) => vec![&mut p.font],
+        Kind::PowerPort(p) => vec![&mut p.font],
+        Kind::SheetSymbol(s) => [&mut s.name_font, &mut s.file_font].into_iter().chain(s.entries.iter_mut().map(|e| &mut e.font)).collect(),
+        _ => vec![],
+    }).collect()
+}
+
+/// A sheet with a port, a power port and a sheet symbol of one entry, none with a font of its own.
+fn with_fonts(dir: &Path) -> (Project, PathBuf) {
+    let (mut p, _) = original(&dir.join("plain"));
+    let at = pt(50_800_000, 50_800_000);
+    let port = Port { at, name: "OUT".into(), io: PortIo::Output, width: 12_700_000, height: 2_540_000, vertical: false, font: Font::default(), style: Default::default(), align: Default::default(), text_color: None };
+    let power = PowerPort { at: pt(25_400_000, 25_400_000), net: "VCC".into(), style: PowerStyle::Bar, angle: 90.0, show_net: true, label: Point::ZERO, font: Font::default() };
+    let entry = SheetEntry { name: "IN".into(), side: Side::Left, offset: 2_540_000, io: PortIo::Input, font: Font::default() };
+    let symbol = SheetSymbol { at: pt(101_600_000, 101_600_000), size: pt(25_400_000, 25_400_000), name: "Sub".into(), file: "Sub.SchDoc".into(), entries: vec![entry], name_font: Font::default(), file_font: Font::default() };
+    for (k, kind) in [Kind::Port(port), Kind::PowerPort(power), Kind::SheetSymbol(symbol)].into_iter().enumerate() {
+        p.sheets[0].items.push(Item { id: Id(100 + k as u64), origin: None, style: Default::default(), kind }.into());
+    }
+    let dir = dir.join("in");
+    export_new(&p, &dir).unwrap();
+    let src = dir.join("P.PrjPcb");
+    (import(&src).unwrap().project, src)
+}
+
+#[test]
+fn fonts_of_ports_power_ports_and_sheet_symbols_are_written() {
+    let dir = folder("fonts");
+    let (mut p, src) = with_fonts(&dir);
+    assert_eq!(fonts(&p.sheets[0]).len(), 5);
+    let want: Vec<Font> = (0..5).map(|k| font(8 + k, "Arial", k % 2 == 0)).collect();
+    for (f, w) in fonts_mut(&mut p.sheets[0]).into_iter().zip(&want) {
+        *f = w.clone();
+    }
+    let (read, _, report) = back(&p, &src, &dir.join("out"));
+    assert_eq!((fonts(&read.sheets[0]), report.warnings), (want.clone(), vec![]));
+    assert_eq!(read.sheets[0].system_font, p.sheets[0].system_font);
+
+    // Written from scratch they are the same.
+    p.sheets[0].system_font = font(14, "JetBrains Mono", false);
+    export_new(&p, &dir.join("new")).unwrap();
+    let read = import(&dir.join("new/P.PrjPcb")).unwrap().project;
+    assert_eq!((fonts(&read.sheets[0]), &read.sheets[0].system_font), (want, &p.sheets[0].system_font));
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In Altium an object that names no font has the system font. Here it keeps the one it had.
+#[test]
+fn a_new_system_font_changes_no_other_font() {
+    let dir = folder("system");
+    let (mut p, src) = with_fonts(&dir);
+    let before = fonts(&p.sheets[0]);
+    p.sheets[0].system_font = font(14, "JetBrains Mono", false);
+    // One object of a new font at the same time, and a new port with none of its own.
+    *fonts_mut(&mut p.sheets[0])[0] = font(20, "Arial", true);
+    let mut copy = p.sheets[0].items.iter().find(|i| matches!(i.kind, Kind::Port(_))).unwrap().clone();
+    (copy.id, copy.origin) = (Id(900), None);
+    let Kind::Port(q) = &mut copy.kind else { unreachable!() };
+    (q.at, q.name, q.font) = (pt(50_800_000, 76_200_000), "NEW".into(), font(9, "Arial", false));
+    p.sheets[0].items.push(copy);
+    let (read, _, report) = back(&p, &src, &dir.join("out"));
+    let now = &read.sheets[0];
+    assert_eq!((&now.system_font, &report.warnings), (&p.sheets[0].system_font, &vec![]));
+    let all = fonts(now);
+    assert_eq!(all[0], font(20, "Arial", true));
+    assert_eq!(all[1..5], before[1..]);
+    assert_eq!(all[5], font(9, "Arial", false));
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On every public sheet: a parameter changed, one added, the paper made larger, and the system font
+/// and the first font of an object changed. All of it is
+/// read back, and no other field of another record changes.
 #[test]
 fn corpus_sheet_settings_reach_the_file() {
     let Ok(root) = std::env::var("COPPERCRAFT_CORPUS") else { return };
@@ -135,6 +231,10 @@ fn corpus_sheet_settings_reach_the_file() {
             x.value = "Changed".into();
         }
         s.params.push(param("Added Here", "7"));
+        s.system_font = font(13, "JetBrains Mono", true);
+        if let Some(f) = fonts_mut(s).into_iter().next() {
+            *f = font(21, "Arial", true);
+        }
     }
     let (files, _) = render(&p, &src).unwrap();
     let (mut sheets, mut wrong) = (0, 0);
@@ -147,12 +247,14 @@ fn corpus_sheet_settings_reach_the_file() {
         let read = import(&file).unwrap().project;
         let now = SchDoc::read(&file).unwrap();
         let was = SchDoc::read(&src.parent().unwrap().join(&s.file)).ok();
-        let kept = |d: &SchDoc| d.objects().iter().filter(|r| !setting(r)).cloned().collect::<Vec<_>>();
+        // The records whose fonts may change are compared without them.
+        let kept = |d: &SchDoc| d.objects().iter().filter(|r| !setting(r)).cloned().map(no_font).collect::<Vec<_>>();
         let same = was.is_none_or(|w| kept(&w) == kept(&now));
         sheets += 1;
-        let found = [same, read.sheets[0].params == s.params, close(read.sheets[0].size, s.size)];
-        if found != [true; 3] {
-            println!("{}: other records, parameters, paper as wanted: {found:?}", s.file);
+        let (now, want) = (&read.sheets[0], s);
+        let found = [same, now.params == want.params, close(now.size, want.size), fonts(now) == fonts(want), now.system_font == want.system_font];
+        if found != [true; 5] {
+            println!("{}: other records, parameters, paper, fonts, system font as wanted: {found:?}", s.file);
             wrong += 1;
         }
         _ = std::fs::remove_dir_all(&dir);

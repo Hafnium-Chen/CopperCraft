@@ -11,7 +11,7 @@
 //! ids, or written as on a new sheet when there is none; deleted objects go with everything they own, and OWNERINDEX is renumbered.
 
 use super::new::added::{Added, fits};
-use super::{Report, fmt_float, letters, older};
+use super::{Report, fmt_float, fonts, letters, older};
 use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Component, Item, Kind, PortIo, PowerStyle, SheetSymbol, Side, Sheet};
@@ -524,16 +524,6 @@ pub(super) fn port_text(p: &coppercraft_model::sch::Port) -> i64 {
     p.text_color.map_or(super::PORT_LINE, |c| i64::from(crate::sch::rgb(c.into())))
 }
 
-/// Whether an edit changed a font that [`write_item`] does not write.
-fn font_changed(was: &Kind, now: &Kind) -> bool {
-    match (was, now) {
-        (Kind::PowerPort(a), Kind::PowerPort(b)) => a.font != b.font,
-        (Kind::Port(a), Kind::Port(b)) => a.font != b.font,
-        (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => a.name_font != b.name_font || a.file_font != b.file_font || a.entries.iter().zip(&b.entries).any(|(p, q)| p.font != q.font),
-        _ => false,
-    }
-}
-
 /// What of a sheet Altium's file does not get in full.
 pub(super) fn sheet_warnings(file: &str, sheet: &Sheet) -> Vec<String> {
     off_sheet_warning(file, sheet).into_iter().chain(typed_parameter_warning(file, sheet)).collect()
@@ -696,8 +686,8 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
         _ => return Err("objects that changed kind"),
     }
     match (was, now) {
-        (Kind::NetLabel(a), Kind::NetLabel(b)) if a.font != b.font => set_font(doc, i, &b.font),
-        (Kind::Text(a), Kind::Text(b)) if a.font != b.font => set_font(doc, i, &b.font),
+        (Kind::NetLabel(a), Kind::NetLabel(b)) if a.font != b.font => fonts::set_face(doc, i, &b.font),
+        (Kind::Text(a), Kind::Text(b)) if a.font != b.font => fonts::set_face(doc, i, &b.font),
         _ => Ok(()),
     }
 }
@@ -710,50 +700,6 @@ pub(super) fn altium_family(family: &str) -> &str {
         "JetBrains Mono" => "Courier New",
         f => f,
     }
-}
-
-/// Point object `i` (a net label, label or text frame) at the sheet's font entry for `font`, at
-/// the size and rotation its own entry has. An entry whose name maps to the same family keeps
-/// its name (an Arial text made bold stays Arial). With no matching entry the table (on the
-/// sheet record, object 0) gains one. The schematic default is Altium's Times New Roman.
-pub(super) fn set_font(doc: &mut SchDoc, i: usize, font: &coppercraft_model::pcb::TextFont) -> Result<(), &'static str> {
-    use coppercraft_model::pcb::TextFont;
-    let sheet = doc.objects().first().filter(|r| r.kind() == Some(T::Sheet) && r.is_text()).ok_or("sheets without a font table")?;
-    let count = sheet.count("FONTIDCOUNT");
-    let cur = doc.objects()[i].get_i64("FONTID").unwrap_or(1).clamp(1, count.max(1));
-    let field = |k: &str, j: i64| sheet.get_str(&format!("{k}{j}")).unwrap_or_default();
-    let flag = |k: &str, j: i64| sheet.get_bool(&format!("{k}{j}")).unwrap_or(false);
-    let cur_name = field("FONTNAME", cur);
-    let (name, bold, italic) = match font {
-        TextFont::Stroke | TextFont::StrokeAltium => ("Times New Roman".to_string(), false, false),
-        TextFont::TrueType { family, bold, italic } if crate::family_of(&cur_name) == family.as_str() && !cur_name.is_empty() => (cur_name.clone(), *bold, *italic),
-        TextFont::TrueType { family, bold, italic } => (altium_family(family).to_string(), *bold, *italic),
-    };
-    let same_cell = |j: i64| ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"].iter().all(|k| field(k, j) == field(k, cur));
-    let found = (1..=count).find(|&j| same_cell(j) && field("FONTNAME", j).eq_ignore_ascii_case(&name) && flag("BOLD", j) == bold && flag("ITALIC", j) == italic);
-    let id = match found {
-        Some(j) => j,
-        None => {
-            let j = count + 1;
-            let copy: Vec<(String, String)> = ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"].iter().filter(|k| !field(k, cur).is_empty()).map(|k| (format!("{k}{j}"), field(k, cur))).collect();
-            let sheet = &mut doc.objects_mut()[0];
-            for (k, v) in copy {
-                sheet.set(&k, v);
-            }
-            sheet.set(&format!("FONTNAME{j}"), name);
-            for (k, on) in [("BOLD", bold), ("ITALIC", italic)] {
-                if on {
-                    sheet.set(&format!("{k}{j}"), "T");
-                }
-            }
-            sheet.set("FONTIDCOUNT", j.to_string());
-            j
-        }
-    };
-    if id != cur || doc.objects()[i].get("FONTID").is_none() {
-        doc.objects_mut()[i].set("FONTID", id.to_string());
-    }
-    Ok(())
 }
 
 /// Every unique id in the file.
@@ -966,8 +912,8 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
     // The copy has its pattern's font; give it its own.
     let new = doc.objects().len() - 1;
     match (it, &refs.iter().find(|(i, _)| *i == ti).map(|(_, t)| &t.kind)) {
-        (Kind::NetLabel(l), Some(Kind::NetLabel(t))) if l.font != t.font => set_font(doc, new, &l.font),
-        (Kind::Text(l), Some(Kind::Text(t))) if l.font != t.font => set_font(doc, new, &l.font),
+        (Kind::NetLabel(l), Some(Kind::NetLabel(t))) if l.font != t.font => fonts::set_face(doc, new, &l.font),
+        (Kind::Text(l), Some(Kind::Text(t))) if l.font != t.font => fonts::set_face(doc, new, &l.font),
         _ => Ok(()),
     }
 }
@@ -1009,7 +955,6 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut scratch = imported.clone();
     let reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
     report.warnings.extend(sheet_warnings(file, sheet));
-    let mut fonts = 0;
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),
         _ => None,
@@ -1029,6 +974,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     let mut kept = BTreeSet::new();
     let mut ids = unique_ids(doc);
+    let new_system = reference.system_font != sheet.system_font;
     let settings = super::settings::write(doc, &reference, sheet, &mut ids);
     report.warnings.extend(settings.warnings);
     let mut added = settings.added;
@@ -1042,6 +988,10 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
                 match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
                     Ok(()) => {
                         added += doc.header.records.len() - snapshot;
+                        // It may be a copy of one with other fonts.
+                        if let Err(what) = fonts::write(doc, snapshot - 1, None, &it.kind) {
+                            *stuck.entry(what).or_default() += 1;
+                        }
                         if matches!(it.kind, Kind::Component(_)) {
                             whole.is_in_file(it.id, &doc.header.records[snapshot]);
                         }
@@ -1088,11 +1038,14 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         } else if was.style != it.style {
             *stuck.entry("colour, fill and line style changes on existing objects").or_default() += 1;
         }
+        if k.0 == "FileHeader"
+            && (new_system || was.kind != it.kind)
+            && let Err(what) = fonts::write(doc, k.1, Some(&was.kind), &it.kind)
+        {
+            *stuck.entry(what).or_default() += 1;
+        }
         if was.kind == it.kind {
             continue;
-        }
-        if font_changed(&was.kind, &it.kind) {
-            fonts += 1;
         }
         if k.0 != "FileHeader" {
             *stuck.entry("harness and blanket objects in /Additional").or_default() += 1;
@@ -1168,9 +1121,6 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         }
     }
     report.warnings.extend(older::warning(file, &kept));
-    if fonts > 0 {
-        report.warnings.push(format!("{file}: changed fonts of power ports, ports, sheet symbols and sheet entries are not written back to the SchDoc yet ({fonts} objects; their other edits were not affected)"));
-    }
     for (what, n) in stuck {
         report.warnings.push(format!("{file}: {n} edited objects were not written back ({what} are not written to SchDoc yet)"));
     }

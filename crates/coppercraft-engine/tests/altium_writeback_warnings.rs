@@ -90,7 +90,7 @@ fn what_is_not_written_back_is_warned_about() {
     s.project.sheets[0].items.push(part);
     s.run("sch.place.off_sheet_connector", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "name": "FAR"})).unwrap();
     let w = export(&mut s, &root.join("sheet"), Some(&prj)).join("\n");
-    for what in ["the system font", "fonts of power ports, ports", "off-sheet connector", "FAR"] {
+    for what in ["off-sheet connector", "FAR"] {
         assert!(w.contains(what), "{what}: {w}");
     }
     // The new part keeps its unique id, which is what the board links it by.
