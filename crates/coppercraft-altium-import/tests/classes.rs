@@ -93,6 +93,21 @@ fn an_edited_made_and_deleted_component_class_is_written_and_read_back() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The same for net classes: Power loses a net, and Slow is new.
+#[test]
+fn an_edited_and_made_net_class_is_written_and_read_back() {
+    let dir = scratch("nets");
+    let (src, _) = hand_made(&dir);
+    let mut q = coppercraft_altium_import::import(&src).unwrap().project;
+    let slow = coppercraft_model::pcb::NetClass { name: "Slow".into(), nets: vec!["GND".into()] };
+    q.boards[0].classes[0].nets.pop();
+    q.boards[0].classes.push(slow);
+    let out = dir.join("out.PcbDoc");
+    std::fs::write(&out, render(&q, &src)).unwrap();
+    assert_eq!(coppercraft_altium_import::import(&out).unwrap().project.boards[0].classes, q.boards[0].classes);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A board read before component classes were (import revision 3) holds none of the file's.
 #[test]
 fn an_older_import_keeps_the_files_component_classes_or_is_refused() {

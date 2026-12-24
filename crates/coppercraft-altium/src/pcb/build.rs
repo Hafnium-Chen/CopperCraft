@@ -87,6 +87,13 @@ fn outlined(layer: u8, props: &PropRecord, outline: &[OutlineVertex], shape_base
     let mut m = main(18);
     m[0] = layer;
     m.extend_from_slice(props.raw());
+    m.extend_from_slice(&vertices(outline, shape_based));
+    m
+}
+
+/// The vertices of a region or body: their number and each of them.
+pub(super) fn vertices(outline: &[OutlineVertex], shape_based: bool) -> Vec<u8> {
+    let mut m = vec![];
     if shape_based {
         m.extend_from_slice(&(outline.len() as u32).to_le_bytes());
         // The closing copy is a plain point: as Altium writes it when the first vertex is a line,

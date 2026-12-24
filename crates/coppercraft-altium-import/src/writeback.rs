@@ -12,7 +12,7 @@
 //! poured it, so the report asks for a repour), deleted primitives, deleted components with all they
 //! own and components with another footprint (see `parts`), and new objects with fresh unique ids:
 //! tracks, arcs, vias, pads, fills, texts, pours, nets, and components with their footprint
-//! primitives, design rules and the values of the layer stack (see `setup`).
+//! primitives, design rules and the values of the layer stack (see `setup`), the board outline and cutouts (see `outline`).
 //! Nets are matched by name: deleted, renamed and reordered ones renumber or rename every
 //! reference in the file (see `nets`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
@@ -42,6 +42,7 @@ mod copper;
 mod nets;
 mod new;
 mod older;
+mod outline;
 mod parts;
 mod sch;
 mod setup;
@@ -1374,6 +1375,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     }
     classes::sync(board, &reference, doc, file, report);
     sync_pairs(board, doc, file, report);
+    let cut = if setup { outline::sync(board, &reference, doc, file, report) } else { vec![] };
+    outline::warn_splits(board, file, report);
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
     let as_copper = if board.imported < keepout::KEEPOUT_REV { copper_keepouts(doc, &cv) } else { 0 };
     if as_copper > 0 {
@@ -1536,6 +1539,9 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let kept: BTreeSet<u32> = board.components.iter().filter_map(|c| c.origin.as_ref().filter(|o| o.file == file).map(|o| o.index)).collect();
     let lost: BTreeSet<u16> = refs.keys().filter(|k| !kept.contains(k)).map(|&k| k as u16).collect();
     let mut gone: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (stream, i) in cut {
+        gone.entry(stream).or_default().push(i);
+    }
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     for (stream, i) in old.keys().filter(|k| !cur.contains_key(*k)) {
         let i = *i as usize;
