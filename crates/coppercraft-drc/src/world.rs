@@ -136,6 +136,14 @@ impl World {
         {
             return Some(w);
         }
+        // Altium's own width for the layer, when it solved the profile.
+        if r.get("IMPEDANCEPROFILE").is_some()
+            && let RuleValues::Width(own) = r.values()
+            && let Some(name) = a.layer().map(routing::layer_key)
+            && let Some(w) = own.layers.iter().find(|(l, _)| routing::layer_key(l) == name).and_then(|(_, w)| w.preferred)
+        {
+            return Some(round10(w.0));
+        }
         self.preferred_width(a)
     }
 
@@ -165,7 +173,8 @@ pub(crate) fn copper_clearance(rules: &[Rule], a: &Info, b: &Info) -> Coord {
 
 /// The impedance-driven width used for new tracks and by the Width rule checker.
 pub(crate) fn profile_width(rule: &Rule, stack: &LayerStack, profiles: &[coppercraft_model::impedance::ImpedanceProfile], layer: Layer) -> Option<Coord> {
-    coppercraft_model::impedance::resolve(stack, profiles, rule.get("IMPEDANCEPROFILE")?, layer).map(|(width, _)| round10(width))
+    let followed = coppercraft_model::impedance::followed(rule, profiles)?;
+    coppercraft_model::impedance::resolve(stack, profiles, &followed.name, layer).map(|(width, _)| round10(width))
 }
 
 /// Sizes written in mil come back a nanometre off; new copper gets the round number.

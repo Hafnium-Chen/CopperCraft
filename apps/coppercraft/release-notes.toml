@@ -65,7 +65,7 @@ about = "Each clearance rule is followed for the objects it names, as in Altium,
 
 [[release.item]]
 title = "Altium keepouts and pair classes"
-about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Differential pair classes come in too, so the rules that name them are checked. Import your Altium projects again to correct boards you already have."
+about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Differential pair classes come in too, so the rules that name them are checked. Impedance rules keep the widths Altium worked out. Import your Altium projects again to correct boards you already have."
 
 [[release.item]]
 title = "Drag your way"
