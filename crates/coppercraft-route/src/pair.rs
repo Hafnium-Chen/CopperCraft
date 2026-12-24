@@ -175,19 +175,6 @@ pub(crate) fn max_uncoupled(w: &World, board: &Board, pair: &Pair, l: usize) -> 
     }
 }
 
-/// Routed length of a net: its free tracks and arcs.
-pub fn net_length(board: &Board, net: NetId) -> Coord {
-    let mut len = 0.0;
-    for it in board.items.iter().filter(|i| i.net == Some(net)) {
-        match &it.kind {
-            pcb::Kind::Track { a, b, .. } => len += a.distance(*b),
-            pcb::Kind::Arc { arc, .. } => len += arc.radius as f64 * arc.sweep.abs().to_radians(),
-            _ => {}
-        }
-    }
-    len.round() as Coord
-}
-
 /// One end of a pair: the pad refs of its two nets, `"J1.A6"`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PairEnd {

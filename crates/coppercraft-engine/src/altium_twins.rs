@@ -7,7 +7,7 @@ use crate::commands::add_existing::each_id;
 use coppercraft_altium_import::{on_grid, writeback::there_and_back};
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::sch::{self, Sheet};
-use coppercraft_model::{Id, Project, Shared};
+use coppercraft_model::{Id, Param, Project, Shared, param};
 use coppercraft_vcs::{pcb_object, sch_object};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -162,13 +162,15 @@ fn same_footprint(a: &pcb::Component, b: &pcb::Component) -> bool {
     near(&plain(a), &plain(b))
 }
 
-/// Whether `b`, from Altium's files, is the part `a`. A board file there has no parameters.
+/// Whether `b`, from Altium's files, is the part `a`. A board file there has no parameters but the
+/// height, which is 0 for a part that has none here.
 fn same_part(a: &pcb::Component, b: &pcb::Component) -> bool {
+    let height = |p: &Param| p.name == pcb::COMPONENT_HEIGHT;
+    let no_params = b.params.iter().all(height);
+    let no_height = !a.params.iter().any(height) && param(&b.params, pcb::COMPONENT_HEIGHT) == Some("0mil");
     let plain = |c: &pcb::Component| {
         let mut c = pcb::Component { origin: None, part: if a.part.is_empty() || b.part.is_empty() { String::new() } else { c.part.clone() }, ..c.clone() };
-        if b.params.is_empty() {
-            c.params.clear();
-        }
+        c.params.retain(|p| if height(p) { !no_height } else { !no_params });
         // A part made here gets its unique id when it is written.
         if a.unique_id.is_empty() || b.unique_id.is_empty() {
             c.unique_id.clear();

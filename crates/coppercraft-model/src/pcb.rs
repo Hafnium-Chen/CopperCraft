@@ -812,6 +812,11 @@ pub struct Component {
 /// (`Net Tie`, `Jumper`, ...). Update PCB writes it.
 pub const COMPONENT_KIND: &str = "ComponentKind";
 
+/// The board-part parameter that holds the part's Height in Altium, in mil as its file has it
+/// (`0mil` when it gives none). Component Clearance uses it for a part with no 3D body. Not
+/// `ComponentHeight`: libraries use that name for a parameter of their own.
+pub const COMPONENT_HEIGHT: &str = "AltiumHeight";
+
 impl Component {
     pub fn bottom(&self) -> bool {
         self.placement.mirror

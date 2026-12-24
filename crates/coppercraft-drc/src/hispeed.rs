@@ -1,6 +1,7 @@
 //! Differential pairs and matched lengths: the widths of a pair's tracks, the gap where its two
 //! nets run side by side and how far they run apart (DiffPairsRouting), and nets that must be the
-//! same length within a tolerance (MatchedLengths). Only free routing counts: tracks and arcs.
+//! same length within a tolerance (MatchedLengths, by [`net_length`]). A pair's own checks look
+//! only at its free tracks and arcs.
 
 use super::*;
 use crate::routing::on_layer;
@@ -12,7 +13,7 @@ pub struct LengthGroup {
     /// A "within each pair" rule's pair: its group is that pair's two nets.
     pub pair: Option<String>,
     pub tolerance: Option<Coord>,
-    /// Each net with its routed length (tracks and arcs).
+    /// Each net with its length ([`net_length`]).
     pub nets: Vec<(NetId, Coord)>,
 }
 
@@ -216,8 +217,8 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Each routed net's length against its Length rule's MINLIMIT and MAXLIMIT (tracks and arcs,
-    /// as MatchedLengths measures). A net with nothing routed has no length to judge.
+    /// Each routed net's length against its Length rule's MINLIMIT and MAXLIMIT,
+    /// measured as MatchedLengths does. A net with nothing routed has no length to judge.
     fn net_lengths(&mut self, board: &Board) {
         for n in 0..board.nets.len() {
             let net = NetId(n as u32);
@@ -225,7 +226,7 @@ impl<'a> Ctx<'a> {
             let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { continue };
             let info = self.run_info(board, longest);
             let Some(rule) = applicable(self.rules, &RuleKind::Length, &info, None) else { continue };
-            let len: f64 = rs.iter().map(|r| r.len).sum();
+            let len = length::length_of(board, net);
             // unverified key: no corpus sample
             let (min, max) = (rule.length("MINLIMIT").map(|l| l.0 as f64), rule.length("MAXLIMIT").map(|l| l.0 as f64));
             let name = board.net_name(net).unwrap_or("?");
@@ -360,7 +361,7 @@ impl<'a> Ctx<'a> {
             let info = self.run_info(board, longest);
             let pair = pairs.iter().find(|p| p.pos == net || p.neg == net).map(|p| p.name.as_str());
             let q = InPair { info: &info, pair };
-            let entry = (net, rs.iter().map(|r| r.len).sum(), longest.mid(), longest.id);
+            let mut measured = None;
             // The best within-pair rule (for a net in a pair) and the best group rule, each.
             for within in [true, false] {
                 let key = if within { pair } else { None };
@@ -368,6 +369,8 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let Some(&rule) = rules.iter().find(|r| within_pair(r) == within && r.applies(&q, None)) else { continue };
+                let len = *measured.get_or_insert_with(|| length::length_of(board, net));
+                let entry = (net, len, longest.mid(), longest.id);
                 match groups.iter_mut().find(|(r, p, _)| std::ptr::eq(*r, rule) && *p == key) {
                     Some((_, _, list)) => list.push(entry),
                     None => groups.push((rule, key, vec![entry])),

@@ -13,6 +13,7 @@ coppercraft-shapes = { path = "../coppercraft-shapes" }
 coppercraft-kicad = { path = "../coppercraft-kicad" }
 i_overlay = "9.3"
 earcutr = "0.4"
+foldhash = "0.2"
 # SolidCraft's viewport (orbit camera, scene description, CPU rasterizer) and the mesh and value
 # types it draws, at the same pinned rev as the UI crates.
 solidcraft-viewport = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }

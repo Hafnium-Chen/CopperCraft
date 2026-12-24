@@ -524,6 +524,8 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         {
             params.push(Param { name: coppercraft_model::pcb::COMPONENT_KIND.into(), value: kind.label().into() });
         }
+        let height = c.get("HEIGHT").filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "0mil".into());
+        params.push(Param { name: coppercraft_model::pcb::COMPONENT_HEIGHT.into(), value: height });
         b.components.push(Component { part: Default::default(),
             id: id(project),
             origin: origin(file, "Components6", i),

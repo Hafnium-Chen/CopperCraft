@@ -30,7 +30,7 @@ use crate::{Error, erc_levels, file_name, keepout};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRec, PropRecord};
 use coppercraft_connect::erc_options::{LEVEL_PREFIX, is_option};
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
-use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, VIA_REV};
+use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, COMPONENT_KIND, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
 use coppercraft_model::{Origin, Project, Shared};
 use std::collections::{BTreeMap, BTreeSet};
@@ -759,11 +759,16 @@ fn put_component_props(doc: &mut PcbDoc, i: usize, c: &coppercraft_model::pcb::C
         doc.components_mut()[i].set("SOURCEDESCRIPTION", param(c, "Description").unwrap_or_default());
         any = true;
     }
+    // A project imported before the height was read has none, which leaves Altium's.
+    if let Some(h) = param(c, COMPONENT_HEIGHT).filter(|h| param(was, COMPONENT_HEIGHT) != Some(*h)) {
+        doc.components_mut()[i].set("HEIGHT", h);
+        any = true;
+    }
     if c.locked != was.locked {
         set_bool(&mut doc.components_mut()[i], "LOCKED", c.locked);
         any = true;
     }
-    let other = |c: &coppercraft_model::pcb::Component| c.params.iter().filter(|p| !["Comment", "Description", coppercraft_model::pcb::COMPONENT_KIND].iter().any(|n| p.name.eq_ignore_ascii_case(n))).map(|p| (p.name.clone(), p.value.clone())).collect::<Vec<_>>();
+    let other = |c: &coppercraft_model::pcb::Component| c.params.iter().filter(|p| !["Comment", "Description", COMPONENT_KIND, COMPONENT_HEIGHT].iter().any(|n| p.name.eq_ignore_ascii_case(n))).map(|p| (p.name.clone(), p.value.clone())).collect::<Vec<_>>();
     if other(c) != other(was) || (param(c, "Comment").is_none() && param(was, "Comment").is_some()) {
         report.warnings.push(format!("{file}: parameters of {} other than Comment and Description are not written back to the PcbDoc yet (they live on the schematic: change them there)", c.designator));
     }
@@ -2090,7 +2095,7 @@ fn component_record(fresh: &mut Fresh, c: &coppercraft_model::pcb::Component, fi
         ("GROUPNUM", "0".into()),
         ("COUNT", "0".into()),
         ("ROTATION", fmt_float(norm(pl.rotation), "E")),
-        ("HEIGHT", "0mil".into()),
+        ("HEIGHT", param(c, COMPONENT_HEIGHT).unwrap_or("0mil").into()),
         ("NAMEAUTOPOSITION", "0".into()),
         ("COMMENTAUTOPOSITION", "0".into()),
         ("UNIQUEID", id),

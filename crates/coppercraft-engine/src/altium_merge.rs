@@ -277,6 +277,23 @@ fn one_net_a_name(b: &mut Board) {
     }
 }
 
+/// Give each part of `ours` that has no height the one it has in `base`: a design imported before
+/// heights were read has none, nor has a part made here, and that is no change anybody made.
+fn give_heights(ours: &mut Project, base: &Project) {
+    for b in &mut ours.boards {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        let of = |c: &pcb::Component| c.params.iter().position(|p| p.name == pcb::COMPONENT_HEIGHT);
+        let heights: HashMap<Id, _> = from.components.iter().filter_map(|c| of(c).map(|at| (c.id, (at, c.params[at].clone())))).collect();
+        for k in 0..b.components.len() {
+            let c = &b.components[k];
+            if let Some((at, h)) = heights.get(&c.id).filter(|_| of(c).is_none()) {
+                let at = c.params.len().min(*at);
+                b.components[k].params.insert(at, h.clone());
+            }
+        }
+    }
+}
+
 /// Give the three designs one set of ids, ours, and theirs' records. `base` and `theirs` are
 /// imports made now; the error says why they cannot be compared with `ours`.
 pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result<Sides, String> {
@@ -314,6 +331,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result
     }
     let mut ids = same_ids(&ours, &base, true);
     renumber(&mut base, &mut ids, &mut next);
+    give_heights(&mut ours, &base);
     let mut ids = same_ids(&base, &theirs, false);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     renumber(&mut theirs, &mut ids, &mut next);
