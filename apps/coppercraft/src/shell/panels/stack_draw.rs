@@ -681,7 +681,9 @@ mod tests {
         b.fab = Some(pcb::FabSpec { mask: "Matte black".into(), silk: "Yellow".into(), ..Default::default() });
         let kinds = |d: &Drawn| d.stack.layers.iter().map(|l| l.kind).filter(|k| *k != StackKind::Paste).collect::<Vec<_>>();
         let full = Drawn::new(&b, &b.stack);
-        assert_eq!(full.stack.layers.len(), b.stack.layers.len(), "a stack that lists them gets no more");
+        assert_eq!(full.stack.layers.len(), b.stack.layers.len() + 4, "the starter stack lists neither");
+        b.stack = full.stack.clone();
+        assert_eq!(Drawn::new(&b, &b.stack).stack, full.stack, "a stack that lists them gets no more");
         let listed = b.stack.clone();
         for gone in [vec![StackKind::SolderMask, StackKind::Overlay], vec![StackKind::SolderMask], vec![StackKind::Overlay]] {
             b.stack.layers = listed.layers.iter().filter(|l| !gone.contains(&l.kind)).cloned().collect();

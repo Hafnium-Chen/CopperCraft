@@ -186,7 +186,7 @@ fn pad_over_a_pour() -> (Bench, Sel, Sel, Point) {
 
 #[test]
 fn an_ordinary_click_on_a_pad_or_a_part_opens_nothing() {
-    let (mut b, pad, pour, at) = pad_over_a_pour();
+    let (mut b, pad, _, at) = pad_over_a_pour();
     b.click(at);
     assert_eq!((b.selected(), b.list()), (&[pad][..], None), "its own part and the pour behind are no choice");
     // The next click there takes the next one, and offers all but the pour, which the pad hides.
@@ -208,13 +208,13 @@ fn an_ordinary_click_on_a_pad_or_a_part_opens_nothing() {
 
 #[test]
 fn a_pad_with_a_text_or_a_track_on_it_opens_at_once_with_everything() {
-    let (mut b, pad, pour, at) = pad_over_a_pour();
+    let (mut b, pad, _, at) = pad_over_a_pour();
     b.r.s.session.run("pcb.text.move", json!({"board": b.board, "designator": "U1", "at": [at.x - 500_000, at.y - 500_000]})).unwrap();
     b.settle();
     b.click(at);
     assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.text, b.part])));
 
-    let (mut b, pad, pour, at) = pad_over_a_pour();
+    let (mut b, pad, _, at) = pad_over_a_pour();
     let made = b.r.s.session.run("pcb.place.line", json!({"board": b.board, "layer": 1, "points": [[at.x, at.y - 3_000_000], [at.x, at.y + 3_000_000]], "width": "0.25mm"})).unwrap();
     let track = Sel::Board { board: b.board, id: made["ids"][0].as_u64().unwrap() };
     b.r.s.session.run("edit.select", json!({"items": []})).unwrap();
