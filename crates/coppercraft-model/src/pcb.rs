@@ -267,6 +267,9 @@ pub struct BoardOptions {
     /// [`DEFAULT_MAX_VIOLATIONS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_violations: Option<usize>,
+    /// Layers not shown when the board is opened (an Altium board brings its own list).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_layers: Vec<Layer>,
 }
 
 pub const DEFAULT_MAX_VIOLATIONS: usize = 500;

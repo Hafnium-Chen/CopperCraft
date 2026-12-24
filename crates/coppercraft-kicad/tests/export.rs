@@ -686,3 +686,18 @@ fn kicad_never_prints_a_reference_of_its_own() {
     assert_eq!(references.len(), 2);
     assert!(references.iter().all(|r| r.contains("(hide yes)")), "{references:?}");
 }
+
+/// A part's `.Designator` and `.Comment` text follow the part in KiCad too.
+#[test]
+fn special_strings_in_a_footprint_become_kicad_variables() {
+    let mut p = project();
+    let text = |k: u64, words: &str| pcb::Item { id: Id(300 + k), origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: Layer::Mechanical(13), at: pt(0, 0), text: words.into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() }) };
+    p.boards[0].components[0].footprint.items.extend([text(0, ".Designator"), text(1, ".comment"), text(2, "PLAIN")]);
+    let dir = temp_dir("fpspecial");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    for words in ["${REFERENCE}", "${VALUE}", "PLAIN"] {
+        assert!(board.contains(&format!("(fp_text user \"{words}\"")), "{words}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

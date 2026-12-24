@@ -78,22 +78,21 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         let bytes = board_doc(board, &project.models, file, &links, &mut report).map_err(|msg| Error::Read { path: file.clone(), msg })?;
         files.push((file.clone(), bytes));
     }
-    let mut text = String::from("[Design]\r\nVersion=1.0\r\nHierarchyMode=0\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
+    let scope = crate::prj::scope_line(coppercraft_connect::net_scope(project));
+    let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
     for (k, f) in sheet_files.iter().chain(&board_files).enumerate() {
         text.push_str(&format!("\r\n[Document{}]\r\nDocumentPath={f}\r\nAnnotationEnabled=1\r\n", k + 1));
     }
     if !project.variants.is_empty() {
         report.warnings.push(format!("{prj}: the variants ({}) are not written: set them up in Altium under Project > Variants", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
-    if !project.params.is_empty() {
+    // The scope has its own line above.
+    let params: Vec<_> = project.params.iter().filter(|p| !p.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).collect();
+    if !params.is_empty() {
         text.push_str("\r\n");
-        for (k, p) in project.params.iter().enumerate() {
+        for (k, p) in params.iter().enumerate() {
             text.push_str(&format!("[Parameter{}]\r\nName={}\r\nValue={}\r\n", k + 1, p.name, p.value));
         }
-    }
-    let scope = coppercraft_connect::net_scope(project);
-    if scope != coppercraft_connect::NetScope::Automatic {
-        report.warnings.push(format!("{prj}: the Net Identifier Scope ({}) is not written as Altium's own setting, so Altium opens the project as Automatic and nets may join or split differently: set it in Altium under Project Options > Options", scope.name()));
     }
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();

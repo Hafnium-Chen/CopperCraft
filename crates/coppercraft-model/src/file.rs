@@ -471,6 +471,8 @@ pub fn doc_names(project: &Project, saved: Option<&Path>) -> DocNames {
 struct Rendered {
     header: String,
     files: BTreeMap<String, Vec<u8>>,
+    /// Files the project names but was opened without: never written, nor removed if they are back.
+    missing: BTreeSet<String>,
 }
 
 fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> Result<Rendered, Error> {
@@ -488,7 +490,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
     for t in &project.harness_types {
         head.line("harness_type", t)?;
     }
-    let mut files = BTreeMap::new();
+    let (mut files, mut missing) = (BTreeMap::new(), BTreeSet::new());
     let (sheet_paths, board_paths) = doc_paths(project, prev, listed, Some(dir));
     for (sheet, path) in project.sheets.iter().zip(sheet_paths) {
         head.line("sheet", &DocRef { id: sheet.id, path: path.clone() })?;
@@ -501,7 +503,11 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
     for m in &project.models {
         let path = format!("models/{}.step", m.sha256());
         head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone() })?;
-        files.insert(path, m.step.clone());
+        if m.missing() {
+            missing.insert(path);
+        } else {
+            files.insert(path, m.step.clone());
+        }
     }
     if !project.logo.is_empty() {
         head.line("logo", &LogoRef { path: LOGO_FILE.into() })?;
@@ -517,7 +523,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
         head.line("image", &LogoRef { path: path.clone() })?;
         files.insert(path, png.clone());
     }
-    Ok(Rendered { header: head.0, files })
+    Ok(Rendered { header: head.0, files, missing })
 }
 
 // ---- reading
@@ -670,9 +676,13 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
                 p.boards.push(board.into());
             }
             ProjectLine::Model(m) => {
-                let step = read_bytes(read, dir, &m.path)?;
+                // A model is only looked at, so the design opens without its file: see `Model::missing`.
+                let step = match read(&dir.join(relative(&m.path)?)) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && m.path.starts_with("models/") => vec![],
+                    _ => read_bytes(read, dir, &m.path)?,
+                };
                 // The file is named by its content's hash, so a save need not hash it again.
-                let hash = m.path.strip_prefix("models/").and_then(|f| f.strip_suffix(".step")).filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+                let hash = m.path.strip_prefix("models/").and_then(|f| f.strip_suffix(".step")).filter(|h| step.is_empty() || h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
                 p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), ..Model::new(m.id, m.name, step) });
             }
             ProjectLine::Logo(l) => p.logo = read_bytes(read, dir, &l.path)?.into(),
@@ -904,7 +914,7 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
     write_atomic(&header, rendered.header.as_bytes())?;
     // Only our own kinds of file: a hand-edited `.ccprj` cannot make a save delete anything else.
     let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png"));
-    let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old)).collect();
+    let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old) && !rendered.missing.contains(old)).collect();
     if !gone.is_empty() {
         // An old name can still be a file just written, on a disk that ignores case or how
         // Unicode spells a letter: compare the files themselves, not their names.

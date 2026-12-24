@@ -239,6 +239,17 @@ fn ring(v: &[ap::Vertex]) -> Vec<Point> {
     out
 }
 
+/// A polygon's name: Altium writes it as character codes (`71,78,68` is GND).
+pub(crate) fn polygon_name(stored: &str) -> String {
+    let codes: Option<Vec<u16>> = stored.split(',').map(|c| c.parse().ok().filter(|&c| c >= 32)).collect();
+    codes.and_then(|c| String::from_utf16(&c).ok()).unwrap_or_else(|| stored.into())
+}
+
+/// [`polygon_name`] the other way.
+pub(crate) fn polygon_codes(name: &str) -> String {
+    name.encode_utf16().map(|c| c.to_string()).collect::<Vec<_>>().join(",")
+}
+
 fn region_polygon(r: &ap::Region) -> Polygon {
     Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
 }
@@ -438,6 +449,11 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         && (x, y) != (0, 0)
     {
         b.options.get_or_insert_with(Default::default).origin = pt(x, y);
+    }
+    let there = |l: &AL| !(l.is_copper() || matches!(l, AL::Plane(_))) || l.id().is_some_and(|i| cx.copper.contains(&i));
+    let hidden: Vec<Layer> = d.hidden_layers().into_iter().filter(there).map(|l| cx.layer(l)).collect();
+    if !hidden.is_empty() {
+        b.options.get_or_insert_with(Default::default).hidden_layers = hidden;
     }
     if b.outline.is_empty() {
         warnings.push(format!("{file}: the board has no outline"));
@@ -665,7 +681,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let outline = edge_points(&outline_edges(pr));
         let shelved = pr.get_bool("SHELVED") == Some(true);
         let pour = Pour {
-            name: pr.get("NAME").unwrap_or_else(|| format!("Polygon {i}")),
+            name: pr.get("NAME").map(|n| polygon_name(&n)).unwrap_or_else(|| format!("Polygon {i}")),
             layer,
             outline,
             net: netid,

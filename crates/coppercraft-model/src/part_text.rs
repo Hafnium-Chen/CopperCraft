@@ -58,6 +58,17 @@ pub fn set(c: &mut Component, name: &str, t: &PartText) {
 /// it alone until it is reset.
 const BY_HAND: [&str; 2] = ["_DesignatorByHand", "_CommentByHand"];
 
+/// A footprint string as Altium converts it: `.Designator`, `.Comment` (the value when the part has
+/// no comment) and any `.Name` the part has a parameter for. Anything else is kept as typed.
+pub fn special(c: &pcb::Component, text: &str) -> String {
+    let Some(name) = text.trim().strip_prefix('.').filter(|n| !n.is_empty()) else { return text.to_string() };
+    if name.eq_ignore_ascii_case("Designator") {
+        return c.designator.clone();
+    }
+    let value = || name.eq_ignore_ascii_case("Comment").then(|| crate::param(&c.params, "Value")).flatten();
+    crate::param(&c.params, name).or_else(value).unwrap_or(text).to_string()
+}
+
 /// Which of a board part's own texts `t` is: `Some(false)` its designator, `Some(true)` its
 /// comment (the value), `None` any other text of the footprint.
 pub fn board_text(c: &pcb::Component, t: &pcb::Text) -> Option<bool> {

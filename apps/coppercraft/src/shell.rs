@@ -267,6 +267,32 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
     }
 }
 
+/// Show each layer but those in `hidden`: how a board's layers are when it is opened.
+fn hide_layers(layers: &mut [Layer], hidden: &[pcb::Layer]) {
+    layers.iter_mut().for_each(|l| l.visible = !hidden.contains(&l.id));
+}
+
+/// The board whose layers the canvas shows, and the hidden layers of the other boards looked at.
+#[derive(Default)]
+struct LayerViews {
+    board: Option<u64>,
+    hidden: std::collections::HashMap<u64, Vec<pcb::Layer>>,
+}
+
+impl LayerViews {
+    /// Turn `layers` (already `board`'s) to the board on the canvas: as it was left, or as it opens.
+    fn open(&mut self, layers: &mut [Layer], left: Vec<pcb::Layer>, board: &pcb::Board) {
+        if self.board == Some(board.id.0) {
+            return;
+        }
+        if let Some(old) = self.board.replace(board.id.0) {
+            self.hidden.insert(old, left);
+        }
+        let own = || board.options.as_ref().map(|o| o.hidden_layers.clone()).unwrap_or_default();
+        hide_layers(layers, &self.hidden.remove(&board.id.0).unwrap_or_else(own));
+    }
+}
+
 pub struct Shell {
     session: Session,
     docs: Vec<Doc>,
@@ -313,6 +339,7 @@ pub struct Shell {
     rats: board_open::Rats,
     stale_pours: stale_pours::StalePours,
     board_open: board_open::BoardOpen,
+    layer_views: LayerViews,
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
@@ -424,6 +451,7 @@ impl Shell {
             rats: None,
             stale_pours: Default::default(),
             board_open: Default::default(),
+            layer_views: Default::default(),
             drc: None,
             check_reports: vec![],
             pn: Default::default(),
@@ -540,6 +568,7 @@ impl Shell {
         self.replace_forget();
         self.sheet_cache = Default::default();
         self.board_cache = Default::default();
+        self.layer_views = Default::default();
         self.tiles.forget();
         self.board_pick_cache = Default::default();
         (self.cross.netlist, self.cross.drawn) = (None, None);
@@ -1065,7 +1094,9 @@ impl Shell {
                         return board_open::notice(ui, rect, &board.name);
                     }
                     if ready == Some(true) {
+                        let left = self.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect();
                         sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
+                        self.layer_views.open(&mut self.layers, left, board);
                     }
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
                     // A net under the pointer while one is being picked only dims the others, so they can still be found.
@@ -1571,5 +1602,26 @@ mod sheet_cache_tests {
         assert!(!shell.sheet_cache.update(42, &project, 0, None));
         shell.replace_project_session(coppercraft_engine::session());
         assert!(shell.sheet_cache.update(42, &project, 0, None));
+    }
+
+    /// A board opens without the layers it hides, and comes back as it was left (#849).
+    #[test]
+    fn each_board_opens_with_its_own_layers() {
+        let board = |id: u64, hidden: &[pcb::Layer]| pcb::Board { id: coppercraft_model::Id(id), options: Some(pcb::BoardOptions { hidden_layers: hidden.to_vec(), ..Default::default() }), ..Default::default() };
+        let (a, b) = (board(1, &[pcb::Layer::TopPaste]), board(2, &[]));
+        let mut layers = default_layers();
+        let mut views = LayerViews::default();
+        let hidden = |layers: &[Layer]| -> Vec<pcb::Layer> { layers.iter().filter(|l| !l.visible).map(|l| l.id).collect() };
+        views.open(&mut layers, vec![], &a);
+        assert_eq!(hidden(&layers), [pcb::Layer::TopPaste]);
+        // Shown again by hand: an edit to the board leaves it so.
+        hide_layers(&mut layers, &[pcb::Layer::KeepOut]);
+        let left = hidden(&layers);
+        views.open(&mut layers, left.clone(), &a);
+        assert_eq!(hidden(&layers), left);
+        views.open(&mut layers, left.clone(), &b);
+        assert_eq!(hidden(&layers), []);
+        views.open(&mut layers, vec![], &a);
+        assert_eq!(hidden(&layers), left);
     }
 }

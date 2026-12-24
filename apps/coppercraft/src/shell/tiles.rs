@@ -242,8 +242,12 @@ impl Shell {
                 let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown) else {
                     return board_open::notice(ui, rect, &board.name);
                 };
-                if rebuilt || layers.is_empty() {
+                let first = layers.is_empty();
+                if rebuilt || first {
                     sync_layers(layers, layer, view::board_layers(board, &cache.used_layers()), board.stack.copper_count());
+                }
+                if let Some(o) = board.options.as_ref().filter(|_| first) {
+                    super::hide_layers(layers, &o.hidden_layers);
                 }
                 let looks = panels::layer_looks(layers, *layer, show);
                 view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(index, self.net_hl.filter(|h| h.0 == index).map(|h| h.1)));
