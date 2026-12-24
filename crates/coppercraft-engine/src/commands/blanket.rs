@@ -71,7 +71,7 @@ cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a das
         Ok(out)
     });
 
-cmd!(BLANKET_NETS, "sch.blanket.nets", "Blanket Nets", "What a blanket covers, without changing anything: `sheet` and the `id` of the blanket, or of a directive on its edge. Returns the `blanket` id, the `nets` it covers, and what it gives them: the net `class`, the `differential_pairs` (each with its positive and negative net) and the `impedance`. A net is covered when one of its pins, wire corners or ends, labels, ports or power ports is inside the outline; what only touches the outline is not.", edits: false,
+cmd!(BLANKET_NETS, "sch.blanket.nets", "Blanket Nets", "What a blanket covers, without changing anything: `sheet` and the `id` of the blanket, or of a directive on its edge. Returns the `blanket` id, the `nets` it covers, and what it gives them: the net `class`, the `differential_pairs` (each with its positive and negative net) and the `impedance`. A net is covered when one of its pins, wire corners or ends, labels, ports or power ports is inside the outline; what only touches the outline is not.", edits: false, effect: Reads,
     example: json!({"sheet": 0, "id": 1}),
     run: |s, v| {
         #[derive(Deserialize)]
