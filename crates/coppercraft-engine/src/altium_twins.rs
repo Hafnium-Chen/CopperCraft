@@ -93,9 +93,17 @@ pub fn find(ours: &Project, base: &Project, theirs: &Project, ids: &mut HashMap<
         for (a, b) in board_objects(x, &nx, &mine).iter().zip(&board_objects(y, &ny, &new)) {
             match_up(a, b, false, ids);
         }
-        let own: HashMap<u64, &Shared<pcb::Component>> = x.components.iter().filter(|c| mine(c.id)).map(|c| (c.id.0, c)).collect();
+        let by_id = |b: &Board| b.components.iter().map(|c| (c.id.0, c.clone())).collect::<HashMap<_, _>>();
+        let (own, was) = (by_id(x), base.boards.iter().flat_map(|b| by_id(b)).collect::<HashMap<_, _>>());
         for c in &y.components {
             if let Some(d) = ids.get(&c.id.0).and_then(|i| own.get(i)) {
+                // A part of the base has new objects when both have the same other footprint.
+                if let Some(b) = was.get(&d.id.0) {
+                    if !d.footprint.items.iter().any(|i| mine(i.id)) || !same_footprint(d, c) || same_footprint(b, c) {
+                        continue;
+                    }
+                    c.footprint.items.iter().for_each(|i| { ids.remove(&i.id.0); });
+                }
                 let of = |c: &pcb::Component| c.footprint.items.iter().map(|i| Obj { id: i.id, key: None, same: hash(&pcb_object(&i.kind)), kind: pcb_object(&i.kind) }).collect::<Vec<_>>();
                 match_up(&of(d), &of(c), true, ids);
             }
@@ -137,6 +145,21 @@ fn bare(i: &pcb::Item) -> pcb::Item {
         (p.fill, p.poured) = Default::default();
     }
     i
+}
+
+/// Whether the footprints of two parts have the same objects, whatever their ids and nets.
+fn same_footprint(a: &pcb::Component, b: &pcb::Component) -> bool {
+    let plain = |c: &pcb::Component| {
+        let one = |i: &pcb::Item| {
+            let mut i = pcb::Item { id: Id(0), ..bare(i) };
+            i.each_net(|n| *n = None);
+            (pcb_object(&i.kind), json(&i))
+        };
+        let mut v: Vec<_> = c.footprint.items.iter().map(|i| one(i)).collect();
+        v.sort_by_key(|(kind, _)| *kind);
+        json(&v)
+    };
+    near(&plain(a), &plain(b))
 }
 
 /// Whether `b`, from Altium's files, is the part `a`. A board file there has no parameters.

@@ -1,0 +1,361 @@
+//! Design variants in the .PrjPcb: a `[ProjectVariantN]` section each, with a line for each part
+//! that is not fitted or has another part in its place, and a line for each parameter it changes.
+//! Only the lines of parts that changed are touched, so what Altium keeps beside them stays.
+
+use coppercraft_connect::channels;
+use coppercraft_connect::variants::{Index, Target};
+use coppercraft_model::impedance::profile_guid;
+use coppercraft_model::sch::{Kind, Sheet};
+use coppercraft_model::{Project, Shared, StoredVariant, Variant, designator_key};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What a variant does to one part.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Part {
+    designator: String,
+    off: bool,
+    /// Name and value, the alternate part's (`LibReference`) not among them.
+    params: Vec<(String, String)>,
+    alternate: String,
+}
+
+/// A variant by part: the id path of each part it says something about, or its designator when it
+/// has no path.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Built {
+    name: String,
+    parts: BTreeMap<String, Part>,
+}
+
+/// `project` with the parts as `sheets`, read from the original again, call them, and those that
+/// were deleted since back in their place: the design that the original's variants are about.
+pub fn original(project: &Project, sheets: &[Shared<Sheet>]) -> Project {
+    let mut p = project.clone();
+    // The name now and the name then of each drawn part, by its id.
+    let mut names: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for old in sheets {
+        let Some(at) = p.sheets.iter().position(|s| s.file.eq_ignore_ascii_case(&old.file)) else { continue };
+        for was in &old.items {
+            let Kind::Component(w) = &was.kind else { continue };
+            let twin = p.sheets[at].items.iter().position(|i| i.origin.is_some() && i.origin == was.origin && matches!(i.kind, Kind::Component(_)));
+            let mut item = twin.map_or_else(|| (**was).clone(), |k| (*p.sheets[at].items[k]).clone());
+            match (&mut item.kind, twin) {
+                (Kind::Component(c), Some(k)) if c.designator != w.designator => {
+                    names.insert(item.id.0.to_string(), (c.designator.clone(), w.designator.clone()));
+                    c.designator.clone_from(&w.designator);
+                    p.sheets[at].items[k] = item.into();
+                }
+                (_, None) => {
+                    item.id = p.new_id();
+                    p.sheets[at].items.push(item.into());
+                }
+                _ => {}
+            }
+        }
+    }
+    for c in p.boards.iter_mut().flat_map(|b| &mut b.components) {
+        // `R1_A` is R1 in channel A. A board that was not updated since has the old name still.
+        let old = names.get(c.part.rsplit('/').next().unwrap_or_default()).and_then(|(now, was)| {
+            let rest = c.designator.strip_prefix(now.as_str()).filter(|r| !r.starts_with(|d: char| d.is_ascii_digit()))?;
+            Some(format!("{was}{rest}"))
+        });
+        if let Some(old) = old {
+            c.designator = old;
+        }
+    }
+    p
+}
+
+/// The variants `of` as they apply to the parts of `project`. `path` finds the Altium id path of
+/// a part by its key and the unique id it has on the board.
+pub fn build(project: &Project, of: &[StoredVariant], path: impl Fn(&str, &str) -> Option<String>) -> Vec<Built> {
+    let design = channels::parts(project);
+    let index = Index::new(&design);
+    // An alternate part that a variant fits has the variant's name after its path.
+    let id = |t: &Target, own: &str| path(t.key, own.split('@').next().unwrap_or_default()).unwrap_or_else(|| t.name.to_string());
+    of.iter()
+        .map(|v| {
+            let mut out = Built { name: v.name.clone(), parts: BTreeMap::new() };
+            let mut add = |seen: &Variant, t: Target, id: String| {
+                let name = t.name;
+                let mut p = Part { designator: name.into(), off: seen.not_fitted.iter().any(|d| d == name), ..Default::default() };
+                for (_, q) in seen.overrides.iter().filter(|(d, _)| d == name) {
+                    if q.name == "LibReference" { p.alternate.clone_from(&q.value) } else { p.params.push((q.name.clone(), q.value.clone())) }
+                }
+                p.params.sort();
+                if p.off || !p.params.is_empty() || !p.alternate.is_empty() {
+                    // Two parts of a repeated sheet can share a path: the second goes by its name.
+                    let id = if out.parts.get(&id).is_some_and(|q| q.designator != p.designator) { t.name.to_string() } else { id };
+                    out.parts.entry(id).or_insert(p);
+                }
+            };
+            // A part in several channels is a board part for each, with a name and a path of its own.
+            let mut placed = BTreeSet::new();
+            for b in &project.boards {
+                let seen = index.view(project, v, Some(b));
+                for c in &b.components {
+                    placed.insert(index.part_of(&c.part).to_string());
+                    let t = Target { name: &c.designator, key: &c.part, id: Some(c.id) };
+                    add(&seen, t, id(&t, &c.unique_id));
+                }
+            }
+            let seen = index.view(project, v, None);
+            for (name, key) in index.parts().filter(|(_, k)| !placed.contains(*k)) {
+                let t = Target { name, key, id: None };
+                add(&seen, t, id(&t, ""));
+            }
+            out
+        })
+        .collect()
+}
+
+/// The fields of a line, `Designator=R1|Kind=1`.
+fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    line.split('|').filter_map(|f| f.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
+}
+
+/// `line` with field `name` set to `value`, every other field kept.
+fn with(line: &str, name: &str, value: &str) -> String {
+    let set = |f: &str| f.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case(name)).then(|| format!("{name}={value}"));
+    let mut out: Vec<String> = line.split('|').map(|f| set(f).unwrap_or_else(|| f.to_string())).collect();
+    if field(line, name).is_none() {
+        out.push(format!("{name}={value}"));
+    }
+    out.join("|")
+}
+
+/// The number of a key such as `Variation12`.
+fn number(key: &str, prefix: &str) -> Option<usize> {
+    key.strip_prefix(prefix)?.parse().ok()
+}
+
+/// A variant's section, its lines by what they are for.
+#[derive(Default)]
+struct Section {
+    /// Every line that is not one of the others, and where the parts and the parameters go.
+    head: Vec<String>,
+    parts: Vec<Line>,
+    params: Vec<Line>,
+}
+
+/// A line about a part.
+#[derive(Default)]
+struct Line {
+    text: String,
+    /// The designator beside a parameter's line.
+    of: Option<String>,
+    /// It says what it should now: a part that takes the name of another must not find that one's.
+    done: bool,
+}
+
+impl Section {
+    fn read(lines: &[String]) -> Section {
+        let mut s = Section::default();
+        let mut of: BTreeMap<usize, String> = BTreeMap::new();
+        let mut params = vec![];
+        for l in lines {
+            let (key, value) = l.split_once('=').unwrap_or((l, ""));
+            if let Some(n) = number(key, "ParamDesignator") {
+                of.insert(n, value.into());
+            } else if let Some(n) = number(key, "ParamVariation") {
+                params.push((n, value.to_string()));
+            } else if number(key, "Variation").is_some() {
+                s.parts.push(Line { text: value.into(), ..Line::default() });
+            } else {
+                s.head.push(l.clone());
+            }
+        }
+        s.params = params.into_iter().map(|(n, text)| Line { text, of: of.remove(&n), done: false }).collect();
+        s
+    }
+
+    fn new(name: &str) -> Section {
+        let id = profile_guid(&format!("variant {name}"));
+        Section { head: vec![format!("UniqueID={}", id.trim_matches(['{', '}'])), format!("Description={name}"), "AllowFabrication=0".into(), "ParameterCount=0".into(), "VariationCount=0".into(), "ParamVariationCount=0".into(), String::new()], ..Default::default() }
+    }
+
+    fn lines(self) -> Vec<String> {
+        let parts = || std::iter::once(format!("VariationCount={}", self.parts.len())).chain(self.parts.iter().enumerate().map(|(k, l)| format!("Variation{}={}", k + 1, l.text)));
+        let params = || std::iter::once(format!("ParamVariationCount={}", self.params.len())).chain(self.params.iter().enumerate().flat_map(|(k, l)| std::iter::once(format!("ParamVariation{}={}", k + 1, l.text)).chain(l.of.iter().map(move |d| format!("ParamDesignator{}={d}", k + 1)))));
+        let mut out: Vec<String> = vec![];
+        let (mut parts_done, mut params_done) = (false, false);
+        for l in &self.head {
+            match l.split('=').next() {
+                Some("VariationCount") => (parts_done, _) = (true, out.extend(parts())),
+                Some("ParamVariationCount") => (params_done, _) = (true, out.extend(params())),
+                _ => out.push(l.clone()),
+            }
+        }
+        // A section without the counts gets them before the empty line it ends in.
+        let end = out.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
+        let mut more = vec![];
+        if !parts_done {
+            more.extend(parts());
+        }
+        if !params_done {
+            more.extend(params());
+        }
+        out.splice(end..end, more);
+        out
+    }
+
+    /// Make the lines of the part `id` say what `now` does with it. `was` is what they said.
+    fn part(&mut self, id: &str, was: Option<&Part>, now: Option<&Part>) {
+        let none = Part::default();
+        let (was, new) = (was.unwrap_or(&none), now.unwrap_or(&none));
+        let old = if was.designator.is_empty() { &new.designator } else { &was.designator };
+        let is = |l: &str| field(l, "UniqueId").filter(|u| !u.is_empty()).map_or(field(l, "Designator") == Some(old.as_str()), |u| u == id || !id.starts_with('\\') && field(l, "Designator") == Some(old.as_str()));
+        let name = if new.designator.is_empty() { old } else { &new.designator };
+        let at = self.parts.iter().position(|l| !l.done && is(&l.text));
+        // Altium writes a space where there is no alternate part.
+        let (kind, alternate) = if new.off { ("1", " ") } else if new.alternate.is_empty() { ("0", " ") } else { ("2", new.alternate.as_str()) };
+        if (was.off, &was.alternate) != (new.off, &new.alternate) {
+            match at {
+                Some(at) if kind == "0" => drop(self.parts.remove(at)),
+                Some(at) => (self.parts[at].text, self.parts[at].done) = (with(&with(&with(&self.parts[at].text, "Designator", name), "Kind", kind), "AlternatePart", alternate), true),
+                None if kind == "0" => {}
+                None => self.parts.push(Line { text: format!("Designator={name}|UniqueId={}|Kind={kind}|AlternatePart={alternate}", if id.starts_with('\\') { id } else { "" }), of: None, done: true }),
+            }
+        } else if let Some(at) = at && was.designator != new.designator {
+            (self.parts[at].text, self.parts[at].done) = (with(&self.parts[at].text, "Designator", name), true);
+        }
+        let of = |l: &Line| !l.done && l.of.as_deref().or(field(&l.text, "Designator")) == Some(old.as_str());
+        self.params.retain(|l| !of(l) || field(&l.text, "ParameterName").is_some_and(|n| new.params.iter().any(|(q, _)| q == n)));
+        let there = self.params.len();
+        for (n, v) in &new.params {
+            match self.params[..there].iter().position(|l| of(l) && field(&l.text, "ParameterName") == Some(n)) {
+                Some(i) => self.params[i].text = with(&self.params[i].text, "VariantValue", v),
+                None => self.params.push(Line { text: format!("ParameterName={n}|VariantValue={v}"), of: Some(name.clone()), done: true }),
+            }
+        }
+        for l in self.params.iter_mut().filter(|l| of(l)) {
+            if l.of.is_some() { l.of = Some(name.clone()) } else { l.text = with(&l.text, "Designator", name) }
+            l.done = true;
+        }
+    }
+}
+
+/// `file` with its variants `was` turned into `now`, and what could not be written. Variants are
+/// matched by name, and one that is left over on both sides and does the same was renamed.
+pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>) {
+    if was == now {
+        return (file.to_vec(), vec![]);
+    }
+    let mut from: Vec<Option<usize>> = now.iter().map(|n| was.iter().position(|w| w.name == n.name)).collect();
+    for (k, n) in now.iter().enumerate() {
+        if from[k].is_none() {
+            from[k] = (0..was.len()).find(|w| !from.contains(&Some(*w)) && !n.parts.is_empty() && was[*w].parts == n.parts);
+        }
+    }
+    let mut left = vec![];
+    // An older file is not UTF-8: each byte stands for itself there and back.
+    let utf8 = std::str::from_utf8(file);
+    let text = utf8.map_or_else(|_| file.iter().map(|b| char::from(*b)).collect(), str::to_string);
+    let eol = if text.contains('\n') && !text.contains("\r\n") { "\n" } else { "\r\n" };
+    // The sections of the variants, and the rest of the file with the place they were in.
+    let (mut sections, mut rest, mut place, mut inside): (Vec<Vec<String>>, Vec<&str>, _, _) = (vec![], vec![], None, false);
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\r', '\n']);
+        if line.starts_with('[') {
+            inside = line.strip_prefix("[ProjectVariant").and_then(|l| l.strip_suffix(']')).is_some_and(|n| n.parse::<usize>().is_ok());
+            if inside {
+                place.get_or_insert(rest.len());
+                sections.push(vec![]);
+                continue;
+            }
+        }
+        match sections.last_mut().filter(|_| inside) {
+            Some(s) => s.push(line.to_string()),
+            None => rest.push(raw),
+        }
+    }
+    let mut new = String::new();
+    for (k, (n, from)) in now.iter().zip(&from).enumerate() {
+        let old = from.and_then(|w| Some((&was[w], sections.get(w)?)));
+        let lines = match old {
+            Some((w, lines)) if w == n => lines.clone(),
+            _ => {
+                let mut s = old.map_or_else(|| Section::new(&n.name), |(_, l)| Section::read(l));
+                let none = BTreeMap::new();
+                let before = old.map_or(&none, |(w, _)| &w.parts);
+                // New lines go in by designator, once the parts that the file has a line for are done.
+                let place = |id: &String| (!before.contains_key(id), before.get(id).or_else(|| n.parts.get(id)).map(|p| designator_key(&p.designator)));
+                let mut ids: Vec<&String> = before.keys().chain(n.parts.keys().filter(|id| !before.contains_key(*id))).collect();
+                ids.sort_by_cached_key(|id| place(id));
+                for id in ids {
+                    let (w, mut p) = (before.get(id), n.parts.get(id).cloned());
+                    if w == p.as_ref() {
+                        continue;
+                    }
+                    if let Some(p) = &mut p {
+                        // Those are what the lines are made of.
+                        let bad = |s: &str| s.contains(['|', '\r', '\n']);
+                        let odd: Vec<String> = p.params.iter().filter(|(a, b)| bad(a) || bad(b) || a.contains('=')).map(|(a, _)| a.clone()).collect();
+                        if p.off && !p.alternate.is_empty() {
+                            left.push(format!("the alternate part of {} in variant {} (it is not fitted there)", p.designator, n.name));
+                        }
+                        if !odd.is_empty() {
+                            left.push(format!("{} of {} in variant {}", odd.join(", "), p.designator, n.name));
+                            p.params.retain(|(a, _)| !odd.contains(a));
+                        }
+                    }
+                    s.part(id, w, p.as_ref());
+                }
+                for l in &mut s.head {
+                    if l.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("Description")) {
+                        *l = format!("Description={}", n.name);
+                    }
+                }
+                s.lines()
+            }
+        };
+        new.push_str(&format!("[ProjectVariant{}]{eol}", k + 1));
+        for l in &lines {
+            new.push_str(l);
+            new.push_str(eol);
+        }
+        if lines.last().is_none_or(|l| !l.is_empty()) {
+            new.push_str(eol);
+        }
+    }
+    let renamed: Vec<(&str, &str)> = now.iter().zip(&from).filter_map(|(n, w)| Some((was[(*w)?].name.as_str(), n.name.as_str()))).filter(|(a, b)| a != b).collect();
+    // The outputs that are made of a variant name it.
+    let named = |raw: &str| -> Option<String> {
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let (key, value) = line.split_once('=')?;
+        let is = key == "CurrentVariant" || number(key, "OutputVariantName").is_some();
+        let (_, to) = renamed.iter().find(|(a, _)| is && *a == value)?;
+        Some(format!("{key}={to}{}", &raw[line.len()..]))
+    };
+    let place = place.unwrap_or(rest.len());
+    let part = |lines: &[&str]| lines.iter().map(|l| named(l).unwrap_or_else(|| l.to_string())).collect::<String>();
+    let mut out = part(&rest[..place]);
+    if place == rest.len() && !new.is_empty() && !out.is_empty() {
+        out.push_str(if out.ends_with('\n') { eol } else { "\r\n\r\n" });
+    }
+    out.push_str(&new);
+    out.push_str(&part(&rest[place..]));
+    // Altium marks a project file with letters outside ASCII as UTF-8.
+    if file.is_ascii() && !out.is_ascii() {
+        out.insert(0, '\u{feff}');
+    }
+    let bytes = match utf8 {
+        Ok(_) => out.into_bytes(),
+        Err(_) => out.chars().flat_map(|c| u8::try_from(c).map_or_else(|_| c.to_string().into_bytes(), |b| vec![b])).collect(),
+    };
+    (bytes, left)
+}
+
+/// What to say of the variants that were written: what a line cannot hold, and new alternate parts.
+pub fn warnings(file: &str, was: &[Built], now: &[Built], left: &[String]) -> Vec<String> {
+    let had = |v: &str, id: &str, alt: &str| was.iter().any(|w| w.name == v && w.parts.get(id).is_some_and(|p| p.alternate == alt));
+    let new: Vec<String> = now.iter().flat_map(|v| v.parts.iter().filter(|(id, p)| !p.off && !p.alternate.is_empty() && !had(&v.name, id, &p.alternate)).map(|(_, p)| format!("{} in {} ({})", p.designator, v.name, p.alternate))).collect();
+    let mut out = vec![];
+    if !left.is_empty() {
+        out.push(format!("{file}: {} not written, as a variant's line in the .PrjPcb cannot hold it: set it in Altium under Project > Variants", left.join(", ")));
+    }
+    if !new.is_empty() {
+        out.push(format!("{file}: the alternate part of {} is written by its name only: check under Project > Variants that Altium finds it in its libraries, and choose it there if not", new.join(", ")));
+    }
+    out
+}
