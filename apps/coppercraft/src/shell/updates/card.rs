@@ -6,7 +6,6 @@ use super::super::{Shell, recovery::After};
 use super::{Kind, UPGRADE, View, amount};
 use coppercraft_update::State;
 use egui::{Align, Layout, Rect, RichText, vec2};
-use solidcraft_ui_kit as kit;
 use std::time::{Duration, Instant};
 
 const WIDTH: f32 = 330.0;
@@ -195,7 +194,7 @@ fn draw(ctx: &egui::Context, area: Rect, card: &Card, version: &str) -> Option<A
             ui.set_width(WIDTH - 2.0 * MARGIN - 2.0);
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
-                ui.add(egui::Label::new(RichText::new(title(card)).font(kit::type_face::semibold(t.font_label)).color(t.text)).selectable(false));
+                ui.add(egui::Label::new(RichText::new(title(card)).font(super::super::eco::view::bold(ui, t.font_label)).color(t.text)).selectable(false));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let cross = egui::Button::new(RichText::new("\u{d7}").size(18.0).color(t.text_dim)).frame(false);
                     if ui.add(cross).on_hover_text("Close").clicked() {

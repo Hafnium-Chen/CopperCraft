@@ -144,6 +144,7 @@ const AREA: Rect = Rect { min: Pos2::ZERO, max: pos2(900.0, 700.0) };
 /// What a frame drew and where, what the window was told, and what was pressed under the card.
 struct Seen {
     texts: Vec<(String, Pos2)>,
+    fonts: Vec<egui::FontFamily>,
     told: Vec<ViewportCommand>,
     copied: Option<String>,
     under: bool,
@@ -158,18 +159,21 @@ fn frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<Event>) -> Seen {
         shell.recovery(ui.ctx());
     });
     out.textures_delta.clear();
-    fn walk(shape: &Shape, found: &mut Vec<(String, Pos2)>) {
+    fn walk(shape: &Shape, found: &mut Vec<(String, Pos2)>, fonts: &mut Vec<egui::FontFamily>) {
         match shape {
-            Shape::Text(t) => found.push((t.galley.job.text.clone(), t.pos + t.galley.rect.center().to_vec2())),
-            Shape::Vec(all) => all.iter().for_each(|s| walk(s, found)),
+            Shape::Text(t) => {
+                found.push((t.galley.job.text.clone(), t.pos + t.galley.rect.center().to_vec2()));
+                fonts.extend(t.galley.job.sections.iter().map(|s| s.format.font_id.family.clone()));
+            }
+            Shape::Vec(all) => all.iter().for_each(|s| walk(s, found, fonts)),
             _ => {}
         }
     }
-    let mut texts = Vec::new();
-    out.shapes.iter().for_each(|s| walk(&s.shape, &mut texts));
+    let (mut texts, mut fonts) = (Vec::new(), Vec::new());
+    out.shapes.iter().for_each(|s| walk(&s.shape, &mut texts, &mut fonts));
     let copied = out.platform_output.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(text) = c { Some(text.clone()) } else { None });
     let told = std::mem::take(&mut out.viewport_output.get_mut(&egui::ViewportId::ROOT).unwrap().commands);
-    Seen { texts, told, copied, under }
+    Seen { texts, fonts, told, copied, under }
 }
 
 fn press(ctx: &egui::Context, shell: &mut Shell, pos: Pos2) -> Seen {
@@ -220,6 +224,17 @@ fn each_card_says_and_offers_what_the_approved_picture_does() {
     for (names, says) in cases {
         let (ctx, mut shell) = open(names);
         assert_eq!(words(&frame(&ctx, &mut shell, vec![])), *says, "{names}");
+    }
+}
+
+/// At start only Home is drawn, so the panels have not yet bound the other weights of the font.
+#[test]
+fn every_text_has_a_face_before_a_panel_was_drawn() {
+    let (ctx, mut shell) = open("itself,updated,staging,beta");
+    let fonts = frame(&ctx, &mut shell, vec![]).fonts;
+    assert!(!fonts.is_empty());
+    for font in fonts {
+        assert!(ctx.fonts(|f| f.definitions().families.contains_key(&font)), "{font:?} draws only boxes");
     }
 }
 
