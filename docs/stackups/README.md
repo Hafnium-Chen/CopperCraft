@@ -1,6 +1,6 @@
 # Standard stackups
 
-`stackups.json` holds 389 stackups that 11 fabs publish, and 7 portable ones that we propose (#855). All values were read on 2026-12-24 from the fabs' own pages and PDFs. Only facts (thickness, Dk, copper) are recorded. The app does not read this file yet; the picker is drawn in [docs/mockups/stackups](../mockups/stackups/README.md).
+`stackups.json` holds 389 stackups that 11 fabs publish, and 7 portable ones that we propose (#855). All values were read on 2026-12-24 from the fabs' own pages and PDFs. Only facts (thickness, Dk, copper) are recorded. `python3 docs/stackups/pack.py` writes the compact copy the app carries, `crates/coppercraft-engine/src/stackups.txt`: run it after every change here. The picker is drawn in [docs/mockups/stackups](../mockups/stackups/README.md).
 
 ## Fabs
 
@@ -31,7 +31,7 @@ One stackup per line. Lengths are integer nanometres.
 - `portable`: our own builds, with `evidence` (the closest published stackups and the difference for each ply), `impedance` and `dk_assumed`.
 - `track_widths`: from CopperCraft's `pcb.impedance.profile`, bare copper, 0.15 mm pair gap, planes as in `track_width_basis`. They are ours, not the fab's. 214 stackups have them; the others miss a Dk.
 
-**null means the fab does not publish the value.** `notes` says so. Nothing is filled in.
+**null means the fab does not publish the value.** `notes` says so. Nothing is filled in here. `pack.py` fills a missing Dk with an assumed one and marks it with `~`; the app shows those in amber. It leaves out superseded stackups and ones with a ply of unknown thickness.
 
 ## Checks and gaps
 
@@ -43,18 +43,18 @@ One stackup per line. Lengths are integer nanometres.
 - AdvancedPCB's 0.093 and 0.125 inch builds and NextPCB's 6 and 8-layer drawings (no thicknesses) are not recorded.
 - No usable data: Eurocircuits (only in their configurator), Würth Elektronik (page refused, 403), ALLPCB and PCBPower (redirect), Sierra Circuits (articles only), MacroFab (script only). No Australian fab with a ply table was found.
 
-## The five presets we ship
+## The five presets of version 0.1
 
 | Preset | Against the JLCPCB page |
 |---|---|
 | JLC04161H-7628, JLC04161H-3313 | Every ply matches |
 | JLC06161H-2116 | Every ply matches, but the page gives no Dk for 2313 prepreg: our 4.1 is assumed. JLCPCB's own 6-layer default is a 3313 build |
-| JLC 2-layer 1.6mm | The page has no 2-layer table, so nothing confirms it |
-| Generic 4-layer 1.6mm | Has no source. "Everyday 4-layer" below can replace it |
+| JLC 2-layer 1.6mm | The page has no 2-layer table, so nothing confirms it: kept, marked "No source" |
+| Generic 4-layer 1.6mm | Has no source: kept, marked "No source". "Everyday 4-layer" below replaces it |
 
 ## Portable set
 
-Dielectrics in mm, top to bottom. Widths in mm; in brackets, the range across the matching fabs that publish a Dk. Inner widths are for L3. Every Dk is assumed.
+Dielectrics in mm, top to bottom. Widths in mm; in brackets, the range across the matching fabs that publish a Dk. Inner widths are for L3, between its two planes: L2 and L5 on 6 layers (L4 is a signal layer, and an earlier version of this table wrongly used it as a plane). Every Dk is assumed.
 
 | Name | Dielectrics | Fabs that match | Largest ply difference | Layer | 50 ohm | 90 ohm pair | 100 ohm pair | Impedance |
 |---|---|---|---|---|---|---|---|---|
@@ -62,9 +62,9 @@ Dielectrics in mm, top to bottom. Widths in mm; in brackets, the range across th
 | Everyday 4-layer | 0.2 / 1.05 / 0.2 | JLCPCB, PCBWay, OSH Park, Elecrow, NextPCB, Bay Area Circuits | 7.2 % | outer | 0.367 (0.321 to 0.420) | 0.274 (0.246 to 0.316) | 0.221 (0.199 to 0.257) | rough |
 | 4-layer for USB and Ethernet | 0.12 / 1.2 / 0.12 | JLCPCB, CircuitHub, NextPCB | 11.7 % | outer | 0.223 (0.218 to 0.223) | 0.204 (0.201 to 0.204) | 0.167 (0.165 to 0.167) | rough |
 | 6-layer, general | 0.23 / 0.3 / 0.345 / 0.3 / 0.23 | AISLER, Multi-CB, JLCPCB | 7.1 % | outer | 0.435 (0.435 to 0.474) | 0.307 (0.307 to 0.326) | 0.248 (0.248 to 0.263) | rough |
-|  |  |  |  | inner | 0.248 (0.246 to 0.281) | 0.197 (0.196 to 0.228) | 0.148 (0.147 to 0.178) |  |
+|  |  |  |  | inner | 0.333 (0.332 to 0.357) | 0.235 (0.234 to 0.260) | 0.176 (0.176 to 0.201) |  |
 | 6-layer, dense or high-speed | 0.118 / 0.46 / 0.165 / 0.46 / 0.118 | PCBWay, JLCPCB | 8.7 % | outer | 0.215 (0.213 to 0.218) | 0.198 (0.195 to 0.201) | 0.162 (0.159 to 0.165) | rough |
-|  |  |  |  | inner | 0.194 (0.173 to 0.194) | 0.159 (0.139 to 0.158) | 0.123 (0.102 to 0.123) |  |
+|  |  |  |  | inner | 0.447 (0.398 to 0.487) | 0.313 (0.271 to 0.337) | 0.240 (0.202 to 0.260) |  |
 | 8-layer | 0.14 / 0.2 / 0.255 / 0.2 / 0.255 / 0.2 / 0.14 | AISLER, Multi-CB | 0 % | outer | 0.272 (0.272 to 0.272) | 0.234 (0.234 to 0.234) | 0.192 (0.192 to 0.192) | not suitable |
 |  |  |  |  | inner | 0.168 (0.168 to 0.168) | 0.149 (0.149 to 0.149) | 0.113 (0.112 to 0.113) |  |
 | 4-layer power, 2 oz outer | 0.185 / 0.93 / 0.185 | PCBWay | 0.3 % | outer | 0.312 (0.311 to 0.311) | 0.237 (0.235 to 0.235) | 0.189 (0.188 to 0.188) | not suitable |
@@ -83,9 +83,4 @@ Give each signal layer a ground plane on the next layer, and keep the pair of ou
 
 ## Found in the app on the way
 
-To fix when the picker is built:
-
-1. Going from 4 to 6 layers with a preset renames GND and PWR to Mid-Layer 1 and 2 and makes them Signal.
-2. `solder_mask` on an impedance profile changes nothing, because stacks made from a preset or a layer count have no mask rows.
-3. The default 4-layer stack names a prepreg "Core 1" and a core "Prepreg 1".
-4. The refusal to drop layers names only the first layer in use.
+Fixed with the picker: names and planes kept when layers are added, `solder_mask` on stacks without mask rows, and a refusal that names every layer in the way. Still open: the default 4-layer stack names a prepreg "Core 1" and a core "Prepreg 1", which saved files and scripts refer to.
