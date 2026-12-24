@@ -49,6 +49,7 @@ mod wire_grips;
 mod sheet_frame;
 mod sheet_panel;
 mod prop_rows;
+mod props;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
