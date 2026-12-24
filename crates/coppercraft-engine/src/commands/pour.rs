@@ -4,7 +4,7 @@
 
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_model::{Id, pcb};
+use coppercraft_model::{Id, copper, pcb};
 use coppercraft_pour::{Connect, Settings};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
     if i >= n {
         return Err(Error::Refused(format!("layer {i} is past the bottom copper layer ({})", n - 1)));
     }
-    Ok(pcb::Layer::Copper(i as u8))
+    Ok(copper::named(&copper::layers(b), pcb::Layer::Copper(i as u8)))
 }
 
 /// Pour settings, saved with the pour; anything never set follows the board's rules
@@ -104,6 +104,15 @@ pub(super) fn touch(b: &mut pcb::Board, ids: Vec<Id>, refill: bool) -> Result<To
     let set = Settings::from_board(b);
     coppercraft_pour::repour_many(b, &ids, &set).map_err(|e| Error::Refused(format!("could not repour the pours this changes: {e}")))?;
     Ok(Touched { repoured: said, ..Default::default() })
+}
+
+/// The pours `stale` that are on the internal plane at one of the stack's places `on`. A plane is
+/// not poured in Altium: it follows its splits at once, so a command that changes one refills it.
+fn split_planes(b: &pcb::Board, stale: &[Id], on: &[pcb::Layer]) -> Vec<Id> {
+    let layers = copper::layers(b);
+    let on: Vec<_> = on.iter().map(|l| copper::named(&layers, *l)).filter(|l| matches!(l, pcb::Layer::Plane(_))).collect();
+    let split = |id: &Id| b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if on.contains(&copper::named(&layers, p.layer))));
+    stale.iter().copied().filter(split).collect()
 }
 
 /// The filled area of `p` in square millimetres, to three decimals.
@@ -206,7 +215,13 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
             None => coppercraft_pour::place(b, id),
         }
         let mut said = fill(b, id)?;
-        said["stale_pours"] = json!(coppercraft_pour::stale(b).iter().map(|i| i.0).collect::<Vec<_>>());
+        let mut stale = coppercraft_pour::stale(b);
+        let planes = split_planes(b, &stale, &[layer]);
+        if !planes.is_empty() {
+            touch(b, planes, true)?;
+            stale = coppercraft_pour::stale(b);
+        }
+        said["stale_pours"] = json!(stale.iter().map(|i| i.0).collect::<Vec<_>>());
         Ok(said)
     });
 
@@ -637,15 +652,12 @@ mod tests {
             s.run("pcb.place.via", json!({"board": 0, "net": net, "at": at, "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
         }
         let whole = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": 2, "points": [[0, 0], ["10mm", 0], ["10mm", "10mm"], [0, "10mm"]]})).unwrap();
-        // As the import stores the plane itself.
-        for i in s.project.boards[0].items.iter_mut() {
-            if let Kind::Pour(p) = &mut i.kind {
-                p.layer = Layer::Plane(1);
-            }
-        }
+        // It is on the plane as the stack names it, so the plane's tab shows it (#839).
+        assert!(s.project.boards[0].items.iter().all(|i| !matches!(&i.kind, Kind::Pour(p) if p.layer != Layer::Plane(1))));
         let split = s.run("pcb.pour.add", json!({"board": 0, "net": "VCC", "layer": 2, "points": [["5mm", 0], ["10mm", 0], ["10mm", "10mm"], ["5mm", "10mm"]]})).unwrap();
         assert!(split.get("warning").is_none(), "{split}");
-        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        // The plane is up to date around its new split, with no repour (#839).
+        assert_eq!(split["stale_pours"], json!([]), "{split}");
         let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
         assert_eq!(drc["count"], 0, "{}", drc["violations"]);
         let b = &s.project.boards[0];
