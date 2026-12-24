@@ -3,7 +3,15 @@
 use crate::pcb::nm;
 use coppercraft_altium::pcb::{self as ap, PcbDoc, Primitive};
 use coppercraft_model::expansion::Expansions;
-use coppercraft_model::pcb::{Board, Component, Expansion, Item, Kind, Layer, RuleKind, Sides, ViaMask};
+use coppercraft_model::geom::{Coord, Polygon};
+use coppercraft_model::outline::fill_ring;
+use coppercraft_model::pcb::{Board, Component, Expansion, Item, Kind, Layer, NetId, RegionKind, RuleKind, Sides, ViaMask};
+use std::collections::BTreeMap;
+
+/// Where Altium keeps the mask and paste settings of regions, fills, tracks and arcs.
+pub(crate) const OPENINGS: &str = "ExtendedPrimitiveInformation";
+/// How it says where an expansion comes from: `None`, `Rule` or `Manual`.
+const MODES: [&str; 2] = ["SOLDERMASKEXPANSIONMODE", "PASTEMASKEXPANSIONMODE"];
 
 pub(crate) fn of_via(v: &ap::Via) -> ViaMask {
     let (top, bottom) = v.tented();
@@ -68,4 +76,78 @@ pub(crate) fn keep_worked_out(d: &PcbDoc, b: &mut Board) -> Option<String> {
         set(&mut b.components[c].footprint.items[i], e);
     }
     (n > 0).then(|| format!("rules switched off in Altium ({names}) set the solder mask or paste of {n} pad(s) and via(s). Altium's fab files still use what it last worked out from them, so each now has that as its own expansion, and switching the rule on does not change it"))
+}
+
+fn records(d: &PcbDoc) -> &[ap::PropRecord] {
+    match d.streams.get(OPENINGS) {
+        Some(ap::Data::Props(r)) => &r.items,
+        _ => &[],
+    }
+}
+
+/// The primitive stream and index record `r` is about.
+fn target(r: &ap::PropRecord) -> Option<(&'static str, u32)> {
+    let of = r.get("PRIMITIVEOBJECTID")?;
+    let stream = ["Regions6", "Fills6", "Tracks6", "Arcs6"].into_iter().find(|s| crate::writeback::object_id(s).eq_ignore_ascii_case(&of))?;
+    Some((stream, r.get_i64("PRIMITIVEINDEX")?.try_into().ok()?))
+}
+
+/// An opening to add: its part, origin index, net and shape.
+type Bare = (Option<usize>, usize, Option<NetId>, Kind);
+
+/// The solder mask and paste openings Altium makes over regions and fills, as areas on those
+/// layers beside the copper: record `k` gives the mask's origin index `2k` and the paste's
+/// `2k + 1`. Also what to say of those not read.
+pub(crate) fn left_bare(d: &PcbDoc, b: &Board) -> (Vec<Bare>, Option<String>) {
+    let mode = |r: &ap::PropRecord, k: usize| r.get(MODES[k]).filter(|m| !m.eq_ignore_ascii_case("None"));
+    let open: Vec<_> = records(d).iter().enumerate().filter(|(_, r)| r.get("TYPE").as_deref() == Some("Mask") && (0..2).any(|k| mode(r, k).is_some()))
+        // A keepout is not plotted, whatever its record says.
+        .filter(|(_, r)| target(r).is_none_or(|(s, i)| !crate::keepout::flagged(d, s, i as usize))).collect();
+    if open.is_empty() {
+        return Default::default();
+    }
+    let parts = b.components.iter().enumerate().flat_map(|(c, p)| p.footprint.items.iter().map(move |i| (i, Some(c))));
+    let at: BTreeMap<(&str, u32), (&Item, Option<usize>)> = b.items.iter().map(|i| (&**i, None)).chain(parts)
+        .filter(|(i, _)| matches!(i.kind, Kind::Fill { .. } | Kind::Region { kind: RegionKind::Copper, .. }))
+        .filter_map(|(i, c)| i.origin.as_ref().map(|o| ((o.stream.as_str(), o.index), (i, c)))).collect();
+    let rules = Expansions::of(b);
+    let last = d.copper_layers().len().max(2) as u8 - 1;
+    let (mut out, mut lost) = (vec![], BTreeMap::<String, usize>::new());
+    for (n, r) in open {
+        let Some(&(item, comp)) = target(r).and_then(|t| at.get(&t)) else {
+            *lost.entry(r.get("PRIMITIVEOBJECTID").unwrap_or_default().to_lowercase()).or_default() += 1;
+            continue;
+        };
+        let (layer, shape) = match &item.kind {
+            Kind::Region { layer, polygon, .. } => (*layer, polygon.clone()),
+            Kind::Fill { layer, a, b, angle } => (*layer, Polygon::new(fill_ring(*a, *b, *angle))),
+            _ => continue,
+        };
+        let layers = match layer {
+            Layer::Copper(0) => [Layer::TopSolder, Layer::TopPaste],
+            Layer::Copper(l) if l == last => [Layer::BottomSolder, Layer::BottomPaste],
+            _ => continue,
+        };
+        let by_rule = rules.of_rules(item, comp.map(|c| &*b.components[c]));
+        for (k, by_rule) in [by_rule.mask, by_rule.paste].into_iter().enumerate() {
+            let Some(mode) = mode(r, k) else { continue };
+            let own = || r.get(["SOLDERMASKEXPANSION_MANUAL", "PASTEMASKEXPANSION_MANUAL"][k]).and_then(|v| ap::units::parse_length(&v)).map(nm);
+            let by: Coord = if mode.eq_ignore_ascii_case("Manual") { own() } else { by_rule }.unwrap_or(0);
+            out.extend(coppercraft_pour::grown(&shape, by).into_iter().map(|polygon| (comp, 2 * n + k, item.net, Kind::Region { layer: layers[k], polygon, kind: RegionKind::Copper })));
+        }
+    }
+    let what = lost.iter().map(|(k, n)| format!("{n} {k}(s)")).collect::<Vec<_>>().join(", ");
+    (out, (!what.is_empty()).then(|| format!("Altium leaves copper bare of solder mask, or puts paste on it, over {what}, which is not imported: draw those openings on the solder mask or paste layer, or check those files against Altium")))
+}
+
+/// The primitive whose opening is `i` in [`OPENINGS`].
+pub(crate) fn opens(d: &PcbDoc, i: usize) -> Option<(&'static str, usize)> {
+    target(records(d).get(i / 2)?).map(|(s, k)| (s, k as usize))
+}
+
+/// Cover opening `i` with mask again, or leave its paste out.
+pub(crate) fn close(d: &mut PcbDoc, i: usize) {
+    if let Some(ap::Data::Props(r)) = d.streams.get_mut(OPENINGS) && let Some(r) = r.items.get_mut(i / 2) {
+        r.set(MODES[i % 2], "None");
+    }
 }

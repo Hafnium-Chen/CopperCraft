@@ -704,6 +704,11 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     planes(d, &cx, &mut b, project, warnings);
     if rev >= MASK_REV {
         warnings.extend(crate::mask::keep_worked_out(d, &mut b).map(|w| format!("{file}: {w}")));
+        let (bare, lost) = crate::mask::left_bare(d, &b);
+        for (comp, i, netid, kind) in bare {
+            put(&mut b, project, comp, crate::mask::OPENINGS, i, netid, kind);
+        }
+        warnings.extend(lost.map(|w| format!("{file}: {w}")));
     }
     // Altium's stored fills are current as imported: they go stale only when something changes.
     coppercraft_pour::adopt(&mut b);

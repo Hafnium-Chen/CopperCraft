@@ -76,17 +76,7 @@ impl<'a> Expansions<'a> {
     /// one of lower priority). `None` where neither says, and for any other item.
     pub fn of_item(&self, item: &Item, part: Option<&Component>) -> Expansion {
         let mut scope = None;
-        let mut rule = |rules: &[&'a Rule]| {
-            // Most boards have one rule for every pad: no need to describe the pad for it. Asked of
-            // each kind's rules: the paste rules can name parts where the mask's do not.
-            let found = if rules.iter().all(|r| r.queries().0.is_all()) {
-                rules.first()
-            } else {
-                let scope = scope.get_or_insert_with(|| self.scope(item, part));
-                rules.iter().find(|r| r.applies(scope, None))
-            };
-            found?.length("EXPANSION").map(|l| l.0)
-        };
+        let mut rule = |rules: &[&'a Rule]| self.rule(rules, &mut scope, item, part);
         match &item.kind {
             Kind::Pad(p) => Expansion { mask: p.expansion.mask.or_else(|| rule(&self.mask)), paste: p.expansion.paste.or_else(|| rule(&self.paste)), tented: p.expansion.tented },
             // Nearly every via is covered, and then no rule needs asking.
@@ -96,10 +86,30 @@ impl<'a> Expansions<'a> {
         }
     }
 
+    /// What the rules say of any item, such as a region or fill left bare of mask.
+    pub fn of_rules(&self, item: &Item, part: Option<&Component>) -> Expansion {
+        let mut scope = None;
+        Expansion { mask: self.rule(&self.mask, &mut scope, item, part), paste: self.rule(&self.paste, &mut scope, item, part), ..Default::default() }
+    }
+
+    fn rule<'p>(&'p self, rules: &[&'a Rule], scope: &mut Option<Scope<'p>>, item: &'p Item, part: Option<&'p Component>) -> Option<Coord> {
+        // Most boards have one rule for every pad: no need to describe the pad for it. Asked of
+        // each kind's rules: the paste rules can name parts where the mask's do not.
+        let found = if rules.iter().all(|r| r.queries().0.is_all()) {
+            rules.first()
+        } else {
+            let scope = scope.get_or_insert_with(|| self.scope(item, part));
+            rules.iter().find(|r| r.applies(scope, None))
+        };
+        found?.length("EXPANSION").map(|l| l.0)
+    }
+
     fn scope<'p>(&'p self, item: &'p Item, part: Option<&'p Component>) -> Scope<'p> {
         let (kind, name, hole, own, on) = match &item.kind {
             Kind::Pad(p) => (ObjectKind::Pad, Some(p.name.as_str()), p.hole.as_ref().map(|h| h.diameter), p.net, p.layer),
             Kind::Via(v) => (ObjectKind::Via, None, Some(v.hole), None, Layer::MultiLayer),
+            Kind::Region { layer, .. } => (ObjectKind::Region, None, None, None, *layer),
+            Kind::Fill { layer, .. } => (ObjectKind::Fill, None, None, None, *layer),
             _ => (ObjectKind::Other, None, None, None, Layer::MultiLayer),
         };
         let net = own.or(item.net).and_then(|n| self.board.net_name(n));

@@ -1,11 +1,11 @@
 //! Solder mask openings as Altium has them. Hand-made files only.
 
-use coppercraft_altium::ole::Compound;
-use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, RuleRecord, build};
+use coppercraft_altium::ole::{Compound, Stream};
+use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Records, RuleRecord, build};
 use coppercraft_altium_import::{import, writeback};
 use coppercraft_model::Project;
 use coppercraft_model::geom::pt;
-use coppercraft_model::pcb::{Kind, Pad, Sides, Via, ViaMask};
+use coppercraft_model::pcb::{Kind, Layer, Pad, Sides, Via, ViaMask};
 use std::path::{Path, PathBuf};
 
 const NONE: Sides = Sides { top: false, bottom: false };
@@ -177,5 +177,73 @@ fn a_switched_off_rule_leaves_the_expansion_altium_last_worked_out() {
     let (src, _) = save(&doc, &dir);
     let p = import(&src).unwrap().project;
     assert_eq!((pads(&p)[0].expansion.mask, vias(&p)[0].mask.expansion), (None, None));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Every area on a paste or mask layer: its layer as its part sees it, its box in mil, its record.
+fn areas(p: &Project) -> Vec<(Layer, [i64; 4], u32)> {
+    let b = &p.boards[0];
+    b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items)).filter_map(|i| {
+        let Kind::Region { layer: layer @ (Layer::TopSolder | Layer::BottomSolder | Layer::TopPaste | Layer::BottomPaste), polygon, .. } = &i.kind else { return None };
+        let of = |f: fn(&coppercraft_model::geom::Point) -> i64| { let v = || polygon.outline.iter().map(f); [v().min().unwrap(), v().max().unwrap()].map(|v| (v as f64 / 25_400.0).round() as i64) };
+        let ([x1, x2], [y1, y2]) = (of(|p| p.x), of(|p| p.y));
+        Some((*layer, [x1, y1, x2, y2], i.origin.as_ref().map_or(99, |o| o.index)))
+    }).collect()
+}
+
+/// Altium opens the mask (and paste) over a region or fill from its Solder Mask Expansion
+/// setting, kept in a stream of its own.
+#[test]
+fn copper_left_bare_opens_the_mask_and_is_written_back() {
+    let dir = folder("bare");
+    let mut doc = two_layers();
+    part(&mut doc, "BOTTOM");
+    for (kind, by) in [("SolderMaskExpansion", "2mil"), ("PasteMaskExpansion", "-1mil")] {
+        doc.rules_mut().push(RuleRecord::from_pairs(&[("RULEKIND", kind), ("NAME", kind), ("ENABLED", "TRUE"), ("PRIORITY", "1"), ("SCOPE1EXPRESSION", "All"), ("SCOPE2EXPRESSION", "All"), ("EXPANSION", by)]));
+    }
+    let ring = [(0, 0), (40, 0), (40, 30), (0, 30)].map(|(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None });
+    for _ in 0..2 {
+        doc.regions_mut().push(build::region(1, &PropRecord::from_pairs(&[("V7_LAYER", "TOP"), ("KIND", "0")]), &ring, false));
+    }
+    // A keepout is no copper: Altium plots nothing of it, so there is nothing to tell.
+    let mut keepout = doc.regions()[0].clone();
+    keepout.set_keepout(true);
+    doc.regions_mut().push(keepout);
+    let mut f = build::fill();
+    f.set_x1(10_000_000); f.set_y1(10_000_000); f.set_x2(10_400_000); f.set_y2(10_300_000);
+    f.set_layer_id(32);
+    f.set_component(Some(0));
+    doc.fills_mut().push(f);
+    doc.tracks_mut().push(build::track());
+    let rec = |of: &str, k: &str, mask: &str, paste: &str| PropRecord::from_pairs(&[("PRIMITIVEINDEX", k), ("PRIMITIVEOBJECTID", of), ("TYPE", "Mask"), ("PASTEMASKEXPANSIONMODE", paste), ("SOLDERMASKEXPANSIONMODE", mask), ("SOLDERMASKEXPANSION_MANUAL", "4mil")]);
+    let recs = [rec("Region", "1", "Manual", "None"), rec("Fill", "0", "Rule", "Rule"), rec("Region", "0", "None", "None"), rec("Track", "0", "Rule", "None"), rec("Region", "2", "Manual", "None")];
+    let mut file = doc.to_compound();
+    for (name, data) in [("Header", vec![4, 0, 0, 0]), ("Data", Records { items: recs.to_vec(), tail: vec![] }.encode())] {
+        file.streams.push(Stream { path: format!("/ExtendedPrimitiveInformation/{name}"), data });
+    }
+    let doc = PcbDoc::from_compound(file);
+    let (src, original) = save(&doc, &dir);
+    let got = import(&src).unwrap();
+    let p = &got.project;
+    // The part is on the bottom: its own top.
+    assert_eq!(areas(p), [(Layer::TopSolder, [-4, -4, 44, 34], 0), (Layer::TopSolder, [-2, -32, 42, 2], 2), (Layer::TopPaste, [1, -29, 39, -1], 3)]);
+    assert!(got.warnings.iter().any(|w| w.contains("over 1 track(s), which")), "{:?}", got.warnings);
+    assert!(render(p, &src) == original, "an untouched board changed");
+
+    // An opening deleted here is closed in the file; the copper stays.
+    let mut q = p.clone();
+    q.boards[0].items.retain(|i| !matches!(i.kind, Kind::Region { layer: Layer::TopSolder, .. }));
+    let (out, again) = read(&render(&q, &src), &dir);
+    assert_eq!((areas(&again).len(), out.regions().len(), out.fills().len()), (2, 3, 1));
+
+    // Its part takes it along.
+    let mut q = p.clone();
+    q.boards[0].components[0].placement.at.x += 2_540_000;
+    assert_eq!(areas(&read(&render(&q, &src), &dir).1), areas(p));
+
+    // Written from nothing, the openings are areas on the mask and paste layers.
+    let (_, fresh) = read(&writeback::render_new(p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, &dir);
+    let boxes = |p: &Project| { let mut v: Vec<_> = areas(p).into_iter().map(|(l, b, _)| (format!("{l:?}"), b)).collect(); v.sort(); v };
+    assert_eq!(boxes(&fresh), boxes(p));
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -1367,6 +1367,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         if matches!(was.kind, Kind::Region { .. }) && it.kind == was.kind && it.net == was.net {
             continue;
         }
+        if stream == crate::mask::OPENINGS {
+            warn(report, format!("the solder mask or paste opening Altium makes over {} was changed here, which is not written back: change its Solder Mask or Paste Mask Expansion in Altium", crate::mask::opens(doc, key.1 as usize).map_or_else(String::new, |(s, k)| format!("{s} record {k}"))));
+            continue;
+        }
         if let Kind::Region { layer, polygon, kind } = &was.kind
             && stream != "Regions6"
         {
@@ -1479,7 +1483,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         let i = *i as usize;
         let owner = owner_of(doc, stream, i);
         let ok = STREAMS.contains(&stream.as_str()) && !owner.is_some_and(|c| lost.contains(&c)) && !(stream == "Texts6" && owner.is_some());
-        if ok {
+        if stream == crate::mask::OPENINGS && !owner.is_some_and(|c| lost.contains(&c)) {
+            crate::mask::close(doc, i);
+            *report.deleted.entry(stream.clone()).or_default() += 1;
+        } else if ok {
             gone.entry(stream.as_str()).or_default().push(i);
         } else if !owner.is_some_and(|c| lost.contains(&c)) {
             *stuck.entry(stream.as_str()).or_default() += 1;
@@ -1527,12 +1534,13 @@ fn owner_of(doc: &PcbDoc, stream: &str, i: usize) -> Option<u16> {
         "Fills6" => doc.fills().get(i)?.component(),
         "Texts6" => doc.texts().get(i)?.component(),
         "Regions6" => doc.regions().get(i)?.component(),
+        crate::mask::OPENINGS => crate::mask::opens(doc, i).and_then(|(s, k)| owner_of(doc, s, k)),
         _ => None,
     }
 }
 
 /// `PRIMITIVEOBJECTID` of a primitive stream in the per-primitive information streams.
-fn object_id(stream: &str) -> &'static str {
+pub(crate) fn object_id(stream: &str) -> &'static str {
     match stream {
         "Tracks6" => "Track",
         "Arcs6" => "Arc",
@@ -1707,6 +1715,10 @@ fn sync_pairs(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) 
     *doc.diff_pairs_mut() = out;
 }
 
+fn is_opening(l: Layer) -> bool {
+    matches!(l, Layer::TopSolder | Layer::BottomSolder | Layer::TopPaste | Layer::BottomPaste)
+}
+
 /// Append everything that has no Altium origin: free primitives and pours, and new components
 /// with every primitive of their footprint, each with a fresh unique id.
 /// Returns the new vias whose records could not hold their removed pads.
@@ -1716,7 +1728,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => add_pour(doc, cv, p, it.net, false, file, report),
-            Kind::Region { layer, polygon, kind: RegionKind::KeepOut } if add_region(doc, None, *layer, polygon, RegionKind::KeepOut, None, file) => *report.added.entry("Regions6".into()).or_default() += 1,
+            Kind::Region { layer, polygon, kind } if (*kind == RegionKind::KeepOut || is_opening(*layer)) && add_region(doc, None, *layer, polygon, *kind, None, file) => *report.added.entry("Regions6".into()).or_default() += 1,
             Kind::Region { .. } => regions += 1,
             _ => {
                 match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file) {
