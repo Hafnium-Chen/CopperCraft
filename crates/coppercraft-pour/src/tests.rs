@@ -786,3 +786,25 @@ fn a_net_class_change_makes_the_plane_stale() {
         assert!(stale(&b).is_empty(), "{kind:?}");
     }
 }
+
+#[test]
+fn copper_out_of_reach_of_a_box_is_left_out_and_nothing_in_the_box_changes() {
+    let square = |x: Coord, y: Coord, r: Coord| vec![pt(x - r, y - r), pt(x + r, y - r), pt(x + r, y + r), pt(x - r, y + r)];
+    let mut rings = vec![square(0, 0, mm(20.0))];
+    rings.extend((0..81).map(|i| square(mm(4.0) * (i % 9 - 4), mm(4.0) * (i / 9 - 4), mm(1.0))));
+    let plane = flat::Geo::Poly(rings);
+    let near = geo::bounds(&geo::ring(&square(mm(4.5), mm(4.5), mm(3.0)), true));
+    let (mut all, mut some) = (vec![], vec![]);
+    plane.grown(mm(0.25) as f64, 1000.0, &mut all);
+    plane.grown_near(mm(0.25) as f64, 1000.0, &near, &mut some);
+    assert!(some.len() * 5 < all.len(), "{} of {}", some.len(), all.len());
+    let in_box = |c: &[Contour]| geo::op(&vec![vec![near.contour()]], &geo::union(c), OverlayRule::Difference);
+    let holes = in_box(&all);
+    assert!(!holes.is_empty());
+    assert_eq!(holes, in_box(&some));
+    let (mut gone, far) = (vec![], flat::Geo::Cap(pt(mm(9.0), 0), pt(mm(9.0), mm(1.0)), mm(0.5) as f64));
+    far.grown_near(mm(0.25) as f64, 1000.0, &near, &mut gone);
+    assert!(gone.is_empty());
+    far.grown_near(mm(1.5) as f64, 1000.0, &near, &mut gone);
+    assert!(!gone.is_empty(), "grown this far it reaches the box");
+}
