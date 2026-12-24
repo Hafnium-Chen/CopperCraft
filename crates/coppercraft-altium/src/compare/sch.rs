@@ -120,7 +120,8 @@ fn record(table: &'static str, r: &Record, all: &[Record], fonts: &Fonts) -> Rec
     let is = |k: &str| r.get_bool(k) == Some(true);
     let owner_table = if is("OWNERINDEXADDITIONALLIST") || table == "sheet" { table } else { "sheet" };
     rec.attrs = attributes(r);
-    rec.owner = (r.get("OWNERINDEX").is_some() || is("OWNERINDEXADDITIONALLIST")).then(|| (owner_table, r.owner_index().unwrap_or(0)));
+    // A record without an owner number belongs to record 0, the sheet itself.
+    rec.owner = (rec.class != 31 && r.get("HEADER").is_none()).then(|| (owner_table, r.owner_index().unwrap_or(0)));
     for (k, v) in &mut rec.attrs {
         let Value::Text(t) = v else { continue };
         if k == "OWNERINDEX" {
@@ -139,13 +140,13 @@ fn record(table: &'static str, r: &Record, all: &[Record], fonts: &Fonts) -> Rec
     }
     let owner_kind = rec.owner.filter(|o| o.0 == table).and_then(|(_, i)| all.get(i)).and_then(|o| o.get_i64("RECORD"));
     rec.kind = match owner_kind {
-        Some(o) => format!("{}/{}", kind(o), kind(rec.class)),
-        None => kind(rec.class),
+        Some(o) if o != 31 => format!("{}/{}", kind(o), kind(rec.class)),
+        _ => kind(rec.class),
     };
     rec.uid = r.get_str("UNIQUEID");
-    let part = ["OWNERPARTID", "OWNERPARTDISPLAYMODE"].map(|k| r.get_str(k).unwrap_or_default()).join(".");
+    let part = ["OWNERPARTID", "OWNERPARTDISPLAYMODE"].map(|k| r.get_i64(k).unwrap_or(0).max(0).to_string()).join(".");
     let name = ["LIBREFERENCE", "DESIGNATOR", "NAME", "TEXT", "MODELNAME", "DESINTF", "FILENAME"].iter().filter_map(|k| r.get_str(k)).take(2).collect::<Vec<_>>().join(" ");
-    rec.name = if name.is_empty() && part == "." { name } else { format!("{name}\u{1}{part}") };
+    rec.name = if name.is_empty() && part == "0.0" { name } else { format!("{name}\u{1}{part}") };
     // Fractions are left out: ten thousandths of a unit would never pair by accident.
     let at = |k: &str| r.coord(k).map(|v| v / 10);
     rec.at = [at("LOCATION.X"), at("LOCATION.Y"), at("CORNER.X"), at("CORNER.Y")].into_iter().flatten().collect();

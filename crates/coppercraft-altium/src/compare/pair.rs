@@ -68,8 +68,10 @@ impl Pairing<'_> {
         self.pass(left, right, |r, o| (!r.at.is_empty()).then(|| (r.class, o, String::new(), r.at.clone())));
         self.near(left, right, false);
         self.pass(left, right, |r, o| (!r.name.is_empty()).then(|| (r.class, o, r.name.clone(), vec![])));
-        // What is left under one owner, if both sides have as many.
+        // What is left under one owner, if both sides have as many. The sheet and a pour own things
+        // that have nothing to do with each other.
         self.equal_counts(left, right);
+        self.nameless(left, right);
     }
 
     /// Records whose owner changed or was lost.
@@ -78,13 +80,28 @@ impl Pairing<'_> {
         let right: Vec<usize> = (0..self.b.len()).collect();
         self.by_uid(&left, &right);
         self.pass(&left, &right, |r, _| (!r.at.is_empty()).then(|| (r.class, None, r.name.clone(), r.at.clone())));
-        // Nothing to know them by: the file header, a page of settings. Their order is all there is.
+        let mut lone: BTreeMap<(i64, String), (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+        for &i in left.iter().filter(|&&i| self.free(i) && !self.a[i].at.is_empty()) {
+            lone.entry((self.a[i].class, self.a[i].name.clone())).or_default().0.push(i);
+        }
+        for &j in right.iter().filter(|&&j| !self.taken[j] && !self.b[j].at.is_empty()) {
+            lone.entry((self.b[j].class, self.b[j].name.clone())).or_default().1.push(j);
+        }
+        // The last of its class on both sides, when it moved.
+        for (l, r) in lone.into_values().filter(|(l, r)| l.len() == 1 && r.len() == 1) {
+            self.join(l[0], r[0]);
+        }
+        self.nameless(&left, &right);
+    }
+
+    /// Records with nothing to know them by, such as the sheet itself: their order is all there is.
+    fn nameless(&mut self, left: &[usize], right: &[usize]) {
         let plain = |r: &Rec| r.name.is_empty() && r.at.is_empty();
         let mut classes: BTreeMap<i64, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
-        for i in left.into_iter().filter(|&i| self.free(i) && plain(&self.a[i])) {
+        for i in left.iter().copied().filter(|&i| self.free(i) && plain(&self.a[i])) {
             classes.entry(self.a[i].class).or_default().0.push(i);
         }
-        for j in right.into_iter().filter(|&j| !self.taken[j] && plain(&self.b[j])) {
+        for j in right.iter().copied().filter(|&j| !self.taken[j] && plain(&self.b[j])) {
             classes.entry(self.b[j].class).or_default().1.push(j);
         }
         for (l, r) in classes.into_values().filter(|(l, r)| l.len() == r.len()) {
@@ -209,12 +226,13 @@ impl Pairing<'_> {
 
     fn equal_counts(&mut self, left: &[usize], right: &[usize]) {
         let mut groups: HashMap<(i64, usize), (Vec<usize>, Vec<usize>)> = HashMap::new();
-        for &i in left.iter().filter(|&&i| self.free(i)) {
+        let loose = |r: &Rec| !r.at.is_empty() && matches!(r.owner, Some(("sheet", 0) | ("Polygons6", _)));
+        for &i in left.iter().filter(|&&i| self.free(i) && !loose(&self.a[i])) {
             if let Some((_, o)) = self.owner(&self.a[i]) {
                 groups.entry((self.a[i].class, o)).or_default().0.push(i);
             }
         }
-        for &j in right.iter().filter(|&&j| !self.taken[j]) {
+        for &j in right.iter().filter(|&&j| !self.taken[j] && !loose(&self.b[j])) {
             if let Some((_, o)) = self.b[j].owner {
                 groups.entry((self.b[j].class, o)).or_default().1.push(j);
             }

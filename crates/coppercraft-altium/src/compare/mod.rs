@@ -10,7 +10,9 @@
 //! * a stream we do not parse is compared as bytes and reported as such.
 //!
 //! Numbers that point at another record (net, component, owner, font) are compared by what they
-//! point at. A difference known to mean nothing is still counted, with its reason: see [`HARMLESS`].
+//! point at. Sheet attribute names are read without regard to capitals, as Altium does: that is the
+//! only thing not counted. Any other difference known to mean nothing is still counted,
+//! with its reason: see [`HARMLESS`].
 
 mod fields;
 mod files;
@@ -33,7 +35,6 @@ pub const HARMLESS: &[(&str, &str)] = &[
     ("number form", "the same number written another way, such as 10mil and 10.0000mil"),
     ("zero left out", "Altium leaves a zero or a false out of a sheet record, so leaving it out and writing it mean the same"),
     ("plain copy", "Altium keeps a plain copy beside a %UTF8% text, and the text itself is the same"),
-    ("name case", "Altium has written sheet attribute names in capitals and in mixed case, and reads both"),
     ("compression", "the compressed bytes differ, but the contents are compared on their own"),
     ("after the end", "Altium leaves old memory in a fixed-length name after the character that ends it"),
     ("section number", "a numbered project section is known by its contents; the number only counts them"),

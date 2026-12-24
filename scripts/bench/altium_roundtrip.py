@@ -86,7 +86,7 @@ def second_opinion(name, way, project, folder, out, tools, ours):
     if bad:
         return [f"altium_monkey: {bad}"]
     lines = [f"altium_monkey took {took:.0f} s"]
-    count = lambda kind, change: sum(g["count"] for g in ours["groups"] if g["change"] == change and not g["harmless"] and g["kind"].split(" (")[0].split(",")[0] == kind)
+    count = lambda kind, change: sum(g["count"] for g in ours["groups"] if g["change"] == change and not g["harmless"] and "with arcs" not in g["kind"] and g["kind"].split(" (")[0] == kind)
     for doc in json.loads(report.read_text()).values():
         for theirs, kind in SAME_KINDS.items():
             t = doc.get("design", {}).get(theirs) if isinstance(doc, dict) else None

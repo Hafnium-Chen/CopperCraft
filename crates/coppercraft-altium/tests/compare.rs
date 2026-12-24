@@ -38,11 +38,12 @@ fn compound(streams: &[(&str, Vec<u8>)]) -> Compound {
     Compound { storages: vec![], streams: streams.iter().map(|(p, d)| Stream { path: (*p).into(), data: d.clone() }).collect() }
 }
 
-/// A sheet of records written as `KEY=VALUE|...`.
+/// A sheet of records written as `KEY=VALUE|...`, after the record of the sheet itself.
 fn sheet(records: &[&str]) -> Compound {
-    let head = format!("HEADER=made up|WEIGHT={}", records.len());
+    let head = format!("HEADER=made up|WEIGHT={}|RECORD=31|SHEETSTYLE=1", records.len() + 1);
+    let (head, page) = head.split_at(head.find("|RECORD").unwrap());
     let fields = |r: &str| r.split('|').map(|f| f.split_once('=').unwrap()).map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).collect();
-    let records = std::iter::once(head.as_str()).chain(records.iter().copied()).map(|r| Record::new_text(fields(r))).collect();
+    let records = [head, &page[1..]].into_iter().chain(records.iter().copied()).map(|r| Record::new_text(fields(r))).collect();
     compound(&[("/FileHeader", RecordStream { records, trailing: vec![] }.encode().unwrap())])
 }
 
@@ -81,7 +82,7 @@ fn only(c: &Comparison) -> Group {
 }
 
 const PART: &str = "RECORD=1|LIBREFERENCE=RES|LOCATION.X=100|LOCATION.Y=200|UNIQUEID=AAAAAAAA";
-const VALUE: &str = "RECORD=41|OWNERINDEX=0|LOCATION.X=100|LOCATION.Y=210|COLOR=128|NAME=Value|TEXT=10k|UNIQUEID=BBBBBBBB";
+const VALUE: &str = "RECORD=41|OWNERINDEX=1|LOCATION.X=100|LOCATION.Y=210|COLOR=128|NAME=Value|TEXT=10k|UNIQUEID=BBBBBBBB";
 const WIRE: &str = "RECORD=27|LINEWIDTH=1|LOCATIONCOUNT=2|X1=10|Y1=10|X2=50|Y2=10|UNIQUEID=CCCCCCCC";
 
 #[test]

@@ -50,7 +50,8 @@ impl Value {
         match self {
             Value::Text(s) => matches!(s.trim(), "" | "F" | "FALSE" | "0" | "0.000"),
             Value::Length(v) | Value::Int(v) => *v == 0,
-            Value::Ref(_, v) => v.is_none(),
+            // An owner number left out is 0, the first record of the sheet.
+            Value::Ref(_, v) => v.is_none_or(|i| i == 0),
             _ => false,
         }
     }
@@ -122,6 +123,7 @@ pub(super) fn differences<'a>(a: &'a Rec, b: &'a Rec, maps: &Maps, format: Forma
         for ((k, x), (_, y)) in a.attrs.iter().zip(&b.attrs) {
             values(k, x, y, maps, &mut out);
         }
+        excuse_plain_copies(&mut out, a, b);
         return out;
     }
     let right: HashMap<&str, &Value> = b.attrs.iter().map(|(k, v)| (k.as_ref(), v)).collect();
@@ -129,12 +131,13 @@ pub(super) fn differences<'a>(a: &'a Rec, b: &'a Rec, maps: &Maps, format: Forma
     for (k, x) in &a.attrs {
         match right.get(k.as_ref()) {
             Some(y) => values(k, x, y, maps, &mut out),
-            None => out.push(Diff { attr: k.clone(), change: Change::Missing, harmless: one_sided(k, x, &left, &right, format), a: Some(x), b: None }),
+            None => out.push(Diff { attr: unnamed(k, x), change: Change::Missing, harmless: one_sided(k, x, format), a: Some(x), b: None }),
         }
     }
     for (k, y) in b.attrs.iter().filter(|(k, _)| !left.contains_key(k.as_ref())) {
-        out.push(Diff { attr: k.clone(), change: Change::Extra, harmless: one_sided(k, y, &right, &left, format), a: None, b: Some(y) });
+        out.push(Diff { attr: unnamed(k, y), change: Change::Extra, harmless: one_sided(k, y, format), a: None, b: Some(y) });
     }
+    excuse_plain_copies(&mut out, a, b);
     out
 }
 
@@ -145,6 +148,25 @@ pub(super) const SECTION: &str = "section";
 
 /// The flag bits of a board primitive that we know.
 const FLAGS: &[(u16, &str)] = &[(0x04, "not locked"), (0x20, "tented on top"), (0x40, "tented at the bottom"), (0x200, "keepout")];
+
+/// The report's name for a run of bytes only one side has.
+fn unnamed(key: &Name, v: &Value) -> Name {
+    match (v, key.split_once('@')) {
+        (Value::Bytes(..), Some((part, at))) => format!("{part} bytes from {at}").trim_start().to_string().into(),
+        _ => key.clone(),
+    }
+}
+
+/// A plain copy that differs means nothing while the text it copies is the same.
+fn excuse_plain_copies(found: &mut [Diff], a: &Rec, b: &Rec) {
+    for d in found {
+        if let Some(k) = d.attr.strip_suffix(PLAIN)
+            && a.text(k).is_some_and(|t| b.text(k) == Some(t))
+        {
+            d.harmless = Some("plain copy");
+        }
+    }
+}
 
 /// Suffix of the attribute holding the plain copy of a `%UTF8%` text.
 pub(super) const PLAIN: &str = " (plain copy)";
@@ -158,10 +180,7 @@ pub(super) const STALE: &str = " (after its end)";
 const WRITES_ZERO: &[&str] = &["PARTIDLOCKED", "DISPLAY_UNIT", "TEXT", "DESIGNATOR", "NAME", "SWAPIDPIN", "SWAPIDPART"];
 
 /// Why an attribute that only one side has may mean nothing.
-fn one_sided(key: &str, v: &Value, has: &HashMap<&str, &Value>, lacks: &HashMap<&str, &Value>, format: Format) -> Option<&'static str> {
-    if let Some(k) = key.strip_suffix(PLAIN) {
-        return (has.get(k).is_some() && has.get(k) == lacks.get(k)).then_some("plain copy");
-    }
+fn one_sided(key: &str, v: &Value, format: Format) -> Option<&'static str> {
     if key.ends_with(PACKED) {
         return Some("compression");
     }
@@ -181,6 +200,8 @@ fn values<'a>(key: &Name, x: &'a Value, y: &'a Value, maps: &Maps, out: &mut Vec
                 }
                 (Change::Changed, Some("record number"))
             }
+            // A number past the end of the table names nothing, but it is the same number.
+            (Some(i), Some(j)) if i == j && maps.get(*t).is_none_or(|m| *i >= m.len()) => return,
             _ => changed,
         },
         (Value::Named(i, s), Value::Named(j, t)) if s == t => {
@@ -220,6 +241,7 @@ fn values<'a>(key: &Name, x: &'a Value, y: &'a Value, maps: &Maps, out: &mut Vec
         }
         (Value::Length(p), Value::Length(q)) if p.abs_diff(*q) == 1 => (Change::Rounded, None),
         (Value::Points(p), Value::Points(q)) if p != q && p.len() == q.len() && p.iter().zip(q).all(|(m, n)| (m.0 - n.0).abs() <= 1.0 && (m.1 - n.1).abs() <= 1.0) => (Change::Rounded, None),
+        (Value::Text(p), Value::Text(q)) if p != q && key.ends_with("_FRAC") && one_apart(p, q) => (Change::Rounded, None),
         (Value::Text(p), Value::Text(q)) if p != q => texts(p, q),
         _ if x == y => return,
         _ => changed,
@@ -232,6 +254,10 @@ fn values<'a>(key: &Name, x: &'a Value, y: &'a Value, maps: &Maps, out: &mut Vec
         harmless
     };
     add(key.clone(), change, harmless);
+}
+
+fn one_apart(p: &str, q: &str) -> bool {
+    matches!((p.trim().parse::<i64>(), q.trim().parse::<i64>()), (Ok(p), Ok(q)) if p.abs_diff(q) == 1)
 }
 
 /// Two texts that differ: the same number, one unit apart, or simply changed.

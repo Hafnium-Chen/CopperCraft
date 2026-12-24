@@ -18,8 +18,9 @@ pub(super) enum Kind {
     Flags,
     /// A number of a record in this table, `0xFFFF` for none.
     Index(&'static str),
-    /// One value per layer.
+    /// One code or flag each.
     Bytes(usize),
+    /// One length per layer.
     Lengths(usize),
     /// UTF-16 text up to a zero, with old memory after it.
     Wide(usize),
@@ -58,7 +59,7 @@ pub(super) const TRACK: &[Field] = &[
     (29, Length, "width"),
     (33, Word, "piece of the pour"),
     (35, Length, "solder mask expansion"),
-    (41, Long, "layer (V7)"),
+    (41, Long, "full layer number"),
     (45, Byte, "keepout restrictions"),
 ];
 
@@ -71,7 +72,7 @@ pub(super) const ARC: &[Field] = &[
     (41, Length, "width"),
     (45, Word, "piece of the pour"),
     (47, Length, "solder mask expansion"),
-    (52, Long, "layer (V7)"),
+    (52, Long, "full layer number"),
     (56, Byte, "keepout restrictions"),
 ];
 
@@ -81,7 +82,7 @@ pub(super) const FILL: &[Field] = &[
     (21, Length, "x2"),
     (25, Length, "y2"),
     (29, Real, "rotation"),
-    (42, Long, "layer (V7)"),
+    (42, Long, "full layer number"),
     (46, Byte, "keepout restrictions"),
 ];
 
@@ -136,7 +137,7 @@ pub(super) const PAD: &[Field] = &[
     (101, Byte, "paste mask expansion mode"),
     (102, Byte, "solder mask expansion mode"),
     (106, Long, "user union"),
-    (114, Long, "layer (V7)"),
+    (114, Long, "full layer number"),
     (120, Byte, "separate bottom solder mask"),
     (121, Length, "bottom solder mask expansion"),
 ];
@@ -179,7 +180,7 @@ pub(super) const TEXT: &[Field] = &[
     (145, Length, "barcode margin x"),
     (149, Length, "barcode margin y"),
     (153, Length, "barcode bar width"),
-    (226, Long, "layer (V7)"),
+    (226, Long, "full layer number"),
     (230, Byte, "is a frame"),
 ];
 
@@ -201,7 +202,7 @@ pub(super) fn read(rec: &mut Rec, part: &str, b: &[u8], tables: &[&[Field]]) {
             Real => Value::Real(rd_f64(b, at)),
             Flags => Value::Bits(rd_u16(b, at)),
             Index(t) => Value::Ref(t, idx(rd_u16(b, at)).map(usize::from)),
-            Bytes(n) => Value::List(b[at..at + n].iter().map(|&v| v.into()).collect()),
+            Bytes(n) => Value::Text(format!("{:?}", &b[at..at + n])),
             Lengths(n) => Value::List((0..n).map(|i| rd_i32(b, at + 4 * i).into()).collect()),
             Wide(n) => {
                 let units: Vec<u16> = (0..n / 2).map(|i| rd_u16(b, at + 2 * i)).collect();

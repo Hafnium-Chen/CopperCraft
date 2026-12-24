@@ -1,6 +1,7 @@
 //! What a comparison found, grouped by record kind and attribute, as text and JSON.
 
 use super::pair::pair;
+use super::pcb::COUNTS;
 use super::record::{Format, Maps, differences};
 use super::{files::Side, reason};
 use serde_json::{Value as Json, json};
@@ -120,6 +121,9 @@ impl Comparison {
             let tally = self.kinds.entry(x.kind.clone()).or_default();
             tally.before += 1;
             let Some(j) = *j else {
+                if t == COUNTS {
+                    continue; // The stream it counts is reported as missing.
+                }
                 self.add(&x.kind, "", Change::MissingRecord, None, 1, || example(x.label(), String::new(), String::new()));
                 continue;
             };
@@ -140,6 +144,9 @@ impl Comparison {
         }
         for y in right.iter().zip(used).filter(|(_, u)| !u).map(|(y, _)| y) {
             self.kinds.entry(y.kind.clone()).or_default().after += 1;
+            if t == COUNTS {
+                continue;
+            }
             self.add(&y.kind, "", Change::ExtraRecord, None, 1, || example(y.label(), String::new(), String::new()));
         }
         if moved > 0 {
@@ -157,9 +164,10 @@ impl Comparison {
             if !self.unparsed.contains(&kind) {
                 self.unparsed.push(kind.clone());
             }
+            let tally = self.kinds.entry(kind.clone()).or_default();
+            tally.before += 1;
             if let Some((_, y)) = b.raw.iter().find(|r| r.0 == *path) {
-                let tally = self.kinds.entry(kind.clone()).or_default();
-                (tally.before, tally.after) = (tally.before + 1, tally.after + 1);
+                tally.after += 1;
                 if x == y {
                     tally.same += 1;
                     continue;
@@ -171,6 +179,10 @@ impl Comparison {
         }
         for (have, lack, change) in [(a, b, Change::MissingRecord), (b, a, Change::ExtraRecord)] {
             for (path, holds) in have.streams.iter().filter(|s| !lack.streams.contains_key(s.0)) {
+                // A storage is lost once, not once for its count and once for its records.
+                if path.strip_suffix("/Header").is_some_and(|s| have.streams.contains_key(&format!("{s}/Data")) && !lack.streams.contains_key(&format!("{s}/Data"))) {
+                    continue;
+                }
                 let harmless = (*holds == 0).then_some("empty stream");
                 self.add(&format!("Stream {}", general(path)), "", change, harmless, 1, || example(format!("{holds} bytes"), String::new()));
             }
@@ -184,7 +196,7 @@ impl Comparison {
             .iter()
             .map(|((kind, attr, change, harmless), (count, examples))| Group { kind: kind.clone(), attr: attr.clone(), change: *change, harmless: *harmless, count: *count, examples: examples.clone() })
             .collect();
-        out.sort_by(|a, b| b.count.cmp(&a.count));
+        out.sort_by_key(|g| std::cmp::Reverse(g.count));
         out
     }
 
@@ -268,7 +280,7 @@ fn general(attr: &str) -> String {
             out.push_str("{#}");
         } else if c[i].is_ascii_digit() {
             let end = c[i..].iter().position(|c| !c.is_ascii_digit()).map_or(c.len(), |n| i + n);
-            let version = i > 0 && matches!(c[i - 1], 'V' | 'v') && c.get(end) == Some(&'_') || c.get(end) == Some(&'D') && matches!(c[i], '2' | '3') && end == i + 1;
+            let version = i > 0 && matches!(c[i - 1], 'V' | 'v') && c.get(end) == Some(&'_') || c.get(end) == Some(&'D') && c.get(end + 1) != Some(&'I') && matches!(c[i], '2' | '3') && end == i + 1;
             let storage = attr.starts_with('/') && end < c.len();
             if version || storage {
                 out.extend(&c[i..end]);
@@ -288,7 +300,7 @@ fn general(attr: &str) -> String {
 mod tests {
     #[test]
     fn running_numbers_count_together() {
-        for (name, group) in [("X12", "X#"), ("V7_LAYER3NAME", "V7_LAYER#NAME"), ("byte 44", "byte 44"), ("2DCONFIG1", "2DCONFIG#"), ("A{1-2}B", "A{#}B"), ("/Tracks6/Data", "/Tracks6/Data")] {
+        for (name, group) in [("X12", "X#"), ("V7_LAYER3NAME", "V7_LAYER#NAME"), ("byte 44", "byte 44"), ("2DCONFIG1", "2DCONFIG#"), ("LAYER2DIELCONST", "LAYER#DIELCONST"), ("MODEL.2D.X", "MODEL.2D.X"), ("A{1-2}B", "A{#}B"), ("/Tracks6/Data", "/Tracks6/Data")] {
             assert_eq!(super::general(name), group);
         }
     }

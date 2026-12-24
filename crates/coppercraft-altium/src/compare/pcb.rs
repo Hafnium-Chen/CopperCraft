@@ -14,6 +14,9 @@ use std::collections::{HashMap, HashSet};
 /// Record streams with a name here pair in this order, owners first; the rest follow.
 const ORDER: &[&str] = &["Nets6", "Components6", "Polygons6", "Classes6", "Rules6", "Board6"];
 
+/// The table of the counts in `Header` streams.
+pub(super) const COUNTS: &str = "record counts";
+
 /// Streams of binary primitives, and whether their outlines are shape based.
 const PRIMITIVES: &[(&str, bool)] = &[
     ("Tracks6", false),
@@ -101,7 +104,7 @@ fn counts(side: &mut Side, headers: Vec<(String, usize)>, wide: usize) {
             r
         })
         .collect();
-    side.tables.push(("record counts", recs));
+    side.tables.push((COUNTS, recs));
 }
 
 fn attach_models(side: &mut Side, c: &Compound) {
@@ -323,7 +326,7 @@ fn outline(rec: &mut Rec, b: &[u8], shaped: bool) {
         rec.put("outline", Value::Points(v.iter().map(|v| (v.x.into(), v.y.into())).collect()));
         rec.put("outline arc centres", Value::Points(v.iter().map(|v| (v.cx.into(), v.cy.into())).collect()));
         rec.put("outline arc radii", Value::List(v.iter().map(|v| v.radius.into()).collect()));
-        rec.put("outline arcs on or off", Value::List(v.iter().map(|v| 2 * i64::from(v.is_round)).collect()));
+        rec.put("outline arcs on or off", Value::Text(v.iter().map(|v| if v.is_round { '1' } else { '0' }).collect()));
         rec.put("outline arc angles", Value::List(v.iter().flat_map(|v| [v.start_angle, v.end_angle]).map(|a| (a * 1e6).round() as i64).collect()));
     } else {
         rec.put("outline", Value::Points(view.vertices(false).iter().map(|v| (v.x, v.y)).collect()));
