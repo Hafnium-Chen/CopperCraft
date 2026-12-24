@@ -297,6 +297,7 @@ mod tests {
             assert!(link.keep(&store).unwrap());
             link
         };
+        std::fs::remove_dir_all(&store).unwrap();
         let first = new(0);
         (1..KEPT + 3).for_each(|i| drop(new(i)));
         assert_eq!(count(), KEPT + 3);
