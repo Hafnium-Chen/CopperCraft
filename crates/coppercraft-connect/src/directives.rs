@@ -126,4 +126,38 @@ mod tests {
         assert_eq!(on(0, 29 * MIL / 10), (None, true, true), "Altium leaves one 2.9 mil off");
         assert_eq!(on(29 * MIL / 10, 0), (None, false, false), "a label that far off names nothing");
     }
+
+    /// LimeSDR-USB 1v4 puts its DDR2 data and address nets in classes with a directive on each bus.
+    #[test]
+    fn a_directive_on_a_bus_gives_its_parameters_to_every_net_in_the_bus() {
+        let build = |bus: &str, tip_y: i64| {
+            let mut s = sheet(vec![Kind::Bus { points: vec![pt(0, 0), pt(0, 3000 * MIL), pt(1000 * MIL, 3000 * MIL)], style: Default::default() }]);
+            let mut push = |kind| s.items.push(Item { id: Id(s.items.len() as u64 + 1), origin: None, style: Default::default(), kind }.into());
+            let label = |x, y, text: &str| Kind::NetLabel(coppercraft_model::sch::Label { at: pt(x, y), text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() });
+            // Three resistors on nets D0, D1 and D9; only the first two are in the bus.
+            for (i, net) in ["D0", "D1", "D9"].into_iter().enumerate() {
+                let y = 500 * MIL * (i as i64 + 1);
+                let part = coppercraft_parts::Library::default().get("RES-0603").unwrap().clone();
+                let hot = part.symbol.pins[0].hot();
+                push(Kind::Component(Component { designator: format!("R{}", i + 1), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(600 * MIL - hot.x, y - hot.y), rotation: 0.0, mirror: false }, symbol: part.symbol, lib_ref: part.id, description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() }));
+                push(Kind::Wire { points: vec![pt(100 * MIL, y), pt(600 * MIL, y)], style: Default::default() });
+                push(Kind::BusEntry { a: pt(100 * MIL, y), b: pt(0, y - 100 * MIL) });
+                push(label(200 * MIL, y, net));
+            }
+            // The name is on the far leg of the bus.
+            push(label(500 * MIL, 3000 * MIL, bus));
+            push(Kind::ParameterSet(ParameterSet { at: pt(0, tip_y), angle: 0.0, name: String::new(), params: vec![Param { name: "ClassName".into(), value: "DQ".into() }], ..Default::default() }));
+            let mut p = Project::new("T");
+            p.sheets.push(s.into());
+            crate::netlist(&p)
+        };
+        let in_class = |n: &crate::Netlist| n.params.iter().filter(|(_, p)| coppercraft_model::param(p, "ClassName") == Some("DQ")).map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        let n = build("D[0..2]", 2500 * MIL);
+        assert_eq!((in_class(&n), n.warnings.len()), (vec!["D0".to_string(), "D1".into()], 0), "{:?}", n.warnings);
+        assert_eq!(in_class(&build("D[2..0]", 2500 * MIL)).len(), 2, "written high to low");
+        // A bus with no range names no nets, and a tip off the bus is on nothing.
+        for n in [build("DATA", 2500 * MIL), build("D[0..2]", 3500 * MIL)] {
+            assert_eq!((in_class(&n).len(), n.warnings.len()), (0, 1), "{:?}", n.warnings);
+        }
+    }
 }

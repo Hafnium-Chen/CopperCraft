@@ -71,6 +71,10 @@ pub struct Netlist {
     /// The net each parameter set directive's tip is on, by (compiled sheet, item id).
     #[serde(skip)]
     pub directives: BTreeMap<(usize, coppercraft_model::Id), String>,
+    /// The nets each parameter set directive on a bus applies to: those its range names (D0 to D7 of
+    /// `D[0..7]`). None when the bus has no range, or no pins on its nets.
+    #[serde(skip)]
+    pub bus_directives: BTreeMap<(usize, coppercraft_model::Id), Vec<String>>,
     /// The drawn sheet of each compiled one: a sheet used by several channels is compiled once for
     /// each. The first channel keeps the drawn sheet's index, so `items` finds it directly.
     #[serde(skip)]
@@ -326,6 +330,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut pset_items: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
     // Parameter sets whose tip sits on a blanket edge belong to the blanket, not to a net.
     let mut on_blanket: HashSet<usize> = HashSet::new();
+    let mut bus_sets: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new(); // the net labels of the bus each is on
     let scope = effective_scope(project);
     let local_labels = scope != NetScope::Global;
     let global_ports = matches!(scope, NetScope::Flat | NetScope::Global);
@@ -536,6 +541,16 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             meeting.at(p).for_each(|m| uf.join(n, m));
         }
         directives::join_near_wires(&tips, &points, &wires, |n, m| uf.join(n, m));
+        // Directives on a bus: every range name on the same bus says which nets it holds.
+        let bus_at = |p: Point| buses.near(p).into_iter().find(|&(_, a, b)| reaches(p, a, b)).map(|s| s.0);
+        let sets: Vec<(usize, usize)> = tips.iter().filter(|(n, _)| !label_nodes.contains_key(n) && !on_blanket.contains(n)).filter_map(|&(n, p)| Some((n, uf.find(bus_at(p)?)))).collect();
+        bus_sets.extend(sets.iter().map(|s| (s.0, BTreeSet::new())));
+        for (n, _, name, _) in names.iter().filter(|x| !sets.is_empty() && x.3 == si && bus_range(&x.2).is_some()) {
+            let on: Vec<usize> = points.iter().filter(|p| p.0 == *n).filter_map(|p| bus_at(p.1)).map(|b| uf.find(b)).collect();
+            for (set, _) in sets.iter().filter(|s| on.contains(&s.1)) {
+                bus_sets.entry(*set).or_default().extend(expand(name).iter().map(|m| label_key(si, m)));
+            }
+        }
         // A label on bare sheet, or only on another label or a parameter set, names nothing here.
         let notes: HashSet<usize> = psets.iter().map(|p| p.0).collect();
         let mut others: HashMap<Point, bool> = HashMap::new();
@@ -733,13 +748,29 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let port_groups = port_nodes.iter().map(|&(si, id, n)| ((si, id), uf.find(n))).collect();
     let items = item_nodes.into_iter().chain(port_nodes).filter_map(|(si, id, n)| Some(((si, id), root_name.get(&uf.find(n))?.clone()))).collect();
     let mut params: BTreeMap<String, Vec<coppercraft_model::Param>> = BTreeMap::new();
+    let mut bus_nets: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (n, labels) in bus_sets {
+        if !root_name.contains_key(&uf.find(n)) {
+            let nets: BTreeSet<String> = labels.into_iter().filter_map(|l| root_name.get(&uf.find(*global.get(&(Strength::Label, l))?)).cloned()).collect();
+            bus_nets.insert(n, nets.into_iter().collect());
+        }
+    }
+    // A net's own directives come before those of its bus, so they win.
+    psets.sort_by_key(|(n, _)| bus_nets.contains_key(n));
     for (n, ps) in psets {
         match root_name.get(&uf.find(n)) {
             Some(name) => params.entry(name.clone()).or_default().extend(ps),
             None if on_blanket.contains(&n) => {}
+            None if bus_nets.get(&n).is_some_and(|b| !b.is_empty()) => {
+                // A pair by name is two nets, so only `DifferentialPair=True` (by the _P and _N of each net) fits a bus.
+                let named = !coppercraft_model::param(&ps, "DifferentialPair").unwrap_or("True").eq_ignore_ascii_case("true");
+                let ps: Vec<_> = ps.into_iter().filter(|p| !named || !["DifferentialPair", "Polarity"].iter().any(|x| p.name.eq_ignore_ascii_case(x))).collect();
+                bus_nets[&n].iter().for_each(|net| params.entry(net.clone()).or_default().extend(ps.iter().cloned()));
+            }
             None => warnings.push(format!("a parameter set ({}) touches no net; put its tip on a wire", ps.iter().map(|p| format!("{}={}", p.name, p.value)).collect::<Vec<_>>().join(", "))),
         }
     }
+    let bus_directives = pset_items.iter().filter_map(|(si, id, n)| Some(((*si, *id), bus_nets.get(n)?.clone()))).collect();
     let directives = pset_items.into_iter().filter_map(|(si, id, n)| Some(((si, id), root_name.get(&uf.find(n))?.clone()))).collect();
     if project.sheets.len() > design.instances.iter().map(|i| i.sheet + 1).max().unwrap_or(0) {
         // Each channel says the same of its own copy of the sheet.
@@ -755,7 +786,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             }
         }
     }
-    Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names() }
+    Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names() }
 }
 
 /// The member of `bus` that channel `ch` of a Repeat takes. Channel 3 takes member 3; when the bus

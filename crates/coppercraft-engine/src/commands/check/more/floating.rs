@@ -54,8 +54,12 @@ fn directive(c: &Ctx, v: &View, item: &sch::Item, set: &sch::ParameterSet, out: 
         report(out, "net_parameter_no_value", spot, format!("{on} gives {} no value", x.name), format!("delete the directive (edit.delete) and place it again with a value for {} (sch.place.directives.parameter_set)", x.name));
     }
     let on_net = c.netlist.directives.contains_key(&(v.si, item.id));
-    if !on_net && !crate::commands::blanket::on_blanket_edge(c.drawing, v.si, set.at) {
-        report(out, "floating_directive", spot, format!("{on} touches no net, so its parameters go nowhere"), "move its tip onto a wire that reaches a pin, or onto a blanket's edge (edit.move), or delete it (edit.delete)");
+    if let Some(nets) = c.netlist.bus_directives.get(&(v.si, item.id)) {
+        if nets.is_empty() {
+            report(out, "floating_directive", spot, format!("{on} is on a bus that names no nets, so its parameters go nowhere"), "give the bus a net label with a range, such as D[0..7], for the nets it holds (sch.place.net_label)");
+        }
+    } else if !on_net && !crate::commands::blanket::on_blanket_edge(c.drawing, v.si, set.at) {
+        report(out, "floating_directive", spot, format!("{on} touches no net, so its parameters go nowhere"), "move its tip onto a wire that reaches a pin, a bus or a blanket's edge (edit.move), or delete it (edit.delete)");
     }
 }
 
@@ -63,7 +67,8 @@ fn directive(c: &Ctx, v: &View, item: &sch::Item, set: &sch::ParameterSet, out: 
 /// checked as a differential pair.
 pub(super) fn parameters(c: &Ctx, out: &mut Vec<ErcViolation>) {
     let mut first: BTreeMap<(&str, String), (&str, sch::ParamType, Spot)> = BTreeMap::new();
-    let mut said = HashSet::new();
+    // Two directives on one bus say it once, not for every net.
+    let (mut said, mut told) = (HashSet::new(), HashSet::new());
     for d in directives(c) {
         for x in d.set.params.iter().filter(|x| !x.name.trim().is_empty() && !x.value.trim().is_empty()) {
             let key = (d.net, x.name.trim().to_lowercase());
@@ -76,12 +81,13 @@ pub(super) fn parameters(c: &Ctx, out: &mut Vec<ErcViolation>) {
                     first.insert(key, (x.value.trim(), kind, d.spot));
                 }
                 Some((_, was, other)) if *was != kind => {
+                    if !told.insert((key.1, d.spot.id, other.id)) { continue }
                     report(out, "parameter_type_conflict", d.spot, format!("net {}: {} is of type {was:?} in one directive and {kind:?} in another", d.net, x.name), format!("give {} one type and value on the net: sch.tools.set_net_parameter {{\"net\": \"{}\", \"name\": \"{}\", \"value\": ..., \"type\": \"{was:?}\"}}", x.name, d.net, x.name));
                     if let Some(v) = out.last_mut() {
                         v.items.push(other.item());
                     }
                 }
-                Some((value, _, other)) if *value != x.value.trim() && said.insert(key.clone()) => {
+                Some((value, _, other)) if *value != x.value.trim() && said.insert(key.clone()) && told.insert((key.1, d.spot.id, other.id)) => {
                     report(out, "parameter_value_conflict", d.spot, format!("net {}: one directive sets {} to {value} and another to {}", d.net, x.name, x.value.trim()), format!("give {} one value on the net: delete one of the two directives (edit.delete)", x.name));
                     if let Some(v) = out.last_mut() {
                         v.items.push(other.item());

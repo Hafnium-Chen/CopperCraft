@@ -110,6 +110,49 @@ fn a_parameter_set_puts_its_net_in_a_class() {
 }
 
 #[test]
+fn a_parameter_set_on_a_bus_puts_every_net_of_the_bus_in_a_class() {
+    let mut s = coppercraft_engine::session();
+    s.run("project.new", json!({"name": "T"})).unwrap();
+    s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+    for (i, net) in ["D0", "D1", "D2", "SLOW"].iter().enumerate() {
+        let y = 1000 + 500 * i;
+        for (x, r) in [(1300, 2 * i + 1), (2000, 2 * i + 2)] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), format!("{y}mil")], "designator": format!("R{r}")})).unwrap();
+        }
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", format!("{y}mil")], ["1800mil", format!("{y}mil")]]})).unwrap();
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1500mil", format!("{y}mil")], "text": net})).unwrap();
+    }
+    s.run("sch.place.bus", json!({"sheet": 0, "points": [["4000mil", "1000mil"], ["4000mil", "3000mil"]]})).unwrap();
+    let set = |s: &mut Session, y: &str, params: Value| s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": ["4000mil", y], "params": params})).unwrap();
+    let r = set(&mut s, "2000mil", json!({"ClassName": "DATA"}));
+    assert!(r["warning"].as_str().unwrap().contains("D[0..7]"), "a bus with no range name: {r}");
+    let floating = |s: &mut Session| -> Vec<String> {
+        s.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| ["floating_directive", "parameter_value_conflict"].contains(&v["kind"].as_str().unwrap())).map(|v| v["message"].as_str().unwrap().to_string()).collect()
+    };
+    let said = floating(&mut s);
+    assert!(said.len() == 1 && said[0].contains("a bus that names no nets"), "{said:?}");
+
+    s.run("sch.place.net_label", json!({"sheet": 0, "at": ["4000mil", "1200mil"], "text": "D[0..2]"})).unwrap();
+    assert!(floating(&mut s).is_empty());
+    let r = set(&mut s, "2200mil", json!({"MaxCurrent": "1"}));
+    assert_eq!(r["nets"], json!(["D0", "D1", "D2"]), "{r}");
+    // A second value for all three nets is one mistake, not three.
+    s.run("sch.erc.set_level", json!({"kind": "parameter_value_conflict", "level": "Warning"})).unwrap();
+    set(&mut s, "2400mil", json!({"MaxCurrent": "2"}));
+    assert_eq!(floating(&mut s).len(), 1);
+    // A net's own directive wins over its bus's, and changing it leaves the bus alone.
+    s.run("sch.tools.set_net_parameter", json!({"net": "D1", "name": "MaxCurrent", "value": "5"})).unwrap();
+    let nl = coppercraft_connect::netlist(&s.project);
+    let current = |n: &str| coppercraft_model::param(&nl.params[n], "MaxCurrent").map(str::to_string);
+    assert_eq!((current("D0").as_deref(), current("D1").as_deref()), (Some("1"), Some("5")));
+
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    let class = s.project.boards[0].classes.iter().find(|c| c.name == "DATA").expect("a DATA class");
+    assert_eq!(class.nets, ["D0", "D1", "D2"]);
+}
+
+#[test]
 fn a_compile_mask_leaves_its_parts_out() {
     let mut s = led();
     let before = coppercraft_connect::netlist(&s.project);

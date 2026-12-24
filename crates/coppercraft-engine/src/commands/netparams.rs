@@ -74,6 +74,11 @@ fn values_of(project: &Project, netlist: &Netlist, net: &str) -> Vec<NetValue> {
             out.push(NetValue { name: q.name.clone(), value: q.value.clone(), source: format!("{label} on {}", sheet_name(si)), fixed: shared.then(|| ON_EDGE.to_string()) });
         }
     }
+    for (&(si, id), nets) in netlist.bus_directives.iter().filter(|(_, nets)| nets.iter().any(|n| n == net)) {
+        let Some((si, p)) = netlist.drawn.get(si).and_then(|&si| Some((si, set_of(project, si, id)?))) else { continue };
+        let why = format!("its directive is on a bus, so it applies to {} net{}; select the directive to change it", nets.len(), if nets.len() == 1 { "" } else { "s" });
+        out.extend(p.params.iter().map(|q| NetValue { name: q.name.clone(), value: q.value.clone(), source: format!("Bus directive on {}", sheet_name(si)), fixed: Some(why.clone()) }));
+    }
     for (si, sheet) in project.sheets.iter().enumerate() {
         for item in &sheet.items {
             let sch::Kind::Blanket(bl) = &item.kind else { continue };

@@ -198,7 +198,7 @@ cmd!(GRAPHIC, "sch.place.drawing_tools.graphic", "Image", "Place a picture on a 
         Ok(out)
     });
 
-cmd!(PARAMETER_SET, "sch.place.directives.parameter_set", "Parameter Set", "Give a net parameters: place the directive with its tip `at` a point on a wire of that net. `params` is an object of name and value; `ClassName` puts the net in that PCB net class on the next Update PCB (so class rules apply to it). `types` gives a parameter a type by name, as in {\"MaxCurrent\": \"Float\"}: String (the default), Boolean, Integer or Float. `name` is a label shown on the flag. The result names the net it landed on.", edits: true,
+cmd!(PARAMETER_SET, "sch.place.directives.parameter_set", "Parameter Set", "Give a net parameters: place the directive with its tip `at` a point on a wire of that net. `params` is an object of name and value; `ClassName` puts the net in that PCB net class on the next Update PCB (so class rules apply to it). `types` gives a parameter a type by name, as in {\"MaxCurrent\": \"Float\"}: String (the default), Boolean, Integer or Float. `name` is a label shown on the flag. On a bus it applies to every net in the bus's range (D0 to D7 of D[0..7]). The result names the net it landed on, or the `nets` of the bus.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "1000mil"], "params": {"ClassName": "Power"}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -222,6 +222,12 @@ cmd!(PARAMETER_SET, "sch.place.directives.parameter_set", "Parameter Set", "Give
         match on {
             Some(n) => out["net"] = json!(n),
             None if super::blanket::on_blanket_edge(&s.project, a.sheet, a.at.pt()) => out["blanket"] = json!(true),
+            None if let Some(nets) = netlist.bus_directives.get(&(a.sheet, id)) => {
+                out["nets"] = json!(nets);
+                if nets.is_empty() {
+                    out["warning"] = json!("its bus names no nets yet; give the bus a net label with a range, such as D[0..7]");
+                }
+            }
             None => out["warning"] = json!("its tip touches no net yet; move it (edit.move) so the tip sits on a wire"),
         }
         Ok(out)

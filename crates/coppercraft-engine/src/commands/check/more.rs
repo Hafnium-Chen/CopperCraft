@@ -163,15 +163,16 @@ pub(super) struct Directive<'a> {
     pub net: &'a str,
 }
 
-/// Every directive on a net, in sheet order.
+/// Every directive on a net, in sheet order; one on a bus once for each of its nets.
 fn directives<'a>(c: &'a Ctx) -> Vec<Directive<'a>> {
     let mut out = vec![];
     for (si, sheet) in c.drawing.sheets.iter().enumerate() {
         for item in &sheet.items {
             if let sch::Kind::ParameterSet(set) = &item.kind
-                && let Some(net) = c.netlist.directives.get(&(si, item.id))
             {
-                out.push(Directive { spot: Spot { sheet: si, id: item.id.0, at: set.at }, set, net });
+                let (at, spot) = ((si, item.id), Spot { sheet: si, id: item.id.0, at: set.at });
+                let nets = c.netlist.directives.get(&at).into_iter().chain(c.netlist.bus_directives.get(&at).into_iter().flatten());
+                out.extend(nets.map(|net| Directive { spot, set, net }));
             }
         }
     }
