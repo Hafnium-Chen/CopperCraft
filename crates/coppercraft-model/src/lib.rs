@@ -12,6 +12,7 @@ pub mod file;
 pub mod frame;
 pub mod impedance;
 pub mod outline;
+pub mod pairs;
 pub mod panel;
 pub mod params;
 pub mod part_text;

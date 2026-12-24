@@ -38,7 +38,7 @@ fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
 }
 
 /// Pour settings, saved with the pour; anything never set follows the board's rules
-/// (Clearance, PolygonConnect).
+/// (Clearance, PolygonConnect). `clearance` can only widen what the Clearance rules ask.
 #[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 struct SettingsArg {
@@ -147,7 +147,7 @@ fn outline(points: Vec<P>) -> Result<Vec<coppercraft_model::geom::Point>> {
     Ok(points.into_iter().map(P::pt).collect())
 }
 
-cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". Returns the filled area and the number of separate copper islands.", edits: true,
+cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". Returns the filled area and the number of separate copper islands.", edits: true,
     example: json!({"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]], "settings": {"clearance": "0.3mm", "connect": "relief", "spoke_width": "0.3mm", "remove_islands": true}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -365,7 +365,8 @@ pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercr
             continue;
         }
         // Clearances reach past the copper itself.
-        let area = area.inflate(coppercraft_model::geom::mm(2.0));
+        let reach = coppercraft_model::rules::Clearances::of(&b.rules).reach().max(coppercraft_model::geom::mm(2.0));
+        let area = area.inflate(reach);
         let set = coppercraft_pour::Settings::from_board(b);
         // The poured pours the edit comes near and, as a new fill is new copper, the later ones beside those.
         let stack = coppercraft_model::copper::layers(b);
@@ -374,7 +375,7 @@ pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercr
             let Some(pcb::Kind::Pour(p)) = b.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { continue };
             let on = p.outline.iter().copied().collect::<Rect>();
             let pos = coppercraft_model::copper::position(&stack, p.layer);
-            let beside = || near.iter().any(|(_, layer, r)| *layer == pos && r.inflate(coppercraft_model::geom::mm(2.0)).intersects(&on));
+            let beside = || near.iter().any(|(_, layer, r)| *layer == pos && r.inflate(reach).intersects(&on));
             if !p.fill.is_empty() && (on.intersects(&area) || beside()) {
                 near.push((id, pos, on));
             }
@@ -503,6 +504,21 @@ mod tests {
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["3mm", "7mm"], ["5mm", "7mm"]], "width": "0.3mm", "net": "VIN"})).unwrap();
         assert_eq!(coppercraft_pour::fills_poured() - before, 2);
         assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
+    }
+
+    /// A scoped rule can keep a net's copper far from the pour, which then follows edits as far off.
+    #[test]
+    fn with_follow_pours_an_edit_refills_a_pour_a_wide_scoped_gap_away() {
+        let mut s = led();
+        s.follow_pours = true;
+        s.run("rules.set", json!({"board": 0, "name": "HV", "kind": "Clearance", "priority": 1, "scope1": "InNet('VIN')", "scope2": "All", "values": {"GAP": "5mm"}})).unwrap();
+        s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["10mm", 0], ["10mm", "15mm"], [0, "15mm"]], "settings": {"remove_islands": false}})).unwrap();
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["14mm", "5mm"], ["14mm", "10mm"]], "width": "0.3mm", "net": "VIN"})).unwrap();
+        let b = &s.project.boards[0];
+        assert!(coppercraft_pour::stale(b).is_empty());
+        let at = coppercraft_model::geom::pt(coppercraft_model::geom::mm(9.5), coppercraft_model::geom::mm(7.5));
+        assert!(!b.items.iter().any(|i| matches!(&i.kind, coppercraft_model::pcb::Kind::Pour(p) if p.fill.iter().any(|f| f.contains(at)))));
     }
 
     /// pcb.drc compares the hashes stored on the pours and never pours: a part moved under a

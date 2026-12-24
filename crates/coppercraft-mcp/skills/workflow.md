@@ -93,7 +93,9 @@ A project imported by an older version keeps the pin's own name: import it again
    limit (Clearance `GAP`, Width `MINLIMIT` or `MAXLIMIT`), and a key the kind does not have is refused with the
    list of those it has.
    `rules.import` / `rules.export` read and write Altium `.RUL` and native `.ccrules` files. DRC messages name
-   the rule that failed, e.g. `Clearance (Power) 0.3mm: ...`.
+   the rule that failed, e.g. `Clearance (Power) 0.3mm: ...`. Pours keep the same gaps: to hold a ground pour off
+   controlled impedance traces, run `rules.set {"name": "PourOffPairs", "kind": "Clearance", "scope1": "InPolygon", "scope2": "InAnyDifferentialPair and (IsTrack or IsArc)", "values": {"GAP": "0.5mm"}}`
+   (a new scoped rule wins over the board-wide one), then repour. A pour's own `settings.clearance` only widens the rules' gap.
    Net classes group nets for such rules: `pcb.class.set {"board": 0, "name": "Power", "nets": ["GND", "VCC"]}`
    (after Update PCB, so the nets exist; `add`, `remove` and `rename` change one; `pcb.class.delete` drops it).
    Component classes group parts the same way: `pcb.component_class.set {"board": 0, "name": "Power", "components": ["U1", "C1"]}`

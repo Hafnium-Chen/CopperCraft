@@ -108,7 +108,7 @@ impl Ctx<'_> {
                     let e = expansions.of_pad(item, comp).mask.unwrap_or(MASK_EXPANSION);
                     let size = p.size + pt(2 * e, 2 * e);
                     let Some(g) = pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, size) else { return };
-                    let info = cx.info(item, xf, comp);
+                    let info = cx.info(item, comp);
                     for s in sides {
                         out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own });
                     }
@@ -133,7 +133,7 @@ impl Ctx<'_> {
             };
             // Mask shapes drawn by hand are each their own opening.
             let group = if matches!(layer, Layer::TopSolder | Layer::BottomSolder) { own } else { group };
-            let info = cx.info(item, xf, comp);
+            let info = cx.info(item, comp);
             list[s].extend(geos.into_iter().map(|geo| Shape { geo, key: key.clone(), info: info.clone(), group }));
         };
         // Free strokes are group 0, so a box drawn from four lines is one object.
@@ -273,7 +273,7 @@ impl Ctx<'_> {
                 _ => return,
             };
             let group = holes.len();
-            holes.push(Shape { geo, key, info: cx.info(item, xf, comp), group });
+            holes.push(Shape { geo, key, info: cx.info(item, comp), group });
             spans.push(span);
         };
         for item in &board.items {

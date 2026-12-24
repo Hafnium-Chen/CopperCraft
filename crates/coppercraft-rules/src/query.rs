@@ -109,6 +109,11 @@ pub trait ObjectInfo {
     fn flag(&self, _function: &str) -> Option<bool> {
         None
     }
+    /// Whether this object cannot answer `e`, one function or comparison: what it says then is a
+    /// guess (see [`Query::known`]).
+    fn unknown(&self, _e: &Expr) -> bool {
+        false
+    }
 }
 
 /// Built-in functions.
@@ -147,6 +152,8 @@ pub enum Func {
     OnBottomLayer,
     OnMultiLayer,
     OnSignal,
+    OnMid,
+    OnOutside,
 }
 
 impl Func {
@@ -160,7 +167,7 @@ impl Func {
             "onlayer" | "layer" => Func::OnLayer,
             "ispad" | "pad" => Func::IsPad,
             "isvia" | "via" => Func::IsVia,
-            "istrack" | "track" => Func::IsTrack,
+            "istrack" | "iswire" | "track" => Func::IsTrack,
             "isarc" | "arc" => Func::IsArc,
             "isfill" | "fill" => Func::IsFill,
             "istext" | "text" => Func::IsText,
@@ -168,10 +175,10 @@ impl Func {
             "isregion" | "region" => Func::IsRegion,
             "iscomponent" => Func::IsComponent,
             "iscomponentbody" => Func::IsComponentBody,
-            "issmdpad" | "issmtpad" => Func::IsSmdPad,
-            "isthrupad" | "isthroughpad" | "isthruholepad" => Func::IsThruPad,
+            "issmdpad" | "issmtpad" | "issmtpin" => Func::IsSmdPad,
+            "isthrupad" | "isthrupin" | "isthroughpad" | "isthruholepad" => Func::IsThruPad,
             "iskeepout" => Func::IsKeepout,
-            "inpolygon" | "inanypolygon" => Func::InPolygon,
+            "inpolygon" | "inpoly" | "inanypolygon" => Func::InPolygon,
             "innamedpolygon" | "polygonname" => Func::InNamedPolygon,
             "hasfootprint" | "footprint" => Func::HasFootprint,
             "indifferentialpair" | "differentialpair" => Func::InDifferentialPair,
@@ -185,6 +192,8 @@ impl Func {
             "onbottomlayer" => Func::OnBottomLayer,
             "onmultilayer" => Func::OnMultiLayer,
             "onsignal" | "onsignallayer" => Func::OnSignal,
+            "onmid" | "onmidlayer" => Func::OnMid,
+            "onoutside" => Func::OnOutside,
             _ => return None,
         })
     }
@@ -307,6 +316,11 @@ impl Query {
 
     pub fn matches(&self, obj: &dyn ObjectInfo) -> bool {
         eval(&self.expr, obj)
+    }
+
+    /// Whether the query matches, or None when that hangs on something `obj` cannot answer.
+    pub fn known(&self, obj: &dyn ObjectInfo) -> Option<bool> {
+        known(&self.expr, obj)
     }
 
     /// True when the expression is exactly `All` (or empty).
@@ -689,6 +703,25 @@ fn eval(e: &Expr, o: &dyn ObjectInfo) -> bool {
     }
 }
 
+/// [`eval`], with None for what the object cannot answer.
+fn known(e: &Expr, o: &dyn ObjectInfo) -> Option<bool> {
+    match e {
+        Expr::Unsupported(name) => o.flag(name),
+        Expr::Not(a) => known(a, o).map(|v| !v),
+        // One side can settle `and` and `or` whatever the other is.
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            let settles = matches!(e, Expr::Or(..));
+            match (known(a, o), known(b, o)) {
+                (Some(x), _) | (_, Some(x)) if x == settles => Some(x),
+                (Some(_), Some(_)) => Some(!settles),
+                _ => None,
+            }
+        }
+        Expr::Xor(a, b) => Some(known(a, o)? != known(b, o)?),
+        _ => (!o.unknown(e)).then(|| eval(e, o)),
+    }
+}
+
 fn call(f: Func, arg: Option<&str>, o: &dyn ObjectInfo) -> bool {
     let a = arg.unwrap_or("");
     let k = o.kind();
@@ -731,11 +764,18 @@ fn call(f: Func, arg: Option<&str>, o: &dyn ObjectInfo) -> bool {
         Func::OnTopLayer => o.layer().is_some_and(|l| layer_eq(l, "Top Layer")),
         Func::OnBottomLayer => o.layer().is_some_and(|l| layer_eq(l, "Bottom Layer")),
         Func::OnMultiLayer => o.layer().is_some_and(|l| layer_eq(l, "MultiLayer")),
-        Func::OnSignal => o.layer().is_some_and(|l| {
-            let k = layer_key(l);
-            k == "toplayer" || k == "bottomlayer" || k.starts_with("midlayer")
-        }),
+        Func::OnSignal => on_mid(o) || on_outside(o),
+        Func::OnMid => on_mid(o),
+        Func::OnOutside => on_outside(o),
     }
+}
+
+fn on_mid(o: &dyn ObjectInfo) -> bool {
+    o.layer().is_some_and(|l| layer_key(l).starts_with("midlayer"))
+}
+
+fn on_outside(o: &dyn ObjectInfo) -> bool {
+    o.layer().is_some_and(|l| layer_eq(l, "Top Layer") || layer_eq(l, "Bottom Layer"))
 }
 
 /// `*` and `?` wildcards, case-insensitive.
