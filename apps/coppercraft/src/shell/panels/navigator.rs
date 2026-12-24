@@ -5,7 +5,7 @@
 use super::{DocKind, Shell, Ui, pcb_panel, query, view};
 use crate::shell::dialog::Kept;
 use crate::shell::panel_parts::{CONTROL, dim, field, fold, height_left, list, section};
-use crate::shell::panel_rows::{Fold, Glyph, Row};
+use crate::shell::panel_rows::{Fold, Glyph, ROW, Row};
 use crate::shell::prop_rows;
 use coppercraft_engine::Sel;
 use coppercraft_model::{pcb, sch};
@@ -409,12 +409,35 @@ impl View<'_> {
     }
 
     /// A section's rows, of which only those in view are drawn.
-    fn rows(&mut self, ui: &mut Ui, lines: &[Line]) {
-        list(ui, lines.len(), |ui, i| {
+    fn rows(&mut self, ui: &mut Ui, high: f32, lines: &[Line]) {
+        scrolled(ui, high, |ui| list(ui, lines.len(), |ui, i| {
             let open = matches!(lines.get(i + 1), Some(Line::Pin(..) | Line::On(..) | Line::Port(..)));
             self.line(ui, lines[i], open);
-        });
+        }));
     }
+}
+
+/// What is above a section's rows: the space before its heading, the heading and the gaps between.
+const HEAD: f32 = 6.0 + CONTROL + 3.0 * 4.0;
+
+/// How high each section is when `high` is shared by sections of `rows` rows: a short one is as
+/// high as its rows, and the long ones share the rest, so that each is always in view.
+fn share(rows: [usize; 3], high: f32) -> [f32; 3] {
+    let want = rows.map(|n| n.max(1) as f32 * ROW);
+    let (mut left, mut out) = (high, want);
+    let mut order = [0, 1, 2];
+    order.sort_by_key(|&i| rows[i]);
+    for (n, i) in order.into_iter().enumerate() {
+        out[i] = want[i].min(left / (3 - n) as f32);
+        left -= out[i];
+    }
+    out
+}
+
+/// `add` in a section `high` high that scrolls by itself.
+fn scrolled(ui: &mut Ui, high: f32, add: impl FnOnce(&mut Ui)) {
+    let id = ui.next_auto_id();
+    egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, true]).min_scrolled_height(0.0).max_height(high).show(ui, add);
 }
 
 impl Shell {
@@ -526,31 +549,31 @@ impl Shell {
         // A board's own parts are all on it.
         let (sheet, all) = if kind == DocKind::Pcb { (0, true) } else { (at, view == FLAT) };
         let rows = p.lines.get((self.session.edits, kind, at, view, search.clone(), turns), || Rc::new(lines(&nav, sheet, all, &search, turned))).clone();
-        let height = height_left(ui, 200.0) - CONTROL - 10.0;
-        let area = egui::ScrollArea::vertical().id_salt("navigator").auto_shrink([false, true]).max_height(height);
-        area.show(ui, |ui| {
-            if kind == DocKind::Pcb {
-                section(ui, "Documents", Some(self.docs.len()), None);
-                self.nav_open_docs(ui);
+        let documents = if kind == DocKind::Pcb { self.docs.len() } else { nav.documents.len() };
+        let shown = if kind == DocKind::Pcb { documents } else { rows.docs.len() };
+        let room = height_left(ui, 320.0) - CONTROL - 10.0 - 3.0 * HEAD;
+        let high = share([shown, rows.parts.len(), rows.nets.len()], room);
+        section(ui, "Documents", Some(documents), None);
+        if kind == DocKind::Pcb {
+            scrolled(ui, high[0], |ui| self.nav_open_docs(ui));
+        }
+        let p = &self.pn.nav;
+        let mut v = View { nav: &nav, board: (kind == DocKind::Pcb).then(|| self.session.project.boards.get(at)).flatten().map(|b| (at, &**b)), sheet, shell: self, how: How { select: p.select, zoom: p.zoom, mask: false }, acts: vec![] };
+        if kind == DocKind::Schematic {
+            v.rows(ui, high[0], &rows.docs);
+        }
+        for (name, count, high, lines, none) in [("Components", rows.count.0, high[1], &rows.parts, "parts or pins"), ("Nets and buses", rows.count.1, high[2], &rows.nets, "nets")] {
+            ui.add_space(6.0);
+            section(ui, name, Some(count), None);
+            if count == 0 {
+                dim(ui, &if search.is_empty() { format!("No {none} here") } else { format!("No {none} match") });
+            } else {
+                v.rows(ui, high, lines);
             }
-            let p = &self.pn.nav;
-            let mut v = View { nav: &nav, board: (kind == DocKind::Pcb).then(|| self.session.project.boards.get(at)).flatten().map(|b| (at, &**b)), sheet, shell: self, how: How { select: p.select, zoom: p.zoom, mask: false }, acts: vec![] };
-            if kind == DocKind::Schematic {
-                section(ui, "Documents", Some(nav.documents.len()), None);
-                v.rows(ui, &rows.docs);
-            }
-            for (name, count, lines, none) in [("Components", rows.count.0, &rows.parts, "parts or pins"), ("Nets and buses", rows.count.1, &rows.nets, "nets")] {
-                ui.add_space(6.0);
-                section(ui, name, Some(count), None);
-                if count == 0 {
-                    dim(ui, &if search.is_empty() { format!("No {none} here") } else { format!("No {none} match") });
-                }
-                v.rows(ui, lines);
-            }
-            for a in std::mem::take(&mut v.acts) {
-                a(self);
-            }
-        });
+        }
+        for a in std::mem::take(&mut v.acts) {
+            a(self);
+        }
         self.nav_options(ui, kind);
     }
 
@@ -749,6 +772,24 @@ mod tests {
         let shown = frame(&mut s, &ctx, 600.0, vec![]).iter().filter(|t| t.0.starts_with("NET_")).count();
         assert!((5..40).contains(&shown), "{shown}");
         assert_eq!(Rc::as_ptr(s.pn.nav.lines.get_kept().unwrap()), kept, "the same rows as the frame before");
+    }
+
+    #[test]
+    fn a_long_section_leaves_the_others_in_view() {
+        assert_eq!(share([2, 3, 4], 400.0), [40.0, 60.0, 80.0]);
+        assert_eq!(share([2, 1500, 1300], 400.0), [40.0, 180.0, 180.0]);
+        assert_eq!(share([37, 1500, 3], 360.0), [150.0, 150.0, 60.0]);
+        let mut s = shell();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        let part = |i: u64| pcb::Component { part: String::new(), id: coppercraft_model::Id(9000 + i), origin: None, designator: format!("Z{i}"), placement: Default::default(), footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false };
+        s.session.project.boards[0].components = (0..500).map(|i| part(i).into()).collect();
+        s.session.project.boards[0].nets = vec![pcb::Net { name: "VIN".into() }];
+        let ctx = egui::Context::default();
+        frame(&mut s, &ctx, 600.0, vec![]);
+        let shown = frame(&mut s, &ctx, 600.0, vec![]);
+        let bottom = |t: &str| shown.iter().find(|x| x.0 == t).unwrap_or_else(|| panic!("no {t} in {shown:?}")).1.bottom();
+        assert!(bottom("Nets and buses") < bottom("VIN") && bottom("VIN") < bottom("When I click an item"), "{shown:?}");
+        assert!(bottom("When I click an item") < 600.0 - crate::shell::panel_parts::SOON, "{shown:?}");
     }
 
     #[test]

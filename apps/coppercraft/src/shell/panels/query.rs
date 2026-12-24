@@ -77,8 +77,7 @@ pub struct Choices(pub [Picks; 2]);
 
 impl Default for Choices {
     fn default() -> Self {
-        let picks = |others| Picks { select: true, zoom: true, clear: true, others };
-        Self([picks(Others::Dim), picks(Others::Mask)])
+        Self([Picks { select: true, zoom: true, clear: true, others: Others::Mask }; 2])
     }
 }
 
@@ -217,9 +216,9 @@ fn example(ui: &mut Ui, name: &str, query: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name}, {query}")));
     if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(r, t.radius_sm, t.hover);
+        ui.painter().rect_filled(r.expand2(vec2(4.0, 0.0)), t.radius_sm, t.hover);
     }
-    let line = |top: f32| Rect::from_min_size(pos2(r.left() + 4.0, r.top() + top), vec2(r.width() - 8.0, 16.0));
+    let line = |top: f32| Rect::from_min_size(pos2(r.left(), r.top() + top), vec2(r.width(), 16.0));
     line_text(ui, line(2.0), Align::Min, name, FontId::proportional(TEXT), t.form_ink);
     line_text(ui, line(17.0), Align::Min, query, FontId::proportional(TEXT - 1.0), t.form_dim);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Use this query and apply it").clicked()
@@ -321,7 +320,7 @@ impl Shell {
             find.all = prop_rows::toggle_in(ui, CONTROL, "All sheets", "Search every sheet, not only this one", find.all).unwrap_or(find.all);
         }
         field(ui, "Others", "How the objects that do not match are drawn", |ui, width| picks.others.choose(ui, width));
-        ui.add_space(2.0);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             let half = (ui.available_width() - 8.0) / 2.0;
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -531,6 +530,8 @@ mod tests {
         let lit = &s.pn.lit.as_ref().unwrap().1;
         assert!(pads == 2 && lit.len() == 2 && lit.iter().all(|o| o.0 == r1 && o.1 != 0), "{lit:?}");
         assert!(s.session.selection.is_empty());
+        assert_eq!(s.pn.lit(0, None).rest, Others::Mask.rest());
+        s.pn.picks.0[BOARD].others = Others::Dim;
         assert_eq!(s.pn.lit(0, None).rest, view::DIMMED);
         s.pn.picks.0[BOARD].others = Others::Normal;
         assert_eq!(s.pn.lit(0, None).rest, 1.0);
