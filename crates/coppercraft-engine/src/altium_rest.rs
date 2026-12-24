@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn every_field_of_a_board_is_told_of() {
         let base = Board { id: Id(1), name: "B".into(), components: vec![part().into()], items: vec![pad(20).into()], ..Default::default() };
-        let stack = pcb::LayerStack { layers: one(json!({"layer": null, "name": "Core", "kind": "dielectric", "thickness": 1})), ..Default::default() };
+        let stack = pcb::LayerStack { layers: one(json!({"layer": null, "name": "Core", "kind": "dielectric", "thickness": 1})) };
         let full = Board {
             id: Id(1),
             name: "C".into(),
