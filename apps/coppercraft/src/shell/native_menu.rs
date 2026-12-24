@@ -25,7 +25,7 @@ const CMD_W_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
 pub(super) fn note_cmd_w(events: &[egui::Event]) {
     let w = events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if is_cmd_w(*key, modifiers)));
     if w {
-        *CMD_W.lock().unwrap() = Some((std::time::Instant::now(), false));
+        *CMD_W.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), false));
     }
 }
 
@@ -256,7 +256,7 @@ impl Shell {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        let at = CMD_W.lock().unwrap().take();
+        let at = CMD_W.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(run) = cmd_w_close(at, std::time::Instant::now()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             SWALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -302,7 +302,7 @@ impl Shell {
                     continue;
                 }
                 if id == "window.close_document" {
-                    *CMD_W.lock().unwrap() = Some((std::time::Instant::now(), true));
+                    *CMD_W.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), true));
                 }
                 if id == "app.check_updates" {
                     self.check_for_updates();

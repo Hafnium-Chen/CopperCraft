@@ -29,6 +29,10 @@ pub(super) use partedit::{PART_DOC, PeTool, footprint_source};
 mod project;
 mod project_find;
 mod project_libs;
+mod project_marks;
+pub(super) use project_marks::Seen;
+mod project_nodes;
+mod project_rows;
 mod project_tree;
 mod supplier;
 pub(super) use supplier::SupplierJob;
@@ -118,12 +122,15 @@ pub struct State {
     closed: std::collections::HashSet<u64>,
     /// The document being renamed in the Projects tree, and the name typed so far.
     renaming: Option<(DocKind, usize, String)>,
-    /// The Projects panel: the search text and what it found, each sheet's place in the hierarchy
-    /// (per edit count), and which of Variants, Other libraries and Output files are unfolded.
+    /// The Projects panel: its tree, the libraries in it, the results of the last checks and of
+    /// git, the search text and what it found, and each sheet's place in the hierarchy (per edit
+    /// count).
+    pub(in crate::shell) tree: project_tree::Panel,
+    libs: Option<(project_libs::Made, std::rc::Rc<Vec<project_libs::Lib>>)>,
+    pub(in crate::shell) marks: project_marks::Marks,
     find: String,
     found: Option<((u64, String), Vec<project_find::Hit>)>,
     sheet_tree: Option<(u64, Vec<(usize, usize)>)>,
-    folds: [bool; 3],
     /// File names, keyed by the save path and each document's id and name.
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
@@ -223,6 +230,12 @@ impl State {
         (self.nav_cache, self.net_cache, self.bom_table, self.drc) = (None, None, None, None);
         (self.found, self.sheet_tree) = (None, None);
         self.find.clear();
+    }
+
+    /// Drop the Projects panel's folds and marks: another project is open.
+    pub(super) fn forget_tree(&mut self) {
+        (self.tree, self.renaming) = (Default::default(), None);
+        self.marks.forget();
     }
 
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.

@@ -16,6 +16,10 @@ title = "CopperCraft updates itself"
 about = "On a Mac and on Windows, new versions download in the background and install when you quit. On Linux they come with your system's updates. Pick Staging or Main in Preferences > General."
 
 [[release.item]]
+title = "A tidier Projects panel"
+about = "Sheets, boards, libraries, variants and outputs are in one tree, with the check result and git state of each file at the right edge."
+
+[[release.item]]
 title = "Documents in their own windows"
 about = "Drag a tab out of the window to put the schematic on one screen and the board on another."
 

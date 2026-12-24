@@ -487,6 +487,7 @@ impl Shell {
         // A preview of the old project's sheet symbols means nothing in the new one.
         self.st.sheet_sync = None;
         self.pn.fpm = None;
+        self.pn.forget_tree();
         self.session.follow_pours = true;
         self.session.device_sheet_folders = prefs::device_sheet_folders();
         self.reset_project_references();
@@ -522,6 +523,7 @@ impl Shell {
             // Compare and its chooser are about the old project's documents.
             self.cmp = Default::default();
             self.forget_variant_part();
+            self.pn.forget_tree();
             self.docs.clear();
             self.closed_part_tabs.clear();
             self.cancel_pending_tab_close();
@@ -551,7 +553,7 @@ impl Shell {
             let listed = self.session.run("library.add", json!({"path": path})).is_ok();
             self.show_panel("view.panel.projects");
             if parts.len() > 1 {
-                self.messages.push(format!("{} holds {} parts, listed under Libraries in Projects{}; opened {}", path.display(), parts.len(), if listed { " (library added to the project)" } else { "" }, parts[0].id));
+                self.messages.push(format!("{} holds {} parts, listed under Component Libraries in Projects{}; opened {}", path.display(), parts.len(), if listed { " (library added to the project)" } else { "" }, parts[0].id));
             }
             return self.pe_open(json!({"path": path, "part": parts[0].id}));
         }
