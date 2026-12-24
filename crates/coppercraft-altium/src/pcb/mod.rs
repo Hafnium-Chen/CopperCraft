@@ -40,7 +40,7 @@ pub use bodies::Body;
 pub use fills::Fill;
 pub use layer::Layer;
 pub use lib::{LibFootprint, PcbLib};
-pub use models::{MAX_INFLATED, Model, zlib_decompress, zlib_decompress_within};
+pub use models::{Model, zlib_decompress, zlib_decompress_within};
 pub use pads::{Pad, PadSizeShape};
 pub use prim::{Prim, Primitive};
 pub use props::{PropRec, PropRecord, RuleRecord};
@@ -315,7 +315,7 @@ impl PcbDoc {
 
     /// Decompressed STEP data of embedded model `n` (`Models/N`).
     pub fn model_step(&self, n: usize) -> Option<Vec<u8>> {
-        self.model_step_within(n, MAX_INFLATED)
+        self.model_step_within(n, crate::MAX_UNPACKED)
     }
 
     /// [`Self::model_step`], `None` when it comes to more than `max` bytes.

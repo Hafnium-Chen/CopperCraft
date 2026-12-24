@@ -742,7 +742,7 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
     let models = d.models();
     // Each model is unpacked once, found or not.
     let mut ids: Vec<Option<Option<Id>>> = vec![None; models.len()];
-    let mut left = coppercraft_altium::pcb::MAX_INFLATED;
+    let mut left = coppercraft_altium::MAX_UNPACKED;
     let mut loose = 0;
     for (i, bd) in d.bodies().iter().enumerate() {
         let Some(c) = owner(bd.component(), frames.len()) else {
@@ -787,7 +787,7 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
     }
     let lost = ids.iter().enumerate().filter(|(k, i)| **i == Some(None) && models[*k].embedded()).count();
     if lost > 0 {
-        warnings.push(format!("{}: {lost} embedded 3D models were left out, as they are damaged or the board's models unpack to more than {} MB: give those footprints a STEP file of their own", cx.file, coppercraft_altium::pcb::MAX_INFLATED >> 20));
+        warnings.push(format!("{}: {lost} embedded 3D models were left out, as they are damaged or the board's models unpack to more than {} MB: give those footprints a STEP file of their own", cx.file, coppercraft_altium::MAX_UNPACKED >> 20));
     }
     if loose > 0 {
         warnings.push(format!("{}: {loose} 3D bodies belong to no component and were skipped", cx.file));

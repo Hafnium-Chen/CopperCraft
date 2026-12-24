@@ -248,7 +248,7 @@ impl Found {
 
     fn intlib(&mut self, c: &coppercraft_altium::ole::Compound, file: &str) {
         let mut n = 0;
-        let mut left = coppercraft_altium::pcb::MAX_INFLATED;
+        let mut left = coppercraft_altium::MAX_UNPACKED;
         for s in &c.streams {
             let Some(b) = coppercraft_altium::pcb::zlib_decompress_within(&s.data, left) else { continue };
             left -= b.len();

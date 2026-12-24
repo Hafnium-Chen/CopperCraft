@@ -4,6 +4,7 @@
 
 use super::props::PropRecord;
 use super::record::Record;
+use crate::MAX_UNPACKED;
 
 /// One `Models/Data` entry.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,14 +42,10 @@ impl Model {
     }
 }
 
-/// The most that the packed parts of one Altium file (its STEP models, its pictures) may unpack
-/// to. Deflate can pack a gigabyte into a megabyte, so a small file could fill the memory.
-pub const MAX_INFLATED: usize = 1 << 30;
-
 /// Decompress a zlib stream (RFC 1950 wrapper around RFC 1951 deflate). `None` on corrupt data,
-/// and on more than [`MAX_INFLATED`].
+/// and on more than [`MAX_UNPACKED`].
 pub fn zlib_decompress(data: &[u8]) -> Option<Vec<u8>> {
-    zlib_decompress_within(data, MAX_INFLATED)
+    zlib_decompress_within(data, MAX_UNPACKED)
 }
 
 /// [`zlib_decompress`], `None` when it comes to more than `max` bytes.

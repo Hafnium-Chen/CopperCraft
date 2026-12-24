@@ -1,12 +1,12 @@
 //! Pictures embedded in a SchDoc: the `Storage` stream holds each image zlib-compressed under its
 //! file name; image records (type 30) name the one they show.
 
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 /// `(file name, raw image bytes)` for every picture in a SchDoc's `Storage` stream. One that is
-/// damaged, or takes them all past [`coppercraft_altium::pcb::MAX_INFLATED`], is left out.
+/// damaged, or takes them all past [`coppercraft_altium::MAX_UNPACKED`], is left out.
 pub fn storage(stream: &[u8]) -> Vec<(String, Vec<u8>)> {
-    storage_within(stream, coppercraft_altium::pcb::MAX_INFLATED)
+    storage_within(stream, coppercraft_altium::MAX_UNPACKED)
 }
 
 fn storage_within(stream: &[u8], mut left: usize) -> Vec<(String, Vec<u8>)> {
@@ -27,10 +27,12 @@ fn storage_within(stream: &[u8], mut left: usize) -> Vec<(String, Vec<u8>)> {
         let Some(name) = block.get(2..2 + nlen) else { continue };
         let rest = &block[2 + nlen..];
         let data = if le(rest, 0).is_some_and(|c| c as usize == rest.len() - 4) { &rest[4..] } else { rest.get(4..).unwrap_or_default() };
-        let mut raw = vec![];
-        if flate2::read::ZlibDecoder::new(data).take(left as u64 + 1).read_to_end(&mut raw).is_ok() && !raw.is_empty() && raw.len() <= left {
+        let name = String::from_utf8_lossy(name).into_owned();
+        if let Ok(raw) = coppercraft_altium::read_unpacked(flate2::read::ZlibDecoder::new(data), &name, left)
+            && !raw.is_empty()
+        {
             left -= raw.len();
-            out.push((String::from_utf8_lossy(name).into_owned(), raw));
+            out.push((name, raw));
         }
     }
     out
