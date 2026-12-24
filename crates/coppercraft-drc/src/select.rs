@@ -44,7 +44,7 @@ mod tests {
     fn a_query_finds_the_vias_on_gnd() {
         let mut b = Board::default();
         b.nets = vec![Net { name: "GND".into() }, Net { name: "VCC".into() }];
-        let via = |id: u64, net: u32| Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) };
+        let via = |id: u64, net: u32| Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) };
         b.items = vec![via(1, 0), via(2, 1), Item { id: Id(3), origin: None, net: Some(NetId(0)), kind: Kind::Track { layer: Layer::Copper(0), a: pt(0, 0), b: pt(mm(1.0), 0), width: mm(0.25) } }].into_iter().map(Into::into).collect();
         let found = query(&b, &Query::parse("InNet('GND') and IsVia").unwrap());
         assert_eq!(found, vec![ItemRef::Item(Id(1))]);

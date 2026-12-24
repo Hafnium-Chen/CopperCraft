@@ -27,6 +27,7 @@ mod doc_windows;
 mod docking;
 mod icons;
 mod key_toast;
+mod lining;
 mod keys;
 mod msgs;
 mod msgs_panel;
@@ -364,6 +365,7 @@ pub struct Shell {
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
+    lining: lining::State,
     /// The press of a two-point tool's drag (shell/two_points.rs).
     two: two_points::State,
     /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
@@ -484,6 +486,7 @@ impl Shell {
             bom: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
+            lining: Default::default(),
             two: Default::default(),
             net_hl: None,
             hover_net: None,
@@ -741,7 +744,7 @@ impl Shell {
             self.messages.push(format!("{}: not available in Board Planning Mode (press 2 for 2D layout)", self.messages.source));
             return;
         }
-        if self.turn_held(command) || self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
+        if self.turn_held(command) || self.hold_key(command) || self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.component_command(command) || self.schlib_command(command) || self.help_command(command) || self.tiles_command(command) || self.pn_command(command) {
@@ -834,7 +837,7 @@ impl Shell {
             "app.export.altium" => {
                 // Only a design that came from Altium is written over its originals; one made
                 // here is written from scratch.
-                let mut source = self.session.altium_source.clone();
+                let mut source = self.session.project.altium.as_ref().map(|l| l.path.clone()).filter(|p| p.exists());
                 if source.is_none() && self.session.came_from_altium() {
                     source = crate::shell::dialog::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &["PrjPcb", "PcbDoc", "SchDoc"]).pick_file();
                     if source.is_none() {

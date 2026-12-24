@@ -70,6 +70,9 @@ struct ProjectHeader {
     format: String,
     name: String,
     next_id: u64,
+    /// In the header, where a build that does not know it still opens the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    altium: Option<crate::AltiumLink>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -477,7 +480,7 @@ struct Rendered {
 
 fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> Result<Rendered, Error> {
     let mut head = Doc::default();
-    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id })?;
+    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| l.seen_from(dir)) })?;
     for p in &project.params {
         head.line("param", p)?;
     }
@@ -655,7 +658,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
 /// Parse a `.ccprj` and the documents it lists, relative to its folder `dir`.
 fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
     let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
-    let mut p = Project { name: head.name, next_id: head.next_id, ..Default::default() };
+    let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), ..Default::default() };
     let mut listed = vec![];
     let mut were = BTreeSet::new();
     for line in lines {
@@ -935,6 +938,7 @@ fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     let lost: Vec<&str> = [
         ("parameters", !project.params.is_empty()),
         ("variants", !project.variants.is_empty()),
+        ("link to its Altium files", project.altium.is_some()),
         ("harness types", !project.harness_types.is_empty()),
         ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
         ("a logo", !project.logo.is_empty()),

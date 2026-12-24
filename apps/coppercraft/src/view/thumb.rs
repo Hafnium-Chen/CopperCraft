@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn everything_else_is_fitted_in_the_layer_colour() {
-        let via = Kind::Via(pcb::Via { at: pt(5_000_000, 7_000_000), diameter: 600_000, hole: 300_000, from: Layer::Copper(0), to: Layer::Copper(1) });
+        let via = Kind::Via(pcb::Via { at: pt(5_000_000, 7_000_000), diameter: 600_000, hole: 300_000, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() });
         let s = picture(via, pt(0, 0));
         assert_eq!(s.len(), 2, "the ring and its hole");
         let r = bounds(&s);

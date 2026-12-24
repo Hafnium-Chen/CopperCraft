@@ -11,7 +11,7 @@ mod geo;
 mod plane;
 pub use plane::plane_relief;
 
-use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
+use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
 use coppercraft_model::{Id, Project};
 use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_shapes::Copper;
@@ -156,6 +156,19 @@ pub fn offset_pad_border(outline: &[Point], offset: Coord) -> Vec<Point> {
     geo::union(&expanded).into_iter().next()
         .and_then(|shape| shape.into_iter().next())
         .map_or_else(Vec::new, |ring| ring.into_iter().map(geo::point).collect())
+}
+
+/// `p` with its edges moved out by `by` and round corners, or in where `by` is negative: it can
+/// then fall apart, or vanish.
+pub fn grown(p: &Polygon, by: Coord) -> Vec<Polygon> {
+    if by == 0 {
+        return vec![p.clone()];
+    }
+    let rings = geo::polygon(&[std::slice::from_ref(&p.outline), &p.holes].concat());
+    let mut band = vec![];
+    rings.iter().for_each(|r| geo::stroke_ring(r, by.abs() as f64, mm(0.001) as f64, &mut band));
+    let shapes = if by > 0 { geo::union(&[rings, band].concat()) } else { geo::op(&geo::union(&rings), &geo::union(&band), OverlayRule::Difference) };
+    shapes.into_iter().map(to_polygon).collect()
 }
 
 /// Connection style for a target with the effective pour settings already applied.
@@ -370,6 +383,7 @@ fn find(board: &Board, id: Id) -> Result<(usize, u32, usize), Error> {
 /// Board pours that are out of date: what they were poured from (their outline and rules, the
 /// board edge, the copper near them) or their fill changed since coppercraft-pour last poured them, or
 /// coppercraft-pour never did. Compares the hash stored on each pour with a fresh one, without pouring.
+/// An empty pour whose outline encloses nothing is never out of date: no repour can fill it.
 pub fn stale(board: &Board) -> Vec<Id> {
     if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_))) {
         return vec![];
@@ -378,6 +392,7 @@ pub fn stale(board: &Board) -> Vec<Id> {
     let cu = flat::flatten(board, s.tolerance.max(100));
     let book = Book::of(board);
     board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
+        Kind::Pour(p) if p.fill.is_empty() && on_one_line(&p.outline) => None,
         Kind::Pour(p) if stamp(&book, i, &p.fill, &s, &cu).is_some_and(|h| h != p.poured) => Some(it.id),
         _ => None,
     }).collect()

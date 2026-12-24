@@ -47,7 +47,7 @@ fn what_is_not_written_back_is_warned_about() {
     s.run("project.variant.alternate", json!({"designator": "R1", "part": "CAP-0603"})).unwrap();
     let w = export(&mut s, &root.join("variants"), Some(&prj));
     assert!(w.len() == 1 && w[0].contains("changed variants"), "{w:?}");
-    s.altium_source = None;
+    s.project.altium = None;
     assert!(export(&mut s, &root.join("variants-new"), None).iter().any(|w| w.contains("the variants (Lite) are not written")));
     s.project.variants.clear();
 
@@ -104,7 +104,7 @@ fn what_is_not_written_back_is_warned_about() {
     let id = s.project.new_id();
     let at = Default::default();
     s.project.boards.last_mut().unwrap().arrays.push(coppercraft_model::pcb::EmbeddedBoard { id, child, at, rows: 2, cols: 2, spacing: at, rotation: 0.0, mirror: false });
-    s.altium_source = None;
+    s.project.altium = None;
     let w = export(&mut s, &root.join("new"), None).join("\n");
     assert!(w.contains("`source`"), "{w}");
     assert!(w.contains("FAR") && w.contains("panel") && w.contains("Panel"), "{w}");

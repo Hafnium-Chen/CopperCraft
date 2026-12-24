@@ -63,7 +63,7 @@ pub struct Snap {
 }
 
 static GRIDS: AtomicBool = AtomicBool::new(true);
-static AXES: AtomicBool = AtomicBool::new(false);
+static AXES: AtomicBool = AtomicBool::new(true);
 static OBJECTS_ON: AtomicBool = AtomicBool::new(true);
 /// 8 mil and 20 mil, Altium's defaults.
 static DISTANCE: AtomicI64 = AtomicI64::new(203_200);
@@ -115,22 +115,9 @@ impl Snap {
         all.into_iter().filter(|(c, half, _)| raw.distance(*c) <= (*half).max(tol).max(self.distance) as f64).min_by_key(|(c, _, _)| raw.distance(*c) as i64).map(|(c, _, n)| (c, n))
     }
 
-    /// Where a point on no object goes: the grid point (Snap To Grids), then lined up in x and y
-    /// with the nearest pad, via or track end within the axis range (Snap To Axes) on a layer `seen`
-    /// lets through.
-    pub fn free(&self, b: Option<&pcb::Board>, raw: Point, grid: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Point {
-        let mut p = if self.grids { super::tools::snap(raw, grid) } else { raw };
-        if let Some(b) = b.filter(|_| self.axes) {
-            let a = view::anchors(b, &|_| true, seen);
-            let near = |v: fn(&Point) -> Coord| a.iter().map(|(c, _, _)| v(c)).filter(|x| (x - v(&raw)).abs() <= self.axis_range).min_by_key(|x| (x - v(&raw)).abs());
-            if let Some(x) = near(|p| p.x) {
-                p.x = x;
-            }
-            if let Some(y) = near(|p| p.y) {
-                p.y = y;
-            }
-        }
-        p
+    /// Where a point on no object goes: the grid point (Snap To Grids).
+    pub fn free(&self, raw: Point, grid: Coord) -> Point {
+        if self.grids { super::tools::snap(raw, grid) } else { raw }
     }
 }
 
@@ -194,7 +181,7 @@ impl Shell {
     }
 
     /// What picking keeps about board `index`, up to date.
-    fn pick_cache(&self, index: usize, b: &pcb::Board) -> std::cell::RefMut<'_, view::BoardPickCache> {
+    pub(super) fn pick_cache(&self, index: usize, b: &pcb::Board) -> std::cell::RefMut<'_, view::BoardPickCache> {
         let mut cache = self.board_pick_cache.borrow_mut();
         let mark = self.flats.mark(self.session.edits);
         if !cache.is_of(mark, index) {
@@ -246,7 +233,7 @@ mod tests {
     use coppercraft_model::geom::pt;
 
     fn board() -> pcb::Board {
-        let via = pcb::Via { at: pt(1_000_000, 2_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) };
+        let via = pcb::Via { at: pt(1_000_000, 2_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() };
         let mut b = pcb::Board::default();
         b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Via(via) }.into());
         b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(5_000_000, 0), b: pt(9_000_000, 0), width: 250_000 } }.into());
@@ -272,9 +259,8 @@ mod tests {
         assert_eq!(s.object(&b, raw, 10_000, &|_| true).map(|o| o.0), None, "0.41 mm away is past 8 mil and the via's half size");
         assert_eq!(Snap { distance: 500_000, ..s }.object(&b, raw, 10_000, &|_| true).map(|o| o.0), Some(pt(1_000_000, 2_000_000)));
         assert_eq!(Snap { objects: false, distance: 500_000, ..s }.object(&b, raw, 10_000, &|_| true), None);
-        assert_eq!(s.free(Some(&b), raw, 250_000, &|_| true), pt(1_500_000, 2_000_000));
-        assert_eq!(Snap { grids: false, ..s }.free(Some(&b), raw, 250_000, &|_| true), raw);
-        assert_eq!(Snap { grids: false, axes: true, ..s }.free(Some(&b), pt(1_300_000, 7_777_777), 250_000, &|_| true), pt(1_000_000, 7_777_777), "x lines up with the via");
+        assert_eq!(s.free(raw, 250_000), pt(1_500_000, 2_000_000));
+        assert_eq!(Snap { grids: false, ..s }.free(raw, 250_000), raw);
     }
 
     #[test]

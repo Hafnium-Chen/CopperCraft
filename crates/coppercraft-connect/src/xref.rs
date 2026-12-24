@@ -3,6 +3,7 @@
 //! drawn or printed, so they follow renamed sheets and moved ports; the sheet stores only whether
 //! it shows them (Reports > Port Cross Reference > Add to Sheet / Remove From Sheet).
 
+use crate::spelling::same;
 use coppercraft_model::geom::{Point, mil, pt};
 use coppercraft_model::sch::{Justify, Kind, Sheet};
 use coppercraft_model::{Id, Project};
@@ -28,8 +29,8 @@ pub fn label(project: &Project, i: usize, name: &str) -> Option<String> {
     for (k, sh) in project.sheets.iter().enumerate() {
         for it in &sh.items {
             let at = match &it.kind {
-                Kind::Port(p) if k != i && p.name == name => p.at,
-                Kind::SheetSymbol(ss) if crate::child_sheet(project, ss) == Some(i) && ss.entries.iter().any(|e| crate::channels::port_name(&e.name) == name) => ss.at,
+                Kind::Port(p) if k != i && same(&p.name, name) => p.at,
+                Kind::SheetSymbol(ss) if crate::child_sheet(project, ss) == Some(i) && ss.entries.iter().any(|e| same(crate::channels::port_name(&e.name), name)) => ss.at,
                 _ => continue,
             };
             let r = match coppercraft_model::frame::zone_at(project, k, at) {
