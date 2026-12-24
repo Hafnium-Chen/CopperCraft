@@ -80,6 +80,37 @@ fn channel_marks(not_fitted: &[String], drawn: &BTreeMap<String, String>) -> Has
     }).collect()
 }
 
+/// What was picked in a [`variant_choice`].
+pub enum VariantPick {
+    /// The base design is `None`.
+    Named(Option<String>),
+    /// Variant Management.
+    Manage,
+}
+
+/// The project's variants as a drop-down with `now` picked, and with `manage` the way to change them.
+pub fn variant_choice(ui: &mut egui::Ui, id: &str, project: &coppercraft_model::Project, now: Option<&str>, manage: bool) -> Option<VariantPick> {
+    let mut pick = None;
+    let width = ui.spacing().combo_width.max(150.0);
+    egui::ComboBox::from_id_salt(id).selected_text(now.unwrap_or("[No Variations]")).width(width).truncate().show_ui(ui, |ui| {
+        if ui.selectable_label(now.is_none(), "[No Variations]").on_hover_text("The base design: every part fitted").clicked() {
+            pick = Some(VariantPick::Named(None));
+        }
+        for v in &project.variants {
+            if ui.selectable_label(now == Some(v.name.as_str()), &v.name).clicked() {
+                pick = Some(VariantPick::Named(Some(v.name.clone())));
+            }
+        }
+        if manage {
+            ui.separator();
+            if ui.button("Variants...").clicked() {
+                pick = Some(VariantPick::Manage);
+            }
+        }
+    });
+    pick
+}
+
 impl Shell {
     /// Commands this file owns; false for anything else.
     pub(super) fn reports_command(&mut self, command: &str) -> bool {
@@ -291,34 +322,27 @@ impl Shell {
 
     /// The toolbar's variant chooser, at the right of the document tabs.
     pub(super) fn variant_combo(&mut self, ui: &mut egui::Ui) {
-        let names: Vec<String> = self.session.project.variants.iter().map(|v| v.name.clone()).collect();
-        let active = self.session.project.active_variant().map(|v| v.name.clone());
-        let mut pick = None;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            egui::ComboBox::from_id_salt("active_variant").selected_text(active.as_deref().unwrap_or("[No Variations]")).width(150.0).show_ui(ui, |ui| {
-                if ui.selectable_label(active.is_none(), "[No Variations]").on_hover_text("The base design: every part fitted").clicked() {
-                    pick = Some(None);
-                }
-                for n in &names {
-                    if ui.selectable_label(active.as_ref() == Some(n), n).clicked() {
-                        pick = Some(Some(n.clone()));
-                    }
-                }
-                ui.separator();
-                if ui.button("Variants...").clicked() {
-                    pick = Some(Some(String::new()));
-                }
-            });
+        let p = &self.session.project;
+        let pick = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let pick = variant_choice(ui, "active_variant", p, p.active_variant().map(|v| v.name.as_str()), true);
             ui.weak("Variant");
+            pick
         });
+        if let Some(pick) = pick.inner {
+            self.variant_picked(pick);
+        }
+    }
+
+    /// Make the picked variant the project's active one, or open Variant Management.
+    pub(super) fn variant_picked(&mut self, pick: VariantPick) {
         match pick {
-            Some(Some(n)) if n.is_empty() => {
+            VariantPick::Manage => {
                 self.reports_command("project.variants");
             }
-            Some(n) if n != active => {
+            VariantPick::Named(n) if n.as_deref() != self.session.project.active_variant().map(|v| v.name.as_str()) => {
                 self.engine("project.variant.set_active", json!({"variant": n}));
             }
-            _ => {}
+            VariantPick::Named(_) => {}
         }
     }
 

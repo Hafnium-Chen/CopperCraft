@@ -8,6 +8,11 @@ mod annotation;
 mod erc_tabs;
 mod component_links;
 mod component_mgmt;
+mod bom_doc;
+mod bom_export;
+mod bom_table;
+#[cfg(test)]
+mod bom_tests;
 mod stack_doc;
 mod back_annotate;
 mod board_open;
@@ -147,6 +152,7 @@ enum DocKey {
     Drc(coppercraft_model::Id),
     Gerber(std::path::PathBuf),
     Stack(u64),
+    Bom,
     OutputJob(std::path::PathBuf),
 }
 
@@ -300,6 +306,7 @@ pub struct Shell {
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
+    bom: bom_doc::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
@@ -408,6 +415,7 @@ impl Shell {
             drc: None,
             check_reports: vec![],
             pn: Default::default(),
+            bom: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
             two: Default::default(),
@@ -496,6 +504,7 @@ impl Shell {
         self.st.sheet_sync = None;
         self.pn.fpm = None;
         self.pn.forget_tree();
+        self.bom = Default::default();
         self.session.follow_pours = true;
         self.session.device_sheet_folders = prefs::device_sheet_folders();
         self.reset_project_references();
@@ -511,6 +520,7 @@ impl Shell {
         // These are kept by edit count, which another project may have too.
         self.forget_variant_rows();
         self.pn.forget();
+        self.bom.forget();
         self.align.pours.forget();
         self.page.forget();
         outjob_doc::forget();
@@ -532,6 +542,7 @@ impl Shell {
             self.cmp = Default::default();
             self.forget_variant_part();
             self.pn.forget_tree();
+            self.bom = Default::default();
             self.docs.clear();
             self.closed_part_tabs.clear();
             self.cancel_pending_tab_close();
@@ -931,6 +942,7 @@ impl Shell {
             if self.kind() == DocKind::Pcb
                 && !self.dr_is(self.active)
                 && !self.st_is(self.active)
+                && !self.bom_is(self.active)
                 && let Some((_, rats)) = &self.rats
             {
                 ui.separator();
@@ -957,7 +969,7 @@ impl Shell {
             self.pause_overlay(ui, whole);
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
-        if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
+        if self.dr_canvas(ui) || self.st_canvas(ui) || self.bom_canvas(ui) || self.gv_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
             // Nothing here shows a pause, so none is left on.
             self.opts.resume();
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
@@ -1343,7 +1355,7 @@ impl eframe::App for Shell {
         // over the canvas between them.
         self.doc_tab_strip(ui);
         let none = self.pn_none_open();
-        if let Some(i) = self.main_doc().filter(|&i| !none && self.docs[i].kind == DocKind::Pcb && !self.dr_is(i) && !self.st_is(i)) {
+        if let Some(i) = self.main_doc().filter(|&i| !none && self.docs[i].kind == DocKind::Pcb && !self.dr_is(i) && !self.st_is(i) && !self.bom_is(i)) {
             self.layer_strip(ui, i);
         }
         self.docks(ui, |this, ui, documents, over_panel| {
@@ -1374,7 +1386,8 @@ impl eframe::App for Shell {
         self.component_table(&ctx);
         self.schlib_prompt(&ctx);
         self.close_documents_window(&ctx);
-        self.bom_window(&ctx);
+        self.pick_place_window(&ctx);
+        self.bom_export_window(&ctx);
         self.export_anyway_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);
