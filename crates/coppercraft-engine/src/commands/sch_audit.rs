@@ -102,7 +102,7 @@ fn footprint_now<'a>(s: &'a Session, c: &'a sch::Component) -> &'a str {
     }
 }
 
-cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The table of every schematic component and its footprint: designator, library part, value, footprint, sheet, whether the part is on a board yet and whether the footprint is a known one (`in_library`). Change one with sch.tools.footprint_manager.set. Returns `rows` and the count with no footprint.", edits: false, effect: Reads,
+cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The table of every schematic component and its footprint: designator, library part, value, footprint, sheet, whether the part is on a board yet and whether the footprint is a known one (`in_library`). Change one with sch.tools.footprint_manager.set. Returns `rows` and the count with no footprint (`missing`), leaving out parts marked as not on the board.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let known: Vec<String> = s.library.parts.iter().chain(s.footprints.iter().map(|f| &f.part)).map(|p| p.footprint.name.to_lowercase()).collect();
@@ -113,11 +113,11 @@ cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The
             "in_library": !footprint_now(s, c).is_empty() && known.contains(&footprint_now(s, c).to_lowercase()), "on_board": on_board(&c.designator),
         })).collect();
         rows.sort_by(|a, b| a["designator"].as_str().cmp(&b["designator"].as_str()));
-        let missing = rows.iter().filter(|r| r["footprint"] == "").count();
+        let missing = comps(s).iter().filter(|(_, _, c)| c.attrs.kind.on_board() && footprint_now(s, c).is_empty()).count();
         Ok(json!({"count": rows.len(), "missing": missing, "rows": rows}))
     });
 
-fn selected_footprint_parts<'a>(s: &'a Session, designators: &[String]) -> Result<Vec<(&'a sch::Component, BTreeSet<&'a str>)>> {
+pub(super) fn selected_footprint_parts<'a>(s: &'a Session, designators: &[String]) -> Result<Vec<(&'a sch::Component, BTreeSet<&'a str>)>> {
     if designators.is_empty() {
         return Err(Error::Refused("give `designators`, the components to change or find footprints for".into()));
     }
@@ -142,7 +142,7 @@ fn selected_footprint_parts<'a>(s: &'a Session, designators: &[String]) -> Resul
     }).collect()
 }
 
-fn footprint_pads(fp: &pcb::Footprint) -> BTreeSet<&str> {
+pub(super) fn footprint_pads(fp: &pcb::Footprint) -> BTreeSet<&str> {
     fp.items.iter().filter_map(|item| match &item.kind {
         pcb::Kind::Pad(pad) if !pad.name.is_empty() => Some(pad.name.as_str()),
         _ => None,
@@ -185,14 +185,22 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
         Ok(json!({"count": footprints.len(), "pins": pins, "footprints": footprints}))
     });
 
-cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a library part id or a footprint name (library.search finds both; a name is refused, naming the parts, when footprints with different pads have it), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A footprint other than the part's own marks the component Unverified.", edits: true,
+cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a library part id or a footprint name (library.search finds both; a name is refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A footprint other than the part's own marks the component Unverified.", edits: true,
     example: json!({"designators": ["R1"], "footprint": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { designators: Vec<String>, footprint: String }
+        struct A { designators: Vec<String>, footprint: String, library: Option<String> }
         let a: A = params("sch.tools.footprint_manager.set", v)?;
         let want = a.footprint.trim();
-        let part = super::footprint::one(s, want)?.filter(|p| !p.symbol_only()).cloned()
+        let from = match &a.library {
+            Some(l) => Some(super::footprint::in_library(s, want, l)?),
+            None => super::footprint::one(s, want)?.cloned(),
+        };
+        // The sheet keeps the name alone, which can mean another library's footprint.
+        if let Some(p) = &from && s.footprint_source(&p.id).is_some_and(|q| q.footprint != p.footprint) {
+            return Err(Error::Refused(format!("the project would take another footprint named {}, as more than one library has the name. Rename one of them first (footprint.rename {{\"footprint\": \"{}\", \"library\": its library, \"to\": a new name}})", p.footprint.name, p.footprint.name)));
+        }
+        let part = from.filter(|p| !p.symbol_only())
             .ok_or_else(|| Error::Refused(format!("no library has a footprint `{want}`; find one with library.search or make it with library.create_part")))?;
         let name = part.footprint.name.clone();
         let pads = footprint_pads(&part.footprint);
@@ -247,7 +255,9 @@ cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Chec
             let mut add = |rule: &str, msg: String, fix: &str| findings.push(json!({"rule": rule, "sheet": si, "id": id, "designator": c.designator, "message": msg, "fix": fix}));
             let fp = footprint_now(s, c);
             let part = s.library.get(&c.lib_ref);
-            if fp.is_empty() {
+            if !c.attrs.kind.on_board() {
+                // It needs no footprint.
+            } else if fp.is_empty() {
                 add("missing_footprint", format!("{} has no footprint", c.designator), &super::choosefp::choose_footprint(s, c));
             } else if !known.contains(&fp.to_lowercase()) {
                 add("unknown_footprint", format!("{} uses footprint {fp}, which no library has", c.designator), "sch.tools.footprint_manager.set to a library footprint, or add the footprint to the project library");

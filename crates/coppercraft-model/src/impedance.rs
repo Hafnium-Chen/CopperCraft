@@ -14,10 +14,11 @@
 //! `solder_mask` applies the embedded-microstrip correction of the IPC Design Guide for
 //! Electronic Packaging Utilizing High-Speed Techniques (IPC-2251, 4th working draft, 2001):
 //! `Z = Z_surface (1 - c / 0.1 in)`, `c` the coating over the track, here the stack's solder mask
-//! thickness on that side. The guide calls it an approximation; it is gentle for thin masks,
-//! which field solvers put a little lower still.
+//! thickness on that side (10 um when the stack lists no mask). The guide calls it an
+//! approximation; it is gentle for thin masks, which field solvers put a little lower still.
 
-use crate::pcb::{Layer, LayerStack, StackKind};
+use crate::pcb::{DEFAULT_MASK, Layer, LayerStack, StackKind};
+use crate::rules::Rule;
 use coppercraft_geom::Coord;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{E, PI};
@@ -239,14 +240,21 @@ fn row_of(stack: &LayerStack, l: Layer) -> Option<usize> {
     stack.layers.iter().position(|x| x.layer == Some(l))
 }
 
-/// The structure stack row `si` makes with references `top` and `bot`.
 /// The solder mask over stack row `si` on its open side (`up` is toward the top), mm: none when
-/// other copper lies between it and the mask.
+/// other copper lies between it and the mask, [`DEFAULT_MASK`] when the stack lists no mask layers.
 fn coating(stack: &LayerStack, si: usize, up: bool) -> f64 {
     let side: Box<dyn Iterator<Item = &crate::pcb::StackLayer>> = if up { Box::new(stack.layers[..si].iter().rev()) } else { Box::new(stack.layers[si + 1..].iter()) };
-    side.take_while(|l| !is_copper(l.kind)).find(|l| l.kind == StackKind::SolderMask).map_or(0.0, |l| l.thickness as f64 / 1e6)
+    for l in side {
+        match l.kind {
+            k if is_copper(k) => return 0.0,
+            StackKind::SolderMask => return l.thickness as f64 / 1e6,
+            _ => {}
+        }
+    }
+    if stack.has_masks() { 0.0 } else { DEFAULT_MASK as f64 / 1e6 }
 }
 
+/// The structure stack row `si` makes with references `top` and `bot`.
 fn geometry(stack: &LayerStack, si: usize, top: Option<Layer>, bot: Option<Layer>, mask: bool) -> Result<Geo, String> {
     let find = |r: Layer, above: bool| -> Result<usize, String> {
         let i = row_of(stack, r).filter(|&i| is_copper(stack.layers[i].kind)).ok_or_else(|| format!("reference {r:?} is not a copper layer of the stack"))?;
@@ -260,8 +268,8 @@ fn geometry(stack: &LayerStack, si: usize, top: Option<Layer>, bot: Option<Layer
     let down = bot.map(|r| find(r, false).and_then(|i| between(stack, si, i))).transpose()?;
     Ok(match (up, down) {
         (Some((h1, e1)), Some((h2, e2))) => Geo { structure: Structure::Stripline, h1, h2, t, er: (e1 * h1 + e2 * h2) / (h1 + h2), coat: 0.0 },
-        (Some((h, er)), None) => Geo { structure: Structure::Microstrip, h1: h, h2: 0.0, t, er, coat: mask.then(|| coating(stack, si, false)).unwrap_or(0.0) },
-        (None, Some((h, er))) => Geo { structure: Structure::Microstrip, h1: 0.0, h2: h, t, er, coat: mask.then(|| coating(stack, si, true)).unwrap_or(0.0) },
+        (Some((h, er)), None) => Geo { structure: Structure::Microstrip, h1: h, h2: 0.0, t, er, coat: if mask { coating(stack, si, false) } else { 0.0 } },
+        (None, Some((h, er))) => Geo { structure: Structure::Microstrip, h1: 0.0, h2: h, t, er, coat: if mask { coating(stack, si, true) } else { 0.0 } },
         (None, None) => return Err("no reference plane: give it a top_ref or bottom_ref".into()),
     })
 }
@@ -332,6 +340,29 @@ fn round2(x: f64) -> f64 {
 pub fn resolve(stack: &LayerStack, profiles: &[ImpedanceProfile], name: &str, layer: Layer) -> Option<(Coord, Option<Coord>)> {
     let p = profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name))?;
     solve(stack, p).into_iter().flatten().find(|s| s.layer == layer).map(|s| (s.width, s.gap))
+}
+
+/// The GUID a profile goes by in Altium files we write: fixed by its name, so every export of
+/// the same board gives the same id.
+pub fn profile_guid(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    let fnv = |basis: u64| name.bytes().fold(basis, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let (a, b) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142));
+    format!("{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}", a >> 32, (a >> 16) & 0xFFFF, a & 0xFFFF, b >> 48, b & 0xFFFF_FFFF_FFFF)
+}
+
+/// The profile whose solved widths and gaps `rule` asks for. `None` when it names none, and when
+/// it came from Altium with the sizes Altium solved for the profile: those stand, as another
+/// solver's answer differs by a few micrometres. Naming another profile, or giving this one
+/// another target, makes the rule follow our solution.
+pub fn followed<'a>(rule: &Rule, profiles: &'a [ImpedanceProfile]) -> Option<&'a ImpedanceProfile> {
+    let name = rule.get("IMPEDANCEPROFILE")?;
+    let p = profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name))?;
+    let number = |key| rule.get(key).and_then(|v| v.trim().parse::<f64>().ok());
+    let altiums = rule.get("IMPEDANCEPROFILEDRIVEN").is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
+        && number("IMPEDANCEPROFILEVALUE").is_some_and(|z| (z - p.target).abs() < 0.01)
+        && rule.get("IMPEDANCEPROFILEID").is_some_and(|id| !id.eq_ignore_ascii_case(&profile_guid(&p.name)));
+    (!altiums).then_some(p)
 }
 
 /// Parse a target such as `50`, `"90R"`, `"90 ohm"` or `"100Ω"`.

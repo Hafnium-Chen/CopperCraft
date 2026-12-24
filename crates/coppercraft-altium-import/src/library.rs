@@ -25,8 +25,9 @@ pub struct Harvest {
     pub footprints: usize,
     /// Footprint names read; more footprints than names means some placed copies differ.
     pub footprint_names: usize,
-    /// STEP models by footprint name (model name, bytes): the first body's model of each footprint.
-    pub models: BTreeMap<String, (String, Vec<u8>)>,
+    /// The STEP models of the parts' footprints (name, bytes). A body that holds one has its index
+    /// here as its `file`, for the importer to put the file's own path in.
+    pub models: Vec<(String, Vec<u8>)>,
 }
 
 /// A symbol and what it says about its part, before pairing with a footprint.
@@ -51,7 +52,7 @@ struct Found {
     placed: Vec<(String, Footprint)>,
     warnings: Vec<String>,
     dropped_models: usize,
-    models: BTreeMap<String, (String, Vec<u8>)>,
+    models: Vec<(String, Vec<u8>)>,
 }
 
 fn ext(p: &Path) -> String {
@@ -174,10 +175,14 @@ impl Found {
         let mut w = vec![];
         let b = board(&mut p, doc, file, &mut w);
         self.warnings.extend(crate::pcb::uneven_pads(doc, file, |c| b.components[c].footprint.name.clone()));
-        for c in b.components.into_iter().map(|c| c.into_inner()) {
-            let step = c.footprint.bodies.iter().find_map(|bd| bd.model).and_then(|id| p.models.iter().find(|m| m.id == id)).filter(|m| !m.step.is_empty());
-            if let Some(m) = step {
-                self.models.entry(c.footprint.name.clone()).or_insert_with(|| (m.name.clone(), m.step.clone()));
+        for mut c in b.components.into_iter().map(|c| c.into_inner()) {
+            for body in &mut c.footprint.bodies {
+                let Some(m) = body.model.and_then(|id| p.models.iter().find(|m| m.id == id)).filter(|m| !m.step.is_empty()) else { continue };
+                let at = self.models.iter().position(|(_, step)| *step == m.step).unwrap_or_else(|| {
+                    self.models.push((m.name.clone(), m.step.clone()));
+                    self.models.len() - 1
+                });
+                body.file = at.to_string();
             }
             let comment = coppercraft_model::param(&c.params, "Comment").map(str::to_string);
             let f = canonical(c.footprint, &c.designator, comment.as_deref(), &mut self.dropped_models);
@@ -371,6 +376,16 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
             None if s.footprints.is_empty() && s.units.iter().any(|u| !u.pins.is_empty()) => Some(Footprint::default()),
             other => other,
         };
+        // A copy with no models takes those of another of its name, body for body.
+        let fp = fp.map(|mut fp| {
+            let bare = |f: &Footprint| f.bodies.iter().all(|b| b.file.is_empty());
+            if bare(&fp) && let Some(other) = f.fps.get(&fp.name).and_then(|v| v.iter().find(|o| !bare(o) && o.bodies.len() == fp.bodies.len())) {
+                for (b, o) in fp.bodies.iter_mut().zip(&other.bodies) {
+                    (b.file, b.placement) = (o.file.clone(), o.placement);
+                }
+            }
+            fp
+        });
         let Some(fp) = fp else {
             let why = if s.units.iter().all(|u| u.pins.is_empty()) && s.footprints.is_empty() {
                 "has no pins and no footprint (a drawing such as a title block)".to_string()

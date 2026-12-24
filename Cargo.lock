@@ -817,6 +817,7 @@ dependencies = [
  "muda",
  "rfd",
  "rstar",
+ "serde",
  "serde_json",
  "solidcraft-3dx-client",
  "solidcraft-control",
@@ -964,9 +965,11 @@ dependencies = [
  "coppercraft-vcs",
  "i_overlay",
  "jiff",
+ "nix 0.30.1",
  "serde",
  "serde_json",
  "tempfile",
+ "unicode-normalization",
  "zip",
 ]
 

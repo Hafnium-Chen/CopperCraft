@@ -89,3 +89,36 @@ fn a_board_with_no_component_clearance_rule_checks_altiums_default_and_lists_it(
     assert_eq!(r.length("GAP").map(|l| l.0), Some(mm(0.254)));
     assert!(r.get("VERTICALGAP").is_none(), "vertical clearance is infinite by default");
 }
+
+#[test]
+fn a_waived_violation_is_set_apart_with_its_reason_until_it_changes() {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+    s.run("pcb.place.line", json!({"board": 0, "points": [["5mm", "5mm"], ["15mm", "5mm"]], "layer": 0, "width": "0.2mm", "net": "A"})).unwrap();
+    let near = s.run("pcb.place.line", json!({"board": 0, "points": [["5mm", "5.25mm"], ["15mm", "5.25mm"]], "layer": 0, "width": "0.2mm", "net": "B"})).unwrap();
+    let before = s.run("pcb.drc", json!({"limit": 0})).unwrap();
+    let hit = before["violations"].as_array().unwrap().iter().find(|v| v["kind"] == "clearance").unwrap_or_else(|| panic!("{before}")).clone();
+
+    let e = s.run("pcb.drc.waive", json!({"violation": hit, "reason": " "})).unwrap_err().to_string();
+    assert!(e.contains("needs a reason"), "{e}");
+    s.run("pcb.drc.waive", json!({"violation": hit, "reason": "Checked with the fab"})).unwrap();
+    let after = s.run("pcb.drc", json!({"limit": 0})).unwrap();
+    assert_eq!(after["count"].as_u64().unwrap() + 1, before["count"].as_u64().unwrap());
+    assert_eq!(after["errors"].as_u64().unwrap() + 1, before["errors"].as_u64().unwrap());
+    assert_eq!((&after["waived"][0]["message"], &after["waived"][0]["reason"]), (&hit["message"], &json!("Checked with the fab")));
+    let (html, _) = coppercraft_engine::commands::drc_report::html("P", "T", "today", &after);
+    assert!(html.contains("Waived Violations") && html.contains("Checked with the fab"));
+
+    // Closer than when it was accepted: reported again, and the waiver is listed as lapsed.
+    let id = near["ids"][0].as_u64().or_else(|| near["id"].as_u64()).unwrap_or_else(|| panic!("{near}"));
+    s.run("edit.move", json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": 0, "dy": "-0.02mm"})).unwrap();
+    let closer = s.run("pcb.drc", json!({"limit": 0})).unwrap();
+    assert!(closer["waived"].as_array().unwrap().is_empty(), "{closer}");
+    assert!(closer["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "clearance"));
+    let old = closer["lapsed_waivers"][0].clone();
+    assert_eq!(s.run("pcb.drc.unwaive", json!({"violation": old})).unwrap()["removed"], 1);
+    assert!(s.run("pcb.drc.unwaive", json!({"violation": old})).unwrap_err().to_string().contains("not waived"));
+    let e = s.run("pcb.drc.waive", json!({"violation": {"kind": "pour_out_of_date", "message": "x"}, "reason": "r"})).unwrap_err().to_string();
+    assert!(e.contains("repour it"), "{e}");
+}

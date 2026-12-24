@@ -47,6 +47,9 @@ const TOUCH: f64 = 1.0;
 /// and rounded corners are flattened, so a gap drawn exactly at the rule can measure a hair
 /// short. Nothing a fab could see.
 const SLACK: f64 = 1000.0;
+/// How far a size may be past its limit from converting between mil and mm alone: 0.4 mm of via
+/// is 399999 nm in an Altium file.
+const ROUNDING: Coord = 10;
 
 /// How far a flattened arc may stray from the true one, in nanometres.
 const ARC_TOLERANCE: Coord = 400;
@@ -355,7 +358,8 @@ impl Near {
 struct Ctx<'a> {
     board: &'a Board,
     rules: &'a [Rule],
-    profile_widths: HashMap<(&'a str, Layer), Option<Coord>>,
+    /// The width each Width rule's impedance profile solves to, by the rule's place in `rules`.
+    profile_widths: HashMap<(usize, Layer), Option<Coord>>,
     infos: Vec<Info>,
     nets: Nets,
     copper: Copper,
@@ -554,10 +558,11 @@ impl<'a> Ctx<'a> {
     fn width(&mut self, owner: usize, (layer, mirror): (Layer, bool), width: Coord, key: &ItemRef, at: Point) {
         let Some(r) = applicable(self.rules, &RuleKind::Width, &self.infos[owner], None) else { return };
         let RuleValues::Width(w) = r.values() else { return };
-        let profile = r.get("IMPEDANCEPROFILE").and_then(|name| {
+        let profile = r.get("IMPEDANCEPROFILE").and_then(|_| {
+            let rule = self.rules.iter().position(|x| std::ptr::eq(x, r))?;
             let position = *self.copper.targets(layer, mirror).first()?;
             let layer = self.copper.0[position];
-            *self.profile_widths.entry((name, layer))
+            *self.profile_widths.entry((rule, layer))
                 .or_insert_with(|| world::profile_width(r, &self.board.stack, &self.board.impedance, layer))
         });
         let (min, max) = profile.map_or_else(
@@ -570,9 +575,9 @@ impl<'a> Ctx<'a> {
             (None, Some(b)) => format!("max {}", mm_str(b)),
             (None, None) => return,
         };
-        let msg = if min.is_some_and(|m| width < m) {
+        let msg = if min.is_some_and(|m| width < m - ROUNDING) {
             "under the minimum"
-        } else if max.is_some_and(|m| width > m) {
+        } else if max.is_some_and(|m| width > m + ROUNDING) {
             "over the maximum"
         } else {
             return;
@@ -589,9 +594,9 @@ impl<'a> Ctx<'a> {
             && h.absolute != Some(false)
         {
             let (min, max) = (h.min.map(|l| l.0), h.max.map(|l| l.0));
-            let bad = if min.is_some_and(|m| dia < m) {
+            let bad = if min.is_some_and(|m| dia < m - ROUNDING) {
                 Some(("under the minimum", min.unwrap_or_default()))
-            } else if max.is_some_and(|m| dia > m) {
+            } else if max.is_some_and(|m| dia > m + ROUNDING) {
                 Some(("over the maximum", max.unwrap_or_default()))
             } else {
                 None
@@ -606,7 +611,7 @@ impl<'a> Ctx<'a> {
             && let Some(min) = r.length("MINIMUMRING")
         {
             let ring = (copper - dia) / 2;
-            if ring < min.0 {
+            if ring < min.0 - ROUNDING {
                 let on = layer.and_then(|l| self.copper.name(l, false)).map_or(String::new(), |n| format!(" on {n}"));
                 let m = format!("{}: {key}: annular ring {:.3} mm{on} is under the minimum", label(r, &mm_str(min.0)), to_mm(ring));
                 self.out.push(Violation { kind: Kind::AnnularRing, message: m, at, items: vec![key.clone()] });
@@ -633,9 +638,9 @@ impl<'a> Ctx<'a> {
         let RuleValues::RoutingVias(rv) = r.values() else { return };
         let checks = [("diameter", v.diameter, rv.min_width.map(|l| l.0), rv.max_width.map(|l| l.0)), ("hole", v.hole, rv.min_hole.map(|l| l.0), rv.max_hole.map(|l| l.0))];
         for (what, size, min, max) in checks {
-            let (msg, limit) = if let Some(m) = min.filter(|m| size < *m) {
+            let (msg, limit) = if let Some(m) = min.filter(|m| size < *m - ROUNDING) {
                 ("under the minimum", m)
-            } else if let Some(m) = max.filter(|m| size > *m) {
+            } else if let Some(m) = max.filter(|m| size > *m + ROUNDING) {
                 ("over the maximum", m)
             } else {
                 continue;

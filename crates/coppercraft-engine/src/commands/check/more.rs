@@ -3,10 +3,9 @@
 //! marker at that point waives it.
 
 use super::{ErcViolation, PinInfo, SchRef};
-use coppercraft_connect::Meeting;
-use coppercraft_connect::directives::WIRE_REACH;
 use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level};
-use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, to_mm};
+use coppercraft_model::contact::{Lines, Meeting};
+use coppercraft_model::geom::{Point, distance_to_segment, to_mm};
 use coppercraft_model::{Project, sch};
 use std::collections::{BTreeMap, HashSet};
 
@@ -46,6 +45,7 @@ pub const NO_ERC_RULES: &[(&str, &str)] = &[
     ("wire_over_pin", "Wire over a pin it does not end on"),
     ("sheet_entry_no_port", "Sheet entry without a port"),
     ("bus_width_mismatch", "Bus width mismatch"),
+    ("corner_on_wire", "Wire corner on the side of another wire"),
     ("connections", "All connection violations"),
     ("unconnected_wire", "Wire end on nothing"),
     ("floating_net_label", "Net label on nothing"),
@@ -125,38 +125,13 @@ pub(super) fn loc(p: Point) -> String {
     format!("({:.2}mm, {:.2}mm)", to_mm(p.x), to_mm(p.y))
 }
 
-/// The segments of a sheet's wires (or buses, or signal harnesses) in a grid, so a point is tested
-/// against the segments near it.
-pub(super) struct Segs {
-    segs: Vec<(u64, Point, Point)>,
-    grid: RectGrid,
-}
-
-impl Segs {
-    fn new(lines: &[(u64, &[Point])]) -> Segs {
-        let segs: Vec<(u64, Point, Point)> = lines.iter().flat_map(|(id, points)| points.windows(2).map(|w| (*id, w[0], w[1]))).collect();
-        let grid = RectGrid::from_entries(10_160_000, segs.iter().enumerate().map(|(i, s)| (i, Rect::new(s.1, s.2).inflate(WIRE_REACH as i64))).collect());
-        Segs { segs, grid }
-    }
-
-    /// The lines with a segment through `at` or a rounding error off it, by item id: once for each
-    /// such segment.
-    pub(super) fn through(&self, at: Point) -> impl Iterator<Item = u64> + '_ {
-        self.grid.candidates_at(at).map(|i| self.segs[i]).filter(move |s| distance_to_segment(at, s.1, s.2) <= WIRE_REACH).map(|s| s.0)
-    }
-
-    pub(super) fn hit(&self, at: Point) -> bool {
-        self.through(at).next().is_some()
-    }
-}
-
 /// One drawn sheet, sorted into what the checks ask about.
 pub(super) struct View<'a> {
     pub si: usize,
     pub sheet: &'a sch::Sheet,
-    pub wires: Segs,
-    pub buses: Segs,
-    pub harnesses: Segs,
+    pub wires: Lines<u64>,
+    pub buses: Lines<u64>,
+    pub harnesses: Lines<u64>,
     /// Pin ends, port ends, sheet entries and harness entries: where a wire or power port connects.
     pub anchors: Meeting<()>,
     /// Both ends of every bus entry.
@@ -187,9 +162,9 @@ impl<'a> View<'a> {
                 _ => {}
             }
         }
-        let wires = Segs::new(&wires);
-        let named_wires = names.iter().flat_map(|at| wires.through(*at)).collect();
-        View { si, sheet, wires, buses: Segs::new(&buses), harnesses: Segs::new(&harnesses), anchors: anchors.into_iter().map(|p| ((), p)).collect(), bus_entries, named_wires }
+        let wires = Lines::new(wires);
+        let named_wires = names.iter().flat_map(|at| wires.joined(*at, None)).collect();
+        View { si, sheet, wires, buses: Lines::new(buses), harnesses: Lines::new(harnesses), anchors: anchors.into_iter().map(|p| ((), p)).collect(), bus_entries, named_wires }
     }
 
     pub(super) fn spot(&self, item: &sch::Item, at: Point) -> Spot {
@@ -228,8 +203,25 @@ fn netlist_warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
         }
         let split = w.starts_with("pin ") && w.contains(" but it is one pin ");
         let short = split || w.starts_with("net ") && w.contains(" also named ");
+        if let Some(place) = c.netlist.places.get(w) {
+            let items = place.items.iter().map(|id| SchRef { sheet: place.sheet, id: id.0, pin: None }).collect();
+            out.push(ErcViolation { kind: "net_short", severity: "error", message: w.clone(), fix: "if they are two nets, delete what joins them (edit.delete) or end it on only one of them; if they are one, give it one name".into(), at: Some(place.at), items });
+            continue;
+        }
         let fix = if split { "wire the pin the same on every unit (sch.connect)" } else { "give each net one name" };
         out.push(ErcViolation { kind: if short { "net_short" } else { "netlist" }, severity: if short { "error" } else { "warning" }, message: w.clone(), fix: fix.into(), at: None, items: vec![] });
+    }
+}
+
+/// Wires with a corner on the side of another net's wire. Altium's own boards do not show whether it
+/// joins those, so say so instead of guessing.
+fn corners(c: &Ctx, out: &mut Vec<ErcViolation>) {
+    for u in &c.netlist.unsure {
+        let message = format!("a wire turns on the side of another wire on {} at {}, but the two do not join", c.p.sheets[u.sheet].name, loc(u.at));
+        report(out, "corner_on_wire", Spot { sheet: u.sheet, id: u.corner.0, at: u.at }, message, "to join them, put a junction there (sch.place.manual_junction) or end the wire there; to keep them apart, move the corner off the other wire (sch.wire.vertex)");
+        if let Some(v) = out.last_mut() {
+            v.items.push(SchRef { sheet: u.sheet, id: u.side.0, pin: None });
+        }
     }
 }
 
@@ -239,6 +231,7 @@ pub(super) fn run(c: &Ctx) -> Vec<ErcViolation> {
     harness::issues(c, &mut out);
     hierarchy::entries(c, &mut out);
     netlist_warnings(c, &mut out);
+    corners(c, &mut out);
     let port_names = ports::names(c);
     for (si, sheet) in c.drawing.sheets.iter().enumerate() {
         let v = View::new(si, sheet);

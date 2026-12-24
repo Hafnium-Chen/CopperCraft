@@ -578,19 +578,23 @@ fn view_switch(ui: &mut Ui, head: Rect, solid: &mut Option<Inset>) {
     }
 }
 
-/// The footprint as the board shows it, fitted to `rect`; with the paste windows of an exposed
-/// pad outlined while their numbers are open.
-fn preview(p: &egui::Painter, rect: Rect, fp: &pcb::Footprint, paste: bool) {
+/// The footprint's `layers` as the board shows them, fitted to `room`. Where a point of it is, and what the drawing covers.
+pub(in crate::shell) fn draw_land(p: &egui::Painter, room: Rect, fp: &pcb::Footprint, layers: &[pcb::Layer]) -> (view::Xf, Rect) {
     // The Components panel keeps 0.5 mm clear around a part; here the frame is the margin.
     let ext = footprint_extent(fp).inflate(-450_000);
     let mil = |c: i64| c as f32 / view::NM_PER_MIL;
-    let room = rect.shrink(12.0);
     let zoom = (room.width() / mil(ext.width()).max(1.0)).min(room.height() / mil(ext.height()).max(1.0));
-    let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
+    let xf = view::Xf { screen: room.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
     let b = one_part_board(String::new(), fp.clone(), vec![]);
-    let layers = [pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD, pcb::Layer::BOARD_EDGE];
     let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: true }).collect();
     view::board(p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
+    (xf, Rect::from_two_pos(xf.p(ext.min), xf.p(ext.max)))
+}
+
+/// The footprint fitted to `rect`, with the paste windows of an exposed pad outlined while their
+/// numbers are open.
+fn preview(p: &egui::Painter, rect: Rect, fp: &pcb::Footprint, paste: bool) {
+    let (xf, _) = draw_land(p, rect.shrink(12.0), fp, &[pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD, pcb::Layer::BOARD_EDGE]);
     if paste {
         for i in &fp.items {
             if let pcb::Kind::Fill { layer: pcb::Layer::TopPaste, a, b, .. } = &i.kind {

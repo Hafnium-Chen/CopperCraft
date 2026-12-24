@@ -69,6 +69,19 @@ fn thin_via_ring_and_small_hole() {
     assert_eq!(v[0].items, vec![ItemRef::Item(Id(1))]);
 }
 
+/// A size a nanometre or two short from the conversion between mil and mm still meets its limit.
+#[test]
+fn sizes_short_only_by_unit_rounding_pass() {
+    let ring = Rules::default().min_annular;
+    let mut b = board();
+    let via = |id, diameter, hole| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter, hole, from: Layer::Copper(0), to: Layer::Copper(1) }) };
+    let hole = Rules::default().min_hole;
+    b.items = vec![via(1, hole + 2 * ring - 1, hole - 1), via(2, hole + 2 * ring - 40, hole)].into_iter().map(Into::into).collect();
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::AnnularRing]);
+    assert_eq!(v[0].items, vec![ItemRef::Item(Id(2))]);
+}
+
 #[test]
 fn track_near_edge() {
     let mut b = board();

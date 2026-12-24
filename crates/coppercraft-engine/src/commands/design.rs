@@ -314,7 +314,7 @@ fn follow_kind(kind: sch::PartType, board: &mut Vec<Param>) -> usize {
     1
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet, their origins on `grid`, default 0.5 mm), remove ones no longer in the schematic, and set every pad's net. A part renamed, re-annotated or swapped with another on the schematic keeps its footprint, place, side, lock and routing and takes the new name (`renamed`). Refused, naming both, while two parts have one designator. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; parts that change name when a sheet symbol is added or removed are in `renamed` too. Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`, and `no_footprint_fix` says how to choose one; one that is on the board already is kept, with a warning. A part whose Type is not Standard gives its footprint a `ComponentKind` parameter (Net Tie, Jumper, ...); pcb.drc lets the copper inside a Net Tie footprint join the nets on its pads. With `preview` true nothing is changed: `changes` lists every change (`id`, `kind`, `object`, `from`, `to`, the ids it `needs`, and a `problem` when it cannot be made). `leave_out` takes ids from that list, or a `kind` for all of that kind, and makes the rest; what needs a change left out is left out too, and `left_out` lists all of them.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet, their origins on `grid`, default 0.5 mm), remove ones no longer in the schematic, and set every pad's net. A part renamed, re-annotated or swapped with another on the schematic keeps its footprint, place, side, lock and routing and takes the new name (`renamed`). Refused, naming both, while two parts have one designator. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; parts that change name when a sheet symbol is added or removed are in `renamed` too. Parts with no footprint, or with one that no library has, are not added and are listed in `no_footprint`, and `no_footprint_fix` says how to choose one; one that is on the board already is kept, with a warning. `needs_footprint` gives each with its value, pin count and how many library footprints fit: fabrication files and vcs.release wait until that list is empty. Parts marked with sch.component.not_on_board (Type Graphical or Mechanical) are not added either, and are listed in `not_on_board`. A part whose Type is not Standard gives its footprint a `ComponentKind` parameter (Net Tie, Jumper, ...); pcb.drc lets the copper inside a Net Tie footprint join the nets on its pads. With `preview` true nothing is changed: `changes` lists every change (`id`, `kind`, `object`, `from`, `to`, the ids it `needs`, and a `problem` when it cannot be made). `leave_out` takes ids from that list, or a `kind` for all of that kind, and makes the rest; what needs a change left out is left out too, and `left_out` lists all of them.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -345,29 +345,30 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     let keys = coppercraft_connect::channels::part_keys(&design);
     let pins = super::choosefp::pin_numbers(&design.project);
     drop(design);
-    // A symbol-only part (a net tie, a drawing symbol, an imported part with no footprint)
-    // has nothing to put on the board; it is listed in the answer instead. One that is on the
-    // board already (its library part had a footprint then) stays there. A footprint chosen
-    // for the placed part gives it one.
-    let no_footprint: Vec<String> = wants.iter().filter(|w| super::choosefp::no_footprint(s, &w.part)).map(|w| w.part.designator.clone()).collect();
+    // A part with no footprint (a net tie, a drawing symbol, an imported part), or whose
+    // footprint is in no library, has nothing to put on the board; it is listed in the answer
+    // instead. One that is on the board already stays there. A part marked as not on the board
+    // is not added either.
+    let lands = super::needs::Lands::new(s);
+    let found: Vec<Option<&coppercraft_parts::Part>> = wants.iter().map(|w| lands.of(&w.part)).collect();
+    let parts: Vec<coppercraft_parts::Part> = wants.iter().zip(&found).map(|(w, p)| p.or_else(|| s.library.get(&w.part.lib_ref)).cloned().unwrap_or_default()).collect();
+    let bare: HashSet<String> = wants.iter().zip(&found).filter(|(_, p)| p.is_none()).map(|(w, _)| w.part.designator.clone()).collect();
+    let no_footprint: Vec<String> = wants.iter().filter(|w| w.part.attrs.kind.on_board() && bare.contains(&w.part.designator)).map(|w| w.part.designator.clone()).collect();
     let sheet_of: Vec<(usize, usize)> = wants.iter().map(|w| w.block).collect();
     let wanted: Vec<sch::Component> = wants.iter().map(|w| w.part.clone()).collect();
-    let (mut parts, mut lost) = (vec![], vec![]);
-    let mut more_warnings: Vec<String> = vec![];
-    for c in &wanted {
-        // A chosen footprint is never quietly swapped for the part's own.
-        let part = match super::choosefp::chosen_id(c) {
-            Some(id) => s.footprint_source(id).ok_or_else(|| format!("{}: its footprint was chosen from library part `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)),
-            None => s.library.get(&c.lib_ref).ok_or_else(|| format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)),
-        };
-        parts.push(match part {
-            Ok(part) => part.clone(),
-            // Only a part still to be added can do without: it is left off, and the change order says why.
-            Err(why) if gate.listing() => { lost.push((c, why)); Default::default() }
-            Err(_) if gate.left(Eco::AddComponent, &c.designator) => Default::default(),
-            Err(why) => return Err(Error::Refused(why)),
-        });
-    }
+    // A chosen footprint is never quietly swapped for the part's own. A part whose footprint is
+    // nowhere to be found is left off, and the change order says why.
+    let why = |c: &sch::Component| match super::choosefp::chosen_id(c) {
+        Some(id) if s.footprint_source(id).is_none() => Some(format!("{}: its footprint was chosen from library part `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)),
+        Some(_) => None,
+        None => match s.library.get(&c.lib_ref) {
+            None => Some(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)),
+            Some(own) if own.symbol_only() => None,
+            Some(_) => Some(format!("{}: footprint {} is in no library; add the library that has it (library.add), or choose another (sch.tools.footprint_manager.set)", c.designator, c.footprints.join(", "))),
+        },
+    };
+    let lost: Vec<(&sch::Component, String)> = wanted.iter().filter(|c| c.attrs.kind.on_board() && bare.contains(&c.designator)).filter_map(|c| Some((c, why(c)?))).collect();
+    let mut more_warnings: Vec<String> = lost.iter().filter(|(c, _)| super::choosefp::chosen_id(c).is_some()).map(|(_, w)| w.clone()).collect();
     // Footprint names that several footprints with different pads have.
     let names: std::collections::HashSet<String> = parts.iter().map(|p: &coppercraft_parts::Part| p.footprint.name.to_lowercase()).collect();
     let twins: std::collections::HashSet<String> = super::footprint::by_name(s, |n| names.contains(n)).into_iter().filter(|(_, v)| super::footprint::by_pads(v).len() > 1).map(|(n, _)| n).collect();
@@ -385,7 +386,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
         keep
     });
     for (c, why) in lost {
-        if b.components.iter().any(|k| k.designator == c.designator) { return Err(Error::Refused(why)) }
+        if b.components.iter().any(|k| k.designator == c.designator) { continue }
         gate.problem(Eco::AddComponent, &c.designator, super::eco::describe(&c.params, c.footprints.first().map_or("", String::as_str)), why);
     }
     // Parts replaced on the schematic (sch.component.replace) take their new footprint where
@@ -397,7 +398,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     }
     // Only a part not yet on the board needs a footprint, and so its STEP model read and embedded.
     let missing: Vec<bool> = wanted.iter().map(|w| !b.components.iter().any(|k| k.designator == w.designator) && gate.may(Eco::AddComponent, &w.designator)).collect();
-    let footprints: Vec<Option<pcb::Footprint>> = parts.iter().zip(missing).map(|(part, missing)| (missing && !part.symbol_only()).then(|| {
+    let footprints: Vec<Option<pcb::Footprint>> = parts.iter().zip(&wanted).zip(missing).map(|((part, w), missing)| (missing && w.attrs.kind.on_board() && !bare.contains(&w.designator)).then(|| {
         let (fp, warning) = super::part_3d::footprint_with_model(s, part);
         more_warnings.extend(warning);
         fp
@@ -410,7 +411,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     // until then is the board's, and follows the pads.
     super::blanket::drop_schematic_constraints(b);
     // A placed part keeps its footprint, so say when the schematic's part has another one now.
-    for (w, part) in wanted.iter().zip(&parts).filter(|(w, _)| !no_footprint.contains(&w.designator)) {
+    for (w, part) in wanted.iter().zip(&parts).filter(|(w, _)| !bare.contains(&w.designator)) {
         if gate.left(Eco::ChangeFootprint, &w.designator) { continue }
         let fp = &part.footprint;
         let Some(c) = b.components.iter().find(|c| c.designator == w.designator) else { continue };
@@ -527,13 +528,21 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     let more: Vec<_> = more.into_values().filter(|(before, after)| before.len() > 1 && !after.is_empty()).collect();
     more_warnings.extend(super::netedit::left_out(b, &pads_were, &followed, &same, &more));
     let super::netedit::Followed { copper_moved, constraints_renamed, .. } = followed;
-    more_warnings.extend(wanted.iter().zip(&parts).filter(|(w, _)| !no_footprint.contains(&w.designator)).filter_map(|(w, part)| super::choosefp::pins_off_board(s, board, w, part, pins.get(&w.designator)?)));
+    more_warnings.extend(wanted.iter().zip(&parts).filter(|(w, _)| !bare.contains(&w.designator)).filter_map(|(w, part)| super::choosefp::pins_off_board(s, board, w, part, pins.get(&w.designator)?)));
     super::choosefp::swapped_pins(s, board, &swapped, &pins, gate);
     more_warnings.extend(super::libupdate::chosen_changed(s, board));
     more_warnings.extend(super::libupdate::copies_not_given(s, board, None));
     let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings, "no_footprint": no_footprint});
     if let Some(first) = wants.iter().map(|w| &w.part).find(|c| no_footprint.contains(&c.designator)) {
-        out["no_footprint_fix"] = json!(super::choosefp::choose_footprint(s, first));
+        out["no_footprint_fix"] = json!(format!("{}; or, if it does not belong on the board, {}", super::choosefp::choose_footprint(s, first), super::needs::mark(&super::channels::drawn(&s.project, &first.designator))));
+    }
+    let needs = super::needs::needs(s);
+    if !needs.is_empty() {
+        out["needs_footprint"] = json!(needs);
+    }
+    let off: Vec<&str> = wanted.iter().filter(|w| !w.attrs.kind.on_board()).map(|w| w.designator.as_str()).filter(|d| !s.project.boards[board].components.iter().any(|c| c.designator == *d)).collect();
+    if !off.is_empty() {
+        out["not_on_board"] = json!(off);
     }
     if !swapped.is_empty() {
         out["swapped_footprints"] = json!(swapped);
@@ -584,12 +593,7 @@ pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, O
     let (des, num) = pin_ref(r)?;
     let c = &b.components[super::channels::part_index(b, des, num)?];
     let pad = c.footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == num => Some(p), _ => None }).ok_or_else(|| Error::Refused(format!("{des} has no pad {num} (pads go by number, not signal name: inspect.pins lists both)")))?;
-    let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
-    let layer = match pad.layer {
-        pcb::Layer::Copper(0) if c.bottom() => last,
-        l => l,
-    };
-    Ok((c.placement.apply(pad.at), layer, pad.net))
+    Ok((c.placement.apply(pad.at), c.board_layer(pad.layer, b.stack.copper_count()), pad.net))
 }
 
 cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file, but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Blind and buried vias are not in the PTH file: each pair of layers they join has its own plated drill file (`<board>-L1-L2.drl`); tell the fab, as not every process offers them. Coordinates are relative to the board's user origin (Edit > Origin > Set); `absolute: true` writes them from the board's absolute zero, and pick and place and the test point report then need `absolute: true` as well. Refused while a polygon pour is out of date (repour first).", edits: false, effect: Files,
@@ -598,6 +602,7 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, #[serde(default)] stem: String, #[serde(default)] mechanical: Option<Vec<u8>>, #[serde(default)] absolute: bool }
         let a: A = params("export.gerbers", v)?;
+        super::needs::ready(s)?;
         s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         // A panel's Gerbers cover every copy of its embedded boards.
         let flat = coppercraft_model::panel::flatten(&s.project, a.board).map_err(Error::Refused)?;
@@ -657,16 +662,16 @@ fn cap(found: &mut Vec<Value>, limit: usize) {
 
 /// Every DRC check of `b` (a board of `p`, or its flattened panel), with Altium's Component
 /// Clearance in 3D: the bodies the 3D view shows (STEP models where a part has one) against each
-/// other and the board edge.
-pub(crate) fn drc(p: &coppercraft_model::Project, b: &coppercraft_model::pcb::Board) -> Vec<coppercraft_drc::Violation> {
+/// other and the board edge. What the board's waivers accept is set apart.
+pub(crate) fn drc(p: &coppercraft_model::Project, b: &coppercraft_model::pcb::Board) -> super::drc_waive::Found {
     let mut found = coppercraft_drc::check(b);
     let bodies: Vec<coppercraft_drc::BodyShape> = coppercraft_3d::clearance::slabs(b, &coppercraft_models::StepModels::new(p)).into_iter().map(|x| coppercraft_drc::BodyShape { component: x.component, hull: x.hull, z: x.z }).collect();
     let more = coppercraft_drc::body_clearance(b, &bodies, &found);
     found.extend(more);
-    found
+    super::drc_waive::split(b, found)
 }
 
-cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour).", edits: false, effect: Reads,
+cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour). Violations accepted with pcb.drc.waive are not counted: they are under `waived` with their `reason`, and `lapsed_waivers` lists waivers whose violation is gone or has changed.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -677,11 +682,17 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         let flat = super::pour::flat_for_checks(&s.project, a.board).map_err(Error::Refused)?;
         let b = &flat;
         let found = drc(&s.project, b);
-        let errors = found.iter().filter(|x| x.kind.severity() == "error").count();
-        let mut violations: Vec<Value> = found.iter().map(|x| {
+        let errors = found.open.iter().filter(|x| x.kind.severity() == "error").count();
+        let as_json = |x: &coppercraft_drc::Violation| {
             let mut j = json!(x);
             j["severity"] = json!(x.kind.severity());
             j["objects"] = json!(x.items.iter().map(|r| coppercraft_drc::names::describe(b, r)).collect::<Vec<_>>());
+            j
+        };
+        let mut violations: Vec<Value> = found.open.iter().map(as_json).collect();
+        let waived: Vec<Value> = found.waived.iter().map(|(x, reason)| {
+            let mut j = as_json(x);
+            j["reason"] = json!(reason);
             j
         }).collect();
         // DRC never pours: a pour whose stored input hash no longer matches is one violation,
@@ -702,7 +713,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         let limit = a.limit.unwrap_or_else(|| s.project.boards[a.board].options.as_ref().and_then(|o| o.max_violations).unwrap_or(coppercraft_model::pcb::DEFAULT_MAX_VIOLATIONS));
         cap(&mut violations, limit);
         let shown = violations.len();
-        let mut out = json!({"count": count, "errors": errors, "shown": shown, "capped": shown < count, "kinds": kinds, "violations": violations, "stale_pours": stale, "rules": rules});
+        let mut out = json!({"count": count, "errors": errors, "shown": shown, "capped": shown < count, "kinds": kinds, "violations": violations, "stale_pours": stale, "rules": rules, "waived": waived, "lapsed_waivers": found.lapsed});
         if shown < count {
             out["message"] = json!(format!("showing {shown} of {count} violations; this list is not complete: pass \"limit\": 0 for all"));
         }
@@ -736,10 +747,13 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
         };
         let only = a.only.as_deref();
         coppercraft_outjob::variants_exist(&job, project, only).map_err(|e| Error::Refused(e.to_string()))?;
+        let chosen = |c: &coppercraft_outjob::Container, o: &coppercraft_outjob::Output| o.enabled && only.is_none_or(|n| c.name.eq_ignore_ascii_case(n) || o.name.eq_ignore_ascii_case(n));
+        if job.containers.iter().any(|c| c.outputs.iter().any(|o| chosen(c, o) && ["Fabrication", "Assembly"].contains(&o.kind.category()))) {
+            super::needs::ready(s)?;
+        }
         // The check reports need the engine's checks: make them first.
         let checks_only = if job.stop_on_validation_errors && job.containers.iter().any(|c| {
-            c.outputs.iter().any(|o| o.enabled && o.kind.category() != "Validation"
-                && only.is_none_or(|name| c.name.eq_ignore_ascii_case(name) || o.name.eq_ignore_ascii_case(name)))
+            c.outputs.iter().any(|o| o.kind.category() != "Validation" && chosen(c, o))
         }) { None } else { only };
         let (reports, failed) = super::outjob_edit::check_reports(s, &job, a.board, checks_only)?;
         let made = |k: &coppercraft_outjob::Kind, variant: Option<&str>| reports.get(&(k.id(), variant.filter(|_| k.follows_variant()).map(str::to_string))).cloned();

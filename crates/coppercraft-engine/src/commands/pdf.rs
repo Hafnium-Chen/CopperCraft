@@ -85,6 +85,7 @@ cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write 
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.pdf.assembly", v)?;
+        super::needs::ready(s)?;
         let p = document_project(s);
         let mut warnings = vec![];
         let bytes = coppercraft_outjob::pdfs::assembly(&p, a.board, a.variant.as_deref(), &coppercraft_outjob::today(), &mut warnings).map_err(Error::Refused)?;
@@ -97,6 +98,7 @@ cmd!(EXPORT_PDF_FAB_DRAWING, "export.pdf.fab_drawing", "Fabrication Drawing PDF"
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.pdf.fab_drawing", v)?;
+        super::needs::ready(s)?;
         let p = document_project(s);
         let bytes = coppercraft_outjob::pdfs::fab_drawing(&p, a.board, &coppercraft_outjob::today()).map_err(Error::Refused)?;
         write(&target(s, a.path, &format!("{}-Fab-Drawing.pdf", p.name)), &bytes, vec![])

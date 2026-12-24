@@ -554,7 +554,10 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
         let a: A = params("reports.export_csv", v.clone())?;
         let id = match a.report.as_deref().unwrap_or("bill_of_materials") {
             "bill_of_materials" | "bom" => "reports.bill_of_materials",
-            "pick_place" | "pnp" => "reports.pick_place",
+            "pick_place" | "pnp" => {
+                super::needs::ready(s)?;
+                "reports.pick_place"
+            }
             "component_cross_reference" | "cross_reference" => "reports.component_cross_reference",
             r => return Err(Error::Refused(format!("there is no report `{r}`; use bill_of_materials, pick_place or component_cross_reference"))),
         };

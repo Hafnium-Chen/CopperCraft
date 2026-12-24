@@ -65,6 +65,8 @@ mod planning;
 mod routeclean;
 pub mod libupdate;
 pub mod choosefp;
+pub mod contribute;
+pub mod needs;
 mod stdlib;
 mod fanout_more;
 mod nettools;
@@ -93,6 +95,7 @@ mod design;
 pub use bom_checks::{export_problems, unconfirmed_footprints};
 pub use design::{next_unit, schematic_part_params};
 pub mod drc_report;
+mod drc_waive;
 mod templates;
 mod outjob_edit;
 mod designators;
@@ -138,6 +141,7 @@ pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
 pub mod footprint;
 pub mod part_fp;
+pub mod fp_saving;
 pub mod part_clip;
 pub mod part_items;
 mod part_lib;
@@ -156,7 +160,8 @@ mod ipc2581;
 mod step;
 mod fab_outputs;
 mod panelize;
-pub use panelize::panel_name;
+mod strip_text;
+pub use panelize::{panel_lengths, panel_name};
 mod pdf;
 mod sch_route;
 mod rules;
@@ -169,6 +174,7 @@ mod select;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
 pub mod stackup;
+pub mod stackup_apply;
 mod stitch;
 mod stack_layer;
 mod board_edit;
@@ -197,6 +203,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(routeclean::all());
     v.extend(libupdate::all());
     v.extend(choosefp::all());
+    v.extend(needs::all());
     v.extend(stdlib::all());
     v.extend(fanout_more::all());
     v.extend(nettools::all());
@@ -239,6 +246,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(kicad::all());
     v.extend(library::all());
     v.extend(libs::all());
+    v.extend(contribute::all());
     v.extend(supplier::all());
     v.extend(bom::all());
     v.extend(labels::all());
@@ -265,6 +273,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(stitch::all());
     v.extend(pdf::all());
     v.extend(drc_report::all());
+    v.extend(drc_waive::all());
     v.extend(ipc2581::all());
     v.extend(step::all());
     v.extend(panelize::all());
@@ -286,6 +295,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(frames::all());
     v.extend(harness::all());
     v.extend(stackup::all());
+    v.extend(stackup_apply::all());
     v.extend(stack_layer::all());
     v.extend(board_edit::all());
     v.extend(pad_array::all());
@@ -312,7 +322,7 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the project's files is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the project's files is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -325,6 +335,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         s.replace(p, Some(a.path));
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
             .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
+            .chain(s.project.models.iter().filter(|m| m.missing()).map(|m| format!("the file of 3D model {} is missing (models/{}.step in the project's folder): its parts are drawn with a plain body. Put the file back and open the project again, or give the parts another model", m.name, m.sha256())))
             .collect();
         let mut out = json!({"recovery": recovery, "warnings": warnings});
         if !closed.is_empty() {

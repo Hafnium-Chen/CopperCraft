@@ -1,0 +1,417 @@
+read	2026-12-24
+link	https://jlcpcb.com/impedance
+link	https://www.pcbway.com/multi-layer-laminated-structure.html
+link	https://docs.oshpark.com/services/two-layer/
+link	https://docs.oshpark.com/services/two-layer-hhdc/
+link	https://docs.oshpark.com/services/four-layer/
+link	https://docs.oshpark.com/services/six-layer/
+link	https://community.aisler.net/t/4-layers-1-6mm-35-m-stackup/5457
+link	https://community.aisler.net/t/4-layers-0-8mm-35-m-stackup/5460
+link	https://community.aisler.net/t/6-layers-1-6mm-35-m-stackup/5458
+link	https://community.aisler.net/t/8-layers-1-6mm-35-m-stackup/5459
+link	https://www.multi-circuit-boards.eu/fileadmin/pdf/leiterplatten_lagenaufbau/Multi-CB_Definierter_Lagenaufbau_Impedanzen_en.pdf
+link	https://www.7pcb.com/Upload_file/Multi-layer-stack-up.pdf
+link	https://www.elecrow.com/download/Elecrow%204%20layer%20PCB%20stock.pdf
+link	https://docs.circuithub.com/board/stackups
+link	https://bayareacircuits.com/multi-layer-stackups/
+link	https://www.nextpcb.com/tech-center/pcb-layer-stack-up
+note	not one fab's, and no published source: typical FR-4 values
+note	the page gives no Dk for one or more glass styles used here
+note	JLCPCB publishes no 2-layer table, so there is no source: a 1.6 mm FR-4 core at the Dk JLCPCB gives its other cores
+note	core and mask Dk are from the construction drawing (https://docs.oshpark.com/resources/four-layer-stackup.png), which gives no frequency for them and slightly different copper (1.80 and 0.60 mil); another core material (EM-528, Dk 4.11) has been used at times: https://docs.oshpark.com/troubleshooting/mixed-material-4-layer-stackup/
+note	the table gives the middle as one 36.44 mil layer; the construction drawing (https://docs.oshpark.com/resources/six-layer-stackup.png) shows it as 2 x 2113, a 21 mil core and 2 x 2113, 36.92 mil in all; mask Dk is from the drawing
+note	Dk is published as a range
+note	the middle core is printed with Dk 4.00 and the other two with 4.40, probably a slip; recorded as printed
+note	a defined build at no extra charge, but it has to be asked for: the default build varies
+note	the PDF is dated 2012 but is still the one the fab links; one Dk, 4.2, for every layer
+note	the sheet gives the core with its 1 oz copper; the thickness here is that less 2 x 35 um; no Dk published; sheet dated 2017; the sheet gives 0.5 oz outer foil before plating; 1 oz finished is CopperCraft's reading
+note	built by partner fabs, small variations are expected; the page gives the core with its copper; the thickness here is that less 2 x 35 um
+note	read from a drawing; no Dk published; the fab does not guarantee it unless it is on the order
+note	read from a drawing; no Dk published; the fab does not guarantee it unless it is on the order; the page says 0.787 mm in all
+note	the page gives the core with its 0.5 oz copper; the thickness here is that less 2 x 17.5 um; no Dk published; prepreg is before pressing; the page gives 0.5 oz outer foil before plating; 1 oz finished is CopperCraft's reading
+any	portable-2l-1.6	Simple 2-layer	1600	c35 k1500/4.5~ =	Low-cost boards without controlled impedance	A 50 ohm track is almost 3 mm wide. Use a 4-layer build for USB, Ethernet or RF, or a coplanar track worked out for the fab.	oshpark-2l-1.6/1.6 bittele-2l-1.6/3.5
+any	portable-4l-1.6	Everyday 4-layer	1600	c35 p200/4.4~/7628 c17.5 k1050/4.6~ =	Most boards: ground and power planes, slow or short signals	Good for a first layout. For controlled impedance pick the fab's own stackup and recalculate.	jlcpcb-jlc04161h-7628/5.2 pcbway-4l-1.6-1-1oz-r70/7.2 oshpark-4l-1.6/5.7 elecrow-4l-1.6/2.5 nextpcb-04161h03-7628/1.4 bayarea-4l-1.6/4.8
+any	portable-4l-1.6-thin	4-layer for USB and Ethernet	1600	c35 p120/4.2~/2116 c17.5 k1200/4.6~ =	Narrow 90 and 100 ohm pairs next to a ground plane	The best portable choice for USB and Ethernet, but not controlled impedance: order it with the fab's own stackup.	jlcpcb-jlc04161h-2116/5.4 circuithub-4l-1.6/11.7 nextpcb-04161h01-2116/4.2
+any	portable-6l-1.6	6-layer, general	1600	c35 p230/4.25~/2x2116 c35 k300/4.5~ c35 p345/4.25~/3x2116 =	Two routing layers inside, thicker prepregs	Outer 50 ohm tracks are wide (over 0.4 mm). Use the dense one below for fine pitch parts.	aisler-6l-1.6/0 multicb-6l-01/1.4 jlcpcb-jlc06161h-2116c/7.1
+any	portable-6l-1.6-thin	6-layer, dense or high-speed	1600	c35 p118/4.3~/2116 c17.5 k460/4.6~ c17.5 p165/4.3~ =	Narrow outer tracks over a plane, for fine pitch and fast signals	Outer tracks travel well. Inner ones depend on the middle prepreg, which each fab fills its own way: recalculate.	pcbway-6l-1.6-1-1oz-r70/6.5 jlcpcb-jlc06161h-2116b/8.7
+any	portable-8l-1.6	8-layer	1600	c35 p140/4~/2x1080 c35 k200/4.4~ c35 p255/4.1~/1080+2116+1080 c35 k200/4.4~ =	Four planes, for processors with DDR memory and many supplies	Only two European fabs make it as drawn. An 8-layer board nearly always needs controlled impedance: start from the fab's own stackup.	aisler-8l-1.6/0 multicb-8l-01/0
+any	portable-4l-1.6-2oz	4-layer power, 2 oz outer	1600	c70 p185/4.7~/7628 c35 k930/4.6~ =	High current on the outer layers	Thin evidence: one published ply table. Fine for power, not for controlled impedance. 2 oz copper also needs wider tracks and gaps: check the fab's limits.	pcbway-4l-1.6-2-1oz-r70/0.3
+unsourced	generic-4l-1.6	Generic 4-layer 1.6mm	1600	c35 p200/4.4~ c35 k1060/4.6~ =			0
+fab	JLCPCB	The fab gives no frequency for its Dk values.
+default	jlcpcb-jlc04161h-7628	JLC04161H-7628	1600	c35 p210.4/4.4/7628 c15.2 k1065/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc04161h-3313	JLC04161H-3313	1600	c35 p99.4/4.1/3313 c15.2 k1265/4.6 =	15.24/3.8	0
+paid	jlcpcb-jlc04161h-1080	JLC04161H-1080	1600	c35 p76.4/3.91/1080 c15.2 k1265/4.6 =	15.24/3.8	0
+paid	jlcpcb-jlc04161h-7628a	JLC04161H-7628A	1600	c35 p218/4.4/7628+p76.4/3.91/1080 c15.2 k865/4.6 =	15.24/3.8	0
+paid	jlcpcb-jlc04161h-3313a	JLC04161H-3313A	1600	c35 p206.4/4.1/2x3313 c15.2 k1065/4.6 =	15.24/3.8	0
+paid	jlcpcb-jlc04161h-1080a	JLC04161H-1080A	1600	c35 p160.4/3.91/2x1080 c15.2 k1065/4.6 =	15.24/3.8	0
+paid	jlcpcb-jlc04161h-7628b	JLC04161H-7628B	1600	c35 p436/4.4/2x7628+p116.4/4.16/2116 c15.2 k400/4.6 =	15.24/3.8	0
+paid	jlcpcb-jlc04161h-2116a	JLC04161H-2116A	1600	c35 p124/4.16/2116+p218/4.4/7628+p116.4/4.16/2116 c15.2 k600/4.6 =	15.24/3.8	0
+paid	jlcpcb-jlc04161h-2116b	JLC04161H-2116B	1600	c35 p124/4.16/2116+p210.4/4.4/7628 c15.2 k865/4.6 =	15.24/3.8	0
+paid	jlcpcb-jlc04161h-2116c	JLC04161H-2116C	1600	c35 p124/4.16/2116+p76.4/3.91/1080 c15.2 k1065/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc04161h-1080b	JLC04161H-1080B	1600	c35 p244.4/3.91/3x1080 c15.2 k1065/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc04161h-7628g	JLC04161H-7628G	1600	c35 p436/4.4/2x7628+p76.4/3.91/1080 c15.2 k500/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc04161h-2116	JLC04161H-2116	1600	c35 p116.4/4.16/2116 c15.2 k1265/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc04161h-7628e	JLC04161H-7628E	1600	c35 p428.4/4.4/2x7628 c15.2 k600/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc04161h-2116d	JLC04161H-2116D	1600	c35 p124/4.16/2116+p210.4/4.4/7628 c15.2 k700/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc04161h-7628f	JLC04161H-7628F	1600	c35 p646.4/4.4/3x7628 c15.2 k250/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc04161h-2116e	JLC04161H-2116E	1600	c35 p240.4/4.16/2x2116 c15.2 k865/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc04161h-7628c	JLC04161H-7628C	1600	c35 p646.4/4.4/3x7628 c15.2 k150/4.6 =	15.24/3.8	0
+default	jlcpcb-jlc06161h-3313-default	JLC06161H-3313 (no impedance requirement)	1600	c35 p99.4/4.1/3313 c15.2 k550/4.6 c15.2 p116.4/4.16/2116 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-3313	JLC06161H-3313	1600	c35 p99.4/4.1/3313 c15.2 k550/4.6 c15.2 p108.8/4.16/2116 =	15.24/3.8	0
+paid	jlcpcb-jlc06161h-7628	JLC06161H-7628	1600	c35 p210.4/4.4/7628 c15.2 k400/4.6 c15.2 p202.8/4.4/7628 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-7628d	JLC06161H-7628D	1600	c35 p428.4/4.4/2x7628 c15.2 k200/4.6 c15.2 p202.8/4.4/7628 =	15.24/3.8	0
+paid	jlcpcb-jlc06161h-1080	JLC06161H-1080	1600	c35 p76.4/3.91/1080 c15.2 k550/4.6 c15.2 p210.4/4.4/7628 =	15.24/3.8	0
+paid	jlcpcb-jlc06161h-2116a	JLC06161H-2116A	1600	c35 p116.4/4.16/2116 c15.2 k130/4.6 c15.2 p116.4/4.16/2116 k700/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-1080a	JLC06161H-1080A	1600	c35 p76.4/3.91/1080 c15.2 k600/4.6 c15.2 p99.4/4.1/3313 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-3313c	JLC06161H-3313C	1600	c35 p107/4.1/3313+p76.4/3.91/1080 c15.2 k400/4.6 c15.2 p152.8/3.91/2x1080 c15.2 k400/4.6 c15.2 p78.4/3.91/1080+p107/4.1/3313 c35	15.24/3.8	0
+paid	jlcpcb-jlc06161h-1080b	JLC06161H-1080B	1600	c35 p76.4/3.91/1080 c15.2 k100/4.6 c15.2 p210.4/4.4/7628 k700/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-3313b	JLC06161H-3313B	1600	c35 p99.4/4.1/3313 c15.2 k400/4.6 c15.2 p420.8/4.4/2x7628 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-3313e	JLC06161H-3313E	1600	c35 p99.4/4.1/3313 c15.2 k100/4.6 c15.2 p210.4/4.4/7628 k700/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-1080c	JLC06161H-1080C	1600	c35 p76.4/3.91/1080 c15.2 k75/4.6 c15.2 p210.4/4.4/7628 k700/4.6 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-7628e	JLC06161H-7628E	1600	c35 p210.4/4.4/7628 c15.2 k100/4.6 c15.2 p116.4/4.16/2116 k550/4.6 =	15.24/3.8	0
+paid	jlcpcb-jlc06161h-3313a	JLC06161H-3313A	1600	c35 p99.4/4.1/3313 c15.2 k550/4.6 c15.2 p108.8/4.16/2116 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-2116b	JLC06161H-2116B	1600	c35 p116.4/4.16/2116 c15.2 k500/4.6 c15.2 p152.8/3.91/2x1080 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-2116	JLC06161H-2116	1600	c35 p127/4.16/2116+p96.4/4.1~/2313 c15.2 k300/4.6 c15.2 p416.8/4.4/2x7628 =	15.24/3.8	0	1
+standard	jlcpcb-jlc06161h-7628b	JLC06161H-7628B	1600	c35 p218/4.4/7628+p76.4/3.91/1080 c15.2 k350/4.6 c15.2 p152.8/3.91/2x1080 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-3313d	JLC06161H-3313D	1600	c35 p107/4.1/3313+p76.4/3.91/1080 c15.2 k250/4.6 c15.2 p210.4/4.4/7628+p124/4.16/2116+p210.4/4.4/7628 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-2116c	JLC06161H-2116C	1600	c35 p246.4/4.16/2x2116 c15.2 k300/4.6 c15.2 p365.8/4.16/3x2116 =	15.24/3.8	0
+standard	jlcpcb-jlc06161h-7628a	JLC06161H-7628A	1600	c35 p436/4.4/2x7628+p76.4/3.91/1080 c15.2 k100/4.6 c15.2 p232.8/4.16/2x2116 =	15.24/3.8	0
+unsourced	jlc-2l-1.6	JLC 2-layer 1.6mm	1600	c35 k1530/4.6~ =	/3.8		2
+fab	PCBWay	The fab gives no frequency for its Dk values. Pressed thickness depends on how much copper is on the inner layers.
+standard	pcbway-4l-1.6-1-1oz-r70	4L 1.6 mm, 1/1 oz, 70 % copper	1600	c35 p185.5/4.74/7628 c35 k1030/4.6 =		1
+standard	pcbway-4l-1.6-1-1oz-r50	4L 1.6 mm, 1/1 oz, 50 % copper	1600	c35 p178.5/4.74/7628 c35 k1030/4.6 =		1
+standard	pcbway-4l-1.6-1-1oz-r30	4L 1.6 mm, 1/1 oz, 30 % copper	1600	c35 p171.5/4.74/7628 c35 k1030/4.6 =		1
+standard	pcbway-4l-1.6-2-1oz-r70	4L 1.6 mm, 2/1 oz, 70 % copper	1600	c70 p185.5/4.74/7628 c35 k930/4.6 =		1
+standard	pcbway-4l-1.6-2-1oz-r50	4L 1.6 mm, 2/1 oz, 50 % copper	1600	c70 p178.5/4.74/7628 c35 k930/4.6 =		1
+standard	pcbway-4l-1.6-2-1oz-r30	4L 1.6 mm, 2/1 oz, 30 % copper	1600	c70 p171.5/4.74/7628 c35 k930/4.6 =		1
+standard	pcbway-4l-1.6-2-1.5oz-r70	4L 1.6 mm, 2/1.5 oz, 70 % copper	1600	c70 p180.3/4.74/7628 c52.5 k895/4.6 =		1
+standard	pcbway-4l-2.4-1-1oz-r70	4L 2.4 mm, 1/1 oz, 70 % copper	2400	c35 p119.5/4.45/2116 c35 k1930/4.6 =		1
+standard	pcbway-4l-2.4-1-1oz-r50	4L 2.4 mm, 1/1 oz, 50 % copper	2400	c35 p178.5/4.74/7628 c35 k1870/4.6 =		1
+standard	pcbway-4l-2.4-1-1oz-r30	4L 2.4 mm, 1/1 oz, 30 % copper	2400	c35 p171.5/4.74/7628 c35 k1870/4.6 =		1
+standard	pcbway-4l-2-1-1oz-r70	4L 2 mm, 1/1 oz, 70 % copper	2000	c35 p119.5/4.45/2116 c35 k1530/4.6 =		1
+standard	pcbway-4l-2-1-1oz-r50	4L 2 mm, 1/1 oz, 50 % copper	2000	c35 p112.5/4.45/2116 c35 k1530/4.6 =		1
+standard	pcbway-4l-2-1-1oz-r30	4L 2 mm, 1/1 oz, 30 % copper	2000	c35 p171.5/4.74/7628 c35 k1430/4.6 =		1
+standard	pcbway-4l-2-2-1oz-r70	4L 2 mm, 2/1 oz, 70 % copper	2000	c70 p119.5/4.45/2116 c35 k1530/4.6 =		1
+standard	pcbway-4l-2-2-1oz-r50	4L 2 mm, 2/1 oz, 50 % copper	2000	c70 p112.5/4.45/2116 c35 k1530/4.6 =		1
+standard	pcbway-4l-2-2-1oz-r30	4L 2 mm, 2/1 oz, 30 % copper	2000	c70 p171.5/4.74/7628 c35 k1430/4.6 =		1
+standard	pcbway-4l-1.2-1-1oz-r70	4L 1.2 mm, 1/1 oz, 70 % copper	1200	c35 p185.5/4.74/7628 c35 k630/4.6 =		1
+standard	pcbway-4l-1.2-1-1oz-r50	4L 1.2 mm, 1/1 oz, 50 % copper	1200	c35 p178.5/4.74/7628 c35 k630/4.6 =		1
+standard	pcbway-4l-1.2-1-1oz-r30	4L 1.2 mm, 1/1 oz, 30 % copper	1200	c35 p171.5/4.74/7628 c35 k630/4.6 =		1
+standard	pcbway-4l-1.2-2-1oz-r70	4L 1.2 mm, 2/1 oz, 70 % copper	1200	c70 p119.5/4.45/2116 c35 k730/4.6 =		1
+standard	pcbway-4l-1.2-2-1oz-r50	4L 1.2 mm, 2/1 oz, 50 % copper	1200	c70 p178.5/4.74/7628 c35 k630/4.6 =		1
+standard	pcbway-4l-1.2-2-1oz-r30	4L 1.2 mm, 2/1 oz, 30 % copper	1200	c70 p171.5/4.74/7628 c35 k630/4.6 =		1
+standard	pcbway-4l-1-1-1oz-r70	4L 1 mm, 1/1 oz, 70 % copper	1000	c35 p185.5/4.74/7628 c35 k430/4.6 =		1
+standard	pcbway-4l-1-1-1oz-r50	4L 1 mm, 1/1 oz, 50 % copper	1000	c35 p178.5/4.74/7628 c35 k430/4.6 =		1
+standard	pcbway-4l-1-1-1oz-r30	4L 1 mm, 1/1 oz, 30 % copper	1000	c35 p171.5/4.74/7628 c35 k430/4.6 =		1
+standard	pcbway-4l-1-2-1oz-r70	4L 1 mm, 2/1 oz, 70 % copper	1000	c70 p92.5/4.45/3313 c35 k530/4.6 =		1
+standard	pcbway-4l-1-2-1oz-r50	4L 1 mm, 2/1 oz, 50 % copper	1000	c70 p112.5/4.45/2116 c35 k530/4.6 =		1
+standard	pcbway-4l-1-2-1oz-r30	4L 1 mm, 2/1 oz, 30 % copper	1000	c70 p105.5/4.45/2116 c35 k530/4.6 =		1
+standard	pcbway-4l-0.8-1-1oz-r70	4L 0.8 mm, 1/1 oz, 70 % copper	800	c35 p185.5/4.74/7628 c35 k230/4.6 =		1
+standard	pcbway-4l-0.8-1-1oz-r50	4L 0.8 mm, 1/1 oz, 50 % copper	800	c35 p178.5/4.74/7628 c35 k230/4.6 =		1
+standard	pcbway-4l-0.8-1-1oz-r30	4L 0.8 mm, 1/1 oz, 30 % copper	800	c35 p171.5/4.74/7628 c35 k230/4.6 =		1
+standard	pcbway-4l-0.8-2-1oz-r70	4L 0.8 mm, 2/1 oz, 70 % copper	800	c70 p185.5/4.74/7628 c35 k230/4.6 =		1
+standard	pcbway-4l-0.8-2-1oz-r50	4L 0.8 mm, 2/1 oz, 50 % copper	800	c70 p178.5/4.74/7628 c35 k230/4.6 =		1
+standard	pcbway-4l-0.8-2-1oz-r30	4L 0.8 mm, 2/1 oz, 30 % copper	800	c70 p171.5/4.74/7628 c35 k230/4.6 =		1
+standard	pcbway-4l-0.6-1-1oz-r70	4L 0.6 mm, 1/1 oz, 70 % copper	600	c35 p92.5/4.45/3313 c35 k230/4.6 =		1
+standard	pcbway-4l-0.6-1-1oz-r50	4L 0.6 mm, 1/1 oz, 50 % copper	600	c35 p85.5/4.45/3313 c35 k230/4.6 =		1
+standard	pcbway-4l-0.6-2-1oz-r70	4L 0.6 mm, 2/1 oz, 70 % copper	600	c70 p92.5/4.45/3313 c35 k130/4.6 =		1
+standard	pcbway-4l-0.6-2-1oz-r50	4L 0.6 mm, 2/1 oz, 50 % copper	600	c70 p112.5/4.45/2116 c35 k130/4.6 =		1
+standard	pcbway-4l-0.6-2-1oz-r30	4L 0.6 mm, 2/1 oz, 30 % copper	600	c70 p105.5/4.45/2116 c35 k130/4.6 =		1
+standard	pcbway-4l-0.4-1-1oz-r70	4L 0.4 mm, 1/1 oz, 70 % copper	400	c35 p70.5/4.21/1080 c35 k65/4.6 =		1
+standard	pcbway-4l-0.4-1-1oz-r50	4L 0.4 mm, 1/1 oz, 50 % copper	400	c35 p63.5/4.21/1080 c35 k65/4.6 =		1
+standard	pcbway-4l-0.4-1-1oz-r30	4L 0.4 mm, 1/1 oz, 30 % copper	400	c35 p56.5/4.21/1080 c35 k65/4.6 =		1
+standard	pcbway-4l-2.4-2-1oz-r50	4L 2.4 mm, 2/1 oz, 50 % copper	2400	c70 p112.5/4.45/2116 c35 k1930/4.6 =		1
+option	pcbway-4l-1.6-2-1.5oz-r50	4L 1.6 mm, 2/1.5 oz, 50 % copper	1600	c70 p233.8/4.45/2x2116 c52.5 k795/4.6 =		1
+option	pcbway-4l-1.6-2-1.5oz-r30	4L 1.6 mm, 2/1.5 oz, 30 % copper	1600	c70 p240.3/4.6~/1080+7628 c52.5 k795/4.6 c52.5 p240.3/4.6~/7628+1080 c70		1
+option	pcbway-4l-1.6-2-2oz-r70	4L 1.6 mm, 2/2 oz, 70 % copper	1600	c70 p305/4.63~/2116+7628 c70 k630/4.6 c70 p305/4.63~/7628+2116 c70		1
+option	pcbway-4l-1.6-2-2oz-r50	4L 1.6 mm, 2/2 oz, 50 % copper	1600	c70 p291/4.63~/2116+7628 c70 k630/4.6 c70 p291/4.63~/7628+2116 c70		1
+option	pcbway-4l-1.6-2-2oz-r30	4L 1.6 mm, 2/2 oz, 30 % copper	1600	c70 p343/4.74/2x7628 c70 k630/4.6 =		1
+option	pcbway-4l-1.6-3-3oz-r90	4L 1.6 mm, 3/3 oz, 90 % copper	1600	c105 p249.5/4.45/2x2116 c105 k590/4.6 =		1
+option	pcbway-4l-1.6-3-3oz-r90-2	4L 1.6 mm, 3/3 oz, 90 % copper (2)	1600	c105 p381.5/4.74/2x7628 c105 k340/4.6 =		1
+option	pcbway-4l-1.6-3-3oz-r90-3	4L 1.6 mm, 3/3 oz, 90 % copper (3)	1600	c105 p315.5/4.63~/2116+7628 c105 k470/4.6 c105 p315.5/4.63~/7628+2116 c105		1
+option	pcbway-4l-1.6-4-4oz-r90	4L 1.6 mm, 4/4 oz, 90 % copper	1600	c140 p378/4.74/2x7628 c140 k230/4.6 =		1
+option	pcbway-4l-1.6-4-4oz-r90-2	4L 1.6 mm, 4/4 oz, 90 % copper (2)	1600	c140 p219/4.45/3313+2116 c140 k520/4.6 c140 p219/4.45/2116+3313 c140		1
+option	pcbway-4l-1.6-4-4oz-r90-3	4L 1.6 mm, 4/4 oz, 90 % copper (3)	1600	c140 p312/4.63~/2116+7628 c140 k320/4.6 c140 p312/4.63~/7628+2116 c140		1
+option	pcbway-4l-1.6-5-5oz-r90	4L 1.6 mm, 5/5 oz, 90 % copper	1600	c175 p285.5/4.65~/3313+7628 c175 k320/4.6 c175 p285.5/4.65~/7628+3313 c175		1
+option	pcbway-4l-1.6-5-5oz-r90-2	4L 1.6 mm, 5/5 oz, 90 % copper (2)	1600	c175 p226.5/4.45/3313+2116 c175 k450/4.6 c175 p226.5/4.45/2116+3313 c175		1
+option	pcbway-4l-1.6-5-5oz-r90-3	4L 1.6 mm, 5/5 oz, 90 % copper (3)	1600	c175 p285.5/4.65~/3313+7628 c175 k320/4.6 c175 p285.5/4.65~/7628+3313 c175		1
+option	pcbway-4l-2.4-2-1oz-r70	4L 2.4 mm, 2/1 oz, 70 % copper	2400	c70 p288.5/4.65~/3313+7628 c35 k1530/4.6 c35 p288.5/4.65~/7628+3313 c70		1
+option	pcbway-4l-2.4-2-1oz-r50-2	4L 2.4 mm, 2/1 oz, 50 % copper (2)	2400	c70 p308.5/4.63~/2116+7628 c35 k1530/4.6 c35 p308.5/4.63~/7628+2116 c70		1
+option	pcbway-4l-2.4-2-1oz-r30	4L 2.4 mm, 2/1 oz, 30 % copper	2400	c70 p301.5/4.63~/2116+7628 c35 k1530/4.6 c35 p301.5/4.63~/7628+2116 c70		1
+option	pcbway-4l-2.4-2-1.5oz-r70	4L 2.4 mm, 2/1.5 oz, 70 % copper	2400	c70 p376.3/4.74/2x7628 c52.5 k1395/4.6 =		1
+option	pcbway-4l-2.4-2-1.5oz-r50	4L 2.4 mm, 2/1.5 oz, 50 % copper	2400	c70 p365.8/4.74/2x7628 c52.5 k1395/4.6 =		1
+option	pcbway-4l-2.4-2-1.5oz-r30	4L 2.4 mm, 2/1.5 oz, 30 % copper	2400	c70 p289.3/4.63~/2116+7628 c52.5 k1535/4.6 c52.5 p289.3/4.63~/7628+2116 c70		1
+option	pcbway-4l-2.4-2-2oz-r70	4L 2.4 mm, 2/2 oz, 70 % copper	2400	c70 p337/4.52~/2x1080+7628 c70 k1400/4.6 c70 p337/4.52~/7628+2x1080 c70		1
+option	pcbway-4l-2.4-2-2oz-r50	4L 2.4 mm, 2/2 oz, 50 % copper	2400	c70 p264/4.65~/3313+7628 c70 k1530/4.6 c70 p264/4.65~/7628+3313 c70		1
+option	pcbway-4l-2.4-2-2oz-r30	4L 2.4 mm, 2/2 oz, 30 % copper	2400	c70 p309/4.52~/2x1080+7628 c70 k1430/4.6 c70 p309/4.52~/7628+2x1080 c70		1
+option	pcbway-4l-2.4-3-3oz-r90	4L 2.4 mm, 3/3 oz, 90 % copper	2400	c105 p266.5/4.6~/1080+7628 c105 k1390/4.6 c105 p266.5/4.6~/7628+1080 c105		1
+option	pcbway-4l-2.4-3-3oz-r90-2	4L 2.4 mm, 3/3 oz, 90 % copper (2)	2400	c105 p200.5/4.36~/1080+2116 c105 k1520/4.6 c105 p200.5/4.36~/2116+1080 c105		1
+option	pcbway-4l-2.4-4-4oz-r90	4L 2.4 mm, 4/4 oz, 90 % copper	2400	c140 p285/4.65~/3313+7628 c140 k1220/4.6 c140 p285/4.65~/7628+3313 c140		1
+option	pcbway-4l-2.4-4-4oz-r90-2	4L 2.4 mm, 4/4 oz, 90 % copper (2)	2400	c140 p263/4.6~/1080+7628 c140 k1260/4.6 c140 p263/4.6~/7628+1080 c140		1
+option	pcbway-4l-2.4-5-5oz-r90	4L 2.4 mm, 5/5 oz, 90 % copper	2400	c175 p259.5/4.6~/1080+7628 c175 k1190/4.6 c175 p259.5/4.6~/7628+1080 c175		1
+option	pcbway-4l-2.4-5-5oz-r90-2	4L 2.4 mm, 5/5 oz, 90 % copper (2)	2400	c175 p259.5/4.6~/1080+7628 c175 k1190/4.6 c175 p259.5/4.6~/7628+1080 c175		1
+option	pcbway-4l-2-2-1.5oz-r70	4L 2 mm, 2/1.5 oz, 70 % copper	2000	c70 p376.3/4.74/2x7628 c52.5 k995/4.6 =		1
+option	pcbway-4l-2-2-1.5oz-r50	4L 2 mm, 2/1.5 oz, 50 % copper	2000	c70 p365.8/4.74/2x7628 c52.5 k995/4.6 =		1
+option	pcbway-4l-2-2-1.5oz-r30	4L 2 mm, 2/1.5 oz, 30 % copper	2000	c70 p355.3/4.74/2x7628 c52.5 k995/4.6 =		1
+option	pcbway-4l-2-2-2oz-r70	4L 2 mm, 2/2 oz, 70 % copper	2000	c70 p305/4.63~/2116+7628 c70 k1030/4.6 c70 p305/4.63~/7628+2116 c70		1
+option	pcbway-4l-2-2-2oz-r50	4L 2 mm, 2/2 oz, 50 % copper	2000	c70 p291/4.63~/2116+7628 c70 k1030/4.6 c70 p291/4.63~/7628+2116 c70		1
+option	pcbway-4l-2-2-2oz-r30	4L 2 mm, 2/2 oz, 30 % copper	2000	c70 p343/4.74/2x7628 c70 k1030/4.6 =		1
+option	pcbway-4l-2-3-3oz-r90	4L 2 mm, 3/3 oz, 90 % copper	2000	c105 p266.5/4.6~/1080+7628 c105 k990/4.6 c105 p266.5/4.6~/7628+1080 c105		1
+option	pcbway-4l-2-3-3oz-r90-2	4L 2 mm, 3/3 oz, 90 % copper (2)	2000	c105 p315.5/4.63~/2116+7628 c105 k860/4.6 c105 p315.5/4.63~/7628+2116 c105		1
+option	pcbway-4l-2-4-4oz-r90	4L 2 mm, 4/4 oz, 90 % copper	2000	c140 p285/4.65~/3313+7628 c140 k780/4.6 c140 p285/4.65~/7628+3313 c140		1
+option	pcbway-4l-2-4-4oz-r90-2	4L 2 mm, 4/4 oz, 90 % copper (2)	2000	c140 p219/4.45/3313+2116 c140 k920/4.6 c140 p219/4.45/2116+3313 c140		1
+option	pcbway-4l-2-5-5oz-r90	4L 2 mm, 5/5 oz, 90 % copper	2000	c175 p259.5/4.6~/1080+7628 c175 k780/4.6 c175 p259.5/4.6~/7628+1080 c175		1
+option	pcbway-4l-2-5-5oz-r90-2	4L 2 mm, 5/5 oz, 90 % copper (2)	2000	c175 p308.5/4.63~/2116+7628 c175 k670/4.6 c175 p308.5/4.63~/7628+2116 c175		1
+option	pcbway-4l-1.2-2-1.5oz-r70	4L 1.2 mm, 2/1.5 oz, 70 % copper	1200	c70 p244.3/4.45/2x2116 c52.5 k393/4.6 =		1
+option	pcbway-4l-1.2-2-1.5oz-r50	4L 1.2 mm, 2/1.5 oz, 50 % copper	1200	c70 p233.8/4.45/2x2116 c52.5 k393/4.6 =		1
+option	pcbway-4l-1.2-2-1.5oz-r30	4L 1.2 mm, 2/1.5 oz, 30 % copper	1200	c70 p223.3/4.45/2x2116 c52.5 k474/4.6 =		1
+option	pcbway-4l-1.2-2-2oz-r70	4L 1.2 mm, 2/2 oz, 70 % copper	1200	c70 p278/4.65~/3313+7628 c70 k260/4.6 c70 p278/4.65~/7628+3313 c70		1
+option	pcbway-4l-1.2-2-2oz-r50	4L 1.2 mm, 2/2 oz, 50 % copper	1200	c70 p291/4.63~/2116+7628 c70 k260/4.6 c70 p291/4.63~/7628+2116 c70		1
+option	pcbway-4l-1.2-2-2oz-r30	4L 1.2 mm, 2/2 oz, 30 % copper	1200	c70 p277/4.63~/2116+7628 c70 k309/4.6 c70 p277/4.63~/7628+2116 c70		1
+option	pcbway-4l-1.2-3-3oz-r90	4L 1.2 mm, 3/3 oz, 90 % copper	1200	c105 p249.5/4.45/2x2116 c105 k196/4.6 =		1
+option	pcbway-4l-1.2-3-3oz-r90-2	4L 1.2 mm, 3/3 oz, 90 % copper (2)	1200	c105 p288.5/4.65~/3313+7628 c105 k130/4.6 c105 p288.5/4.65~/7628+3313 c105		1
+option	pcbway-4l-1.2-3-3oz-r90-3	4L 1.2 mm, 3/3 oz, 90 % copper (3)	1200	c105 p315.5/4.63~/2116+7628 c105 k81/4.6 c105 p315.5/4.63~/7628+2116 c105		1
+option	pcbway-4l-1.2-4-4oz-r90	4L 1.2 mm, 4/4 oz, 90 % copper	1200	c140 p285/4.65~/3313+7628 c140 k81/4.6 c140 p285/4.65~/7628+3313 c140		1
+option	pcbway-4l-1.2-4-4oz-r90-2	4L 1.2 mm, 4/4 oz, 90 % copper (2)	1200	c140 p263/4.6~/1080+7628 c140 k130/4.6 c140 p263/4.6~/7628+1080 c140		1
+option	pcbway-4l-1.2-4-4oz-r90-3	4L 1.2 mm, 4/4 oz, 90 % copper (3)	1200	c140 p219/4.45/3313+2116 c140 k196/4.6 c140 p219/4.45/2116+3313 c140		1
+option	pcbway-4l-1.2-5-5oz-r90	4L 1.2 mm, 5/5 oz, 90 % copper	1200	c175 p188.5/4.45/2x3313 c175 k196/4.6 =		1
+option	pcbway-4l-1.2-5-5oz-r90-2	4L 1.2 mm, 5/5 oz, 90 % copper (2)	1200	c175 p215.5/4.45/3313+2116 c175 k130/4.6 c175 p215.5/4.45/2116+3313 c175		1
+option	pcbway-4l-1.2-5-5oz-r90-3	4L 1.2 mm, 5/5 oz, 90 % copper (3)	1200	c175 p242.5/4.45/2x2116 c175 k103/4.6 =		1
+option	pcbway-4l-1-2-1.5oz-r70	4L 1 mm, 2/1.5 oz, 70 % copper	1000	c70 p244.3/4.45/2x2116 c52.5 k195/4.6 =		1
+option	pcbway-4l-1-2-1.5oz-r50	4L 1 mm, 2/1.5 oz, 50 % copper	1000	c70 p233.8/4.45/2x2116 c52.5 k195/4.6 =		1
+option	pcbway-4l-1-2-1.5oz-r30	4L 1 mm, 2/1.5 oz, 30 % copper	1000	c70 p223.3/4.45/2x2116 c52.5 k195/4.6 =		1
+option	pcbway-4l-1-2-2oz-r70	4L 1 mm, 2/2 oz, 70 % copper	1000	c70 p239/4.45/2x2116 c70 k130/4.6 =		1
+option	pcbway-4l-1-2-2oz-r50	4L 1 mm, 2/2 oz, 50 % copper	1000	c70 p225/4.45/2x2116 c70 k196/4.6 =		1
+option	pcbway-4l-1-2-2oz-r30	4L 1 mm, 2/2 oz, 30 % copper	1000	c70 p211/4.45/2x2116 c70 k196/4.6 =		1
+option	pcbway-4l-0.8-2-1.5oz-r70	4L 0.8 mm, 2/1.5 oz, 70 % copper	800	c70 p217.3/4.45/3313+2116 c52.5 k80/4.6 c52.5 p217.3/4.45/2116+3313 c70		1
+option	pcbway-4l-0.8-2-1.5oz-r50	4L 0.8 mm, 2/1.5 oz, 50 % copper	800	c70 p206.8/4.45/3313+2116 c52.5 k80/4.6 c52.5 p206.8/4.45/2116+3313 c70		1
+option	pcbway-4l-0.8-2-1.5oz-r30	4L 0.8 mm, 2/1.5 oz, 30 % copper	800	c70 p196.3/4.45/3313+2116 c52.5 k80/4.6 c52.5 p196.3/4.45/2116+3313 c70		1
+option	pcbway-4l-0.8-2-2oz-r70	4L 0.8 mm, 2/2 oz, 70 % copper	800	c70 p239/4.45/2x2116 c70 k30/4.6 =		1
+option	pcbway-4l-0.8-2-2oz-r50	4L 0.8 mm, 2/2 oz, 50 % copper	800	c70 p225/4.45/2x2116 c70 k30/4.6 =		1
+option	pcbway-4l-0.8-2-2oz-r30	4L 0.8 mm, 2/2 oz, 30 % copper	800	c70 p228/4.6~/1080+7628 c70 k30/4.6 c70 p228/4.6~/7628+1080 c70		1
+option	pcbway-4l-0.6-1-1oz-r30	4L 0.6 mm, 1/1 oz, 30 % copper	600	c35 p137.5/4.21/2x1080 c35 k130/4.6 =		1
+standard	pcbway-6l-1.6-1-1oz-r70	6L 1.6 mm, 1/1 oz, 70 % copper	1600	c35 p119.5/4.45/2116 c35 k430/4.6 c35 p175/4.74/7628 =		1
+standard	pcbway-6l-1.6-1-1oz-r50	6L 1.6 mm, 1/1 oz, 50 % copper	1600	c35 p178.5/4.74/7628 c35 k430/4.6 c35 p161/4.74/7628 =		1
+standard	pcbway-6l-1.6-2-1oz-r70	6L 1.6 mm, 2/1 oz, 70 % copper	1600	c70 p119.5/4.45/2116 c35 k430/4.6 c35 p109/4.45/2116 =		1
+standard	pcbway-6l-1.6-2-1oz-r50	6L 1.6 mm, 2/1 oz, 50 % copper	1600	c70 p112.5/4.45/2116 c35 k430/4.6 c35 p225/4.45/2x2116 =		1
+standard	pcbway-6l-2.4-1-1oz-r70	6L 2.4 mm, 1/1 oz, 70 % copper	2400	c35 p92.5/4.45/3313 c35 k930/4.6 c35 p82/4.45/3313 =		1
+standard	pcbway-6l-2.4-1-1oz-r50	6L 2.4 mm, 1/1 oz, 50 % copper	2400	c35 p178.5/4.74/7628 c35 k830/4.6 c35 p161/4.74/7628 =		1
+standard	pcbway-6l-2.4-2-1oz-r70	6L 2.4 mm, 2/1 oz, 70 % copper	2400	c70 p119.5/4.45/2116 c35 k830/4.6 c35 p109/4.45/2116 =		1
+standard	pcbway-6l-2-1-1oz-r70	6L 2 mm, 1/1 oz, 70 % copper	2000	c35 p92.5/4.45/3313 c35 k730/4.6 c35 p82/4.45/3313 =		1
+standard	pcbway-6l-2-1-1oz-r50	6L 2 mm, 1/1 oz, 50 % copper	2000	c35 p85.5/4.45/3313 c35 k730/4.6 c35 p68/4.45/3313 =		1
+standard	pcbway-6l-2-2-1oz-r70	6L 2 mm, 2/1 oz, 70 % copper	2000	c70 p185.5/4.74/7628 c35 k530/4.6 c35 p175/4.74/7628 =		1
+standard	pcbway-6l-2-2-1oz-r50	6L 2 mm, 2/1 oz, 50 % copper	2000	c70 p85.5/4.45/3313 c35 k730/4.6 c35 p68/4.45/3313 =		1
+standard	pcbway-6l-1.2-1-1oz-r70	6L 1.2 mm, 1/1 oz, 70 % copper	1200	c35 p119.5/4.45/2116 c35 k230/4.6 c35 p239/4.45/2x2116 =		1
+standard	pcbway-6l-1.2-1-1oz-r50	6L 1.2 mm, 1/1 oz, 50 % copper	1200	c35 p178.5/4.74/7628 c35 k230/4.6 c35 p161/4.74/7628 =		1
+standard	pcbway-6l-1.2-2-1oz-r70	6L 1.2 mm, 2/1 oz, 70 % copper	1200	c70 p119.5/4.45/2116 c35 k230/4.6 c35 p109/4.45/2116 =		1
+standard	pcbway-6l-1.2-2-1oz-r50	6L 1.2 mm, 2/1 oz, 50 % copper	1200	c70 p112.5/4.45/2116 c35 k230/4.6 c35 p225/4.45/2x2116 =		1
+standard	pcbway-6l-1-1-1oz-r70	6L 1 mm, 1/1 oz, 70 % copper	1000	c35 p119.5/4.45/2116 c35 k130/4.6 c35 p239/4.45/2x2116 =		1
+standard	pcbway-6l-1-1-1oz-r50	6L 1 mm, 1/1 oz, 50 % copper	1000	c35 p178.5/4.74/7628 c35 k130/4.6 c35 p161/4.74/7628 =		1
+standard	pcbway-6l-0.8-1-1oz-r70	6L 0.8 mm, 1/1 oz, 70 % copper	800	c35 p92.5/4.45/3313 c35 k130/4.6 c35 p82/4.45/3313 =		1
+standard	pcbway-6l-0.8-1-1oz-r50	6L 0.8 mm, 1/1 oz, 50 % copper	800	c35 p85.5/4.45/3313 c35 k130/4.6 c35 p95/4.45/2116 =		1
+standard	pcbway-6l-0.8-1-1oz-r30	6L 0.8 mm, 1/1 oz, 30 % copper	800	c35 p105.5/4.45/2116 c35 k130/4.6 c35 p81/4.45/2116 =		1
+standard	pcbway-6l-0.6-1-1oz-r70	6L 0.6 mm, 1/1 oz, 70 % copper	600	c35 p70.5/4.21/1080 c35 k65/4.6 c35 p60/4.21/1080 =		1
+standard	pcbway-6l-0.6-1-1oz-r50	6L 0.6 mm, 1/1 oz, 50 % copper	600	c35 p63.5/4.21/1080 c35 k65/4.6 c35 p46/4.21/1080 =		1
+standard	pcbway-6l-0.6-1-1oz-r30	6L 0.6 mm, 1/1 oz, 30 % copper	600	c35 p78.5/4.45/3313 c35 k65/4.6 c35 p54/4.45/3313 =		1
+option	pcbway-6l-1.6-1-1oz-r30	6L 1.6 mm, 1/1 oz, 30 % copper	1600	c35 p105.5/4.45/2116 c35 k430/4.6 c35 p211/4.45/2x2116 =		1
+option	pcbway-6l-1.6-2-1oz-r30	6L 1.6 mm, 2/1 oz, 30 % copper	1600	c70 p105.5/4.45/2116 c35 k430/4.6 c35 p211/4.45/2x2116 =		1
+option	pcbway-6l-1.6-2-1.5oz-r70	6L 1.6 mm, 2/1.5 oz, 70 % copper	1600	c70 p244.3/4.45/2x2116 c52.5 k261/4.6 c52.5 p228.5/4.45/2x2116 =		1
+option	pcbway-6l-1.6-2-1.5oz-r50	6L 1.6 mm, 2/1.5 oz, 50 % copper	1600	c70 p233.8/4.45/2x2116 c52.5 k261/4.6 c52.5 p207.5/4.45/2x2116 =		1
+option	pcbway-6l-1.6-2-1.5oz-r30	6L 1.6 mm, 2/1.5 oz, 30 % copper	1600	c70 p223.3/4.45/2x2116 c52.5 k261/4.6 c52.5 p186.5/4.45/2x2116 =		1
+option	pcbway-6l-1.6-2-2oz-r70	6L 1.6 mm, 2/2 oz, 70 % copper	1600	c70 p239/4.45/2x2116 c70 k206/4.6 c70 p218/4.45/2x2116 =		1
+option	pcbway-6l-1.6-2-2oz-r50	6L 1.6 mm, 2/2 oz, 50 % copper	1600	c70 p225/4.45/2x2116 c70 k206/4.6 c70 p271/4.39~/2116+1080+2116 =		1
+option	pcbway-6l-1.6-2-2oz-r30	6L 1.6 mm, 2/2 oz, 30 % copper	1600	c70 p250/4.65~/3313+7628 c70 k206/4.6 c70 p201/4.65~/3313+7628 c70 k206/4.6 c70 p250/4.65~/7628+3313 c70		1
+option	pcbway-6l-1.6-3-3oz-r90	6L 1.6 mm, 3/3 oz, 90 % copper	1600	c105 p249.5/4.45/2x2116 c105 k103/4.6 c105 p239/4.45/2x2116 =		1
+option	pcbway-6l-1.6-3-3oz-r90-2	6L 1.6 mm, 3/3 oz, 90 % copper (2)	1600	c105 p222.5/4.45/3313+2116 c105 k130/4.6 c105 p212/4.45/3313+2116 c105 k130/4.6 c105 p222.5/4.45/2116+3313 c105		1
+option	pcbway-6l-2.4-1-1oz-r30	6L 2.4 mm, 1/1 oz, 30 % copper	2400	c35 p105.5/4.45/2116 c35 k830/4.6 c35 p211/4.45/2x2116 =		1
+option	pcbway-6l-2.4-2-1oz-r50	6L 2.4 mm, 2/1 oz, 50 % copper	2400	c70 p188.5/4.45/2x3313 c35 k730/4.6 c35 p171/4.45/2x3313 =		1
+option	pcbway-6l-2.4-2-1oz-r30	6L 2.4 mm, 2/1 oz, 30 % copper	2400	c70 p105.5/4.45/2116 c35 k830/4.6 c35 p211/4.45/2x2116 =		1
+option	pcbway-6l-2.4-2-1.5oz-r70	6L 2.4 mm, 2/1.5 oz, 70 % copper	2400	c70 p244.3/4.45/2x2116 c52.5 k635/4.6 c52.5 p228.5/4.45/2x2116 =		1
+option	pcbway-6l-2.4-2-1.5oz-r50	6L 2.4 mm, 2/1.5 oz, 50 % copper	2400	c70 p233.8/4.45/2x2116 c52.5 k635/4.6 c52.5 p207.5/4.45/2x2116 =		1
+option	pcbway-6l-2.4-2-1.5oz-r30	6L 2.4 mm, 2/1.5 oz, 30 % copper	2400	c70 p262.3/4.65~/3313+7628 c52.5 k635/4.6 c52.5 p225.5/4.65~/3313+7628 c52.5 k635/4.6 c52.5 p262.3/4.65~/7628+3313 c70		1
+option	pcbway-6l-2.4-2-2oz-r70	6L 2.4 mm, 2/2 oz, 70 % copper	2400	c70 p305/4.63~/2116+7628 c70 k530/4.6 c70 p284/4.63~/2116+7628 c70 k530/4.6 c70 p305/4.63~/7628+2116 c70		1
+option	pcbway-6l-2.4-2-2oz-r50	6L 2.4 mm, 2/2 oz, 50 % copper	2400	c70 p225/4.45/2x2116 c70 k630/4.6 c70 p190/4.45/2x2116 =		1
+option	pcbway-6l-2.4-2-2oz-r30	6L 2.4 mm, 2/2 oz, 30 % copper	2400	c70 p250/4.65~/3313+7628 c70 k630/4.6 c70 p201/4.65~/3313+7628 c70 k630/4.6 c70 p250/4.65~/7628+3313 c70		1
+option	pcbway-6l-2.4-3-3oz-r90	6L 2.4 mm, 3/3 oz, 90 % copper	2400	c105 p173.5/4.35~/1080+3313 c105 k588/4.6 c105 p163/4.35~/1080+3313 c105 k588/4.6 c105 p173.5/4.35~/3313+1080 c105		1
+option	pcbway-6l-2.4-3-3oz-r90-2	6L 2.4 mm, 3/3 oz, 90 % copper (2)	2400	c105 p249.5/4.45/2x2116 c105 k470/4.6 c105 p239/4.45/2x2116 =		1
+option	pcbway-6l-2.4-3-3oz-r90-3	6L 2.4 mm, 3/3 oz, 90 % copper (3)	2400	c105 p315.5/4.63~/2116+7628 c105 k390/4.6 c105 p305/4.63~/2116+7628 c105 k390/4.6 c105 p315.5/4.63~/7628+2116 c105		1
+option	pcbway-6l-2.4-3-3oz-r90-4	6L 2.4 mm, 3/3 oz, 90 % copper (4)	2400	c105 p249.5/4.45/2x2116 c105 k495/4.6 c105 p239/4.45/2x2116 =		1
+option	pcbway-6l-2.4-4-4oz-r90	6L 2.4 mm, 4/4 oz, 90 % copper	2400	c140 p285/4.65~/3313+7628 c140 k326/4.6 c140 p271/4.65~/3313+7628 c140 k326/4.6 c140 p285/4.65~/7628+3313 c140		1
+option	pcbway-6l-2.4-4-4oz-r90-2	6L 2.4 mm, 4/4 oz, 90 % copper (2)	2400	c140 p263/4.6~/1080+7628 c140 k363/4.6 c140 p249/4.6~/1080+7628 c140 k363/4.6 c140 p263/4.6~/7628+1080 c140		1
+option	pcbway-6l-2.4-4-4oz-r90-3	6L 2.4 mm, 4/4 oz, 90 % copper (3)	2400	c140 p285/4.65~/3313+7628 c140 k340/4.6 c140 p271/4.65~/3313+7628 c140 k340/4.6 c140 p285/4.65~/7628+3313 c140		1
+option	pcbway-6l-2.4-4-4oz-r90-4	6L 2.4 mm, 4/4 oz, 90 % copper (4)	2400	c140 p192/4.45/2x3313 c140 k473/4.6 c140 p178/4.45/2x3313 =		1
+option	pcbway-6l-2.4-5-5oz-r90	6L 2.4 mm, 5/5 oz, 90 % copper	2400	c175 p281.5/4.65~/3313+7628 c175 k277/4.6 c175 p264/4.65~/3313+7628 c175 k277/4.6 c175 p281.5/4.65~/7628+3313 c175		1
+option	pcbway-6l-2.4-5-5oz-r90-2	6L 2.4 mm, 5/5 oz, 90 % copper (2)	2400	c175 p308.5/4.63~/2116+7628 c175 k243/4.6 c175 p291/4.63~/2116+7628 c175 k243/4.6 c175 p308.5/4.63~/7628+2116 c175		1
+option	pcbway-6l-2.4-5-5oz-r90-3	6L 2.4 mm, 5/5 oz, 90 % copper (3)	2400	c175 p281.5/4.65~/3313+7628 c175 k260/4.6 c175 p264/4.65~/3313+7628 c175 k260/4.6 c175 p281.5/4.65~/7628+3313 c175		1
+option	pcbway-6l-2.4-5-5oz-r90-4	6L 2.4 mm, 5/5 oz, 90 % copper (4)	2400	c175 p259.5/4.6~/1080+7628 c175 k310/4.6 c175 p242/4.6~/1080+7628 c175 k310/4.6 c175 p259.5/4.6~/7628+1080 c175		1
+option	pcbway-6l-2-1-1oz-r30	6L 2 mm, 1/1 oz, 30 % copper	2000	c35 p301.5/4.63~/2116+7628 c35 k430/4.6 c35 p277/4.63~/2116+7628 c35 k430/4.6 c35 p301.5/4.63~/7628+2116 c35		1
+option	pcbway-6l-2-2-1oz-r30	6L 2 mm, 2/1 oz, 30 % copper	2000	c70 p208.5/4.45/3313+2116 c35 k530/4.6 c35 p184/4.45/3313+2116 c35 k530/4.6 c35 p208.5/4.45/2116+3313 c70		1
+option	pcbway-6l-2-2-1.5oz-r70	6L 2 mm, 2/1.5 oz, 70 % copper	2000	c70 p244.3/4.45/2x2116 c52.5 k430/4.6 c52.5 p228.5/4.45/2x2116 =		1
+option	pcbway-6l-2-2-1.5oz-r50	6L 2 mm, 2/1.5 oz, 50 % copper	2000	c70 p233.8/4.45/2x2116 c52.5 k430/4.6 c52.5 p207.5/4.45/2x2116 =		1
+option	pcbway-6l-2-2-1.5oz-r30	6L 2 mm, 2/1.5 oz, 30 % copper	2000	c70 p262.3/4.65~/3313+7628 c52.5 k430/4.6 c52.5 p225.5/4.65~/3313+7628 c52.5 k430/4.6 c52.5 p262.3/4.65~/7628+3313 c70		1
+option	pcbway-6l-2-2-2oz-r70	6L 2 mm, 2/2 oz, 70 % copper	2000	c70 p239/4.45/2x2116 c70 k430/4.6 c70 p218/4.45/2x2116 =		1
+option	pcbway-6l-2-2-2oz-r50	6L 2 mm, 2/2 oz, 50 % copper	2000	c70 p225/4.45/2x2116 c70 k430/4.6 c70 p190/4.45/2x2116 =		1
+option	pcbway-6l-2-2-2oz-r30	6L 2 mm, 2/2 oz, 30 % copper	2000	c70 p228/4.6~/1080+7628 c70 k430/4.6 c70 p179/4.6~/1080+7628 c70 k430/4.6 c70 p228/4.6~/7628+1080 c70		1
+option	pcbway-6l-2-3-3oz-r90	6L 2 mm, 3/3 oz, 90 % copper	2000	c105 p315.5/4.63~/2116+7628 c105 k206/4.6 c105 p305/4.63~/2116+7628 c105 k206/4.6 c105 p315.5/4.63~/7628+2116 c105		1
+option	pcbway-6l-2-3-3oz-r90-2	6L 2 mm, 3/3 oz, 90 % copper (2)	2000	c105 p315.5/4.63~/2116+7628 c105 k162/4.6 c105 p305/4.63~/2116+7628 c105 k162/4.6 c105 p315.5/4.63~/7628+2116 c105		1
+option	pcbway-6l-2-4-4oz-r90	6L 2 mm, 4/4 oz, 90 % copper	2000	c140 p246/4.45/2x2116 c140 k196/4.6 c140 p232/4.45/2x2116 =		1
+option	pcbway-6l-2-4-4oz-r90-2	6L 2 mm, 4/4 oz, 90 % copper (2)	2000	c140 p285/4.65~/3313+7628 c140 k130/4.6 c140 p271/4.65~/3313+7628 c140 k130/4.6 c140 p285/4.65~/7628+3313 c140		1
+option	pcbway-6l-2-5-5oz-r90	6L 2 mm, 5/5 oz, 90 % copper	2000	c175 p285.5/4.65~/3313+7628 c175 k33/4.6 c175 p268/4.65~/3313+7628 c175 k33/4.6 c175 p285.5/4.65~/7628+3313 c175		1
+option	pcbway-6l-2-5-5oz-r90-2	6L 2 mm, 5/5 oz, 90 % copper (2)	2000	c175 p285.5/4.65~/3313+7628 c175 k10/4.6 c175 p268/4.65~/3313+7628 c175 k10/4.6 c175 p285.5/4.65~/7628+3313 c175		1
+option	pcbway-6l-1.2-1-1oz-r30	6L 1.2 mm, 1/1 oz, 30 % copper	1200	c35 p105.5/4.45/2116 c35 k230/4.6 c35 p211/4.45/2x2116 =		1
+option	pcbway-6l-1.2-2-1oz-r30	6L 1.2 mm, 2/1 oz, 30 % copper	1200	c70 p105.5/4.45/2116 c35 k230/4.6 c35 p211/4.45/2x2116 =		1
+option	pcbway-6l-1.2-2-1.5oz-r70	6L 1.2 mm, 2/1.5 oz, 70 % copper	1200	c70 p217.3/4.45/3313+2116 c52.5 k82/4.6 c52.5 p201.5/4.45/3313+2116 c52.5 k82/4.6 c52.5 p217.3/4.45/2116+3313 c70		1
+option	pcbway-6l-1.2-2-1.5oz-r50	6L 1.2 mm, 2/1.5 oz, 50 % copper	1200	c70 p206.8/4.45/3313+2116 c52.5 k82/4.6 c52.5 p180.5/4.45/3313+2116 c52.5 k82/4.6 c52.5 p206.8/4.45/2116+3313 c70		1
+option	pcbway-6l-1.2-2-1.5oz-r30	6L 1.2 mm, 2/1.5 oz, 30 % copper	1200	c70 p223.3/4.45/2x2116 c52.5 k82/4.6 c52.5 p186.5/4.45/2x2116 =		1
+option	pcbway-6l-1-1-1oz-r30	6L 1 mm, 1/1 oz, 30 % copper	1000	c35 p105.5/4.45/2116 c35 k130/4.6 c35 p211/4.45/2x2116 =		1
+standard	pcbway-8l-1.6-1-1oz-r70	8L 1.6 mm, 1/1 oz, 70 % copper	1600	c35 p119.5/4.45/2116 c35 k230/4.6 c35 p175/4.74/7628 c35 k230/4.6 =		1
+standard	pcbway-8l-1.6-1-1oz-r50	8L 1.6 mm, 1/1 oz, 50 % copper	1600	c35 p112.5/4.45/2116 c35 k230/4.6 c35 p161/4.74/7628 c35 k230/4.6 =		1
+standard	pcbway-8l-1.6-2-1oz-r70	8L 1.6 mm, 2/1 oz, 70 % copper	1600	c70 p119.5/4.45/2116 c35 k230/4.6 c35 p109/4.45/2116 c35 k230/4.6 =		1
+standard	pcbway-8l-1.6-2-1oz-r50	8L 1.6 mm, 2/1 oz, 50 % copper	1600	c70 p112.5/4.45/2116 c35 k230/4.6 c35 p161/4.74/7628 c35 k230/4.6 =		1
+standard	pcbway-8l-2.4-1-1oz-r70	8L 2.4 mm, 1/1 oz, 70 % copper	2400	c35 p119.5/4.45/2116 c35 k530/4.6 c35 p109/4.45/2116 c35 k530/4.6 =		1
+standard	pcbway-8l-2.4-1-1oz-r50	8L 2.4 mm, 1/1 oz, 50 % copper	2400	c35 p112.5/4.45/2116 c35 k530/4.6 c35 p95/4.45/2116 c35 k530/4.6 =		1
+standard	pcbway-8l-2.4-2-1oz-r70	8L 2.4 mm, 2/1 oz, 70 % copper	2400	c70 p185.5/4.74/7628 c35 k430/4.6 c35 p175/4.74/7628 c35 k430/4.6 =		1
+standard	pcbway-8l-2.4-2-1oz-r50	8L 2.4 mm, 2/1 oz, 50 % copper	2400	c70 p178.5/4.74/7628 c35 k430/4.6 c35 p161/4.74/7628 c35 k430/4.6 =		1
+standard	pcbway-8l-2-1-1oz-r70	8L 2 mm, 1/1 oz, 70 % copper	2000	c35 p185.5/4.74/7628 c35 k330/4.6 c35 p175/4.74/7628 c35 k330/4.6 =		1
+standard	pcbway-8l-2-1-1oz-r50	8L 2 mm, 1/1 oz, 50 % copper	2000	c35 p178.5/4.74/7628 c35 k330/4.6 c35 p161/4.74/7628 c35 k330/4.6 =		1
+standard	pcbway-8l-2-2-1oz-r70	8L 2 mm, 2/1 oz, 70 % copper	2000	c70 p119.5/4.45/2116 c35 k330/4.6 c35 p175/4.74/7628 c35 k330/4.6 =		1
+standard	pcbway-8l-2-2-1oz-r50	8L 2 mm, 2/1 oz, 50 % copper	2000	c70 p112.5/4.45/2116 c35 k330/4.6 c35 p161/4.74/7628 c35 k330/4.6 =		1
+standard	pcbway-8l-1.2-1-1oz-r70	8L 1.2 mm, 1/1 oz, 70 % copper	1200	c35 p119.5/4.45/2116 c35 k130/4.6 c35 p109/4.45/2116 c35 k130/4.6 =		1
+standard	pcbway-8l-1.2-1-1oz-r50	8L 1.2 mm, 1/1 oz, 50 % copper	1200	c35 p112.5/4.45/2116 c35 k130/4.6 c35 p95/4.45/2116 c35 k130/4.6 =		1
+standard	pcbway-8l-1.2-1-1oz-r30	8L 1.2 mm, 1/1 oz, 30 % copper	1200	c35 p105.5/4.45/2116 c35 k130/4.6 c35 p147/4.74/7628 c35 k130/4.6 =		1
+standard	pcbway-8l-1-1-1oz-r70	8L 1 mm, 1/1 oz, 70 % copper	1000	c35 p70.5/4.21/1080 c35 k130/4.6 c35 p60/4.21/1080 c35 k130/4.6 =		1
+standard	pcbway-8l-1-1-1oz-r50	8L 1 mm, 1/1 oz, 50 % copper	1000	c35 p63.5/4.21/1080 c35 k130/4.6 c35 p68/4.45/3313 c35 k130/4.6 =		1
+standard	pcbway-8l-1-1-1oz-r30	8L 1 mm, 1/1 oz, 30 % copper	1000	c35 p78.5/4.45/3313 c35 k130/4.6 c35 p54/4.45/3313 c35 k130/4.6 =		1
+option	pcbway-8l-1.6-1-1oz-r30	8L 1.6 mm, 1/1 oz, 30 % copper	1600	c35 p171.5/4.74/7628 c35 k130/4.6 c35 p250/4.65~/7628+3313 c35 k130/4.6 c35 p250/4.65~/3313+7628 c35 k130/4.6 c35 p171.5/4.74/7628 c35		1
+option	pcbway-8l-1.6-2-1oz-r30	8L 1.6 mm, 2/1 oz, 30 % copper	1600	c70 p105.5/4.45/2116 c35 k130/4.6 c35 p277/4.63~/2116+7628 c35 k130/4.6 c35 p277/4.63~/7628+2116 c35 k130/4.6 c35 p105.5/4.45/2116 c70		1
+option	pcbway-8l-1.6-2-1.5oz-r70	8L 1.6 mm, 2/1.5 oz, 70 % copper	1600	c70 p217.3/4.45/3313+2116 c52.5 k82/4.6 c52.5 p201.5/4.45/3313+2116 c52.5 k82/4.6 c52.5 p201.5/4.45/2116+3313 c52.5 k82/4.6 c52.5 p217.3/4.45/2116+3313 c70		1
+option	pcbway-8l-1.6-2-1.5oz-r50	8L 1.6 mm, 2/1.5 oz, 50 % copper	1600	c70 p233.8/4.45/2x2116 c52.5 k82/4.6 c52.5 p207.5/4.45/2x2116 c52.5 k82/4.6 =		1
+option	pcbway-8l-1.6-2-1.5oz-r30	8L 1.6 mm, 2/1.5 oz, 30 % copper	1600	c70 p223.3/4.45/2x2116 c52.5 k82/4.6 c52.5 p186.5/4.45/2x2116 c52.5 k82/4.6 =		1
+option	pcbway-8l-1.6-2-2oz-r70	8L 1.6 mm, 2/2 oz, 70 % copper	1600	c70 p190/4.36~/1080+2116 c70 k81/4.6 c70 p169/4.36~/1080+2116 c70 k81/4.6 c70 p169/4.36~/2116+1080 c70 k81/4.6 c70 p190/4.36~/2116+1080 c70		1
+option	pcbway-8l-1.6-2-2oz-r50	8L 1.6 mm, 2/2 oz, 50 % copper	1600	c70 p198/4.45/3313+2116 c70 k81/4.6 c70 p163/4.45/3313+2116 c70 k81/4.6 c70 p163/4.45/2116+3313 c70 k81/4.6 c70 p198/4.45/2116+3313 c70		1
+option	pcbway-8l-1.6-2-2oz-r30	8L 1.6 mm, 2/2 oz, 30 % copper	1600	c70 p211/4.45/2x2116 c70 k81/4.6 c70 p162/4.45/2x2116 c70 k81/4.6 =		1
+option	pcbway-8l-2.4-1-1oz-r30	8L 2.4 mm, 1/1 oz, 30 % copper	2400	c35 p171.5/4.74/7628 c35 k430/4.6 c35 p228/4.6~/7628+1080 c35 k430/4.6 c35 p228/4.6~/1080+7628 c35 k430/4.6 c35 p171.5/4.74/7628 c35		1
+option	pcbway-8l-2.4-2-1oz-r30	8L 2.4 mm, 2/1 oz, 30 % copper	2400	c70 p252.5/4.6~/1080+7628 c35 k330/4.6 c35 p228/4.6~/1080+7628 c35 k330/4.6 c35 p228/4.6~/7628+1080 c35 k330/4.6 c35 p252.5/4.6~/7628+1080 c70		1
+option	pcbway-8l-2.4-2-1.5oz-r70	8L 2.4 mm, 2/1.5 oz, 70 % copper	2400	c70 p283.3/4.65~/3313+7628 c52.5 k261/4.6 c52.5 p267.5/4.65~/3313+7628 c52.5 k261/4.6 c52.5 p267.5/4.65~/7628+3313 c52.5 k261/4.6 c52.5 p283.3/4.65~/7628+3313 c70		1
+option	pcbway-8l-2.4-2-1.5oz-r30	8L 2.4 mm, 2/1.5 oz, 30 % copper	2400	c70 p289.3/4.63~/2116+7628 c52.5 k261/4.6 c52.5 p252.5/4.63~/2116+7628 c52.5 k261/4.6 c52.5 p252.5/4.63~/7628+2116 c52.5 k261/4.6 c52.5 p289.3/4.63~/7628+2116 c70		1
+option	pcbway-8l-2.4-2-1.5oz-r50	8L 2.4 mm, 2/1.5 oz, 50 % copper	2400	c70 p233.8/4.45/2x2116 c52.5 k335/4.6 c52.5 p207.5/4.45/2x2116 c52.5 k335/4.6 =		1
+option	pcbway-8l-2.4-2-2oz-r70	8L 2.4 mm, 2/2 oz, 70 % copper	2400	c70 p239/4.45/2x2116 c70 k277/4.6 c70 p218/4.45/2x2116 c70 k277/4.6 =		1
+option	pcbway-8l-2.4-2-2oz-r50	8L 2.4 mm, 2/2 oz, 50 % copper	2400	c70 p264/4.65~/3313+7628 c70 k277/4.6 c70 p229/4.65~/3313+7628 c70 k277/4.6 c70 p229/4.65~/7628+3313 c70 k277/4.6 c70 p264/4.65~/7628+3313 c70		1
+option	pcbway-8l-2.4-2-2oz-r30	8L 2.4 mm, 2/2 oz, 30 % copper	2400	c70 p250/4.65~/3313+7628 c70 k277/4.6 c70 p201/4.65~/3313+7628 c70 k277/4.6 c70 p201/4.65~/7628+3313 c70 k277/4.6 c70 p250/4.65~/7628+3313 c70		1
+option	pcbway-8l-2.4-3-3oz-r90	8L 2.4 mm, 3/3 oz, 90 % copper	2400	c105 p288.5/4.65~/3313+7628 c105 k103/4.6 c105 p278/4.65~/3313+7628 c105 k103/4.6 c105 p278/4.65~/7628+3313 c105 k103/4.6 c105 p288.5/4.65~/7628+3313 c105		1
+option	pcbway-8l-2.4-3-3oz-r90-2	8L 2.4 mm, 3/3 oz, 90 % copper (2)	2400	c105 p288.5/4.65~/3313+7628 c105 k130/4.6 c105 p278/4.65~/3313+7628 c105 k130/4.6 c105 p278/4.65~/7628+3313 c105 k130/4.6 c105 p288.5/4.65~/7628+3313 c105		1
+option	pcbway-8l-2.4-3-3oz-r90-3	8L 2.4 mm, 3/3 oz, 90 % copper (3)	2400	c105 p222.5/4.45/3313+2116 c105 k206/4.6 c105 p212/4.45/3313+2116 c105 k206/4.6 c105 p212/4.45/2116+3313 c105 k206/4.6 c105 p222.5/4.45/2116+3313 c105		1
+option	pcbway-8l-2.4-4-4oz-r90	8L 2.4 mm, 4/4 oz, 90 % copper	2400	c140 p219/4.45/3313+2116 c140 k103/4.6 c140 p232/4.45/2x2116 c140 k103/4.6 c140 p232/4.45/2x2116 c140 k103/4.6 c140 p219/4.45/2116+3313 c140		1
+option	pcbway-8l-2.4-4-4oz-r90-2	8L 2.4 mm, 4/4 oz, 90 % copper (2)	2400	c140 p263/4.6~/1080+7628 c140 k80/4.6 c140 p249/4.6~/1080+7628 c140 k80/4.6 c140 p249/4.6~/7628+1080 c140 k80/4.6 c140 p263/4.6~/7628+1080 c140		1
+option	pcbway-8l-2.4-5-5oz-r90	8L 2.4 mm, 5/5 oz, 90 % copper	2400	c175 p166.5/4.35~/1080+3313 c175 k103/4.6 c175 p149/4.35~/1080+3313 c175 k103/4.6 c175 p149/4.35~/3313+1080 c175 k103/4.6 c175 p166.5/4.35~/3313+1080 c175		1
+option	pcbway-8l-2.4-5-5oz-r90-2	8L 2.4 mm, 5/5 oz, 90 % copper (2)	2400	c175 p166.5/4.35~/1080+3313 c175 k81/4.6 c175 p171/4.45/2x3313 c175 k81/4.6 c175 p171/4.45/2x3313 c175 k81/4.6 c175 p166.5/4.35~/3313+1080 c175		1
+option	pcbway-8l-2-1-1oz-r30	8L 2 mm, 1/1 oz, 30 % copper	2000	c35 p252.5/4.6~/1080+7628 c35 k230/4.6 c35 p228/4.6~/1080+7628 c35 k230/4.6 c35 p228/4.6~/7628+1080 c35 k230/4.6 c35 p252.5/4.6~/7628+1080 c35		1
+option	pcbway-8l-2-2-1oz-r30	8L 2 mm, 2/1 oz, 30 % copper	2000	c70 p171.5/4.74/7628 c35 k230/4.6 c35 p277/4.63~/7628+2116 c35 k230/4.6 c35 p277/4.63~/2116+7628 c35 k230/4.6 c35 p171.5/4.74/7628 c70		1
+option	pcbway-8l-2-2-1.5oz-r70	8L 2 mm, 2/1.5 oz, 70 % copper	2000	c70 p244.3/4.45/2x2116 c52.5 k197/4.6 c52.5 p228.5/4.45/2x2116 c52.5 k197/4.6 =		1
+option	pcbway-8l-2-2-1.5oz-r50	8L 2 mm, 2/1.5 oz, 50 % copper	2000	c70 p233.8/4.45/2x2116 c52.5 k197/4.6 c52.5 p207.5/4.45/2x2116 c52.5 k197/4.6 =		1
+option	pcbway-8l-2-2-1.5oz-r30	8L 2 mm, 2/1.5 oz, 30 % copper	2000	c70 p240.3/4.6~/1080+7628 c52.5 k197/4.6 c52.5 p203.5/4.6~/1080+7628 c52.5 k197/4.6 c52.5 p203.5/4.6~/7628+1080 c52.5 k197/4.6 c52.5 p240.3/4.6~/7628+1080 c70		1
+option	pcbway-8l-2-2-2oz-r70	8L 2 mm, 2/2 oz, 70 % copper	2000	c70 p212/4.45/3313+2116 c70 k196/4.6 c70 p191/4.45/3313+2116 c70 k196/4.6 c70 p191/4.45/2116+3313 c70 k196/4.6 c70 p212/4.45/2116+3313 c70		1
+option	pcbway-8l-2-2-2oz-r50	8L 2 mm, 2/2 oz, 50 % copper	2000	c70 p225/4.45/2x2116 c70 k196/4.6 c70 p190/4.45/2x2116 c70 k196/4.6 =		1
+option	pcbway-8l-2-2-2oz-r30	8L 2 mm, 2/2 oz, 30 % copper	2000	c70 p228/4.6~/1080+7628 c70 k196/4.6 c70 p179/4.6~/1080+7628 c70 k196/4.6 c70 p179/4.6~/7628+1080 c70 k196/4.6 c70 p228/4.6~/7628+1080 c70		1
+standard	pcbway-10l-1.6-1-1oz-r70	10L 1.6 mm, 1/1 oz, 70 % copper	1600	c35 p92.5/4.45/3313 c35 k130/4.6 c35 p175/4.74/7628 c35 k130/4.6 c35 p175/4.74/7628 =		1
+standard	pcbway-10l-1.6-1-1oz-r50	10L 1.6 mm, 1/1 oz, 50 % copper	1600	c35 p85.5/4.45/3313 c35 k130/4.6 c35 p161/4.74/7628 c35 k130/4.6 c35 p161/4.74/7628 =		1
+standard	pcbway-10l-1.6-1-1oz-r30	10L 1.6 mm, 1/1 oz, 30 % copper	1600	c35 p105.5/4.45/2116 c35 k130/4.6 c35 p147/4.74/7628 c35 k130/4.6 c35 p147/4.74/7628 =		1
+standard	pcbway-10l-2.4-1-1oz-r70	10L 2.4 mm, 1/1 oz, 70 % copper	2400	c35 p185.5/4.74/7628 c35 k330/4.6 c35 p109/4.45/2116 c35 k330/4.6 c35 p109/4.45/2116 =		1
+standard	pcbway-10l-2.4-1-1oz-r50	10L 2.4 mm, 1/1 oz, 50 % copper	2400	c35 p178.5/4.74/7628 c35 k330/4.6 c35 p95/4.45/2116 c35 k330/4.6 c35 p95/4.45/2116 =		1
+standard	pcbway-10l-2.4-1-1oz-r30	10L 2.4 mm, 1/1 oz, 30 % copper	2400	c35 p105.5/4.45/2116 c35 k330/4.6 c35 p147/4.74/7628 c35 k330/4.6 c35 p147/4.74/7628 =		1
+standard	pcbway-10l-2.4-2-1oz-r70	10L 2.4 mm, 2/1 oz, 70 % copper	2400	c70 p119.5/4.45/2116 c35 k330/4.6 c35 p109/4.45/2116 c35 k330/4.6 c35 p109/4.45/2116 =		1
+standard	pcbway-10l-2.4-2-1oz-r50	10L 2.4 mm, 2/1 oz, 50 % copper	2400	c70 p85.5/4.45/3313 c35 k330/4.6 c35 p161/4.74/7628 c35 k330/4.6 c35 p161/4.74/7628 =		1
+standard	pcbway-10l-2.4-2-1oz-r30	10L 2.4 mm, 2/1 oz, 30 % copper	2400	c70 p78.5/4.45/3313 c35 k330/4.6 c35 p147/4.74/7628 c35 k330/4.6 c35 p147/4.74/7628 =		1
+standard	pcbway-10l-2-1-1oz-r70	10L 2 mm, 1/1 oz, 70 % copper	2000	c35 p70.5/4.21/1080 c35 k230/4.6 c35 p175/4.74/7628 c35 k230/4.6 c35 p175/4.74/7628 =		1
+standard	pcbway-10l-2-1-1oz-r50	10L 2 mm, 1/1 oz, 50 % copper	2000	c35 p85.5/4.45/3313 c35 k230/4.6 c35 p161/4.74/7628 c35 k230/4.6 c35 p161/4.74/7628 =		1
+standard	pcbway-10l-2-1-1oz-r30	10L 2 mm, 1/1 oz, 30 % copper	2000	c35 p105.5/4.45/2116 c35 k230/4.6 c35 p147/4.74/7628 c35 k230/4.6 c35 p147/4.74/7628 =		1
+standard	pcbway-10l-2-2-1oz-r70	10L 2 mm, 2/1 oz, 70 % copper	2000	c70 p185.5/4.74/7628 c35 k230/4.6 c35 p82/4.45/3313 c35 k230/4.6 c35 p82/4.45/3313 =		1
+standard	pcbway-10l-2-2-1oz-r50	10L 2 mm, 2/1 oz, 50 % copper	2000	c70 p178.5/4.74/7628 c35 k230/4.6 c35 p68/4.45/3313 c35 k230/4.6 c35 p68/4.45/3313 =		1
+standard	pcbway-10l-2-2-1oz-r30	10L 2 mm, 2/1 oz, 30 % copper	2000	c70 p171.5/4.74/7628 c35 k230/4.6 c35 p81/4.45/2116 c35 k230/4.6 c35 p81/4.45/2116 =		1
+standard	pcbway-10l-1.2-1-1oz-r70	10L 1.2 mm, 1/1 oz, 70 % copper	1200	c35 p92.5/4.45/3313 c35 k65/4.6 c35 p109/4.45/2116 c35 k65/4.6 c35 p109/4.45/2116 =		1
+standard	pcbway-10l-1.2-1-1oz-r50	10L 1.2 mm, 1/1 oz, 50 % copper	1200	c35 p112.5/4.45/2116 c35 k65/4.6 c35 p95/4.45/2116 c35 k65/4.6 c35 p95/4.45/2116 =		1
+standard	pcbway-10l-1-1-0.5oz-r70	10L 1 mm, 1/0.5 oz, 70 % copper	1000	c35 p75.8/4.21/1080 c17.5 k95/4.6 c17.5 p70.5/4.21/1080 c17.5 k95/4.6 c17.5 p70.5/4.21/1080 =		1
+standard	pcbway-10l-1-1-0.5oz-r50	10L 1 mm, 1/0.5 oz, 50 % copper	1000	c35 p72.3/4.21/1080 c17.5 k95/4.6 c17.5 p63.5/4.21/1080 c17.5 k95/4.6 c17.5 p63.5/4.21/1080 =		1
+standard	pcbway-10l-1-1-0.5oz-r30	10L 1 mm, 1/0.5 oz, 30 % copper	1000	c35 p68.8/4.21/1080 c17.5 k95/4.6 c17.5 p78.5/4.45/3313 c17.5 k95/4.6 c17.5 p78.5/4.45/3313 =		1
+option	pcbway-10l-2.4-2-1.5oz-r70	10L 2.4 mm, 2/1.5 oz, 70 % copper	2400	c70 p261.3/4.6~/7628+1080 c52.5 k130/4.6 c52.5 p245.5/4.6~/7628+1080 c52.5 k130/4.6 c52.5 p245.5/4.6~/7628+1080 =		1
+option	pcbway-10l-2.4-2-1.5oz-r50	10L 2.4 mm, 2/1.5 oz, 50 % copper	2400	c70 p272.8/4.65~/7628+3313 c52.5 k130/4.6 c52.5 p246.5/4.65~/7628+3313 c52.5 k130/4.6 c52.5 p246.5/4.65~/7628+3313 =		1
+option	pcbway-10l-2.4-2-1.5oz-r30	10L 2.4 mm, 2/1.5 oz, 30 % copper	2400	c70 p355.3/4.74/2x7628 c52.5 k130/4.6 c52.5 p186.5/4.45/2x2116 c52.5 k130/4.6 c52.5 p186.5/4.45/2x2116 =		1
+option	pcbway-10l-2.4-2-2oz-r70	10L 2.4 mm, 2/2 oz, 70 % copper	2400	c70 p256/4.6~/7628+1080 c70 k103/4.6 c70 p235/4.6~/7628+1080 c70 k103/4.6 c70 p235/4.6~/7628+1080 =		1
+option	pcbway-10l-2.4-2-2oz-r50	10L 2.4 mm, 2/2 oz, 50 % copper	2400	c70 p264/4.65~/7628+3313 c70 k103/4.6 c70 p229/4.65~/7628+3313 c70 k103/4.6 c70 p229/4.65~/7628+3313 =		1
+option	pcbway-10l-2.4-2-2oz-r30	10L 2.4 mm, 2/2 oz, 30 % copper	2400	c70 p277/4.63~/7628+2116 c70 k103/4.6 c70 p228/4.63~/7628+2116 c70 k103/4.6 c70 p228/4.63~/7628+2116 =		1
+option	pcbway-10l-2-2-1.5oz-r70	10L 2 mm, 2/1.5 oz, 70 % copper	2000	c70 p190.3/4.45/2x3313 c52.5 k104/4.6 c52.5 p174.5/4.45/2x3313 c52.5 k104/4.6 c52.5 p174.5/4.45/2x3313 =		1
+option	pcbway-10l-2-2-1.5oz-r50	10L 2 mm, 2/1.5 oz, 50 % copper	2000	c70 p206.8/4.45/2116+3313 c52.5 k104/4.6 c52.5 p180.5/4.45/2116+3313 c52.5 k104/4.6 c52.5 p180.5/4.45/2116+3313 =		1
+option	pcbway-10l-2-2-1.5oz-r30	10L 2 mm, 2/1.5 oz, 30 % copper	2000	c70 p223.3/4.45/2x2116 c52.5 k104/4.6 c52.5 p186.5/4.45/2x2116 c52.5 k104/4.6 c52.5 p186.5/4.45/2x2116 =		1
+option	pcbway-10l-2-2-2oz-r70	10L 2 mm, 2/2 oz, 70 % copper	2000	c70 p190/4.36~/2116+1080 c70 k81/4.6 c70 p169/4.36~/2116+1080 c70 k81/4.6 c70 p169/4.36~/2116+1080 =		1
+option	pcbway-10l-2-2-2oz-r50	10L 2 mm, 2/2 oz, 50 % copper	2000	c70 p171/4.45/2x3313 c70 k81/4.6 c70 p190/4.45/2x2116 c70 k81/4.6 c70 p190/4.45/2x2116 =		1
+option	pcbway-10l-2-2-2oz-r30	10L 2 mm, 2/2 oz, 30 % copper	2000	c70 p211/4.45/2x2116 c70 k81/4.6 c70 p162/4.45/2x2116 c70 k81/4.6 c70 p162/4.45/2x2116 =		1
+option	pcbway-10l-1.2-1-1oz-r30	10L 1.2 mm, 1/1 oz, 30 % copper	1200	c35 p105.5/4.45/2116 c35 k65/4.6 c35 p113/4.21/2x1080 c35 k65/4.6 c35 p113/4.21/2x1080 =		1
+standard	pcbway-12l-1.6-1-1oz-r70	12L 1.6 mm, 1/1 oz, 70 % copper	1600	c35 p92.5/4.45/3313 c35 k130/4.6 c35 p82/4.45/3313 c35 k130/4.6 c35 p82/4.45/3313 c35 k130/4.6 =		1
+standard	pcbway-12l-1.6-1-1oz-r50	12L 1.6 mm, 1/1 oz, 50 % copper	1600	c35 p85.5/4.45/3313 c35 k130/4.6 c35 p68/4.45/3313 c35 k130/4.6 c35 p68/4.45/3313 c35 k130/4.6 =		1
+standard	pcbway-12l-1.6-1-1oz-r30	12L 1.6 mm, 1/1 oz, 30 % copper	1600	c35 p78.5/4.45/3313 c35 k130/4.6 c35 p81/4.45/2116 c35 k130/4.6 c35 p81/4.45/2116 c35 k130/4.6 =		1
+standard	pcbway-12l-2.4-1-1oz-r70	12L 2.4 mm, 1/1 oz, 70 % copper	2400	c35 p185.5/4.74/7628 c35 k230/4.6 c35 p109/4.45/2116 c35 k230/4.6 c35 p109/4.45/2116 c35 k230/4.6 =		1
+standard	pcbway-12l-2.4-1-1oz-r50	12L 2.4 mm, 1/1 oz, 50 % copper	2400	c35 p178.5/4.74/7628 c35 k230/4.6 c35 p95/4.45/2116 c35 k230/4.6 c35 p95/4.45/2116 c35 k230/4.6 =		1
+standard	pcbway-12l-2.4-1-1oz-r30	12L 2.4 mm, 1/1 oz, 30 % copper	2400	c35 p105.5/4.45/2116 c35 k230/4.6 c35 p147/4.74/7628 c35 k230/4.6 c35 p147/4.74/7628 c35 k230/4.6 =		1
+standard	pcbway-12l-2-1-1oz-r70	12L 2 mm, 1/1 oz, 70 % copper	2000	c35 p92.5/4.45/3313 c35 k130/4.6 c35 p175/4.74/7628 c35 k130/4.6 c35 p175/4.74/7628 c35 k130/4.6 =		1
+standard	pcbway-12l-2-1-1oz-r50	12L 2 mm, 1/1 oz, 50 % copper	2000	c35 p112.5/4.45/2116 c35 k130/4.6 c35 p161/4.74/7628 c35 k130/4.6 c35 p161/4.74/7628 c35 k130/4.6 =		1
+standard	pcbway-12l-1.2-1-1oz-r70	12L 1.2 mm, 1/1 oz, 70 % copper	1200	c35 p92.5/4.45/3313 c35 k65/4.6 c35 p60/4.21/1080 c35 k65/4.6 c35 p60/4.21/1080 c35 k65/4.6 =		1
+standard	pcbway-12l-1.2-1-1oz-r50	12L 1.2 mm, 1/1 oz, 50 % copper	1200	c35 p63.5/4.21/1080 c35 k65/4.6 c35 p68/4.45/3313 c35 k65/4.6 c35 p68/4.45/3313 c35 k65/4.6 =		1
+standard	pcbway-12l-1.2-1-1oz-r30	12L 1.2 mm, 1/1 oz, 30 % copper	1200	c35 p78.5/4.45/3313 c35 k65/4.6 c35 p54/4.45/3313 c35 k65/4.6 c35 p54/4.45/3313 c35 k65/4.6 =		1
+option	pcbway-12l-2-1-1oz-r30	12L 2 mm, 1/1 oz, 30 % copper	2000	c35 p78.5/4.45/3313 c35 k130/4.6 c35 p184/4.45/3313+2116 c35 k130/4.6 c35 p184/4.45/3313+2116 c35 k130/4.6 c35 p184/4.45/2116+3313 c35 k130/4.6 c35 p184/4.45/2116+3313 c35 k130/4.6 c35 p78.5/4.45/3313 c35		1
+standard	pcbway-14l-2.4-1-1oz-r70	14L 2.4 mm, 1/1 oz, 70 % copper	2400	c35 p119.5/4.45/2116 c35 k170/4.6 c35 p109/4.45/2116 c35 k170/4.6 c35 p109/4.45/2116 c35 k170/4.6 c35 p109/4.45/2116 =		1
+standard	pcbway-14l-2.4-1-1oz-r50	14L 2.4 mm, 1/1 oz, 50 % copper	2400	c35 p193.5/4.36~/1080+2116 c35 k170/4.6 c35 p95/4.45/2116 c35 k170/4.6 c35 p95/4.45/2116 c35 k170/4.6 c35 p95/4.45/2116 c35 k170/4.6 c35 p95/4.45/2116 c35 k170/4.6 c35 p95/4.45/2116 c35 k170/4.6 c35 p193.5/4.36~/2116+1080 c35		1
+standard	pcbway-14l-2.4-1-1oz-r30	14L 2.4 mm, 1/1 oz, 30 % copper	2400	c35 p208.5/4.45/3313+2116 c35 k170/4.6 c35 p81/4.45/2116 c35 k170/4.6 c35 p81/4.45/2116 c35 k170/4.6 c35 p81/4.45/2116 c35 k170/4.6 c35 p81/4.45/2116 c35 k170/4.6 c35 p81/4.45/2116 c35 k170/4.6 c35 p208.5/4.45/2116+3313 c35		1
+standard	pcbway-14l-2-1-1oz-r70	14L 2 mm, 1/1 oz, 70 % copper	2000	c35 p92.5/4.45/3313 c35 k130/4.6 c35 p109/4.45/2116 c35 k130/4.6 c35 p109/4.45/2116 c35 k130/4.6 c35 p109/4.45/2116 =		1
+standard	pcbway-14l-2-1-1oz-r50	14L 2 mm, 1/1 oz, 50 % copper	2000	c35 p112.5/4.45/2116 c35 k130/4.6 c35 p95/4.45/2116 c35 k130/4.6 c35 p95/4.45/2116 c35 k130/4.6 c35 p95/4.45/2116 =		1
+standard	pcbway-14l-2-1-1oz-r30	14L 2 mm, 1/1 oz, 30 % copper	2000	c35 p105.5/4.45/2116 c35 k130/4.6 c35 p81/4.45/2116 c35 k130/4.6 c35 p81/4.45/2116 c35 k130/4.6 c35 p81/4.45/2116 =		1
+standard	pcbway-16l-2.4-1-1oz-r70	16L 2.4 mm, 1/1 oz, 70 % copper	2400	c35 p119.5/4.45/2116 c35 k130/4.6 c35 p109/4.45/2116 c35 k130/4.6 c35 p109/4.45/2116 c35 k130/4.6 c35 p109/4.45/2116 c35 k130/4.6 =		1
+standard	pcbway-16l-2.4-1-1oz-r50	16L 2.4 mm, 1/1 oz, 50 % copper	2400	c35 p112.5/4.45/2116 c35 k130/4.6 c35 p95/4.45/2116 c35 k130/4.6 c35 p95/4.45/2116 c35 k130/4.6 c35 p176/4.36~/2116+1080 c35 k130/4.6 c35 p176/4.36~/1080+2116 c35 k130/4.6 c35 p95/4.45/2116 c35 k130/4.6 c35 p95/4.45/2116 c35 k130/4.6 c35 p112.5/4.45/2116 c35		1
+standard	pcbway-16l-2.4-1-1oz-r30	16L 2.4 mm, 1/1 oz, 30 % copper	2400	c35 p105.5/4.45/2116 c35 k130/4.6 c35 p113/4.21/2x1080 c35 k130/4.6 c35 p113/4.21/2x1080 c35 k130/4.6 c35 p113/4.21/2x1080 c35 k130/4.6 =		1
+standard	pcbway-16l-2-1-1oz-r70	16L 2 mm, 1/1 oz, 70 % copper	2000	c35 p119.5/4.45/2116 c35 k65/4.6 c35 p109/4.45/2116 c35 k65/4.6 c35 p109/4.45/2116 c35 k65/4.6 c35 p109/4.45/2116 c35 k65/4.6 =		1
+standard	pcbway-16l-2-1-1oz-r50	16L 2 mm, 1/1 oz, 50 % copper	2000	c35 p112.5/4.45/2116 c35 k65/4.6 c35 p95/4.45/2116 c35 k65/4.6 c35 p95/4.45/2116 c35 k65/4.6 c35 p176/4.36~/2116+1080 c35 k65/4.6 c35 p176/4.36~/1080+2116 c35 k65/4.6 c35 p95/4.45/2116 c35 k65/4.6 c35 p95/4.45/2116 c35 k65/4.6 c35 p112.5/4.45/2116 c35		1
+standard	pcbway-16l-2-1-1oz-r30	16L 2 mm, 1/1 oz, 30 % copper	2000	c35 p137.5/4.21/2x1080 c35 k65/4.6 c35 p113/4.21/2x1080 c35 k65/4.6 c35 p113/4.21/2x1080 c35 k65/4.6 c35 p113/4.21/2x1080 c35 k65/4.6 =		1
+standard	pcbway-18l-2.4-1-1oz-r70	18L 2.4 mm, 1/1 oz, 70 % copper	2400	c35 p119.5/4.45/2116 c35 k81/4.6 c35 p109/4.45/2116 c35 k81/4.6 c35 p109/4.45/2116 c35 k81/4.6 c35 p109/4.45/2116 c35 k81/4.6 c35 p109/4.45/2116 =		1
+standard	pcbway-18l-2.4-1-1oz-r50	18L 2.4 mm, 1/1 oz, 50 % copper	2400	c35 p193.5/4.36~/1080+2116 c35 k81/4.6 c35 p95/4.45/2116 c35 k81/4.6 c35 p95/4.45/2116 c35 k81/4.6 c35 p95/4.45/2116 c35 k81/4.6 c35 p95/4.45/2116 c35 k81/4.6 c35 p95/4.45/2116 c35 k81/4.6 c35 p95/4.45/2116 c35 k81/4.6 c35 p95/4.45/2116 c35 k81/4.6 c35 p193.5/4.36~/2116+1080 c35		1
+standard	pcbway-18l-2.4-1-1oz-r30	18L 2.4 mm, 1/1 oz, 30 % copper	2400	c35 p137.5/4.21/2x1080 c35 k81/4.6 c35 p113/4.21/2x1080 c35 k81/4.6 c35 p113/4.21/2x1080 c35 k81/4.6 c35 p113/4.21/2x1080 c35 k81/4.6 c35 p113/4.21/2x1080 =		1
+standard	pcbway-18l-2-1-1oz-r70	18L 2 mm, 1/1 oz, 70 % copper	2000	c35 p92.5/4.45/3313 c35 k65/4.6 c35 p82/4.45/3313 c35 k65/4.6 c35 p82/4.45/3313 c35 k65/4.6 c35 p82/4.45/3313 c35 k65/4.6 c35 p82/4.45/3313 =		1
+standard	pcbway-18l-2-1-0.5oz-r50	18L 2 mm, 1/0.5 oz, 50 % copper	2000	c35 p121.3/4.45/2116 c17.5 k65/4.6 c17.5 p112.5/4.45/2116 c17.5 k65/4.6 c17.5 p112.5/4.45/2116 c17.5 k65/4.6 c17.5 p112.5/4.45/2116 c17.5 k65/4.6 c17.5 p112.5/4.45/2116 =		1
+standard	pcbway-18l-2-1-1oz-r30	18L 2 mm, 1/1 oz, 30 % copper	2000	c35 p105.5/4.45/2116 c35 k65/4.6 c35 p81/4.45/2116 c35 k65/4.6 c35 p81/4.45/2116 c35 k65/4.6 c35 p81/4.45/2116 c35 k65/4.6 c35 p81/4.45/2116 =		1
+fab	OSH Park	
+default	oshpark-2l-1.6	2-layer 1.6 mm, 1 oz	1600	c35.56 k1524/4.5 =	15.24/0	2
+standard	oshpark-2l-0.8-2oz	2-layer 0.8 mm, 2 oz	800	c71.12 k711.2/4.27 =	15.24/0	3
+default	oshpark-4l-1.6	4-layer 1.6 mm, 1 oz outer, 0.5 oz inner	1600	c43.18 p199.898/3.61/2x2113 c17.272 k990.6/3.87 =	15.24/3.9	4	3
+default	oshpark-6l-1.6	6-layer 1.6 mm, 1 oz outer, 0.5 oz inner	1600	c43.18 p110.744/3.23/2x106 c17.272 k101.6/3.66 c17.272 k925.576/3.71~/4x2113 =	15.24/3.9	5	4
+fab	AISLER	The fab says pooled boards are not for controlled impedance.
+standard	aisler-4l-1.6	4-layer 1.6 mm, 1 oz	1600	c35 p140/3.91~/2x1080 c35 k1200/4.6~ =		6	5
+standard	aisler-4l-0.8	4-layer 0.8 mm, 1 oz	800	c35 p140/4/2x1080 c35 k360/4.5 =		7
+standard	aisler-6l-1.6	6-layer 1.6 mm, 1 oz	1600	c35 p230/4.25/2x2116 c35 k300/4.5 c35 p345/4.25/3x2116 =		8
+standard	aisler-8l-1.6	8-layer 1.6 mm, 1 oz	1600	c35 p140/4/2x1080 c35 k200/4.4 c35 p70/4/1080+p115/4.25/2116+p70/4/1080 c35 k200/4 =		9	6
+fab	Multi-CB	Impedance control costs extra.
+option	multicb-4l-01	4L-01, 4-layer 1.6 mm	1600	c35 p140/4/2x1080 c35 k1200/4.6 =		10	7
+option	multicb-4l-02	4L-02, 4-layer 1.0 mm	1000	c35 p230/4.25/2x2116 c35 k400/4.5 =		10	7
+option	multicb-6l-01	6L-01, 6-layer 1.6 mm	1600	c35 p230/4.25/2x2116 c35 k300/4.5 c35 p340/4.25/3x2116 =		10	7
+option	multicb-8l-01	8L-01, 8-layer 1.7 mm	1700	c35 p140/4/2x1080 c35 k200/4.4 c35 p255/4.1/1080+2116+1080 c35 k200/4.4 =		10	7
+fab	Bittele (7pcb)	
+standard	bittele-2l-1.6	2-layer 0.062 in, 1 oz	1574.8	c35.56 k1447.8/4.2 =		11	8
+standard	bittele-4l-1.6	4-layer 0.062 in, 1 oz	1574.8	c35.56 p231.14/4.2/2x2116 c35.56 k939.8/4.2 =		11	8
+standard	bittele-6l-1.6	6-layer 0.062 in, 1 oz	1574.8	c35.56 p205.74/4.2/2116+3313 c35.56 k330.2/4.2 c35.56 p231.14/4.2/2x2116 =		11	8
+standard	bittele-8l-1.6	8-layer 0.062 in, 1 oz	1574.8	c35.56 p149.86/4.2/2x1080 c35.56 k228.6/4.2 c35.56 p185.42/4.2/7628 c35.56 k129.54/4.2 =		11	8
+standard	bittele-10l-1.6	10-layer 0.062 in, 1 oz	1574.8	c35.56 p149.86/4.2/2x1080 c35.56 k129.54/4.2 c35.56 p114.3/4.2/2116 c35.56 k129.54/4.2 c35.56 p149.86/4.2/2x1080 =		11	8
+fab	Elecrow	
+standard	elecrow-4l-0.6	4-layer 0.6 mm	600	c35 p120/4.16~/2116 c35 k230/4.6~ =		12	9
+standard	elecrow-4l-0.8	4-layer 0.8 mm	800	c35 p120/4.16~/2116 c35 k430/4.6~ =		12	9
+standard	elecrow-4l-1	4-layer 1 mm	1000	c35 p195/4.4~/7628 c35 k430/4.6~ =		12	9
+standard	elecrow-4l-1.2	4-layer 1.2 mm	1200	c35 p195/4.4~/7628 c35 k630/4.6~ =		12	9
+standard	elecrow-4l-1.6	4-layer 1.6 mm	1600	c35 p195/4.4~/7628 c35 k1030/4.6~ =		12	9
+standard	elecrow-4l-2	4-layer 2 mm	2000	c35 p195/4.4~/7628 c35 k1430/4.6~ =		12	9
+fab	CircuitHub	An assembler that uses several partner fabs.
+default	circuithub-4l-1.6	CircuitHub_1.6mm_1oz_4lyr	1600	c35 p120/4.2/2116 c35 k1060/4.2 =	15.24/3.6	13	10
+fab	Bay Area Circuits	
+standard	bayarea-4l-1.6	4-layer 0.062 in	1574.8	c53.34/1 p88.9/4.1~/2113+p101.6/4.16~/2116 c35.56 k1016/4.6~ =		14	11
+standard	bayarea-4l-0.8	4-layer 0.031 in	787.4	c53.34/1 p127/3.91~/2x1080 c35.56 k355.6/4.6~ =		14	11
+standard	bayarea-6l-1.6	6-layer 0.062 in	1574.8	c53.34/1 p177.8/4.1~/2x2113 c35.56 k355.6/4.6~ c35.56 p254/4.1~/3x2113 =		14	11
+standard	bayarea-6l-0.8	6-layer 0.031 in	787.4	c45.72/1 p101.6/3.91~/2x106 c35.56 k127/4.6~ c35.56 p45.72/3.91~/106+p63.5/3.91~/1080 =		14	12
+fab	NextPCB	
+standard	nextpcb-04161h01-2116	04161H01-2116	1600	c35 p125/4.16~/2116 c17.5 k1165/4.6~ =		15	13
+standard	nextpcb-04161h02-1080	04161H02-1080	1600	c35 p77/3.91~/1080 c17.5 k1265/4.6~ =		15	13
+standard	nextpcb-04161h03-7628	04161H03-7628	1600	c35 p200/4.4~/7628 c17.5 k1065/4.6~ =		15	13

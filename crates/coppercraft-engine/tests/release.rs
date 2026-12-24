@@ -62,6 +62,26 @@ fn a_release_commits_its_outputs_and_tags_them() {
     let v1 = &list["releases"][1];
     assert_eq!((v1["notes"].as_str(), v1["exists"].as_bool()), (Some("First order"), Some(true)));
 
+    // Open part edits are saved first, so the release holds them; one that cannot be saved stops it.
+    let part = coppercraft_parts::Part { id: "OWN".into(), mpn: String::new(), ..s.library.get("RES-0603").unwrap().clone() };
+    coppercraft_parts::cclib::merge_into(&dir.join("led.cclib"), [part]).unwrap();
+    s.load_project_parts();
+    s.run("vcs.commit", json!({"message": "Own part"})).unwrap();
+    s.run("part.open", json!({"part": "OWN"})).unwrap();
+    s.run("part.pin.set", json!({"part": "OWN", "pin": "1", "name": "IN"})).unwrap();
+    s.run("part.new", json!({"id": "NO-PINS"})).unwrap();
+    let e = refusal(&mut s, json!({"name": "parts"}));
+    assert!(e.contains("nothing was released") && e.contains("NO-PINS") && e.contains("part.close"), "{e}");
+    assert!(!dir.join("Project Outputs/parts").exists());
+    s.run("part.close", json!({"part": "NO-PINS"})).unwrap();
+    s.run("vcs.discard", json!({})).unwrap();
+    s.run("part.pin.set", json!({"part": "OWN", "pin": "1", "name": "INPUT"})).unwrap();
+    let r = s.run("vcs.release", json!({"name": "parts"})).unwrap();
+    assert_eq!(r["parts_saved"], json!(["OWN"]), "{r}");
+    let released = String::from_utf8(repo.read_at("release/parts", "led.cclib").unwrap()).unwrap();
+    assert!(released.contains("INPUT"), "the edit is in the released revision");
+    assert_eq!(s.run("vcs.status", json!({})).unwrap()["files"], json!([]));
+
     // A project opened by a relative path releases into its own folder too. (The only test in
     // this file, so changing the working folder is safe.)
     std::env::set_current_dir(dir.parent().unwrap()).unwrap();

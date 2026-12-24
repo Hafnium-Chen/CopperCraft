@@ -44,14 +44,16 @@ impl Ctx<'_> {
     }
 
     /// Copper of any kind inside a keepout region of its layer (or of the all-layer KeepOut layer).
+    /// Copper that only meets the edge is outside it: Altium pours right up to a keepout. A
+    /// keepout on a net (Altium files have them) lets that net's own copper in, and the bare holes of its pads.
     fn keepouts(&mut self, board: &Board) {
-        let mut zones: Vec<(Vec<usize>, Geo, ItemRef, Option<String>)> = vec![];
+        let mut zones: Vec<Zone> = vec![];
         let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
             let pcb::Kind::Region { layer, polygon, kind: RegionKind::KeepOut } = &item.kind else { return };
             let layers = if *layer == Layer::KeepOut { (0..cx.copper.count()).collect() } else { cx.copper.targets(*layer, xf.mirror()) };
             let ring: Vec<Point> = polygon.outline.iter().map(|p| xf.p(*p)).collect();
             let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-            zones.push((layers, Geo::polygon(vec![ring]), key, comp.map(|c| c.designator.clone())));
+            zones.push(Zone { layers, geo: Geo::polygon(vec![inset(&ring)]), key, part: comp.map(|c| c.designator.clone()), net: item.net.and_then(|n| board.net_name(n)) });
         };
         for item in &board.items {
             add(self, item, Place::FREE, None);
@@ -62,11 +64,11 @@ impl Ctx<'_> {
             }
         }
         let mut seen: HashSet<(ItemRef, ItemRef)> = HashSet::new();
-        for (layers, geo, key, designator) in &zones {
+        for Zone { layers, geo, key, part, net } in &zones {
             for o in self.objs.iter().filter(|o| layers.contains(&o.layer)) {
                 // A footprint's own keepout does not apply to its own copper.
-                let own = matches!((&o.key, designator), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
-                if own || !o.geo.bbox.intersects(&geo.bbox) {
+                let own = matches!((&o.key, part), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
+                if own || net.is_some() && *net == self.infos[o.info].net.as_deref() || !o.geo.bbox.intersects(&geo.bbox) {
                     continue;
                 }
                 let (d, at) = distance(geo, &o.geo);
@@ -183,6 +185,38 @@ fn courtyard(c: &Component) -> Option<Vec<Point>> {
     Some([r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].into_iter().map(|p| c.placement.apply(p)).collect())
 }
 
+/// A keepout: the copper layers it covers, the footprint it belongs to and the net it is on.
+struct Zone<'a> {
+    layers: Vec<usize>,
+    geo: Geo,
+    key: ItemRef,
+    part: Option<String>,
+    net: Option<&'a str>,
+}
+
+/// `ring` with every edge moved in by the 1 um that still counts as meeting it.
+fn inset(ring: &[Point]) -> Vec<Point> {
+    const EDGE: f64 = 1_000.0;
+    let mut ring = ring.to_vec();
+    ring.dedup();
+    while ring.len() > 1 && ring.first() == ring.last() {
+        ring.pop();
+    }
+    let n = ring.len();
+    let area: f64 = (0..n).map(|i| (ring[i], ring[(i + 1) % n])).map(|(a, b)| a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64).sum();
+    // The unit normal of the edge from `a` to `b`, pointing into the ring.
+    let normal = |a: Point, b: Point| {
+        let len = a.distance(b) * area.signum();
+        ((a.y - b.y) as f64 / len, (b.x - a.x) as f64 / len)
+    };
+    (0..n).map(|i| {
+        let (u, v) = (normal(ring[(i + n - 1) % n], ring[i]), normal(ring[i], ring[(i + 1) % n]));
+        // Both edges move by EDGE where the corner moves by this; a needle's tip moves less.
+        let k = EDGE / (1.0 + u.0 * v.0 + u.1 * v.1).max(0.25);
+        pt(ring[i].x + ((u.0 + v.0) * k).round() as i64, ring[i].y + ((u.1 + v.1) * k).round() as i64)
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +248,26 @@ mod tests {
         assert_eq!(kinds(&b), vec![Kind::KeepOut]);
         b.components[0].placement.at = pt(mm(5.0), 0);
         assert!(kinds(&b).is_empty());
+        // Copper up to the edge is outside; a little further in is not.
+        let fill = |x: Coord| pcb::Kind::Fill { layer: Layer::Copper(0), a: pt(x, 0), b: pt(mm(4.0), mm(1.0)), angle: 0.0 };
+        b.components.clear();
+        b.nets.push(coppercraft_model::pcb::Net { name: "GND".into() });
+        b.items.push(Item { id: Id(6), origin: None, net: Some(NetId(0)), kind: fill(mm(2.0) - 1) }.into());
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        b.items[1].kind = fill(mm(1.99));
+        assert_eq!(kinds(&b), vec![Kind::KeepOut]);
+        // A keepout on GND lets GND in, and nothing else.
+        b.items[0].net = Some(NetId(0));
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        let mut mount = pad("1", pt(mm(1.0), 0));
+        let pcb::Kind::Pad(p) = &mut mount.kind else { unreachable!() };
+        (p.net, p.layer) = (Some(NetId(0)), Layer::MultiLayer);
+        p.hole = Some(pcb::Hole { diameter: p.size.x, slot: None, plated: false });
+        b.items.push(mount.into());
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        b.items.pop();
+        b.items[1].net = None;
+        assert_eq!(kinds(&b), vec![Kind::KeepOut]);
     }
 
     #[test]

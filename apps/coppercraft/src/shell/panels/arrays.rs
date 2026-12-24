@@ -2,12 +2,12 @@
 //! outline when selected, and their Properties. Every copy of an array is part of it, so a click on
 //! any of them is a click on the array.
 
-use super::{cell, len_text};
+use super::len_text;
+use crate::shell::props::{Ed, Field, Of, board::deg};
 use crate::shell::{Shell, board_props, boxsel};
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point, Rect};
 use coppercraft_model::{Project, outline, panel, pcb};
-use egui::{Ui, vec2};
 use serde_json::json;
 use std::ops::Range;
 
@@ -47,64 +47,30 @@ pub(in crate::shell) fn part_ranges(p: &Project, board: usize) -> Vec<(Range<usi
     }).collect()
 }
 
-impl Shell {
-    /// Properties of array `id` of a panel, editable; false when it is not one.
-    pub(in crate::shell) fn array_properties(&mut self, ui: &mut Ui, board: usize, id: u64) -> bool {
-        let Some(a) = array(&self.session.project, board, id).cloned() else { return false };
-        let mm = self.units_mm;
-        let boards: Vec<&pcb::Board> = self.session.project.boards.iter().enumerate().filter(|(i, b)| *i != board && b.arrays.is_empty()).map(|(_, b)| &**b).collect();
-        let now = panel::child(&self.session.project, &a).map(|(_, b)| b.name.clone());
-        let r = panel::array_box(&self.session.project, &a);
-        let (mut set, mut typed) = (None, None);
-        ui.strong(TITLE);
-        let cells = &mut self.pn.cells;
-        egui::Grid::new("pn_array").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-            ui.label("Board");
-            egui::ComboBox::from_id_salt("pn_array_child").selected_text(now.as_deref().unwrap_or(&a.child)).show_ui(ui, |ui| {
-                for b in &boards {
-                    if ui.selectable_label(now.as_ref().is_ok_and(|n| *n == b.name), &b.name).clicked() {
-                        set = Some(json!({"child": b.file}));
-                    }
-                }
-            });
-            ui.end_row();
-            let deg = format!("{}", (a.rotation * 1000.0).round() / 1000.0);
-            for (label, key, now) in [
-                ("Rows", "rows", a.rows.to_string()),
-                ("Columns", "cols", a.cols.to_string()),
-                ("Column Spacing", "spacing_x", len_text(a.spacing.x, mm)),
-                ("Row Spacing", "spacing_y", len_text(a.spacing.y, mm)),
-                ("Location X", "at_x", len_text(a.at.x, mm)),
-                ("Location Y", "at_y", len_text(a.at.y, mm)),
-                ("Rotation", "rotation", deg),
-            ] {
-                ui.label(label);
-                if let Some(t) = cell(ui, cells, format!("array:{id}:{key}"), &now, 150.0) {
-                    typed = Some((key, t));
-                }
-                ui.end_row();
-            }
-            ui.label("Copies");
-            ui.label((a.rows * a.cols).to_string());
-            ui.end_row();
-            ui.label("Size");
-            ui.label(format!("{} x {}", len_text(r.width(), mm), len_text(r.height(), mm)));
-            ui.end_row();
-        });
-        ui.weak("The panel's rails, slots and tabs stay where they are: use Design > Panelization to lay them out again.");
-        if let Some((key, t)) = typed {
-            self.array_set(board, &a, key, &t);
-        } else if let Some(mut p) = set {
-            (p["board"], p["id"]) = (json!(board), json!(id));
-            self.engine_start("pcb.place.embedded_board", p);
-        }
-        true
-    }
+/// The rows of an array whose board is called `child` and whose copies together measure `size`.
+pub(in crate::shell) fn fields(a: &pcb::EmbeddedBoard, child: String, size: String, mm: bool) -> Vec<Field> {
+    let mut out = vec![];
+    let mut f = |section: &'static str, label: &str, prop: &str, ed: Ed, now: String| out.push(Field { section, label: label.into(), prop: prop.into(), ed, now });
+    let g = "General";
+    f(g, "Board", "child", Ed::From(Of::Boards), child);
+    f(g, "Rows", "rows", Ed::Count, a.rows.to_string());
+    f(g, "Columns", "cols", Ed::Count, a.cols.to_string());
+    f(g, "Column Spacing", "spacing_x", Ed::Len, len_text(a.spacing.x, mm));
+    f(g, "Row Spacing", "spacing_y", Ed::Len, len_text(a.spacing.y, mm));
+    f("Location", "Location X", "at_x", Ed::Len, len_text(a.at.x, mm));
+    f("Location", "Location Y", "at_y", Ed::Len, len_text(a.at.y, mm));
+    f("Location", "Rotation", "rotation", Ed::Deg, deg(a.rotation));
+    f("Shape", "Copies", "", Ed::Info, (a.rows * a.cols).to_string());
+    f("Shape", "Size", "", Ed::Info, size);
+    out
+}
 
+impl Shell {
     /// One Properties field of an array as it was typed.
-    fn array_set(&mut self, board: usize, a: &pcb::EmbeddedBoard, key: &str, t: &str) {
+    pub(in crate::shell) fn array_set(&mut self, board: usize, a: &pcb::EmbeddedBoard, key: &str, t: &str) {
         let mut p = json!({"board": board, "id": a.id.0});
         match key {
+            "child" => p[key] = json!(t),
             // Turned as Rotate Selection does, so the copies stay clear of each other.
             "rotation" => match t.trim().trim_end_matches('°').parse::<f64>() {
                 Ok(to) => return self.engine_start("edit.rotate", json!({"items": [Sel::Board { board, id: a.id.0 }], "angle": to - a.rotation})),

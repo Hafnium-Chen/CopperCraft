@@ -38,8 +38,11 @@ fn net(board: &Board, n: Option<pcb::NetId>) -> String {
     n.and_then(|n| board.net_name(n)).map(|n| format!(", net {n}")).unwrap_or_default()
 }
 
-/// One primitive in words; `owner` is the designator when it sits in a footprint.
-fn item(board: &Board, i: &pcb::Item, owner: Option<&str>) -> String {
+/// One primitive in words; `owner` is the part when it sits in a footprint, whose layers are the
+/// other side's when the part is on the bottom.
+fn item(board: &Board, i: &pcb::Item, owner: Option<&pcb::Component>) -> String {
+    let layer = |b: &Board, l: Layer| layer(b, if owner.is_some_and(|c| c.bottom()) { l.other_side(board.stack.copper_count()) } else { l });
+    let owner = owner.map(|c| c.designator.as_str());
     let at = |p: Point| if owner.is_some() { String::new() } else { format!(" {}", xy(p)) };
     let who = owner.map(|d| format!("{d} ")).unwrap_or_default();
     let n = net(board, i.net);
@@ -61,7 +64,7 @@ pub fn describe(board: &Board, r: &ItemRef) -> String {
     match r {
         ItemRef::Item(id) => board.items.iter().find(|i| i.id == *id).map(|i| item(board, i, None)).unwrap_or_else(|| r.to_string()),
         ItemRef::Pad { designator, pad } => format!("Pad {designator}-{pad}"),
-        ItemRef::Part { designator, id } => board.components.iter().find(|c| &c.designator == designator).and_then(|c| c.footprint.items.iter().find(|i| i.id == *id)).map(|i| item(board, i, Some(designator))).unwrap_or_else(|| designator.clone()),
+        ItemRef::Part { designator, id } => board.components.iter().find(|c| &c.designator == designator).and_then(|c| c.footprint.items.iter().find(|i| i.id == *id).map(|i| item(board, i, Some(c)))).unwrap_or_else(|| designator.clone()),
     }
 }
 

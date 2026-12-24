@@ -198,6 +198,7 @@ impl Flat<'_> {
             }
             Kind::Pad(p) => self.pad(item.id, p, net, xf, comp, idx),
             Kind::Text(t) if t.layer.is_copper() => {
+                let t = &xf.words(t);
                 // The box of what is plotted: an outline font can be much wider than the stroke font.
                 let (lo, hi, s) = match &t.font {
                     TextFont::Stroke | TextFont::StrokeAltium => {

@@ -47,6 +47,8 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         let mut hit = |k: &str| given.iter_mut().filter(|g| g.0 == k).for_each(|g| g.2 = true);
         let mut changed = 0;
         let mut warnings = vec![];
+        // Where each item is, so a large selection does not search the board once an item.
+        let mut at: std::collections::HashMap<usize, std::collections::HashMap<Id, usize>> = Default::default();
         for sel in items {
             if let Sel::Part { board, id, item } = sel {
                 let (c, i) = super::part_item(s, board, id, item)?;
@@ -60,7 +62,8 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                 b.nets.push(pcb::Net { name });
                 pcb::NetId(b.nets.len() as u32 - 1)
             })));
-            let Some(item) = b.items.iter_mut().find(|i| i.id == Id(id)) else {
+            let at = at.entry(board).or_insert_with(|| b.items.iter().enumerate().map(|(k, i)| (i.id, k)).collect());
+            let Some(item) = at.get(&Id(id)).map(|k| &mut b.items[*k]) else {
                 let what = if b.components.iter().any(|c| c.id == Id(id)) { "is a component (use pcb.component.set)" } else { "is not on the board" };
                 return Err(Error::Refused(format!("item {id} {what}")));
             };
@@ -466,7 +469,8 @@ cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-p
         let (variant, project, bill) = bill(s, a.board, a.variant, a.export_anyway)?;
         let b = &project.boards[a.board];
         let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), absolute: a.absolute, ..Default::default() };
-        let mut warnings = vec![];
+        // The table can be looked at; its files (export.pick_and_place, reports.export_csv) wait.
+        let mut warnings: Vec<String> = super::needs::ready(s).err().map(|e| e.to_string()).into_iter().collect();
         let (columns, rows) = bill.pnp(b, &set, &mut warnings);
         let errors = bill.findings.iter().filter(|f| f.is_error()).count();
         Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "problems": bill.findings, "errors": errors, "variant": variant}))

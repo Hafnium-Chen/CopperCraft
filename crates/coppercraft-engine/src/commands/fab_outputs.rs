@@ -51,6 +51,7 @@ cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill f
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.nc_drill", v)?;
+        super::needs::ready(s)?;
         let p = document_project(s);
         one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(coppercraft_outjob::GerberSettings { absolute: a.absolute, ..Default::default() }))
     });
@@ -59,6 +60,7 @@ cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Wr
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;
+        super::needs::ready(s)?;
         let mut set = coppercraft_outjob::PnpSettings { absolute: a.absolute, ..Default::default() };
         set.units = match a.units.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None | Some("mm") => coppercraft_outjob::Units::Mm,
@@ -95,6 +97,7 @@ cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("reports.test_point_report", v)?;
+        super::needs::ready(s)?;
         let p = document_project(s);
         let flat = coppercraft_model::panel::flatten_project(&p, a.board).map_err(Error::Refused)?;
         let b = flat.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("the project has no board {}", a.board)))?;

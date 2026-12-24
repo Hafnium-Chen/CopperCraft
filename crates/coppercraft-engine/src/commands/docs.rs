@@ -61,23 +61,32 @@ fn index<'a>(v: &Value, names: impl Iterator<Item = &'a str>, what: &str) -> Res
     found.ok_or_else(|| Error::Refused(format!("no {what} {v} (the project has {}: {})", names.len(), names.join(", "))))
 }
 
-cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a board component's properties by `designator`: `new_designator` (also renames the schematic part, so the two stay linked), `comment`, `footprint` (a library part id, or a footprint name, refused when footprints with different pads have it; pad nets carry over by pad number), `locked`, `layer` (\"top\" or \"bottom\"), `rotation` in degrees, and `x`, `y`.", edits: true,
+#[derive(Deserialize)]
+struct ComponentSet {
+    #[serde(default)] board: usize,
+    #[serde(default)] designator: String,
+    #[serde(default)] designators: Vec<String>,
+    new_designator: Option<String>,
+    comment: Option<String>,
+    footprint: Option<String>,
+    locked: Option<bool>,
+    layer: Option<String>,
+    rotation: Option<f64>,
+    x: Option<Len>,
+    y: Option<Len>,
+}
+
+cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a board component's properties by `designator`, or give several parts the same one with `designators` (for everything but `new_designator`, `x` and `y`): `new_designator` (also renames the schematic part, so the two stay linked), `comment`, `footprint` (a library part id, or a footprint name, refused when footprints with different pads have it; pad nets carry over by pad number), `locked`, `layer` (\"top\" or \"bottom\"), `rotation` in degrees, and `x`, `y`.", edits: true,
     example: json!({"board": 0, "designator": "R1", "new_designator": "R10", "comment": "10k", "rotation": 90, "x": "20mm", "y": "15mm", "locked": true}),
     run: |s, v| {
-        #[derive(Deserialize)]
-        struct A {
-            #[serde(default)] board: usize,
-            designator: String,
-            new_designator: Option<String>,
-            comment: Option<String>,
-            footprint: Option<String>,
-            locked: Option<bool>,
-            layer: Option<String>,
-            rotation: Option<f64>,
-            x: Option<Len>,
-            y: Option<Len>,
+        let mut a: ComponentSet = params("pcb.component.set", v)?;
+        let several = std::mem::take(&mut a.designators);
+        if a.designator.is_empty() == several.is_empty() {
+            return Err(Error::Refused("name the part with `designator`, or several with `designators`".into()));
         }
-        let a: A = params("pcb.component.set", v)?;
+        if !several.is_empty() && (a.new_designator.is_some() || a.x.is_some() || a.y.is_some()) {
+            return Err(Error::Refused("`new_designator`, `x` and `y` are for one part: give `designator`, not `designators`".into()));
+        }
         let (mut warning, mut has_model) = (None, false);
         let fp = match &a.footprint {
             Some(f) => {
@@ -94,106 +103,121 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
             Some(l) if l == "bottom" || l == "bottom layer" => Some(true),
             Some(l) => return Err(Error::Refused(format!("layer `{l}` is not a side: use \"top\" or \"bottom\""))),
         };
-        let (mut drawn, mut taken) = (None, None);
-        if let Some(d) = a.new_designator.as_deref().map(str::trim).filter(|d| *d != a.designator) {
-            let mut names = coppercraft_connect::channels::expand(&s.project).drawn_names();
-            drawn = names.remove(&a.designator);
-            let on_sheet = |d: &str| s.project.sch_components().any(|(_, c)| c.designator == d);
-            // The sheet's part is renamed too, so it must not end up sharing a name there.
-            let channels: Vec<&str> = names.iter().filter(|(n, of)| *n == d || *of == d).map(|(n, _)| n.as_str()).collect();
-            taken = if !channels.is_empty() {
-                Some(format!("{d} is taken by a part on a sheet used more than once ({} on the board): pick another designator for {}", channels.join(", "), a.designator))
-            } else if on_sheet(&a.designator) && on_sheet(d) {
-                Some(format!("{d} is already on the schematic: pick another designator for {}", a.designator))
-            } else {
-                None
-            };
+        if several.is_empty() {
+            let (out, renamed) = set_component(s, &a, fp, warning, has_model, bottom)?;
+            return Ok(json!({"component": out, "schematic_renamed": renamed}));
         }
-        let b = board_mut(s, a.board)?;
-        if let Some(d) = drawn.filter(|_| b.components.iter().any(|c| c.designator == a.designator)) {
-            return Err(Error::Refused(format!("{} is one channel of {d}, so it cannot have a name of its own: rename {d} on the sheet (sch.set_param), then run Update PCB", a.designator)));
+        let mut out = vec![];
+        for d in several {
+            a.designator = d;
+            out.push(set_component(s, &a, fp.clone(), warning.clone(), has_model, bottom)?.0);
         }
-        let Some(ci) = b.components.iter().position(|c| c.designator == a.designator) else {
-            return Err(Error::Refused(format!("no component {} on board {} (inspect.list shows the designators)", a.designator, a.board)));
-        };
-        let new = a.new_designator.as_deref().map(str::trim).filter(|d| *d != a.designator);
-        if let Some(d) = new {
-            if d.is_empty() {
-                return Err(Error::Refused(format!("{} needs a designator", a.designator)));
-            }
-            if b.components.iter().any(|c| c.designator == d) {
-                return Err(Error::Refused(format!("{d} is already on the board: pick another designator for {}", a.designator)));
-            }
-            if let Some(why) = taken {
-                return Err(Error::Refused(why));
-            }
-        }
-        let mut fp = fp;
-        if let Some(fp) = &mut fp {
-            super::stackup::onto_board(fp, b)?;
-        }
-        let c = &mut *b.components[ci];
-        if c.locked && a.locked != Some(false) && (a.x.is_some() || a.y.is_some() || a.rotation.is_some() || bottom.is_some()) {
-            return Err(Error::Refused(format!("{0} is locked; unlock it first (pcb.unlock or locked: false) before moving it", c.designator)));
-        }
-        if let Some(mut fp) = fp {
-            // The same footprint reloaded keeps the model the board has when the library's cannot
-            // be embedded this time.
-            if has_model && fp.name == c.footprint.name && !fp.bodies.iter().any(|b| b.model.is_some()) && let Some(id) = c.footprint.bodies.iter().find_map(|b| b.model) {
-                super::part_3d::link_model(&mut fp, id);
-                warning = warning.map(|w: String| w.replace("the board shows a generated body", "the model already on the board is kept"));
-            }
-            // A new footprint has none of the original's records: the component is new.
-            c.origin = None;
-            replace_footprint(c, fp);
-        }
-        if let Some(d) = new {
-            for item in &mut c.footprint.items {
-                if let pcb::Kind::Text(t) = &mut item.kind
-                    && t.text == c.designator
-                {
-                    t.text = d.to_string();
-                }
-            }
-            c.designator = d.to_string();
-        }
-        if let Some(text) = &a.comment {
-            set_param(&mut c.params, "Comment", text);
-        }
-        if let Some(l) = a.locked {
-            c.locked = l;
-        }
-        if let Some(m) = bottom {
-            c.placement.mirror = m;
-        }
-        if let Some(r) = a.rotation {
-            c.placement.rotation = r.rem_euclid(360.0);
-        }
-        if let Some(x) = a.x {
-            c.placement.at.x = x.0;
-        }
-        if let Some(y) = a.y {
-            c.placement.at.y = y.0;
-        }
-        let mut out = json!({"id": c.id.0, "designator": c.designator, "footprint": c.footprint.name});
-        if let Some(w) = warning {
-            out["warnings"] = json!([w]);
-        }
-        let mut renamed = 0;
-        if let Some(d) = new {
-            for sheet in &mut s.project.sheets {
-                for item in &mut sheet.items {
-                    if let sch::Kind::Component(sc) = &mut item.kind
-                        && sc.designator == a.designator
-                    {
-                        sc.designator = d.to_string();
-                        renamed += 1;
-                    }
-                }
-            }
-        }
-        Ok(json!({"component": out, "schematic_renamed": renamed}))
+        Ok(json!({"components": out}))
     });
+
+/// One part's share of `pcb.component.set`: what it is now, and how many schematic parts were
+/// renamed with it. `fp`, `warning` and `has_model` are the new footprint, `bottom` the new side.
+fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footprint>, mut warning: Option<String>, has_model: bool, bottom: Option<bool>) -> Result<(Value, usize)> {
+    let (mut drawn, mut taken) = (None, None);
+    if let Some(d) = a.new_designator.as_deref().map(str::trim).filter(|d| *d != a.designator) {
+        let mut names = coppercraft_connect::channels::expand(&s.project).drawn_names();
+        drawn = names.remove(&a.designator);
+        let on_sheet = |d: &str| s.project.sch_components().any(|(_, c)| c.designator == d);
+        // The sheet's part is renamed too, so it must not end up sharing a name there.
+        let channels: Vec<&str> = names.iter().filter(|(n, of)| *n == d || *of == d).map(|(n, _)| n.as_str()).collect();
+        taken = if !channels.is_empty() {
+            Some(format!("{d} is taken by a part on a sheet used more than once ({} on the board): pick another designator for {}", channels.join(", "), a.designator))
+        } else if on_sheet(&a.designator) && on_sheet(d) {
+            Some(format!("{d} is already on the schematic: pick another designator for {}", a.designator))
+        } else {
+            None
+        };
+    }
+    let b = board_mut(s, a.board)?;
+    if let Some(d) = drawn.filter(|_| b.components.iter().any(|c| c.designator == a.designator)) {
+        return Err(Error::Refused(format!("{} is one channel of {d}, so it cannot have a name of its own: rename {d} on the sheet (sch.set_param), then run Update PCB", a.designator)));
+    }
+    let Some(ci) = b.components.iter().position(|c| c.designator == a.designator) else {
+        return Err(Error::Refused(format!("no component {} on board {} (inspect.list shows the designators)", a.designator, a.board)));
+    };
+    let new = a.new_designator.as_deref().map(str::trim).filter(|d| *d != a.designator);
+    if let Some(d) = new {
+        if d.is_empty() {
+            return Err(Error::Refused(format!("{} needs a designator", a.designator)));
+        }
+        if b.components.iter().any(|c| c.designator == d) {
+            return Err(Error::Refused(format!("{d} is already on the board: pick another designator for {}", a.designator)));
+        }
+        if let Some(why) = taken {
+            return Err(Error::Refused(why));
+        }
+    }
+    let mut fp = fp;
+    if let Some(fp) = &mut fp {
+        super::stackup::onto_board(fp, b)?;
+    }
+    let c = &mut *b.components[ci];
+    if c.locked && a.locked != Some(false) && (a.x.is_some() || a.y.is_some() || a.rotation.is_some() || bottom.is_some()) {
+        return Err(Error::Refused(format!("{0} is locked; unlock it first (pcb.unlock or locked: false) before moving it", c.designator)));
+    }
+    if let Some(mut fp) = fp {
+        // The same footprint reloaded keeps the model the board has when the library's cannot
+        // be embedded this time.
+        if has_model && fp.name == c.footprint.name && !fp.bodies.iter().any(|b| b.model.is_some()) && c.footprint.bodies.iter().any(|b| b.model.is_some()) {
+            super::part_3d::keep_models(&mut fp, &c.footprint);
+            warning = warning.map(|w: String| w.replace("the board shows a generated body", "the model already on the board is kept").replace("the board goes without it", "the model already on the board is kept"));
+        }
+        // A new footprint has none of the original's records: the component is new.
+        c.origin = None;
+        replace_footprint(c, fp);
+    }
+    if let Some(d) = new {
+        for item in &mut c.footprint.items {
+            if let pcb::Kind::Text(t) = &mut item.kind
+                && t.text == c.designator
+            {
+                t.text = d.to_string();
+            }
+        }
+        c.designator = d.to_string();
+    }
+    if let Some(text) = &a.comment {
+        set_param(&mut c.params, "Comment", text);
+    }
+    if let Some(l) = a.locked {
+        c.locked = l;
+    }
+    if let Some(m) = bottom {
+        c.placement.mirror = m;
+    }
+    if let Some(r) = a.rotation {
+        c.placement.rotation = r.rem_euclid(360.0);
+    }
+    if let Some(x) = a.x {
+        c.placement.at.x = x.0;
+    }
+    if let Some(y) = a.y {
+        c.placement.at.y = y.0;
+    }
+    let mut out = json!({"id": c.id.0, "designator": c.designator, "footprint": c.footprint.name});
+    if let Some(w) = warning {
+        out["warnings"] = json!([w]);
+    }
+    let mut renamed = 0;
+    if let Some(d) = new {
+        for sheet in &mut s.project.sheets {
+            for item in &mut sheet.items {
+                if let sch::Kind::Component(sc) = &mut item.kind
+                    && sc.designator == a.designator
+                {
+                    sc.designator = d.to_string();
+                    renamed += 1;
+                }
+            }
+        }
+    }
+    Ok((out, renamed))
+}
 
 /// Swap the footprint, keeping each pad's net by pad number and the designator text. Reloading
 /// the same footprint keeps the board's designator and comment texts as they are: however many
@@ -290,6 +314,22 @@ mod tests {
     }
 
     #[test]
+    fn several_parts_take_one_change_and_one_undo() {
+        let mut s = linked();
+        s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "designator": "R2", "at": ["5mm", 0]})).unwrap();
+        let both = json!(["R1", "R2"]);
+        let r = s.run("pcb.component.set", json!({"designators": both, "comment": "4k7", "locked": true})).unwrap();
+        assert_eq!(r["components"].as_array().unwrap().len(), 2);
+        assert!(s.project.boards[0].components.iter().all(|c| c.locked && coppercraft_model::param(&c.params, "Comment") == Some("4k7")));
+        s.run("edit.undo", json!({})).unwrap();
+        assert!(s.project.boards[0].components.iter().all(|c| !c.locked), "one undo takes both back");
+        for bad in [json!({"designators": both, "x": 0}), json!({"designators": both, "new_designator": "R9"}), json!({"designators": both, "designator": "R1", "locked": true}), json!({"locked": true}), json!({"designators": ["R1", "R77"], "locked": true})] {
+            assert!(s.run("pcb.component.set", bad.clone()).is_err(), "{bad}");
+        }
+        assert!(s.project.boards[0].components.iter().all(|c| !c.locked), "a refused change leaves every part");
+    }
+
+    #[test]
     fn a_new_footprint_keeps_the_pad_nets() {
         let mut s = linked();
         let nets = |s: &Session| -> Vec<Option<coppercraft_model::pcb::NetId>> { s.project.boards[0].components[0].footprint.items.iter().filter_map(|i| if let coppercraft_model::pcb::Kind::Pad(p) = &i.kind { Some(p.net.or(i.net)) } else { None }).collect() };
@@ -309,7 +349,7 @@ mod tests {
         assert!(s.run("pcb.board.remove", json!({"board": 3})).is_err());
         s.run("pcb.board.remove", json!({"board": 0})).unwrap();
         assert!(s.project.boards.is_empty());
-        s.undo();
+        s.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.project.boards.len(), 1);
     }
 }

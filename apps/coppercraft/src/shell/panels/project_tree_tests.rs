@@ -21,7 +21,10 @@ fn rows(s: &mut Shell) -> Vec<String> {
     let row = |l: &Line| {
         let name = match l.at {
             At::Node(i) => format!("{}{}", s.pn.tree.nodes[i].label, if s.pn.tree.nodes[i].dirty { " *" } else { "" }),
+            At::Group(_, g, n) => format!("{} {n}", g.title()),
             At::Part(lib, i) => libs[lib].parts[i].id.clone(),
+            At::Inside(lib, i, kind) => if kind == DocKind::Schematic { "Symbol".into() } else { libs[lib].parts[i].footprint.clone() },
+            At::Footprint(lib, i) => libs[lib].footprints[i].name.clone(),
             At::More(n) => format!("{n} more"),
             At::Heading(t) => t.to_string(),
             At::Found(i) => s.pn.found.as_ref().unwrap().1[i].name.clone(),
@@ -314,7 +317,7 @@ fn libraries_open_to_their_parts_and_new_parts_are_not_saved() {
     let mut s = example("led-board");
     s.engine("part.new", json!({"id": "MY-PART", "prefix": "U"})).unwrap();
     let all = rows(&mut s);
-    assert!(all.contains(&"      MY-PART".to_string()), "{all:?}");
+    assert!(all.contains(&"        MY-PART".to_string()), "{all:?}");
     assert!(all.contains(&"    Project library *".to_string()), "{all:?}");
     let libs = s.pn_libs();
     let part = libs[0].parts.iter().find(|p| p.id == "MY-PART").unwrap();

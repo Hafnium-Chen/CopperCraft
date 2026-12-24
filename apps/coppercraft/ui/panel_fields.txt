@@ -75,7 +75,7 @@
 - Signal Integrity Model
 # Links
 - Supplier Links
-- Datasheet Link
++ Datasheet Link
 
 [sch.wire]
 # General
@@ -90,7 +90,7 @@
 + Net Name
 + Font
 + Color
-- Justification
++ Justification
 # Location
 + Location X
 + Location Y
@@ -168,8 +168,6 @@
 + Border Width
 
 [pcb.board]
-# Search
-+ Search
 # Selection Filter
 + Selection Filter Buttons
 # Snap Options
@@ -189,7 +187,6 @@
 - Add Guide
 # Board Information
 + Units
-+ Current Layer
 + Board Size
 + Components Count
 + Nets Count
@@ -231,7 +228,7 @@
 - Pattern
 - Library
 # Pads
-- Pad Table
++ Pad Table
 # Channel Offset
 - Channel Name
 - Channel Offset
@@ -340,9 +337,9 @@
 
 [pcb.polygon]
 # Properties
-- Name
-- Layer
-- Net
++ Name
++ Layer
++ Net
 - Fill Mode
 - Grid Size
 - Track Width
@@ -350,21 +347,21 @@
 - Hatch Orientation
 - Minimum Primitive Length
 - Remove Islands Less Than
-- Remove Dead Copper
++ Remove Dead Copper
 - Arc Approximation
 - Pour Over All Same Net Objects
-- Remove Necks Less Than
++ Remove Necks Less Than
 - Pour Over Same Net Polygons Only
-- Connect Style
++ Connect Style
 - Locked
 - Ignore On-Line Violations
 - Optimize Pour Speed
 
 [pcb.region]
 # Properties
-- Layer
-- Net
-- Kind
++ Layer
++ Net
++ Kind
 - Locked
 - Keepout
 - Name
@@ -380,8 +377,8 @@
 + Height
 - Width
 + Rotation
-- Location X
-- Location Y
++ Location X
++ Location Y
 - Locked
 - Mirror
 - Justification
@@ -458,13 +455,13 @@
 # Toolbar
 + Clear All
 # Columns
-- Class
-- Document
-- Source
-- Message
-- Time
-- Date
-- No.
++ Class
++ Document
++ Source
++ Message
++ Time
++ Date
++ No.
 
 [panel.navigator]
 # Toolbar
@@ -473,7 +470,7 @@
 - Zoom Precision
 - Display Options
 # Sections
-- Document Structure
++ Document Structure
 + Nets and Pins
 + Components and Pins
 - Hierarchy Context
@@ -481,39 +478,39 @@
 [panel.components]
 # Search
 + Search Bar
-- Filter By Category
-- Filter By Parameter
-- Libraries Selector
++ Filter By Category
++ Filter By Parameter
++ Libraries Selector
 # Parts
 - Type Column
 - Part Columns Chooser
-- Place Part Menu
++ Place Part Menu
 # Details
 + Datasheet
 - Models Section
 - Parameters Section
 - Supplier Links
-- Where Used
++ Where Used
 - Revision History
 
 [panel.pcb]
 # View
 + View Type Selector
 + Net Classes View
-- Components Class View
++ Components Class View
 - From-To Editor
 # Net Filtering
 + Nets
 - Highlight Net Class
 + Select Net
-- Mask Mode
-- Dim Level
++ Mask Mode
++ Dim Level
 # Display
-- Normal Mode
-- Dim Mode
-- Mask Mode
++ Normal Mode
++ Dim Mode
++ Mask Mode
 + Zoom On Selection
-- Clear Existing
++ Clear Existing
 # Net Details
 - Net Information
 + Pad Count
@@ -523,7 +520,7 @@
 [panel.pcb_filter]
 # Find Items Matching
 + Filter Text Box
-- Saved Filters
++ Saved Filters
 # Objects
 - Objects To Match
 - Include Net Class
@@ -531,7 +528,7 @@
 + Apply Selection
 + Select Objects
 + Zoom Objects
-- Mask Mode
++ Mask Mode
 + Clear Filter
 
 [panel.sch_filter]
@@ -543,8 +540,8 @@
 + Filter Text Box
 + Examples
 + History
-- Helper
-- Favorites
++ Helper
++ Favorites
 # Objects Passing The Filter
 + Select
 + Zoom
@@ -554,7 +551,7 @@
 # Apply
 + Apply
 + Clear Filter
-- Clear Existing
++ Clear Existing
 
 [panel.layer_stack_manager]
 # Stackup

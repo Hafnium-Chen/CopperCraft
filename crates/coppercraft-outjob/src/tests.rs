@@ -472,7 +472,9 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
 
     // Sibling sheets can have independent ports with the same name. Off-sheet connectors
     // join across the hierarchy even when no component pin is attached to that connection.
+    // The symbols have no entries, which Automatic scope would read as Flat.
     s.project = p;
+    s.project.params.push(coppercraft_model::Param { name: coppercraft_connect::SCOPE_PARAM.into(), value: "Hierarchical".into() });
     for sheet in [0, 2] {
         s.run("sch.place.port", json!({"sheet":sheet, "name":"RESET", "at":["500mil","500mil"]})).unwrap();
         s.run("sch.place.port", json!({"sheet":sheet, "name":"SYNC", "io":"off_sheet", "vertical":true, "at":["900mil","500mil"]})).unwrap();

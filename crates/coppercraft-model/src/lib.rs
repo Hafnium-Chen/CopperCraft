@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod contact;
 pub mod copper;
 pub mod date;
 pub mod dimension;
@@ -176,6 +177,12 @@ pub struct Model {
 impl Model {
     pub fn new(id: Id, name: String, step: Vec<u8>) -> Self {
         Model { id, name, step, hash: StepHash::default() }
+    }
+
+    /// Opened without its file, which was not there: its parts are drawn with a plain body, and
+    /// saving keeps the project's word on it, so it is back once the file is.
+    pub fn missing(&self) -> bool {
+        self.step.is_empty()
     }
 
     /// The SHA-256 of the STEP bytes in hex, which names the model's file. Worked out once per

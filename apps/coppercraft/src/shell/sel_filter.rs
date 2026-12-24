@@ -13,12 +13,8 @@ pub const fn all(n: usize) -> u16 {
     ((1u32 << n) - 1) as u16
 }
 
-/// The "All" button and one button per kind of `objects`; clicking flips that bit of `filter`.
-pub fn buttons(ui: &mut egui::Ui, objects: &[&str], filter: &AtomicU16) {
-    buttons_for(ui, objects, filter, "Whether clicks and box selection pick");
-}
-
-/// The same buttons for another choice of kinds; each one's hover text is `tip` and its name.
+/// The "All" button and one button per kind of `objects`; clicking flips that bit of `filter`. Each
+/// one's hover text is `tip` and its name.
 pub fn buttons_for(ui: &mut egui::Ui, objects: &[&str], filter: &AtomicU16, tip: &str) {
     let every = all(objects.len());
     let f = filter.load(Relaxed);
@@ -33,6 +29,20 @@ pub fn buttons_for(ui: &mut egui::Ui, objects: &[&str], filter: &AtomicU16, tip:
             }
         }
     });
+}
+
+/// A chip per kind, for Properties: its bit and what it is called. Some new filter when one is clicked.
+pub fn chips<'a>(ui: &mut egui::Ui, kinds: impl Iterator<Item = (usize, &'a str)>, tip: &str, f: u16) -> Option<u16> {
+    let mut out = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for (i, name) in kinds {
+            if super::prop_rows::chip(ui, name, &format!("{tip} {}", name.to_lowercase()), on(f, i)) {
+                out = Some(f ^ (1 << i));
+            }
+        }
+    });
+    out
 }
 
 /// Dev hook: turn the button called `name` (any case) off, or say which name was wrong.

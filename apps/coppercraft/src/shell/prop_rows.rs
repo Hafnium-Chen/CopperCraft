@@ -5,11 +5,15 @@
 use egui::{Align2, Color32, CursorIcon, FontId, Id, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Role as WidgetType, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
+use super::eco::view::bold;
+
 /// The gap from the panel's edge to its contents.
 const PAD: f32 = 16.0;
 const LABEL: f32 = 84.0;
 const GAP: f32 = 10.0;
 const CONTROL: f32 = 34.0;
+/// A row that only says something is lower than one with a box.
+const SAID: f32 = 28.0;
 const FOLD: f32 = 44.0;
 /// Under this width a label goes above its control instead of beside it.
 const NARROW: f32 = 210.0;
@@ -73,7 +77,7 @@ fn header_with(ui: &mut Ui, title: &str, under: &str, beside: f32, action: Optio
     let words = |ui: &mut Ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.add(egui::Label::new(RichText::new(title).size(20.0).strong()).truncate());
+            ui.add(egui::Label::new(RichText::new(title).font(bold(ui, 20.0)).strong()).truncate());
             ui.add(egui::Label::new(dim(under, 13.0)).truncate());
         });
     };
@@ -99,16 +103,16 @@ fn header_with(ui: &mut Ui, title: &str, under: &str, beside: f32, action: Optio
     clicked
 }
 
-/// A bin in an edged square.
+/// A bin, edged while the pointer is on it.
 fn bin(ui: &mut Ui, tip: &str) -> bool {
     let t = Tokens::get();
     let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
     let lit = r.hovered() || r.has_focus();
-    let c = if lit { t.error } else { t.text };
-    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, if lit { t.error } else { t.control_border }), StrokeKind::Inside);
+    let c = if lit { t.error } else { t.text_dim };
+    ui.painter().rect_stroke(rect, 6.0, if lit { Stroke::new(1.0, t.error) } else { Stroke::NONE }, StrokeKind::Inside);
     let line = |points: &[(f32, f32)]| {
-        ui.painter().line(points.iter().map(|(x, y)| rect.center() + vec2(*x, *y)).collect(), Stroke::new(1.4, c));
+        ui.painter().line(points.iter().map(|(x, y)| rect.center() + vec2(*x, *y) * 0.85).collect(), Stroke::new(1.2, c));
     };
     line(&[(-6.5, -4.5), (6.5, -4.5)]);
     line(&[(-2.5, -4.5), (-2.5, -7.0), (2.5, -7.0), (2.5, -4.5)]);
@@ -120,10 +124,28 @@ fn bin(ui: &mut Ui, tip: &str) -> bool {
 
 /// An edged button as high as the row's other controls (32 with small text).
 pub fn button(ui: &mut Ui, text: &str, size: f32) -> Response {
+    button_in(ui, text, size, if size < 14.0 { 32.0 } else { CONTROL })
+}
+
+/// The one filled button of a panel: what is most often done next. True when it was clicked.
+pub fn primary(ui: &mut Ui, text: &str, tip: &str) -> bool {
+    let t = Tokens::get();
+    let galley = ui.painter().layout_no_wrap(text.into(), bold(ui, 14.0), t.on_accent);
+    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 32.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
+    let lit = r.hovered() || r.has_focus();
+    ui.painter().rect_filled(rect, 6.0, if lit { t.accent.gamma_multiply(0.85) } else { t.accent });
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, t.on_accent);
+    let r = r.on_hover_cursor(CursorIcon::PointingHand);
+    if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() }
+}
+
+/// A [`button`] of a set height.
+pub fn button_in(ui: &mut Ui, text: &str, size: f32, height: f32) -> Response {
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = vec2(if size < 14.0 { 10.0 } else { 12.0 }, 0.0);
         let edge = Stroke::new(1.0, Tokens::get().control_border);
-        ui.add(egui::Button::new(RichText::new(text).size(size)).fill(Color32::TRANSPARENT).stroke(edge).corner_radius(6).min_size(vec2(0.0, if size < 14.0 { 32.0 } else { CONTROL })))
+        ui.add(egui::Button::new(RichText::new(text).size(size)).fill(Color32::TRANSPARENT).stroke(edge).corner_radius(6).min_size(vec2(0.0, height)))
     })
     .inner
 }
@@ -155,11 +177,20 @@ pub fn note(ui: &mut Ui, text: &str) {
 
 /// A small heading inside a section.
 pub fn heading(ui: &mut Ui, text: &str) {
-    ui.label(dim(text, 14.0).strong());
+    ui.label(dim(text, 14.0).font(bold(ui, 14.0)));
 }
 
 /// A label and its control. The control gets what is left of the width.
 pub fn row<R>(ui: &mut Ui, label: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    row_in(ui, CONTROL, label, tip, add)
+}
+
+/// A label and a value that cannot be changed here.
+pub fn say(ui: &mut Ui, label: &str, tip: &str, text: &str, colour: Color32) -> Response {
+    row_in(ui, SAID, label, tip, |ui| ui.add(egui::Label::new(RichText::new(text).size(14.0).color(colour)).truncate()))
+}
+
+fn row_in<R>(ui: &mut Ui, height: f32, label: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let hover = |r: Response| if tip.is_empty() { r } else { r.on_hover_text(tip) };
     if ui.available_width() < NARROW {
         return ui
@@ -171,7 +202,7 @@ pub fn row<R>(ui: &mut Ui, label: &str, tip: &str, add: impl FnOnce(&mut Ui) -> 
             .inner;
     }
     ui.horizontal(|ui| {
-        let (rect, r) = ui.allocate_exact_size(vec2(LABEL, CONTROL), Sense::hover());
+        let (rect, r) = ui.allocate_exact_size(vec2(LABEL, height), Sense::hover());
         write(ui, rect, rect.left(), label, 14.0, Tokens::get().text_dim, LABEL);
         hover(r);
         add(ui)
@@ -185,9 +216,9 @@ pub fn chevron(ui: &Ui, at: egui::Pos2, open: bool, colour: Color32) {
     ui.painter().line(points.iter().map(|v| at + *v).collect(), Stroke::new(1.5, colour));
 }
 
-/// A line of the panel that opens and closes, with a summary at the right while it is closed.
+/// A line of the panel that opens and closes, with a summary at the right.
 pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: bool) -> Response {
-    fold_in(ui, title, (summary, Tokens::get().text_dim), open)
+    fold_in(ui, title, (if open { "" } else { summary }, Tokens::get().text_dim), open)
 }
 
 /// A [`fold`] whose summary has a colour of its own, such as a warning's.
@@ -204,21 +235,33 @@ pub fn fold_in(ui: &mut Ui, title: &str, (summary, colour): (&str, Color32), ope
     let left = rect.left() + 22.0;
     let end = left + name.size().x + GAP;
     ui.painter().galley(pos2(left, rect.center().y - name.size().y / 2.0), name, t.text);
-    if !open && rect.right() - end > 24.0 {
+    if rect.right() - end > 24.0 {
         let galley = elided(ui, summary, 13.0, colour, rect.right() - end);
         ui.painter().galley(pos2(rect.right() - galley.size().x, rect.center().y - galley.size().y / 2.0), galley, colour);
     }
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A few words that do something, under the rows they are about. True when clicked.
+pub fn link(ui: &mut Ui, text: &str) -> bool {
+    let r = ui.add(egui::Label::new(RichText::new(text).size(13.0).color(Tokens::get().accent)).sense(Sense::click()));
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, text));
+    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
 /// An action at the right of an open [`fold`]. True when it was clicked.
 pub fn fold_link(ui: &Ui, fold: &Response, text: &str) -> bool {
+    fold_link_tip(ui, fold, text, "")
+}
+
+/// A [`fold_link`] that says what it does when the pointer rests on it.
+pub fn fold_link_tip(ui: &Ui, fold: &Response, text: &str, tip: &str) -> bool {
     let galley = elided(ui, text, 13.0, Tokens::get().accent, fold.rect.width());
     let at = Rect::from_min_size(pos2(fold.rect.right() - galley.size().x, fold.rect.center().y - galley.size().y / 2.0), galley.size());
     let r = ui.interact(at.expand(6.0), fold.id.with("link"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, text));
     ui.painter().galley(at.min, galley, Tokens::get().accent);
-    r.clicked()
+    if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() }
 }
 
 fn box_frame(focused: bool, wrong: bool, right: i8) -> egui::Frame {
@@ -240,9 +283,9 @@ pub fn entry(ui: &mut Ui, size: egui::Vec2, text: &mut String, hint: &str, wrong
     ui.add_sized(size, text_box(text, hint, focused, wrong).font(font).id(id).min_size(size).desired_width(size.x - 20.0))
 }
 
-/// The text size of a control this high.
+/// The text size of a control this high. The side panels' own are the low ones.
 fn font_of(height: f32) -> f32 {
-    if height < CONTROL { 13.0 } else { 14.0 }
+    if height < 28.0 { 12.0 } else if height < CONTROL { 13.0 } else { 14.0 }
 }
 
 /// What a [`field`] shows: its value, the grey hint of an empty one, and the unit at its right.
@@ -383,31 +426,43 @@ pub fn segmented_in<T: PartialEq + Copy>(ui: &mut Ui, size: egui::Vec2, now: T, 
 /// A switch across the row. The whole row takes the click, and it returns the new state. With
 /// None it says Mixed and sits in the middle, and a click turns it on.
 pub fn toggle(ui: &mut Ui, label: &str, tip: &str, on: impl Into<Option<bool>>) -> Option<bool> {
+    toggle_in(ui, 30.0, label, tip, on)
+}
+
+/// A [`toggle`] of a set height. Its switch is two thirds of that.
+pub fn toggle_in(ui: &mut Ui, height: f32, label: &str, tip: &str, on: impl Into<Option<bool>>) -> Option<bool> {
     let t = Tokens::get();
+    let (font, high) = (if height < 28.0 { 12.0 } else { 14.0 }, height / 1.5);
+    let wide = high * 1.8;
     let state = on.into();
     let on = state == Some(true);
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     r.widget_info(|| WidgetInfo::selected(WidgetType::CheckBox, true, on, label));
     let mixed = if state.is_none() { "Mixed" } else { "" };
-    let mixed = elided(ui, mixed, 13.0, t.text_dim, 60.0);
-    write(ui, rect, rect.left(), label, 14.0, t.text, rect.width() - 46.0 - mixed.size().x);
-    ui.painter().galley(pos2(rect.right() - 46.0 - mixed.size().x, rect.center().y - mixed.size().y / 2.0), mixed, t.text_dim);
-    let track = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(36.0, 20.0));
-    ui.painter().rect_filled(track, 10.0, if on { t.accent } else { t.text_dim.gamma_multiply(0.5) });
+    let mixed = elided(ui, mixed, font - if font > 13.0 { 1.0 } else { 0.0 }, t.text_dim, 60.0);
+    write(ui, rect, rect.left(), label, font, t.text, rect.width() - wide - 10.0 - mixed.size().x);
+    ui.painter().galley(pos2(rect.right() - wide - 10.0 - mixed.size().x, rect.center().y - mixed.size().y / 2.0), mixed, t.text_dim);
+    let track = Rect::from_center_size(pos2(rect.right() - wide / 2.0, rect.center().y), vec2(wide, high));
+    ui.painter().rect_filled(track, high / 2.0, if on { t.accent } else { t.text_dim.gamma_multiply(0.5) });
     if r.has_focus() || r.hovered() {
-        ui.painter().rect_stroke(track, 10.0, Stroke::new(1.0, t.accent), StrokeKind::Outside);
+        ui.painter().rect_stroke(track, high / 2.0, Stroke::new(1.0, t.accent), StrokeKind::Outside);
     }
     let x = match state {
-        Some(true) => track.right() - 10.0,
-        Some(false) => track.left() + 10.0,
+        Some(true) => track.right() - high / 2.0,
+        Some(false) => track.left() + high / 2.0,
         None => track.center().x,
     };
-    ui.painter().circle_filled(pos2(x, track.center().y), 8.0, Color32::WHITE);
+    ui.painter().circle_filled(pos2(x, track.center().y), high * 0.4, Color32::WHITE);
     r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked().then_some(!on)
 }
 
 /// A pill that is lit while it is on. Put them in `horizontal_wrapped`.
 pub fn chip(ui: &mut Ui, label: &str, tip: &str, on: bool) -> bool {
+    chip_in(ui, label, tip, on).clicked()
+}
+
+/// A [`chip`] to hang a menu on.
+pub fn chip_in(ui: &mut Ui, label: &str, tip: &str, on: bool) -> Response {
     let t = Tokens::get();
     let c = if on { t.text } else { t.text_dim };
     let galley = ui.painter().layout_no_wrap(label.into(), FontId::proportional(13.0), c);
@@ -416,5 +471,5 @@ pub fn chip(ui: &mut Ui, label: &str, tip: &str, on: bool) -> bool {
     let edge = if on || r.hovered() || r.has_focus() { t.accent } else { t.control_border };
     ui.painter().rect(rect, 14.0, if on { t.accent_soft } else { Color32::TRANSPARENT }, Stroke::new(1.0, edge), StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c);
-    r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked()
+    r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip)
 }

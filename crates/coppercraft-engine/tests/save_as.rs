@@ -256,3 +256,51 @@ fn a_save_never_undoes_what_something_else_saved_since() {
     b.run("project.open", json!({"path": file})).unwrap();
     b.run("project.save", json!({})).unwrap();
 }
+
+/// #583: a part or footprint open from a library that Save As copies saves into the copy, and
+/// one from a library outside the project folder still saves where it was. Save Copy As moves nothing.
+#[test]
+fn save_as_points_open_parts_at_the_copied_library() {
+    let (a, b, team) = (temp("save-as-open-a"), temp("save-as-open-b"), temp("save-as-open-team"));
+    let mut s = led();
+    s.run("project.save", json!({"path": a.join("p.ccprj")})).unwrap();
+    let part = |id: &str| {
+        let mut p = coppercraft_parts::starter().iter().find(|p| p.id == "RES-0603").unwrap().clone();
+        (p.id, p.mpn, p.footprint.name) = (id.into(), String::new(), format!("FP-{id}"));
+        p
+    };
+    std::fs::create_dir_all(a.join("libs")).unwrap();
+    let (inside, outside) = (a.join("libs/in.cclib"), team.join("out.cclib"));
+    coppercraft_parts::cclib::save(&inside, &[part("IN-1"), part("IN-2")]).unwrap();
+    coppercraft_parts::cclib::save(&outside, &[part("OUT-1")]).unwrap();
+    for (name, path) in [("in", &inside), ("out", &outside)] {
+        s.run("library.add", json!({"name": name, "path": path})).unwrap();
+    }
+    s.run("project.save", json!({})).unwrap();
+    s.run("part.open", json!({"part": "IN-1"})).unwrap();
+    s.run("part.open", json!({"part": "OUT-1"})).unwrap();
+    s.run("footprint.open", json!({"footprint": "FP-IN-2"})).unwrap();
+    s.run("part.pin.set", json!({"part": "IN-1", "pin": "1", "name": "IN"})).unwrap();
+    s.run("part.pin.set", json!({"part": "OUT-1", "pin": "1", "name": "OUT"})).unwrap();
+    s.run("part.pad.set", json!({"part": "footprint:FP-IN-2", "pad": "1", "at": ["-3mm", 0]})).unwrap();
+    let files = s.part_files.clone();
+    s.run("project.save_copy", json!({"path": b.join("copy/copy.ccprj")})).unwrap();
+    assert_eq!(s.part_files, files, "the original stays open");
+
+    let before = std::fs::read(&inside).unwrap();
+    s.run("project.save_as", json!({"path": b.join("q/q.ccprj")})).unwrap();
+    s.run("part.save", json!({"part": "IN-1"})).unwrap();
+    s.run("footprint.save", json!({"footprint": "FP-IN-2"})).unwrap();
+    s.run("part.save", json!({"part": "OUT-1"})).unwrap();
+    assert_eq!(std::fs::read(&inside).unwrap(), before, "the old folder is left alone");
+    let load = |f: &std::path::Path| coppercraft_parts::cclib::load(f).unwrap();
+    let copy = load(&b.join("q/libs/in.cclib"));
+    let get = |id: &str| copy.iter().find(|p| p.id == id).unwrap();
+    assert_eq!(get("IN-1").symbol.pins[0].name, "IN");
+    assert_eq!(get("IN-2").footprint, s.editing[2].footprint);
+    assert_eq!(load(&outside)[0].symbol.pins[0].name, "OUT");
+    assert_eq!(s.library.get("IN-1").unwrap().symbol.pins[0].name, "IN", "the open project reads the copy");
+    for dir in [a, b, team] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

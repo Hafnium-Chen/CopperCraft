@@ -105,6 +105,7 @@ impl Shell {
         self.refresh_project_references(before.0, before.1);
         if id.starts_with("part.") || id.starts_with("library.") {
             self.pn_library_changed();
+            self.contribute_changed();
         }
         // These have no dialog or tab of their own that says why they were refused.
         let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
@@ -150,6 +151,9 @@ impl Shell {
                     let menu = !self.messages.source.is_empty() && !id.starts_with("reports.export");
                     let name = if menu { self.messages.source.clone() } else { title.to_string() };
                     self.transfer_failed(&name, &e.to_string());
+                }
+                if e.to_string().contains(coppercraft_engine::commands::needs::WAIT) {
+                    self.need_for_files(title);
                 }
                 None
             }

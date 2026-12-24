@@ -35,6 +35,7 @@ coppercraft-update = { path = "../../crates/coppercraft-update" }
 coppercraft-vcs = { path = "../../crates/coppercraft-vcs" }
 coppercraft-mcp = { path = "../../crates/coppercraft-mcp" }
 solidcraft-control.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 rfd = "0.15"

@@ -452,6 +452,9 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     if generated > 0 {
         warnings.push(format!("{generated} component bodies are built from their footprints (no 3D model was available for them)"));
     }
+    for (i, c) in b3.bodies.iter().zip(board.components.iter()).filter(|(i, _)| i.unread > 0 && matches!(i.source, Source::Model(_))) {
+        warnings.push(format!("{} (footprint {}): {} of its 3D models could not be read and are left out; set the folder variable its path names, or attach a STEP file to the part (part.model.set)", i.designator, c.footprint.name, i.unread));
+    }
 
     // Colours: one style chain per distinct colour, a STYLED_ITEM per solid.
     let mut style_of: HashMap<(u8, u8, u8), usize> = HashMap::new();

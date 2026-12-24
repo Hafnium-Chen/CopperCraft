@@ -87,13 +87,6 @@ impl Shell {
         true
     }
 
-    /// The button in a part's Properties.
-    pub(super) fn replace_button(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Replace...").on_hover_text("Swap this part for another one from the library, keeping its place and designator").clicked() {
-            self.replace_ask();
-        }
-    }
-
     /// The reminder of what the next pick does, with a way out.
     pub(super) fn replace_window(&mut self, ctx: &egui::Context) {
         if DROP_DRAG.take() {
