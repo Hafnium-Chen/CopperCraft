@@ -267,8 +267,8 @@ fn geometry(stack: &LayerStack, si: usize, top: Option<Layer>, bot: Option<Layer
     let down = bot.map(|r| find(r, false).and_then(|i| between(stack, si, i))).transpose()?;
     Ok(match (up, down) {
         (Some((h1, e1)), Some((h2, e2))) => Geo { structure: Structure::Stripline, h1, h2, t, er: (e1 * h1 + e2 * h2) / (h1 + h2), coat: 0.0 },
-        (Some((h, er)), None) => Geo { structure: Structure::Microstrip, h1: h, h2: 0.0, t, er, coat: mask.then(|| coating(stack, si, false)).unwrap_or(0.0) },
-        (None, Some((h, er))) => Geo { structure: Structure::Microstrip, h1: 0.0, h2: h, t, er, coat: mask.then(|| coating(stack, si, true)).unwrap_or(0.0) },
+        (Some((h, er)), None) => Geo { structure: Structure::Microstrip, h1: h, h2: 0.0, t, er, coat: if mask { coating(stack, si, false) } else { 0.0 } },
+        (None, Some((h, er))) => Geo { structure: Structure::Microstrip, h1: 0.0, h2: h, t, er, coat: if mask { coating(stack, si, true) } else { 0.0 } },
         (None, None) => return Err("no reference plane: give it a top_ref or bottom_ref".into()),
     })
 }

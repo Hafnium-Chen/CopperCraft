@@ -327,14 +327,37 @@ impl Stackup {
         }
     }
 
+    /// The nearest plane above and below copper layer `i`; on 2 layers, the other side.
+    fn references(&self, i: usize) -> [Option<usize>; 2] {
+        let (planes, n) = (self.planes(), self.copper());
+        let plane = |k: &usize| planes.contains(k) || n == 2;
+        [(0..i).rev().find(plane), (i + 1..n).find(plane)]
+    }
+
+    /// Whether the widths on copper layer `i` rest on an assumed Dk.
+    pub fn guessed(&self, i: usize) -> bool {
+        let [top, bottom] = self.references(i);
+        let mut cu = 0;
+        self.rows.iter().any(|r| match r {
+            Row::Copper { .. } => { cu += 1; false }
+            // Below copper layer `cu - 1`.
+            Row::Dielectric { assumed, .. } => *assumed && cu > top.unwrap_or(i) && cu <= bottom.unwrap_or(i),
+        })
+    }
+
+    /// The first dielectrics, from the outer copper to the layer under it, and whether they are
+    /// all prepreg.
+    pub fn first_gap(&self) -> (Coord, bool) {
+        let gap = self.rows[1..].iter().map_while(|r| if let Row::Dielectric { thickness, ply, .. } = r { Some((*thickness, *ply == Ply::Prepreg)) } else { None });
+        gap.fold((0, true), |a, g| (a.0 + g.0, a.1 && g.1))
+    }
+
     /// Track widths for [`TARGETS`] on copper layer `i` (from 0), bare copper, between the nearest
     /// [`Self::planes`]; on 2 layers the other side is the plane.
     pub fn widths(&self, i: usize) -> Widths {
-        let planes = self.planes();
-        let n = self.copper();
+        let [top_ref, bottom_ref] = self.references(i).map(|r| r.map(|k| Layer::Copper(k as u8)));
         let stack = self.stack(|k| (String::new(), if k == i { StackKind::Signal } else { StackKind::Plane }));
-        let near = |mut it: Box<dyn Iterator<Item = usize>>| it.find(|k| planes.contains(k) || n == 2).map(|k| Layer::Copper(k as u8));
-        let set = ProfileLayer { layer: Layer::Copper(i as u8), off: false, top_ref: near(Box::new((0..i).rev())), bottom_ref: near(Box::new(i + 1..n)) };
+        let set = ProfileLayer { layer: Layer::Copper(i as u8), off: false, top_ref, bottom_ref };
         TARGETS.map(|(target, differential)| {
             let p = ImpedanceProfile { target, differential, layers: vec![set.clone()], ..Default::default() };
             imp::solve(&stack, &p).into_iter().find_map(|r| r.ok()).map(|r| r.width)
@@ -405,6 +428,10 @@ mod tests {
         let s = find("jlcpcb-jlc06161h-3313").unwrap();
         assert!(near(s.widths(0), [186_200, 181_600, 149_400]), "{:?}", s.widths(0));
         assert!(near(s.widths(2), [511_200, 349_100, 268_200]), "{:?}", s.widths(2));
+        assert!(!s.guessed(0) && !s.guessed(2));
+        let s = find("JLC06161H-2116").unwrap();
+        assert!(s.guessed(0) && !s.guessed(2), "the 2313 is only under the outer layers");
+        assert_eq!(s.first_gap(), (223_400, true));
         assert!(near(find("everyday").unwrap().widths(0), [367_000, 273_500, 221_400]));
     }
 }

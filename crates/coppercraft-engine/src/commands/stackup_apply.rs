@@ -36,16 +36,18 @@ pub struct Blocker {
     pub name: String,
     /// The dropped layer's name.
     pub layer: String,
-    shelved: bool,
+    pub shelved: bool,
+    /// A polygon pour.
+    pub pour: bool,
 }
 
 /// What is on the copper layers of `b` that a stack of `m` does not have, by layer from the top.
 pub(super) fn in_the_way(b: &pcb::Board, m: usize) -> Vec<Blocker> {
     let n = b.stack.copper_count().max(2);
-    let gone: Vec<(Layer, &str)> = b.stack.layers.iter().filter(|l| is_cu(l)).enumerate().skip(1).filter(|(i, _)| i + 1 >= m && i + 1 < n).filter_map(|(i, l)| Some((l.layer.filter(|l| matches!(l, Layer::Plane(_))).unwrap_or(Layer::Copper(i as u8)), l.name.as_str()))).collect();
+    let gone: Vec<(Layer, &str)> = b.stack.layers.iter().filter(|l| is_cu(l)).enumerate().skip(1).filter(|(i, _)| i + 1 >= m && i + 1 < n).map(|(i, l)| (l.layer.filter(|l| matches!(l, Layer::Plane(_))).unwrap_or(Layer::Copper(i as u8)), l.name.as_str())).collect();
     let mut out = vec![];
     for (layer, name) in gone {
-        let mut add = |id: u64, what: String, shelved: bool| out.push(Blocker { id, name: what, layer: name.into(), shelved });
+        let mut add = |id: u64, what: String, shelved: bool, pour: bool| out.push(Blocker { id, name: what, layer: name.into(), shelved, pour });
         for (it, shelved) in b.items.iter().map(|i| (i, false)).chain(b.shelved.iter().map(|i| (i, true))) {
             if layer_list(&it.kind).contains(&Some(layer)) {
                 let what = match &it.kind {
@@ -59,11 +61,11 @@ pub(super) fn in_the_way(b: &pcb::Board, m: usize) -> Vec<Blocker> {
                     Kind::Text(_) => "text",
                     Kind::Dimension(_) => "dimension",
                 };
-                add(it.id.0, what.into(), shelved);
+                add(it.id.0, what.into(), shelved, matches!(it.kind, Kind::Pour(_)));
             }
         }
         for c in b.components.iter().filter(|c| c.footprint.items.iter().any(|i| layer_list(&i.kind).contains(&Some(layer)))) {
-            add(c.id.0, c.designator.clone(), false);
+            add(c.id.0, c.designator.clone(), false, false);
         }
     }
     out
@@ -94,8 +96,7 @@ pub(super) fn refusal(b: &pcb::Board, m: usize, blocked: &[Blocker]) -> (String,
         has.push(format!("{layer} has {}", and(&parts)));
     }
     let ids: std::collections::HashSet<u64> = blocked.iter().map(|x| x.id).collect();
-    let pour = |x: &Blocker| b.items.iter().chain(&b.shelved).any(|i| i.id.0 == x.id && matches!(i.kind, Kind::Pour(_)));
-    let noun = match (blocked.iter().all(pour), ids.len()) {
+    let noun = match (blocked.iter().all(|x| x.pour), ids.len()) {
         (true, 1) => "this polygon",
         (true, _) => "these polygons",
         (_, 1) => "this object",

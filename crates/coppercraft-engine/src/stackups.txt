@@ -37,7 +37,7 @@ any	portable-6l-1.6-thin	6-layer, dense or high-speed	1600	c35 p118/4.3~/2116 c1
 any	portable-8l-1.6	8-layer	1600	c35 p140/4~/2x1080 c35 k200/4.4~ c35 p255/4.1~/1080+2116+1080 c35 k200/4.4~ =	Four planes, for processors with DDR memory and many supplies	Only two European fabs make it as drawn. An 8-layer board nearly always needs controlled impedance: start from the fab's own stackup.	aisler-8l-1.6/0 multicb-8l-01/0
 any	portable-4l-1.6-2oz	4-layer power, 2 oz outer	1600	c70 p185/4.7~/7628 c35 k930/4.6~ =	High current on the outer layers	Thin evidence: one published ply table. Fine for power, not for controlled impedance. 2 oz copper also needs wider tracks and gaps: check the fab's limits.	pcbway-4l-1.6-2-1oz-r70/0.3
 unsourced	generic-4l-1.6	Generic 4-layer 1.6mm	1600	c35 p200/4.4~ c35 k1060/4.6~ =			0
-fab	JLCPCB	Dk without a frequency
+fab	JLCPCB	The fab gives no frequency for its Dk values.
 default	jlcpcb-jlc04161h-7628	JLC04161H-7628	1600	c35 p210.4/4.4/7628 c15.2 k1065/4.6 =	15.24/3.8	0
 standard	jlcpcb-jlc04161h-3313	JLC04161H-3313	1600	c35 p99.4/4.1/3313 c15.2 k1265/4.6 =	15.24/3.8	0
 paid	jlcpcb-jlc04161h-1080	JLC04161H-1080	1600	c35 p76.4/3.91/1080 c15.2 k1265/4.6 =	15.24/3.8	0
@@ -77,7 +77,7 @@ standard	jlcpcb-jlc06161h-3313d	JLC06161H-3313D	1600	c35 p107/4.1/3313+p76.4/3.9
 standard	jlcpcb-jlc06161h-2116c	JLC06161H-2116C	1600	c35 p246.4/4.16/2x2116 c15.2 k300/4.6 c15.2 p365.8/4.16/3x2116 =	15.24/3.8	0
 standard	jlcpcb-jlc06161h-7628a	JLC06161H-7628A	1600	c35 p436/4.4/2x7628+p76.4/3.91/1080 c15.2 k100/4.6 c15.2 p232.8/4.16/2x2116 =	15.24/3.8	0
 unsourced	jlc-2l-1.6	JLC 2-layer 1.6mm	1600	c35 k1530/4.6~ =	/3.8		2
-fab	PCBWay	Dk without a frequency; pressed thickness depends on how much copper is on the inner layers
+fab	PCBWay	The fab gives no frequency for its Dk values. Pressed thickness depends on how much copper is on the inner layers.
 standard	pcbway-4l-1.6-1-1oz-r70	4L 1.6 mm, 1/1 oz, 70 % copper	1600	c35 p185.5/4.74/7628 c35 k1030/4.6 =		1
 standard	pcbway-4l-1.6-1-1oz-r50	4L 1.6 mm, 1/1 oz, 50 % copper	1600	c35 p178.5/4.74/7628 c35 k1030/4.6 =		1
 standard	pcbway-4l-1.6-1-1oz-r30	4L 1.6 mm, 1/1 oz, 30 % copper	1600	c35 p171.5/4.74/7628 c35 k1030/4.6 =		1
@@ -381,12 +381,12 @@ default	oshpark-2l-1.6	2-layer 1.6 mm, 1 oz	1600	c35.56 k1524/4.5 =	15.24/0	2
 standard	oshpark-2l-0.8-2oz	2-layer 0.8 mm, 2 oz	800	c71.12 k711.2/4.27 =	15.24/0	3
 default	oshpark-4l-1.6	4-layer 1.6 mm, 1 oz outer, 0.5 oz inner	1600	c43.18 p199.898/3.61/2x2113 c17.272 k990.6/3.87 =	15.24/3.9	4	3
 default	oshpark-6l-1.6	6-layer 1.6 mm, 1 oz outer, 0.5 oz inner	1600	c43.18 p110.744/3.23/2x106 c17.272 k101.6/3.66 c17.272 k925.576/3.71~/4x2113 =	15.24/3.9	5	4
-fab	AISLER	the fab says pooled boards are not for controlled impedance
+fab	AISLER	The fab says pooled boards are not for controlled impedance.
 standard	aisler-4l-1.6	4-layer 1.6 mm, 1 oz	1600	c35 p140/3.91~/2x1080 c35 k1200/4.6~ =		6	5
 standard	aisler-4l-0.8	4-layer 0.8 mm, 1 oz	800	c35 p140/4/2x1080 c35 k360/4.5 =		7
 standard	aisler-6l-1.6	6-layer 1.6 mm, 1 oz	1600	c35 p230/4.25/2x2116 c35 k300/4.5 c35 p345/4.25/3x2116 =		8
 standard	aisler-8l-1.6	8-layer 1.6 mm, 1 oz	1600	c35 p140/4/2x1080 c35 k200/4.4 c35 p70/4/1080+p115/4.25/2116+p70/4/1080 c35 k200/4 =		9	6
-fab	Multi-CB	impedance control costs extra
+fab	Multi-CB	Impedance control costs extra.
 option	multicb-4l-01	4L-01, 4-layer 1.6 mm	1600	c35 p140/4/2x1080 c35 k1200/4.6 =		10	7
 option	multicb-4l-02	4L-02, 4-layer 1.0 mm	1000	c35 p230/4.25/2x2116 c35 k400/4.5 =		10	7
 option	multicb-6l-01	6L-01, 6-layer 1.6 mm	1600	c35 p230/4.25/2x2116 c35 k300/4.5 c35 p340/4.25/3x2116 =		10	7
@@ -404,7 +404,7 @@ standard	elecrow-4l-1	4-layer 1 mm	1000	c35 p195/4.4~/7628 c35 k430/4.6~ =		12	9
 standard	elecrow-4l-1.2	4-layer 1.2 mm	1200	c35 p195/4.4~/7628 c35 k630/4.6~ =		12	9
 standard	elecrow-4l-1.6	4-layer 1.6 mm	1600	c35 p195/4.4~/7628 c35 k1030/4.6~ =		12	9
 standard	elecrow-4l-2	4-layer 2 mm	2000	c35 p195/4.4~/7628 c35 k1430/4.6~ =		12	9
-fab	CircuitHub	an assembler that uses several partner fabs
+fab	CircuitHub	An assembler that uses several partner fabs.
 default	circuithub-4l-1.6	CircuitHub_1.6mm_1oz_4lyr	1600	c35 p120/4.2/2116 c35 k1060/4.2 =	15.24/3.6	13	10
 fab	Bay Area Circuits	
 standard	bayarea-4l-1.6	4-layer 0.062 in	1574.8	c53.34/1 p88.9/4.1~/2113+p101.6/4.16~/2116 c35.56 k1016/4.6~ =		14	11

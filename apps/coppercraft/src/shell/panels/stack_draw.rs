@@ -6,7 +6,7 @@
 use super::len_text;
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb::{self, StackKind, StackLayer};
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2};
+use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2};
 
 /// The least height of a band that has a thickness, so thin copper stays visible.
 pub const MIN_BAND: f32 = 5.0;
@@ -170,6 +170,9 @@ pub fn layout(stack: &[StackLayer], spans: &[(u8, u8)], size: Vec2, line: f32, n
     for (i, at) in kept.iter().zip(spread(&want, line, PAD, PAD + height)) {
         bands[*i].label = Some(at);
     }
+    // The note goes right under the bands, not at the foot of a window with room to spare.
+    let foot = bands.iter().filter_map(|b| b.label).fold(y, |a, l| a.max(l + line / 2.0));
+    let size = Vec2::new(size.x, size.y.min(foot + NOTE + PAD));
     let solid = |i: &usize| stack[*i].thickness > 0;
     let board = match ((0..stack.len()).find(solid), (0..stack.len()).rfind(solid)) {
         (Some(a), Some(b)) => (bands[a].top, bands[b].top + bands[b].height),
@@ -209,17 +212,71 @@ impl Layout {
     }
 }
 
-/// What a row says on the right: its thickness (copper as a weight too) and a dielectric's Dk.
-pub fn detail(l: &StackLayer, mm: bool) -> String {
+/// What a row says on the right: its thickness (copper as a weight too), and a dielectric's Dk
+/// and glass style.
+pub fn detail(l: &StackLayer, mm: bool) -> [String; 3] {
+    let none = String::new;
     if l.thickness <= 0 {
-        return String::new();
+        return [none(), none(), none()];
     }
     let t = len_text(l.thickness, mm);
-    match (is_copper(l), l.dielectric_constant) {
-        (true, _) => format!("{} ({t})", oz(l.thickness)),
-        (false, Some(dk)) if l.kind == StackKind::Dielectric => format!("{t}  Dk {dk:.2}"),
-        _ => t,
+    if is_copper(l) {
+        return [format!("{} ({t})", oz(l.thickness)), none(), none()];
     }
+    let glass = l.material.strip_suffix(" prepreg").filter(|g| g.starts_with(|c: char| c.is_ascii_digit())).unwrap_or("");
+    let dk = l.dielectric_constant.filter(|_| l.kind == StackKind::Dielectric).map_or(none(), |dk| format!("Dk {dk:.2}"));
+    [t, dk, glass.into()]
+}
+
+/// The Dk values nobody publishes, one per stack row.
+#[derive(Default, Clone)]
+pub struct Assumed {
+    pub rows: Vec<bool>,
+}
+
+impl Assumed {
+    /// The stack rows of the dielectrics in `which`, counted from the top.
+    pub fn new(stack: &[StackLayer], which: &[usize]) -> Self {
+        let mut n = 0;
+        let rows = stack.iter().map(|l| l.kind == StackKind::Dielectric && { n += 1; which.contains(&(n - 1)) }).collect();
+        Self { rows }
+    }
+
+    pub fn at(&self, i: usize) -> bool {
+        self.rows.get(i).copied().unwrap_or(false)
+    }
+
+    pub fn any(&self) -> bool {
+        self.rows.contains(&true)
+    }
+
+    /// Where only some are assumed, the word stands beside them.
+    fn word(&self, stack: &[StackLayer]) -> &'static str {
+        let all = stack.iter().enumerate().all(|(i, l)| l.kind != StackKind::Dielectric || self.at(i));
+        if all { "" } else { " assumed" }
+    }
+}
+
+/// The details of row `i` in one run, an assumed Dk in amber.
+fn detail_job(stack: &[StackLayer], i: usize, mm: bool, assumed: &Assumed, font: &FontId, ink: Color32, amber: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let [t, dk, glass] = detail(&stack[i], mm);
+    let (dk, dk_ink) = if assumed.at(i) { (dk + assumed.word(stack), amber) } else { (dk, ink) };
+    for (text, ink) in [(t, ink), (dk, dk_ink), (glass, ink)] {
+        if !text.is_empty() {
+            let gap = if job.is_empty() { 0.0 } else { 7.0 };
+            job.append(&text, gap, egui::TextFormat::simple(font.clone(), ink));
+        }
+    }
+    job
+}
+
+/// [`layout`] for a stack whose labels are `line` high, measured in the app's font.
+pub fn fit(ui: &egui::Ui, stack: &[StackLayer], spans: &[(u8, u8)], size: Vec2, line: f32, mm: bool, assumed: &Assumed) -> Option<Layout> {
+    let font = FontId::proportional(line - 3.0);
+    let name_w = stack.iter().map(|l| ui.painter().layout_no_wrap(l.name.clone(), font.clone(), Color32::WHITE).size().x).fold(0.0, f32::max).min(150.0);
+    let detail_w = (0..stack.len()).map(|i| ui.painter().layout_job(detail_job(stack, i, mm, assumed, &font, Color32::WHITE, Color32::WHITE)).size().x).fold(0.0, f32::max);
+    layout(stack, spans, size, line, name_w, detail_w)
 }
 
 /// A copper thickness as a weight: 35 um is 1oz.
@@ -255,6 +312,9 @@ pub struct Colors {
     pub accent: Color32,
     pub accent_soft: Color32,
     pub hover: Color32,
+    /// For an assumed Dk.
+    pub amber: Color32,
+    pub assumed: Assumed,
 }
 
 /// The track pieces of signal layer `n`, as fractions of the track area: three patterns in turn.
@@ -318,9 +378,10 @@ fn paint_labels(p: &Painter, o: Vec2, lay: &Layout, stack: &[StackLayer], c: &Co
         let name = galley(p, &stack[i].name, font.clone(), lit(i).unwrap_or(c.ink), lay.names - PAD);
         p.galley(pos2(o.x + lay.names - name.size().x, y - name.size().y / 2.0), name, c.ink);
         p.line(vec![pos2(o.x + lay.names + 3.0, y), pos2(o.x + lay.body.0 - 9.0, y), pos2(o.x + lay.body.0 - 2.0, mid)], leader);
-        let text = detail(&stack[i], mm);
-        if lay.detailed && !text.is_empty() {
-            p.text(pos2(o.x + lay.details, y), Align2::LEFT_CENTER, text, font.clone(), lit(i).unwrap_or(c.dim));
+        let job = detail_job(stack, i, mm, &c.assumed, &font, lit(i).unwrap_or(c.dim), c.amber);
+        if lay.detailed && !job.is_empty() {
+            let text = p.layout_job(job);
+            p.galley(pos2(o.x + lay.details, y - text.size().y / 2.0), text, c.dim);
             p.line(vec![pos2(o.x + lay.body.1 + 2.0, mid), pos2(o.x + lay.body.1 + 9.0, y), pos2(o.x + lay.details - 3.0, y)], leader);
         }
     }
@@ -534,10 +595,25 @@ mod tests {
     #[test]
     fn details_give_thickness_weight_and_dk() {
         let row = |kind, thickness, dk| StackLayer { layer: None, name: "x".into(), kind, thickness, material: String::new(), dielectric_constant: dk, ply: None };
-        assert_eq!(detail(&row(StackKind::Signal, 35_000, None), true), "1oz (0.035mm)");
-        assert_eq!(detail(&row(StackKind::Dielectric, 1_500_000, Some(4.5)), true), "1.5mm  Dk 4.50");
-        assert_eq!(detail(&row(StackKind::Dielectric, 200_000, None), true), "0.2mm");
-        assert_eq!(detail(&row(StackKind::SolderMask, 10_000, Some(3.8)), true), "0.01mm");
-        assert_eq!(detail(&row(StackKind::Overlay, 0, None), true), "");
+        assert_eq!(detail(&row(StackKind::Signal, 35_000, None), true).join("|"), "1oz (0.035mm)||");
+        assert_eq!(detail(&row(StackKind::Dielectric, 1_500_000, Some(4.5)), true).join("|"), "1.5mm|Dk 4.50|");
+        assert_eq!(detail(&row(StackKind::Dielectric, 200_000, None), true).join("|"), "0.2mm||");
+        assert_eq!(detail(&row(StackKind::SolderMask, 10_000, Some(3.8)), true).join("|"), "0.01mm||");
+        assert_eq!(detail(&row(StackKind::Overlay, 0, None), true).join("|"), "||");
+        let glass = StackLayer { material: "2 x 7628 prepreg".into(), ..row(StackKind::Dielectric, 400_000, Some(4.4)) };
+        assert_eq!(detail(&glass, true).join("|"), "0.4mm|Dk 4.40|2 x 7628");
+    }
+
+    /// The word stands beside an assumed Dk only where others are published.
+    #[test]
+    fn assumed_values_are_marked() {
+        let b = board(4);
+        let s = &b.stack.layers;
+        let one = Assumed::new(s, &[1]);
+        assert_eq!(one.rows.iter().filter(|r| **r).count(), 1);
+        let i = one.rows.iter().position(|r| *r).unwrap();
+        assert_eq!((s[..i].iter().filter(|l| l.kind == StackKind::Dielectric).count(), one.word(s)), (1, " assumed"));
+        assert_eq!(Assumed::new(s, &[0, 1, 2]).word(s), "");
+        assert!(!Assumed::default().any());
     }
 }

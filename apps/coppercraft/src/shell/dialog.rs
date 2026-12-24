@@ -197,6 +197,8 @@ pub enum Size {
     Large,
     /// A page with pictures beside its form, this high: the Footprint Wizard's steps.
     Wide(u16),
+    /// A list beside a page about the chosen row, this high: the stackup picker.
+    Panes(u16),
 }
 
 impl Size {
@@ -207,6 +209,7 @@ impl Size {
             Size::Medium => (640.0, 480.0),
             Size::Large => (1000.0, 680.0),
             Size::Wide(h) => (1180.0, h.into()),
+            Size::Panes(h) => (1280.0, h.into()),
         };
         let r = ctx.content_rect();
         egui::vec2(w.min(r.width() * 0.9), h.min(r.height() * 0.9))
@@ -555,6 +558,15 @@ pub fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response
         ui.add(egui::TextEdit::singleline(text).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
     })
     .inner
+}
+
+/// A one-line filter that says in the empty field what it filters by; true while it is typed in.
+pub fn filter_field(ui: &mut egui::Ui, text: &mut String, width: f32, hint: &str) -> bool {
+    let r = field(ui, text, width);
+    if text.is_empty() {
+        ui.painter().text(r.rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, hint, egui::FontId::proportional(13.0), solidcraft_theme::Tokens::get().text_dim);
+    }
+    r.has_focus() || r.lost_focus()
 }
 
 /// Either/or: the choices side by side, the chosen one filled. True when it changed.
