@@ -1,5 +1,6 @@
 //! The Polygon Pour Manager's commands: list the pours with their state, and change the pour
-//! order (lower pours are poured first; later ones keep clear of their copper).
+//! order (the first pour takes the copper; later ones keep clear of it). An order change never
+//! repours: the pours it reaches go out of date.
 
 use super::board_mut;
 use crate::{Command, Error, params};
@@ -8,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_POUR_LIST, &PCB_POUR_REORDER]
+    vec![&PCB_POUR_LIST, &PCB_POUR_REORDER, &PCB_POUR_SMALLEST_FIRST, &PCB_POUR_UNBLOCK]
 }
 
 /// A layer as the commands take it: "top", "bottom", the copper number or the layer's name.
@@ -26,11 +27,16 @@ pub(super) fn layer_arg(b: &pcb::Board, l: pcb::Layer) -> Value {
 /// Every pour of board `b` in pour order, then the shelved ones.
 pub fn listing(b: &pcb::Board) -> Vec<Value> {
     let stale = coppercraft_pour::stale(b);
+    let blocked = coppercraft_pour::blocked(b);
     let row = |it: &pcb::Item, state: &str| {
         let pcb::Kind::Pour(p) = &it.kind else { return None };
         let area: f64 = p.fill.iter().map(|g| g.area()).sum::<f64>() / 1e12;
         let net = p.net.and_then(|n| b.net_name(n));
-        Some(json!({"id": it.id.0, "name": p.name, "net": net, "layer": layer_arg(b, p.layer), "order": p.order, "state": state, "islands": p.fill.len(), "area_mm2": (area * 1000.0).round() / 1000.0}))
+        let mut row = json!({"id": it.id.0, "name": p.name, "net": net, "layer": layer_arg(b, p.layer), "order": p.order, "state": state, "islands": p.fill.len(), "area_mm2": (area * 1000.0).round() / 1000.0});
+        if let Some(x) = blocked.iter().find(|x| x.id == it.id) {
+            row["blocked_by"] = json!(x.by.iter().map(|i| i.0).collect::<Vec<_>>());
+        }
+        Some(row)
     };
     let on = coppercraft_pour::pour_ids(b).into_iter().filter_map(|id| {
         let it = b.items.iter().find(|i| i.id == id)?;
@@ -40,7 +46,7 @@ pub fn listing(b: &pcb::Board) -> Vec<Value> {
     on.chain(b.shelved.iter().filter_map(|it| row(it, "shelved"))).collect()
 }
 
-cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon pours in pour order (lower pours are poured first, and later ones keep clear of their copper), each with `id`, `name`, `net`, `layer`, `order`, `state` (\"poured\", \"out of date\", \"empty\" or \"shelved\"), `islands` and `area_mm2`. Shelved pours come last.", edits: false, effect: Reads,
+cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon pours in pour order (lower pours are poured first, and later ones keep clear of their copper), each with `id`, `name`, `net`, `layer`, `order`, `state` (\"poured\", \"out of date\", \"empty\" or \"shelved\"), `islands` and `area_mm2`, and `blocked_by` (the ids of the pours above it that cover all of it) on one that can never fill: pcb.pour.unblock fixes that. Shelved pours come last.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -50,7 +56,7 @@ cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon 
         Ok(json!({"pours": listing(b)}))
     });
 
-cmd!(PCB_POUR_REORDER, "pcb.pour.reorder", "Set Pour Order", "Set the pour order: `ids` lists every pour on the board (not the shelved ones) once, first poured first. Where pours overlap, the earlier one takes the copper and later ones keep clear of it. Every pour is repoured in the new order.", edits: true,
+cmd!(PCB_POUR_REORDER, "pcb.pour.reorder", "Set Pour Order", "Set the pour order: `ids` lists every pour on the board (not the shelved ones) once, first poured first. Where pours overlap, the earlier one takes the copper and later ones keep clear of it. Nothing is repoured: `stale_pours` lists the pours the new order put out of date, for pcb.pour.repour. pcb.pour.smallest_first works out an order.", edits: true,
     example: json!({"board": 0, "ids": [51, 50]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -74,24 +80,92 @@ cmd!(PCB_POUR_REORDER, "pcb.pour.reorder", "Set Pour Order", "Set the pour order
         if !missing.is_empty() {
             return Err(Error::Refused(format!("the new order leaves out {}; list every pour once (pcb.pour.list gives them in their current order)", missing.join(", "))));
         }
-        for it in b.items.iter_mut().map(|it| &mut **it) {
-            if let pcb::Kind::Pour(p) = &mut it.kind
-                && let Some(n) = a.ids.iter().position(|x| *x == it.id.0)
-            {
-                p.order = n as u32;
-            }
-        }
-        let set = coppercraft_pour::Settings::from_board(b);
-        coppercraft_pour::repour_all_with(b, &set).map_err(|e| Error::Refused(e.to_string()))?;
-        Ok(json!({"order": a.ids, "pours": listing(b)}))
+        let new: Vec<(Id, u32)> = a.ids.iter().zip(0..).map(|(id, n)| (Id(*id), n)).collect();
+        coppercraft_pour::set_orders(b, &new);
+        Ok(ordered(b))
     });
+
+/// The pours in their new order, with those now out of date.
+fn ordered(b: &pcb::Board) -> Value {
+    let pours = listing(b);
+    let on = || pours.iter().filter(|p| p["state"] != "shelved");
+    let stale: Vec<Value> = on().filter(|p| p["state"] == "out of date").map(|p| p["id"].clone()).collect();
+    json!({"order": on().map(|p| p["id"].clone()).collect::<Vec<_>>(), "stale_pours": stale, "pours": pours})
+}
+
+cmd!(PCB_POUR_SMALLEST_FIRST, "pcb.pour.smallest_first", "Smallest First", "Set the pour order so that on each layer the pour with the smallest outline is poured first: a small pour inside a big one gets its copper and the big one flows round it. Nothing is repoured: `stale_pours` lists the pours the new order put out of date, for pcb.pour.repour.", edits: true,
+    example: json!({"board": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { #[serde(default)] board: usize }
+        let a: A = params("pcb.pour.smallest_first", v)?;
+        let b = board_mut(s, a.board)?;
+        if coppercraft_pour::pour_ids(b).is_empty() {
+            return Err(Error::Refused("the board has no pours to put in order (pcb.pour.add places one)".into()));
+        }
+        coppercraft_pour::smallest_first(b);
+        Ok(ordered(b))
+    });
+
+cmd!(PCB_POUR_UNBLOCK, "pcb.pour.unblock", "Fix Pour Order", "Make pour `id`, which can never fill because pours of other nets above it cover all of it (`blocked_by` in pcb.pour.list, `pour_blocked` in pcb.drc), pour before them: it moves just above them in the pour order. Nothing is repoured: `stale_pours` lists the pours to repour with pcb.pour.repour.", edits: true,
+    example: json!({"board": 0, "id": 50}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { #[serde(default)] board: usize, id: u64 }
+        let a: A = params("pcb.pour.unblock", v)?;
+        let b = board_mut(s, a.board)?;
+        let name = super::pour::pour_mut(b, a.id)?.name.clone();
+        let by = coppercraft_pour::unblock(b, Id(a.id)).ok_or_else(|| Error::Refused(format!("no pour above {name} covers all of it, so its place in the pour order does not keep it from filling. Repour it (pcb.pour.repour), and if it is still empty the answer says why")))?;
+        let mut out = ordered(b);
+        out["moved_above"] = json!(by.iter().map(|i| i.0).collect::<Vec<_>>());
+        Ok(out)
+    });
+
+/// Pour `id` as people know it: its net, or its name when it has none.
+pub fn pour_label(b: &pcb::Board, id: Id) -> String {
+    match b.items.iter().find(|i| i.id == id).map(|i| (&i.kind, i.net)) {
+        Some((pcb::Kind::Pour(p), net)) => p.net.or(net).and_then(|n| b.net_name(n)).unwrap_or(&p.name).to_string(),
+        _ => format!("pour {}", id.0),
+    }
+}
+
+/// The pours that keep one from filling, in words: "GND", "GND and VIN".
+pub fn labels(b: &pcb::Board, by: &[Id]) -> String {
+    let mut names: Vec<String> = vec![];
+    for n in by.iter().map(|i| pour_label(b, *i)) {
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    let last = names.pop().unwrap_or_default();
+    if names.is_empty() { last } else { format!("{} and {last}", names.join(", ")) }
+}
+
+/// pcb.drc's warning for each pour that can never fill, shaped like a coppercraft-drc violation, at the
+/// pour's first corner.
+pub(super) fn blocked_violations(b: &pcb::Board) -> Vec<Value> {
+    coppercraft_pour::blocked(b).into_iter().filter_map(|x| {
+        let pcb::Kind::Pour(p) = &b.items.iter().find(|i| i.id == x.id)?.kind else { return None };
+        let items: Vec<Id> = std::iter::once(x.id).chain(x.by.iter().copied()).collect();
+        Some(json!({
+            "kind": "pour_blocked",
+            "severity": "warning",
+            "message": format!("pour {} will never pour: {} above it in the pour order covers all of it (pcb.pour.unblock moves it up)", p.name, labels(b, &x.by)),
+            "at": p.outline.first().copied().unwrap_or_default(),
+            "items": items.iter().map(|i| json!({"item": i.0})).collect::<Vec<_>>(),
+            "objects": items.iter().map(|i| coppercraft_drc::names::describe(b, &coppercraft_drc::ItemRef::Item(*i))).collect::<Vec<_>>(),
+        }))
+    }).collect()
+}
 
 #[cfg(test)]
 mod tests {
     use crate::Session;
     use serde_json::{Value, json};
 
-    /// Two pours on the top layer that overlap in the middle: GND poured first, then VIN.
+    /// Two pours on the top layer that overlap in the middle: GND drawn first, then VIN, which so is on top.
     fn overlapping() -> (Session, u64, u64) {
         let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -110,29 +184,195 @@ mod tests {
         l.iter().find(|p| p["net"] == net).unwrap()["area_mm2"].as_f64().unwrap()
     }
 
+    fn repour(s: &mut Session) {
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+    }
+
     #[test]
-    fn reorder_lets_the_first_pour_take_the_overlap() {
+    fn a_new_pour_goes_on_top_and_an_order_change_waits_for_a_repour() {
         let (mut s, g, v) = overlapping();
         let l = list(&mut s);
-        assert_eq!(l.iter().map(|p| p["net"].as_str().unwrap()).collect::<Vec<_>>(), ["GND", "VIN"]);
-        assert!(l.iter().all(|p| p["state"] == "poured" && p["layer"] == "top"), "{l:?}");
-        let (gnd, vin) = (area(&l, "GND"), area(&l, "VIN"));
-        assert!(gnd > vin, "GND poured first takes the overlap: {gnd} vs {vin}");
-
-        let r = s.run("pcb.pour.reorder", json!({"board": 0, "ids": [v, g]})).unwrap();
-        assert_eq!(r["order"], json!([v, g]));
+        assert_eq!(l.iter().map(|p| (p["net"].as_str().unwrap(), p["state"].as_str().unwrap())).collect::<Vec<_>>(), [("VIN", "poured"), ("GND", "out of date")]);
+        repour(&mut s);
         let l = list(&mut s);
-        assert_eq!(l[0]["net"], "VIN");
-        assert!(area(&l, "VIN") > area(&l, "GND"), "VIN now takes the overlap");
-        // One undo step puts the old order and fills back.
+        assert!(l.iter().all(|p| p["state"] == "poured" && p["layer"] == "top"), "{l:?}");
+        assert!(area(&l, "VIN") > area(&l, "GND"), "VIN takes the overlap");
+
+        let fills = coppercraft_pour::fills_poured();
+        let r = s.run("pcb.pour.reorder", json!({"board": 0, "ids": [g, v]})).unwrap();
+        assert_eq!((&r["order"], &r["stale_pours"]), (&json!([g, v]), &json!([g, v])));
+        assert_eq!(coppercraft_pour::fills_poured(), fills, "an order change poured");
+        repour(&mut s);
+        let l = list(&mut s);
+        assert!(area(&l, "GND") > area(&l, "VIN"), "GND now takes the overlap");
         s.undo().unwrap();
-        assert_eq!(list(&mut s)[0]["net"], "GND");
+        s.undo().unwrap();
+        // Back in the old order, with the old fills.
+        let l = list(&mut s);
+        assert_eq!((l[0]["net"].as_str(), l[0]["state"].as_str(), l[1]["state"].as_str()), (Some("VIN"), Some("poured"), Some("poured")));
 
         // Shelved pours come last, and moving copper makes a pour out of date.
         s.run("pcb.tools.polygon_pours.shelve_selected", json!({"board": 0, "ids": [g]})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["15mm", "5mm"], ["25mm", "5mm"]], "width": "0.25mm", "net": "SIG"})).unwrap();
         let l = list(&mut s);
         assert_eq!(l.iter().map(|p| (p["net"].as_str().unwrap(), p["state"].as_str().unwrap())).collect::<Vec<_>>(), [("VIN", "out of date"), ("GND", "shelved")]);
+    }
+
+    /// A 50 x 30 mm board.
+    fn bare() -> Session {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "30mm"]})).unwrap();
+        s
+    }
+
+    /// A pour `w` x `h` mm with its corner at `at`, keeping its islands.
+    fn pour(s: &mut Session, net: &str, layer: &str, at: [u32; 2], w: u32, h: u32) -> u64 {
+        let q = |x: u32, y: u32| [format!("{x}mm"), format!("{y}mm")];
+        let points = [q(at[0], at[1]), q(at[0] + w, at[1]), q(at[0] + w, at[1] + h), q(at[0], at[1] + h)];
+        s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": layer, "points": points, "settings": {"remove_islands": false}})).unwrap()["id"].as_u64().unwrap()
+    }
+
+    fn order(s: &mut Session) -> Vec<u64> {
+        list(s).iter().map(|p| p["id"].as_u64().unwrap()).collect()
+    }
+
+    /// Repour All fills every pour, with no clearance error between them.
+    fn all_fill(s: &mut Session) {
+        repour(s);
+        let l = list(s);
+        assert!(l.iter().all(|p| p["state"] == "poured" && p.get("blocked_by").is_none()), "{l:?}");
+        let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+        assert!(drc["violations"].as_array().unwrap().iter().all(|v| v["kind"] != "clearance" && v["kind"] != "short" && v["kind"] != "pour_blocked"), "{drc}");
+    }
+
+    #[test]
+    fn a_small_pour_inside_a_big_one_fills_whichever_is_drawn_first() {
+        for small_first in [false, true] {
+            let mut s = bare();
+            let (mut g, mut v) = (0, 0);
+            for small in [small_first, !small_first] {
+                if small { v = pour(&mut s, "VCC", "top", [20, 10], 10, 10) } else { g = pour(&mut s, "GND", "top", [2, 1], 38, 28) }
+            }
+            assert_eq!(order(&mut s), [v, g], "small first: {small_first}");
+            all_fill(&mut s);
+            let l = list(&mut s);
+            assert!((area(&l, "VCC") - 100.0).abs() < 1.0 && area(&l, "GND") < 38.0 * 28.0 - 100.0, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn a_half_overlapped_pour_wins_when_new_and_same_net_pours_are_left_alone() {
+        let mut s = bare();
+        let g = pour(&mut s, "GND", "top", [2, 1], 38, 28);
+        let v = pour(&mut s, "VCC", "top", [32, 10], 15, 10);
+        assert_eq!(order(&mut s), [v, g]);
+        all_fill(&mut s);
+        let mut s = bare();
+        pour(&mut s, "GND", "top", [2, 1], 38, 28);
+        pour(&mut s, "GND", "top", [10, 5], 10, 10);
+        repour(&mut s);
+        let ids = order(&mut s);
+        s.run("pcb.pour.reorder", json!({"board": 0, "ids": [ids[1], ids[0]]})).unwrap();
+        assert!(list(&mut s).iter().all(|p| p.get("blocked_by").is_none()), "a pour inside one of its own net joins it");
+    }
+
+    #[test]
+    fn nested_and_equal_pours() {
+        // Drawn middle, inside, outside: each goes below what it encloses.
+        let mut s = bare();
+        let b = pour(&mut s, "VCC", "top", [10, 5], 20, 20);
+        let a = pour(&mut s, "VIN", "top", [15, 10], 5, 5);
+        let c = pour(&mut s, "GND", "top", [2, 1], 38, 28);
+        assert_eq!(order(&mut s), [a, b, c]);
+        all_fill(&mut s);
+        // Two of one size: the new one wins, and the other can never fill.
+        let mut s = bare();
+        let old = pour(&mut s, "GND", "top", [5, 5], 10, 10);
+        let new = pour(&mut s, "VCC", "top", [5, 5], 10, 10);
+        let l = list(&mut s);
+        assert_eq!((&l[0]["id"], &l[1]["id"], &l[1]["blocked_by"]), (&json!(new), &json!(old), &json!([new])));
+    }
+
+    #[test]
+    fn a_new_pour_leaves_the_pours_it_does_not_reach_current() {
+        let mut s = bare();
+        let far = pour(&mut s, "GND", "bottom", [2, 1], 38, 28);
+        let near = pour(&mut s, "GND", "top", [2, 1], 38, 28);
+        let r = s.run("pcb.pour.add", json!({"board": 0, "net": "VCC", "layer": "top", "points": [["20mm", "10mm"], ["30mm", "10mm"], ["30mm", "20mm"]], "settings": {"remove_islands": false}})).unwrap();
+        assert_eq!(r["stale_pours"], json!([near]), "{r}");
+        assert!(list(&mut s).iter().any(|p| p["id"] == far && p["state"] == "poured"));
+    }
+
+    #[test]
+    fn a_blocked_pour_is_in_the_checks_and_one_step_fixes_it() {
+        let mut s = bare();
+        let g = pour(&mut s, "GND", "top", [2, 1], 38, 28);
+        let v = pour(&mut s, "VCC", "top", [20, 10], 10, 10);
+        s.run("pcb.pour.reorder", json!({"board": 0, "ids": [g, v]})).unwrap();
+        let blocked = |s: &mut Session| {
+            let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+            drc["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "pour_blocked").cloned().collect::<Vec<_>>()
+        };
+        // Known before and after the repour that empties it.
+        assert_eq!(blocked(&mut s).len(), 1);
+        let r = s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        assert!(r["pours"][1]["warning"].as_str().unwrap().contains("will never pour: GND above it"), "{r}");
+        let found = blocked(&mut s);
+        assert_eq!((found.len(), &found[0]["items"], &found[0]["severity"]), (1, &json!([{"item": v}, {"item": g}]), &json!("warning")));
+        assert!(found[0]["message"].as_str().unwrap().contains("GND above it in the pour order covers all of it"), "{found:?}");
+
+        let fills = coppercraft_pour::fills_poured();
+        let r = s.run("pcb.pour.unblock", json!({"board": 0, "id": v})).unwrap();
+        assert_eq!((&r["order"], &r["moved_above"]), (&json!([v, g]), &json!([g])));
+        assert_eq!(coppercraft_pour::fills_poured(), fills, "the fix poured");
+        assert!(blocked(&mut s).is_empty());
+        s.undo().unwrap();
+        assert_eq!((order(&mut s), blocked(&mut s).len()), (vec![g, v], 1));
+        s.redo().unwrap();
+        all_fill(&mut s);
+        let e = s.run("pcb.pour.unblock", json!({"board": 0, "id": v})).unwrap_err().to_string();
+        assert!(e.contains("no pour above Polygon 2 covers all of it"), "{e}");
+    }
+
+    #[test]
+    fn two_pours_can_block_one_between_them_and_a_gap_in_one_does_not() {
+        let mut s = bare();
+        let small = pour(&mut s, "VCC", "top", [15, 10], 10, 10);
+        let left = pour(&mut s, "GND", "top", [2, 1], 18, 28);
+        let right = pour(&mut s, "VIN", "top", [20, 1], 18, 28);
+        let l = list(&mut s);
+        assert_eq!((order(&mut s), &l[2]["blocked_by"]), (vec![right, left, small], &json!([right, left])));
+        s.run("pcb.pour.unblock", json!({"board": 0, "id": small})).unwrap();
+        assert_eq!(order(&mut s), [right, small, left]);
+
+        // GND has no copper to join, so it pours nothing and keeps nobody out.
+        let mut s = bare();
+        s.run("pcb.place.via", json!({"board": 0, "at": ["48mm", "28mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"})).unwrap();
+        let v = pour(&mut s, "VCC", "top", [20, 10], 10, 10);
+        let g = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "top", "order": 0, "points": [["2mm", "1mm"], ["40mm", "1mm"], ["40mm", "28mm"], ["2mm", "28mm"]]})).unwrap()["id"].as_u64().unwrap();
+        s.run("pcb.pour.reorder", json!({"board": 0, "ids": [g, v]})).unwrap();
+        repour(&mut s);
+        assert!(area(&list(&mut s), "VCC") > 99.0 && list(&mut s)[1].get("blocked_by").is_none());
+    }
+
+    #[test]
+    fn smallest_first_sorts_each_layer() {
+        let mut s = bare();
+        let g = pour(&mut s, "GND", "top", [2, 1], 38, 28);
+        let bg = pour(&mut s, "GND", "bottom", [2, 1], 38, 28);
+        let v = pour(&mut s, "VCC", "top", [20, 10], 10, 10);
+        let bv = pour(&mut s, "VCC", "bottom", [20, 10], 5, 5);
+        s.run("pcb.pour.reorder", json!({"board": 0, "ids": [g, bg, bv, v]})).unwrap();
+        assert_eq!(list(&mut s).iter().filter(|p| p.get("blocked_by").is_some()).count(), 2);
+        let fills = coppercraft_pour::fills_poured();
+        let r = s.run("pcb.pour.smallest_first", json!({"board": 0})).unwrap();
+        assert_eq!((&r["order"], coppercraft_pour::fills_poured()), (&json!([v, bv, bg, g]), fills));
+        all_fill(&mut s);
+        s.undo().unwrap();
+        s.undo().unwrap();
+        assert_eq!(order(&mut s), [g, bg, bv, v]);
+        assert!(bare().run("pcb.pour.smallest_first", json!({"board": 0})).unwrap_err().to_string().contains("no pours"));
     }
 
     #[test]
@@ -149,8 +389,8 @@ mod tests {
     #[test]
     fn repour_takes_a_list_of_ids() {
         let (mut s, g, v) = overlapping();
-        let r = s.run("pcb.pour.repour", json!({"board": 0, "ids": [v, g]})).unwrap();
+        let r = s.run("pcb.pour.repour", json!({"board": 0, "ids": [g, v]})).unwrap();
         // In pour order, whatever order they were given in.
-        assert_eq!(r["pours"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect::<Vec<_>>(), [g, v]);
+        assert_eq!(r["pours"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect::<Vec<_>>(), [v, g]);
     }
 }
