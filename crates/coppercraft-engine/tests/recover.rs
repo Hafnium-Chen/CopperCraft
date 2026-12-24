@@ -183,10 +183,12 @@ fn a_neighbouring_file_does_not_hide_a_recovery() {
         std::fs::write(file.with_file_name(other), "not this project's").unwrap();
     }
     assert!(autosave::pending(&s, Some(&file)).is_some(), "files the project does not list say nothing about it");
-    // Its own sheet saved later (by another window, or git) does.
+    // Its own sheet saved later (by another window, or git) makes it older than the files (#1036).
+    let older = || serde_json::to_value(autosave::pending(&s, Some(&file))).unwrap()["older_than_files"] == json!(true);
+    assert!(!older());
     let sheet = file.with_file_name("Main.ccsch");
     std::fs::write(&sheet, std::fs::read(&sheet).unwrap()).unwrap();
-    assert!(autosave::pending(&s, Some(&file)).is_none());
+    assert!(older());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -265,9 +267,23 @@ fn recovering_parts_does_not_bring_back_an_older_project() {
     let opened = again.run("project.open", json!({"path": file})).unwrap();
     assert_eq!(opened["recovery"]["parts"], json!(["LOCAL-R"]), "{opened}");
     let on_disk = again.project.clone();
-    again.run("project.recover", json!({})).unwrap();
+    let recovered = again.run("project.recover", json!({})).unwrap();
     assert_eq!(again.project, on_disk);
     assert_eq!(again.editing, s.editing);
+    // The project is asked about by itself, and said to be older than the files (#1036).
+    assert_eq!(recovered["recovery"]["older_than_files"], json!(true), "{recovered}");
+    again.run("project.recover", json!({})).unwrap();
+    assert!(again.project.sheets == s.project.sheets && again.editing == s.editing);
+
+    // Discarding the parts does not throw the project away unasked either.
+    crash(&s);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&sheet, std::fs::read(&sheet).unwrap()).unwrap();
+    let mut third = coppercraft_engine::session();
+    third.run("project.open", json!({"path": file})).unwrap();
+    let discarded = third.run("project.recover", json!({"discard": true})).unwrap();
+    assert!(discarded["recovery"]["older_than_files"] == json!(true) && discarded["recovery"].get("parts").is_none(), "{discarded}");
+    assert!(third.run("project.recover", json!({"discard": true})).unwrap().get("recovery").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -521,5 +537,59 @@ fn two_windows_on_a_project_each_keep_their_autosave() {
         back.push(d.project.sheets.clone());
     }
     assert!(back.contains(&a.project.sheets) && back.contains(&b.project.sheets));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1036: work autosaved before another window's save is offered, and said to be older than the
+/// files; work that is in the files already is not.
+#[test]
+fn work_older_than_another_windows_save_is_offered_as_such() {
+    let dir = scratch("older-than-files");
+    let (mut a, file) = saved_project(&dir);
+    let open = || {
+        let mut s = coppercraft_engine::session();
+        s.track_document_saves();
+        let opened = s.run("project.open", json!({"path": file})).unwrap();
+        (s, opened["recovery"].clone())
+    };
+    let edit = |s: &mut coppercraft_engine::Session, text: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": text})).unwrap();
+    };
+    let (mut b, _) = open();
+    edit(&mut b, "Same");
+    crash(&b);
+    edit(&mut a, "Same");
+    a.run("project.save", json!({})).unwrap();
+    assert!(open().1.is_null(), "A saved the same work");
+
+    edit(&mut b, "B");
+    crash(&b);
+    edit(&mut a, "A");
+    a.run("project.save", json!({})).unwrap();
+    let (mut c, recovery) = open();
+    assert_eq!(recovery["older_than_files"], json!(true), "{recovery}");
+    assert_eq!(c.project.sheets, a.project.sheets, "the files stay as A saved them until C asks");
+    c.run("project.recover", json!({})).unwrap();
+    assert_eq!(c.project.sheets, b.project.sheets);
+    c.run("project.save", json!({})).unwrap();
+    assert!(open().1.is_null(), "a normal save leaves nothing to offer");
+
+    // Newer work is offered first, whichever window it is from, and the older after it.
+    edit(&mut a, "A again");
+    autosave::write(&a).unwrap();
+    edit(&mut b, "B again");
+    crash(&b);
+    edit(&mut c, "C");
+    c.run("project.save", json!({})).unwrap();
+    edit(&mut a, "A last");
+    crash(&a);
+    let (mut d, recovery) = open();
+    assert!(recovery.is_object() && recovery.get("older_than_files").is_none(), "{recovery}");
+    let next = d.run("project.recover", json!({})).unwrap();
+    assert_eq!(d.project.sheets, a.project.sheets);
+    assert_eq!(next["recovery"]["older_than_files"], json!(true), "{next}");
+    d.run("project.recover", json!({})).unwrap();
+    assert_eq!(d.project.sheets, b.project.sheets);
     let _ = std::fs::remove_dir_all(&dir);
 }

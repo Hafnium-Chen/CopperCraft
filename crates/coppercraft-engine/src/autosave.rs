@@ -3,8 +3,8 @@
 //! saved, to a folder of the session's own in the app's data folder. The project goes there in the
 //! normal text format (`autosave.ccprj`), and the symbols and footprints open with unsaved edits
 //! in `parts.json`. Saving the project clears its copy, saving a part takes it out of
-//! `parts.json`; opening a project whose autosave is newer than its own files, or has parts,
-//! offers it back (`project.recover`). While that offer waits, or the project is open in another
+//! `parts.json`; opening a project whose autosave has parts, or work its files lack, offers it
+//! back (`project.recover`), and says so when the files are newer. While that offer waits, or the project is open in another
 //! window too, the session's work goes to a folder of its own (`.coppercraft/autosave~2/<project>/`,
 //! and so on), so neither is lost.
 
@@ -270,10 +270,18 @@ pub fn discard(s: &Session, path: &Path) {
 }
 
 /// Throw away the autosave in `dir`, one of the project at `path`. What the session autosaved
-/// while it waited stays. Returns an older one, which then waits.
+/// while it waited stays. Returns another one, which then waits.
 pub fn throw_away(s: &mut Session, path: &Path, dir: &Path) -> Option<Pending> {
-    let (waited, next) = (waiting(s, dir).is_some(), older(s, path, dir));
-    remove(dir);
+    let waited = waiting(s, dir).is_some();
+    let left = parts_only(s, path, dir).then(|| stale(path, dir)).flatten();
+    let next = if left.is_some() {
+        let _ = std::fs::remove_file(dir.join(PARTS));
+        left
+    } else {
+        let next = after(s, path, dir);
+        remove(dir);
+        next
+    };
     if waited {
         s.waiting = None;
         if let Some(next) = &next {
@@ -284,9 +292,17 @@ pub fn throw_away(s: &mut Session, path: &Path, dir: &Path) -> Option<Pending> {
 }
 
 /// After the autosave in `dir`, one of the project at `path`, became the session's work: it is
-/// the session's own autosave now. Returns an older one, which then waits.
-pub fn recovered(s: &mut Session, path: &Path, dir: &Path) -> Result<Option<Pending>, String> {
-    let next = older(s, path, dir);
+/// the session's own autosave now. `left`: only its parts did, and this older project of it, from
+/// [`stale`], is left. Returns that or another one, which then waits.
+pub fn recovered(s: &mut Session, path: &Path, dir: &Path, left: Option<Pending>) -> Result<Option<Pending>, String> {
+    if let Some(left) = left {
+        wait_for(s, path, &left);
+        write(s)?;
+        std::fs::remove_file(dir.join(PARTS)).map_err(failed(dir))?;
+        wait_for(s, path, &left);
+        return Ok(Some(left));
+    }
+    let next = after(s, path, dir);
     s.waiting = None;
     if let Some(next) = &next {
         wait_for(s, path, next);
@@ -301,9 +317,13 @@ pub fn recovered(s: &mut Session, path: &Path, dir: &Path) -> Result<Option<Pend
     Ok(next)
 }
 
-/// The last autosave of the project at `path` from before the one in `dir`.
-fn older(s: &Session, path: &Path, dir: &Path) -> Option<Pending> {
-    dirs(s, path).take_while(|d| real(d) != real(dir)).filter_map(|d| pending_in(&d, None)).last()
+/// The autosave of the project at `path` to ask about after the one in `dir`: the last from before
+/// it, or a later one that is older than the files.
+fn after(s: &Session, path: &Path, dir: &Path) -> Option<Pending> {
+    let all: Vec<PathBuf> = dirs(s, path).collect();
+    let at = all.iter().position(|d| real(d) == real(dir)).unwrap_or(all.len());
+    let later = || all.iter().skip(at + 1).rev().filter(|d| !mine(s, d)).find_map(|d| offer(path, d).filter(|p| p.older_than_files));
+    all[..at].iter().rev().find_map(|d| offer(path, d)).or_else(later)
 }
 
 /// Remember the autosave of the project just opened from `path`, found by [`pending`]: it is kept
@@ -336,7 +356,7 @@ pub fn saved(s: &Session, old: Option<&Path>) -> Option<Pending> {
     if s.tracks_document_saves() && !s.edited_parts().is_empty() {
         let _ = hold_own(s).and_then(|dir| write_parts(s, &dir));
     }
-    s.waiting.as_ref().filter(|w| waiting(s, &w.dir).is_some()).and_then(|w| pending_in(&w.dir, None))
+    s.waiting.as_ref().filter(|w| waiting(s, &w.dir).is_some()).and_then(|w| if w.project { whole(&w.path, &w.dir) } else { offer(&w.path, &w.dir) })
 }
 
 /// The project whose autosave waits, when that is not the one open now (after Save As).
@@ -372,6 +392,10 @@ pub struct Pending {
     /// The parts that were open with unsaved edits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<String>,
+    /// The project's files were saved after it, by another window or git: recovering it puts it in
+    /// place of that newer work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub older_than_files: bool,
 }
 
 /// When the autosave in `dir` was written.
@@ -392,7 +416,54 @@ fn pending_in(dir: &Path, newer_than: Option<SystemTime>) -> Option<Pending> {
     let parts = part_ids(dir);
     let parts_at = modified(&dir.join(PARTS)).filter(|_| !parts.is_empty());
     let saved = project.as_ref().map(|p| p.1).max(parts_at)?;
-    Some(Pending { autosave: project.map_or_else(|| dir.to_path_buf(), |p| p.0), saved_at: saved.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), parts })
+    Some(Pending { autosave: project.map_or_else(|| dir.to_path_buf(), |p| p.0), saved_at: saved.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), parts, older_than_files: false })
+}
+
+/// When the files of the project at `path` were last saved.
+fn files_saved(path: &Path) -> SystemTime {
+    coppercraft_model::file::own_files(path).iter().filter_map(|f| modified(f)).max().unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// All that `dir`, an autosave folder of the project at `path`, holds, however old.
+fn whole(path: &Path, dir: &Path) -> Option<Pending> {
+    let newer = pending_in(dir, Some(files_saved(path))).is_some_and(|p| p.autosave.ends_with(PROJECT));
+    pending_in(dir, None).map(|p| Pending { older_than_files: !newer && p.autosave.ends_with(PROJECT), ..p })
+}
+
+/// The autosaved project in `dir` when it is older than the files at `path` and has work they lack.
+pub fn stale(path: &Path, dir: &Path) -> Option<Pending> {
+    whole(path, dir).filter(|p| p.older_than_files && !in_files(path, &p.autosave)).map(|p| Pending { parts: vec![], ..p })
+}
+
+/// Whether the design in `autosave` is the one saved at `path`.
+fn in_files(path: &Path, autosave: &Path) -> bool {
+    use coppercraft_model::file::open;
+    let (Ok(mut old), Ok(saved)) = (open(autosave), open(path)) else { return false };
+    // A save lists the project's own library; the rest is not design, or is read from the folder.
+    if old.libraries.iter().all(|l| saved.libraries.contains(l)) {
+        old.libraries.clone_from(&saved.libraries);
+    }
+    (old.next_id, old.stamp, old.templates) = (saved.next_id, saved.stamp.clone(), saved.templates.clone());
+    old == saved
+}
+
+/// What to offer of `dir`, an autosave folder of the project at `path`: work newer than the files,
+/// or open parts, or else a project older than the files.
+fn offer(path: &Path, dir: &Path) -> Option<Pending> {
+    pending_in(dir, Some(files_saved(path))).or_else(|| stale(path, dir))
+}
+
+/// Whether only the parts in `dir` were offered: its project is older than the files, and is asked
+/// about by itself. One that waited through a save is still what was asked for.
+pub fn parts_only(s: &Session, path: &Path, dir: &Path) -> bool {
+    !waiting(s, dir).is_some_and(|w| w.project) && offer(path, dir).is_some_and(|p| !p.autosave.ends_with(PROJECT))
+}
+
+/// The last autosave of the project at `path` to offer, one older than the files only when there is no other.
+fn last(s: &Session, path: &Path) -> Option<(PathBuf, Pending)> {
+    let mut all: Vec<_> = dirs(s, path).filter_map(|d| Some((offer(path, &d)?, d))).map(|(p, d)| (d, p)).collect();
+    let at = all.iter().rposition(|(_, p)| !p.older_than_files).or(all.len().checked_sub(1))?;
+    Some(all.swap_remove(at))
 }
 
 /// The autosave folder of a never-saved session that ended without saving or discarding it
@@ -405,25 +476,33 @@ fn abandoned(s: &Session) -> Option<(PathBuf, Pending)> {
     std::iter::once(root.to_path_buf()).chain(folders).filter_map(|dir| Some((pending_in(&dir, None)?, dir))).max_by_key(|(p, _)| p.saved_at).map(|(p, dir)| (dir, p))
 }
 
-/// The autosave to offer back: for the project at `path`, one newer than the project's own
-/// files or holding parts; with no `path`, what a never-saved session left when it crashed.
+/// The autosave to offer back: for the project at `path`, one with parts or with work its own
+/// files lack, newer than them if there is one; with no `path`, what a never-saved session left when it crashed.
 pub fn pending(s: &Session, path: Option<&Path>) -> Option<Pending> {
     match path {
-        Some(path) => {
-            let newest = coppercraft_model::file::own_files(path).iter().filter_map(|f| modified(f)).max();
-            dirs(s, path).filter_map(|d| pending_in(&d, Some(newest.unwrap_or(SystemTime::UNIX_EPOCH)))).last()
-        }
+        Some(path) => last(s, path).map(|(_, p)| p),
         None => abandoned(s).map(|(_, p)| p),
     }
 }
 
-/// The folder of the autosave to recover: the one that waits, or the last one.
+/// [`pending`] for the project being opened from `path`. An autosaved project that is in the files
+/// already goes, or it would be offered as lost work once they change again.
+pub fn on_open(s: &Session, path: &Path) -> Option<Pending> {
+    for dir in dirs(s, path).collect::<Vec<_>>() {
+        if whole(path, &dir).is_some_and(|p| p.older_than_files && in_files(path, &p.autosave)) {
+            remove_project(&dir);
+            if part_ids(&dir).is_empty() {
+                remove(&dir);
+            }
+        }
+    }
+    pending(s, Some(path))
+}
+
+/// The folder of the autosave to recover: the one that waits, or the one [`pending`] offers.
 pub fn pending_dir(s: &Session, path: Option<&Path>) -> Option<PathBuf> {
     match path {
-        Some(path) => {
-            let all: Vec<PathBuf> = dirs(s, path).filter(|d| d.join(PROJECT).exists() || !part_ids(d).is_empty()).collect();
-            all.iter().find(|d| waiting(s, d).is_some()).or(all.last()).cloned()
-        }
+        Some(path) => dirs(s, path).find(|d| waiting(s, d).is_some()).or_else(|| last(s, path).map(|(dir, _)| dir)),
         None => abandoned(s).map(|(dir, _)| dir),
     }
 }
