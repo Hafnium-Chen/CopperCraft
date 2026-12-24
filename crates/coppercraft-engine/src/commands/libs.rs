@@ -135,6 +135,16 @@ pub(super) fn pin_of(s: &Session, name: &str) -> Result<LibraryPin> {
     })
 }
 
+/// The git library `name` of the project and its checkout, up to date with its repository, whose
+/// address the user agreed to: before, or with `approve`.
+fn fetched(s: &Session, name: &str, approve: &str) -> Result<(LibraryPin, PathBuf)> {
+    let pin = pin_of(s, name)?;
+    check_pin(&pin)?;
+    super::contribute::agreed(s, &pin, Some(approve), "run this again")?;
+    let dir = ensure_checkout(&s.cache, &pin.name, &pin.url)?;
+    Ok((pin, dir))
+}
+
 /// Validate a library file path before reading, writing or staging it. Missing files can be
 /// created or committed as deletions, but a directory or symlink cannot stand in for a library.
 fn check_local_file(dir: &Path, path: &Path) -> Result<()> {
@@ -352,10 +362,7 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
         #[derive(Deserialize)]
         struct A { name: String, #[serde(default)] rev: Option<String>, #[serde(default)] apply: bool, #[serde(default)] use_library: bool, #[serde(default)] approve_address: String }
         let a: A = params("library.update", v)?;
-        let pin = pin_of(s, &a.name)?;
-        check_pin(&pin)?;
-        super::contribute::agreed(s, &pin, Some(&a.approve_address), "run this again")?;
-        let dir = ensure_checkout(&s.cache, &pin.name, &pin.url)?;
+        let (pin, dir) = fetched(s, &a.name, &a.approve_address)?;
         let target = resolve(&dir, a.rev.as_deref())?;
         if target == pin.rev {
             return Ok(json!({"name": pin.name, "rev": pin.rev, "up_to_date": true}));
@@ -436,10 +443,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         #[derive(Deserialize)]
         struct A { name: String, #[serde(default)] message: Option<String>, #[serde(default)] branch: Option<String>, #[serde(default)] approve_address: String }
         let a: A = params("library.commit", v)?;
-        let pin = pin_of(s, &a.name)?;
-        check_pin(&pin)?;
-        super::contribute::agreed(s, &pin, Some(&a.approve_address), "run this again")?;
-        let dir = ensure_checkout(&s.cache, &pin.name, &pin.url)?;
+        let (pin, dir) = fetched(s, &a.name, &a.approve_address)?;
         let files = changed_library_paths(&dir, &pin)?;
         if files.is_empty() {
             return Err(refuse(format!("library {} has no changes to commit; make a part into it or edit and save one first", pin.name)));
