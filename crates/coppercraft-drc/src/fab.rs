@@ -47,13 +47,13 @@ impl Ctx<'_> {
     /// Copper that only meets the edge is outside it: Altium pours right up to a keepout. A
     /// keepout on a net (Altium files have them) lets that net's own copper in, and the bare holes of its pads.
     fn keepouts(&mut self, board: &Board) {
-        let mut zones: Vec<(Vec<usize>, Geo, ItemRef, Option<String>, Option<&str>)> = vec![];
+        let mut zones: Vec<Zone> = vec![];
         let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
             let pcb::Kind::Region { layer, polygon, kind: RegionKind::KeepOut } = &item.kind else { return };
             let layers = if *layer == Layer::KeepOut { (0..cx.copper.count()).collect() } else { cx.copper.targets(*layer, xf.mirror()) };
             let ring: Vec<Point> = polygon.outline.iter().map(|p| xf.p(*p)).collect();
             let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-            zones.push((layers, Geo::polygon(vec![inset(&ring)]), key, comp.map(|c| c.designator.clone()), item.net.and_then(|n| board.net_name(n))));
+            zones.push(Zone { layers, geo: Geo::polygon(vec![inset(&ring)]), key, part: comp.map(|c| c.designator.clone()), net: item.net.and_then(|n| board.net_name(n)) });
         };
         for item in &board.items {
             add(self, item, Place::FREE, None);
@@ -64,10 +64,10 @@ impl Ctx<'_> {
             }
         }
         let mut seen: HashSet<(ItemRef, ItemRef)> = HashSet::new();
-        for (layers, geo, key, designator, net) in &zones {
+        for Zone { layers, geo, key, part, net } in &zones {
             for o in self.objs.iter().filter(|o| layers.contains(&o.layer)) {
                 // A footprint's own keepout does not apply to its own copper.
-                let own = matches!((&o.key, designator), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
+                let own = matches!((&o.key, part), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
                 if own || net.is_some() && *net == self.infos[o.info].net.as_deref() || !o.geo.bbox.intersects(&geo.bbox) {
                     continue;
                 }
@@ -183,6 +183,15 @@ fn courtyard(c: &Component) -> Option<Vec<Point>> {
     }
     let r = r.inflate(-1000);
     Some([r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].into_iter().map(|p| c.placement.apply(p)).collect())
+}
+
+/// A keepout: the copper layers it covers, the footprint it belongs to and the net it is on.
+struct Zone<'a> {
+    layers: Vec<usize>,
+    geo: Geo,
+    key: ItemRef,
+    part: Option<String>,
+    net: Option<&'a str>,
 }
 
 /// `ring` with every edge moved in by the 1 um that still counts as meeting it.
