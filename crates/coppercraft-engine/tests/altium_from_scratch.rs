@@ -185,3 +185,30 @@ fn usb_led_board_goes_to_altium_and_back() {
         assert!(ids.contains(c.unique_id.trim_start_matches('\\')), "{} has no schematic part", c.designator);
     }
 }
+
+/// Pads that no solder mask rule covers open in Altium as in our Gerbers: the file gets a rule.
+#[test]
+fn a_board_without_a_mask_rule_gets_one_in_altium() {
+    use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
+    use coppercraft_model::pcb::RuleKind;
+    for ruled in [true, false] {
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", json!({"name": "M"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
+        s.run("pcb.place.pad", json!({"board": 0, "at": ["5mm", "5mm"], "size": ["1mm", "1mm"]})).unwrap();
+        if !ruled {
+            s.project.boards[0].rules.retain(|r| r.kind() != RuleKind::SolderMaskExpansion);
+        }
+        let dir = temp("altium-mask-rule");
+        let r = s.run("export.altium", json!({"dir": dir})).unwrap();
+        assert_eq!(r["warnings"].to_string().contains("SolderMaskDefault"), !ruled, "{r}");
+        let prj = r["files"].as_array().unwrap().iter().filter_map(Value::as_str).find(|f| f.ends_with(".PrjPcb")).unwrap();
+        let mut back = coppercraft_engine::session();
+        back.run("project.import_altium", json!({"path": dir.join(prj)})).unwrap();
+        let b = &back.project.boards[0];
+        let pad = b.items.iter().find(|i| matches!(i.kind, Kind::Pad(_))).unwrap();
+        assert_eq!(Expansions::of(b).of_item(pad, None).mask, Some(MASK_GROWTH));
+        assert_eq!(b.rules.iter().filter(|r| r.kind() == RuleKind::SolderMaskExpansion && r.enabled()).count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
