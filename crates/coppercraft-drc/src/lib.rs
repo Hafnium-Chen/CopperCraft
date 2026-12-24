@@ -8,6 +8,7 @@ mod connect;
 mod fab;
 mod geom;
 mod hispeed;
+mod holes;
 mod length;
 mod material;
 mod mfg;
@@ -779,6 +780,7 @@ impl<'a> Ctx<'a> {
         for layer in 0..self.copper.count() {
             let mut idx: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].layer == layer).collect();
             idx.sort_by_key(|&i| self.objs[i].geo.bbox.min.x);
+            let opened = self.opened(&idx);
             for (a, &i) in idx.iter().enumerate() {
                 let bi = self.objs[i].geo.bbox;
                 for &j in &idx[a + 1..] {
@@ -816,14 +818,9 @@ impl<'a> Ctx<'a> {
                         }
                         (Kind::Short, format!("{}: {{a}} and {{b}} on different nets touch", label(r, "")))
                     } else {
-                        // Altium lets copper come up to a bare hole of its own net, and an area run over it. The
-                        // drill must not cut a track, nor part an area.
-                        let whole = || {
-                            let (hole, copper, of) = if oi.net.is_none() { (oi, oj, ib) } else { (oj, oi, ia) };
-                            d + SLACK >= 0.0 || !matches!(of.kind, ObjectKind::Track | ObjectKind::Arc) && !copper.geo.parted_by(&hole.geo)
-                        };
-                        // No clearance rule asks for more than `margin`.
-                        if d + SLACK >= margin as f64 || ia.net.is_some() && ia.net == ib.net && whole() {
+                        // No clearance rule asks for more than `margin`. Copper may come up to a bare hole
+                        // of its own net, and an area run over it, where the drill does not open the net.
+                        if d + SLACK >= margin as f64 || ia.net.is_some() && ia.net == ib.net && !opened.contains(&(i.min(j), i.max(j))) {
                             continue;
                         }
                         let Some((r, gap)) = clearances.between(ia, ib) else { continue };

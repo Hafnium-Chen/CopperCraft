@@ -50,7 +50,7 @@ fn by_body(rule: &Rule) -> bool {
 /// those alone, and by the leads that come out under a through-hole part with no body: what
 /// `found` says of their courtyards is dropped. A part with neither a body nor any height takes
 /// no room there: Altium's own check of finished boards accepts such parts (a fiducial, a net
-/// tie) under others. One warning lists them. `bodies` only find the pairs that may clash;
+/// tie) under others. One warning lists those that come that close to another part. `bodies` only find the pairs that may clash;
 /// `closest` measures them.
 pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, found: &mut Vec<Violation>) {
     let mut rules = effective_rules(board);
@@ -70,10 +70,16 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, fou
         let info = |i: usize| Info::part(board, &board.components[i]);
         parts.contains(&a) && parts.contains(&b) && applicable(&rules, &RuleKind::ComponentClearance, &info(a), Some(&info(b))).is_some_and(by_body)
     };
+    // Parts of the pairs that the bodies decide.
+    let mut decided: HashSet<usize> = HashSet::new();
     found.retain(|v| {
         let [ItemRef::Part { designator: a, .. }, ItemRef::Part { designator: b, .. }] = &v.items[..] else { return true };
         let (Some(a), Some(b)) = (named_so.get(a.as_str()), named_so.get(b.as_str())) else { return true };
-        v.kind != Kind::ComponentClearance || !a.iter().all(|&a| b.iter().all(|&b| a == b || judged(a, b)))
+        let keep = v.kind != Kind::ComponentClearance || !a.iter().all(|&a| b.iter().all(|&b| a == b || judged(a, b)));
+        if !keep {
+            decided.extend(a.iter().chain(b));
+        }
+        keep
     });
     let mut out = vec![];
     let named = |v: &Violation, kind: Kind, d: &str| v.kind == kind && v.items.iter().any(|i| matches!(i, ItemRef::Part { designator, .. } if designator == d && alone(d)));
@@ -113,7 +119,7 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, fou
                 continue;
             }
             let unused = if own { BodyKind::MadeUp } else { BodyKind::Box };
-            if [a, b].iter().any(|s| s.kind == unused || (s.kind == BodyKind::Box && s.z.0 == s.z.1)) {
+            if [a, b].iter().any(|s| s.kind == unused) {
                 continue;
             }
             // No vertical gap means Altium's "Infinite": parts are never apart in height.
@@ -131,6 +137,10 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, fou
             if d > reach {
                 continue;
             }
+            if [a, b].iter().any(|s| s.kind == BodyKind::Box && s.z.0 == s.z.1) {
+                decided.extend([a.component, b.component]);
+                continue;
+            }
             seen.insert((sa, sb));
             let Some(d) = closest(sa, sb, reach, (vgap as f64 - SLACK).max(0.0)) else { continue };
             clash.insert((a.component, b.component));
@@ -142,7 +152,7 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, fou
         }
     }
     if !off {
-        out.extend(unjudged(board, &rules, bodies));
+        out.extend(unjudged(board, &decided, bodies));
     }
     let ring = outline_ring(board);
     if ring.len() >= 3 {
@@ -179,9 +189,9 @@ fn near(geos: &[Geo], gap: Coord) -> Vec<(usize, usize)> {
     pairs
 }
 
-/// One warning for the parts under a rule that tests 3D bodies that it cannot judge: those with
-/// no body and no height, and those whose body is somewhere else on the board.
-fn unjudged(board: &Board, rules: &[Rule], bodies: &[BodyShape]) -> Option<Violation> {
+/// One warning for the parts of the pairs `decided` by 3D bodies that cannot be judged that way:
+/// those with no body and no height, and those whose body is somewhere else on the board.
+fn unjudged(board: &Board, decided: &HashSet<usize>, bodies: &[BodyShape]) -> Option<Violation> {
     // The box round what is tested of each part, and whether that has any height.
     let mut of: HashMap<usize, (Rect, bool)> = HashMap::new();
     for b in bodies.iter().filter(|b| matches!(b.kind, BodyKind::Body | BodyKind::Box)) {
@@ -190,14 +200,11 @@ fn unjudged(board: &Board, rules: &[Rule], bodies: &[BodyShape]) -> Option<Viola
         *tall |= b.z.0 != b.z.1;
     }
     let (mut flat, mut away) = (vec![], vec![]);
-    for (i, c) in board.components.iter().enumerate() {
+    for (i, c) in board.components.iter().enumerate().filter(|(i, _)| decided.contains(i)) {
         let Some((r, tall)) = of.get(&i) else { continue };
         let away_from = |yard: Vec<Point>| !yard.into_iter().collect::<Rect>().intersects(r);
         let list = if !tall { &mut flat } else if courtyard(c).is_some_and(away_from) { &mut away } else { continue };
-        let info = Info::part(board, c);
-        if applicable(rules, &RuleKind::ComponentClearance, &info, Some(&info)).is_some_and(|r| by_body(r) && r.length("GAP").is_none_or(|l| l.0 >= 0)) {
-            list.push(&**c);
-        }
+        list.push(&**c);
     }
     let all: Vec<&Component> = flat.iter().chain(&away).copied().collect();
     let names = |l: &[&Component]| {

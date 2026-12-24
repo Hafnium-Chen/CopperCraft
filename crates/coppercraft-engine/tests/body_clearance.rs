@@ -86,11 +86,17 @@ fn body(mut c: Component, x: f64) -> Component {
 }
 
 /// What pcb.drc says of these parts under a rule that tests 3D bodies, or one that does not.
-fn said(mut s: Session, parts: Vec<Component>, by_body: bool) -> Vec<(String, String, String)> {
+fn said(s: Session, parts: Vec<Component>, by_body: bool) -> Vec<(String, String, String)> {
+    said_in(s, parts, by_body, "All")
+}
+
+/// [`said`], with the rule for the parts of one scope against all others.
+fn said_in(mut s: Session, parts: Vec<Component>, by_body: bool, scope: &str) -> Vec<(String, String, String)> {
     let mut rule = Rule::new(RuleKind::ComponentClearance, "Bodies", 1);
     rule.set("GAP", "0.01mm");
     rule.set("VERTICALGAP", "10mil");
     rule.set("COLLISIONCHECKMODE", if by_body { "3" } else { "0" });
+    rule.set("SCOPE1EXPRESSION", scope);
     let b = &mut s.project.boards[0];
     b.rules = vec![rule];
     b.components = parts.into_iter().map(Into::into).collect();
@@ -141,4 +147,18 @@ fn parts_that_cannot_be_judged_by_their_bodies_get_one_warning() {
     // Courtyards judge every part of another rule.
     let found = run(false);
     assert!(found.len() == 6 && found.iter().all(|v| v.0 == "component_clearance"), "{found:?}");
+}
+
+#[test]
+fn a_part_that_cannot_be_judged_is_named_whichever_side_of_the_rule_it_is_on() {
+    let run = |x| {
+        let mut s = board();
+        let pad = [(0.0, 0.0)];
+        let parts = vec![body(part(&mut s, "U1", 25.0, &pad, false), 0.0), height(part(&mut s, "U2", x, &pad, false), "0mil")];
+        said_in(s, parts, true, "InComponent('U1')")
+    };
+    let found = run(25.2);
+    assert!(found.len() == 1 && found[0].0 == "unchecked_part" && found[0].2.contains("U2") && !found[0].2.contains("U1"), "{found:?}");
+    // Nothing near it went unchecked.
+    assert!(run(35.0).is_empty(), "{:?}", run(35.0));
 }
