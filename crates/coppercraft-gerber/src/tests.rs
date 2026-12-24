@@ -236,6 +236,25 @@ fn bottom_component_is_mirrored_onto_bottom_copper() {
     assert!(!ts.ev.iter().any(|e| matches!(e, Ev::Draw { from, .. } if from.0 > 15_000_000)));
 }
 
+/// Altium lets a footprint have pads on the paste, mask, overlay and mechanical layers: windows
+/// and marks drawn as pads. Each is its own shape on its own layer, with no expansion.
+#[test]
+fn pads_on_paste_mask_and_drawing_layers_are_plotted() {
+    let marks = |x: f64| [Layer::TopPaste, Layer::TopSolder, Layer::TopOverlay, Layer::Mechanical(3)].map(|l| pad("0", pt(mm(x), 0), l, PadShape::Rect, pt(mm(0.6), mm(0.4)), None)).to_vec();
+    let place = |x: f64, mirror| Placement { at: pt(mm(x), mm(5.0)), rotation: 0.0, mirror };
+    let mut b = Board { name: "demo".into(), ..Default::default() };
+    b.components = vec![comp("U1", place(10.0, false), marks(0.0)).into(), comp("U2", place(20.0, true), marks(1.0)).into()];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    for (file, x) in [("F_Paste", 10.0), ("F_Mask", 10.0), ("F_Silkscreen", 10.0), ("B_Paste", 19.0), ("B_Mask", 19.0), ("B_Silkscreen", 19.0)] {
+        let g = parse(&f[&format!("demo-{file}.gbr")]);
+        let mut at: Vec<_> = g.ev.iter().filter_map(|e| if let Ev::Flash { ap, x, y } = e { Some((g.defs[ap].as_str(), *x, *y)) } else { None }).collect();
+        at.dedup(); // the mask opening is cut from the silk it covers
+        assert_eq!(at, [("R,0.600000X0.400000", mm(x), mm(5.0))], "{file}");
+    }
+    assert_eq!(parse(&f["demo-Mechanical_3.gbr"]).ev.len(), 2);
+    assert!(parse(&f["demo-F_Cu.gbr"]).ev.is_empty(), "no copper");
+}
+
 #[test]
 fn mask_paste_and_silk() {
     let f = files();

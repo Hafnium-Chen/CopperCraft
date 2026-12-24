@@ -391,6 +391,13 @@ impl Ctx<'_> {
     fn pad(&mut self, pad: &Pad, xf: Place) {
         let at = xf.p(pad.at);
         let angle = xf.angle(pad.angle);
+        // A pad on a paste, mask, overlay or mechanical layer is a shape drawn there, as it is.
+        if !matches!(pad.layer, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer) {
+            for prim in pad_prims(at, angle, pad.shape, pad.size, 0) {
+                self.put(pad.layer, xf, prim);
+            }
+            return;
+        }
         // A non-plated hole with no pad bigger than the hole has no copper, only a mask opening.
         let bare = pad.hole.as_ref().filter(|h| !h.plated && covers(h, pad.size));
         let func = match (&pad.hole, &self.comp) {

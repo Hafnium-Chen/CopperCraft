@@ -202,6 +202,11 @@ impl Flat {
                     if let Some(h) = &p.hole {
                         holes.push((hole(p.at, p.angle, h), h.plated));
                     }
+                    match p.layer {
+                        Layer::TopSolder => contours(k, false, 0, &mut open[0]),
+                        Layer::BottomSolder => contours(k, true, 0, &mut open[1]),
+                        _ => {}
+                    }
                     let sides: &[usize] = match p.layer {
                         Layer::MultiLayer => &[0, 1],
                         l => match side_of(l) {

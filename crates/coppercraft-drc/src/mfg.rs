@@ -101,11 +101,17 @@ impl Ctx<'_> {
             let side = |top: bool| usize::from(top == xf.mirror());
             let (layer, geos, group) = match &item.kind {
                 pcb::Kind::Pad(p) => {
+                    let drawn = match p.layer {
+                        Layer::TopSolder => Some(side(true)),
+                        Layer::BottomSolder => Some(side(false)),
+                        _ => None,
+                    };
                     let sides: Vec<usize> = match p.layer {
                         Layer::MultiLayer => vec![0, 1],
-                        l => cx.copper.targets(l, xf.mirror()).into_iter().filter_map(|q| cx.copper.side(q)).collect(),
+                        l => cx.copper.targets(l, xf.mirror()).into_iter().filter_map(|q| cx.copper.side(q)).chain(drawn).collect(),
                     };
-                    let e = expansions.of_pad(item, comp).mask.unwrap_or(MASK_EXPANSION);
+                    // A pad on the mask layer is the opening itself.
+                    let e = if drawn.is_some() { 0 } else { expansions.of_pad(item, comp).mask.unwrap_or(MASK_EXPANSION) };
                     let size = p.size + pt(2 * e, 2 * e);
                     let Some(g) = pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, size) else { return };
                     let info = cx.info(item, comp);
@@ -446,6 +452,15 @@ mod tests {
         b.items.push(item(3, None, pcb::Kind::Region { layer: Layer::TopSolder, polygon: opening, kind: RegionKind::Copper }).into());
         b.items.push(silk(4, pt(mm(3.0), mm(1.0)), pt(mm(7.0), mm(1.0))).into());
         assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
+        // So is a pad on that layer; one on the paste layer opens no mask.
+        for (layer, found) in [(Layer::TopSolder, 1), (Layer::TopPaste, 0)] {
+            let mut window = pad("0", pt(mm(5.0), mm(1.0)), mm(1.0), None);
+            if let pcb::Kind::Pad(p) = &mut window.kind {
+                p.layer = layer;
+            }
+            b.items[0] = window.into();
+            assert_eq!(kinds(&b).len(), found, "{layer:?}");
+        }
     }
 
     #[test]
