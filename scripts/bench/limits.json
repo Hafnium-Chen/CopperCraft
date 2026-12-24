@@ -21,7 +21,7 @@
   "Board: click, 95% of frames under": {
    "floor": 6,
    "budget": 16.7,
-   "known": 63
+   "known": 40
   },
   "Board: click, longest": {
    "floor": 10,
@@ -48,7 +48,7 @@
   "Sheet: click, 95% of frames under": {
    "floor": 3,
    "budget": 16.7,
-   "known": 24
+   "known": 17
   },
   "Sheet: click, longest": {
    "floor": 10,

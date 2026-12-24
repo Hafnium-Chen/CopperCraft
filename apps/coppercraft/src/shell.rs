@@ -464,7 +464,7 @@ impl Shell {
         self.sheet_cache = Default::default();
         self.board_cache = Default::default();
         self.board_pick_cache = Default::default();
-        self.cross.netlist = None;
+        (self.cross.netlist, self.cross.drawn) = (None, None);
         // These are kept by edit count, which another project may have too.
         self.forget_variant_rows();
         self.pn.forget();
