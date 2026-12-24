@@ -127,6 +127,19 @@ fn flat() -> Project {
     project(vec![a, b])
 }
 
+/// The same, with every name on the second sheet in small letters.
+fn spelled() -> Project {
+    let mut p = flat();
+    for i in &mut p.sheets[1].items {
+        match &mut i.kind {
+            Kind::Port(x) => x.name = x.name.to_lowercase(),
+            Kind::NetLabel(l) => l.text = l.text.to_lowercase(),
+            _ => {}
+        }
+    }
+    p
+}
+
 /// Two children that both have a port SIG and a label LOC, each a net of its own.
 fn children() -> Project {
     let mut top = Draw::new(1, "Top");
@@ -152,6 +165,7 @@ fn kicad_reads_the_same_netlist() {
     let designs = [
         ("flat", flat()),
         ("flat-scope", scoped(flat(), "Flat")),
+        ("spelled", spelled()),
         ("children", children()),
         ("children-global", scoped(children(), "Global")),
     ];
