@@ -68,6 +68,9 @@ pub struct Body3d {
     pub pieces: Vec<(Rgb, Mesh)>,
 }
 
+/// [`Source::Generated`] from the outlines of the bodies the part holds.
+const OUTLINES: &str = "body outline";
+
 pub(crate) const PLASTIC: Rgb = Rgb(38, 38, 42);
 const CERAMIC: Rgb = Rgb(196, 168, 122);
 const RESISTOR: Rgb = Rgb(30, 30, 32);
@@ -142,7 +145,7 @@ pub fn default_height(c: &Component) -> f64 {
 }
 
 /// `"1.2mm"`, `"1.2"` (mm) or `"50mil"` in millimetres.
-fn length_mm(s: &str) -> Option<f64> {
+pub(crate) fn length_mm(s: &str) -> Option<f64> {
     let s = s.trim().to_ascii_lowercase();
     if let Some(v) = s.strip_suffix("mil") {
         return v.trim().parse::<f64>().ok().map(|v| v * 0.0254);
@@ -192,7 +195,7 @@ fn pads(c: &Component) -> Vec<&pcb::Pad> {
     }).collect()
 }
 
-fn pad_box(p: &pcb::Pad) -> Rect {
+pub(crate) fn pad_box(p: &pcb::Pad) -> Rect {
     coppercraft_render::pad_outline(p.at, p.angle, p.shape, p.size).into_iter().collect()
 }
 
@@ -228,6 +231,14 @@ struct Local {
 }
 
 impl Local {
+    /// The pieces in board space.
+    fn on_board(self, frame: &Frame) -> Vec<(Rgb, Mesh)> {
+        self.pieces.into_iter().map(|(col, b)| {
+            let mut out = Builder::default();
+            out.append(&b.mesh, |p| frame.p(p), |n| frame.n(n), frame.flips());
+            (col, out.mesh)
+        }).collect()
+    }
     fn piece(&mut self, col: Rgb) -> &mut Builder {
         if let Some(i) = self.pieces.iter().position(|(c, _)| *c == col) {
             return &mut self.pieces[i].1;
@@ -268,6 +279,17 @@ impl Local {
     }
 }
 
+/// The outlines of `bodies`, each from its standoff up to its height (`h` where it has none).
+fn extrude<'b>(l: &mut Local, bodies: impl IntoIterator<Item = &'b pcb::Body>, h: f64) {
+    for b in bodies.into_iter().filter(|b| b.outline.len() > 2) {
+        let mut cs = vec![];
+        geo::polygon(&b.outline, &[], &mut cs);
+        let colour = coppercraft_model::param(&b.params, "BODYCOLOR3D").and_then(altium_colour).unwrap_or(PLASTIC);
+        let top = if b.height > 0 { mm(b.height) } else { h };
+        l.piece(colour).prism(&geo::union(&cs), mm(b.standoff), top.max(mm(b.standoff) + 0.05));
+    }
+}
+
 /// The generated body of a component in its footprint frame, mm, z up from the board face.
 /// `through` is the board's thickness, face to face: through-hole leads come out 1.2 mm past
 /// the far face.
@@ -276,16 +298,9 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
     let ps = pads(c);
     let name = c.footprint.name.to_ascii_uppercase();
     // Footprint body outlines (Altium 3D bodies without a model).
-    let outlines: Vec<&pcb::Body> = c.footprint.bodies.iter().filter(|b| b.outline.len() > 2).collect();
-    if !outlines.is_empty() {
-        for b in outlines {
-            let mut cs = vec![];
-            geo::polygon(&b.outline, &[], &mut cs);
-            let colour = coppercraft_model::param(&b.params, "BODYCOLOR3D").and_then(altium_colour).unwrap_or(PLASTIC);
-            let top = if b.height > 0 { mm(b.height) } else { h };
-            l.piece(colour).prism(&geo::union(&cs), mm(b.standoff), top.max(mm(b.standoff) + 0.05));
-        }
-        return (l, "body outline");
+    if c.footprint.bodies.iter().any(|b| b.outline.len() > 2) {
+        extrude(&mut l, &c.footprint.bodies, h);
+        return (l, OUTLINES);
     }
     let smd: Vec<&&pcb::Pad> = ps.iter().filter(|p| p.hole.is_none()).collect();
     let has = |s: &str| name.contains(s);
@@ -664,14 +679,17 @@ fn scaled(m: &Mesh, [x, y, z]: [f64; 3]) -> Mesh {
 /// A component's body in board space (mm): every model it has that can be read, else a body
 /// made from its footprint.
 pub fn body(c: &Component, frame: &Frame, models: &dyn Models) -> Body3d {
-    let placed = placed(c, frame, models);
+    body_of(c, frame, &placed(c, frame, models))
+}
+
+fn body_of(c: &Component, frame: &Frame, placed: &[Placed]) -> Body3d {
     let Some(first) = placed.first() else { return generated(c, frame) };
     let pieces = placed.iter().map(|pl| {
         let mut out = Builder::default();
         out.append(&pl.mesh, |p| pl.xf.p(p), |n| pl.xf.d(n), pl.xf.flips());
         (pl.colour, out.mesh)
     }).collect();
-    Body3d { designator: c.designator.clone(), source: Source::Model(first.model.clone()), height: tallest(&placed), bottom: frame.bottom, pieces }
+    Body3d { designator: c.designator.clone(), source: Source::Model(first.model.clone()), height: tallest(placed), bottom: frame.bottom, pieces }
 }
 
 /// How far the models of a part reach above the board, mm.
@@ -722,12 +740,36 @@ fn default_colour(c: &Component) -> Rgb {
 pub fn generated(c: &Component, frame: &Frame) -> Body3d {
     let h = default_height(c);
     let (local, from) = generate(c, h, frame.through);
-    let pieces = local.pieces.into_iter().map(|(col, b)| {
-        let mut out = Builder::default();
-        out.append(&b.mesh, |p| frame.p(p), |n| frame.n(n), frame.flips());
-        (col, out.mesh)
-    }).collect();
+    let pieces = local.on_board(frame);
     Body3d { designator: c.designator.clone(), source: Source::Generated { from }, height: h, bottom: frame.bottom, pieces }
+}
+
+/// Every shape the file gives for a part, and whether each of its bodies has one. The 3D view shows
+/// the models alone; here an extruded body beside a model counts too, and so does the outline
+/// Altium keeps round an embedded model that cannot be read (it holds all of the model).
+pub(crate) fn shapes(c: &Component, frame: &Frame, models: &dyn Models) -> (Vec<Mesh>, bool) {
+    // Each model is asked for once: looking one up reads all of its file.
+    let mut read: Vec<&pcb::Body> = vec![];
+    let placed: Vec<Placed> = models_of(c).into_iter().filter_map(|(r, b)| {
+        let mesh = models.mesh(&r)?;
+        read.extend(b);
+        Some(place(c, frame, r, b, mesh))
+    }).collect();
+    let body = body_of(c, frame, &placed);
+    let mut pieces = body.pieces;
+    let own = &c.footprint.bodies;
+    let all = match body.source {
+        Source::Model(_) => {
+            let (rest, none): (Vec<_>, Vec<_>) = own.iter().filter(|b| !read.iter().any(|r| std::ptr::eq(*r, *b))).partition(|b| b.file.is_empty() && b.outline.len() > 2);
+            let mut l = Local { pieces: vec![] };
+            extrude(&mut l, rest, default_height(c));
+            pieces.extend(l.on_board(frame));
+            none.is_empty()
+        }
+        Source::Generated { from: OUTLINES } => own.iter().all(|b| b.outline.len() > 2),
+        _ => false,
+    };
+    (pieces.into_iter().map(|(_, m)| m).collect(), all && !own.is_empty())
 }
 
 /// A rigid map: rotation (and mirror) by its columns, then a move.

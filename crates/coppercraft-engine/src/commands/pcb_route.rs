@@ -578,7 +578,7 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         *b = work;
         let pours = repour_crossed(b, area, refill)?;
         let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
-        let (lp, ln) = (coppercraft_route::net_length(b, r.pair.pos), coppercraft_route::net_length(b, r.pair.neg));
+        let (lp, ln) = (coppercraft_drc::net_length(b, r.pair.pos), coppercraft_drc::net_length(b, r.pair.neg));
         let mismatch = (lp - ln).abs();
         Ok(json!({
             "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
@@ -673,7 +673,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         };
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (net names are case sensitive; update the PCB from the schematic)")));
-        let len = |n: pcb::NetId| coppercraft_route::net_length(b, n);
+        let len = |n: pcb::NetId| coppercraft_drc::net_length(b, n);
         let side = match a.side.as_deref() {
             None => None,
             Some("left") => Some(1),
@@ -722,7 +722,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                 done.push(apply_tuned(s, a.board, &t)?);
             }
             let b = &s.project.boards[a.board];
-            let m = (coppercraft_route::net_length(b, pr.pos) - coppercraft_route::net_length(b, pr.neg)).abs();
+            let m = (coppercraft_drc::net_length(b, pr.pos) - coppercraft_drc::net_length(b, pr.neg)).abs();
             let tol = coppercraft_route::pair_rules(b, &pr, None).tolerance;
             return Ok(json!({"tuned": done, "pair": {"pair": pr.name, "mismatch": m, "tolerance": tol, "matched": tol.map(|t| m <= t)}}));
         }
@@ -770,7 +770,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         }
         let b = &s.project.boards[a.board];
         let matched = pair.map(|pr| {
-            let m = (coppercraft_route::net_length(b, pr.pos) - coppercraft_route::net_length(b, pr.neg)).abs();
+            let m = (coppercraft_drc::net_length(b, pr.pos) - coppercraft_drc::net_length(b, pr.neg)).abs();
             let tol = coppercraft_route::pair_rules(b, &pr, None).tolerance;
             json!({"pair": pr.name, "mismatch": m, "tolerance": tol, "matched": tol.map(|t| m <= t)})
         });

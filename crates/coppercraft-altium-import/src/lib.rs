@@ -21,6 +21,7 @@ pub mod writeback;
 mod prj;
 mod sch;
 mod top;
+mod variants;
 
 pub use pcb::board;
 pub use sch::sheet;
@@ -37,6 +38,8 @@ pub enum Error {
     Empty(String),
     #[error("sheet {0} was imported by an older CopperCraft, and writing it back would lose pictures and dates from the Altium file; import it again first (nothing was written)")]
     Reimport(String),
+    #[error("{0} was imported by an older CopperCraft, and the Altium project has more than one document called {1}, so which one it came from is not known; import the project again first (nothing was written)")]
+    ReimportNames(String, String),
     #[error("board {0} was imported by an older CopperCraft, and writing it back could move bottom-side courtyards between Mechanical 15 and 16 in the Altium file; import it again first (nothing was written)")]
     ReimportBoard(String),
     #[error("board {0} was imported by an older CopperCraft, which read its slotted holes that run across their pads a quarter turn out, and writing it back would turn those pads in the Altium file; import it again first (nothing was written)")]
@@ -64,6 +67,57 @@ pub(crate) fn origin(file: &str, stream: &str, index: usize) -> Option<Origin> {
 
 pub(crate) fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The file name in `file`, which may have folders before it ([`document_names`]).
+pub(crate) fn base_name(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
+}
+
+/// What each of `docs` is called in the project: its file name, or for a second one of the same
+/// name its path from `dir`, so each keeps to its own file. One in `dir` itself has no other name,
+/// so it is never the second.
+pub(crate) fn document_names(dir: &Path, docs: &[PathBuf]) -> Vec<String> {
+    let beside = |d: &Path| d.parent() == Some(dir);
+    let mut taken: std::collections::BTreeSet<String> = docs.iter().filter(|d| beside(d)).map(|d| file_name(d).to_lowercase()).collect();
+    docs.iter()
+        .map(|d| {
+            let name = file_name(d);
+            if beside(d) || taken.insert(name.to_lowercase()) { name } else { d.strip_prefix(dir).unwrap_or(d).to_string_lossy().replace('\\', "/") }
+        })
+        .collect()
+}
+
+/// Why a sheet imported as revision `was` cannot be compared with `fresh`, an import of the same
+/// files made now, or None when it was read the same. Each revision has its own condition: what
+/// it reads differently in this project from the one before it.
+pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
+    read_otherwise(was, sch::IMPORT_REV, |rev| match rev {
+        sch::NAMES_REV => shared_name(fresh),
+        _ => Some(OTHERWISE.into()),
+    })
+}
+
+/// [`sheet_read_otherwise`] for a board.
+pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
+    read_otherwise(was, pcb::BOARD_REV, |rev| match rev {
+        pcb::NAMES_REV => shared_name(fresh),
+        _ => Some(OTHERWISE.into()),
+    })
+}
+
+const OTHERWISE: &str = "this design was imported by another version of CopperCraft, which read the files differently";
+
+/// The first of the revisions after `was` that changed something, by `change`.
+fn read_otherwise(was: u32, newest: u32, change: impl Fn(u32) -> Option<String>) -> Option<String> {
+    if was > newest { Some(OTHERWISE.into()) } else { (was + 1..=newest).find_map(change) }
+}
+
+/// Documents of one name were not told apart before `NAMES_REV`.
+fn shared_name(fresh: &Project) -> Option<String> {
+    let mut files = fresh.sheets.iter().map(|s| &s.file).chain(fresh.boards.iter().map(|b| &b.file));
+    let name = base_name(files.find(|f| f.contains('/'))?);
+    Some(format!("this design was imported by an older CopperCraft, and the Altium project has more than one document called {name}, so which one a sheet or board here came from is not known; import it again"))
 }
 
 fn ext(p: &Path) -> String {
@@ -135,8 +189,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let mut spent = [std::time::Duration::ZERO; 4];
     let mut special = vec![];
     let mut symbols = std::collections::HashMap::new();
-    for d in docs {
-        let name = file_name(&d);
+    let names = document_names(path.parent().unwrap_or(Path::new("")), &docs);
+    for (d, name) in docs.into_iter().zip(names) {
         let read_err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
         let t = std::time::Instant::now();
         if ext(&d) == "schdoc" {

@@ -7,13 +7,19 @@ use coppercraft_model::pcb::{Board, Component};
 use coppercraft_model::sch::{Component as Part, Kind, Symbol};
 use coppercraft_model::{Id, Project};
 
-/// What the sheets written so far called their parts and sheet symbols.
+/// What the sheets written so far called their parts and sheet symbols, and what the next one needs
+/// from the others.
 #[derive(Default)]
 pub(super) struct Links {
     /// Designator to unique id, which the units of one part share.
     pub parts: BTreeMap<String, String>,
     /// The unique id and library reference (empty for a sheet symbol) each item was written with.
     pub items: BTreeMap<Id, (String, String)>,
+    /// The harness types the ports and sheet entries of the sheet being written carry, by item and
+    /// entry.
+    pub carried: BTreeMap<(usize, usize), String>,
+    /// Unique ids that are in use on the sheet being written.
+    pub ids: BTreeSet<String>,
     /// The drawing of each unit on the sheets, by [`unit_key`] and unit. Altium keeps every unit's
     /// pins under each placed one.
     units: BTreeMap<(UnitKey, u32), Symbol>,
@@ -31,16 +37,21 @@ fn unit_key(c: &Part, designator: &str) -> UnitKey {
 impl Links {
     pub fn of(project: &Project) -> Links {
         let mut links = Links::default();
+        links.draw_units(project);
+        links
+    }
+
+    /// Learn the drawing of every unit on the sheets.
+    pub fn draw_units(&mut self, project: &Project) {
         for it in project.sheets.iter().flat_map(|s| &s.items) {
             let Kind::Component(c) = &it.kind else { continue };
             if c.part_count > 1 {
-                links.units.entry((unit_key(c, &c.designator), c.part.max(1))).or_insert_with(|| c.symbol.clone());
+                self.units.entry((unit_key(c, &c.designator), c.part.max(1))).or_insert_with(|| c.symbol.clone());
                 if !c.lib_ref.is_empty() {
-                    links.units.entry((unit_key(c, ""), c.part.max(1))).or_insert_with(|| c.symbol.clone());
+                    self.units.entry((unit_key(c, ""), c.part.max(1))).or_insert_with(|| c.symbol.clone());
                 }
             }
         }
-        links
     }
 
     /// The units of `c` besides the placed one, as drawn elsewhere in the design: by the same part,
@@ -66,7 +77,7 @@ impl Links {
     }
 
     /// The id path and library reference of the part with key `key` (`12/40:3/17`).
-    fn path(&self, key: &str) -> Option<(String, &str)> {
+    pub fn path(&self, key: &str) -> Option<(String, &str)> {
         let step = |s: &str| self.items.get(&Id(s.split(':').next()?.parse().ok()?));
         let steps = key.split('/').map(step).collect::<Option<Vec<_>>>()?;
         Some((steps.iter().map(|(id, _)| format!("\\{id}")).collect(), &steps.last()?.1))
