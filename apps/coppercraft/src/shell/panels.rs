@@ -7,6 +7,7 @@ mod board;
 pub(super) mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
+mod found;
 mod fp_wizard;
 mod impedance;
 mod libfilter;
@@ -19,6 +20,7 @@ mod params;
 mod pcb_panel;
 pub(in crate::shell) mod part_text;
 mod query;
+mod rules_panel;
 mod schprops;
 pub(super) use params::eye;
 pub(super) use project::trust_badge;
@@ -44,7 +46,7 @@ mod view_config;
 use super::{DocKind, Shell, panel_parts, soon};
 use crate::view;
 use coppercraft_engine::Sel;
-use coppercraft_model::geom::{Coord, Point, Rect as GRect};
+use coppercraft_model::geom::{Coord, Rect as GRect};
 use coppercraft_model::pcb;
 use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::json;
@@ -93,13 +95,6 @@ pub enum PcbMode {
     Components,
 }
 
-/// A DRC violation as the panel lists it.
-pub struct Found {
-    kind: String,
-    message: String,
-    at: Point,
-}
-
 #[derive(Default)]
 pub struct State {
     /// What Properties shows of the selection, kept while nothing changes.
@@ -123,8 +118,9 @@ pub struct State {
     /// What the PCB panel or the PCB Filter lit up on a board, besides the highlighted net.
     pub(in crate::shell) lit: Option<(usize, HashSet<view::Owner>)>,
     pub show: Show,
-    /// The last Run DRC here: the board and edit count it checked, and what it found.
-    drc: Option<((usize, u64), Vec<Found>, usize)>,
+    /// What the last design rule check found, whoever ran it, and the panel that lists it.
+    pub(in crate::shell) checked: Option<Rc<found::Checked>>,
+    pub(in crate::shell) rules: rules_panel::RulesPanel,
     explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
@@ -229,7 +225,8 @@ type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_m
 impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
-        (self.nav_cache, self.net_cache, self.bom_table, self.drc, self.lit) = (None, None, None, None, None);
+        (self.nav_cache, self.net_cache, self.bom_table, self.checked, self.lit) = (None, None, None, None, None);
+        self.rules = Default::default();
         self.nav.forget();
         self.pcb = Default::default();
         self.lists.iter_mut().for_each(tables::List::forget);
@@ -392,7 +389,7 @@ impl Shell {
                 p if p.starts_with("sf:") => self.sf_dev(&p[3..]),
                 "drc" => {
                     if let Some(b) = self.pn_board() {
-                        self.pn_run_drc(b);
+                        self.run_drc_then(b, false, |_, _| {});
                     }
                 }
                 p if p.starts_with("cmd:") => self.dispatch(&p[4..]),
@@ -422,6 +419,8 @@ impl Shell {
         let lines = |n: usize, extra: usize, max: f32| Some((((n + extra) as f32) * 20.0 + 48.0).clamp(160.0, max));
         match shown.as_deref()? {
             "view.panel.messages" => lines(self.messages.design_len(), 1, 320.0),
+            // The class list, or it is not worth docking at the bottom.
+            "view.panel.pcb_rules_and_violations" => Some(400.0),
             "view.panel.log" => lines(self.messages.len() - self.messages.design_len(), 1, 320.0),
             "view.panel.storage_manager" | "view.panel.differences" => Some(320.0),
             // Nothing but what it is for, until it is built.

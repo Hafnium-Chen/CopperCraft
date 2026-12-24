@@ -166,7 +166,7 @@ impl Shell {
     }
 
     /// `tab`: open the report. `then` hears whether the check ran.
-    fn run_drc_then(&mut self, board: usize, tab: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
+    pub(super) fn run_drc_then(&mut self, board: usize, tab: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
         let (from, seen) = (self.messages.len(), Seen::of(&self.session));
         self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
             if let Some(v) = &v {
@@ -206,14 +206,18 @@ impl Shell {
 
     fn drc_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
         let marks = drc_markers(v);
+        let words = self.found_words(board);
         let mut per_rule: std::collections::BTreeMap<String, usize> = Default::default();
         for x in v["violations"].as_array().into_iter().flatten() {
             let at = Point { x: x["at"]["x"].as_i64().unwrap_or(0), y: x["at"]["y"].as_i64().unwrap_or(0) };
             let sev = if x["severity"] == "warning" { Sev::Warning } else { Sev::Error };
             let class = rule_class(x["kind"].as_str().unwrap_or("?"));
             *per_rule.entry(class.clone()).or_default() += 1;
-            let m = self.messages.note(sev, Kind::Drc, &class, x["message"].as_str().unwrap_or("").to_string());
+            // In plain words, with what the check wrote in full under it.
+            let full = x["message"].as_str().unwrap_or_default();
+            let m = self.messages.note(sev, Kind::Drc, &class, words.get(full).cloned().unwrap_or_else(|| full.into()));
             m.at = Some((board, at));
+            m.detail = full.into();
             m.source = "Design Rule Check".into();
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
@@ -232,6 +236,17 @@ impl Shell {
         }
         self.drc = Some((board, marks));
         self.messages.set_doc_from(from, &self.board_doc(board));
+    }
+
+    /// A violation was waived: take its marker off the board and its row out of Messages.
+    pub(super) fn drop_finding(&mut self, board: usize, at: Point, message: &str) {
+        if let Some((_, marks)) = self.drc.as_mut().filter(|d| d.0 == board) {
+            marks.iter_mut().filter(|m| m.at == at).for_each(|m| m.messages.retain(|s| s != message));
+            marks.retain(|m| !m.messages.is_empty());
+        }
+        if let Some(i) = self.messages.items.iter().position(|m| m.kind == Kind::Drc && m.at == Some((board, at)) && m.detail == message) {
+            self.messages.items.remove(i);
+        }
     }
 
     /// Reports > Design Rule Check: the check and its report tab, and the HTML report written to

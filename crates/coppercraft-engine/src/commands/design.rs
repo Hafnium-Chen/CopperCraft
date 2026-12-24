@@ -677,16 +677,16 @@ fn cap(found: &mut Vec<Value>, limit: usize) {
 
 /// Every DRC check of `b` (a board of `p`, or its flattened panel), with Altium's Component
 /// Clearance in 3D: the bodies the 3D view shows (STEP models where a part has one) against each
-/// other and the board edge.
-pub(crate) fn drc(p: &coppercraft_model::Project, b: &coppercraft_model::pcb::Board) -> Vec<coppercraft_drc::Violation> {
+/// other and the board edge. What the board's waivers accept is set apart.
+pub(crate) fn drc(p: &coppercraft_model::Project, b: &coppercraft_model::pcb::Board) -> super::drc_waive::Found {
     let mut found = coppercraft_drc::check(b);
     let bodies: Vec<coppercraft_drc::BodyShape> = coppercraft_3d::clearance::slabs(b, &coppercraft_models::StepModels::new(p)).into_iter().map(|x| coppercraft_drc::BodyShape { component: x.component, hull: x.hull, z: x.z }).collect();
     let more = coppercraft_drc::body_clearance(b, &bodies, &found);
     found.extend(more);
-    found
+    super::drc_waive::split(b, found)
 }
 
-cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour).", edits: false, effect: Reads,
+cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour). Violations accepted with pcb.drc.waive are not counted: they are under `waived` with their `reason`, and `lapsed_waivers` lists waivers whose violation is gone or has changed.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -697,11 +697,17 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         let flat = super::pour::flat_for_checks(&s.project, a.board).map_err(Error::Refused)?;
         let b = &flat;
         let found = drc(&s.project, b);
-        let errors = found.iter().filter(|x| x.kind.severity() == "error").count();
-        let mut violations: Vec<Value> = found.iter().map(|x| {
+        let errors = found.open.iter().filter(|x| x.kind.severity() == "error").count();
+        let as_json = |x: &coppercraft_drc::Violation| {
             let mut j = json!(x);
             j["severity"] = json!(x.kind.severity());
             j["objects"] = json!(x.items.iter().map(|r| coppercraft_drc::names::describe(b, r)).collect::<Vec<_>>());
+            j
+        };
+        let mut violations: Vec<Value> = found.open.iter().map(as_json).collect();
+        let waived: Vec<Value> = found.waived.iter().map(|(x, reason)| {
+            let mut j = as_json(x);
+            j["reason"] = json!(reason);
             j
         }).collect();
         // DRC never pours: a pour whose stored input hash no longer matches is one violation,
@@ -722,7 +728,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         let limit = a.limit.unwrap_or_else(|| s.project.boards[a.board].options.as_ref().and_then(|o| o.max_violations).unwrap_or(coppercraft_model::pcb::DEFAULT_MAX_VIOLATIONS));
         cap(&mut violations, limit);
         let shown = violations.len();
-        let mut out = json!({"count": count, "errors": errors, "shown": shown, "capped": shown < count, "kinds": kinds, "violations": violations, "stale_pours": stale, "rules": rules});
+        let mut out = json!({"count": count, "errors": errors, "shown": shown, "capped": shown < count, "kinds": kinds, "violations": violations, "stale_pours": stale, "rules": rules, "waived": waived, "lapsed_waivers": found.lapsed});
         if shown < count {
             out["message"] = json!(format!("showing {shown} of {count} violations; this list is not complete: pass \"limit\": 0 for all"));
         }

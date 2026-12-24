@@ -184,7 +184,7 @@ impl Msgs {
     }
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -214,6 +214,15 @@ pub fn clock(secs: u64, offset: i64) -> String {
 
 fn date(secs: u64, offset: i64) -> String {
     coppercraft_outjob::date_from_epoch_days((secs as i64 + offset).div_euclid(86_400))
+}
+
+/// When a check ran: "Checked today at 7:53".
+pub(super) fn checked_at(secs: u64) -> String {
+    let off = utc_offset();
+    let time = clock(secs, off);
+    let day = date(secs, off);
+    let day = if day == date(now(), off) { "today".to_string() } else { day };
+    format!("Checked {day} at {}", time[..5].strip_prefix('0').unwrap_or(&time[..5]))
 }
 
 /// The filter chips, in order.
