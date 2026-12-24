@@ -4,7 +4,7 @@
 //! only at its free tracks and arcs.
 
 use super::*;
-use crate::routing::layer_key;
+use crate::routing::on_layer;
 
 /// The routed nets one MatchedLengths rule holds to the same length.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -201,9 +201,13 @@ impl<'a> Ctx<'a> {
     pub(crate) fn hispeed(&mut self, board: &Board) {
         let pairs = diff_pairs(board);
         if !of_kind(self.rules, &RuleKind::DiffPairsRouting).is_empty() {
+            // Altium: a pair's widths are for its Differential Pairs Routing rule, "and not" for a
+            // Width rule. A track that rule gives no width keeps the Width rule's verdict.
+            let mut judged = HashSet::new();
             for p in &pairs {
-                self.diff_pair(board, p);
+                self.diff_pair(board, p, &mut judged);
             }
+            self.out.retain(|v| v.kind != Kind::Width || !matches!(v.items[..], [ItemRef::Item(id)] if judged.contains(&id)));
         }
         if !of_kind(self.rules, &RuleKind::MatchedLengths).is_empty() {
             self.matched_lengths(board, &pairs);
@@ -244,7 +248,7 @@ impl<'a> Ctx<'a> {
 
     /// Assign layers to the rule that routes them. A rule may cover multiple layers and
     /// its uncoupled length limit then applies to those layers together.
-    fn diff_pair(&mut self, board: &Board, p: &Pair) {
+    fn diff_pair(&mut self, board: &Board, p: &Pair, judged: &mut HashSet<Id>) {
         let (pos, neg) = (runs(board, p.pos), runs(board, p.neg));
         let mut seen = HashSet::new();
         let mut groups: Vec<(&Rule, HashMap<Layer, Coord>)> = vec![];
@@ -264,11 +268,11 @@ impl<'a> Ctx<'a> {
             }
         }
         for (rule, layers) in groups {
-            self.check_pair_rule(board, p, rule, &layers, (&pos, &neg));
+            self.check_pair_rule(board, p, rule, &layers, (&pos, &neg), judged);
         }
     }
 
-    fn check_pair_rule(&mut self, board: &Board, p: &Pair, rule: &Rule, layers: &HashMap<Layer, Coord>, (pos, neg): (&[Run], &[Run])) {
+    fn check_pair_rule(&mut self, board: &Board, p: &Pair, rule: &Rule, layers: &HashMap<Layer, Coord>, (pos, neg): (&[Run], &[Run]), judged: &mut HashSet<Id>) {
         let RuleValues::DiffPairsRouting(d) = rule.values() else { return };
         let tag = label(rule, "");
         let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
@@ -285,10 +289,13 @@ impl<'a> Ctx<'a> {
             let (min, max) = match solved {
                 Some(solution) => (Some(solution.width), Some(solution.width)),
                 None => {
-                    let Some((_, w)) = d.layers.iter().find(|(k, _)| layer_key(k) == layer_key(&lname)) else { continue };
+                    let Some(w) = self.copper.pos(r.layer).and_then(|p| on_layer(&d.layers, self.rule_layers[p].as_ref())) else { continue };
                     (w.min.map(|l| l.0), w.max.map(|l| l.0))
                 }
             };
+            if min.or(max).is_some() {
+                judged.insert(r.id);
+            }
             // Interactive routing rounds widths to 10 nm; imported profile widths allow the DRC measurement tolerance.
             let slack = if solved.is_some() { SLACK as Coord } else { 5 };
             if min.is_some_and(|m| r.width < m.saturating_sub(slack)) || max.is_some_and(|m| r.width > m.saturating_add(slack)) {
@@ -443,6 +450,106 @@ mod tests {
         assert!(v[0].message.contains("USB_P runs"), "{}", v[0].message);
     }
 
+    fn widths(min: f64, max: f64) -> LayerWidths {
+        LayerWidths { min: Some(Length(mm(min))), preferred: None, max: Some(Length(mm(max))) }
+    }
+
+    fn pair_rule(layers: Vec<(String, LayerWidths)>) -> Rule {
+        let mut r = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
+        r.set_values(&RuleValues::DiffPairsRouting(DiffPairsRouting { gaps: DiffPairGaps::default(), layers }));
+        r
+    }
+
+    fn width_rule(min: f64, max: f64, layers: Vec<(String, LayerWidths)>) -> Rule {
+        use coppercraft_rules::values::{Width, WidthLimits};
+        let mut r = Rule::new(RuleKind::Width, "Single", 1);
+        let limits = WidthLimits { min: Some(Length(mm(min))), max: Some(Length(mm(max))), ..Default::default() };
+        r.set_values(&RuleValues::Width(Width { limits, layers }));
+        r
+    }
+
+    /// The kind and item of each width error, from either rule.
+    fn width_errors(b: &Board) -> Vec<(Kind, ItemRef)> {
+        check(b).into_iter().filter(|v| v.kind == Kind::Width || v.message.contains("wide;")).map(|v| (v.kind, v.items[0].clone())).collect()
+    }
+
+    #[test]
+    fn a_pairs_width_is_for_its_pair_rule_and_not_for_a_width_rule() {
+        let mut b = board(pair_rule(vec![("TOPLAYER".into(), widths(0.07, 0.08))]));
+        b.rules.push(width_rule(0.1, 0.2, vec![]));
+        track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.075));
+        track(&mut b, 1, pt(mm(5.0), mm(10.3)), pt(mm(25.0), mm(10.3)), mm(0.15));
+        track(&mut b, 2, pt(mm(5.0), mm(15.0)), pt(mm(25.0), mm(15.0)), mm(0.075));
+        let item = |i: u64| ItemRef::Item(Id(i));
+        // USB_P is as its pair rule wants, USB_N fits only the Width rule, CLK is in no pair.
+        assert_eq!(width_errors(&b), [(Kind::Width, item(3)), (Kind::DiffPair, item(2))]);
+        // A pair rule that gives no width for the layer, is off, or is for other pairs, leaves
+        // the pair to the Width rule: no track goes unchecked.
+        for change in [
+            |r: &mut Rule| *r = pair_rule(vec![("BOTTOMLAYER".into(), widths(0.07, 0.08))]),
+            |r: &mut Rule| r.set_enabled(false),
+            |r: &mut Rule| r.set_scope1("InDifferentialPair('ETH')"),
+        ] {
+            let mut other = b.clone();
+            change(&mut other.rules[0]);
+            assert_eq!(width_errors(&other), [(Kind::Width, item(1)), (Kind::Width, item(3))], "{:?}", other.rules[0]);
+        }
+    }
+
+    #[test]
+    fn a_rules_width_for_one_layer_is_used_on_that_layer_alone() {
+        use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
+        // A plane under the top, then two signal layers Altium numbers the other way round.
+        let ids = [(Layer::Copper(0), 1), (Layer::Plane(0), 39), (Layer::Copper(2), 3), (Layer::Copper(3), 2), (Layer::Copper(4), 32)];
+        let row = |(layer, id)| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if id == 39 { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: Some(id) };
+        let on = |rules: Vec<Rule>| {
+            let mut b = board(rules[0].clone());
+            (b.rules, b.stack) = (rules, LayerStack { layers: ids.map(row).into() });
+            for (i, (net, l)) in [(0, 0), (0, 2), (0, 3), (0, 4), (2, 0), (2, 2), (2, 3), (2, 4)].into_iter().enumerate() {
+                let y = mm(2.0 + i as f64);
+                track(&mut b, net, pt(mm(5.0), y), pt(mm(9.0), y), mm(0.1));
+                let pcb::Kind::Track { layer, .. } = &mut b.items[i].kind else { unreachable!() };
+                *layer = Layer::Copper(l);
+            }
+            b
+        };
+        // 0.1 mm is wrong only for MIDLAYER1, which is the fourth copper layer.
+        let only = |kind, i: u64| vec![(kind, ItemRef::Item(Id(i)))];
+        let mid = |min, max| vec![("MIDLAYER1".to_string(), widths(min, max)), ("MIDLAYER7".to_string(), widths(9.0, 9.0))];
+        let single = on(vec![width_rule(0.05, 0.5, mid(0.2, 0.3))]);
+        let found = width_errors(&single);
+        assert_eq!(found, [only(Kind::Width, 3), only(Kind::Width, 7)].concat());
+        let all: Vec<_> = ["TOPLAYER", "MIDLAYER1", "MIDLAYER2", "BOTTOMLAYER"].map(|l| (l.to_string(), if l == "MIDLAYER1" { widths(0.2, 0.3) } else { widths(0.1, 0.1) })).into();
+        assert_eq!(width_errors(&on(vec![pair_rule(all), width_rule(0.05, 0.5, vec![])])), only(Kind::DiffPair, 3));
+        // A value the layer leaves out is the whole rule's: 0.1 mm is under 0.15 there and not elsewhere.
+        let some = LayerWidths { max: Some(Length(mm(0.3))), ..Default::default() };
+        assert_eq!(width_errors(&on(vec![width_rule(0.15, 0.5, vec![("MIDLAYER1".into(), some)])])).len(), 8);
+        // New tracks and the width picker follow the same limits.
+        let world = crate::world::World::new(&single);
+        let range = |l: usize| world.width_range(&world.info(&single, ObjectKind::Track, Some(NetId(2)), Some(l), None));
+        assert_eq!([2, 3].map(range), [(Some(mm(0.05)), Some(mm(0.5))), (Some(mm(0.2)), Some(mm(0.3)))]);
+        // RoutingLayers names layers the same way.
+        let mut allowed = Rule::new(RuleKind::RoutingLayers, "Layers", 1);
+        allowed.set("MID LAYER 1_V5", "FALSE");
+        let off: Vec<_> = check(&on(vec![allowed])).into_iter().filter(|v| v.kind == Kind::RoutingLayer).map(|v| v.items[0].clone()).collect();
+        assert_eq!(off, [3, 7].map(|i| ItemRef::Item(Id(i))));
+    }
+
+    #[test]
+    fn a_board_whose_layer_numbers_were_not_kept_says_what_is_not_checked() {
+        let mut b = board(width_rule(0.05, 0.5, vec![("MIDLAYER1".into(), widths(0.2, 0.3))]));
+        let row = |i| coppercraft_model::pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: coppercraft_model::pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        b.stack.layers = (0..4).map(row).collect();
+        track(&mut b, 2, pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0)), mm(0.1));
+        let pcb::Kind::Track { layer, .. } = &mut b.items[0].kind else { unreachable!() };
+        *layer = Layer::Copper(1);
+        assert_eq!(width_errors(&b).len(), 1, "a board made here counts its layers from the top");
+        b.imported = 9;
+        assert!(width_errors(&b).is_empty());
+        let said: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::UncheckedScope).map(|v| v.message).collect();
+        assert!(said.len() == 1 && said[0].contains("Single") && said[0].contains("import the Altium board again"), "{said:?}");
+    }
+
     #[test]
     fn a_net_outside_its_length_rules_limits_is_flagged() {
         let mut r = Rule::new(RuleKind::Length, "Length", 1);
@@ -472,8 +579,8 @@ mod tests {
     fn a_rule_naming_an_impedance_profile_takes_its_width_and_gap() {
         use coppercraft_model::impedance::{resolve, ImpedanceProfile};
         use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
-        let cu = |n: u8, kind| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{}", n + 1), kind, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None };
-        let diel = StackLayer { layer: None, name: "Diel".into(), kind: StackKind::Dielectric, thickness: 200_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None };
+        let cu = |n: u8, kind| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{}", n + 1), kind, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None };
+        let diel = StackLayer { layer: None, name: "Diel".into(), kind: StackKind::Dielectric, thickness: 200_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None, altium: None };
         let stack = LayerStack { layers: vec![cu(0, StackKind::Signal), diel, cu(1, StackKind::Plane)] };
         let profile = ImpedanceProfile { name: "90R".into(), differential: true, target: 90.0, gap: Some(mm(0.2)), ..Default::default() };
         let (pw, pg) = resolve(&stack, std::slice::from_ref(&profile), "90R", Layer::Copper(0)).expect("solves on the top layer");

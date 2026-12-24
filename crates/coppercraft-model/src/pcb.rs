@@ -107,6 +107,11 @@ pub struct StackLayer {
     /// Core or prepreg, for a dielectric that says which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ply: Option<Ply>,
+    /// Altium's own number for a copper layer of an imported board (1 top, 2 to 31 the signal
+    /// layers inside, 32 bottom, 39 on the planes). Its rules name layers by it, and it need not
+    /// follow the order of the stack: see [`crate::copper::rule_layers`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altium: Option<u8>,
 }
 
 /// What a dielectric is made as: a cured core, or prepreg that bonds the layers in the press.
@@ -142,6 +147,17 @@ impl LayerStack {
     /// Finished thickness: every layer, plus [`DEFAULT_MASK`] a side when none is solder mask.
     pub fn thickness(&self) -> Coord {
         self.layers.iter().map(|l| l.thickness).sum::<Coord>() + if self.has_masks() || self.layers.is_empty() { 0 } else { 2 * DEFAULT_MASK }
+    }
+
+    /// Take Altium's layer numbers over from `old`, the stack this one replaces: the outer layers
+    /// keep theirs, and so does an inner one that is still in its place.
+    pub fn keep_altium(&mut self, old: &LayerStack) {
+        let copper = |l: &&StackLayer| matches!(l.kind, StackKind::Signal | StackKind::Plane);
+        let was: Vec<Option<u8>> = old.layers.iter().filter(copper).map(|l| l.altium).collect();
+        let last = self.copper_count().saturating_sub(1);
+        for (i, l) in self.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate() {
+            l.altium = if i == last { was.last() } else { was.get(i).filter(|_| i + 1 < was.len()) }.copied().flatten();
+        }
     }
 
     pub fn copper_count(&self) -> usize {

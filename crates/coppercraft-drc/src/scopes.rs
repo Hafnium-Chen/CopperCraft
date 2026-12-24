@@ -30,6 +30,26 @@ impl Ctx<'_> {
             self.out.push(Violation { kind: Kind::UncheckedScope, message, at: pt(0, 0), items: vec![] });
         }
     }
+
+    /// One warning on a board imported before Altium's layer numbers were kept, when a rule has
+    /// values by layer: which inner layer they are for is not known, so they are not used there.
+    pub(crate) fn unknown_layers(&mut self) {
+        let by_layer = |r: &&Rule| match r.values() {
+            RuleValues::Width(w) => w.layers.iter().any(|l| routing::layer_key(&l.0).starts_with("MID")),
+            RuleValues::DiffPairsRouting(d) => d.layers.iter().any(|l| routing::layer_key(&l.0).starts_with("MID")),
+            RuleValues::RoutingLayers(l) => l.layers.iter().any(|(l, on)| !on && routing::layer_key(l).starts_with("MID")),
+            _ => false,
+        };
+        let numbered = self.board.stack.layers.iter().any(|l| l.altium.is_some());
+        if self.board.imported == 0 || numbered || self.copper.count() < 3 {
+            return;
+        }
+        let rules: Vec<&str> = self.rules.iter().filter(|r| used(r)).filter(by_layer).map(Rule::name).collect();
+        if !rules.is_empty() {
+            let message = format!("{}: these rules give values for single inner layers, but this board was imported by an older CopperCraft, which did not keep which layer is which, so they are not checked on the inner layers; import the Altium board again to check them", rules.join(", "));
+            self.out.push(Violation { kind: Kind::UncheckedScope, message, at: pt(0, 0), items: vec![] });
+        }
+    }
 }
 
 /// Whether the rule's scope matters: DRC checks the rule, or the Gerbers apply it to the mask or paste.

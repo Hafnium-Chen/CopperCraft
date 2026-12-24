@@ -360,8 +360,11 @@ impl Near {
 struct Ctx<'a> {
     board: &'a Board,
     rules: &'a [Rule],
-    /// The width each Width rule's impedance profile solves to, by the rule's place in `rules`.
-    profile_widths: HashMap<(usize, Layer), Option<Coord>>,
+    /// The smallest and largest width each Width rule allows, by the rule's place in `rules` and
+    /// the copper position.
+    widths: HashMap<(usize, usize), (Option<Coord>, Option<Coord>)>,
+    /// What the rules' per-layer values call each copper position.
+    rule_layers: Vec<Option<String>>,
     infos: Vec<Info>,
     nets: Nets,
     copper: Copper,
@@ -397,6 +400,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     step(0, "Checking sizes");
     let mut cx = Ctx::flatten(board, rules);
     cx.unsupported_scopes();
+    cx.unknown_layers();
     step(1, "Checking clearances");
     cx.pairs(board);
     step(2, "Checking the board edge");
@@ -453,7 +457,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ringless: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
+        Ctx { board, rules, widths: HashMap::new(), rule_layers: coppercraft_model::copper::rule_layers(board), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ringless: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -561,18 +565,16 @@ impl<'a> Ctx<'a> {
 
     fn width(&mut self, owner: usize, (layer, mirror): (Layer, bool), width: Coord, key: &ItemRef, at: Point) {
         let Some(r) = applicable(self.rules, &RuleKind::Width, &self.infos[owner], None) else { return };
-        let RuleValues::Width(w) = r.values() else { return };
-        let profile = r.get("IMPEDANCEPROFILE").and_then(|_| {
-            let rule = self.rules.iter().position(|x| std::ptr::eq(x, r))?;
-            let position = *self.copper.targets(layer, mirror).first()?;
-            let layer = self.copper.0[position];
-            *self.profile_widths.entry((rule, layer))
-                .or_insert_with(|| world::profile_width(r, &self.board.stack, &self.board.impedance, layer))
+        let Some(&position) = self.copper.targets(layer, mirror).first() else { return };
+        let Some(rule) = self.rules.iter().position(|x| std::ptr::eq(x, r)) else { return };
+        let (min, max) = *self.widths.entry((rule, position)).or_insert_with(|| {
+            if let Some(width) = world::profile_width(r, &self.board.stack, &self.board.impedance, self.copper.0[position]) {
+                return (Some(width - SLACK as Coord), Some(width + SLACK as Coord));
+            }
+            let RuleValues::Width(w) = r.values() else { return (None, None) };
+            let w = routing::width_there(&w, self.rule_layers[position].as_ref());
+            (w.min.map(|l| l.0), w.max.map(|l| l.0))
         });
-        let (min, max) = profile.map_or_else(
-            || (w.limits.min.map(|l| l.0), w.limits.max.map(|l| l.0)),
-            |width| (Some(width - SLACK as Coord), Some(width + SLACK as Coord)),
-        );
         let range = match (min, max) {
             (Some(a), Some(b)) => format!("{}..{}", mm_str(a), mm_str(b)),
             (Some(a), None) => format!("min {}", mm_str(a)),
