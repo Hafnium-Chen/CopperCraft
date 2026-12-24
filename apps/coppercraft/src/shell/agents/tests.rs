@@ -210,6 +210,31 @@ fn a_check_of_a_new_address_names_it_in_the_question() {
     assert_eq!(s.agents.checked.len(), 1);
 }
 
+/// The same for an update and a commit of a library, which take its name in another parameter.
+#[test]
+fn an_update_from_a_new_address_names_it_in_the_question() {
+    let mut bench = super::super::contribute::tests::Bench::new("agentupdate", true);
+    let at = bench.move_library();
+    let known = |s: &Shell| coppercraft_engine::commands::contribute::address(&s.session, "team").unwrap().1;
+    for id in ["library.update", "library.commit"] {
+        let (mut s, ctx) = shell(Setting::Allow);
+        s.session = bench.s.session.clone();
+        let ask = |s: &mut Shell, params: Value| send(s, &ctx, &format!("tool call_command {}", json!({"id": id, "params": params})));
+        // The address given is not the one of the library that is named.
+        ask(&mut s, json!({"name": "team", "library": "other", "approve_address": "https://other.example/a.git"}));
+        finish(&mut s, &ctx);
+        let said = tools(&s).last().unwrap().output.clone();
+        assert!(said.contains(&at) && said.contains("approve_address") && !known(&s), "{id}: {said}");
+        ask(&mut s, json!({"name": "team", "approve_address": at}));
+        until(&mut s, &ctx, "question", |s| !s.agents.held.is_empty());
+        let detail = &s.agents.held[0].detail;
+        assert!(detail.contains("NEW ADDRESS") && detail.contains(&at) && detail.contains(id) && !known(&s), "{detail}");
+        s.agents_answer(false, false);
+        finish(&mut s, &ctx);
+        assert!(!known(&s), "a no is no yes");
+    }
+}
+
 /// The question goes by the names of the parameters, so what has none does not run at all, and
 /// what runs before the question cannot approve an address.
 #[test]
