@@ -119,7 +119,7 @@ fn default_fab_runs_on_led_board() {
         assert!(r[4].ends_with("mm") && (n(4) - x).abs() < 1e-3 && (n(5) - y).abs() < 1e-3 && (n(6) - rot).abs() < 1e-3, "{d}: {r:?}");
         assert_eq!(r[2], "TopLayer");
     };
-    check("J1", 4.0, 8.77, 0.0);
+    check("J1", 4.0, 7.5, 0.0); // the middle of its two pins, not pin 1
     check("C1", 9.0, 4.0, 90.0);
     check("R1", 13.0, 10.0, 0.0);
     check("D1", 19.0, 10.0, 180.0);
