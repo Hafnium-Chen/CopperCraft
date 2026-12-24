@@ -121,7 +121,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = vec![];
     let mut changed_variants = None;
-    // The .PrjPcb with the net identifier scope and the check levels written into it.
+    // The .PrjPcb with the net options and the check levels written into it.
     let mut project_file = None;
     let mut outside = Vec::new();
     match ext(source).as_str() {
@@ -129,12 +129,12 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             let text = std::fs::read(source).map_err(io(source))?;
             rel.push(PathBuf::from(file_name(source)));
             let prj = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
-            // Only the scope and the check levels are written into the project file, so say when its parameters no longer match.
+            // Only the net options and the check levels are written into the project file, so say when its parameters no longer match.
             let mut was = Project::new("");
             let scope = coppercraft_connect::net_scope(project);
-            let scoped = crate::prj::with_scope(&text, scope);
+            let scoped = crate::prj::with_naming(&crate::prj::with_scope(&text, scope), project);
             crate::prj::Prj::parse(&String::from_utf8_lossy(&scoped)).apply(&mut was);
-            let plain = |p: &Project| p.params.iter().filter(|x| !is_option(&x.name) && ![coppercraft_connect::SCOPE_PARAM, coppercraft_connect::top::TOP_PARAM].iter().any(|n| x.name.eq_ignore_ascii_case(n))).cloned().collect::<Vec<_>>();
+            let plain = |p: &Project| p.params.iter().filter(|x| !is_option(&x.name) && !coppercraft_connect::is_net_option(&x.name) && !x.name.eq_ignore_ascii_case(coppercraft_connect::top::TOP_PARAM)).cloned().collect::<Vec<_>>();
             if plain(&was) != plain(project) || coppercraft_connect::net_scope(&was) != scope {
                 changed_params.push(format!("{}: changed project parameters are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
             }
