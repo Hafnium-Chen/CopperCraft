@@ -608,6 +608,7 @@ mod tests {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.set_net_scope", json!({"scope": "Global"})).unwrap();
+        s.run("sch.set_net_naming", json!({"power_ports_first": true})).unwrap();
         s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Power", "level": "Fatal Error"})).unwrap();
         s.project.params.push(coppercraft_model::Param { name: "Title".into(), value: "Demo = one".into() });
         let r = s.run("export.altium", json!({"dir": out})).unwrap();
@@ -639,6 +640,12 @@ mod tests {
             assert!(!r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
             assert_eq!(std::fs::read_to_string(out.join(dir).join(prj.file_name().unwrap())).unwrap(), was.replace("HierarchyMode=3", line));
         }
+        // A naming option turned off here is turned off in the file, on its own line.
+        assert!(was.contains("PowerPortNamesTakePriority=1") && !was.contains("Name=PowerPort"), "{was}");
+        back.run("sch.set_net_naming", json!({"power_ports_first": false})).unwrap();
+        let r = back.run("export.altium", json!({"dir": out.join("fourth")})).unwrap();
+        assert!(!r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
+        assert_eq!(std::fs::read_to_string(out.join("fourth").join(prj.file_name().unwrap())).unwrap(), was.replace("HierarchyMode=3", "HierarchyMode=1").replace("PowerPortNamesTakePriority=1", "PowerPortNamesTakePriority=0"));
         std::fs::remove_dir_all(&out).ok();
     }
 }
