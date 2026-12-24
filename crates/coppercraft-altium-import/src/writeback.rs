@@ -16,6 +16,7 @@
 //! reference in the file (see `nets`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
+//! In the .PrjPcb: the net identifier scope.
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
 //!
 //! A project that did not come from Altium is written from scratch by [`export_new`].
@@ -116,18 +117,24 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = None;
     let mut changed_variants = None;
+    // The .PrjPcb with the net identifier scope written into it.
+    let mut project_file = None;
     let mut outside = Vec::new();
     match ext(source).as_str() {
         "prjpcb" => {
             let text = std::fs::read(source).map_err(io(source))?;
             rel.push(PathBuf::from(file_name(source)));
             let prj = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
-            // The project file is copied as it is, so say when its parameters no longer match.
+            // Only the scope is written into the project file, so say when its parameters no longer match.
             let mut was = Project::new("");
-            prj.apply(&mut was);
-            if was.params != project.params {
-                changed_params = Some(format!("{}: changed project parameters (the Net Identifier Scope and ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
+            let scope = coppercraft_connect::net_scope(project);
+            let patched = crate::prj::with_scope(&text, scope);
+            crate::prj::Prj::parse(&String::from_utf8_lossy(&patched)).apply(&mut was);
+            let plain = |p: &Project| p.params.iter().filter(|x| !x.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).cloned().collect::<Vec<_>>();
+            if plain(&was) != plain(project) || coppercraft_connect::net_scope(&was) != scope {
+                changed_params = Some(format!("{}: changed project parameters (the ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
             }
+            project_file = Some(patched);
             // Which variant is active is ours alone.
             // By what they apply to now: the file names parts, the project says which.
             let mut read = project.clone();
@@ -247,6 +254,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
                 }
                 None => bytes,
             },
+            ("prjpcb", _) => project_file.take().unwrap_or(bytes),
             _ => bytes,
         };
         let rel = r.to_string_lossy().replace('\\', "/");

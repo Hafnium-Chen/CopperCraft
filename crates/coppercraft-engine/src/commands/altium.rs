@@ -410,7 +410,7 @@ mod tests {
         s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Power", "level": "Fatal Error"})).unwrap();
         s.project.params.push(coppercraft_model::Param { name: "Title".into(), value: "Demo = one".into() });
         let r = s.run("export.altium", json!({"dir": out})).unwrap();
-        assert!(r["warnings"].to_string().contains("Net Identifier Scope (Global)"), "{}", r["warnings"]);
+        assert!(!r["warnings"].to_string().contains("Net Identifier Scope"), "{}", r["warnings"]);
         let prj = out.join(r["files"][0].as_str().unwrap());
 
         let mut back = crate::session();
@@ -418,18 +418,21 @@ mod tests {
         assert_eq!(back.project.params, s.project.params);
         assert!(!r["warnings"].to_string().contains("HierarchyMode"), "{}", r["warnings"]);
 
-        // A scope set in Altium is not read, and is said so; write-back leaves the line alone.
-        let text = std::fs::read_to_string(&prj).unwrap().replace("HierarchyMode=0", "HierarchyMode=3");
+        // A scope set in Altium is read, and one changed here is written back to its own line.
+        let was = std::fs::read_to_string(&prj).unwrap();
+        assert!(was.contains("HierarchyMode=3") && !was.contains("NetIdentifierScope"), "{was}");
+        let text = was.replace("HierarchyMode=3", "HierarchyMode=4");
         std::fs::write(&prj, &text).unwrap();
-        let r = back.run("project.import_altium", json!({"path": prj})).unwrap();
-        assert!(r["warnings"].to_string().contains("HierarchyMode=3"), "{}", r["warnings"]);
-        let again = out.join("again");
-        let r = back.run("export.altium", json!({"dir": again})).unwrap();
-        assert!(!r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
-        assert_eq!(std::fs::read_to_string(again.join(prj.file_name().unwrap())).unwrap(), text);
-        back.run("sch.set_net_scope", json!({"scope": "Flat"})).unwrap();
-        let r = back.run("export.altium", json!({"dir": out.join("third")})).unwrap();
-        assert!(r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
+        back.run("project.import_altium", json!({"path": prj})).unwrap();
+        assert_eq!(coppercraft_connect::net_scope(&back.project), coppercraft_connect::NetScope::StrictHierarchical);
+        for (dir, scope, line) in [("again", None, "HierarchyMode=4"), ("third", Some("Flat"), "HierarchyMode=1")] {
+            if let Some(scope) = scope {
+                back.run("sch.set_net_scope", json!({"scope": scope})).unwrap();
+            }
+            let r = back.run("export.altium", json!({"dir": out.join(dir)})).unwrap();
+            assert!(!r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
+            assert_eq!(std::fs::read_to_string(out.join(dir).join(prj.file_name().unwrap())).unwrap(), was.replace("HierarchyMode=3", line));
+        }
         std::fs::remove_dir_all(&out).ok();
     }
 }
