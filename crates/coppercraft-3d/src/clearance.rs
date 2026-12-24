@@ -324,7 +324,8 @@ fn parts(m: &Mesh) -> Vec<Vec<usize>> {
             up[ra] = rb;
         }
     };
-    let mut at: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    // A board's models hold millions of corners, so the hash is a fast one.
+    let mut at: HashMap<(i64, i64, i64), usize, foldhash::fast::FixedState> = HashMap::with_capacity_and_hasher(n, Default::default());
     for (i, v) in m.positions.iter().enumerate() {
         let k = ((v.x * 1e3).round() as i64, (v.y * 1e3).round() as i64, (v.z * 1e3).round() as i64);
         let first = *at.entry(k).or_insert(i);
@@ -334,13 +335,17 @@ fn parts(m: &Mesh) -> Vec<Vec<usize>> {
         join(&mut up, t[0] as usize, t[1] as usize);
         join(&mut up, t[0] as usize, t[2] as usize);
     }
-    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    // In the order of their first vertex.
+    let mut out: Vec<Vec<usize>> = vec![];
+    let mut group = vec![usize::MAX; n];
     for i in 0..n {
         let r = root(&mut up, i);
-        groups.entry(r).or_default().push(i);
+        if group[r] == usize::MAX {
+            group[r] = out.len();
+            out.push(vec![]);
+        }
+        out[group[r]].push(i);
     }
-    let mut out: Vec<Vec<usize>> = groups.into_values().collect();
-    out.sort();
     out
 }
 

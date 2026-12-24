@@ -843,6 +843,7 @@ dependencies = [
  "coppercraft-render",
  "coppercraft-shapes",
  "earcutr",
+ "foldhash 0.2.0",
  "i_overlay",
  "serde_json",
  "solidcraft-viewport",
