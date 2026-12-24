@@ -160,6 +160,12 @@ fn the_parameter_lists_of_other_parts_stay_theirs() {
         p.boards[0].components.retain(|c| c.designator != "R1");
         let (now, _) = written(&p, &src);
         assert_eq!(lists(&now, &[]), lists(&was, &["R1"]));
+        // They name no net, so they are no reason to refuse a change of the nets.
+        let b = &mut *p.boards[0];
+        b.nets.insert(0, Net { name: "FIRST".into() });
+        b.each_net(|n| *n = n.map(|n| NetId(n.0 + 1)));
+        let (now, _) = written(&p, &src);
+        assert_eq!((now.nets().len(), lists(&now, &[])), (2, lists(&was, &["R1"])));
     }
 }
 
