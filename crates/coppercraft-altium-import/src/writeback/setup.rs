@@ -151,13 +151,11 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         changed += usize::from(*rec != before);
     }
     let kept: BTreeSet<usize> = pairs.iter().flatten().copied().collect();
-    let gone = (0..was.len()).filter(|k| !kept.contains(k)).count();
+    let removed: BTreeSet<usize> = (0..was.len()).filter(|k| !kept.contains(k)).collect();
+    let gone = removed.len();
     if gone > 0 {
-        let mut k = 0;
-        doc.rules_mut().retain(|_| {
-            k += 1;
-            k > was.len() || kept.contains(&(k - 1))
-        });
+        super::remove_at(doc.rules_mut(), &removed);
+        super::close_up(doc, "Rule", &removed);
     }
     let mut ids: BTreeSet<String> = doc.rules().iter().filter_map(|r| r.get("UNIQUEID")).collect();
     let mut added = 0;

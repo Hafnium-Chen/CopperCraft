@@ -9,7 +9,7 @@ use coppercraft_model::pcb::{Board, Item, Kind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Property streams with nothing that refers to a net, or (Board6, Classes6, ...) handled below.
-const KNOWN: [&str; 24] = ["Nets6", "Classes6", "DifferentialPairs6", "Polygons6", "Board6", "Components6", "SignalClasses", "Advanced Placer Options6", "Design Rule Checker Options6", "Pin Swap Options6", "ExtendedPrimitiveInformation", "UniqueIDPrimitiveInformation", "FileVersionInfo", "PadViaLibrary", "PadViaLibraryCache", "PadViaLibraryLinks", "TRoutingViaStyleViolation", "UnionNames", "SmartUnions", "Textures", "Embeddeds6", "Dimensions6", "Coordinates6", "ModelsNoEmbed"];
+const KNOWN: [&str; 23] = ["Nets6", "Classes6", "DifferentialPairs6", "Polygons6", "Board6", "Components6", "SignalClasses", "Advanced Placer Options6", "Design Rule Checker Options6", "Pin Swap Options6", "ExtendedPrimitiveInformation", "UniqueIDPrimitiveInformation", "FileVersionInfo", "PadViaLibrary", "PadViaLibraryCache", "PadViaLibraryLinks", "TRoutingViaStyleViolation", "UnionNames", "SmartUnions", "Textures", "Embeddeds6", "Coordinates6", "ModelsNoEmbed"];
 
 pub(super) struct Plan {
     /// For each net of the board, the file's record it keeps (with its properties and unique id).
@@ -130,10 +130,10 @@ pub(super) fn check(plan: &Plan, doc: &PcbDoc, file: &str) -> Result<(), Error> 
             Data::Texts(r) => framed(r),
             Data::Regions(r) => framed(r),
             Data::Bodies(r) => framed(r),
-            Data::Rules(r) => r.tail.is_empty(),
+            Data::Rules(r) => name == "Dimensions6" || r.tail.is_empty(),
             Data::WideStrings(_) | Data::Models(_) | Data::Opaque(_) => true,
             Data::Props(r) => match name.as_str() {
-                "Dimensions6" | "Coordinates6" => true,
+                "Coordinates6" => true,
                 // Signal classes name xSignals; one that names a changed net is not followed.
                 "SignalClasses" => r.tail.is_empty() && !r.items.iter().any(|p| members(p).iter().any(|(_, m)| plan.names.contains_key(&m.to_lowercase()))),
                 n if KNOWN.contains(&n) => r.tail.is_empty(),
