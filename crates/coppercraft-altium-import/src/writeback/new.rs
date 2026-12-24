@@ -58,7 +58,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     // Sheet symbols name their child sheet by its file: follow any renaming.
     let renamed: BTreeMap<String, String> = project.sheets.iter().zip(&sheet_files).map(|(s, f)| (s.file.to_ascii_lowercase(), f.clone())).collect();
     // What each schematic part was written as, so board parts link to it.
-    let mut links = Links::default();
+    let mut links = Links::of(project);
     for (sheet, file) in project.sheets.iter().zip(&sheet_files) {
         // Data the Altium sheet format here cannot hold is refused, not dropped.
         if sheet.frame.border_color.is_some() {
@@ -71,6 +71,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         report.warnings.extend(super::sch::sheet_warnings(file, sheet));
         files.push((file.clone(), bytes));
     }
+    report.warnings.extend(links.unit_warning(&prj));
     for (board, file) in project.boards.iter().zip(&board_files) {
         if !board.arrays.is_empty() {
             report.warnings.push(format!("{file}: board {} is a panel, and only its own items are written, not the copies of the boards it embeds: add an Embedded Board Array of that board's .PcbDoc in Altium", board.name));
@@ -97,6 +98,10 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         }
     }
     text.push_str(&crate::erc_levels::sections(&project.params));
+    // Altium marks a project file with letters outside ASCII as UTF-8.
+    if !text.is_ascii() {
+        text.insert(0, '\u{feff}');
+    }
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
     Ok((files, report))
@@ -556,8 +561,9 @@ impl R {
             return self.s(k, v);
         }
         self.0.push((format!("%UTF8%{k}"), v.as_bytes().to_vec()));
-        let plain: String = v.chars().map(|c| if (' '..='~').contains(&c) { c } else { '?' }).collect();
-        self.s(k, plain)
+        let plain = coppercraft_altium::sch::encode_cp1252(&v.replace(char::is_control, "?")).0;
+        self.0.push((k.into(), plain));
+        self
     }
     fn int(self, k: &str, v: i64) -> R {
         if v != 0 { self.s(k, v) } else { self }
@@ -778,7 +784,10 @@ impl W {
         };
         let r = r.s("UNIQUEID", uid);
         self.push(r.done());
-        self.unit(me, &c.symbol, c.part.max(1), &f);
+        self.unit(me, &c.symbol, c.part.max(1), c.part_count > 1, &f);
+        for (u, symbol) in self.links.other_units(c) {
+            self.unit(me, &symbol, u, true, &f);
+        }
         // Designator and parameters: exactly the shown ones visible, as the importer reads them;
         // with no list, Coppercraft's automatic places (designator above, comment below). The
         // comment drawn there is the Comment parameter, else the Value.
@@ -832,7 +841,7 @@ impl W {
         if !c.footprints.is_empty() {
             let list = self.push(R::new(T::ImplementationList).s("OWNERINDEX", me).done()) - 1;
             for (k, fp) in c.footprints.iter().enumerate() {
-                let r = R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).s("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", k == 0);
+                let r = R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).text("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", k == 0);
                 self.push(r.done());
             }
         }

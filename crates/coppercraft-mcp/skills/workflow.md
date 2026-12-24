@@ -633,6 +633,8 @@ A project imported by an older version keeps the pin's own name: import it again
     For Altium users, a design made here: `export.altium {"dir": "altium"}` writes a new Altium project. Plane layers are
     written as signal layers with their pours (Altium's internal planes cannot hold pours). Every pour is written with the copper it has here, so repour
     first: `warnings` names a pour that is out of date or empty.
+    Altium keeps the pins of every unit under each placed unit of a multi-unit part, so place all its units on the sheets
+    before the export: `warnings` names the parts with a unit that is on no sheet.
     Importing from Altium, each internal plane becomes one pour, and the lines, fills and regions Altium drew on the plane
     become voids in it. `warnings` names text, footprint objects, split planes and regions on another net (voids here, perhaps part of a split):
     check those layers before making fab files.
