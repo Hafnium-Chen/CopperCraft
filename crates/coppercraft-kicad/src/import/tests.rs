@@ -3,6 +3,15 @@ use coppercraft_model::geom::{BoardPlacement, mm};
 use coppercraft_model::pcb::Board;
 use coppercraft_parts::Trust;
 
+#[test]
+fn a_symbol_with_an_absurd_unit_number_is_skipped_with_the_reason() {
+    let lib = |unit: &str| format!(r#"(kicad_symbol_lib (symbol "X" (property "Reference" "U") (symbol "X_{unit}_1" (pin input line (at 0 0 0) (length 1) (name "A") (number "1")))))"#);
+    assert_eq!(parse_symbols(&lib("40"), "L").unwrap().0[0].0.part.units.len(), 40);
+    let (parts, skipped) = parse_symbols(&lib("5000"), "L").unwrap();
+    assert!(parts.is_empty(), "{} units", parts[0].0.part.units.len());
+    assert!(skipped[0].1.contains("unit 5000"), "{skipped:?}");
+}
+
 const SYM: &str = r##"(kicad_symbol_lib (version 20241209) (generator "x")
   (symbol "R" (pin_numbers (hide yes)) (pin_names (offset 0))
     (property "Reference" "R" (at 2 0 90))

@@ -6,6 +6,7 @@
 //! record has no id of its own on a board, so the three are first given one set of ids: the base
 //! to ours by the record each object came from, theirs to the base by what the objects are.
 
+use crate::altium_exports::{Export, start_from};
 use crate::altium_rest::rest;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
@@ -28,6 +29,11 @@ pub struct Sides {
     pub base: Project,
     pub ours: Project,
     pub theirs: Project,
+    /// The base with each object as it is in `ours` where only the trip through Altium's files
+    /// changed it: what differs from this was changed here.
+    pub quiet: Project,
+    /// Objects made here that may be ones Altium's files have in another place.
+    pub asks: Vec<Id>,
 }
 
 /// Both sets of changes in one design, and what could not be: changed on both sides.
@@ -216,7 +222,7 @@ fn same_ids(a: &Project, b: &Project, origins: bool) -> HashMap<u64, u64> {
 }
 
 /// Give every object of `p` its id in `ids`, or a new one from `next`.
-fn renumber(p: &mut Project, ids: &mut HashMap<u64, u64>, next: &mut u64) {
+pub(crate) fn renumber(p: &mut Project, ids: &mut HashMap<u64, u64>, next: &mut u64) {
     let mut to = |id: u64| Id(*ids.entry(id).or_insert_with(|| { *next += 1; *next - 1 }));
     each_id(p, &mut |i| *i = to(i.0));
     each_reference(p, &mut to);
@@ -350,8 +356,9 @@ fn unread_classes(ours: &mut Project, base: &Project) {
 }
 
 /// Give the three designs one set of ids, ours, and theirs' records. `base` and `theirs` are
-/// imports made now; the error says why they cannot be compared with `ours`.
-pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result<Sides, String> {
+/// imports made now; the error says why they cannot be compared with `ours`. For `exports` and
+/// `from_export` see [`start_from`].
+pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: &[Export], from_export: Option<bool>) -> Result<Sides, String> {
     let sheets: Vec<_> = sheet_pairs(ours, &base).into_iter().map(|(i, j)| (i, ours.sheets[i].imported, base.sheets[j].imported)).collect();
     let boards: Vec<_> = board_pairs(ours, &base).into_iter().map(|(i, j)| (i, ours.boards[i].imported, base.boards[j].imported)).collect();
     let otherwise = sheets.iter().find_map(|s| sheet_read_otherwise(s.1, &base)).or_else(|| boards.iter().find_map(|b| board_read_otherwise(b.1, &base)));
@@ -390,9 +397,9 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result
     }
     let mut ids = same_ids(&ours, &base, true);
     renumber(&mut base, &mut ids, &mut next);
+    let (mut ids, asks) = start_from(exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
     give_heights(&mut ours, &base);
     unread_classes(&mut ours, &base);
-    let mut ids = same_ids(&base, &theirs, false);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     renumber(&mut theirs, &mut ids, &mut next);
     let origins = Origins::of(&theirs);
@@ -404,7 +411,8 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result
     for p in [&mut base, &mut theirs] {
         (p.libraries, p.logo, p.templates, p.stamp) = (ours.libraries.clone(), ours.logo.clone(), ours.templates.clone(), ours.stamp.clone());
     }
-    Ok(Sides { base, ours, theirs })
+    let quiet = altium_twins::quiet(&base, &ours);
+    Ok(Sides { base, ours, theirs, quiet, asks })
 }
 
 // ---------------------------------------------------------------- both together
@@ -579,6 +587,21 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
                 clashes.extend(m.conflicts.iter().zip(&m.ids).map(|(c, id)| if id.is_none() { format!("board {name}: {}", clash(None, c, here, there)) } else { clash(*id, c, here, there) }));
             }
         }
+    }
+    // Each document is Altium's now, as this importer reads it, also one that was made here.
+    for d in &mut p.sheets {
+        if let Some(n) = t.sheets.iter().find(|t| t.id == d.id).map(|t| t.imported).filter(|n| *n != d.imported) {
+            d.imported = n;
+        }
+    }
+    for d in &mut p.boards {
+        if let Some(n) = t.boards.iter().find(|t| t.id == d.id).map(|t| t.imported).filter(|n| *n != d.imported) {
+            d.imported = n;
+        }
+    }
+    if !s.asks.is_empty() {
+        let what: BTreeSet<String> = s.asks.iter().map(twin).collect();
+        clashes.push(format!("{} made here went to Altium's files with an export and may have been moved there: {}", if s.asks.len() == 1 { "one object" } else { "objects" }, what.into_iter().collect::<Vec<_>>().join(", ")));
     }
     p.altium.clone_from(&t.altium);
     let mut seen = HashSet::new();

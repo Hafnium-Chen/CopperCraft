@@ -71,3 +71,31 @@ fn a_part_with_a_hidden_designator_keeps_its_name_and_comment() {
     assert_eq!((shown(0), shown(1)), (1, 0));
     assert!(parts.iter().all(|c| c.params.iter().any(|p| p.name == "Comment" && p.value == format!("{} comment", c.designator))));
 }
+
+/// A model that cannot be unpacked leaves its bodies plain, and the import says so.
+#[test]
+fn a_damaged_model_is_left_out_with_a_warning() {
+    let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
+    b.components.extend([part("R1", true).into(), part("MTG1", false).into()]);
+    let mut p = Project::new("P");
+    p.models.push(coppercraft_model::Model::new(Id(900), "r.step".into(), b"ISO-10303-21;".to_vec()));
+    for c in &mut b.components {
+        let body = &mut c.footprint.bodies[0];
+        (body.model, body.placement) = (Some(Id(900)), Some(Default::default()));
+    }
+    p.boards.push(b.into());
+    let (files, _) = render_new(&p).unwrap();
+    let mut doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0 == "B.PcbDoc").unwrap().1).unwrap();
+    let dir = std::env::temp_dir().join(format!("coppercraft-damaged-model-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut read = |damage: bool| {
+        if damage { doc.compound.stream_mut("/Models/0").unwrap()[0] = 0 }
+        doc.write(&dir.join("B.PcbDoc")).unwrap();
+        let r = import(&dir.join("B.PcbDoc")).unwrap();
+        let with_model = r.project.boards[0].components.iter().flat_map(|c| &c.footprint.bodies).filter(|b| b.model.is_some()).count();
+        (r.project.models.len(), with_model, r.warnings.iter().filter(|w| w.contains("1 embedded 3D models were left out")).count())
+    };
+    assert_eq!(read(false), (1, 2, 0));
+    assert_eq!(read(true), (0, 0, 1));
+    std::fs::remove_dir_all(&dir).ok();
+}

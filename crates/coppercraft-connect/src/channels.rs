@@ -127,12 +127,18 @@ pub(crate) fn parts_by_uid<'a>(d: &'a Design, index: &crate::variants::Index) ->
 
 /// Give each part of `board` that has no key the one of its schematic part: the one its unique id
 /// names (a channel link, or Altium's id as the last step of its path) when only one part has it,
-/// else the one with its designator, unless Altium's ids say that is another part. `d` is
-/// [`parts`] of the project.
+/// else the one with its designator, unless Altium's ids say that is another part. A part called as
+/// it is drawn (R1), on a sheet used several times since, is its first channel that the board does
+/// not have, as Update PCB makes it. `d` is [`parts`] of the project.
 pub fn key_board(d: &Design, board: &mut pcb::Board) {
     let index = crate::variants::Index::new(d);
     let by_uid = parts_by_uid(d, &index);
     let linked = |c: &pcb::Component| by_uid.get(c.unique_id.as_str()).or_else(|| by_uid.get(c.unique_id.rsplit('\\').next()?));
+    let first_free = |c: &pcb::Component, board: &pcb::Board| {
+        // A link or an Altium path that led nowhere says it is a channel that is not here.
+        let names = index.channels(&c.designator).iter().filter(|_| linked_item(&c.unique_id).is_none() && !c.unique_id.starts_with('\\'));
+        names.filter_map(|n| Some((n, index.key(n)?))).find(|(n, key)| !board.components.iter().any(|o| o.designator == **n || o.part == *key)).map(|(_, key)| key.to_string())
+    };
     for k in 0..board.components.len() {
         let c = &board.components[k];
         if !c.part.is_empty() {
@@ -140,7 +146,7 @@ pub fn key_board(d: &Design, board: &mut pcb::Board) {
         }
         let key = match linked(c) {
             Some(keys) if keys.len() == 1 => keys.first().cloned(),
-            _ => index.key(&c.designator).filter(|_| !index.is_shared(&c.designator) && !index.is_another(c)).map(str::to_string),
+            _ => index.key(&c.designator).filter(|_| !index.is_shared(&c.designator) && !index.is_another(c)).map(str::to_string).or_else(|| first_free(c, board)),
         };
         if let Some(key) = key {
             board.components[k].part = key;

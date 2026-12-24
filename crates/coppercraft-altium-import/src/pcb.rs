@@ -771,7 +771,9 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
 /// `models/`, named by content) and the model's placement in the footprint frame.
 fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut Board, warnings: &mut Vec<String>) {
     let models = d.models();
-    let mut ids: Vec<Option<Id>> = vec![None; models.len()];
+    // Each model is unpacked once, found or not.
+    let mut ids: Vec<Option<Option<Id>>> = vec![None; models.len()];
+    let mut left = coppercraft_altium::MAX_UNPACKED;
     let mut loose = 0;
     for (i, bd) in d.bodies().iter().enumerate() {
         let Some(c) = owner(bd.component(), frames.len()) else {
@@ -781,16 +783,16 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
         let fr = &frames[c];
         let props = bd.props();
         let model = bd.model_id().and_then(|mid| models.iter().position(|m| m.id().is_some_and(|x| x.eq_ignore_ascii_case(&mid)))).and_then(|k| {
-            if ids[k].is_none() {
-                let step = d.model_step(k)?;
+            *ids[k].get_or_insert_with(|| {
+                let step = d.model_step_within(k, left)?;
+                left -= step.len();
                 let existing = project.models.iter().find(|m| m.step == step).map(|m| m.id);
-                ids[k] = Some(existing.unwrap_or_else(|| {
+                Some(existing.unwrap_or_else(|| {
                     let mid = id(project);
                     project.models.push(coppercraft_model::Model::new(mid, models[k].name().unwrap_or_default(), step));
                     mid
-                }));
-            }
-            ids[k]
+                }))
+            })
         });
         let standoff = bd.standoff_height().map(nm).unwrap_or(0);
         let placement = model.map(|_| {
@@ -813,6 +815,10 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
             file: String::new(),
             origin: origin(cx.file, "ComponentBodies6", i),
         });
+    }
+    let lost = ids.iter().enumerate().filter(|(k, i)| **i == Some(None) && models[*k].embedded()).count();
+    if lost > 0 {
+        warnings.push(format!("{}: {lost} embedded 3D models were left out, as they are damaged or the board's models unpack to more than {} MB: give those footprints a STEP file of their own", cx.file, coppercraft_altium::MAX_UNPACKED >> 20));
     }
     if loose > 0 {
         warnings.push(format!("{}: {loose} 3D bodies belong to no component and were skipped", cx.file));

@@ -219,6 +219,10 @@ pub fn net_scope(project: &Project) -> NetScope {
     coppercraft_model::param(&project.params, SCOPE_PARAM).and_then(NetScope::parse).unwrap_or_default()
 }
 
+/// The most nets of a bus that are listed. A wider range is a slip or a hostile file:
+/// `D[0..999999999]` would fill the memory.
+pub const MAX_BUS: u64 = 4096;
+
 fn bus_range(name: &str) -> Option<(&str, i64, i64, &str)> {
     let (prefix, rest) = name.split_once('[')?;
     let (range, suffix) = rest.split_once(']')?;
@@ -226,9 +230,10 @@ fn bus_range(name: &str) -> Option<(&str, i64, i64, &str)> {
     Some((prefix, first.trim().parse().ok()?, last.trim().parse().ok()?, suffix))
 }
 
-/// `D[0..7]` -> D0..D7 (and `D[7..0]` -> D7..D0); a name without a range is itself.
+/// `D[0..7]` -> D0..D7 (and `D[7..0]` -> D7..D0); a name without a range, or with one
+/// wider than [`MAX_BUS`], is itself.
 pub fn expand(name: &str) -> Vec<String> {
-    let Some((prefix, first, last, suffix)) = bus_range(name) else { return vec![name.to_string()] };
+    let Some((prefix, first, last, suffix)) = bus_range(name).filter(|r| r.1.abs_diff(r.2) < MAX_BUS) else { return vec![name.to_string()] };
     let indices: Vec<_> = if first <= last { (first..=last).collect() } else { (last..=first).rev().collect() };
     indices.into_iter().map(|index| format!("{prefix}{index}{suffix}")).collect()
 }
@@ -607,7 +612,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         };
         let (_, a, b, _) = bus_range(bus).unwrap_or_default();
         if a.abs_diff(b) < ch.last.abs_diff(ch.first) {
-            warnings.push(format!("bus {bus} on {parent} has {} nets but Repeat({name}) needs {}, one for each channel", a.abs_diff(b) + 1, ch.last - ch.first + 1));
+            warnings.push(format!("bus {bus} on {parent} has {} nets but Repeat({name}) needs {}, one for each channel", a.abs_diff(b).saturating_add(1), ch.last - ch.first + 1));
         }
         let Some(member) = fan_member(bus, ch) else { continue };
         let net = group(&mut uf, &mut global, (Strength::Label, label_key(*si, &member)));
@@ -807,10 +812,11 @@ fn at_mm(p: Point) -> String {
 /// The member of `bus` that channel `ch` of a Repeat takes. Channel 3 takes member 3; when the bus
 /// counts differently (D[0..3] for channels 1 to 4), the third takes the third.
 fn fan_member(bus: &str, ch: &channels::Repeat) -> Option<String> {
-    let (_, a, b, _) = bus_range(bus).unwrap_or_default();
+    let (prefix, a, b, suffix) = bus_range(bus)?;
     let within = |n: i64| (a.min(b)..=a.max(b)).contains(&n);
-    let k = if within(ch.first) && within(ch.last) { (ch.index - a).unsigned_abs() } else { (ch.index - ch.first) as u64 };
-    expand(bus).into_iter().nth(k as usize)
+    let k = if within(ch.first) && within(ch.last) { ch.index.abs_diff(a) } else { ch.index.abs_diff(ch.first) };
+    let index = if a <= b { a.checked_add_unsigned(k) } else { a.checked_sub_unsigned(k) };
+    index.filter(|i| within(*i)).map(|i| format!("{prefix}{i}{suffix}"))
 }
 
 /// The net label that names what the `Repeat(port)` entry `e` of `ss` gives channel `ch` on the
@@ -1451,6 +1457,18 @@ mod tests {
         assert_ne!(d0, d1);
         assert_ne!(nets.net_of("R5", "1").unwrap(), d0);
         assert_ne!(nets.net_of("R6", "1").unwrap(), d1);
+    }
+
+    /// One label must not be able to ask for a billion nets.
+    #[test]
+    fn an_absurd_bus_range_is_one_name() {
+        assert_eq!(expand("D[0..4095]").len(), 4096);
+        for name in ["D[0..4096]", "D[99999..0]", "D[-9223372036854775808..9223372036854775807]"] {
+            assert_eq!(expand(name), [name]);
+        }
+        // A channel still finds its own net in one.
+        let ch = channels::Repeat { first: 1, last: 4, index: 3 };
+        assert_eq!(["D[0..999999999]", "D[4..1]", "D[0..3]", "D[0..1]"].map(|b| fan_member(b, &ch)), [Some("D3".into()), Some("D3".into()), Some("D2".into()), None]);
     }
 
     #[test]
