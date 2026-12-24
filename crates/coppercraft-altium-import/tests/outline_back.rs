@@ -186,7 +186,8 @@ fn cutouts_are_moved_reshaped_added_and_deleted() {
     let (p, src) = board("cutouts", 0);
     let was = PcbDoc::read(&src).unwrap();
     let new = ring(&[(30, 5), (35, 5), (35, 15)]);
-    let edits: [(&str, fn(&mut Vec<Vec<Edge>>, Vec<Edge>)); 4] = [
+    type Edit = fn(&mut Vec<Vec<Edge>>, Vec<Edge>);
+    let edits: [(&str, Edit); 4] = [
         ("moved", |c, _| shift(&mut c[0], pt(2 * MM, MM))),
         ("reshaped", |c, _| c[1] = ring(&[(20, 5), (28, 5), (28, 8), (20, 12)])),
         ("added", |c, new| c.push(new)),
