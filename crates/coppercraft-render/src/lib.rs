@@ -82,8 +82,7 @@ fn sk_path(paths: &[&[Xy]], close: bool) -> Option<tiny_skia::Path> {
 }
 
 impl Canvas for Pixmap {
-    /// Text in the bundled Arial-metric face: the stroke font has capitals only, which makes
-    /// "1m" and "1M" look alike.
+    /// Text in the bundled Arial-metric face, as the sheet editor and Altium draw it.
     fn font_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32) -> bool {
         const FACE: &str = "Liberation Sans";
         // Outlines in thousandths of a pixel, Y up, around `at`.

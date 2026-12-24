@@ -1430,8 +1430,9 @@ fn text_corners(t: &pcb::Text) -> [Point; 4] {
     let len = wide * if t.mirror { -1.0 } else { 1.0 };
     let (s, c) = t.angle.to_radians().sin_cos();
     let along = coppercraft_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
-    let up = coppercraft_model::geom::pt((-(t.height as f64) * s).round() as i64, (t.height as f64 * c).round() as i64);
-    [t.at, t.at + along, t.at + up, t.at + along + up]
+    let above = |h: i64| coppercraft_model::geom::pt((-(h as f64) * s).round() as i64, (h as f64 * c).round() as i64);
+    let (up, low) = (above(t.height), above(if t.font.is_stroke() { -coppercraft_model::stroke_font::depth(&t.text, t.height) } else { 0 }));
+    [t.at + low, t.at + along + low, t.at + up, t.at + along + up]
 }
 
 type Prim = (pcb::Layer, pcb::Kind, Option<pcb::NetId>);
