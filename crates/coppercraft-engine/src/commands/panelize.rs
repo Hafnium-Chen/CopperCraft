@@ -73,10 +73,15 @@ pub fn panel_lengths(name: &str, vscore: bool) -> Option<(String, String)> {
     Some((v.get(if vscore { "vscore_gap" } else { "route_gap" })?.clone(), v.get("rail_width")?.clone()))
 }
 
-/// A fab preset's own fiducial: dot, mask opening and distance from the strip's end.
-pub fn fiducial_lengths(name: &str) -> Option<[String; 3]> {
-    let v = preset(name).ok()?.v;
-    Some([v.get("fiducial")?.clone(), v.get("fiducial_mask")?.clone(), v.get("fiducial_from_end")?.clone()])
+/// A fab preset's own fiducial: dot, mask opening and distance from the strip's end. The opening is
+/// the one a dot `size` across gets, or the preset's own dot when that is not a length.
+pub fn fiducial_lengths(name: &str, size: &str) -> Option<[String; 3]> {
+    let r = preset(name).ok()?;
+    let mask = match serde_json::from_value::<Len>(size.into()) {
+        Ok(l) if l.0 > 0 => format!("{}mm", coppercraft_model::geom::to_mm(l.0 + r.len("fiducial_mask") - r.len("fiducial"))),
+        _ => r.v.get("fiducial_mask")?.clone(),
+    };
+    Some([r.v.get("fiducial")?.clone(), mask, r.v.get("fiducial_from_end")?.clone()])
 }
 
 /// The preset a panel is checked against: the one `pcb.panel.auto` used, else the one whose fab its design rules came from, else JLCPCB.

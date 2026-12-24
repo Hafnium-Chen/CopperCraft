@@ -230,12 +230,15 @@ impl Shell {
                         layout(ui, d, &default_name);
                     });
                     ui.add_space(12.0);
-                    ui.vertical(|ui| preview(ui, d.preview.as_ref().map(|x| &x.1)));
+                    // Beside the boxes, where it is seen without scrolling.
+                    ui.vertical(|ui| {
+                        preview(ui, d.preview.as_ref().map(|x| &x.1));
+                        complaints(ui, d.preview.as_ref().map(|x| &x.1));
+                    });
                 });
                 ui.separator();
                 let there = d.strips();
                 strips::show(ui, &mut d.text, &d.values, there);
-                complaints(ui, d.preview.as_ref().map(|x| &x.1));
             }
             Part::Buttons => {
                 go |= main_button(ui, "OK", ready).clicked();
@@ -324,7 +327,7 @@ fn layout(ui: &mut egui::Ui, d: &mut PanelDlg, default_name: &str) {
     });
     ui.checkbox(&mut d.fiducials, "Fiducials");
     if d.fiducials && d.sides != "none" {
-        let own = coppercraft_engine::commands::fiducial_lengths(&d.preset).unwrap_or_default();
+        let own = coppercraft_engine::commands::fiducial_lengths(&d.preset, &d.dots[0]).unwrap_or_default();
         let of = |v: String| format!("{v} ({})", d.preset);
         let hints = [of(own[0].clone()), of(own[1].clone()), "Middle of the strip".into(), of(own[2].clone())];
         egui::Grid::new("panelize_dots").num_columns(2).min_col_width(LABEL).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
@@ -381,12 +384,12 @@ fn complaints(ui: &mut egui::Ui, made: Option<&Result<Made, String>>) {
     let t = Tokens::get();
     match made {
         Some(Ok(m)) => {
+            if let Some(a) = m.result["fiducial_advice"].as_str() {
+                ui.weak(a);
+            }
             egui::ScrollArea::vertical().id_salt("panelize_warnings").max_height(110.0).show(ui, |ui| {
                 for w in m.result["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     ui.colored_label(t.warning, w);
-                }
-                if let Some(a) = m.result["fiducial_advice"].as_str() {
-                    ui.weak(a);
                 }
             });
         }
@@ -439,6 +442,8 @@ mod tests {
         };
         assert!(shell.panelize_command("app.new.panel"));
         assert!(shell.panelize_dev("panel:dots=1.5mm,,,12mm"));
+        let hint = |dot: &str| coppercraft_engine::commands::fiducial_lengths("JLCPCB", dot).unwrap()[1].clone();
+        assert_eq!(["", "1.5mm", "2mm", "mm"].map(hint), ["2mm", "2.5mm", "3mm", "2mm"], "the opening a dot gets");
         let pi = make(&mut shell);
         shell.rebuild_docs();
         shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == pi).unwrap();
