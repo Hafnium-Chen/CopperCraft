@@ -180,7 +180,7 @@ fn points(a: &[Point], b: &[Point], parts: &mut Vec<String>) {
     }
 }
 
-fn summary(label: String, parts: Vec<String>) -> String {
+fn summary(label: &str, parts: &[String]) -> String {
     if parts.is_empty() { format!("{label} edited") } else { format!("{label} {}", parts.join(", ")) }
 }
 
@@ -288,7 +288,7 @@ fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> String {
                 parts.push("symbol changed".into());
             }
             parts.extend(params(&x.params, &y.params));
-            return summary(label, parts);
+            return summary(&label, &parts);
         }
         (Wire { points: p, .. }, Wire { points: q, .. }) | (Bus { points: p, .. }, Bus { points: q, .. }) => points(p, q, &mut parts),
         (NetLabel(x), NetLabel(y)) => {
@@ -330,7 +330,7 @@ fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> String {
         }
         _ => {}
     }
-    summary(sch_label(a), parts)
+    summary(&sch_label(a), &parts)
 }
 
 // ---------------------------------------------------------------- board
@@ -433,7 +433,7 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
                 }
                 parts.extend(params(&x.params, &y.params));
                 if !parts.is_empty() || x.unique_id != y.unique_id {
-                    out.push(on(Changed, "component", Some(id), summary(y.designator.clone(), parts)));
+                    out.push(on(Changed, "component", Some(id), summary(&y.designator, &parts)));
                 }
             }
             _ => {}
@@ -562,5 +562,5 @@ fn pcb_changed(ba: &Board, x: &pcb::Item, bb: &Board, y: &pcb::Item) -> String {
         }
         _ => {}
     }
-    summary(pcb_label(ba, x), parts)
+    summary(&pcb_label(ba, x), &parts)
 }

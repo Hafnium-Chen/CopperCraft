@@ -40,6 +40,7 @@ struct Row {
 }
 
 /// What was clicked.
+#[derive(Clone, Copy)]
 pub enum Act {
     Cancel,
     Anyway,

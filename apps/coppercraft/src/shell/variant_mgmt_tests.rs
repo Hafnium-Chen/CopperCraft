@@ -95,7 +95,7 @@ fn a_change_made_meanwhile_is_kept() {
     let mut s = project(&ctx);
     s.variants_open(Some("C1"));
     let mut o = s.variants.0.take().unwrap();
-    assert!(o.change(&s.session, "project.variant.fit", json!({"variant": "Other", "designators": ["C1"], "fitted": false})));
+    assert!(o.change(&s.session, "project.variant.fit", &json!({"variant": "Other", "designators": ["C1"], "fitted": false})));
     s.session.run("sch.set_param", json!({"designator": "R1", "name": "MPN", "value": "INVENTED-NEW"})).unwrap();
     o.follow(&s.session);
     let d = o.draft.as_ref().unwrap();

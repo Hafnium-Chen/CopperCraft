@@ -239,7 +239,7 @@ impl Open {
     }
 
     /// Make a change on the copy, from the first one on.
-    fn change(&mut self, s: &Session, command: &str, params: Value) -> bool {
+    fn change(&mut self, s: &Session, command: &str, params: &Value) -> bool {
         let d = self.draft.get_or_insert_with(|| Draft { session: s.clone(), log: vec![], from: (s.edits, s.project_generation()) });
         match d.session.run(command, params.clone()) {
             Ok(_) => {
@@ -258,7 +258,7 @@ impl Open {
     fn follow(&mut self, s: &Session) {
         if let Some(d) = self.draft.take_if(|d| d.from != (s.edits, s.project_generation())) {
             for c in d.log {
-                self.change(s, c["command"].as_str().unwrap_or_default(), c["params"].clone());
+                self.change(s, c["command"].as_str().unwrap_or_default(), &c["params"]);
             }
         }
     }
@@ -266,7 +266,7 @@ impl Open {
     /// Change the chosen part in the chosen variant.
     fn set(&mut self, s: &Session, name: &str, command: &str, mut params: Value) {
         params["variant"] = json!(name);
-        self.change(s, command, params);
+        self.change(s, command, &params);
     }
 
     /// Keep what was typed in a parameter.
@@ -441,18 +441,18 @@ impl Open {
             if let Some(from) = n.from {
                 p["from"] = json!(from);
             }
-            if self.change(s, "project.variant.add", p) {
+            if self.change(s, "project.variant.add", &p) {
                 self.variant = m.views.len();
                 // Nothing is varied in the first one: the parts to choose from are all of them.
                 self.varied &= m.bill.lines.iter().any(|l| !l.problems.is_empty());
             }
             return;
         };
-        if name != of && !self.change(s, "project.variant.rename", json!({"variant": of, "name": name})) {
+        if name != of && !self.change(s, "project.variant.rename", &json!({"variant": of, "name": name})) {
             return;
         }
         if m.views.iter().any(|v| v.name == of && v.active != n.current) {
-            self.change(s, "project.variant.set_active", json!({"variant": n.current.then_some(name)}));
+            self.change(s, "project.variant.set_active", &json!({"variant": n.current.then_some(name)}));
         }
     }
 
@@ -544,7 +544,7 @@ impl Shell {
                 // Laid out from the right.
                 if button_when(ui, "Delete Variant", v.is_some()).clicked() && let Some(v) = v {
                     o.typing = None;
-                    o.change(s, "project.variant.remove", json!({"variant": v.name}));
+                    o.change(s, "project.variant.remove", &json!({"variant": v.name}));
                 }
                 if button_when(ui, "Edit Variant...", v.is_some()).clicked() && let Some(v) = v {
                     o.asked = Asked::Name(Naming { of: Some(v.name.clone()), name: v.name.clone(), from: None, current: v.active });
