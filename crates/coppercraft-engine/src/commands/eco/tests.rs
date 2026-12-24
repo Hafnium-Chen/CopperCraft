@@ -133,6 +133,20 @@ fn a_name_is_only_given_when_the_part_that_has_it_gives_it_up() {
 }
 
 #[test]
+fn a_part_that_keeps_its_name_still_takes_its_other_changes() {
+    let mut s = placed();
+    run(&mut s, "sch.set_param", json!({"designator": "R3", "name": "Value", "value": "47k"}));
+    run(&mut s, "sch.set_param", json!({"designator": "R3", "name": "Designator", "value": "R51"}));
+    label(&mut s, 3000, 1000, -200, "NEW");
+    let list = each_can_be_left_out(&s, FORWARD);
+    assert!(ids(&list).contains(&"change_comment:R51.Value") && ids(&list).contains(&"change_pad_net:R51.1"), "{:?}", ids(&list));
+    let r = run(&mut s, FORWARD, json!({"leave_out": ["change_designator:R3"]}));
+    assert_eq!(r["left_out"], json!(["change_designator:R3"]), "{r}");
+    assert_eq!(net(&s, "R3", "1"), Some("NEW"));
+    assert!(has(&s, "R3") && !has(&s, "R51"));
+}
+
+#[test]
 fn a_renamed_net_takes_its_copper_and_class_only_with_all_its_pads() {
     let mut s = placed();
     run(&mut s, "pcb.class.set", json!({"name": "Power", "add": ["B"]}));

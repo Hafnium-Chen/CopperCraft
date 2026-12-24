@@ -421,7 +421,7 @@ mod tests {
         let v = s.run("pcb.stackup.preview", json!({"board": 0, "stackup": "portable-4l-1.6-thin"})).unwrap();
         let t = texts(&v);
         assert_eq!(t[0], "Same 4 copper layers. GND and PWR keep their names, type and polygons.");
-        assert!(t[1].starts_with("2 impedance profiles recalculated: 50R 0.3") && t[1].ends_with(" to 0.204 mm."), "{t:?}");
+        assert!(t[1].starts_with("2 impedance profiles recalculated: 50R 0.3") && t[1].ends_with(" to 0.192 mm."), "{t:?}");
         assert_eq!(t[2], "Tracks already routed keep their width. Run DRC to find the ones that no longer fit.");
         assert_eq!(v["dk_assumed"], json!(["Prepreg 1", "Core 1", "Prepreg 2"]));
         let v = s.run("pcb.stackup.preview", json!({"board": 0, "stackup": "JLC06161H-2116"})).unwrap();

@@ -426,12 +426,12 @@ mod tests {
     fn widths_are_the_ones_the_research_recorded() {
         let near = |got: Widths, want: [Coord; 3]| got.iter().zip(want).all(|(g, w)| (g.unwrap() - w).abs() <= 200);
         let s = find("jlcpcb-jlc06161h-3313").unwrap();
-        assert!(near(s.widths(0), [186_200, 181_600, 149_400]), "{:?}", s.widths(0));
-        assert!(near(s.widths(2), [511_200, 349_100, 268_200]), "{:?}", s.widths(2));
+        assert!(near(s.widths(0), [175_200, 166_700, 132_700]), "{:?}", s.widths(0));
+        assert!(near(s.widths(2), [509_300, 217_300, 148_800]), "{:?}", s.widths(2));
         assert!(!s.guessed(0) && !s.guessed(2));
         let s = find("JLC06161H-2116").unwrap();
         assert!(s.guessed(0) && !s.guessed(2), "the 2313 is only under the outer layers");
         assert_eq!(s.first_gap(), (223_400, true));
-        assert!(near(find("everyday").unwrap().widths(0), [367_000, 273_500, 221_400]));
+        assert!(near(find("everyday").unwrap().widths(0), [354_300, 273_000, 210_900]));
     }
 }

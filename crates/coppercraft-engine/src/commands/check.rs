@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod board_match;
 mod markers;
 mod more;
 mod options;
@@ -518,7 +519,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a value is not its part number's, an alternate part has another footprint, the BOM uses a field only the board has, or a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none. `variant` checks another variant than the active one, by name (\"\" is the base design).", edits: false, effect: Reads,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a net has the same pins but another name on the board (`net_names`), a value is not its part number's, an alternate part has another footprint, the BOM uses a field only the board has, or a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none. `variant` checks another variant than the active one, by name (\"\" is the base design).", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -626,47 +627,9 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
 
         // Board against schematic: every part present, every pad on the schematic's net, and the
         // value, order fields and DNP the outputs take from the board not left over from before an edit.
-        let wants = super::channels::wanted(&coppercraft_connect::channels::expand(p));
-        let netlist = coppercraft_connect::netlist(p);
-        let pins = super::choosefp::pin_numbers(&parts);
-        let mut mismatch = vec![];
-        let sch_des: std::collections::BTreeSet<&str> = parts.sch_components().map(|(_, c)| c.designator.as_str()).collect();
-        let lands = super::needs::Lands::new(s);
-        for d in &sch_des {
-            if !d.ends_with('?') && !b.components.iter().any(|c| sch_name(&c.designator) == *d) {
-                // Updating the board would not add this one: it has to be given a footprint first.
-                let Some(c) = parts.sch_components().map(|(_, c)| c).find(|c| c.designator == *d) else { continue };
-                if !c.attrs.kind.on_board() { continue }
-                mismatch.push(json!(match lands.of(c) {
-                    None => format!("{d} has no footprint, so it is not on the board: {}", super::needs::fix(s, d)),
-                    Some(_) => format!("{d} is in the schematic but not on the board"),
-                }));
-            }
-        }
-        for c in &b.components {
-            let d = sch_name(&c.designator);
-            if !sch_des.contains(d.as_str()) {
-                mismatch.push(json!(format!("{} is on the board but not in the schematic", c.designator)));
-                continue;
-            }
-            let of = c.footprint.pins_of_pads(pins.get(&d).into_iter().flatten().map(String::as_str));
-            for i in &c.footprint.items {
-                let pcb::Kind::Pad(pad) = &i.kind else { continue };
-                let have_name = pad.net.and_then(|n| b.net_name(n)).map(sch_name);
-                let have = have_name.as_deref();
-                let want = netlist.net_of(&d, of.get(pad.name.as_str()).copied().unwrap_or(&pad.name));
-                if have != want {
-                    mismatch.push(json!(format!("{}.{} is on {} on the board but {} in the schematic", c.designator, pad.name, have.unwrap_or("no net"), want.unwrap_or("no net"))));
-                }
-            }
-            // A field the board lacks is fine: the BOM takes the schematic's.
-            let Some(w) = wants.iter().find(|w| w.part.designator == d) else { continue };
-            for (name, old, new) in coppercraft_outjob::behind(&c.params, &w.part) {
-                let show = |v: &str| if v.is_empty() { "empty".to_string() } else { format!("`{v}`") };
-                mismatch.push(json!(format!("{}: {name} is {} on the board but {} in the schematic", c.designator, show(&old), show(&new))));
-            }
-        }
-        checks.push(check("board_matches_schematic", true, mismatch, "pcb.update_from_schematic {}"));
+        let found = board_match::compare(s, p, b, &parts, &sch_name);
+        checks.push(check("board_matches_schematic", true, found.wrong, "pcb.update_from_schematic {}"));
+        checks.push(check("net_names", false, found.names, "Design > Update PCB (pcb.update_from_schematic {}) gives the board's nets the schematic's names"));
         checks.push(check("parts_on_board", true, off_board(b).into_iter().map(|d| json!(format!("{d} has pads outside the board outline"))).collect(), "pcb.component.place each listed part inside the outline"));
         checks.push(check("courtyards_on_board", false, overhang.iter().map(|x| json!(x.message)).collect(), "move each listed part onto the board (pcb.component.place), or grow the outline; a connector meant to overhang the edge can stay"));
         checks.push(check("keepouts", true, keepouts.iter().map(|x| json!(x.message)).collect(), "move the copper out of the keepout, or delete the keepout"));
