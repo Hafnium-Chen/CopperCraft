@@ -421,7 +421,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
         }
         // A replaced part is only swapped by footprint name (replace::swap_footprints), so old pads
         // can stay under the new part's name. Said on every run, as long as they differ.
-        if *on == fp.name && coppercraft_model::param(&w.params, super::replace::REPLACED).is_some() && super::libsync::pads_differ(b, c, part) {
+        if *on == fp.name && super::replace::waiting(w).is_some() && super::libsync::pads_differ(b, c, part) {
             let on_board = if board == 0 { String::new() } else { format!("\"board\": {board}, ") };
             more_warnings.push(format!("{}: its pads on the board differ from the footprint of library part {} (it was replaced, and the footprint name alone does not show which pads the board has, or they were edited on the board): to take the library's pads, losing any board edits to them, use pcb.component.set {{{on_board}\"designator\": \"{}\", \"footprint\": \"{}\"}}", w.designator, part.id, w.designator, part.id));
         } else if twins.contains(&fp.name.to_lowercase()) && on.eq_ignore_ascii_case(&fp.name) && super::libsync::pads_differ(b, c, part) {
@@ -530,6 +530,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     let super::netedit::Followed { copper_moved, constraints_renamed, .. } = followed;
     more_warnings.extend(wanted.iter().zip(&parts).filter(|(w, _)| !bare.contains(&w.designator)).filter_map(|(w, part)| super::choosefp::pins_off_board(s, board, w, part, pins.get(&w.designator)?)));
     super::choosefp::swapped_pins(s, board, &swapped, &pins, gate);
+    super::replace::settle(s, board, &swapped);
     more_warnings.extend(super::libupdate::chosen_changed(s, board));
     more_warnings.extend(super::libupdate::copies_not_given(s, board, None));
     let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings, "no_footprint": no_footprint});

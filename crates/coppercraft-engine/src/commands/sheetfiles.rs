@@ -145,8 +145,7 @@ fn merge_params(here: &[Param], base: Option<&[Param]>, file: &[Param]) -> Vec<P
 
 /// Was the part replaced in this project since `base`? The mark can also have come with the file.
 fn replaced_here(here: &sch::Component, base: Option<&sch::DeviceItem>, file: &sch::Component) -> bool {
-    let mark = |params: &[Param]| coppercraft_model::param(params, super::replace::REPLACED).map(String::from);
-    mark(&here.params).is_some_and(|m| Some(m) != mark(base.map_or(&file.params, |b| &b.params)))
+    super::replace::mark(&here.params).is_some_and(|m| Some(m) != super::replace::mark(base.map_or(&file.params, |b| &b.params)))
 }
 
 /// Give `new`, a part as its device sheet's file has it, what `here`, the same part on the sheet,
