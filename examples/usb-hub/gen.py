@@ -253,9 +253,6 @@ for x, name in ((10000, "CRFILT"), (11200, "PLLFILT"), (12400, "RBIAS")):
 note(9700, 3400, "Each name matches a hub pin. R12 sets the USB bias current.")
 note(600, 500, "J1 5.1k to GND: upstream (device). J2-J5 56k to VBUS: downstream (host).")
 cmd("sch.labels.tidy", sheet=0)
-# The hub's name goes under its lower left corner, clear of the pins and their nets.
-cmd("sch.label.move", designator="U1", dx="600mil", dy="-1850mil")
-cmd("sch.label.move", designator="U1", which="comment", dx="600mil", dy="-1850mil")
 # Part numbers by designator (no item ids): the MPN where the library's default is not the one
 # wanted, and the LCSC number for each, read from the JLC/LCSC catalogue. LCSC fills itself in
 # from the MPN only at placement, so a part whose MPN changes afterwards gets it here too.

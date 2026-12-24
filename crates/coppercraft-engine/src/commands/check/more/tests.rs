@@ -297,6 +297,10 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
         }),
         ("wire_over_pin", |s| {
             header(s, 0);
+            // Leave one pin crossed: a marker waives only its own.
+            for pin in ["J1.2", "J1.3"] {
+                s.run("sch.place.no_erc", json!({"pin": pin, "violation": "wire_over_pin"})).unwrap();
+            }
         }),
     ]
 }
@@ -629,4 +633,19 @@ fn a_wire_over_the_pins_of_a_bigger_part_is_named() {
         s.run("sch.wire.vertex", json!({"sheet": 0, "id": wire, "index": i, "split": true, "to": [end.0, end.1]})).unwrap();
     }
     assert!(violations(&mut s, "wire_over_pin").is_empty(), "the wire has a corner on every pin");
+}
+
+/// A No ERC marker on one crossed pin waives that pin only: the others are still reported (#825).
+#[test]
+fn a_no_erc_marker_waives_only_its_own_pin_under_a_wire() {
+    let mut s = top();
+    header(&mut s, 0);
+    s.run("sch.place.no_erc", json!({"pin": "J1.2", "violation": "wire_over_pin"})).unwrap();
+    let v = violations(&mut s, "wire_over_pin");
+    assert_eq!(v.len(), 1, "{:?}", kinds(&mut s));
+    let message = v[0]["message"].as_str().unwrap();
+    assert!(message.contains("J1.1, J1.3") && !message.contains("J1.2") && !v[0]["fix"].as_str().unwrap().contains("J1.2"), "{}", v[0]);
+    s.run("sch.place.no_erc", json!({"pin": "J1.1", "violation": "wire_over_pin"})).unwrap();
+    s.run("sch.place.no_erc", json!({"pin": "J1.3", "violation": "connections"})).unwrap();
+    assert!(violations(&mut s, "wire_over_pin").is_empty(), "every crossed pin is waived");
 }

@@ -76,6 +76,18 @@ impl Ctx<'_> {
             l => l.paired_mechanical(),
         }
     }
+
+    /// The place of copper layer `l` in the stack, as [`coppercraft_model::copper::position`].
+    pub(crate) fn place(&self, l: Layer) -> Option<usize> {
+        let layers: Vec<Layer> = self.copper.iter().map(|&id| self.layer(AL::from_id(id))).collect();
+        coppercraft_model::copper::position(&layers, l)
+    }
+
+    /// Where a via of a bottom-side part ends, counted from the other side: always by its place
+    /// in the stack, as the place across from an internal plane may be a signal layer.
+    pub(crate) fn flip_via(&self, l: Layer) -> Layer {
+        self.flip(self.place(l).map_or(l, |p| Layer::Copper(p as u8)))
+    }
 }
 
 /// Maps board-space geometry into a footprint's frame (the inverse of its placement).
@@ -244,8 +256,9 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// The import revision boards are stamped with: 2 reads the whole stack (mask, plies, types), and
 /// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter;
 /// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
-/// with a size for each layer too.
-pub(crate) const BOARD_REV: u32 = 6;
+/// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
+/// part's side ([`VIA_REV`]).
+pub(crate) const BOARD_REV: u32 = VIA_REV;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -531,6 +544,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         let at = p(v.x(), v.y());
         let at = comp.map_or(at, |c| frames[c].p(at));
         let via = Via { at, diameter: nm(v.diameter()), hole: nm(v.hole()), from: cx.layer(v.from_layer()), to: cx.layer(v.to_layer()) };
+        let via = if comp.is_some_and(|c| frames[c].pl.mirror) { via.flipped(|l| cx.flip_via(l)) } else { via };
         let new = put(&mut b, project, comp, "Vias6", i, net(v.net()), Kind::Via(via));
         let layers: Vec<Layer> = v.unused_layer_ids().into_iter().filter(|l| cx.copper.contains(l)).map(|l| cx.layer(AL::from_id(l))).collect();
         if !layers.is_empty() {

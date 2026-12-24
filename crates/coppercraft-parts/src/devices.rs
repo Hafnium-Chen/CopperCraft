@@ -4,10 +4,10 @@
 
 use super::generate::{Side, capacitor_symbol, crystal_symbol, ic, ic_symbol, label, led_symbol, line, nmos_symbol, npn_symbol, package_symbol, part, resistor_symbol, transistor_symbol, typed_symbol};
 use super::packages as pk;
-use super::{LINE, Part, mils, two_pin_symbol};
+use super::{LINE, Part, mil, mils, pin, two_pin_symbol};
 use coppercraft_model::Param;
 use coppercraft_model::pcb::Footprint;
-use coppercraft_model::sch::{PinType, Shape, Symbol};
+use coppercraft_model::sch::{Pin, PinType, Shape, Symbol};
 
 /// An IC symbol from a pin table. One line per pin: `number name type side`, where type is
 /// i (input), o (output), b (bidirectional), p (power), s (supply output), c (passive),
@@ -125,6 +125,15 @@ fn fiducial_symbol() -> Symbol {
     Symbol { pins: vec![], shapes: vec![Shape::Ellipse { centre: mils(0.0, 0.0), radius: mils(40.0, 40.0), width: LINE, filled: true }], styles: vec![] }
 }
 
+/// A small circle on one pin. Its designator says all there is to say, so the pin has no text.
+fn test_point_symbol() -> Symbol {
+    Symbol {
+        pins: vec![Pin { hide_number: true, hide_name: true, ..pin("1", "TP", mils(0.0, 0.0), 270.0, mil(100.0)) }],
+        shapes: vec![Shape::Ellipse { centre: mils(0.0, 40.0), radius: mils(40.0, 40.0), width: LINE, filled: true }],
+        styles: vec![],
+    }
+}
+
 fn symmetrical(n: usize) -> Symbol {
     let names: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
     ic_symbol(&names.iter().map(|s| (s.as_str(), s.as_str(), Side::Left)).collect::<Vec<_>>())
@@ -175,7 +184,7 @@ fn generics() -> Vec<Part> {
         v.push(part(&format!("TERM-2-{pitch:.2}"), "J", &format!("2-pin screw terminal, {pitch:.2} mm pitch"), "", symmetrical(2), pk::screw_terminal_2(pitch)));
     }
     for d in [1.5, 2.0] {
-        v.push(part(&format!("TP-{d}"), "TP", &format!("Test point, {d} mm SMD pad"), "", ic_symbol(&[("TP", "1", Side::Left)]), pk::test_point(d)));
+        v.push(part(&format!("TP-{d}"), "TP", &format!("Test point, {d} mm SMD pad"), "", test_point_symbol(), pk::test_point(d)));
     }
     v.push(part("FIDUCIAL-1MM", "FID", "Fiducial, 1 mm pad with 2 mm mask opening", "", fiducial_symbol(), pk::fiducial()));
     v

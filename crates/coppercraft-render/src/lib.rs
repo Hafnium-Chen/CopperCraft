@@ -512,7 +512,7 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
                 pad.at = pl.apply(pad.at);
                 pad.angle = pl.angle(pad.angle);
             }
-            pcb::Kind::Via(v) => v.at = pl.apply(v.at),
+            pcb::Kind::Via(v) => *v = pcb::Via { at: pl.apply(v.at), ..if pl.mirror { v.flipped(side) } else { v.clone() } },
             pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..coppercraft_shapes::font::placed_text(t, &pl) },
             pcb::Kind::Region { layer, polygon, .. } => {
                 *layer = side(*layer);
@@ -1512,6 +1512,7 @@ mod overbar_tests {
     #[derive(Default)]
     struct Names {
         words: Vec<(String, Xy)>,
+        sizes: Vec<f32>,
         lines: Vec<(Xy, Xy)>,
     }
     impl Canvas for Names {
@@ -1524,8 +1525,9 @@ mod overbar_tests {
         fn hairline(&self) -> f32 {
             0.1
         }
-        fn font_text(&mut self, s: &str, at: Xy, _: f32, _: f32, _: (f32, f32), _: u32) -> bool {
+        fn font_text(&mut self, s: &str, at: Xy, size: f32, _: f32, _: (f32, f32), _: u32) -> bool {
             self.words.push((s.into(), at));
+            self.sizes.push(size);
             true
         }
         fn styled_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32, _: &pdf::Style) -> bool {
@@ -1540,6 +1542,20 @@ mod overbar_tests {
         let mil = 25_400;
         draw_sheet(&mut View::fit(&mut names, Rect::new(pt(0, 0), pt(1000 * mil, 1000 * mil)), (0.0, 0.0, 1000.0, 1000.0), false, false), &sheet);
         names
+    }
+
+    /// The PDF and pictures draw names at the height the canvas does (a canvas is given the em):
+    /// the default one, or a label's own.
+    #[test]
+    fn exported_names_have_the_height_the_sheet_gives_them() {
+        let at = pt(5_080_000, 5_080_000);
+        let label = |size| sch::Kind::NetLabel(sch::Label { at, text: "NET".into(), angle: 0.0, size, justify: Default::default(), font: Default::default() });
+        let power = sch::Kind::PowerPort(sch::PowerPort { at, net: "NET".into(), show_net: true, ..Default::default() });
+        let port = sch::Kind::Port(sch::Port { at, name: "NET".into(), width: 20_320_000, height: 2_540_000, ..Default::default() });
+        for (kind, height) in [(label(0), look::TEXT_H), (label(3_000_000), 3_000_000), (power, look::TEXT_H), (port, look::TEXT_H)] {
+            let sizes = drawn(kind).sizes;
+            assert!(sizes.len() == 1 && (f64::from(sizes[0]) - sch::EM * height as f64 / 25_400.0).abs() < 0.01, "{sizes:?} mil for {height} nm");
+        }
     }
 
     #[test]

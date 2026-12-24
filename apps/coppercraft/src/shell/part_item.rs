@@ -140,6 +140,18 @@ pub mod tests {
         assert_eq!(s.session.selection, [part]);
         s.drag_end(pads[0].1 + pt(1_000_000, 0));
         assert_eq!(s.session.project.boards[board].components[0].placement.at, pt(11_000_000, 10_000_000));
+        // Ctrl leaves the grid, in the preview and the drop alike; letting it go snaps again.
+        let (from, by) = (pads[0].1 + pt(1_000_000, 0), pt(1_234_567, 76_543));
+        s.drag_begin(from, 50_000);
+        s.opts.ctrl = true;
+        s.drag_preview(from + by);
+        assert_eq!(s.drag_view.as_ref().unwrap().0, by);
+        s.opts.ctrl = false;
+        s.drag_preview(from + by);
+        assert_ne!(s.drag_view.as_ref().unwrap().0, by);
+        s.opts.ctrl = true;
+        s.drag_end(from + by);
+        assert_eq!(s.session.project.boards[board].components[0].placement.at, pt(11_000_000, 10_000_000) + by);
     }
 
     /// Component `n`'s board, id and the item id of its designator.

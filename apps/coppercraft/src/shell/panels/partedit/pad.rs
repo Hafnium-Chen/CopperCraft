@@ -270,6 +270,19 @@ mod tests {
         let now = part(&s).footprint;
         assert_ne!(now.items[3], before.items[3]);
         assert_eq!(now.items[..3], before.items[..3]);
+        // With Ctrl held it goes exactly as far as the pointer, off the grid.
+        s.dispatch("edit.undo");
+        s.pe_click(pt(1_000_000, 0), true, 1_000);
+        s.pe_drag_begin(pt(1_000_000, 0), 1_000);
+        s.opts.ctrl = true;
+        s.pe_drag_end(pt(1_012_345, 5_000_067));
+        s.opts.ctrl = false;
+        let at = |i: &coppercraft_model::pcb::Item| match &i.kind {
+            Kind::Pad(p) => p.at,
+            Kind::Via(v) => v.at,
+            _ => unreachable!(),
+        };
+        assert_eq!(at(&part(&s).footprint.items[3]) - at(&before.items[3]), pt(12_345, 5_000_067));
         s.dispatch("edit.delete");
         assert_eq!(part(&s).footprint.items, before.items[..3]);
         s.dispatch("edit.undo");

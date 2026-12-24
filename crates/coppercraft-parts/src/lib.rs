@@ -781,6 +781,11 @@ mod tests {
         close("TERM-2-5.00", "2", (5.0, 0.0, 2.6, 2.6));
         close("TP-1.5", "1", (0.0, 0.0, 1.5, 1.5));
         close("TP-2", "1", (0.0, 0.0, 2.0, 2.0));
+        for id in ["TP-1.5", "TP-2"] {
+            let s = &lib.get(id).unwrap().symbol;
+            assert!(matches!(s.shapes[..], [Shape::Ellipse { filled: true, .. }]), "{id} is a circle, not a chip body");
+            assert!(matches!(s.pins[..], [ref p] if p.hide_name && p.hide_number), "{id} shows no pin text");
+        }
         let fid = lib.get("FIDUCIAL-1MM").unwrap();
         assert!(matches!(fid.symbol.shapes.as_slice(), [Shape::Ellipse { .. }]));
         let fp = fid.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).unwrap();

@@ -147,9 +147,7 @@ pub(in crate::shell) struct PeState {
     /// The clipboard follows the cursor until a click puts it down.
     paste: bool,
     /// The two-point shape being drawn by a drag.
-    draw: Option<draw::Draw>,
-    /// A right click ended a drag: the click it makes on release does nothing more.
-    cancelled: bool,
+    draw: Option<crate::shell::two_points::Press>,
     /// The part and side (symbol or not) `sel` was made on: another tab starts with none.
     on: (String, bool),
     /// Direction new pins point out of the body (Space turns it).
@@ -191,7 +189,6 @@ impl Default for PeState {
             grab: None,
             paste: false,
             draw: None,
-            cancelled: false,
             on: Default::default(),
             pin_angle: 180.0,
             pin_type: "passive".into(),
@@ -698,9 +695,7 @@ impl Shell {
         let tol = (6.0 / xf.zoom * view::NM_PER_MIL) as Coord;
         self.read_modifiers(&resp);
         self.canvas_drag(&resp, &xf, hover, tol);
-        if ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) && self.pn.pe.draw.is_some() {
-            self.pn.pe.cancelled = self.pn.pe.drop_drag();
-        }
+        let right = self.right_clicked(&resp);
         if let Some(h) = hover {
             self.pe_box_frame(&p, &xf, &part, symbol, h);
         }
@@ -717,12 +712,9 @@ impl Shell {
         if let Some(h) = resp.interact_pointer_pos().map(|s| xf.world(s)) {
             if resp.clicked() {
                 self.pe_click(h, true, tol);
-            } else if resp.secondary_clicked() && !self.pn.pe.cancelled {
+            } else if right {
                 self.pe_click(h, false, tol);
             }
-        }
-        if !ui.input(|i| i.pointer.any_down()) {
-            self.pn.pe.cancelled = false;
         }
         if let Some(h) = hover {
             self.pe_preview(&p, &xf, symbol, snap(h, step(symbol)));
@@ -981,56 +973,26 @@ fn tool_button(ui: &mut Ui, t: PeTool, on: bool) -> egui::Response {
         ui.painter().rect_filled(r, 3.0, v.bg_fill);
     }
     let ink = if on { ui.visuals().selection.stroke.color } else { v.fg_stroke.color };
-    let b = r.shrink(size * 0.18);
-    let p = ui.painter();
-    // Points on a 16 by 16 grid across the icon, as in the shared icons.
-    let at = |x: f32, y: f32| b.min + vec2(x, y) * (b.width() / 16.0);
-    let thin = Stroke::new(1.3, ink);
-    match t {
-        PeTool::Select => super::super::icons::paint(p, b, "select", ink),
-        PeTool::Text => super::super::icons::paint(p, b, "text", ink),
-        PeTool::Pad => super::super::icons::paint(p, b, "pad", ink),
-        PeTool::Pin => {
-            // A body edge, the pin line and its electrical end.
-            p.line_segment([at(3.0, 3.0), at(3.0, 13.0)], thin);
-            p.line_segment([at(3.0, 8.0), at(12.0, 8.0)], Stroke::new(2.0, ink));
-            p.circle_stroke(at(13.5, 8.0), b.width() / 16.0 * 1.5, thin);
-        }
-        PeTool::Line | PeTool::Silk => drop(p.line_segment([at(2.0, 13.0), at(14.0, 3.0)], if t == PeTool::Silk { Stroke::new(2.0, ink) } else { thin })),
-        PeTool::Rect => drop(p.rect_stroke(egui::Rect::from_min_max(at(2.0, 4.0), at(14.0, 12.0)), 0.0, thin, egui::StrokeKind::Middle)),
-        PeTool::RoundRect => drop(p.rect_stroke(egui::Rect::from_min_max(at(2.0, 4.0), at(14.0, 12.0)), b.width() / 16.0 * 3.0, thin, egui::StrokeKind::Middle)),
-        PeTool::Polygon => drop(p.add(egui::Shape::closed_line(vec![at(2.0, 13.0), at(6.0, 3.0), at(14.0, 6.0), at(11.0, 13.0)], thin))),
-        PeTool::Ellipse => drop(p.add(egui::Shape::ellipse_stroke(at(8.0, 8.0), vec2(6.0, 4.0) * (b.width() / 16.0), thin))),
-        PeTool::Bezier => {
-            let curve = sch::bezier(&[pt(2, 13), pt(4, 1), pt(12, 15), pt(14, 3)]);
-            p.add(egui::Shape::line(curve.into_iter().map(|q| at(q.x as f32, q.y as f32)).collect(), thin));
-        }
-        PeTool::Arc => {
-            let pts = (0..=12).map(|i| {
-                let a = std::f32::consts::PI * i as f32 / 12.0;
-                at(8.0 - 6.0 * a.cos(), 12.0 - 7.0 * a.sin())
-            });
-            p.add(egui::Shape::line(pts.collect(), thin));
-        }
-        PeTool::ThPad => {
-            p.circle_filled(at(8.0, 8.0), b.width() / 16.0 * 6.0, ink);
-            p.circle_filled(at(8.0, 8.0), b.width() / 16.0 * 2.5, ui.visuals().window_fill);
-        }
-        PeTool::Fill => drop(p.rect_filled(egui::Rect::from_min_max(at(2.0, 4.0), at(14.0, 12.0)), 0.0, ink)),
-        PeTool::Region => drop(p.add(egui::Shape::convex_polygon(vec![at(2.0, 13.0), at(5.0, 3.0), at(14.0, 5.0), at(12.0, 13.0)], ink, Stroke::NONE))),
-        PeTool::Keepout => {
-            // A hatched outline: the area copper stays out of.
-            let ring = vec![at(2.0, 3.0), at(14.0, 3.0), at(14.0, 13.0), at(2.0, 13.0)];
-            p.add(egui::Shape::closed_line(ring, thin));
-            for k in [5.0, 9.0, 13.0] {
-                p.line_segment([at(k - 3.0, 13.0), at(k + 1.0, 3.0)], Stroke::new(1.0, ink));
-            }
-        }
-        PeTool::Courtyard => {
-            let dash = Stroke::new(1.0, ink);
-            p.extend(egui::Shape::dashed_line(&[at(2.0, 3.0), at(14.0, 3.0), at(14.0, 13.0), at(2.0, 13.0), at(2.0, 3.0)], dash, 2.0, 1.5));
-        }
-    }
+    let icon = match t {
+        PeTool::Select => "select",
+        PeTool::Text => "text",
+        PeTool::Pad => "pad",
+        PeTool::Pin => "pin",
+        PeTool::Line => "line",
+        PeTool::Silk => "silkscreen",
+        PeTool::Rect => "rectangle",
+        PeTool::RoundRect => "round-rectangle",
+        PeTool::Polygon => "polygon-outline",
+        PeTool::Ellipse => "ellipse",
+        PeTool::Bezier => "bezier",
+        PeTool::Arc => "arc",
+        PeTool::ThPad => "hole-pad",
+        PeTool::Fill => "fill",
+        PeTool::Region => "region",
+        PeTool::Keepout => "keepout",
+        PeTool::Courtyard => "courtyard",
+    };
+    super::super::icons::paint(ui.painter(), r.shrink(size * 0.18), icon, ink);
     resp
 }
 

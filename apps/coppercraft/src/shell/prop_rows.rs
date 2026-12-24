@@ -37,14 +37,23 @@ fn dim(text: &str, size: f32) -> RichText {
 }
 
 fn elided(ui: &Ui, text: &str, size: f32, colour: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), FontId::proportional(size), colour);
+    elided_font(ui, text, FontId::proportional(size), colour, width)
+}
+
+fn elided_font(ui: &Ui, text: &str, font: FontId, colour: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(8.0));
     ui.painter().layout_job(job)
 }
 
 /// `text` from `left`, centred on the height of `rect`, cut with an ellipsis at `width`.
 fn write(ui: &Ui, rect: Rect, left: f32, text: &str, size: f32, colour: Color32, width: f32) {
-    let galley = elided(ui, text, size, colour, width);
+    write_font(ui, rect, left, text, FontId::proportional(size), colour, width);
+}
+
+/// [`write`] in a font of its own, such as a medium weight.
+pub fn write_font(ui: &Ui, rect: Rect, left: f32, text: &str, font: FontId, colour: Color32, width: f32) {
+    let galley = elided_font(ui, text, font, colour, width);
     ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, colour);
 }
 

@@ -26,7 +26,7 @@ use crate::{Error, erc_levels, file_name};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
 use coppercraft_connect::erc_options::{LEVEL_PREFIX, is_option};
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
-use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind};
+use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
 use coppercraft_model::{Origin, Project, Shared};
 use std::collections::BTreeMap;
@@ -212,6 +212,9 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
                 return Err(Error::ReimportClasses(b.name.clone()));
             }
             let reference = crate::pcb::board(&mut Project::new("reference"), &doc, &b.file, &mut vec![]);
+            if b.imported < VIA_REV && blind_in_bottom_part(&reference) {
+                return Err(Error::ReimportVias(b.name.clone()));
+            }
             nets::check(&nets::plan(b, &reference, &b.file), &doc, &name)?;
             let (now, was) = (b.stack.copper_count(), doc.copper_layers().len());
             if now != was {
@@ -387,7 +390,11 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
         }
         Kind::Via(v) => {
             let p = at(pl, v.at);
-            let l = |l: Layer| cv.layer(l).ok_or_else(|| format!("layer {l:?} has no Altium layer in this file"));
+            // A part's via may end on an internal plane, held by its place in the stack once the
+            // part has been on the bottom ([`Ctx::flip_via`]).
+            let id = |l: Layer| if pl.is_some() { cv.cx.place(l).map(|k| f64::from(cv.cx.copper[k])) } else { cv.layer(l) };
+            let l = |l: Layer| id(l).ok_or_else(|| format!("layer {l:?} has no Altium layer in this file"));
+            let v = if pl.is_some_and(|pl| pl.mirror) { v.flipped(|l| cv.cx.flip_via(l)) } else { v.clone() };
             vec![net, u(p.x), u(p.y), u(v.diameter), u(v.hole), l(v.from)?, l(v.to)?]
         }
         Kind::Pad(p) => {
@@ -1059,6 +1066,12 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
         warn(report, format!("{why}: repour it in Altium (Tools > Polygon Pours > Repour All) before making outputs"));
     }
     any
+}
+
+/// Whether a part on the bottom has a via that does not go right through.
+fn blind_in_bottom_part(b: &Board) -> bool {
+    let through = (Layer::Copper(0), Layer::Copper(b.stack.copper_count().max(2) as u8 - 1));
+    b.components.iter().filter(|c| c.bottom()).flat_map(|c| &c.footprint.items).any(|i| matches!(&i.kind, Kind::Via(v) if (v.from, v.to) != through))
 }
 
 /// Read the pads of `reference` as import revision `rev` did: before [`crate::pcb::MID_REV`]

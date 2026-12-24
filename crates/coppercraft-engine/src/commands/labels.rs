@@ -157,7 +157,7 @@ cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's d
         Ok(json!({"designator": a.designator, "autoposition": style.at.is_none()}))
     });
 
-cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first). `sheet` limits it to one sheet and `designators` to some parts. Text placed by hand (Autoposition off) stays put unless `designators` names its part, which turns its Autoposition on again. Text that finds no clear spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
+cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first), never further from its own part than from another one, and at most 400 mil away. `sheet` limits it to one sheet and `designators` to some parts. Text placed by hand (Autoposition off) stays put unless `designators` names its part, which turns its Autoposition on again. Text that finds no such spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
     example: json!({"sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -232,7 +232,7 @@ pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[coppercraft_mode
                     best = Some((now.x, now.y));
                     break;
                 };
-                if sch::text_hits(sheet, &texts, t).is_empty() {
+                if sch::text_hits(sheet, &texts, t).is_empty() && sch::beside_own_part(sheet, t) {
                     best = Some((dx, dy));
                     break;
                 }
@@ -351,6 +351,29 @@ mod tests {
         s.run("sch.labels.tidy", json!({})).unwrap();
         assert!(!kinds(&mut s).contains("overlapping_text"));
         assert!(s.run("sch.labels.tidy", json!({"designators": ["R9"]})).is_err());
+    }
+
+    /// With wires all over the sheet around R1, the only clear spots are far away, beside another
+    /// part: the text stays with its own part and is listed as stuck (#809).
+    #[test]
+    fn tidy_never_moves_a_name_away_to_another_part() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        for (d, x) in [("R1", "3000mil"), ("R2", "5000mil")] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "3000mil"], "designator": d, "value": "5.1k"})).unwrap();
+        }
+        for y in (2000..=4000).step_by(25) {
+            s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", format!("{y}mil")], ["4500mil", format!("{y}mil")]]})).unwrap();
+        }
+        let rect = |s: &Session| {
+            let sheet = &s.project.sheets[0];
+            let c = s.project.sch_components().find(|(_, c)| c.designator == "R1").unwrap().1;
+            (sch::label_rect(&sch::component_labels_in(sheet, c).0), sch::component_extent(c))
+        };
+        let r = s.run("sch.labels.tidy", json!({})).unwrap();
+        assert!(r["stuck"].to_string().contains("R1 designator"), "{r}");
+        let (text, part) = rect(&s);
+        assert!(text.intersects(&part.inflate(400 * 25_400)), "{text:?} {part:?}");
     }
 
     #[test]

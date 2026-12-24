@@ -446,7 +446,7 @@ cmd!(EDIT_SPACING, "edit.spacing", "Set Spacing", "Change the gaps between `item
         Ok(json!({"moved": n, "step": step * sign}))
     });
 
-cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol. A placed board part cannot be mirrored (the command changes nothing): flip it to the other side with pcb.flip or rotate it.", edits: true,
+cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or in place, about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol, and sheet symbols and harness connectors take their entries to the matching edges. A placed board part cannot be mirrored (the command changes nothing): flip it to the other side with pcb.flip or rotate it.", edits: true,
     example: json!({"axis": "x"}),
     run: |s, v| {
         #[derive(Deserialize)]

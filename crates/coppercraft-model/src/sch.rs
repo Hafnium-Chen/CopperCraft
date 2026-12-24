@@ -565,8 +565,14 @@ impl Shape {
     /// Move every point through `f` and turn angled parts by `turn` degrees (a quarter turn swaps
     /// an ellipse's radii).
     pub fn map(&mut self, f: &dyn Fn(Point) -> Point, turn: f64) {
+        let across = (turn.rem_euclid(180.0) - 90.0).abs() < 1e-9;
+        let swap = |r: &mut Point| if across { *r = coppercraft_geom::pt(r.y, r.x) };
         match self {
-            Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            Shape::RoundRect { a, b, radius, .. } => {
+                (*a, *b) = (f(*a), f(*b));
+                swap(radius);
+            }
             Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
             Shape::Arc { arc, .. } => {
                 arc.centre = f(arc.centre);
@@ -574,9 +580,7 @@ impl Shape {
             }
             Shape::Ellipse { centre, radius, .. } => {
                 *centre = f(*centre);
-                if (turn.rem_euclid(180.0) - 90.0).abs() < 1e-9 {
-                    *radius = coppercraft_geom::pt(radius.y, radius.x);
-                }
+                swap(radius);
             }
             Shape::Text(t) => (t.at, t.angle) = (f(t.at), (t.angle + turn).rem_euclid(360.0)),
         }
@@ -1554,9 +1558,19 @@ pub fn component_extent(c: &Component) -> coppercraft_geom::Rect {
         r.add(a);
         r.add(h);
         if a.y == h.y {
-            r.add(Point { x: h.x, y: h.y + 1_900_000 });
+            r.add(Point { x: h.x, y: h.y + PIN_NUMBER_ROOM });
         }
     }
+    r = r.union(body_box(c));
+    if r.is_empty() { coppercraft_geom::Rect::new(c.placement.at, c.placement.at) } else { r }
+}
+
+/// Room for the pin number drawn beside a pin.
+const PIN_NUMBER_ROOM: i64 = 1_900_000;
+
+/// The box of a placed component's body: its drawn shapes, without the pins.
+fn body_box(c: &Component) -> coppercraft_geom::Rect {
+    let mut r = coppercraft_geom::Rect::EMPTY;
     for s in &c.symbol.shapes {
         let pts: Vec<Point> = match s {
             Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => vec![*a, *b],
@@ -1566,10 +1580,30 @@ pub fn component_extent(c: &Component) -> coppercraft_geom::Rect {
             Shape::Text(_) => continue,
         };
         for q in pts {
-            r.add(f(q));
+            r.add(c.placement.apply(q));
         }
     }
-    if r.is_empty() { coppercraft_geom::Rect::new(c.placement.at, c.placement.at) } else { r }
+    r
+}
+
+/// What a placed component covers, piece by piece: its body, and each pin with its number. The
+/// empty corners beside the pins of a chip are in none of them, so its name can stand there.
+fn component_boxes(c: &Component) -> Vec<coppercraft_geom::Rect> {
+    let extent = component_extent(c);
+    let pins = c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)).map(|p| {
+        let (a, h) = (c.placement.apply(p.at), c.placement.apply(p.hot()));
+        let mut r = coppercraft_geom::Rect::new(a, h);
+        // Numbers stand above level pins and to the left of upright ones.
+        r.add(if a.y == h.y { Point { x: h.x, y: h.y + PIN_NUMBER_ROOM } } else { Point { x: (h.x - PIN_NUMBER_ROOM).max(extent.min.x), y: h.y } });
+        r
+    });
+    let boxes: Vec<_> = std::iter::once(body_box(c)).filter(|b| !b.is_empty()).chain(pins).collect();
+    if boxes.is_empty() { vec![extent] } else { boxes }
+}
+
+/// Whether text covering `mine` lands on the body or a pin of `c`.
+fn meets_component(c: &Component, mine: coppercraft_geom::Rect) -> bool {
+    rects_meet(mine, shrink(component_extent(c), 100_000)) && component_boxes(c).into_iter().any(|b| rects_meet(mine, shrink(b, 100_000)))
 }
 
 /// Draw a connector on the symbol edge and position its name just inside the symbol,
@@ -1715,7 +1749,8 @@ impl LabelRoom {
     /// [`component_labels`] for a part of this sheet: automatic text (no `shown` list) that would
     /// land on a wire, another part or another text goes to the first clear side instead, as
     /// Altium's autoposition does: designator above and comment below, else both above, both
-    /// below, both right, both left. Dragged offsets apply to the side chosen.
+    /// below, both at a corner of a chip's body beside its upright pins, both right, both left.
+    /// Dragged offsets apply to the side chosen.
     pub fn labels(&self, c: &Component) -> (LabelPlace, Option<LabelPlace>) {
         styled_labels(c, self.automatic(c), || {
             let bare = Component { shown: None, ..c.clone() };
@@ -1742,12 +1777,22 @@ impl LabelRoom {
         let (right, left) = (Point { x: r.max.x + 1_270_000, y: mid.y }, Point { x: r.min.x - 1_270_000, y: mid.y });
         let up = Point { x: 0, y: if base.1.is_some() { line } else { 0 } };
         // (designator at, anchor, comment at, anchor) for each side, in the order tried.
+        let down = Point { x: 0, y: line };
+        let body = if c.symbol.pins.len() > 3 { body_box(c) } else { coppercraft_geom::Rect::EMPTY };
+        let corners = [(body.min.x, 0.0), (body.max.x, 1.0)].into_iter().filter(|_| !body.is_empty()).flat_map(|(x, side)| {
+            let (above, below) = (Point { x, y: body.max.y + gap }, Point { x, y: body.min.y - gap });
+            [(above + up, (side, 0.0), above, (side, 0.0)), (below, (side, 1.0), below - down, (side, 1.0))]
+        }).filter(|&(da, dn, ka, kn)| {
+            let own = |l: LabelPlace| meets_component(c, label_rect(&l).inflate(NAME_GAP));
+            !own(LabelPlace { at: da, anchor: dn, ..base.0.clone() }) && !base.1.clone().is_some_and(|k| own(LabelPlace { at: ka, anchor: kn, ..k }))
+        });
         let sides = [
             (top + up, (0.5, 0.0), top, (0.5, 0.0)),
-            (bottom, (0.5, 1.0), bottom - Point { x: 0, y: line }, (0.5, 1.0)),
+            (bottom, (0.5, 1.0), bottom - down, (0.5, 1.0)),
+        ].into_iter().chain(corners).chain([
             (right + SIDE_GAP, (0.0, 0.0), right - SIDE_GAP, (0.0, 1.0)),
             (left + SIDE_GAP, (1.0, 0.0), left - SIDE_GAP, (1.0, 1.0)),
-        ];
+        ]);
         for (da, dn, ka, kn) in sides {
             let d = LabelPlace { at: da, anchor: dn, ..base.0.clone() };
             let k = base.1.clone().map(|v| LabelPlace { at: ka, anchor: kn, ..v });
@@ -1966,7 +2011,7 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
     for i in &sheet.items {
         match &i.kind {
             Kind::Component(c) => {
-                if rects_meet(mine, shrink(component_extent(c), 100_000)) {
+                if meets_component(c, mine) {
                     out.push(format!("the body of {}", part_designator(c)));
                 }
                 out.extend(pin_names(sheet, c).into_iter().filter(|(_, r)| rects_meet(mine, shrink(*r, 100_000))).map(|(name, _)| format!("pin name {name} of {}", part_designator(c))));
@@ -1979,6 +2024,22 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
         }
     }
     out
+}
+
+/// How far a name at a corner of a chip keeps from the numbers of the pins beside it.
+const NAME_GAP: i64 = 500_000;
+
+/// The furthest a part's name may stand from it when it is moved out of the way (400 mil).
+const NAME_REACH: i64 = 10_160_000;
+
+/// Whether the part text `t` reads as its own part's: close to it, and no closer to another part.
+pub fn beside_own_part(sheet: &Sheet, t: &SheetText) -> bool {
+    let gap = |r: coppercraft_geom::Rect| {
+        let (dx, dy) = ((r.min.x - t.rect.max.x).max(t.rect.min.x - r.max.x).max(0), (r.min.y - t.rect.max.y).max(t.rect.min.y - r.max.y).max(0));
+        dx.max(dy)
+    };
+    let gaps = |own: bool| sheet.items.iter().filter(move |i| (i.id == t.item) == own).filter_map(move |i| if let Kind::Component(c) = &i.kind { Some(gap(component_extent(c))) } else { None }).min();
+    gaps(true).is_none_or(|own| own <= NAME_REACH && gaps(false).is_none_or(|other| own <= other))
 }
 
 /// Whether two texts collide. A part's own designator and value must also keep a visible gap.
@@ -2038,7 +2099,7 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String, Id)> {
     for (i, item) in sheet.items.iter().enumerate() {
         match &item.kind {
             Kind::Component(c) => {
-                item_boxes.push((i, shrink(component_extent(c), 100_000)));
+                item_boxes.extend(component_boxes(c).into_iter().map(|r| (i, shrink(r, 100_000))));
                 item_boxes.extend(pin_names(sheet, c).into_iter().map(|(_, r)| (i, shrink(r, 100_000))));
             }
             Kind::NoErc { at, .. } => item_boxes.push((i, no_erc_box(*at))),
@@ -2070,8 +2131,8 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String, Id)> {
         let item_hits = meeting(&item_boxes, mine).into_iter().flat_map(|i| {
             let item = &sheet.items[i];
             if let Kind::Component(c) = &item.kind {
-                // The grid holds the body and each pin name of a part: say which were hit.
-                let body = rects_meet(mine, shrink(component_extent(c), 100_000)).then(|| format!("the body of {}", part_designator(c)));
+                // The grid holds the body, pins and pin names of a part: say which were hit.
+                let body = meets_component(c, mine).then(|| format!("the body of {}", part_designator(c)));
                 let names = pin_names(sheet, c).into_iter().filter(|(_, r)| rects_meet(mine, shrink(*r, 100_000))).map(|(name, _)| format!("pin name {name} of {}", part_designator(c)));
                 return body.into_iter().chain(names).map(|what| (what, item.id)).collect::<Vec<_>>();
             }
@@ -2292,6 +2353,29 @@ mod tests {
         let mut sheet = Sheet::default();
         sheet.items.push(Item { id: Id(1), origin: None, style: Default::default(), kind: Kind::Component(c) }.into());
         assert!(text_overlaps(&sheet).is_empty());
+    }
+
+    /// A chip with pins on every side, all wired: its name goes to the corner beside the top or
+    /// bottom pins, touching nothing, rather than among the nets on its right (#809).
+    #[test]
+    fn a_crowded_chips_name_stands_at_a_corner_of_its_body() {
+        let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
+        let pin = |n: usize, at, angle| Pin { number: n.to_string(), name: String::new(), at, length: 200 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pins = vec![pin(1, mil(0, 500), 90.0), pin(2, mil(100, 500), 90.0), pin(3, mil(0, -500), 270.0), pin(4, mil(600, 0), 0.0), pin(5, mil(-600, 0), 180.0)];
+        let ends: Vec<Point> = pins.iter().map(Pin::hot).collect();
+        let symbol = Symbol { pins, shapes: vec![Shape::Rect { a: mil(-600, 500), b: mil(600, -500), width: 254_000, filled: false }], ..Default::default() };
+        let c = Component { designator: "U1".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "HUB".into(), description: String::new(), params: vec![Param { name: "Comment".into(), value: "USB2514B".into() }], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
+        // Upright wires from the top and bottom pins, and long level ones either side.
+        let mut sheet = wires(&[(ends[0], ends[0] + mil(0, 400)), (ends[1], ends[1] + mil(0, 400)), (ends[2], ends[2] - mil(0, 400)), (ends[3], ends[3] + mil(2000, 0)), (ends[4], ends[4] - mil(2000, 0))]);
+        sheet.items.push(Item { id: Id(99), origin: None, style: Default::default(), kind: Kind::Component(c.clone()) }.into());
+        let Some(Kind::Component(on_sheet)) = sheet.items.last().map(|i| &i.kind) else { unreachable!() };
+        let (d, k) = component_labels_in(&sheet, on_sheet);
+        let (d, k, body) = (label_rect(&d), label_rect(&k.expect("a comment")), body_box(&c));
+        for r in [d, k] {
+            assert!(r.min.x >= body.min.x && r.max.x <= body.max.x, "over or under the body: {r:?}");
+            assert!((0..200 * 25_400).contains(&(r.min.y - body.max.y).max(body.min.y - r.max.y)), "close to it: {r:?}");
+        }
+        assert!(text_overlaps(&sheet).is_empty(), "{:?}", text_overlaps(&sheet));
     }
 
     #[test]

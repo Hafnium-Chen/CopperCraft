@@ -1,0 +1,289 @@
+//! The editor driven as a person does: clicks and keys in, painted text and the board's rules out.
+
+use super::super::popout::fake;
+use super::super::{Shell, net_pick};
+use super::*;
+use egui::{Context, Event, Key, Modifiers, Rect};
+
+struct Ui {
+    ctx: Context,
+    shell: Shell,
+}
+
+impl Ui {
+    /// A board with a USB class whose clearance is wider than the board's, and the editor open on it.
+    fn new() -> Self {
+        let ctx = fake::context();
+        let mut shell = Shell::new(&ctx, None);
+        shell.units_mm = true;
+        shell.engine("pcb.outline.rect", json!({"a": [0, 0], "b": ["100mm", "80mm"]})).expect("a board");
+        shell.session.project.boards[0].classes.push(coppercraft_model::pcb::NetClass { name: "USB".into(), nets: vec![] });
+        shell.engine("rules.set", json!({"kind": "Clearance", "name": "Clearance_USB", "scope1": "InNetClass('USB')", "values": {"GAP": "0.2mm"}})).expect("a rule");
+        shell.open_rules_editor(0);
+        let mut ui = Ui { ctx, shell };
+        ui.text();
+        ui
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let shell = &mut self.shell;
+        fake::pass(&self.ctx, events, |ui| shell.rules_editor(ui.ctx())).0
+    }
+
+    fn text(&mut self) -> Vec<(String, Rect)> {
+        self.frame(vec![]);
+        self.frame(vec![])
+    }
+
+    fn shows(&mut self, what: &str) -> bool {
+        self.text().iter().any(|t| t.0 == what)
+    }
+
+    /// The place of the first `what` right of `x`.
+    fn at(&mut self, what: &str, x: f32) -> Rect {
+        let text = self.text();
+        text.iter().find(|t| t.0 == what && t.1.left() > x).unwrap_or_else(|| panic!("no `{what}` right of {x} in {text:#?}")).1
+    }
+
+    fn click_at(&mut self, p: egui::Pos2) {
+        for events in fake::click(p) {
+            self.frame(events);
+        }
+    }
+
+    fn click(&mut self, what: &str) {
+        let p = self.at(what, 0.0).center();
+        self.click_at(p);
+    }
+
+    /// [`Self::click`] in the pane at the right of the tree.
+    fn click_right(&mut self, what: &str) {
+        let p = self.at(what, PANE).center();
+        self.click_at(p);
+    }
+
+    /// Put `text` in place of what the box showing `now` holds.
+    fn retype(&mut self, now: Rect, text: &str) {
+        self.click_at(now.center());
+        let all = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+        self.frame(vec![all]);
+        self.frame(vec![Event::Text(text.into())]);
+    }
+
+    fn key(&mut self, key: Key) {
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        self.frame(vec![]);
+    }
+
+    fn rule(&self, name: &str) -> Option<&Rule> {
+        self.shell.session.project.boards[0].rules.iter().find(|r| r.name() == name)
+    }
+
+    fn draft(&self, name: &str) -> &Rule {
+        self.shell.rules_ed.draft.iter().find(|r| r.name() == name).unwrap()
+    }
+
+    fn gap(&self, name: &str) -> i64 {
+        self.rule(name).unwrap().length("GAP").unwrap().0
+    }
+}
+
+/// The window is 1180 wide in the middle of 1600, and its tree is 330 of that.
+const PANE: f32 = 540.0;
+
+#[test]
+fn a_rule_is_found_edited_and_saved_as_one_undo_step() {
+    let mut ui = Ui::new();
+    let search = ui.at("Search rules", 0.0);
+    ui.click_at(search.center());
+    ui.frame(vec![Event::Text("usb".into())]);
+    assert!(ui.shows("Clearance_USB") && !ui.shows("Routing"), "the search leaves what it found");
+    ui.click("Clearance_USB");
+    ui.at("0.2 mm", 1000.0); // the picture of the gap
+    let value = ui.at("0.2", PANE);
+    ui.retype(value, "0.25");
+    let name = ui.at("Clearance_USB", PANE);
+    ui.retype(name, "USB gap");
+    ui.click("OK");
+    assert!(!ui.shell.rules_ed.open, "OK closes the window");
+    assert_eq!(ui.gap("USB gap"), 249_999, "0.25 mm as Altium's file keeps it, 9.8425mil");
+    assert_eq!(ui.rule("USB gap").unwrap().get("GENERICCLEARANCE"), ui.rule("USB gap").unwrap().get("GAP"), "Altium's twin follows");
+    ui.shell.dispatch("edit.undo");
+    assert_eq!(ui.gap("Clearance_USB"), 200_000, "one undo takes both edits back");
+}
+
+#[test]
+fn a_kind_shows_its_rules_in_order_and_a_drag_reorders_them() {
+    let mut ui = Ui::new();
+    ui.click("Clearance");
+    assert_eq!(ui.shell.rules_ed.sel, Sel::Kind(RuleKind::Clearance));
+    for text in ["Name", "Priority", "Enabled", "First object", "Second object", "InNetClass('USB')", "0.15 mm", "0.2 mm", "New Rule", "Delete Rule"] {
+        ui.at(text, PANE);
+    }
+    let (first, last) = (ui.at("Clearance_USB", PANE).center(), ui.at("0.15 mm", PANE).center());
+    assert!(first.y < last.y);
+    for events in fake::drag(first, egui::pos2(first.x, last.y)) {
+        ui.frame(events);
+    }
+    assert_eq!((ui.draft("Clearance_USB").priority(), ui.draft("Clearance").priority()), (2, 1));
+    assert!(ui.at("Clearance_USB", PANE).center().y > ui.at("0.15 mm", PANE).center().y);
+    // On and off from the list, then a double-click opens the rule.
+    ui.click_right("On");
+    assert!(!ui.draft("Clearance").enabled() && ui.shows("Off"));
+    let row = ui.at("Clearance_USB", PANE).center();
+    ui.click_at(row);
+    ui.click_at(row);
+    assert!(ui.shows("Where The First Object Matches"));
+    ui.click("Priorities");
+    assert!(ui.shows("Second object"), "Priorities goes back to the list");
+}
+
+#[test]
+fn rules_are_added_and_deleted_and_apply_keeps_the_window() {
+    let mut ui = Ui::new();
+    ui.click("Clearance");
+    ui.click("New Rule");
+    assert_eq!(ui.draft("Clearance_1").length("GAP").unwrap().0, 150_000, "a new rule starts from the last one");
+    assert!(ui.rule("Clearance_1").is_none(), "nothing reaches the board before Apply");
+    ui.click("Apply");
+    assert!(ui.rule("Clearance_1").is_some() && ui.shell.rules_ed.open && ui.shows("Applied"));
+    ui.click("Priorities");
+    ui.click_right("Clearance_1");
+    ui.click("Delete Rule");
+    ui.click("Cancel");
+    assert!(!ui.shell.rules_ed.open && ui.rule("Clearance_1").is_some(), "Cancel drops the change");
+}
+
+#[test]
+fn a_length_that_cannot_be_read_and_a_name_used_twice_are_refused() {
+    let mut ui = Ui::new();
+    let at = ui.text().iter().find(|t| t.0 == "Minimum Clearance").unwrap().1;
+    let value = Rect::from_center_size(at.center() + vec2(200.0, 0.0), vec2(4.0, 4.0));
+    ui.retype(value, "wide");
+    ui.click("OK");
+    assert!(ui.shell.rules_ed.open && ui.text().iter().any(|t| t.0.starts_with("`wide` is not a length")));
+    ui.retype(value, "10mil");
+    let name = ui.at("Clearance", PANE);
+    ui.retype(name, "Width");
+    assert!(ui.shows("Each rule needs its own name"));
+    ui.click("OK");
+    assert!(ui.shell.rules_ed.open && ui.shell.rules_ed.status.as_ref().is_some_and(|s| !s.0), "the board refuses it");
+    assert_eq!(ui.gap("Clearance"), 150_000);
+    let name = ui.at("Width", PANE);
+    ui.retype(name, "Clearance");
+    ui.click("Apply");
+    assert!(ui.shows("Applied"));
+    assert_eq!(ui.gap("Clearance"), 254_000);
+}
+
+#[test]
+fn a_scope_is_chosen_or_typed_and_a_picked_net_goes_in() {
+    let mut ui = Ui::new();
+    let all = ui.at("All", PANE).center();
+    ui.click_at(all);
+    ui.click("Net Class");
+    assert!(ui.shows("Matches nothing until you choose one"));
+    ui.click("Choose a net class");
+    ui.click_right("USB");
+    assert_eq!(ui.draft("Clearance").scope1(), "InNetClass('USB')");
+    ui.click_right("Net Class");
+    ui.click("Custom Query");
+    let query = ui.at("InNetClass('USB')", PANE);
+    ui.retype(query, "InNet('A'");
+    assert!(ui.text().iter().any(|t| t.0.starts_with("Error at character")));
+    ui.retype(query, "InNet('A')");
+    assert!(ui.shows("Query OK"));
+    net_pick::set_picked(("rule_scope", "rq1"), "B");
+    ui.text();
+    assert_eq!(ui.draft("Clearance").scope1(), "InNet('A') or InNet('B')");
+}
+
+#[test]
+fn a_scope_choice_and_its_query_are_the_same_thing() {
+    use scope::{Choice, read, write};
+    for (q, choice) in [("All", Choice::All), ("InNet('it''s')", Choice::Net), ("InNetClass('P')", Choice::NetClass), ("OnLayer('Top Layer')", Choice::Layer), ("InNet('A') And OnLayer('Top Layer')", Choice::NetAndLayer)] {
+        let (got, names) = read(q);
+        assert_eq!(got, choice, "{q}");
+        assert_eq!(write(got, &names).as_deref(), Some(q));
+    }
+    for q in ["IsVia", "InNet('A') Or OnLayer('Top Layer')", "InNet("] {
+        assert_eq!(read(q).0, Choice::Custom, "{q}");
+    }
+}
+
+/// Every kind the board can hold is in the tree, with its rules under it, and opens without trouble.
+#[test]
+fn every_kind_is_in_the_tree_and_opens() {
+    let mut ui = Ui::new();
+    let mut odd = Rule::new(RuleKind::Other("FutureKind".into()), "Odd", 1);
+    odd.set("SOMEKEY", "1mil");
+    ui.shell.rules_ed.draft.push(odd);
+    ui.shell.rules_ed.find = " ".into();
+    ui.shell.rules_ed.folds.extend(kinds::CATEGORIES.iter().map(|c| c.1.to_string()));
+    let lines = ui.shell.rules_ed.lines(true);
+    let kinds: Vec<RuleKind> = lines.iter().filter_map(|l| if let Some(Sel::Kind(k)) = &l.sel { Some(k.clone()) } else { None }).collect();
+    for k in RuleKind::ALL {
+        assert!(kinds.contains(k), "{k} is missing");
+    }
+    assert_eq!(kinds.len(), RuleKind::ALL.len() + coppercraft_model::rules::SiKind::ALL.len() + 1);
+    for line in lines.iter().filter(|l| l.level == 1) {
+        assert_eq!(line.soon, line.value == "Soon", "{}", line.text);
+    }
+    for k in kinds {
+        ui.shell.rules_ed.select(Sel::Kind(k.clone()));
+        assert!(ui.text().iter().any(|t| t.0 == kinds::label(&k)), "{k}");
+        for i in ui.shell.rules_ed.ranked(&k) {
+            ui.shell.rules_ed.select(Sel::Rule(i));
+            assert!(ui.shows("Constraints"), "{k}");
+        }
+    }
+    assert!(!ui.shell.rules_ed.bufs.values().any(|b| read_len(b, true).is_none()));
+    // The values of a kind with no form are edited by key.
+    let value = ui.at("1mil", PANE);
+    ui.retype(value, "2mil");
+    assert_eq!(ui.draft("Odd").get("SOMEKEY"), Some("2mil"));
+}
+
+#[test]
+fn values_read_as_they_do_in_the_tree() {
+    let ui = Ui::new();
+    let of = |name: &str, mm| kinds::summary(ui.draft(name), mm);
+    assert_eq!(of("Clearance", true), "0.15 mm");
+    assert_eq!(of("Clearance_USB", false), "7.87 mil");
+    assert_eq!(of("RoutingVias", true), "0.6 / 0.3");
+    assert_eq!(of("RoutingLayers", true), "All");
+    assert_eq!(of("ShortCircuit", true), "Not allowed");
+    assert_eq!(of("UnRoutedNet", true), "On");
+    assert_eq!(of("PolygonConnect", true), "Relief");
+}
+
+#[test]
+fn esc_closes_only_when_nothing_is_lost() {
+    let mut ui = Ui::new();
+    ui.frame(vec![Event::PointerMoved(fake::MAIN.center())]);
+    ui.shell.rules_ed.draft[0].set_comment("mine");
+    ui.key(Key::Escape);
+    assert!(ui.shell.rules_ed.open, "changes are kept");
+    ui.frame(vec![Event::PointerMoved(egui::pos2(20.0, 20.0))]);
+    ui.shell.rules_ed.draft = ui.shell.rules_ed.base.clone();
+    ui.key(Key::Escape);
+    assert!(ui.shell.rules_ed.open, "Esc over the board is the board's");
+    ui.frame(vec![Event::PointerMoved(fake::MAIN.center())]);
+    ui.key(Key::Escape);
+    assert!(!ui.shell.rules_ed.open);
+}
+
+#[test]
+fn import_and_export_apply_first() {
+    let mut ui = Ui::new();
+    let i = ui.shell.rules_ed.draft.iter().position(|r| r.name() == "Clearance").unwrap();
+    ui.shell.rules_ed.draft[i].set_comment("sent out");
+    dialog::take_log();
+    ui.click("Export");
+    assert_eq!(ui.rule("Clearance").unwrap().comment(), "sent out");
+    let log = dialog::take_log();
+    let file = log.iter().find_map(|l| l.split(" -> ").nth(1)).expect("a file was asked for");
+    assert!(std::fs::read_to_string(file).unwrap().contains("sent out"));
+    ui.click("Import");
+    assert!(dialog::take_log().iter().any(|l| l.contains("open dialog")), "it asks for a file");
+}

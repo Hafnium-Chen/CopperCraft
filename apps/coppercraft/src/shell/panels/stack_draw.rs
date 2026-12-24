@@ -229,8 +229,7 @@ pub fn oz(t: Coord) -> String {
 
 /// The blind and buried spans of a board's vias, free and in footprints, as copper positions.
 pub fn blind_spans(b: &pcb::Board) -> Vec<(u8, u8)> {
-    let items = b.items.iter().map(|i| &i.kind).chain(b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| &i.kind)));
-    let spans: std::collections::BTreeSet<(u8, u8)> = items.filter_map(|k| if let pcb::Kind::Via(v) = k { coppercraft_gerber::via_span(b, v) } else { None }).collect();
+    let spans: std::collections::BTreeSet<(u8, u8)> = coppercraft_gerber::drills(b).into_iter().filter_map(|d| d.span).collect();
     spans.into_iter().collect()
 }
 

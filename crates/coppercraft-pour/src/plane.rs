@@ -19,6 +19,8 @@ pub(crate) enum Join {
 
 /// Altium's default plane relief: 20 mil from the hole to the air gap.
 const EXPANSION: f64 = 508_000.0;
+/// Altium's plane reliefs have their spokes on the diagonals.
+const SPOKES_AT: f64 = 45.0;
 
 fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> Join {
     if let Some(c) = explicit {
@@ -44,6 +46,16 @@ fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> J
     }
 }
 
+/// The relief of a hole on an internal plane by its PlaneConnect `rule` and the pour's own
+/// settings, and how far from the hole's edge its air gap starts. None when the hole joins the
+/// plane directly or not at all.
+pub fn plane_relief(overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Option<(Connect, Coord)> {
+    match join(rule, if via { overrides.vias } else { overrides.pads }, 0.0) {
+        Join::Relief { expansion, gap, width, spokes } => Some((Connect::Relief { spokes, angle: SPOKES_AT, conductor_width: width as Coord, air_gap: gap as Coord }, expansion as Coord)),
+        _ => None,
+    }
+}
+
 /// The best priority rule that applies to the hole's pad or via.
 fn first<'a>(rules: &[&'a Rule], scope: Option<&ThermalScope>) -> Option<&'a Rule> {
     scope.and_then(|sc| rules.iter().copied().find(|r| r.applies(sc, None)))
@@ -52,20 +64,22 @@ fn first<'a>(rules: &[&'a Rule], scope: Option<&ThermalScope>) -> Option<&'a Rul
 /// A pour on the plane's layer: its outline's area, the outline, its net and its item index.
 pub(crate) type Split = (f64, Polygon, Option<NetId>, usize);
 
-/// The pours on plane layer `layer`, smallest first: Altium splits a plane with polygons on its
-/// layer, and a hole belongs to the net of the smallest one around it.
-pub(crate) fn splits(board: &Board, layer: Layer) -> Vec<Split> {
+/// The pours on the plane at copper position `pos`, smallest first: Altium splits a plane with
+/// polygons on its layer, and a hole belongs to the net of the smallest one around it. A pour can
+/// name the plane itself or its place in the stack (`Copper(2)`).
+pub(crate) fn splits(board: &Board, layers: &Copper, pos: usize) -> Vec<Split> {
     let mut splits: Vec<Split> = board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(q) if q.layer == layer => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net), i)),
+        Kind::Pour(q) if layers.pos(q.layer) == Some(pos) => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net), i)),
         _ => None,
     }).collect();
     splits.sort_by(|a, b| a.0.total_cmp(&b.0));
     splits
 }
 
-/// The smaller splits that take their area from the pour `idx` of net `net`, whichever fills first.
+/// The smaller splits that take their area from the pour `idx` of net `net` (or of none), whichever
+/// fills first.
 pub(crate) fn taken(splits: &[Split], idx: usize, net: Option<NetId>) -> impl Iterator<Item = &Split> {
-    splits.iter().take_while(move |s| s.3 != idx).filter(move |s| net.is_some() && s.2.is_some() && s.2 != net)
+    splits.iter().take_while(move |s| s.3 != idx).filter(move |s| s.2.is_some() && s.2 != net)
 }
 
 /// The plane being filled: how many copper layers the board has, the plane's net and the pours
@@ -109,9 +123,9 @@ impl<'a> Rules<'a> {
         });
         let clearance = clearance.unwrap_or(s.clearance) as f64;
         // The hole joins the plane, or the split of it that it sits in, if they share its net.
-        // A plane with a net never reaches into a split of another one.
+        // A plane never reaches into a split of another net, whether it has one of its own or not.
         let here = on.net_at(c.at);
-        let ours = matches!(c.role, Role::Hole(true)) && here.is_some() && c.net == here && (on.net.is_none() || here == on.net);
+        let ours = matches!(c.role, Role::Hole(true)) && here.is_some() && c.net == here && here == on.net;
         if ours { join(connect, if via { o.vias } else { o.pads }, clearance) } else { Join::Clear(clearance) }
     }
 
@@ -170,7 +184,7 @@ pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSet
                 c.geo.grown(expansion + gap, tol, &mut outer);
                 c.geo.grown(expansion, tol, &mut inner);
                 // A slot's spokes leave from the centre of its nearer round end, as Altium's do.
-                let bars = crate::spoke_bars(c, 45.0, spokes, expansion + gap, width, |d| match c.geo {
+                let bars = crate::spoke_bars(c, SPOKES_AT, spokes, expansion + gap, width, |d| match c.geo {
                     Geo::Cap(a, b, _) => if (b.x - a.x) as f64 * d.0 + (b.y - a.y) as f64 * d.1 >= 0.0 { b } else { a },
                     _ => c.at,
                 });
