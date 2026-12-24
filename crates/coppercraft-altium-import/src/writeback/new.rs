@@ -500,12 +500,12 @@ fn mask_rule(b: &Board) -> Option<Rule> {
 fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
     let mut all = b.rules.clone();
+    let mut unwritten: Vec<(String, String)> = all.iter().filter_map(|r| Some((r.name().into(), super::setup::stale_sizes(r, b)?))).collect();
     if let Some(r) = mask_rule(b) {
         report.warnings.push(format!("{file}: no rule of the board gives some pads or open vias their solder mask expansion, so the rule {} was added with the {} mm our Gerbers use", r.name(), to_mm(MASK_GROWTH)));
         all.push(r);
     }
     crate::impedance::to_altium(&mut all, &b.impedance);
-    let mut unwritten = Vec::new();
     for (i, r) in all.iter().enumerate() {
         let Some(code) = r.kind().rules6_code() else {
             skipped.insert(r.kind().name().to_string());

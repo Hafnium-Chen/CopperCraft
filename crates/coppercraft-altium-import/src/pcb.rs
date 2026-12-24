@@ -497,6 +497,11 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     let ids: Vec<(String, String)> = profiles.iter().map(|(id, p)| (id.clone(), p.name.clone())).collect();
     b.impedance = profiles.into_iter().map(|(_, p)| p).collect();
     crate::impedance::from_altium_ids(&mut b.rules, &b.impedance, &ids);
+    for r in &mut b.rules {
+        if let Some(basis) = coppercraft_model::impedance::basis_of(r, &b.stack, &b.impedance) {
+            r.set(coppercraft_model::impedance::BASIS, basis);
+        }
+    }
     // Altium checks only the kinds it has rules for. A disabled rule keeps our DRC from filling in
     // a default for the rest, so the imported board passes what it passed in Altium.
     for kind in [RuleKind::MinimumAnnularRing, RuleKind::BoardOutlineClearance, RuleKind::HoleSize, RuleKind::Width, RuleKind::Clearance, RuleKind::ShortCircuit, RuleKind::UnRoutedNet] {

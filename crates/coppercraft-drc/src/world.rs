@@ -184,8 +184,7 @@ pub(crate) fn copper_clearance(rules: &[Rule], a: &Info, b: &Info) -> Coord {
 
 /// The impedance-driven width used for new tracks and by the Width rule checker.
 pub(crate) fn profile_width(rule: &Rule, stack: &LayerStack, profiles: &[coppercraft_model::impedance::ImpedanceProfile], layer: Layer) -> Option<Coord> {
-    let followed = coppercraft_model::impedance::followed(rule, profiles)?;
-    coppercraft_model::impedance::resolve(stack, profiles, &followed.name, layer).map(|(width, _)| round10(width))
+    coppercraft_model::impedance::asked(rule, stack, profiles).iter().find(|s| s.layer == layer).map(|s| round10(s.width))
 }
 
 /// Sizes written in mil come back a nanometre off; new copper gets the round number.

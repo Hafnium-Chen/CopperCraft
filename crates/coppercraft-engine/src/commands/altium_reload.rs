@@ -169,7 +169,10 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
 #[cfg(test)]
 mod tests {
     use crate::Session;
-    use coppercraft_model::pcb::Kind;
+    use coppercraft_altium::pcb::PcbDoc;
+    use coppercraft_model::impedance::{BASIS, Source, sources};
+    use coppercraft_model::pcb::{Kind, StackKind};
+    use coppercraft_model::rules::Rule;
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
 
@@ -430,6 +433,78 @@ mod tests {
             assert!(same && at(&s, "R2") == (25, 10), "{id}");
         }
         assert_eq!(lost, [""; 0]);
+    }
+
+    const ALTIUM_ID: &str = "{BDEF7C71-D2E7-4D47-A912-49F6A8C457FD}";
+
+    /// Rule `Z` of a design, and where its size comes from on each signal layer.
+    fn impedance(s: &Session) -> (Rule, Vec<Source>) {
+        let b = &s.project.boards[0];
+        let z = b.rules.iter().find(|r| r.name() == "Z").unwrap();
+        (z.clone(), sources(z, &b.stack, &b.impedance).into_iter().map(|x| x.1).collect())
+    }
+
+    /// The board between the two layers made thicker.
+    fn thicken(s: &mut Session) {
+        let core = s.project.boards[0].stack.layers.iter().find(|l| l.kind == StackKind::Dielectric).unwrap().name.clone();
+        s.run("pcb.stackup.layer", json!({"board": 0, "layer": core, "thickness": "0.5mm"})).unwrap();
+    }
+
+    /// What Altium worked the sizes of a rule out for is a note of ours. It is no change in Altium
+    /// or here that a design imported before the note was kept has none, nor that it follows the
+    /// stack; and it goes with Altium's sizes.
+    #[test]
+    fn our_note_on_impedance_rules_is_no_change() {
+        let b = Bench::new("impedance");
+        b.in_altium(|s| {
+            s.run("rules.set", json!({"name": "Z", "kind": "Width", "scope1": "All", "priority": 1, "values": {"MINLIMIT": "0.1mm", "MAXLIMIT": "0.1mm", "PREFEREDWIDTH": "0.1mm"}})).unwrap();
+        });
+        let file = b.prj.with_file_name("Board.PcbDoc");
+        let mut doc = PcbDoc::read(&file).unwrap();
+        for (k, v) in [("ID", ALTIUM_ID), ("NAME", "50R"), ("IMPEDANCE", "50.000000"), ("ISDIFFPAIR", "FALSE")] {
+            doc.board_records_mut()[0].set(&format!("V9_IMPEDANCEPROFILE0_{k}"), v);
+        }
+        let z = doc.rules_mut().iter_mut().find(|r| r.get("NAME").as_deref() == Some("Z")).unwrap();
+        for (k, v) in [("IMPEDANCEPROFILEDRIVEN", "TRUE"), ("IMPEDANCEPROFILEID", ALTIUM_ID), ("IMPEDANCEPROFILEVALUE", "50.000000")] {
+            z.set(k, v);
+        }
+        doc.to_compound().write(&file).unwrap();
+        let files = ["L.PrjPcb", "Main.SchDoc", "Board.PcbDoc"].map(|f| (b.prj.with_file_name(f), std::fs::read(b.prj.with_file_name(f)).unwrap()));
+
+        type Edit = fn(&mut Session);
+        let wider: Edit = |s| { s.run("rules.set", json!({"name": "Z", "values": {"MAXLIMIT": "0.2mm"}})).unwrap(); };
+        let cases: [(&str, Edit, Edit); 4] = [
+            ("nothing about it", |s| place(s, "R1", "10mm", "20mm"), |_| {}),
+            ("the rule in Altium", |s| place(s, "R1", "10mm", "20mm"), wider),
+            ("the stack here", thicken, |_| {}),
+            ("the stack in Altium", |s| place(s, "R1", "10mm", "20mm"), thicken),
+        ];
+        for known in [true, false] {
+            for (what, here, there) in cases {
+                files.iter().for_each(|(f, bytes)| std::fs::write(f, bytes).unwrap());
+                let mut s = b.open();
+                let note = impedance(&s).0.get(BASIS).unwrap().to_string();
+                if !known {
+                    s.project.boards[0].rules.iter_mut().for_each(|r| r.remove(BASIS));
+                }
+                here(&mut s);
+                b.in_altium(|s| {
+                    place(s, "R2", "25mm", "10mm");
+                    there(s);
+                });
+                let r = changes(&mut s);
+                let rules = |k: &str| r[k].as_array().unwrap().iter().filter(|x| x.as_str().unwrap().contains("rule")).count();
+                assert_eq!((rules("theirs"), rules("here")), (usize::from(what == "the rule in Altium"), 0), "{what} {known}: {r:#}");
+                assert_eq!((&r["can_keep"], &r["both"]), (&json!(true), &json!([])), "{what} {known}: {r:#}");
+                s.run("project.reload_altium", json!({"keep": true})).unwrap();
+                assert_eq!(at(&s, "R2"), (25, 10));
+                let (z, from) = impedance(&s);
+                assert_eq!(z.length("MAXLIMIT").unwrap().0, if what == "the rule in Altium" { 200_000 } else { 100_000 });
+                // Only a stack changed here is another one than Altium's sizes are for.
+                assert_eq!(z.get(BASIS) == Some(&note), what != "the stack in Altium", "{what} {known}");
+                assert_eq!(from.iter().all(|x| *x == Source::Altium), what != "the stack here", "{what} {known}: {from:?}");
+            }
+        }
     }
 
     /// An Altium board can have two nets of one name. Here they are one once the design was saved

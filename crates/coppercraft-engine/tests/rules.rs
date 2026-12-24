@@ -325,3 +325,142 @@ fn a_clearance_keeps_altiums_two_copies_of_the_gap_equal() {
     let e = set(json!({"GAP": "0.2mm", "GENERICCLEARANCE": "0.3mm"})).unwrap_err().to_string();
     assert!(e.contains("GENERICCLEARANCE") && e.contains("GAP"), "{e}");
 }
+
+const ALTIUM_ID: &str = "{BDEF7C71-D2E7-4D47-A912-49F6A8C457FD}";
+
+/// A four layer board with profile 50R and a rule `Z` that follows it at the 0.1 mm Altium worked
+/// out, as an import leaves it (`known`), or as one did before what the sizes are for was kept.
+fn altium_impedance(known: bool) -> Session {
+    use coppercraft_model::impedance::{BASIS, basis_of};
+    let mut s = session();
+    s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+    s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
+    s.run("rules.set", json!({"name": "Z", "kind": "Width", "scope1": "All", "priority": 1, "values": {"MINLIMIT": "0.1mm", "MAXLIMIT": "0.1mm", "PREFEREDWIDTH": "0.1mm"}})).unwrap();
+    let b = &mut *s.project.boards[0];
+    let r = b.rules.iter_mut().find(|r| r.name() == "Z").unwrap();
+    for (k, v) in [("IMPEDANCEPROFILE", "50R"), ("IMPEDANCEPROFILEDRIVEN", "TRUE"), ("IMPEDANCEPROFILEID", ALTIUM_ID), ("IMPEDANCEPROFILEVALUE", "50.000000")] {
+        r.set(k, v);
+    }
+    if known {
+        let basis = basis_of(r, &b.stack, &b.impedance).unwrap();
+        r.set(BASIS, basis);
+    }
+    s
+}
+
+/// Where rule Z's size comes from on each signal layer: Altium, ours, or stale.
+fn from(s: &Session) -> Vec<char> {
+    use coppercraft_model::impedance::{Source, sources};
+    let b = &s.project.boards[0];
+    let r = b.rules.iter().find(|r| r.name() == "Z").unwrap();
+    assert_eq!(r.get("IMPEDANCEPROFILEID"), Some(ALTIUM_ID), "Altium's id is never touched");
+    sources(r, &b.stack, &b.impedance).iter().map(|(_, s)| match s { Source::Altium => 'A', Source::Ours(..) => 'o', Source::Stale(_) => '!' }).collect()
+}
+
+fn said(r: &Value) -> String {
+    r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|w| w.contains("rule `Z`")).collect::<Vec<_>>().join("\n")
+}
+
+/// Sizes Altium worked out stand until the stack or the profile changes what they are for on a
+/// layer, and the command that does it names the rule.
+#[test]
+fn altiums_impedance_sizes_go_where_the_stack_or_profile_changes() {
+    let layer = |v: Value| ("pcb.stackup.layer", v);
+    let profile = |v: Value| ("pcb.impedance.profile", v);
+    for known in [true, false] {
+        for ((command, params), want, words) in [
+            (("pcb.stackup", json!({"board": 0, "mask": "blue"})), "AAAA", ""),
+            (layer(json!({"board": 0, "layer": 0, "name": "Front"})), "AAAA", ""),
+            // The dielectric under the top layer is also over the first inner one.
+            (layer(json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"})), "ooAA", "run pcb.drc"),
+            (profile(json!({"board": 0, "name": "50R", "target": 60})), "oooo", "run pcb.drc"),
+            (profile(json!({"board": 0, "name": "50R", "layer": 0, "off": true})), "!AAA", "off"),
+            (profile(json!({"board": 0, "name": "50R", "rename": "Other"})), "!!!!", "no impedance profile 50R"),
+            (("pcb.impedance.delete", json!({"board": 0, "name": "50R"})), "!!!!", "no impedance profile 50R"),
+            // Out of reach of the solver: the check falls back to the same old limits.
+            (profile(json!({"board": 0, "name": "50R", "target": 500})), "!!!!", "out of reach"),
+        ] {
+            let mut s = altium_impedance(known);
+            assert_eq!(from(&s), ['A'; 4]);
+            let r = s.run(command, params.clone()).unwrap();
+            assert_eq!(from(&s).iter().collect::<String>(), want, "{command} {params} {known}");
+            let said = said(&r);
+            assert_eq!(said.is_empty(), words.is_empty(), "{command} {params}: {r}");
+            assert!(said.contains(words) && said.contains("run pcb.drc") == want.contains('o'), "{command} {params}: {said}");
+            s.undo();
+            assert_eq!(from(&s), ['A'; 4]);
+        }
+    }
+}
+
+/// What a rule asks for depends on the board as it is, not on the way there.
+#[test]
+fn an_impedance_rule_that_leaves_its_profile_and_comes_back_sees_a_new_stack() {
+    let thick = ("pcb.stackup.layer", json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"}));
+    let rename = |a: &str, b: &str| ("pcb.impedance.profile", json!({"board": 0, "name": a, "rename": b}));
+    let make = |n: &str| ("pcb.impedance.profile", json!({"board": 0, "name": n, "target": 50}));
+    let follow = |n: &str| ("rules.set", json!({"name": "Z", "values": {"IMPEDANCEPROFILE": n}}));
+    let ways = [
+        (vec![("pcb.impedance.delete", json!({"board": 0, "name": "50R"}))], vec![make("50R")]),
+        (vec![rename("50R", "Other")], vec![rename("Other", "50R")]),
+        (vec![make("Second"), ("pcb.impedance.profile", json!({"board": 0, "name": "Second", "target": 75})), follow("Second")], vec![follow("50R")]),
+    ];
+    for known in [true, false] {
+        for (away, home) in &ways {
+            for change in [false, true] {
+                let mut s = altium_impedance(known);
+                let mut last = Value::Null;
+                for (c, p) in away.iter().chain(change.then_some(&thick)).chain(home) {
+                    last = s.run(c, p.clone()).unwrap();
+                }
+                assert_eq!(from(&s), if change { ['o', 'o', 'A', 'A'] } else { ['A'; 4] }, "{away:?}");
+                assert!(said(&last).contains("worked out again") && said(&last).contains("run pcb.drc") == change, "{last}");
+            }
+        }
+    }
+}
+
+/// The checker follows: a track at Altium's width is wrong once the stack asks for another.
+#[test]
+fn drc_checks_the_new_stacks_width() {
+    let mut s = altium_impedance(true);
+    for i in &mut s.project.boards[0].items {
+        if let pcb::Kind::Track { width, .. } = &mut i.kind {
+            *width = mm(0.1);
+        }
+    }
+    let wrong = |s: &mut Session| s.run("pcb.drc", json!({"board": 0})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "width").count();
+    assert_eq!(wrong(&mut s), 0);
+    s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"})).unwrap();
+    assert_eq!(wrong(&mut s), 3);
+}
+
+/// With no geometry to solve, any change of the stack may matter.
+#[test]
+fn a_profile_nothing_could_solve_is_stale_once_the_stack_changes() {
+    let mut s = altium_impedance(false);
+    s.project.boards[0].stack.layers.iter_mut().for_each(|l| l.dielectric_constant = None);
+    assert_eq!(from(&s), ['A'; 4]);
+    let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"})).unwrap();
+    assert_eq!(from(&s), ['!'; 4], "{r}");
+    assert!(said(&r).contains("cannot tell") && !said(&r).contains("run pcb.drc"), "{r}");
+}
+
+/// Rules copied in Altium share one unique id: each is compared with itself, not with its copy.
+#[test]
+fn impedance_rules_with_one_altium_id_are_told_apart() {
+    for known in [true, false] {
+        let mut s = altium_impedance(known);
+        let rules = &mut s.project.boards[0].rules;
+        let z = rules.iter().position(|r| r.name() == "Z").unwrap();
+        rules[z].set("UNIQUEID", "IOSVPPNS");
+        let mut copy = rules[z].clone();
+        for (k, v) in [("NAME", "Copy"), ("IMPEDANCEPROFILE", ""), ("IMPEDANCEPROFILEDRIVEN", "FALSE")] {
+            copy.set(k, v);
+        }
+        rules.insert(0, copy);
+        let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"})).unwrap();
+        assert_eq!(from(&s), ['o', 'o', 'A', 'A'], "{known}");
+        assert!(said(&r).contains("run pcb.drc") && !said(&r).contains("again"), "{r}");
+    }
+}
