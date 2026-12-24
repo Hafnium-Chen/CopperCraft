@@ -119,14 +119,21 @@ fn describe_parts(b: &pcb::Board) -> Value {
     json!({"classes": b.component_classes.iter().map(|c| json!({"name": c.name, "components": c.components})).collect::<Vec<_>>()})
 }
 
-/// After an edit, keep each board's component classes on their parts: a renamed part stays in
-/// its classes and a deleted one leaves them. Then the variants' own upkeep.
+/// After an edit, keep each board's component and pad classes on their parts, and its polygon
+/// classes on their pours: a renamed one stays in its classes and a deleted one leaves them. Then
+/// the variants' own upkeep.
 pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
     let names = |b: &pcb::Board| b.components.iter().map(|c| (c.id, c.designator.clone())).collect::<Vec<_>>();
     for b in &mut after.boards {
         let Some(old) = before.boards.iter().find(|o| o.id == b.id) else { continue };
-        if !b.component_classes.is_empty() && !Shared::same(b, old) && names(b) != names(old) {
+        if Shared::same(b, old) {
+            continue;
+        }
+        if !(b.component_classes.is_empty() && b.pad_classes.is_empty()) && names(b) != names(old) {
             b.follow_components(old);
+        }
+        if !b.polygon_classes.is_empty() && b.polygon_names() != old.polygon_names() {
+            b.follow_polygons(old);
         }
     }
     super::variants::after_edit(before, after, result);

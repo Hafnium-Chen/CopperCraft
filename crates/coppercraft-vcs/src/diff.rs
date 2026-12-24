@@ -439,6 +439,12 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
     for (name, c) in by_name(&a.pair_classes, &b.pair_classes, |c| c.name.clone()) {
         out.push(on(c, "class", None, format!("differential pair class {name} {}", verb(c))));
     }
+    for (name, c) in by_name(&a.pad_classes, &b.pad_classes, |c| c.name.clone()) {
+        out.push(on(c, "class", None, format!("pad class {name} {}", verb(c))));
+    }
+    for (name, c) in by_name(&a.polygon_classes, &b.polygon_classes, |c| c.name.clone()) {
+        out.push(on(c, "class", None, format!("polygon class {name} {}", verb(c))));
+    }
     for (name, c) in by_name(&a.rules, &b.rules, |r| r.name().to_string()) {
         out.push(on(c, "rule", None, format!("rule {name} {}", verb(c))));
     }

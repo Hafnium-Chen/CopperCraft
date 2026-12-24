@@ -123,6 +123,11 @@ A project imported by an older version keeps the pin's own name: import it again
    go on the end. Altium's own classes (`All Components`, `Top Side Components`, `Bottom Side Components`,
    `Inside Board Components`, `Outside Board Components`) cannot be made or renamed to; the last four come in from
    an Altium file as it left them and are not updated when a part moves.
+   Pad classes and polygon classes come in from an Altium board and go back with it, for the scopes
+   `InPadClass('Hot')` and `InPolygonClass('ToEdge')` (`not InPolygonClass('ToEdge')` on a BoardOutlineClearance rule lets
+   those pours run to the edge). They follow a renamed part or pour, and no command makes or changes one yet. Only
+   the pads of parts are matched by a pad class, not free pads. `IsThruPin` is a pad with a hole; `IsThruVia` is a
+   via from the top copper layer to the bottom one, so not a blind or buried one.
    To check a query before a rule uses it, `pcb.select.query {"board": 0, "query": "InNetClass('Power') and IsVia"}`
    selects what it matches (the PCB Filter panel) and lists matching component pads as `pads`. `"select": false`
    leaves the selection alone and returns every match in `items`; `"add": true` adds to the selection.
@@ -439,8 +444,8 @@ A project imported by an older version keeps the pin's own name: import it again
     off the board altogether, wholly outside the outline or inside a cutout (`... is off the board`): move it onto the
     board or delete it. An outline or cutout with a gap in it has no inside, so nothing is judged against it.
     `unchecked_scope` is also given for an enabled rule whose scope uses something CopperCraft cannot evaluate (an
-    Altium function or property it does not have such as `IsBGA`, `InRoom` or `InPadClass` of any class but `All Pads`, or a scope that does not
-    parse): that part counts as false, so the rule may match nothing, or with `not` everything. Rewrite the scope with
+    Altium function or property it does not have such as `IsBGA` or `InRoom`, a pad, polygon or differential pair class on a board that has none of that
+    kind, or a scope that does not parse): that part counts as false, so the rule may match nothing, or with `not` everything. Rewrite the scope with
     nets, net classes, parts, layers or object kinds (`rules.set {"name": "...", "scope1": "InNet('GND')"}`).
     SolderMaskExpansion and PasteMaskExpansion rules are applied pad by pad, in `export.gerbers` and in `mask_sliver`:
     a pad's own expansion first, else the best priority rule whose scope matches the pad

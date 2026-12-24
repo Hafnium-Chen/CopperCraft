@@ -105,7 +105,7 @@ impl World {
     /// What the rules see of a new free track (`layer` is a position) or, with `layer` None, a
     /// through via, on `net`.
     pub fn info(&self, board: &Board, kind: ObjectKind, net: Option<NetId>, layer: Option<usize>, hole: Option<Coord>) -> Info {
-        Info { layer: Some(layer.map_or("MultiLayer".into(), |p| layer_name(p, self.layers.len()))), hole, ..Info::new(kind).on(board, &self.nets, net) }
+        Info { layer: Some(layer.map_or("MultiLayer".into(), |p| layer_name(p, self.layers.len()))), hole, through: kind == ObjectKind::Via, ..Info::new(kind).on(board, &self.nets, net) }
     }
 
     /// The clearance DRC asks between two objects on different nets.

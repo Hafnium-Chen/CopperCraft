@@ -1,5 +1,5 @@
-//! Classes6 follows the board's net and component classes. Altium's own superclasses (All Nets,
-//! All Components, ...) and the kinds the model does not hold (pad, layer, polygon classes) stay
+//! Classes6 follows the board's net, component, pad and polygon classes. Altium's own superclasses (All Nets,
+//! All Components, ...) and the kinds the model does not hold (layer classes, xSignals) stay
 //! as they are in the file.
 
 use super::nets::{members, set_members};
@@ -13,6 +13,9 @@ pub(crate) const NET: u8 = 0;
 pub(crate) const COMPONENT: u8 = 1;
 /// Altium's KIND of a differential pair class. Nothing here edits those, so a file keeps its own.
 pub(super) const PAIR: u8 = 6;
+/// Altium's KIND of a pad class and of a polygon class. Their members follow renames only.
+pub(super) const PAD: u8 = 3;
+pub(super) const POLYGON: u8 = 7;
 
 /// Whether a Classes6 record is one of the design's own classes of `kind`, not a superclass.
 pub(crate) fn own(r: &PropRecord, kind: u8) -> bool {
@@ -82,7 +85,7 @@ fn sync_kind(doc: &mut PcbDoc, kind: u8, want: &[Class], had: &[Class], file: &s
     *doc.classes_mut() = out;
 }
 
-/// Write the board's net and component classes into `doc`. `reference` is the file as the
+/// Write the board's net, component, pad and polygon classes into `doc`. `reference` is the file as the
 /// import reads it now. A board imported before component classes were read ([`CLASS_REV`])
 /// may hold none of the file's: while it has made none itself the file keeps its own
 /// ([`super::render`] refuses when it has, see [`unread`]).
@@ -95,9 +98,22 @@ pub(super) fn sync(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &st
     fn parts(b: &Board) -> Vec<Class<'_>> {
         b.component_classes.iter().map(|c| (c.name.as_str(), c.components.as_slice())).collect()
     }
+    fn pads(b: &Board) -> Vec<Class<'_>> {
+        b.pad_classes.iter().map(|c| (c.name.as_str(), c.pads.as_slice())).collect()
+    }
+    fn polygons(b: &Board) -> Vec<Class<'_>> {
+        b.polygon_classes.iter().map(|c| (c.name.as_str(), c.polygons.as_slice())).collect()
+    }
     sync_kind(doc, NET, &nets(board), &nets(reference), file, report);
     if !unread(board, doc) {
         sync_kind(doc, COMPONENT, &parts(board), &parts(reference), file, report);
+    }
+    // Nothing deletes these here, so a board with none was imported before they were read.
+    if !board.pad_classes.is_empty() {
+        sync_kind(doc, PAD, &pads(board), &pads(reference), file, report);
+    }
+    if !board.polygon_classes.is_empty() {
+        sync_kind(doc, POLYGON, &polygons(board), &polygons(reference), file, report);
     }
 }
 

@@ -96,6 +96,14 @@ pub trait ObjectInfo {
     fn is_keepout(&self) -> bool {
         false
     }
+    /// The polygon classes of a polygon pour.
+    fn polygon_classes(&self) -> &[String] {
+        &[]
+    }
+    /// Whether a via goes from the top copper layer to the bottom one, not blind or buried.
+    fn is_through(&self) -> bool {
+        false
+    }
     /// A numeric property for comparisons (`HoleDiameter > 10mil`), lengths in nanometres.
     fn number(&self, _property: &str) -> Option<f64> {
         None
@@ -137,6 +145,7 @@ pub enum Func {
     IsComponentBody,
     IsSmdPad,
     IsThruPad,
+    IsThruVia,
     IsKeepout,
     InPolygon,
     InNamedPolygon,
@@ -145,6 +154,7 @@ pub enum Func {
     InDifferentialPairClass,
     InAnyDifferentialPair,
     InPadClass,
+    InPolygonClass,
     InRoom,
     InAnyNet,
     InAnyComponent,
@@ -177,6 +187,7 @@ impl Func {
             "iscomponentbody" => Func::IsComponentBody,
             "issmdpad" | "issmtpad" | "issmtpin" => Func::IsSmdPad,
             "isthrupad" | "isthrupin" | "isthroughpad" | "isthruholepad" => Func::IsThruPad,
+            "isthruvia" => Func::IsThruVia,
             "iskeepout" => Func::IsKeepout,
             "inpolygon" | "inpoly" | "inanypolygon" => Func::InPolygon,
             "innamedpolygon" | "polygonname" => Func::InNamedPolygon,
@@ -185,6 +196,7 @@ impl Func {
             "indifferentialpairclass" | "differentialpairclass" => Func::InDifferentialPairClass,
             "inanydifferentialpair" => Func::InAnyDifferentialPair,
             "inpadclass" | "padclass" => Func::InPadClass,
+            "inpolygonclass" => Func::InPolygonClass,
             "inroom" | "room" => Func::InRoom,
             "inanynet" => Func::InAnyNet,
             "inanycomponent" => Func::InAnyComponent,
@@ -216,6 +228,7 @@ impl Func {
                 | Func::InDifferentialPair
                 | Func::InDifferentialPairClass
                 | Func::InPadClass
+                | Func::InPolygonClass
                 | Func::InRoom
                 | Func::InPolygon
         )
@@ -744,6 +757,7 @@ fn call(f: Func, arg: Option<&str>, o: &dyn ObjectInfo) -> bool {
         Func::IsComponentBody => k == ObjectKind::ComponentBody,
         Func::IsSmdPad => k == ObjectKind::Pad && !o.has_hole(),
         Func::IsThruPad => k == ObjectKind::Pad && o.has_hole(),
+        Func::IsThruVia => k == ObjectKind::Via && o.is_through(),
         Func::IsKeepout => o.is_keepout(),
         Func::InPolygon => match arg {
             None => o.polygon().is_some(),
@@ -758,6 +772,7 @@ fn call(f: Func, arg: Option<&str>, o: &dyn ObjectInfo) -> bool {
         Func::InDifferentialPairClass => any_ci(o.diff_pair_classes(), a),
         Func::InAnyDifferentialPair => o.diff_pair().is_some(),
         Func::InPadClass => any_ci(o.pad_classes(), a),
+        Func::InPolygonClass => any_ci(o.polygon_classes(), a),
         Func::InRoom => any_ci(o.rooms(), a),
         Func::InAnyNet => o.net().is_some(),
         Func::InAnyComponent => o.component().is_some(),

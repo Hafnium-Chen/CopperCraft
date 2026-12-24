@@ -466,6 +466,12 @@ fn classes(b: &Board, doc: &mut PcbDoc, file: &str) {
     for c in &b.pair_classes {
         doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::PAIR, false, &c.pairs));
     }
+    for c in &b.pad_classes {
+        doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::PAD, false, &c.pads));
+    }
+    for c in &b.polygon_classes {
+        doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::POLYGON, false, &c.polygons));
+    }
 }
 
 /// Rules6: every rule as its own ordered properties after its 2 byte kind. Kinds with no known
