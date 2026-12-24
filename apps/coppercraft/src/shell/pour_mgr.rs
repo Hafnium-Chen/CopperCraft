@@ -307,6 +307,58 @@ mod tests {
         assert!(names(&mut s).iter().all(|(_, st)| st == "poured"));
     }
 
+    /// Shelve and unshelve the same pours over and over, from the menu or the manager, with an
+    /// undo and redo of each step: every round finds them, and fills them the same.
+    #[test]
+    fn pours_shelve_and_unshelve_any_number_of_times_from_the_menu_and_the_manager() {
+        use coppercraft_engine::Sel;
+        let pours = |s: &Shell| -> Vec<(u64, String)> { s.session.project.boards[0].items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pour(_))).map(|i| (i.id.0, serde_json::to_string(&**i).unwrap())).collect() };
+        for (off, on) in [("shelve_selected", "restore_selected"), ("shelve_selected", "restore_all_polygons"), ("shelve_all_polygons", "restore_all_polygons"), ("shelve", "restore")] {
+            for undo in [false, true] {
+                let mut s = Shell::new(&egui::Context::default(), None);
+                s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+                s.session.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+                for (net, x0, x1) in [("PA", "2mm", "20mm"), ("PB", "10mm", "28mm")] {
+                    s.session.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "points": [[x0, "2mm"], [x1, "2mm"], [x1, "18mm"], [x0, "18mm"]], "settings": {"remove_islands": false}})).unwrap();
+                }
+                // Two pours of one place in the order: the one drawn first fills first.
+                for i in &mut s.session.project.boards[0].items {
+                    if let coppercraft_model::pcb::Kind::Pour(p) = &mut i.kind { p.order = 0 }
+                }
+                s.session.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+                let first = pours(&s);
+                s.session.selection = vec![Sel::Board { board: 0, id: first[0].0 }];
+                s.pour_tick(first[0].0, true);
+                let act = |s: &mut Shell, what: &str| if off == "shelve" { s.pour_act(0, what) } else { s.dispatch(&format!("pcb.tools.polygon_pours.{what}")) };
+                let left = if off.ends_with("polygons") { 0 } else { 1 };
+                for round in 1..=4 {
+                    for (what, count) in [(off, left), (on, 2)] {
+                        act(&mut s, what);
+                        if undo {
+                            s.dispatch("edit.undo");
+                            assert_eq!(pours(&s).len(), left + 2 - count, "round {round}: {what} undone");
+                            // The step again: a shelving taken back leaves the pour selected.
+                            if round % 2 == 0 { s.dispatch("edit.redo") } else { act(&mut s, what) }
+                        }
+                        assert_eq!(pours(&s).len(), count, "round {round}: {what}: {:?}", s.messages.last());
+                        assert_eq!(s.pour_rows(0).iter().filter(|r| r.state != "shelved").count(), count, "round {round}: {what}");
+                    }
+                    assert_eq!(pours(&s), first, "round {round} of {off}: other fills, or in another place");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pour_command_with_nothing_selected_says_so() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        for (what, says) in [("shelve_selected", "no polygon pour is selected"), ("restore_selected", "no polygon pours are shelved"), ("restore_all_polygons", "no polygon pours are shelved")] {
+            s.dispatch(&format!("pcb.tools.polygon_pours.{what}"));
+            assert!(s.messages.last().is_some_and(|m| m.contains(says)), "{what}: {:?}", s.messages.last());
+        }
+    }
+
     #[test]
     fn a_pour_started_on_copper_takes_its_net() {
         use super::super::tools::Click;

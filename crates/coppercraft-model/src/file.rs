@@ -39,6 +39,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 
+mod seen;
+pub use seen::Seen;
+
 pub const PROJECT_EXT: &str = "ccprj";
 pub const SHEET_EXT: &str = "ccsch";
 pub const BOARD_EXT: &str = "ccpcb";
@@ -211,6 +214,7 @@ enum BoardLine {
     Class(pcb::NetClass),
     ComponentClass(pcb::ComponentClass),
     Pair(pcb::DiffPair),
+    PairClass(pcb::PairClass),
     Options(pcb::BoardOptions),
     Rule(pcb::Rule),
     Component(pcb::Component),
@@ -297,6 +301,9 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     }
     for d in &board.pairs {
         doc.line("pair", d)?;
+    }
+    for c in &board.pair_classes {
+        doc.line("pair_class", c)?;
     }
     if let Some(o) = &board.options {
         doc.line("options", o)?;
@@ -393,8 +400,9 @@ fn previous(header: &str) -> Previous {
 }
 
 /// The path, relative to the `.ccprj`, that each sheet and board is saved at: the one the
-/// previous `.ccprj` gave it, or a new one from its name.
-fn doc_paths(project: &Project, prev: &Previous) -> (Vec<String>, Vec<String>) {
+/// previous `.ccprj` gave it, or a new one from its name that no file in `dir` has: a file the
+/// project never listed is not its to replace.
+fn doc_paths(project: &Project, prev: &Previous, listed: &[String], dir: Option<&Path>) -> (Vec<String>, Vec<String>) {
     // Kept paths first, so a new document never takes a name an existing one keeps.
     let mut taken: BTreeSet<String> = project
         .sheets
@@ -403,15 +411,18 @@ fn doc_paths(project: &Project, prev: &Previous) -> (Vec<String>, Vec<String>) {
         .chain(project.boards.iter().filter_map(|b| prev.boards.get(&b.id)))
         .map(|p| p.to_lowercase())
         .collect();
+    let listed: BTreeSet<String> = listed.iter().map(|p| p.to_lowercase()).collect();
+    let theirs = |p: &str| !listed.contains(&p.to_lowercase()) && dir.is_some_and(|d| d.join(p).exists());
     let mut name_for = |kept: Option<&String>, name: &str, id: Id, ext: &str, fallback: &str| -> String {
         if let Some(p) = kept {
             return p.clone();
         }
         let base = sanitise(name, fallback);
         let mut path = format!("{base}.{ext}");
-        if !taken.insert(path.to_lowercase()) {
-            path = format!("{base}-{}.{ext}", id.0);
-            taken.insert(path.to_lowercase());
+        let mut n = 1;
+        while theirs(&path) || !taken.insert(path.to_lowercase()) {
+            path = if n == 1 { format!("{base}-{}.{ext}", id.0) } else { format!("{base}-{}-{n}.{ext}", id.0) };
+            n += 1;
         }
         path
     };
@@ -443,11 +454,11 @@ pub fn doc_names(project: &Project, saved: Option<&Path>) -> DocNames {
         }
         Some(Target::Project(header)) => {
             let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
-            let (sheets, boards) = doc_paths(project, &prev);
+            let (sheets, boards) = doc_paths(project, &prev, &prev.files, Some(&dir_of(&header)));
             DocNames { project: file_name(&header), sheets, boards }
         }
         None => {
-            let (sheets, boards) = doc_paths(project, &Previous::default());
+            let (sheets, boards) = doc_paths(project, &Previous::default(), &[], None);
             DocNames { project: format!("{}.{PROJECT_EXT}", sanitise(&project.name, "Project")), sheets, boards }
         }
     }
@@ -459,7 +470,7 @@ struct Rendered {
     files: BTreeMap<String, Vec<u8>>,
 }
 
-fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
+fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> Result<Rendered, Error> {
     let mut head = Doc::default();
     head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id })?;
     for p in &project.params {
@@ -475,7 +486,7 @@ fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
         head.line("harness_type", t)?;
     }
     let mut files = BTreeMap::new();
-    let (sheet_paths, board_paths) = doc_paths(project, prev);
+    let (sheet_paths, board_paths) = doc_paths(project, prev, listed, Some(dir));
     for (sheet, path) in project.sheets.iter().zip(sheet_paths) {
         head.line("sheet", &DocRef { id: sheet.id, path: path.clone() })?;
         files.insert(path, sheet_text(sheet)?.into_bytes());
@@ -596,6 +607,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Class(v) => b.classes.push(v),
             BoardLine::ComponentClass(v) => b.component_classes.push(v),
             BoardLine::Pair(v) => b.pairs.push(v),
+            BoardLine::PairClass(v) => b.pair_classes.push(v),
             BoardLine::Options(v) => b.options = Some(v),
             BoardLine::Rule(v) => b.rules.push(v),
             BoardLine::Component(v) => b.components.push(v.into()),
@@ -874,7 +886,7 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
     let dir = dir_of(&header);
     let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
     let fresh = Previous::default();
-    let rendered = render(project, if keep_names { &prev } else { &fresh })?;
+    let rendered = render(project, if keep_names { &prev } else { &fresh }, &prev.files, &dir)?;
     // Where names ignore case (macOS, Windows), `Main` and `main` are one file: rename it to the
     // new spelling first.
     for old in &prev.files {

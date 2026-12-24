@@ -167,7 +167,6 @@ pub mod sheet_sync;
 mod select;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
-pub(crate) use pour::follow as follow_pours;
 pub mod stackup;
 mod stitch;
 mod stack_layer;
@@ -332,7 +331,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -348,6 +347,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             if new_place {
                 save_as::check_folder(s, &to, a.overwrite)?;
             }
+            save_as::check_disk(s, &to, a.overwrite)?;
             s.project_lib_parts(&to.with_extension(coppercraft_parts::cclib::EXT))
         });
         if let Err(e) = checked {
@@ -357,6 +357,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let path = save_as::save_to(s, &path)?;
         s.path = Some(path.clone());
         save_project_lib(s, &path)?;
+        s.see_disk();
         let repo = if first {
             vcs::ensure_repo(&path)?
         } else {
@@ -413,12 +414,18 @@ cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the
 cmd!(EDIT_UNDO, "edit.undo", "Undo", "Undo the last change, or the last `steps` changes (edit.history lists them).", edits: false, effect: Edits, example: json!({}),
     run: |s, v| {
         let n = history::steps("edit.undo", v, s.history().0.len())?;
-        Ok(json!({"undone": (0..n).filter_map(|_| s.undo()).collect::<Vec<_>>()}))
+        let shelf = place_more::on_shelf(s);
+        let done: Vec<_> = (0..n).filter_map(|_| s.undo()).collect();
+        place_more::select_unshelved(s, shelf);
+        Ok(json!({"undone": done}))
     });
 cmd!(EDIT_REDO, "edit.redo", "Redo", "Redo the last undone change, or the next `steps` of them.", edits: false, effect: Edits, example: json!({}),
     run: |s, v| {
         let n = history::steps("edit.redo", v, s.history().1.len())?;
-        Ok(json!({"redone": (0..n).filter_map(|_| s.redo()).collect::<Vec<_>>()}))
+        let shelf = place_more::on_shelf(s);
+        let done: Vec<_> = (0..n).filter_map(|_| s.redo()).collect();
+        place_more::select_unshelved(s, shelf);
+        Ok(json!({"redone": done}))
     });
 
 cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it). Selecting one member of a union selects the whole union.", edits: false, effect: Selects,
@@ -930,13 +937,13 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured. Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
+cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
     example: json!({"board": 0, "at": ["1500mil", "1000mil"], "diameter": "24mil", "hole": "12mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
-        let id = s.project.new_id();
+        let (id, refill) = (s.project.new_id(), s.refill_pours);
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let at = a.at.pt();
@@ -954,10 +961,8 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
             },
         };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) }.into());
-        let set = coppercraft_pour::Settings::from_board(b);
-        let stale = coppercraft_pour::stale(b);
-        coppercraft_pour::repour_many(b, &stale, &set).map_err(|e| Error::Refused(format!("could not repour the pours around the via: {e}")))?;
-        Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
+        let pours = pour::touch(b, coppercraft_pour::stale(b), refill)?;
+        Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
 
 cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is the same number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,

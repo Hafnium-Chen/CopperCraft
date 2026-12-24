@@ -189,7 +189,7 @@ impl Shell {
                                 ui.end_row();
                             });
                         });
-                        ui.weak("Adding replaces the teardrops already there. Pours are repoured.");
+                        ui.weak("Adding replaces the teardrops already there. Repour when you are done.");
                     }
                     Win::Stitch => {
                         egui::Grid::new("stitch").num_columns(2).show(ui, |ui| {

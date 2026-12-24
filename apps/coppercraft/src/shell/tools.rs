@@ -375,7 +375,7 @@ impl Shell {
     /// (None for no net).
     pub(super) fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, super::board_props::step()), None) };
-        board_snap(b, raw, tol, super::prefs::board_grid())
+        board_snap(b, raw, tol, super::prefs::board_grid(), &|l| self.can_pick(l))
     }
 
     /// Where the active tool would put something for a raw cursor point.
@@ -396,11 +396,7 @@ impl Shell {
         if click == Click::Ctrl && !self.plan_on() {
             // Highlight the net under the cursor on every document; on nothing, or copper on no
             // net, clear it.
-            let name = match (self.board_index(), self.sheet_index()) {
-                (Some(i), _) => self.session.project.boards.get(i).and_then(|b| view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string)),
-                (_, Some(si)) => self.sheet_net_at(si, raw, tol),
-                _ => None,
-            };
+            let name = self.net_at(raw, tol);
             self.set_net_hl(name);
             return;
         }
@@ -413,7 +409,7 @@ impl Shell {
         // A pour with no net chosen takes the net of the copper under its first click (Altium's
         // default); after that the last-used net stays.
         if click == Click::Left && self.opts.pour_net.is_none() && matches!(&self.tool, Tool::Pour { points } if points.is_empty()) {
-            self.opts.pour_net = self.board_index().and_then(|i| self.session.project.boards.get(i)).and_then(|b| view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string));
+            self.opts.pour_net = self.copper_net(raw, tol).flatten();
         }
         // Picking uses the raw pointer. Placement tools share one snap result for the click.
         let at = if self.tool == Tool::Select { raw } else { self.tool_point(raw, tol) };
@@ -499,7 +495,7 @@ impl Shell {
                 let mut on = None;
                 let (snapped, copper) = match self.board_index().and_then(|i| self.session.project.boards.get(i)) {
                     Some(b) if self.live.is_none() => {
-                        let (at, copper, layer) = route_start(b, raw, tol, super::prefs::board_grid());
+                        let (at, copper, layer) = route_start(b, raw, tol, super::prefs::board_grid(), &|l| self.can_pick(l));
                         on = layer;
                         (at, copper)
                     }
@@ -623,10 +619,7 @@ impl Shell {
         // The net under the cursor, for the status bar.
         self.lib_board_menu(resp, raw, tol);
         self.sch_menu(resp, raw, tol, busy);
-        self.hover_net = raw.filter(|_| !self.plan_on()).and_then(|q| {
-            let b = self.session.project.boards.get(self.board_index()?)?;
-            Some(view::copper_at(b, q, tol)?.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string())
-        });
+        self.hover_net = raw.filter(|_| !self.plan_on()).and_then(|q| Some(self.copper_net(q, tol)?.unwrap_or_else(|| "No Net".into())));
         if let (Some(_), Some(now)) = (self.drag, raw) {
             self.drag_preview(now);
         }
@@ -826,7 +819,7 @@ impl Shell {
         let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| Some((i, self.session.project.boards.get(i)?))) {
             Some((i, b)) => {
                 let ids: Vec<Id> = self.session.selection.iter().filter_map(|s| if let Sel::Board { board, id } = *s { (board == i).then_some(Id(id)) } else { None }).collect();
-                let under = |p| super::board_props::snap().object_but(b, p, 0, &ids).map(|o| o.0);
+                let under = |p| super::board_props::snap().object_but(b, p, 0, &ids, &|l| self.can_pick(l)).map(|o| o.0);
                 let spot = hot_spot(b, &ids, start);
                 // What was under the press already does not pull, unless the held point was on it and
                 // has moved less than a grid step.
@@ -1319,13 +1312,13 @@ impl Shell {
 }
 
 /// The pad, via or track end under `raw` (within `tol` or the pad's half size), or the grid point.
-/// The inner option is the copper's net.
-fn board_snap(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord) -> (Point, Option<Option<String>>) {
+/// The inner option is the copper's net. Only the layers `seen` lets through pull.
+fn board_snap(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> (Point, Option<Option<String>>) {
     // Snap Options and Snapping Distance from the board's Properties (board_props).
     let o = super::board_props::snap();
-    match o.object(b, raw, tol) {
+    match o.object(b, raw, tol, seen) {
         Some((c, net)) => (c, Some(net.and_then(|n| b.net_name(n)).map(str::to_string))),
-        None => (o.free(Some(b), raw, grid), None),
+        None => (o.free(Some(b), raw, grid, seen), None),
     }
 }
 
@@ -1333,12 +1326,12 @@ fn board_snap(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord) -> (Point, Op
 /// or arc under it (its centre line, on its layer, which comes back too), else on the nearest
 /// pad, via or track end within three grid steps; with none, a free track on no net starts at the
 /// grid point.
-fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord) -> (Point, Option<Option<String>>, Option<pcb::Layer>) {
-    match board_snap(b, raw, tol, grid) {
-        (_, None) => match track_under(b, raw, tol) {
+fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> (Point, Option<Option<String>>, Option<pcb::Layer>) {
+    match board_snap(b, raw, tol, grid, seen) {
+        (_, None) => match track_under(b, raw, tol, seen) {
             Some((at, layer, net)) => (at, Some(net), Some(layer)),
             None => {
-                let (at, copper) = board_snap(b, raw, tol.max(3 * grid), grid);
+                let (at, copper) = board_snap(b, raw, tol.max(3 * grid), grid, seen);
                 (at, copper, None)
             }
         },
@@ -1348,7 +1341,7 @@ fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord) -> (Point, O
 
 /// The free track or arc under `q` (nearest first): the closest point on its centre line, its
 /// layer and its net.
-fn track_under(b: &pcb::Board, q: Point, tol: Coord) -> Option<(Point, pcb::Layer, Option<String>)> {
+fn track_under(b: &pcb::Board, q: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(Point, pcb::Layer, Option<String>)> {
     let foot = |a: Point, c: Point| {
         let (dx, dy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
         let l2 = dx * dx + dy * dy;
@@ -1363,7 +1356,7 @@ fn track_under(b: &pcb::Board, q: Point, tol: Coord) -> Option<(Point, pcb::Laye
             pcb::Kind::Arc { layer, arc, width } => (*layer, *width, arc.flatten(1_000)),
             _ => continue,
         };
-        if !matches!(layer, pcb::Layer::Copper(_)) {
+        if !matches!(layer, pcb::Layer::Copper(_)) || !seen(layer) {
             continue;
         }
         for w in pts.windows(2) {
@@ -1558,7 +1551,7 @@ mod tests {
         // A track slides until it runs through the pad.
         assert_eq!(end_of(&drag(lone, pt(28_000_000, 30_000_000), pad + off).1, lone).y, pad.y);
         // A part puts the pad it was held by there.
-        let pad_at = |b: &pcb::Board| view::pads(b, &|id| id.0 == part)[1].0;
+        let pad_at = |b: &pcb::Board| view::pads(b, &|id| id.0 == part, &|_| true)[1].0;
         let held = pad_at(&s.session.project.boards[0]);
         s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: part }]})).unwrap();
         s.drag_begin(held + pt(40_000, 30_000), 1_000);
@@ -1718,10 +1711,10 @@ mod tests {
         b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Via(via) }.into());
         // Two grid steps off the via: past the pick tolerance, but it still starts on GND.
         let near = pt(2 * BOARD_GRID, 0);
-        assert_eq!(board_snap(&b, near, 100_000, BOARD_GRID).1, None);
-        assert_eq!(route_start(&b, near, 100_000, BOARD_GRID), (pt(0, 0), Some(Some("GND".into())), None));
+        assert_eq!(board_snap(&b, near, 100_000, BOARD_GRID, &|_| true).1, None);
+        assert_eq!(route_start(&b, near, 100_000, BOARD_GRID, &|_| true), (pt(0, 0), Some(Some("GND".into())), None));
         // Far from any copper it is a free track at the grid point.
-        assert_eq!(route_start(&b, pt(5_000_000, 260_000), 100_000, BOARD_GRID), (pt(5_000_000, 250_000), None, None));
+        assert_eq!(route_start(&b, pt(5_000_000, 260_000), 100_000, BOARD_GRID, &|_| true), (pt(5_000_000, 250_000), None, None));
     }
 
     #[test]
@@ -1731,7 +1724,7 @@ mod tests {
         b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: track }.into());
         // Mid-track, a little off its centre line: it starts on the centre line, on SDA, on the
         // track's layer (as in Altium), not as a free track on no net.
-        let (at, copper, layer) = route_start(&b, pt(7_333_000, 90_000), 100_000, BOARD_GRID);
+        let (at, copper, layer) = route_start(&b, pt(7_333_000, 90_000), 100_000, BOARD_GRID, &|_| true);
         assert_eq!((at, copper, layer), (pt(7_333_000, 0), Some(Some("SDA".into())), Some(pcb::Layer::Copper(1))));
     }
 

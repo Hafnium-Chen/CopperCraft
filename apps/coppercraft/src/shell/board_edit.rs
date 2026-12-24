@@ -222,6 +222,7 @@ impl Shell {
             "edit.select.all" => match (board, self.sheet_index()) {
                 (Some(_), _) => {
                     let _ = self.engine("pcb.select.all", json!({"board": b}));
+                    self.keep_pickable();
                 }
                 (_, Some(si)) => {
                     let items: Vec<Sel> = self.session.project.sheets.get(si).map(|s| s.items.iter().filter(|i| view::sch_shown(&i.kind)).map(|i| Sel::Sheet { sheet: si, id: i.id.0 }).collect()).unwrap_or_default();
@@ -299,16 +300,16 @@ impl Shell {
 
     /// The net name of copper under `raw`.
     fn be_net_at(&self, raw: Point, tol: Coord) -> Option<String> {
-        let b = self.be_board()?;
-        view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string)
+        self.copper_net(raw, tol).flatten()
     }
 
     /// The SMD pad under `raw`, as "R1.2".
     fn be_pad_at(&self, raw: Point, tol: Coord) -> Option<String> {
         let b = self.be_board()?;
-        b.components.iter().flat_map(|c| c.footprint.items.iter().map(move |i| (c, i))).filter_map(|(c, i)| match &i.kind {
-            pcb::Kind::Pad(p) if p.hole.is_none() => {
-                let d = c.placement.apply(p.at).distance(raw);
+        let copper = b.stack.copper_count();
+        b.components.iter().flat_map(|c| c.footprint.items.iter().map(move |i| (c, view::placed_kind(c, &i.kind, copper, false)))).filter_map(|(c, k)| match k {
+            pcb::Kind::Pad(p) if p.hole.is_none() && self.can_pick(p.layer) => {
+                let d = p.at.distance(raw);
                 (d <= (tol + p.size.x.max(p.size.y) / 2) as f64).then(|| (d, format!("{}.{}", c.designator, p.name)))
             }
             _ => None,

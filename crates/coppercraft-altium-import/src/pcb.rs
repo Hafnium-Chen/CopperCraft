@@ -257,8 +257,8 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter;
 /// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
-/// part's side ([`VIA_REV`]).
-pub(crate) const BOARD_REV: u32 = VIA_REV;
+/// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers.
+pub(crate) const BOARD_REV: u32 = crate::keepout::KEEPOUT_REV;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -432,6 +432,11 @@ fn font_of(tt: Option<(String, bool, bool)>) -> coppercraft_model::pcb::TextFont
 }
 
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
+    board_as(project, d, file, warnings, BOARD_REV)
+}
+
+/// The board as import revision `rev` read it, as far as keepouts go ([`crate::keepout`]).
+pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
     let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
@@ -454,6 +459,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         match c.get_i64("KIND") {
             Some(0) => b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets: members() }),
             Some(1) => b.component_classes.push(ComponentClass { name: c.get("NAME").unwrap_or_default(), components: members() }),
+            Some(6) => b.pair_classes.push(PairClass { name: c.get("NAME").unwrap_or_default(), pairs: members() }),
             _ => {}
         }
     }
@@ -521,6 +527,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         Some(c) if frames[c].pl.mirror => cx.flip(l),
         _ => l,
     };
+    let kept = |kind: Kind, flagged: bool| crate::keepout::read(kind, flagged && rev >= crate::keepout::KEEPOUT_REV);
 
     for (i, t) in d.tracks().iter().enumerate() {
         let comp = owner(t.component(), n);
@@ -530,14 +537,14 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             None => (a, bb),
         };
         let layer = side(comp, cx.layer(t.layer()));
-        put(&mut b, project, comp, "Tracks6", i, net(t.net()), Kind::Track { layer, a, b: bb, width: nm(t.width()) });
+        put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(Kind::Track { layer, a, b: bb, width: nm(t.width()) }, t.is_keepout()));
     }
     for (i, t) in d.arcs().iter().enumerate() {
         let comp = owner(t.component(), n);
         let arc = Arc::from_angles(p(t.cx(), t.cy()), nm(t.radius()), t.start_angle(), t.end_angle());
         let arc = comp.map_or(arc, |c| frames[c].arc(arc));
         let layer = side(comp, cx.layer(t.layer()));
-        put(&mut b, project, comp, "Arcs6", i, net(t.net()), Kind::Arc { layer, arc, width: nm(t.width()) });
+        put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(Kind::Arc { layer, arc, width: nm(t.width()) }, t.is_keepout()));
     }
     for (i, v) in d.vias().iter().enumerate() {
         let comp = owner(v.component(), n);
@@ -584,7 +591,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             angle = norm(if fr.pl.mirror { -d } else { d });
         }
         let layer = side(comp, cx.layer(f.layer()));
-        put(&mut b, project, comp, "Fills6", i, net(f.net()), Kind::Fill { layer, a, b: bb, angle });
+        put(&mut b, project, comp, "Fills6", i, net(f.net()), kept(Kind::Fill { layer, a, b: bb, angle }, f.is_keepout()));
     }
     // Texts: designator and comment strings are flagged at bytes 41 and 40 of the main block.
     for (i, t) in d.texts().iter().enumerate() {
@@ -635,7 +642,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         let layer = cx.layer(r.v7_layer().unwrap_or(r.layer()));
         let kind = match r.kind().unwrap_or(0) {
             _ if props.get_bool("ISBOARDCUTOUT") == Some(true) => RegionKind::BoardCutout,
-            0 if layer == Layer::KeepOut || props.get_bool("ISKEEPOUT") == Some(true) => RegionKind::KeepOut,
+            0 if layer == Layer::KeepOut || crate::keepout::is_region(rev, r.is_keepout(), layer) || props.get_bool("ISKEEPOUT") == Some(true) => RegionKind::KeepOut,
             0 => RegionKind::Copper,
             1 => RegionKind::Cutout,
             5 => RegionKind::BoardCutout,
@@ -653,6 +660,10 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         };
         let layer = side(comp, layer);
         put(&mut b, project, comp, "Regions6", i, net(r.net()), Kind::Region { layer, polygon: poly, kind });
+    }
+    let partial = crate::keepout::partial(d);
+    if partial > 0 {
+        warnings.push(format!("{file}: {partial} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium, which is not read yet: here they keep out all copper, so check what DRC says is inside a keepout against Altium"));
     }
     for (i, (pr, fill)) in polys.iter().zip(fills).enumerate() {
         let layer = pr.get("LAYER").and_then(|l| AL::from_v7_name(&l)).map(|l| cx.layer(l));
@@ -758,7 +769,7 @@ pub(crate) fn checked_kinds(d: &PcbDoc) -> Option<Vec<u16>> {
     Some(set.split(',').filter_map(|n| n.trim().parse().ok()).collect())
 }
 
-fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
+pub(crate) fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
     let r = w as f64 / 2.0;
     let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
     let base = dy.atan2(dx).to_degrees();

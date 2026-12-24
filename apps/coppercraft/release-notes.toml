@@ -24,6 +24,18 @@ title = "Panels you can work with"
 about = "The boards on a panel can be selected and moved, they show their parts in 3D, and rounded rails and slots draw correctly in 2D. A new panel is named after its board and the number of copies, such as sensor-node-x12."
 
 [[release.item]]
+title = "Panels of boards that are not rectangles"
+about = "A card with notches or a connector tongue can be V-scored: the notches are routed out. Tabs go where the board's edge is, and a panel can hold a single board with rails."
+
+[[release.item]]
+title = "Saving never undoes someone else's work"
+about = "If git or another program changed the project's files while it was open, saving asks whether to reload them or save over them. A new sheet or board no longer takes the name of a file that is already in the folder."
+
+[[release.item]]
+title = "Starts where you left off"
+about = "CopperCraft opens at Home with the project you had open last time behind it. It no longer makes an empty project at every start."
+
+[[release.item]]
 title = "Documents in their own windows"
 about = "Drag a tab out of the window to put the schematic on one screen and the board on another."
 
@@ -38,6 +50,22 @@ about = "Click the same spot again on the board and a list with small pictures s
 [[release.item]]
 title = "See what an update will change"
 about = "The Engineering Change Order window groups changes by type as in Altium. Untick what you do not want, and it says why a change cannot be made."
+
+[[release.item]]
+title = "The layer you edit is on top"
+about = "The selected layer is drawn over all the others, with only pads, vias and that side's silkscreen above it. In single layer mode you can only select and snap to what is on that layer."
+
+[[release.item]]
+title = "Pours refill only when you ask"
+about = "Edits no longer repour the board. The status bar says how many pours are out of date, and a click there refills them."
+
+[[release.item]]
+title = "Pours keep the gap your rules ask for"
+about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Pours can be shelved and brought back as often as you like."
+
+[[release.item]]
+title = "Altium keepouts and pair classes"
+about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Differential pair classes come in too, so the rules that name them are checked. Import your Altium projects again to correct boards you already have."
 
 [[release.item]]
 title = "Drag your way"

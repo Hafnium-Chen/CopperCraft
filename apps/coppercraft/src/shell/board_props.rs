@@ -90,24 +90,24 @@ pub fn step() -> Coord {
 
 impl Snap {
     /// The pad, via or track end `raw` snaps onto: within its half size, the pick tolerance or the
-    /// snap distance, nearest first. None with Snap To Objects off.
-    pub fn object(&self, b: &pcb::Board, raw: Point, tol: Coord) -> Option<(Point, Option<pcb::NetId>)> {
-        self.object_but(b, raw, tol, &[])
+    /// snap distance, nearest first, on the layers `seen` lets through. None with Snap To Objects off.
+    pub fn object(&self, b: &pcb::Board, raw: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(Point, Option<pcb::NetId>)> {
+        self.object_but(b, raw, tol, &[], seen)
     }
 
     /// As [`Snap::object`], never onto the items and parts `moving` being dragged, nor onto the
     /// ends of tracks plugged into them, which come along.
-    pub fn object_but(&self, b: &pcb::Board, raw: Point, tol: Coord, moving: &[Id]) -> Option<(Point, Option<pcb::NetId>)> {
+    pub fn object_but(&self, b: &pcb::Board, raw: Point, tol: Coord, moving: &[Id], seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(Point, Option<pcb::NetId>)> {
         if !self.objects {
             return None;
         }
         // Pads, vias and track ends, less the kinds turned off.
         let kind = |i: usize| on(self.kinds, i);
         let still = |id: Id| !moving.contains(&id);
-        let held = if moving.is_empty() { vec![] } else { view::anchors(b, &|id| !still(id)) };
+        let held = if moving.is_empty() { vec![] } else { view::anchors(b, &|id| !still(id), &|_| true) };
         let loose = |p: Point, net| !held.iter().any(|(c, half, n)| *n == net && c.distance(p) <= *half as f64);
-        let mut all = if kind(0) { view::pads(b, &still) } else { vec![] };
-        for i in b.items.iter().filter(|i| still(i.id)) {
+        let mut all = if kind(0) { view::pads(b, &still, seen) } else { vec![] };
+        for i in b.items.iter().filter(|i| still(i.id) && seen(view::layer_of(&i.kind))) {
             match &i.kind {
                 pcb::Kind::Via(v) if kind(1) => all.push((v.at, v.diameter / 2, i.net)),
                 pcb::Kind::Track { a, b, width, .. } if kind(2) => all.extend([*a, *b].into_iter().filter(|p| loose(*p, i.net)).map(|p| (p, width / 2, i.net))),
@@ -118,11 +118,12 @@ impl Snap {
     }
 
     /// Where a point on no object goes: the grid point (Snap To Grids), then lined up in x and y
-    /// with the nearest pad, via or track end within the axis range (Snap To Axes).
-    pub fn free(&self, b: Option<&pcb::Board>, raw: Point, grid: Coord) -> Point {
+    /// with the nearest pad, via or track end within the axis range (Snap To Axes) on a layer `seen`
+    /// lets through.
+    pub fn free(&self, b: Option<&pcb::Board>, raw: Point, grid: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Point {
         let mut p = if self.grids { super::tools::snap(raw, grid) } else { raw };
         if let Some(b) = b.filter(|_| self.axes) {
-            let a = view::anchors(b, &|_| true);
+            let a = view::anchors(b, &|_| true, seen);
             let near = |v: fn(&Point) -> Coord| a.iter().map(|(c, _, _)| v(c)).filter(|x| (x - v(&raw)).abs() <= self.axis_range).min_by_key(|x| (x - v(&raw)).abs());
             if let Some(x) = near(|p| p.x) {
                 p.x = x;
@@ -231,9 +232,7 @@ impl Shell {
     pub(super) fn board_under(&self, raw: Point, tol: Coord, f: u16) -> Vec<view::Under> {
         let Some((index, b)) = self.board_index().and_then(|i| Some((i, self.session.project.boards.get(i)?))).filter(|_| !self.plan_on()) else { return vec![] };
         let cache = self.pick_cache(index, b);
-        let looks = super::panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
-        let shown = |l: pcb::Layer| looks.iter().find(|x| x.layer == l).is_none_or(|x| x.visible);
-        view::under(b, raw, tol, &view::Look { cache: &cache, active: self.layers.get(self.active_layer).map(|l| l.id), shown: &shown, on: &|k| lets(f, k) })
+        view::under(b, raw, tol, &view::Look { cache: &cache, active: self.layers.get(self.active_layer).map(|l| l.id), shown: &|l| self.can_pick(l), single: self.pn.show.single, on: &|k| lets(f, k) })
     }
 
     /// What picking keeps about board `index`, up to date.
@@ -433,7 +432,7 @@ mod tests {
         let vias = 1 << 6;
         let mut cache = view::BoardPickCache::default();
         cache.update(0, 0, &b);
-        let pick = |f: u16| view::under(&b, pt(1_000_000, 2_000_000), 10_000, &view::Look { cache: &cache, active: None, shown: &|_| true, on: &|k| lets(f, k) }).first().map(|u| u.id);
+        let pick = |f: u16| view::under(&b, pt(1_000_000, 2_000_000), 10_000, &view::Look { cache: &cache, active: None, shown: &|_| true, single: false, on: &|k| lets(f, k) }).first().map(|u| u.id);
         assert_eq!(pick(ALL), Some(1));
         assert_eq!(pick(ALL & !vias), None);
     }
@@ -443,12 +442,12 @@ mod tests {
         let b = board();
         let s = Snap { grids: true, axes: false, objects: true, distance: 203_200, axis_range: 508_000, kinds: ALL_KINDS };
         let raw = pt(1_400_000, 2_100_000);
-        assert_eq!(s.object(&b, raw, 10_000).map(|o| o.0), None, "0.41 mm away is past 8 mil and the via's half size");
-        assert_eq!(Snap { distance: 500_000, ..s }.object(&b, raw, 10_000).map(|o| o.0), Some(pt(1_000_000, 2_000_000)));
-        assert_eq!(Snap { objects: false, distance: 500_000, ..s }.object(&b, raw, 10_000), None);
-        assert_eq!(s.free(Some(&b), raw, 250_000), pt(1_500_000, 2_000_000));
-        assert_eq!(Snap { grids: false, ..s }.free(Some(&b), raw, 250_000), raw);
-        assert_eq!(Snap { grids: false, axes: true, ..s }.free(Some(&b), pt(1_300_000, 7_777_777), 250_000), pt(1_000_000, 7_777_777), "x lines up with the via");
+        assert_eq!(s.object(&b, raw, 10_000, &|_| true).map(|o| o.0), None, "0.41 mm away is past 8 mil and the via's half size");
+        assert_eq!(Snap { distance: 500_000, ..s }.object(&b, raw, 10_000, &|_| true).map(|o| o.0), Some(pt(1_000_000, 2_000_000)));
+        assert_eq!(Snap { objects: false, distance: 500_000, ..s }.object(&b, raw, 10_000, &|_| true), None);
+        assert_eq!(s.free(Some(&b), raw, 250_000, &|_| true), pt(1_500_000, 2_000_000));
+        assert_eq!(Snap { grids: false, ..s }.free(Some(&b), raw, 250_000, &|_| true), raw);
+        assert_eq!(Snap { grids: false, axes: true, ..s }.free(Some(&b), pt(1_300_000, 7_777_777), 250_000, &|_| true), pt(1_000_000, 7_777_777), "x lines up with the via");
     }
 
     #[test]

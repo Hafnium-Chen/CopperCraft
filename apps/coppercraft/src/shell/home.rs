@@ -62,12 +62,27 @@ pub struct State {
     /// What's new lists every release instead of the running one.
     all_notes: bool,
     pub(super) error: Option<String>,
+    /// The project open now, as last written to open.txt.
+    kept: Option<PathBuf>,
+    /// Opening the last session's project: Home stays in front.
+    pub(super) resuming: bool,
 }
 
 impl State {
     pub fn new(show: bool) -> Self {
         let (recent, opened) = load_recent();
-        Self { active: show, recent, opened, logo: None, pictures: vec![], all_notes: false, error: None }
+        Self { active: show, recent, opened, logo: None, pictures: vec![], all_notes: false, error: None, kept: None, resuming: false }
+    }
+
+    /// Keep note of the project that is open, for the next start.
+    pub(super) fn keep_open(&mut self, path: Option<&Path>) {
+        if self.kept.as_deref() == path || self.resuming {
+            return;
+        }
+        self.kept = path.map(Path::to_path_buf);
+        if let Some(file) = open_file() {
+            write_open(&file, path);
+        }
     }
 
     /// Recent projects, newest first.
@@ -114,6 +129,26 @@ fn recent_file() -> Option<PathBuf> {
         return None;
     }
     eframe::storage_dir("Coppercraft").map(|d| d.join("recent.txt"))
+}
+
+/// The file naming the project that is open, so the next start opens it again.
+fn open_file() -> Option<PathBuf> {
+    recent_file().map(|f| f.with_file_name("open.txt"))
+}
+
+fn write_open(file: &Path, project: Option<&Path>) {
+    let _ = match project {
+        Some(p) => std::fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).and_then(|_| std::fs::write(file, p.display().to_string())),
+        None => std::fs::remove_file(file),
+    };
+}
+
+/// The project open when the app last quit, if it is still there. The note is taken away: a
+/// project that stops the app from starting is not opened twice.
+fn take_open(file: &Path) -> Option<PathBuf> {
+    let path = PathBuf::from(std::fs::read_to_string(file).ok()?.trim());
+    write_open(file, None);
+    path.is_file().then_some(path)
 }
 
 fn now() -> u64 {
@@ -190,10 +225,27 @@ impl Shell {
         }
     }
 
+    /// The app started without a file: only Home, with the project that was open last time
+    /// opened behind it.
+    pub(crate) fn start_at_home(&mut self) {
+        self.no_project();
+        self.home.active = true;
+        // Work that was never saved is offered back first (shell/recovery.rs), in place of the project.
+        let unsaved = coppercraft_engine::autosave::pending(&self.session, None).is_some();
+        if let Some(path) = open_file().and_then(|f| take_open(&f)).filter(|_| !unsaved) {
+            self.resume(&path);
+        }
+    }
+
+    fn resume(&mut self, path: &Path) {
+        self.home.resuming = true;
+        self.open_reporting(path);
+    }
+
     /// Called when a project opened: remember it and show the editor.
     pub(super) fn home_opened(&mut self, path: &Path) {
         self.home.remember(path);
-        self.home.active = false;
+        self.home.active = self.home.resuming;
         self.home.error = None;
     }
 
@@ -659,6 +711,57 @@ mod tests {
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// The app starts with no project, just Home, and a new sheet starts one.
+    #[test]
+    fn a_start_with_nothing_open_makes_no_project() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.start_at_home();
+        assert!(shell.home.active && shell.nothing_open() && shell.pn_none_open() && shell.docs.is_empty());
+        let frame = |shell: &mut Shell| ctx.run_ui(egui::RawInput::default(), |ui| {
+            if !shell.home_page(ui) {
+                shell.pn_projects(ui);
+                shell.properties(ui);
+            }
+        }).textures_delta.clear();
+        frame(&mut shell);
+        shell.home.active = false;
+        frame(&mut shell);
+        shell.engine("sch.sheet.add", serde_json::json!({"name": "First"})).unwrap();
+        assert!(!shell.nothing_open() && shell.docs.len() == 1);
+        frame(&mut shell);
+    }
+
+    /// The project open at the last quit opens again, behind Home; one closed or gone does not.
+    #[test]
+    fn the_last_project_opens_again_behind_home() {
+        let dir = std::env::temp_dir().join(format!("cc-home-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (note, project) = (dir.join("open.txt"), dir.join("Last.ccprj"));
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.engine("project.save", serde_json::json!({"path": project})).unwrap();
+
+        write_open(&note, Some(&project));
+        assert_eq!(take_open(&note).as_deref(), Some(project.as_path()));
+        assert_eq!(take_open(&note), None, "opened once: a project that crashes the start is not tried again");
+        write_open(&note, Some(&dir.join("gone.ccprj")));
+        assert_eq!(take_open(&note), None);
+
+        let mut shell = Shell::new(&ctx, None);
+        shell.start_at_home();
+        shell.resume(&project);
+        let start = std::time::Instant::now();
+        while shell.job_running() {
+            assert!(start.elapsed().as_secs() < 60);
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(shell.session.path.as_deref(), Some(project.as_path()));
+        assert!(shell.home.active && !shell.home.resuming);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Every card points at a script in examples/, has a decodable picture, and is one scripts/home_images.py draws.

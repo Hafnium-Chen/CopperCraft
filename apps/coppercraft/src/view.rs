@@ -1256,7 +1256,7 @@ fn primitives(b: &pcb::Board, special: bool) -> Vec<(pcb::Layer, pcb::Kind, Opti
 }
 
 /// A primitive of a placed part's footprint in board space, on the layer it lands on.
-fn placed_kind(c: &pcb::Component, k: &pcb::Kind, copper: usize, special: bool) -> pcb::Kind {
+pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, copper: usize, special: bool) -> pcb::Kind {
     let pl = c.placement.xf();
     let mut k = k.clone();
     let side = |l: pcb::Layer| if pl.mirror { coppercraft_render::swap_side(l, copper) } else { l };
@@ -1661,17 +1661,23 @@ fn bottom_side(l: pcb::Layer) -> bool {
     matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder | pcb::Layer::BOTTOM_COURTYARD)
 }
 
-/// Paint order: bottom side and inner layers, then top, overlays. The active layer goes on
-/// top of its kind: active copper over the other copper but still under pads, mask and the
-/// overlays (copper is drawn see-through, so silk under it would turn orange); any other
-/// active layer goes last.
+/// The outer side whose copper `l` is, among `layers`: true for the bottom.
+fn outer_copper(l: pcb::Layer, layers: &[pcb::Layer]) -> Option<bool> {
+    let last = layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l { Some(*n) } else { None }).max();
+    if let pcb::Layer::Copper(n) = l { if n == 0 { Some(false) } else { (Some(n) == last).then_some(true) } } else { None }
+}
+
+/// Paint order: bottom side and inner layers, then top, overlays. The active layer goes over all of
+/// them, with only pads and vias over it, and from top or bottom copper the silk of that side:
+/// copper is drawn see-through, so silk under it would turn orange and be hard to read.
 fn paint_order(mut order: Vec<pcb::Layer>, active: pcb::Layer) -> Vec<pcb::Layer> {
+    let silk = outer_copper(active, &order).map(|bottom| if bottom { pcb::Layer::BottomOverlay } else { pcb::Layer::TopOverlay });
     order.sort_by_key(|l| match l {
-        _ if *l == active && matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) => 15,
+        pcb::Layer::MultiLayer => 31,
         _ if *l == active => 30,
+        _ if Some(*l) == silk => 32,
         _ if bottom_side(*l) => 0,
         pcb::Layer::Copper(n) => 10 - (*n as i32).min(9),
-        pcb::Layer::MultiLayer => 20,
         pcb::Layer::TopSolder | pcb::Layer::TopPaste => 21,
         pcb::Layer::TopOverlay => 22,
         _ => 23,
@@ -1703,8 +1709,7 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
     let color = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map(|x| x.color).unwrap_or(rgb(0xC0C0C0));
     let order = paint_order(layers.iter().map(|l| l.layer).collect(), active);
     let bottom = bottom_side;
-    let last_copper = layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.layer { Some(n) } else { None }).max();
-    let from_below = bottom(active) || matches!(active, pcb::Layer::Copper(n) if n > 0 && Some(n) == last_copper);
+    let from_below = bottom(active) || outer_copper(active, &order) == Some(true);
     let show_holes = visible(pcb::Layer::MultiLayer);
     let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { f32::from(color(l).a()) / 255.0 };
     for l in order {
@@ -2329,17 +2334,20 @@ fn wire_joints(sheet: &sch::Sheet) -> std::collections::HashSet<Point> {
     joints
 }
 
-/// Every pad on a board, of the items and parts `of` lets through: centre, half its larger side, and net.
-pub fn pads(b: &pcb::Board, of: &dyn Fn(Id) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+/// Every pad on a board, of the items and parts `of` lets through and on a layer `on` does: centre,
+/// half its larger side, and net.
+pub fn pads(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
     let half = |pad: &pcb::Pad| pad.size.x.max(pad.size.y) / 2;
+    let copper = b.stack.copper_count();
     let free = b.items.iter().filter(|i| of(i.id)).filter_map(|i| match &i.kind {
-        pcb::Kind::Pad(pad) => Some((pad.at, half(pad), i.net)),
+        pcb::Kind::Pad(pad) if on(pad.layer) => Some((pad.at, half(pad), i.net)),
         _ => None,
     });
     let placed = b.components.iter().filter(|c| of(c.id)).flat_map(|c| {
         let xf = c.placement.xf();
+        let side = move |l| if xf.mirror { coppercraft_render::swap_side(l, copper) } else { l };
         c.footprint.items.iter().filter_map(move |i| match &i.kind {
-            pcb::Kind::Pad(pad) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
+            pcb::Kind::Pad(pad) if on(side(pad.layer)) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
             _ => None,
         })
     });
@@ -2347,10 +2355,11 @@ pub fn pads(b: &pcb::Board, of: &dyn Fn(Id) -> bool) -> Vec<(Point, Coord, Optio
 }
 
 /// Every place a track may start or end on copper: pads, vias and track ends, each with the
-/// distance from its centre that still counts as on it, and its net. Only of what `of` lets through.
-pub fn anchors(b: &pcb::Board, of: &dyn Fn(Id) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
-    let mut out = pads(b, of);
-    for i in b.items.iter().filter(|i| of(i.id)) {
+/// distance from its centre that still counts as on it, and its net. Only of what `of` lets
+/// through, on the layers `on` does.
+pub fn anchors(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+    let mut out = pads(b, of, on);
+    for i in b.items.iter().filter(|i| of(i.id) && on(layer_of(&i.kind))) {
         match &i.kind {
             pcb::Kind::Via(v) => out.push((v.at, v.diameter / 2, i.net)),
             pcb::Kind::Track { a, b, width, .. } => out.extend([(*a, width / 2, i.net), (*b, width / 2, i.net)]),
@@ -2385,10 +2394,10 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
 }
 
 /// The copper under `q` (pads, vias, tracks, arcs): `Some(net)` when there is any, with `net`
-/// None for copper on no net.
-pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<Option<pcb::NetId>> {
+/// None for copper on no net. What `rank` gives no number is not there, and the least comes first.
+pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord, rank: &dyn Fn(pcb::Layer) -> Option<u8>) -> Option<Option<pcb::NetId>> {
     let tol = tol as f64;
-    primitives(b, show_special()).into_iter().rev().find(|(_, k, _)| match k {
+    primitives(b, show_special()).into_iter().rev().filter(|(_, k, _)| match k {
         pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= *width as f64 / 2.0 + tol,
         pcb::Kind::Arc { arc, width, .. } => arc.flatten(25_400).windows(2).any(|w| seg_dist(q, w[0], w[1]) <= *width as f64 / 2.0 + tol),
         pcb::Kind::Via(v) => q.distance(v.at) <= v.diameter as f64 / 2.0 + tol,
@@ -2399,7 +2408,7 @@ pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<Option<pcb::Net
             x.abs() <= pad.size.x as f64 / 2.0 + tol && y.abs() <= pad.size.y as f64 / 2.0 + tol
         }
         _ => false,
-    }).map(|x| x.2)
+    }).filter_map(|x| Some((rank(x.0)?, x.2))).min_by_key(|x| x.0).map(|x| x.1)
 }
 
 /// A footprint's pads and lines on the board.
@@ -2548,7 +2557,7 @@ mod tests {
     fn picked(b: &pcb::Board, q: Point, tol: Coord) -> Option<(u64, Option<u64>)> {
         let mut cache = BoardPickCache::default();
         cache.update(0, 0, b);
-        under(b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, on: &|_| true }).first().map(|u| (u.id, u.item))
+        under(b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, single: false, on: &|_| true }).first().map(|u| (u.id, u.item))
     }
 
     fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
@@ -2958,6 +2967,20 @@ mod tests {
         assert_eq!(strokes, vec![glow, glow], "net-coloured wires take the highlight colour");
     }
 
+    /// The selected layer is painted over every other one; only pads, vias and holes go over it,
+    /// and from the top or the bottom that side's own silk.
+    #[test]
+    fn the_selected_layer_is_painted_over_the_others() {
+        use pcb::Layer::*;
+        let all = [Copper(0), Copper(1), Copper(2), Copper(3), Plane(1), TopOverlay, BottomOverlay, TopSolder, BottomSolder, TopPaste, KeepOut, DrillDrawing, Mechanical(13), Mechanical(15), Mechanical(16), MultiLayer];
+        for active in all.into_iter().filter(|l| *l != MultiLayer) {
+            let own = match active { Copper(0) => vec![TopOverlay], Copper(3) => vec![BottomOverlay], _ => vec![] };
+            let want: Vec<_> = [active, MultiLayer].into_iter().chain(own).collect();
+            let order = paint_order(all.to_vec(), active);
+            assert_eq!(order[order.len() - want.len()..], want, "{active:?}: {order:?}");
+        }
+    }
+
     /// A bottom-side part's courtyard is on the bottom courtyard layer, painted below the top
     /// copper and dimmed with the far side; the top one stays above.
     #[test]
@@ -2971,7 +2994,7 @@ mod tests {
         let order = paint_order(vec![Copper(0), Copper(1), Mechanical(15), Mechanical(16), TopOverlay], Copper(0));
         let at = |l| order.iter().position(|x| *x == l).unwrap();
         assert!(at(Mechanical(16)) < at(Copper(1)) && at(Mechanical(16)) < at(Copper(0)), "{order:?}");
-        assert!(at(Mechanical(15)) > at(TopOverlay), "{order:?}");
+        assert!(at(Mechanical(15)) > at(Copper(1)), "{order:?}");
         assert!(bottom_side(Mechanical(16)) && !bottom_side(Mechanical(15)));
     }
 
@@ -3194,7 +3217,7 @@ mod tests {
         cache.update(0, 0, &board);
         let q = pt(0, 0);
         let tol = 250_000;
-        let look = |cache: &BoardPickCache, board: &pcb::Board, q: Point, on: bool| under(board, q, tol, &Look { cache, active: None, shown: &|_| true, on: &|_| on }).first().map(|u| u.id);
+        let look = |cache: &BoardPickCache, board: &pcb::Board, q: Point, on: bool| under(board, q, tol, &Look { cache, active: None, shown: &|_| true, single: false, on: &|_| on }).first().map(|u| u.id);
         assert_eq!(pick_board(&board, q, tol), Some(11));
         assert_eq!(look(&cache, &board, q, true), Some(11));
         assert_eq!(look(&cache, &board, q, false), None);
@@ -3322,11 +3345,11 @@ mod tests {
         let via = pcb::Kind::Via(pcb::Via { at: pt(0, 5_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) });
         b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: vin, kind: track }.into());
         b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: via }.into());
-        assert_eq!(copper_at(&b, pt(5_000_000, 100_000), 0), Some(vin));
-        assert_eq!(copper_at(&b, pt(0, 5_200_000), 0), Some(None));
-        assert_eq!(copper_at(&b, pt(5_000_000, 2_000_000), 0), None);
+        assert_eq!(copper_at(&b, pt(5_000_000, 100_000), 0, &|_| Some(0)), Some(vin));
+        assert_eq!(copper_at(&b, pt(0, 5_200_000), 0, &|_| Some(0)), Some(None));
+        assert_eq!(copper_at(&b, pt(5_000_000, 2_000_000), 0, &|_| Some(0)), None);
         // Track ends and the via are places a route may start, each with its net.
-        let a = anchors(&b, &|_| true);
+        let a = anchors(&b, &|_| true, &|_| true);
         assert!(a.contains(&(pt(10_000_000, 0), 125_000, vin)) && a.contains(&(pt(0, 5_000_000), 300_000, None)));
     }
     #[test]

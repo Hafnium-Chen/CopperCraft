@@ -35,6 +35,11 @@ fn counts(b: &Board) -> BTreeMap<&'static str, usize> {
     m
 }
 
+/// How many of `v` are keepouts drawn on a copper layer.
+fn copper_keepouts<T: Primitive>(v: &[T]) -> usize {
+    v.iter().filter(|p| p.is_keepout() && p.layer().is_copper()).count()
+}
+
 /// Violations in Altium's saved DRC report for `board` (a `Design Rule Check - *.drc` under the
 /// project's outputs naming the board file), if there is one.
 fn altium_drc(board: &std::path::Path) -> Option<usize> {
@@ -77,7 +82,11 @@ fn pcb_counts_match_the_raw_records() {
             v.len()
         };
         let regions = d.regions().iter().filter(|r| corners(r) > 2).count();
-        let want = [("components", s.components), ("pads", s.pads), ("tracks", s.tracks), ("vias", s.vias), ("arcs", s.arcs), ("fills", s.fills), ("nets", s.nets), ("polygons", s.polygons), ("regions", regions)];
+        // A keepout drawn on a copper layer is a keepout region here, whatever it was drawn with.
+        let (tracks, arcs, fills) = (copper_keepouts(d.tracks()), copper_keepouts(d.arcs()), copper_keepouts(d.fills()));
+        println!("keepouts on copper: tracks {tracks} arcs {arcs} fills {fills}");
+        let regions = regions + tracks + arcs + fills;
+        let want = [("components", s.components), ("pads", s.pads), ("tracks", s.tracks - tracks), ("vias", s.vias), ("arcs", s.arcs - arcs), ("fills", s.fills - fills), ("nets", s.nets), ("polygons", s.polygons), ("regions", regions)];
         for (k, w) in want {
             let g = got.get(k).copied().unwrap_or(0) + if k == "regions" { got.get("fill_regions").copied().unwrap_or(0) + b.cutouts.len() } else { 0 };
             println!("{k}: raw {w} imported {g} {}", if g == w { "pass" } else { "FAIL" });

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub mod impedance;
+mod keepout;
 pub mod library;
 mod part_type;
 mod pcb;

@@ -345,7 +345,11 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
         return Err("the board has no outline (Design > Board Shape first)".into());
     }
     coppercraft_gerber::check_vias(board)?;
-    warnings.extend(coppercraft_gerber::blind_warning(board).filter(|w| !warnings.contains(w)));
+    for w in coppercraft_gerber::fab_warnings(board) {
+        if !warnings.contains(&w) {
+            warnings.push(w);
+        }
+    }
     let rows = crate::Rows::build(project, Some(board), variant).map_err(|e| e.to_string())?;
     rows.say(true, warnings);
     let step = qname(if board.name.trim().is_empty() { &project.name } else { &board.name });

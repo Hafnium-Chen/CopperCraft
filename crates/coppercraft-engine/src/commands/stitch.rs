@@ -1,7 +1,9 @@
 //! Tools > Teardrops and Tools > Via Stitching/Shielding: copper added after routing. Every piece
-//! is checked against the board before it is kept, pours are repoured around it, and anything
-//! DRC still flags is taken out again, so a board that was clean stays clean.
+//! is checked against the board as it will be once the pours are refilled around it, and anything
+//! DRC still flags is taken out again, so a board that was clean stays clean. The fills themselves
+//! change only when `Session::refill_pours` says so.
 
+use super::pour::Touched;
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, Sel, params};
 use coppercraft_model::geom::Rect;
@@ -19,25 +21,21 @@ fn net(b: &pcb::Board, name: &str) -> Result<pcb::NetId> {
     b.net(name).ok_or_else(|| Error::Refused(format!("no net {name} on the board (net names are case sensitive; inspect.nets lists them)")))
 }
 
-fn has_pours(b: &pcb::Board) -> bool {
-    b.items.iter().any(|i| matches!(i.kind, pcb::Kind::Pour(_)))
+/// Refill every pour when `refill` says so, else say which the change put out of date.
+fn repour(b: &mut pcb::Board, refill: bool) -> Result<Touched> {
+    let ids = if refill { coppercraft_pour::pour_ids(b) } else { coppercraft_pour::stale(b) };
+    super::pour::touch(b, ids, refill)
 }
 
-fn repour(b: &mut pcb::Board) -> Result<()> {
-    if has_pours(b) {
-        coppercraft_pour::repour_all(b).map_err(|e| Error::Refused(e.to_string()))?;
-    }
-    Ok(())
-}
-
-/// Repour, then take out any of `new` that DRC flags (an error that names it), until none is.
-/// Returns how many were taken out.
-fn settle(b: &mut pcb::Board, new: &mut Vec<Id>) -> Result<usize> {
-    let mut dropped = 0;
+/// Repour a copy of the board, then take out any of `new` that DRC flags there (an error that
+/// names it), until none is. The copy's fills are kept when `refill` says so. Returns how many
+/// were taken out, and what became of the pours.
+fn settle(b: &mut pcb::Board, new: &mut Vec<Id>, refill: bool) -> Result<(usize, Touched)> {
+    let (mut dropped, mut work) = (0, b.clone());
     loop {
-        repour(b)?;
+        let pours = repour(&mut work, true)?;
         let ids: HashSet<Id> = new.iter().copied().collect();
-        let bad: HashSet<Id> = coppercraft_drc::check(b)
+        let bad: HashSet<Id> = coppercraft_drc::check(&work)
             .into_iter()
             .filter(|v| v.kind.severity() == "error" && v.kind != coppercraft_drc::Kind::Unrouted)
             .flat_map(|v| v.items)
@@ -47,9 +45,14 @@ fn settle(b: &mut pcb::Board, new: &mut Vec<Id>) -> Result<usize> {
             })
             .collect();
         if bad.is_empty() {
-            return Ok(dropped);
+            if refill {
+                *b = work;
+                return Ok((dropped, pours));
+            }
+            return Ok((dropped, repour(b, false)?));
         }
         dropped += bad.len();
+        work.items.retain(|i| !bad.contains(&i.id));
         b.items.retain(|i| !bad.contains(&i.id));
         new.retain(|id| !bad.contains(id));
     }
@@ -78,21 +81,22 @@ fn via_spec(b: &pcb::Board, n: pcb::NetId, d: Option<Len>, h: Option<Len>) -> Re
 /// Add through vias of `net` at `pts` and settle them; the result names what was kept.
 fn add_vias(s: &mut Session, board: usize, n: pcb::NetId, v: ViaSpec, pts: Vec<coppercraft_model::geom::Point>, what: &str) -> Result<Value> {
     let ids: Vec<Id> = pts.iter().map(|_| s.project.new_id()).collect();
+    let refill = s.refill_pours;
     let b = board_mut(s, board)?;
     let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
     for (p, id) in pts.iter().zip(&ids) {
         b.items.push(pcb::Item { id: *id, origin: None, net: Some(n), kind: pcb::Kind::Via(pcb::Via { at: *p, diameter: v.diameter, hole: v.hole, from: pcb::Layer::Copper(0), to: bottom }) }.into());
     }
     let mut kept = ids;
-    let dropped = settle(b, &mut kept)?;
+    let (dropped, pours) = settle(b, &mut kept, refill)?;
     if kept.is_empty() {
         let name = b.net_name(n).unwrap_or("?").to_string();
         return Err(Error::Refused(format!("no {what} via of {name} fits: every spot is too close to other copper, a keepout or the board edge, or outside {name}'s pour (try a smaller via or grid, or a bigger pour)")));
     }
-    Ok(json!({"added": kept.len(), "dropped_by_drc": dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>()}))
+    Ok(json!({"added": kept.len(), "dropped_by_drc": dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
 }
 
-cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copper that widens a track where it meets a pad or via, so the joint survives drilling and flexing. `action` is \"add\" (the default; it replaces teardrops already in scope) or \"remove\"; `objects` picks \"vias\", \"tht\" (through-hole pads) and \"smd\" pads (all by default); `scope` \"selected\" limits it to the selected vias, components and tracks, and `nets` to some nets. `length` and `width` are fractions of the pad's width (1 = 100%). A teardrop that would come too close to other copper is left out; pours are repoured. Returns how many were added, removed and left out.", edits: true,
+cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copper that widens a track where it meets a pad or via, so the joint survives drilling and flexing. `action` is \"add\" (the default; it replaces teardrops already in scope) or \"remove\"; `objects` picks \"vias\", \"tht\" (through-hole pads) and \"smd\" pads (all by default); `scope` \"selected\" limits it to the selected vias, components and tracks, and `nets` to some nets. `length` and `width` are fractions of the pad's width (1 = 100%). A teardrop that would come too close to other copper is left out; pours are repoured (in the app they wait for a repour, and `stale_pours` names them). Returns how many were added, removed and left out.", edits: true,
     example: json!({"board": 0, "action": "add", "objects": ["vias", "tht", "smd"], "scope": "all", "length": 1.0, "width": 1.0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -129,6 +133,7 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
                 return Err(Error::Refused(format!("{k} is a fraction of the pad width between 0.1 and 5 (1 is 100%)")));
             }
         }
+        let refill = s.refill_pours;
         let b = board_mut(s, a.board)?;
         let nets = match &a.nets {
             None => None,
@@ -141,8 +146,8 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
         b.items.retain(|i| !old.contains(&i.id));
         let removed = before - b.items.len();
         if !add {
-            repour(b)?;
-            return Ok(json!({"removed": removed}));
+            let pours = repour(b, refill)?;
+            return Ok(json!({"removed": removed, "repoured": pours.repoured, "stale_pours": pours.stale}));
         }
         let o = TeardropOptions { objects, nets, only, length: a.length.unwrap_or(1.0), width: a.width.unwrap_or(1.0) };
         let made = coppercraft_route::teardrops(b, &o);
@@ -152,8 +157,8 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
             b.items.push(pcb::Item { id: *id, origin: None, net: Some(t.net), kind: pcb::Kind::Region { layer: t.layer, polygon: t.polygon, kind: pcb::RegionKind::Teardrop } }.into());
         }
         let mut kept = ids;
-        let dropped = settle(b, &mut kept)?;
-        Ok(json!({"added": kept.len(), "removed": removed, "blocked": made.blocked + dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>()}))
+        let (dropped, pours) = settle(b, &mut kept, refill)?;
+        Ok(json!({"added": kept.len(), "removed": removed, "blocked": made.blocked + dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
 
 /// Whether a teardrop sits on a selected via, track end or component pad.
@@ -168,7 +173,7 @@ fn near_selected(b: &pcb::Board, t: &pcb::Item, sel: &HashSet<Id>) -> bool {
     }) || b.components.iter().filter(|c| sel.contains(&c.id)).any(|c| c.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if hit(c.placement.apply(p.at)))))
 }
 
-cmd!(PCB_VIA_STITCH, "pcb.via_stitch", "Add Stitching to Net", "Fill a net's pours with stitching vias on a `grid`, tying its copper on every layer together (usually GND). A via goes only where it sits wholly inside the net's pour and clears other copper, keepouts and the board edge; `area` ([[x1, y1], [x2, y2]]) or `pour` (an id) limits where. Via size defaults to the net's RoutingVias rule. Pours are repoured. Returns the new vias' ids; pcb.via_stitch.remove takes them out.", edits: true,
+cmd!(PCB_VIA_STITCH, "pcb.via_stitch", "Add Stitching to Net", "Fill a net's pours with stitching vias on a `grid`, tying its copper on every layer together (usually GND). A via goes only where it sits wholly inside the net's pour and clears other copper, keepouts and the board edge; `area` ([[x1, y1], [x2, y2]]) or `pour` (an id) limits where. Via size defaults to the net's RoutingVias rule. Pours are repoured (in the app they wait for a repour, and `stale_pours` names them). Returns the new vias' ids; pcb.via_stitch.remove takes them out.", edits: true,
     example: json!({"board": 0, "net": "GND", "grid": "2.5mm", "diameter": "0.6mm", "hole": "0.3mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -190,7 +195,7 @@ cmd!(PCB_VIA_STITCH, "pcb.via_stitch", "Add Stitching to Net", "Fill a net's pou
         add_vias(s, a.board, n, via, pts, "stitching")
     });
 
-cmd!(PCB_VIA_SHIELD, "pcb.via_shield", "Add Shielding", "Fence the tracks of `nets` (a clock, an RF line) with rows of vias of `net` (usually GND) each side, `pitch` apart. The vias go where they sit inside `net`'s pour and clear other copper; `distance` sets the offset from the track centre (default: half the track, the clearance, half the via and 0.05 mm). Pours are repoured. Returns the new vias' ids; pcb.via_stitch.remove takes them out.", edits: true,
+cmd!(PCB_VIA_SHIELD, "pcb.via_shield", "Add Shielding", "Fence the tracks of `nets` (a clock, an RF line) with rows of vias of `net` (usually GND) each side, `pitch` apart. The vias go where they sit inside `net`'s pour and clear other copper; `distance` sets the offset from the track centre (default: half the track, the clearance, half the via and 0.05 mm). Pours are repoured (in the app they wait for a repour, and `stale_pours` names them). Returns the new vias' ids; pcb.via_stitch.remove takes them out.", edits: true,
     example: json!({"board": 0, "net": "GND", "nets": ["CLK"], "pitch": "1.5mm", "diameter": "0.6mm", "hole": "0.3mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -212,19 +217,20 @@ cmd!(PCB_VIA_SHIELD, "pcb.via_shield", "Add Shielding", "Fence the tracks of `ne
         add_vias(s, a.board, n, via, pts, "shielding")
     });
 
-cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "Remove stitching and shielding vias: vias (of `net`, or every net) that no track or arc on their net touches and that sit in no pad of their net. Pours are repoured. Returns how many went.", edits: true,
+cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "Remove stitching and shielding vias: vias (of `net`, or every net) that no track or arc on their net touches and that sit in no pad of their net. Pours are repoured (in the app they wait for a repour, and `stale_pours` names them). Returns how many went.", edits: true,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, net: Option<String> }
         let a: A = params("pcb.via_stitch.remove", v)?;
+        let refill = s.refill_pours;
         let b = board_mut(s, a.board)?;
         let n = a.net.as_deref().map(|x| net(b, x)).transpose()?;
         let gone: HashSet<Id> = coppercraft_route::stitching_vias(b, n).into_iter().collect();
         b.items.retain(|i| !gone.contains(&i.id));
-        repour(b)?;
-        Ok(json!({"removed": gone.len()}))
+        let pours = repour(b, refill)?;
+        Ok(json!({"removed": gone.len(), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
 
 #[cfg(test)]

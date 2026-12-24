@@ -1,11 +1,12 @@
 //! Board objects as exact shapes on the board: where a footprint's object lands ([`Place`]), which
 //! copper layers it is on ([`Copper`]) and what it covers there ([`Shape`], [`Copper::pad`],
-//! [`drills`]). The Gerbers, DRC, pours and drawings all start here and keep only their own last
+//! [`drills`]), and what rule scopes see of it ([`Info`]). The Gerbers, DRC, pours and drawings all start here and keep only their own last
 //! step: apertures, polygons with a tolerance, or pixels.
 
 mod copper;
 pub mod font;
 mod hole;
+mod info;
 mod pad;
 mod place;
 mod shape;
@@ -17,6 +18,7 @@ pub mod ttf;
 pub use copper::{Copper, PadOn, Removed};
 pub use coppercraft_model::copper::position as layer_pos;
 pub use hole::{Drill, covers, drills, hole_ends, slot_length, span_name};
+pub use info::{Info, Nets};
 pub use pad::{Corners, PadOutline, corner_radius, octagon, pad_outline, pad_ring, rounded_rect};
 pub use place::Place;
 pub use shape::{Shape, cutouts, less, rings};

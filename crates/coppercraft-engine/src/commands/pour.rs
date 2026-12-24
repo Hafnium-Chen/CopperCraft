@@ -1,6 +1,6 @@
-//! Polygon pours: add, edit, repour and remove. Scripts repour only when they ask; the app sets
-//! `Session::follow_pours` so pours near an edit refill at once. `pcb.drc` lists pours whose fill
-//! no longer matches the copper around them.
+//! Polygon pours: add, edit, repour and remove. An edit near a pour leaves its fill alone, except
+//! as `Session::refill_pours` says. `pcb.drc` lists pours whose fill no longer matches the copper
+//! around them.
 
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
@@ -38,7 +38,7 @@ fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
 }
 
 /// Pour settings, saved with the pour; anything never set follows the board's rules
-/// (Clearance, PolygonConnect).
+/// (Clearance, PolygonConnect). `clearance` can only widen what the Clearance rules ask.
 #[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 struct SettingsArg {
@@ -84,6 +84,25 @@ fn fill(b: &mut pcb::Board, id: Id) -> Result<Value> {
     let s = Settings::from_board(b);
     coppercraft_pour::repour(b, id, &s).map_err(|e| Error::Refused(e.to_string()))?;
     Ok(summary(b, id))
+}
+
+/// What a command's change did to the pours: which were repoured, and which it left out of date.
+#[derive(Default)]
+pub(super) struct Touched {
+    pub repoured: Vec<u64>,
+    pub stale: Vec<u64>,
+}
+
+/// Refill the pours `ids`, which a command's own change put out of date, when `refill`
+/// (`Session::refill_pours`) says so; else leave their fills to the user.
+pub(super) fn touch(b: &mut pcb::Board, ids: Vec<Id>, refill: bool) -> Result<Touched> {
+    let said = ids.iter().map(|i| i.0).collect();
+    if !refill {
+        return Ok(Touched { stale: said, ..Default::default() });
+    }
+    let set = Settings::from_board(b);
+    coppercraft_pour::repour_many(b, &ids, &set).map_err(|e| Error::Refused(format!("could not repour the pours this changes: {e}")))?;
+    Ok(Touched { repoured: said, ..Default::default() })
 }
 
 fn summary(b: &pcb::Board, id: Id) -> Value {
@@ -147,7 +166,7 @@ fn outline(points: Vec<P>) -> Result<Vec<coppercraft_model::geom::Point>> {
     Ok(points.into_iter().map(P::pt).collect())
 }
 
-cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". Returns the filled area and the number of separate copper islands.", edits: true,
+cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". Returns the filled area and the number of separate copper islands.", edits: true,
     example: json!({"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]], "settings": {"clearance": "0.3mm", "connect": "relief", "spoke_width": "0.3mm", "remove_islands": true}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -198,13 +217,14 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
         Ok(json!({"pours": pours}))
     });
 
-cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`: its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), then refill it.", edits: true,
+cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`: its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour.", edits: true,
     example: json!({"board": 0, "id": 50, "net": "GND", "remove_islands": false}),
     run: |s, v| {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: u64, name: Option<String>, net: Option<String>, layer: Option<LayerArg>, points: Option<Vec<P>>, order: Option<u32>, remove_islands: Option<bool>, #[serde(default)] settings: SettingsArg }
         let a: A = params("pcb.pour.set", v)?;
+        let refill = s.refill_pours;
         let b = board_mut(s, a.board)?;
         let islands = a.remove_islands.or(a.settings.remove_islands).unwrap_or(pour_mut(b, a.id)?.remove_islands);
         let layer = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
@@ -236,7 +256,11 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`: its `na
             p.remove_islands = r;
         }
         p.settings = settings;
-        fill(b, Id(a.id))
+        let ids = if refill { vec![Id(a.id)] } else { coppercraft_pour::stale(b) };
+        let stale = touch(b, ids, refill)?.stale;
+        let mut said = summary(b, Id(a.id));
+        said["stale_pours"] = json!(stale);
+        Ok(said)
     });
 
 cmd!(PCB_POUR_REMOVE, "pcb.pour.remove", "Remove Pour", "Delete pour `id` and its fill.", edits: true,
@@ -298,92 +322,6 @@ pub(crate) fn stale_violations(s: &Session, board: usize, stale: &[u64]) -> Vec<
             "objects": [coppercraft_drc::names::describe(b, &coppercraft_drc::ItemRef::Item(Id(id)))],
         }))
     }).collect()
-}
-
-/// Altium's "repour all dependent polygons after editing": after a command moves, adds or
-/// removes parts or copper, repour the poured pours whose outline comes near what changed.
-/// Pours never poured (no fill) stay as they are. `Session::follow_pours` turns it on.
-pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercraft_model::Project) -> Result<()> {
-    use coppercraft_model::geom::Rect;
-    use std::collections::HashMap;
-    for (bi, b) in project.boards.iter_mut().enumerate() {
-        let Some(old) = before.boards.get(bi) else { continue };
-        if coppercraft_model::Shared::same(b, old) {
-            continue;
-        }
-        if !b.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pour(p) if !p.fill.is_empty())) {
-            continue;
-        }
-        let mut area = Rect::EMPTY;
-        fn comps(b: &pcb::Board) -> HashMap<Id, &pcb::Component> {
-            b.components.iter().map(|c| (c.id, &**c)).collect()
-        }
-        let (was, now) = (comps(old), comps(b));
-        for (id, c) in &now {
-            if was.get(id) != Some(c) {
-                area = area.union(super::align::body_box(c));
-                if let Some(w) = was.get(id) {
-                    area = area.union(super::align::body_box(w));
-                }
-            }
-        }
-        for (id, w) in &was {
-            if !now.contains_key(id) {
-                area = area.union(super::align::body_box(w));
-            }
-        }
-        fn copper(b: &pcb::Board) -> HashMap<Id, &pcb::Item> {
-            b.items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Pour(_) | pcb::Kind::Text(_))).map(|i| (i.id, &**i)).collect()
-        }
-        let (was, now) = (copper(old), copper(b));
-        let ext = |i: &pcb::Item| -> Rect {
-            let pts = |v: &[coppercraft_model::geom::Point]| v.iter().copied().collect::<Rect>();
-            match &i.kind {
-                pcb::Kind::Track { a, b, width, .. } => pts(&[*a, *b]).inflate(width / 2),
-                pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
-                pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
-                pcb::Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-                pcb::Kind::Fill { a, b, angle, .. } => pts(&coppercraft_model::outline::fill_ring(*a, *b, *angle)),
-                pcb::Kind::Region { polygon, .. } => polygon.bbox(),
-                pcb::Kind::Pour(_) | pcb::Kind::Text(_) | pcb::Kind::Dimension(_) => Rect::EMPTY,
-            }
-        };
-        for (id, i) in &now {
-            if was.get(id) != Some(i) {
-                area = area.union(ext(i));
-                if let Some(w) = was.get(id) {
-                    area = area.union(ext(w));
-                }
-            }
-        }
-        for (id, w) in &was {
-            if !now.contains_key(id) {
-                area = area.union(ext(w));
-            }
-        }
-        if area == Rect::EMPTY {
-            continue;
-        }
-        // Clearances reach past the copper itself.
-        let area = area.inflate(coppercraft_model::geom::mm(2.0));
-        let set = coppercraft_pour::Settings::from_board(b);
-        // The poured pours the edit comes near and, as a new fill is new copper, the later ones beside those.
-        let stack = coppercraft_model::copper::layers(b);
-        let mut near: Vec<(Id, Option<usize>, Rect)> = vec![];
-        for id in coppercraft_pour::pour_ids(b) {
-            let Some(pcb::Kind::Pour(p)) = b.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { continue };
-            let on = p.outline.iter().copied().collect::<Rect>();
-            let pos = coppercraft_model::copper::position(&stack, p.layer);
-            let beside = || near.iter().any(|(_, layer, r)| *layer == pos && r.inflate(coppercraft_model::geom::mm(2.0)).intersects(&on));
-            if !p.fill.is_empty() && (on.intersects(&area) || beside()) {
-                near.push((id, pos, on));
-            }
-        }
-        let near: Vec<Id> = near.into_iter().map(|n| n.0).collect();
-        // Of those, only the ones whose copper changed: an edit on one layer leaves the others' fills alone.
-        coppercraft_pour::repour_changed(b, &near, &set).map_err(|e| Error::Refused(format!("could not repour the pours near the change: {e}")))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -453,56 +391,6 @@ mod tests {
 
         let e = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "inner", "points": [[0, 0], ["1mm", 0], ["1mm", "1mm"]]})).unwrap_err();
         assert!(e.to_string().contains("\"top\", \"bottom\""), "{e}");
-    }
-
-    #[test]
-    fn with_follow_pours_a_moved_part_takes_the_pour_with_it() {
-        for follow in [false, true] {
-            let mut s = led();
-            s.follow_pours = follow;
-            let id = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "top", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]})).unwrap()["id"].as_u64().unwrap();
-            let r1 = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id.0;
-            s.run("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["13mm", "6mm"]})).unwrap();
-            let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
-            assert_eq!(drc["stale_pours"], if follow { json!([]) } else { json!([id]) }, "follow {follow}: {drc}");
-            // One undo puts the part and the fill back together.
-            if follow {
-                s.run("edit.move", json!({"items": [{"in": "board", "board": 0, "id": r1}], "dx": "1mm", "dy": 0})).unwrap();
-                assert_eq!(s.run("pcb.drc", json!({"board": 0})).unwrap()["stale_pours"], json!([]));
-                s.undo();
-                assert_eq!(s.run("pcb.drc", json!({"board": 0})).unwrap()["stale_pours"], json!([]));
-            }
-        }
-    }
-
-    /// A track cut through one layer's pour refills that pour once, and no other.
-    #[test]
-    fn with_follow_pours_an_edit_refills_only_the_pours_it_changes() {
-        let mut s = led();
-        s.follow_pours = true;
-        let square = json!([[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]);
-        for layer in ["top", "bottom"] {
-            s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": layer, "points": square, "settings": {"remove_islands": false}})).unwrap();
-        }
-        let before = coppercraft_pour::fills_poured();
-        s.run("pcb.route", json!({"board": 0, "from": "R1.2", "to": "D1.2", "layer": "top"})).unwrap();
-        assert_eq!(coppercraft_pour::fills_poured() - before, 1);
-        assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
-    }
-
-    /// A refilled pour is new copper for the pours after it, even those the edit itself is far from.
-    #[test]
-    fn with_follow_pours_the_pour_beside_a_refilled_one_is_refilled_too() {
-        let mut s = led();
-        s.follow_pours = true;
-        for (net, a, b) in [("GND", "0mm", "14mm"), ("VIN", "14mm", "25mm")] {
-            s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "bottom", "points": [[a, 0], [b, 0], [b, "15mm"], [a, "15mm"]], "settings": {"remove_islands": false}})).unwrap();
-        }
-        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
-        let before = coppercraft_pour::fills_poured();
-        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["3mm", "7mm"], ["5mm", "7mm"]], "width": "0.3mm", "net": "VIN"})).unwrap();
-        assert_eq!(coppercraft_pour::fills_poured() - before, 2);
-        assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
     }
 
     /// pcb.drc compares the hashes stored on the pours and never pours: a part moved under a
@@ -727,30 +615,5 @@ mod tests {
             assert_eq!(cu.dark_at(q), on.contains(&true), "the Gerber and the fills disagree at {q:?}");
         }
         assert!(fills[1].iter().any(|g| g.contains(pt(mm(7.5), mm(2.0)))) && fills[0].iter().any(|g| g.contains(pt(mm(2.0), mm(2.0)))));
-    }
-
-    #[test]
-    fn moving_a_turned_fill_beside_a_pour_repours_it() {
-        use coppercraft_model::pcb;
-        let mut s = crate::session();
-        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
-        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "50mm"]})).unwrap();
-        s.run("pcb.pour.add", json!({"layer": "top", "points": [["1mm", "1mm"], ["25mm", "1mm"], ["25mm", "20mm"], ["1mm", "20mm"]]})).unwrap();
-        // Square to the board it stays well above the pour; turned, its lower end reaches into it.
-        let fill = s.run("pcb.place.fill", json!({"board": 0, "a": ["5mm", "34.5mm"], "b": ["25mm", "35.5mm"]})).unwrap()["id"].as_u64().unwrap();
-        for i in s.project.boards[0].items.iter_mut() {
-            if let pcb::Kind::Fill { angle, .. } = &mut i.kind {
-                *angle = 45.0;
-            }
-        }
-        s.follow_pours = true;
-        s.run("edit.move", json!({"items": [{"in": "board", "board": 0, "id": fill}], "dx": 0, "dy": "-8mm"})).unwrap();
-        let filled = |s: &Session| s.project.boards[0].items.iter().find_map(|i| match &i.kind {
-            pcb::Kind::Pour(p) => Some(p.fill.clone()),
-            _ => None,
-        }).unwrap();
-        let followed = filled(&s);
-        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
-        assert!(followed == filled(&s), "the pour kept copper a full repour takes away");
     }
 }
