@@ -119,6 +119,9 @@ fn summary(b: &pcb::Board, id: Id) -> Value {
 
 /// Why pour `id` came out empty: islands all removed for want of copper on its net, or no room at all.
 fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> String {
+    if coppercraft_model::geom::on_one_line(&p.outline) {
+        return format!("pour {} is empty: its outline encloses no area, so nothing can fill it. Delete it, or give it an outline with pcb.pour.set `points`", p.name);
+    }
     let net = p.net.and_then(|n| b.nets.get(n.0 as usize)).map(|n| n.name.as_str());
     if let (Some(net), true) = (net, p.remove_islands) {
         let mut keep = b.clone();
