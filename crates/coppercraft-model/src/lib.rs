@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+mod altium_link;
 pub mod contact;
 pub mod copper;
 pub mod date;
@@ -28,6 +29,7 @@ pub mod shared;
 pub mod stroke_font;
 pub mod variant;
 
+pub use altium_link::AltiumLink;
 pub use order::ORDER_FIELDS;
 pub use shared::Shared;
 pub use variant::{PartRef, StoredVariant};
@@ -247,6 +249,9 @@ pub struct Project {
     /// The next unused [`Id`].
     #[serde(default)]
     pub next_id: u64,
+    /// The Altium files it was imported from, which export.altium starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altium: Option<AltiumLink>,
 }
 
 impl Project {

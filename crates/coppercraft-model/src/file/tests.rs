@@ -750,6 +750,7 @@ fn a_lone_document_that_would_lose_project_data_is_refused() {
     };
     add("parameters", &|p| p.params = full.params.clone());
     add("variants", &|p| p.variants.push(Default::default()));
+    add("link to its Altium files", &|p| p.altium = Some(Default::default()));
     add("harness types", &|p| p.harness_types = full.harness_types.clone());
     add("libraries", &|p| p.libraries.push(crate::LibraryPin { name: "vendor".into(), url: "git:x".into(), rev: String::new(), path: String::new() }));
     add("a logo", &|p| p.logo = full.logo.clone());
