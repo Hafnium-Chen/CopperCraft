@@ -39,7 +39,7 @@ pub(crate) struct Rules {
 }
 
 impl Rules {
-    fn len(&self, k: &str) -> Coord {
+    pub fn len(&self, k: &str) -> Coord {
         self.v.get(k).and_then(|s| parse_len(s)).unwrap_or_else(|| panic!("panel preset {} has no length `{k}`", self.name))
     }
     fn flag(&self, k: &str) -> bool {
@@ -71,6 +71,12 @@ pub(crate) fn preset(name: &str) -> crate::Result<Rules> {
 pub fn panel_lengths(name: &str, vscore: bool) -> Option<(String, String)> {
     let v = preset(name).ok()?.v;
     Some((v.get(if vscore { "vscore_gap" } else { "route_gap" })?.clone(), v.get("rail_width")?.clone()))
+}
+
+/// A fab preset's own fiducial: dot, mask opening and distance from the strip's end.
+pub fn fiducial_lengths(name: &str) -> Option<[String; 3]> {
+    let v = preset(name).ok()?.v;
+    Some([v.get("fiducial")?.clone(), v.get("fiducial_mask")?.clone(), v.get("fiducial_from_end")?.clone()])
 }
 
 /// The preset a panel is checked against: the one `pcb.panel.auto` used, else the one whose fab its design rules came from, else JLCPCB.
@@ -154,12 +160,6 @@ fn npth(at: Point, dia: Coord, name: &str) -> Kind {
     Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(dia, dia), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: dia, slot: None, plated: false }), net: None })
 }
 
-/// A fiducial: a bare copper dot with a wider mask opening and no paste.
-fn fiducial(at: Point, layer: Layer, dia: Coord, mask: Coord) -> Kind {
-    let expansion = pcb::Expansion { mask: Some((mask - dia) / 2), paste: Some(-dia) };
-    Kind::Pad(Pad { name: "Fiducial".into(), at, angle: 0.0, layer, shape: PadShape::Round, size: pt(dia, dia), bottom: None, mid: None, expansion, hole: None, net: None })
-}
-
 /// Whether the child's outline is one axis-aligned rectangle (what a V-score can separate).
 fn is_rectangle(b: &Board) -> bool {
     b.outline.len() == 4 && b.outline.iter().all(|e| matches!(e, Edge::Line { a, b } if a.x == b.x || a.y == b.y))
@@ -236,8 +236,7 @@ struct A {
     cols: u32,
     gap: Option<Len>,
     rails: Option<Rails>,
-    #[serde(default = "yes")]
-    fiducials: bool,
+    fiducials: Option<super::panel_fiducials::Arg>,
     #[serde(default = "yes")]
     tooling_holes: bool,
     separation: Option<String>,
@@ -260,7 +259,6 @@ struct Made {
     vcut_labels: usize,
     tabs: usize,
     bites: usize,
-    fiducials: usize,
     tooling: usize,
 }
 
@@ -303,7 +301,7 @@ cmd!(PCB_PANEL_NEW, "pcb.panel.new", "New Panel", "Make a panel of board `board`
         auto_panel(s, pi, a.board, &a)
     });
 
-cmd!(PCB_PANEL_AUTO, "pcb.panel.auto", "Auto Panel", "Lay out panel `board` from a fab preset: a `rows` x `cols` Embedded Board Array of its board (`child`, by file or name; default the board it already embeds), the outline, rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), fiducials and tooling holes on the rails, and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 9, no gap; a board that is not a rectangle needs straight stretches on the scored sides, and its notches are routed out; with `vcut_marks` (the JLCPCB default) the lines are also drawn on the outline layer with a \"V-CUT\" label in the rails, as the fab asks), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (\"JLCPCB\", the default, or \"PCBWay\": templates/panels lists each with its source page). Text for the strips goes in `strip_text`: {top, bottom, layer: \"top_silk\" (default) | \"bottom_silk\", align: \"left\" | \"centre\" (default) | \"right\", height (default 1.5mm)}; it keeps clear of holes, fiducials and V-score lines, text too long for the strip is left off with a warning that says by how much, a strip not named keeps its text and \"\" clears it. Text can show values that follow the panel: {Board} {Rev} {Date} {Fab} {PanelX} {PanelY} {Columns} {Rows} {Copies} {Strip} {Separation} {GapX} {GapY} {StepX} {StepY} {BoardX} {BoardY} {Layers} {Thickness} and project parameters by name. Running it again replaces the arrays, outline and everything it made before; objects added by hand stay, and the panel takes the board's layer stack as it is now. Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
+cmd!(PCB_PANEL_AUTO, "pcb.panel.auto", "Auto Panel", "Lay out panel `board` from a fab preset: a `rows` x `cols` Embedded Board Array of its board (`child`, by file or name; default the board it already embeds), the outline, rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), three fiducials and the tooling holes, centred across the rails (`fiducials`: false for none, or {size, mask, from_edge, from_end}: the dot, its mask opening, and its centre from the panel edge, \"centre\" by default, and from the rail's end; `fiducial_advice` in the result says when the fab asks for another distance), and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 9, no gap; a board that is not a rectangle needs straight stretches on the scored sides, and its notches are routed out; with `vcut_marks` (the JLCPCB default) the lines are also drawn on the outline layer with a \"V-CUT\" label in the rails, as the fab asks), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (\"JLCPCB\", the default, or \"PCBWay\": templates/panels lists each with its source page). Text for the strips goes in `strip_text`: {top, bottom, layer: \"top_silk\" (default) | \"bottom_silk\", align: \"left\" | \"centre\" (default) | \"right\", height (default 1.5mm)}; it keeps clear of holes, fiducials and V-score lines, text too long for the strip is left off with a warning that says by how much, a strip not named keeps its text and \"\" clears it. Text can show values that follow the panel: {Board} {Rev} {Date} {Fab} {PanelX} {PanelY} {Columns} {Rows} {Copies} {Strip} {Separation} {GapX} {GapY} {StepX} {StepY} {BoardX} {BoardY} {Layers} {Thickness} and project parameters by name. Running it again replaces the arrays, outline and everything it made before; objects added by hand stay, and the panel takes the board's layer stack as it is now. Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
     example: json!({"board": 1, "rows": 2, "cols": 3, "separation": "vscore", "rails": {"sides": "all"}, "preset": "JLCPCB"}),
     run: |s, v| {
         let a: A = params("pcb.panel.auto", v)?;
@@ -341,6 +339,7 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
             return Err(Error::Refused(format!("a panel has 1 to 50 rows and 1 to 50 columns ({} rows x {} cols asked)", a.rows, a.cols)));
         }
         let mut warnings = vec![];
+        let fiducials = super::panel_fiducials::Fiducials::of(&s.project.boards[pi]).asked(a.fiducials.as_ref())?;
         let strip_text = super::strip_text::Texts::read(&s.project, pi, a.strip_text.as_ref())?;
         if sep == Sep::VScore {
             if child.thickness() < r.len("vscore_min_thickness") {
@@ -551,7 +550,7 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
                 (outline, cutouts) = one_piece(&subject)?;
             }
         }
-        // Rails: tooling holes centred across the rail, fiducials at the fab's inset.
+        // Rails: tooling holes and fiducials centred across the rail.
         let horizontal = b || t;
         let rail_sides: Vec<bool> = if horizontal { vec![b, t] } else { vec![l, rr] };
         let span = if horizontal { pw } else { ph };
@@ -560,7 +559,7 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
             if horizontal { pt(along, across) } else { pt(across, along) }
         };
         let any_rail = l || rr || b || t;
-        if (a.fiducials || a.tooling_holes) && !any_rail {
+        if (fiducials.is_some() || a.tooling_holes) && !any_rail {
             warnings.push("no rails, so no fiducials or tooling holes: add `rails` for assembly".into());
         }
         if any_rail && a.tooling_holes {
@@ -574,29 +573,16 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
                 }
             }
         }
-        if any_rail && a.fiducials {
-            let (f, fm, e) = (r.len("fiducial"), r.len("fiducial_mask"), r.len("fiducial_from_end"));
-            let mut inset = r.len("fiducial_inset");
-            if inset + fm / 2 > rw {
-                inset = rw / 2;
-                warnings.push(format!("the rails are narrower than {}'s fiducial inset ({:.2} mm): fiducials sit on the rail centre", r.name, to_mm(r.len("fiducial_inset"))));
+        let mut advice = None;
+        let mut dots = vec![];
+        if let Some(f) = fiducials.filter(|_| any_rail) {
+            let mut layers = vec![Layer::Copper(0)];
+            if child.components.iter().any(|c| c.bottom()) {
+                layers.push(Layer::Copper(child.stack.copper_count().max(2) as u8 - 1));
             }
-            // Three, two on one rail and one on the other, so the panel's turn is unambiguous.
-            let spots: Vec<(Coord, bool)> = match (rail_sides[0], rail_sides[1]) {
-                (true, true) => vec![(e, false), (e, true), (span - e, true)],
-                (true, false) => vec![(e, false), (span - e, false), (2 * e, false)],
-                (false, _) => vec![(e, true), (span - e, true), (2 * e, true)],
-            };
-            let last = Layer::Copper(child.stack.copper_count().max(2) as u8 - 1);
-            let bottom_parts = child.components.iter().any(|c| c.bottom());
-            for (x, far) in spots {
-                m.items.push(fiducial(at(x, inset, far), Layer::Copper(0), f, fm));
-                m.fiducials += 1;
-                if bottom_parts {
-                    m.items.push(fiducial(at(x, inset, far), last, f, fm));
-                    m.fiducials += 1;
-                }
-            }
+            let holes = m.items.iter().filter_map(|k| if let Kind::Pad(p) = k { (p.name == "Tooling").then_some((p.at, p.size.x)) } else { None }).collect();
+            let strips = super::panel_fiducials::Strips { panel: outer, width: rw, level: horizontal, there: [rail_sides[0], rail_sides[1]], holes };
+            (dots, advice) = super::panel_fiducials::place(&f, &strips, &r, &layers, &mut warnings)?;
         }
         // Panel size against the fab's limits.
         let (wmm, hmm) = (to_mm(pw), to_mm(ph));
@@ -612,7 +598,8 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
         let child_ref = if child.file.is_empty() { child.name.clone() } else { child.file.clone() };
         let array = EmbeddedBoard { id: s.project.new_id(), child: child_ref, at: pt(x0, y0) - bb.min, rows: a.rows, cols: a.cols, spacing: pt(w + gap, h + gap), rotation: 0.0, mirror: false };
         let origin = Origin { file: AUTO.into(), stream: r.name.clone(), index: 0 };
-        let items: Vec<Item> = m.items.drain(..).map(|k| Item { id: s.project.new_id(), origin: Some(origin.clone()), net: None, kind: k }).collect();
+        let fiducial_count = dots.len();
+        let items: Vec<Item> = m.items.drain(..).map(|k| (k, 0)).chain(dots).map(|(kind, index)| Item { id: s.project.new_id(), origin: Some(Origin { index, ..origin.clone() }), net: None, kind }).collect();
         let pb = &mut s.project.boards[pi];
         pb.items.retain(|i| !is_auto(i));
         // The board's stack as it is now; copper added by hand on the panel's bottom stays there.
@@ -625,7 +612,7 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
         let strips = super::strip_text::Strips { bottom: b, top: t, width: rw, panel: outer };
         let texts = strip_text.place(s, pi, &strips, &r.name, &mut warnings)?;
         Ok(json!({"board": pi, "name": s.project.boards[pi].name, "child": child.name, "copies": a.rows * a.cols, "size_mm": [wmm, hmm], "separation": format!("{sep:?}").to_ascii_lowercase(), "gap": gap, "rail_width": if any_rail { rw } else { 0 },
-            "vscores": m.vscores, "vcut_labels": m.vcut_labels, "tabs": m.tabs, "mouse_bites": m.bites, "fiducials": m.fiducials, "tooling_holes": m.tooling, "strip_text": texts, "preset": r.name, "warnings": warnings}))
+            "vscores": m.vscores, "vcut_labels": m.vcut_labels, "tabs": m.tabs, "mouse_bites": m.bites, "fiducials": fiducial_count, "fiducial_advice": advice, "tooling_holes": m.tooling, "strip_text": texts, "preset": r.name, "warnings": warnings}))
 }
 
 cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Place an Embedded Board Array on panel `board`: `rows` x `cols` copies of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching), turned `rotation` degrees. With `id` it edits that array instead, changing only the fields given. The copies follow the child as it changes; the child must have as many copper layers as the panel. pcb.panel.auto lays out a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
