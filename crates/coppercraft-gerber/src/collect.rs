@@ -149,6 +149,13 @@ pub fn blind_warning(board: &Board) -> Option<String> {
     Some(format!("blind or buried vias: {n} ({pairs}){held}. They are drilled from their own files: check they are meant to be blind and that the fab offers them{old}"))
 }
 
+/// What to know before sending `board`'s files to a fab: its blind and buried vias, and keepouts
+/// an older import may have left as copper.
+pub fn fab_warnings(board: &Board) -> Vec<String> {
+    let keepouts = (1..KEEPOUT_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which read keepouts on copper layers as copper, so these files may have copper where the design keeps it out: import it again before making fab files".to_string());
+    blind_warning(board).into_iter().chain(keepouts).collect()
+}
+
 pub fn collect(board: &Board, opts: &Options) -> Collected {
     let copper = Copper::of(board);
     let expansions = Expansions::of(board);

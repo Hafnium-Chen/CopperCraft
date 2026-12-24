@@ -8,19 +8,21 @@ impl Ctx<'_> {
     /// Altium function or property CopperCraft does not have, or a scope that does not parse.
     /// That part counts as false, so the rule may match nothing, and `not` of it everything.
     pub(crate) fn unsupported_scopes(&mut self) {
+        let classed_pairs = !self.board.pair_classes.is_empty();
         for rule in self.rules.iter().filter(|r| used(r)) {
             let (a, b) = rule.queries();
             let mut odd = vec![];
             for q in [a, b] {
-                q.expr.each(&mut |e| odd.extend(unsupported(e)));
+                q.expr.each(&mut |e| odd.extend(unsupported(e, classed_pairs)));
             }
             odd.sort();
             odd.dedup();
             if odd.is_empty() {
                 continue;
             }
+            let again = if self.board.imported > 0 && odd.iter().any(|o| o == "InDifferentialPairClass") { " (if the Altium board has differential pair classes, import it again to bring them in)" } else { "" };
             let message = format!(
-                "{}: the scope uses {}, which CopperCraft cannot evaluate, so that part counts as false and the rule may match nothing, or with `not` everything; rewrite the scope with nets, net classes, parts, layers or object kinds (rules.set {{\"name\": \"{}\", \"scope1\": \"InNet('GND') or InComponent('U1')\"}})",
+                "{}: the scope uses {}, which CopperCraft cannot evaluate, so that part counts as false and the rule may match nothing, or with `not` everything; rewrite the scope with nets, net classes, parts, layers or object kinds (rules.set {{\"name\": \"{}\", \"scope1\": \"InNet('GND') or InComponent('U1')\"}}){again}",
                 label(rule, ""), odd.join(", "), rule.name()
             );
             self.out.push(Violation { kind: Kind::UncheckedScope, message, at: pt(0, 0), items: vec![] });
@@ -34,8 +36,8 @@ pub(crate) fn used(r: &Rule) -> bool {
 }
 
 /// What `e` itself asks that DRC cannot answer.
-fn unsupported(e: &Expr) -> Option<String> {
-    if Info::answers(e) {
+fn unsupported(e: &Expr, classed_pairs: bool) -> Option<String> {
+    if Info::answers(e, classed_pairs) {
         return None;
     }
     match e {
@@ -90,6 +92,10 @@ mod tests {
         let mut pair = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
         pair.set_scope1("InDifferentialPair('USB')");
         assert!(warnings(vec![pair]).is_empty());
+        // Pair classes are answered on a board that has some, and Altium's own class of every pair always.
+        let classed = Board { rules: vec![rule("USB", "InDifferentialPairClass('USB')", "All")], pair_classes: vec![coppercraft_model::pcb::PairClass { name: "USB".into(), pairs: vec![] }], ..Default::default() };
+        assert!(!check(&classed).iter().any(|v| v.kind == Kind::UncheckedScope));
+        assert!(warnings(vec![rule("Fine", "InDifferentialPairClass('All Differential Pairs')", "All")]).is_empty());
         // Mask and paste expansion rules are applied when Gerbers are made: theirs count too.
         let mut mask = Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1);
         mask.set_scope1("IsBGA");
@@ -98,5 +104,24 @@ mod tests {
         mask.set_scope1("InComponentClass('Fine')");
         let w = warnings(vec![mask]);
         assert!(w.len() == 1 && w[0].contains("component class Fine, which the board does not have"), "{w:?}");
+    }
+
+    /// A looser rule for one pair class comes before the rule for every pair, for the pairs in it.
+    #[test]
+    fn a_rule_for_a_pair_class_is_followed_for_the_pairs_in_it() {
+        use coppercraft_model::pcb::{DiffPair, Item, Kind as K, Layer, Net, NetId, PairClass};
+        let track = |id: u64, net: u32, y: i64| Item { id: coppercraft_model::Id(id), origin: None, net: Some(NetId(net)), kind: K::Track { layer: Layer::Copper(0), a: pt(0, y), b: pt(5_000_000, y), width: 100_000 } }.into();
+        let mut rules = vec![rule("Class", "InDifferentialPairClass('MGT')", "InAnyDifferentialPair"), rule("Any", "InAnyDifferentialPair", "InAnyDifferentialPair")];
+        rules[0].set("GAP", "0.1mm");
+        rules[1].set("GAP", "0.3mm");
+        rules[1].set("PRIORITY", "2");
+        let mut b = Board { rules, items: vec![track(1, 0, 0), track(2, 2, 300_000)], ..Default::default() };
+        b.nets = ["A_P", "A_N", "B_P", "B_N"].map(|n| Net { name: n.into() }).to_vec();
+        b.pairs = ["A", "B"].map(|n| DiffPair { name: n.into(), positive: format!("{n}_P"), negative: format!("{n}_N") }).to_vec();
+        b.pair_classes = vec![PairClass { name: "MGT".into(), pairs: vec!["A".into(), "B".into()] }];
+        let near = |b: &Board| check(b).iter().filter(|v| v.kind == Kind::Clearance).count();
+        assert_eq!(near(&b), 0);
+        b.pair_classes[0].pairs.clear();
+        assert_eq!(near(&b), 1);
     }
 }

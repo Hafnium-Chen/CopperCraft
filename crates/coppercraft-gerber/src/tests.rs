@@ -615,6 +615,10 @@ fn a_blind_via_in_a_bottom_part_is_drilled_from_the_bottom() {
     // An older import kept the board's layers there.
     b.imported = VIA_REV - 1;
     assert!(blind_warning(&b).unwrap().contains("import it again"));
+    let keepouts = |b: &Board| fab_warnings(b).iter().any(|w| w.contains("read keepouts on copper layers as copper"));
+    assert!(keepouts(&b));
+    b.imported = coppercraft_model::pcb::KEEPOUT_REV;
+    assert!(!keepouts(&b));
 }
 
 /// A via on a layer the stack lacks is refused by name; a plane stack is read by position.

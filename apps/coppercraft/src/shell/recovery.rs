@@ -36,6 +36,8 @@ pub(super) struct Confirm {
     pub yes: &'static str,
     /// The command it runs, with its params.
     pub run: (&'static str, Value),
+    /// Offer to open this project again as it is on disk instead.
+    pub reload: Option<PathBuf>,
 }
 
 /// Something that replaces or ends the open project.
@@ -108,6 +110,20 @@ impl Shell {
         self.rec.confirm = Some(question);
     }
 
+    /// Ask what to do about files something else changed since the project was opened. What the
+    /// save was for (closing, opening another) is dropped: it can be asked for again after.
+    pub(super) fn ask_changed_on_disk(&mut self, path: &Path, changed: &[String]) {
+        self.rec.closing = None;
+        let (files, were, them) = if let [one] = changed { (one.clone(), "was", "it") } else { (changed.join(", "), "were", "them") };
+        self.confirm(Confirm {
+            title: "Files Changed on Disk",
+            text: format!("{files} {were} changed by another program or git since this project was opened. Save Over replaces {them} with what is open here. Reload opens the project again as it is on disk, and loses edits you have not saved."),
+            yes: "Save Over",
+            run: ("project.save", json!({"path": path, "overwrite": true})),
+            reload: Some(path.to_path_buf()),
+        });
+    }
+
     /// The question asked now, for tests.
     #[cfg(test)]
     pub(super) fn asking(&self) -> Option<&'static str> {
@@ -118,22 +134,27 @@ impl Shell {
     pub(super) fn confirm_window(&mut self, ctx: &egui::Context) {
         use super::dialog::{Part, Popup, Size, button, main_button};
         let Some(c) = &self.rec.confirm else { return };
-        let (mut go, mut cancel) = (false, false);
+        let (mut go, mut reload, mut cancel) = (false, false, false);
         let shown = Popup { id: "confirm", title: c.title, subtitle: "", size: Size::Small }.show_modal(ctx, |ui, part| match part {
             Part::Body => {
                 ui.label(&c.text);
             }
             Part::Buttons => {
                 go |= main_button(ui, c.yes, true).clicked();
+                reload |= c.reload.is_some() && button(ui, "Reload").clicked();
                 cancel |= button(ui, "Cancel").clicked();
             }
             Part::Status => {}
         });
-        if !(go || cancel || shown.close) {
+        if !(go || reload || cancel || shown.close) {
             return;
         }
-        if let Some(c) = self.rec.confirm.take().filter(|_| go) {
+        let Some(c) = self.rec.confirm.take() else { return };
+        if go {
             self.engine(c.run.0, c.run.1);
+        } else if let Some(path) = c.reload.filter(|_| reload) {
+            autosave::clear(&self.session);
+            self.open_reporting(&path);
         }
     }
 
@@ -250,6 +271,7 @@ impl Shell {
         if automated() {
             return self.title(ctx);
         }
+        self.home.keep_open(self.session.path.as_deref());
         if !self.rec.started {
             self.rec.started = true;
             if self.session.path.is_none() && self.rec.offer.is_none() && self.dev.frame == 0 {
@@ -334,7 +356,7 @@ impl Shell {
                 self.restart_to_update(ctx);
             }
             After::Close => {
-                self.new_project();
+                self.no_project();
                 self.home_show();
                 self.messages.push("closed the project".into());
             }
@@ -352,7 +374,7 @@ impl Shell {
 
     /// "LED Board.ccprj* - Coppercraft": the star marks unsaved changes.
     fn title(&mut self, ctx: &egui::Context) {
-        let title = format!("{}{} - CopperCraft", self.display_name(), if self.session.dirty { "*" } else { "" });
+        let title = if self.nothing_open() { "CopperCraft".into() } else { format!("{}{} - CopperCraft", self.display_name(), if self.session.dirty { "*" } else { "" }) };
         if title != self.rec.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.rec.title = title;
@@ -448,6 +470,40 @@ mod tests {
             }
             assert_eq!((s.asking(), sheets(&s)), (None, left), "{button}");
         }
+    }
+
+    /// Saving over files something else changed asks: Cancel leaves both as they are, Reload opens
+    /// what is on disk, and Save Over writes what is open.
+    #[test]
+    fn a_save_over_changed_files_asks_first() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-changed-on-disk-{}", std::process::id()));
+        let file = dir.join("Work.ccprj");
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine("project.save", serde_json::json!({"path": file})).unwrap();
+        let sheet = dir.join(&s.session.project.stamp.files[0]);
+        let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.confirm_window(ui.ctx())).0;
+        for button in ["Cancel", "Reload", "Save Over"] {
+            let theirs = format!("{}\n", std::fs::read_to_string(&sheet).unwrap());
+            std::fs::write(&sheet, &theirs).unwrap();
+            s.session.dirty = true;
+            s.guard(super::After::Window);
+            assert!(!s.save_all() && !s.quitting(), "the quit waits to be asked for again");
+            assert_eq!(s.asking(), Some("Files Changed on Disk"));
+            frame(&mut s, vec![]);
+            let text = frame(&mut s, vec![]);
+            let at = text.iter().find(|t| t.0 == button).expect("the button").1.center();
+            for events in fake::click(at) {
+                frame(&mut s, events);
+            }
+            assert_eq!(s.asking(), None, "{button}");
+            assert_eq!(std::fs::read_to_string(&sheet).unwrap() == theirs, button != "Save Over", "{button}");
+            assert_eq!(s.session.changed_on_disk().is_empty(), button != "Cancel", "{button}");
+        }
+        assert!(s.save_design(false), "nothing left to ask about");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

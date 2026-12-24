@@ -278,7 +278,9 @@ impl Shell {
                         }
                         let dirty = of.iter().any(|&i| self.document_changed(self.docs[i].kind, self.docs[i].index));
                         let marker = if dirty { " *" } else { "" };
-                        let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker} ▾", of.len()), false, fill, false, true);
+                        // Room at the end of the name for the arrow, which is drawn: the font may have no such letter.
+                        let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker}     ", of.len()), false, fill, false, true);
+                        super::prop_rows::chevron(ui, egui::pos2(resp.rect.max.x - 15.0, resp.rect.center().y), true, ui.visuals().weak_text_color());
                         let resp = resp.on_hover_text(format!("{} open {label} documents", of.len()));
                         close_menu(&resp, of[0], count, of.len(), true, false, &mut act);
                         egui::Popup::menu(&resp).show(|ui| {

@@ -330,7 +330,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -346,6 +346,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             if new_place {
                 save_as::check_folder(s, &to, a.overwrite)?;
             }
+            save_as::check_disk(s, &to, a.overwrite)?;
             s.project_lib_parts(&to.with_extension(coppercraft_parts::cclib::EXT))
         });
         if let Err(e) = checked {
@@ -355,6 +356,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let path = save_as::save_to(s, &path)?;
         s.path = Some(path.clone());
         save_project_lib(s, &path)?;
+        s.see_disk();
         let repo = if first {
             vcs::ensure_repo(&path)?
         } else {

@@ -119,7 +119,24 @@ impl Shell {
         lines
     }
 
+    /// The panel with no project open.
+    fn pn_no_project(&mut self, ui: &mut Ui) {
+        ui.add_space(10.0);
+        ui.vertical_centered(|ui| {
+            ui.weak("No project open");
+            ui.add_space(6.0);
+            for (label, command) in [("New Project...", "app.new.project"), ("Open Project...", "app.open_project")] {
+                if ui.button(label).clicked() {
+                    self.dispatch(command);
+                }
+            }
+        });
+    }
+
     pub(in crate::shell) fn pn_projects(&mut self, ui: &mut Ui) {
+        if self.nothing_open() {
+            return self.pn_no_project(ui);
+        }
         let saves = self.session.document_change_revision().1;
         self.pn.marks.poll_git(ui.ctx(), saves);
         let libs = self.pn_libs();

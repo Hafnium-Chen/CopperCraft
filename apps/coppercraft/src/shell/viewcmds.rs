@@ -243,6 +243,7 @@ impl Shell {
                         text: "Throw away every change since the last saved revision? Changed and deleted files are put back, in the project's folder; other files in the same git repository are left alone. This cannot be undone.".into(),
                         yes: "Revert",
                         run: ("vcs.discard", json!({})),
+                        reload: None,
                     });
                 }
             }
@@ -317,6 +318,7 @@ impl Shell {
                 DocKind::Schematic => ("sch.sheet.remove", json!({"sheet": i})),
                 DocKind::Pcb => ("pcb.board.remove", json!({"board": i})),
             },
+            reload: None,
         });
     }
 

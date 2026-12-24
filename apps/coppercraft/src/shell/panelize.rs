@@ -221,21 +221,24 @@ impl Shell {
                     });
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
+                        ui.set_max_width(440.0);
                         let (resp, p) = ui.allocate_painter(vec2(440.0, 300.0), egui::Sense::hover());
                         p.rect_filled(resp.rect, 2.0, Color32::from_gray(0x1C));
                         match d.preview.as_ref().map(|x| &x.1) {
                             Some(Ok((panel, child, r))) => {
                                 draw(&p, resp.rect.shrink(10.0), panel, child);
                                 let size = &r["size_mm"];
-                                ui.label(format!("{} copies, {:.1} x {:.1} mm", r["copies"], size[0].as_f64().unwrap_or(0.0), size[1].as_f64().unwrap_or(0.0)));
+                                ui.label(format!("{} {}, {:.1} x {:.1} mm", r["copies"], if r["copies"] == 1 { "copy" } else { "copies" }, size[0].as_f64().unwrap_or(0.0), size[1].as_f64().unwrap_or(0.0)));
                                 let parts: Vec<String> = [("tabs", "tabs"), ("mouse_bites", "mouse-bite holes"), ("vscores", "V-score lines"), ("fiducials", "fiducials"), ("tooling_holes", "tooling holes")]
                                     .iter()
                                     .filter_map(|(k, l)| r[*k].as_u64().filter(|n| *n > 0).map(|n| format!("{n} {l}")))
                                     .collect();
                                 ui.weak(parts.join(", "));
-                                for w in r["warnings"].as_array().into_iter().flatten() {
-                                    ui.colored_label(Color32::from_rgb(230, 180, 60), w.as_str().unwrap_or(""));
-                                }
+                                egui::ScrollArea::vertical().id_salt("panelize_warnings").max_height(110.0).show(ui, |ui| {
+                                    for w in r["warnings"].as_array().into_iter().flatten() {
+                                        ui.colored_label(Color32::from_rgb(230, 180, 60), w.as_str().unwrap_or(""));
+                                    }
+                                });
                             }
                             Some(Err(e)) => {
                                 p.text(resp.rect.center(), egui::Align2::CENTER_CENTER, "No panel", egui::FontId::proportional(14.0), Color32::GRAY);

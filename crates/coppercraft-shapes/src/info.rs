@@ -10,10 +10,18 @@ use std::collections::HashMap;
 
 /// Altium's built-in class of every pad.
 const ALL_PADS: &str = "All Pads";
+/// Altium's built-in class of every differential pair.
+const ALL_PAIRS: &str = "All Differential Pairs";
 
-/// The net classes and the differential pair of each net, by net number.
+/// The net classes and the differential pair of each net, by net number, and the classes of
+/// each pair.
 #[derive(Debug, Clone, Default)]
-pub struct Nets(Vec<(Vec<String>, Option<String>)>);
+pub struct Nets {
+    nets: Vec<(Vec<String>, Option<String>)>,
+    pair_classes: HashMap<String, Vec<String>>,
+    /// Whether the board holds differential pair classes: one imported before they were read has none.
+    classed_pairs: bool,
+}
 
 impl Nets {
     pub fn of(board: &Board) -> Nets {
@@ -26,14 +34,17 @@ impl Nets {
                 }
             }
         }
+        let mut pair_classes = HashMap::new();
         for pair in scoped_pairs(board) {
+            let holding = board.pair_classes.iter().filter(|c| c.pairs.iter().any(|p| p.eq_ignore_ascii_case(&pair.name)));
+            pair_classes.insert(pair.name.clone(), std::iter::once(ALL_PAIRS.to_string()).chain(holding.map(|c| c.name.clone())).collect());
             for net in [pair.pos, pair.neg] {
                 if let Some(n) = nets.get_mut(net.0 as usize) {
                     n.1.get_or_insert_with(|| pair.name.clone());
                 }
             }
         }
-        Nets(nets)
+        Nets { nets, pair_classes, classed_pairs: !board.pair_classes.is_empty() }
     }
 }
 
@@ -44,6 +55,9 @@ pub struct Info {
     pub net: Option<String>,
     pub classes: Vec<String>,
     pub pair: Option<String>,
+    /// The classes of that pair, and whether the board holds any pair class.
+    pub pair_classes: Vec<String>,
+    pub classed_pairs: bool,
     /// The component classes of the part this is, or belongs to.
     pub part_classes: Vec<String>,
     pub pad_classes: Vec<String>,
@@ -60,14 +74,15 @@ impl Info {
     /// An object of `kind` on no net, layer or part.
     pub fn new(kind: ObjectKind) -> Info {
         let pad_classes = if kind == ObjectKind::Pad { vec![ALL_PADS.into()] } else { vec![] };
-        Info { kind, net: None, classes: vec![], pair: None, part_classes: vec![], pad_classes, component: None, footprint: None, layer: None, polygon: None, name: None, hole: None, keepout: false }
+        Info { kind, net: None, classes: vec![], pair: None, pair_classes: vec![], classed_pairs: false, part_classes: vec![], pad_classes, component: None, footprint: None, layer: None, polygon: None, name: None, hole: None, keepout: false }
     }
 
     /// This object on `net`.
     pub fn on(self, board: &Board, nets: &Nets, net: Option<NetId>) -> Info {
         let Some((n, name)) = net.and_then(|n| Some((n, board.net_name(n)?))) else { return self };
-        let (classes, pair) = nets.0.get(n.0 as usize).cloned().unwrap_or_default();
-        Info { net: Some(name.to_string()), classes, pair, ..self }
+        let (classes, pair) = nets.nets.get(n.0 as usize).cloned().unwrap_or_default();
+        let pair_classes = pair.as_ref().and_then(|p| nets.pair_classes.get(p)).cloned().unwrap_or_default();
+        Info { net: Some(name.to_string()), classes, pair, pair_classes, classed_pairs: nets.classed_pairs, ..self }
     }
 
     /// A whole part: its designator, footprint, side and component classes.
@@ -108,12 +123,14 @@ impl Info {
     }
 
     /// Whether boards can answer `e`, one function or comparison, for every object. The model has
-    /// no pad classes, differential pair classes or room of an object.
-    pub fn answers(e: &Expr) -> bool {
+    /// no pad classes or room of an object, and a board may hold no differential pair classes
+    /// (`classed_pairs`).
+    pub fn answers(e: &Expr, classed_pairs: bool) -> bool {
         match e {
             Expr::Unsupported(_) => false,
             Expr::Call(Func::InPadClass, args) => args.iter().any(|a| a.trim().eq_ignore_ascii_case(ALL_PADS)),
-            Expr::Call(f, _) => !matches!(f, Func::InRoom | Func::InDifferentialPairClass),
+            Expr::Call(Func::InDifferentialPairClass, args) => classed_pairs || args.iter().any(|a| a.trim().eq_ignore_ascii_case(ALL_PAIRS)),
+            Expr::Call(f, _) => !matches!(f, Func::InRoom),
             Expr::Cmp(property, _, value) => {
                 let p = property.to_ascii_lowercase();
                 match value {
@@ -154,6 +171,9 @@ impl ObjectInfo for Info {
     fn diff_pair(&self) -> Option<&str> {
         self.pair.as_deref()
     }
+    fn diff_pair_classes(&self) -> &[String] {
+        &self.pair_classes
+    }
     fn pad_classes(&self) -> &[String] {
         &self.pad_classes
     }
@@ -174,7 +194,7 @@ impl ObjectInfo for Info {
     }
     fn unknown(&self, e: &Expr) -> bool {
         // Only pads are in pad classes, and only pairs in pair classes.
-        !Info::answers(e) && match e {
+        !Info::answers(e, self.classed_pairs) && match e {
             Expr::Call(Func::InPadClass, _) => self.kind == ObjectKind::Pad,
             Expr::Call(Func::InDifferentialPairClass, _) => self.pair.is_some(),
             _ => true,

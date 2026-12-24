@@ -430,6 +430,9 @@ fn classes(b: &Board, doc: &mut PcbDoc, file: &str) {
     for c in &b.component_classes {
         doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::COMPONENT, false, &c.components));
     }
+    for c in &b.pair_classes {
+        doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::PAIR, false, &c.pairs));
+    }
 }
 
 /// Rules6: every rule as its own ordered properties after its 2 byte kind. Kinds with no known
