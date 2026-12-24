@@ -266,6 +266,23 @@ fn copper_inside_a_net_tie_may_join_its_nets() {
     assert!(kinds(&run(&b)).contains(&Kind::Short));
 }
 
+/// Altium's net ties join their pads with a region that is on no net. The tracks of both nets run
+/// up to it.
+#[test]
+fn net_tie_copper_on_no_net_clears_the_nets_it_joins_and_no_others() {
+    let hits = |kind, net, y: f64| {
+        let mut b = tie_part(Some(kind));
+        b.components[0].footprint.items[2].net = None;
+        b.items = vec![track(20, net, (1.0, y), (1.0, 3.0), 0.2)].into_iter().map(Into::into).collect();
+        run(&b).into_iter().filter(|v| v.kind == Kind::Clearance && v.items.contains(&ItemRef::Item(Id(20)))).count()
+    };
+    for y in [0.0, 0.3] {
+        assert_eq!([hits("Net Tie", n(0), y), hits("Net Tie", n(1), y)], [0, 0], "the nets it joins");
+        assert_eq!([hits("Net Tie", n(2), y), hits("Net Tie", None, y)], [1, 0], "a third net; copper on no net is not compared");
+        assert_eq!([hits("Standard", n(0), y), hits("Standard", n(1), y)], [1, 1], "a part that is no net tie");
+    }
+}
+
 fn square(lo: f64, hi: f64) -> Vec<Edge> {
     let c = [pt(mm(lo), mm(lo)), pt(mm(hi), mm(lo)), pt(mm(hi), mm(hi)), pt(mm(lo), mm(hi))];
     (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect()

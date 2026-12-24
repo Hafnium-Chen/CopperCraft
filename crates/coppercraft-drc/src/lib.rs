@@ -373,6 +373,8 @@ struct Ctx<'a> {
     /// Owners that are copper of a net tie part, with that part: inside one net tie, copper of
     /// different nets may touch.
     ties: HashMap<usize, Id>,
+    /// The nets of each net tie's pads, which it joins.
+    tie_nets: HashMap<Id, HashSet<NetId>>,
     removed: Removed<'a>,
 }
 
@@ -449,7 +451,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
+        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), tie_nets: HashMap::new(), removed: Removed::of(board) }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -486,6 +488,11 @@ impl<'a> Ctx<'a> {
         self.infos.push(info);
         if let Some(c) = comp.filter(|c| c.is_net_tie()) {
             self.ties.insert(owner, c.id);
+            if let pcb::Kind::Pad(p) = &item.kind
+                && let Some(net) = p.net.or(item.net)
+            {
+                self.tie_nets.entry(c.id).or_default().insert(net);
+            }
         }
         let designator = comp.map(|c| c.designator.as_str());
         let key = match (&item.kind, designator) {
@@ -733,6 +740,11 @@ impl<'a> Ctx<'a> {
         out
     }
 
+    /// Whether `copper` is a net tie's own, on no net, and `other` is on a net that tie joins.
+    fn tie_joins(&self, copper: &Obj, other: &Obj) -> bool {
+        copper.net.is_none() && other.net.is_some_and(|n| self.ties.get(&copper.owner).and_then(|t| self.tie_nets.get(t)).is_some_and(|nets| nets.contains(&n)))
+    }
+
     /// Clearance, shorts and connectivity, from one sweep over each layer.
     fn pairs(&mut self, board: &Board) {
         let clearances = Clearances::of(self.rules);
@@ -761,7 +773,7 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     // A net tie joins its nets on purpose.
-                    if !same && self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) {
+                    if !same && (self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) || self.tie_joins(oi, oj) || self.tie_joins(oj, oi)) {
                         continue;
                     }
                     // Nothing at `margin` or beyond can short or break a clearance.
