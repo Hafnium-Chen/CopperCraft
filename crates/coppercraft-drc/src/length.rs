@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_via_adds_the_height_between_the_layers_it_is_used_on() {
-        let via = |x: f64| pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(1) });
+        let via = |x: f64| pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(1), mask: Default::default() });
         let mut b = board(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, Layer::Copper(1)), track(0, (0.0, 0.0), (4.0, 0.0)), via(4.0), track(1, (4.0, 0.0), (10.0, 0.0))]);
         b.stack = two_layers();
         // From the middle of one copper layer to the middle of the other.
