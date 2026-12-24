@@ -4,7 +4,7 @@
 use super::super::Shell;
 use super::super::dialog::{button, either_or, main_button};
 use super::super::recovery::After;
-use super::super::updates::{Kind, View};
+use super::super::updates::{Kind, UPGRADE, View, amount};
 use super::Prefs;
 use coppercraft_update::{Channel, State};
 use egui::{Align, Label, Layout, RichText, vec2};
@@ -12,7 +12,6 @@ use std::time::{Duration, SystemTime};
 
 /// The labels' column, on all of the page.
 pub const LABELS: f32 = 116.0;
-const UPGRADE: &str = "sudo apt update && sudo apt install coppercraft";
 const SOURCE: &str = "/etc/apt/sources.list.d/coppercraft.sources";
 
 /// What the user asked for.
@@ -26,22 +25,17 @@ impl Shell {
     pub(super) fn updates_section(&mut self, ui: &mut egui::Ui, p: &mut Prefs) {
         let view = self.update_view();
         let act = section(ui, &view, &mut p.update_channel);
-        // apt is only asked when somebody looks.
-        if act == Some(Act::Check) || (view.state == State::Unchecked && matches!(view.kind, Kind::System(_))) {
-            self.look_for_updates(ui.ctx());
+        match act {
+            Some(Act::Check) => self.check_for_updates(),
+            Some(Act::Restart) => self.guard(After::Restart),
+            None => {}
         }
-        if act == Some(Act::Restart) {
-            self.guard(After::Restart);
-        }
-        // The updater does not say when something changed.
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
 }
 
 fn section(ui: &mut egui::Ui, view: &View, chosen: &mut Option<Channel>) -> Option<Act> {
     let t = solidcraft_theme::Tokens::get();
-    let beta = view.version.split('.').count() == 4;
-    let version = if beta { format!("Beta {}", view.version) } else { view.version.clone() };
+    let (beta, version) = (view.beta(), view.label());
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(4.0);
@@ -103,16 +97,21 @@ fn status(ui: &mut egui::Ui, view: &View, channel: Channel, beta: bool) -> Optio
         State::Checking => (t.form_dim, "Checking for updates.".into()),
         State::Current if beta && channel == Channel::Main => (t.warning, "Waiting for the next release.".into()),
         State::Current => (t.form_success, format!("Up to date.{last}")),
+        State::Downloading { version, received, total } => {
+            let so_far = amount(*received, *total).map(|a| format!(": {a}")).unwrap_or_default();
+            (t.accent, format!("Downloading {version}{so_far}."))
+        }
         State::Ready(version) => (t.accent, format!("{version} is ready.")),
         State::Offered(version) => (t.accent, format!("{version} is available.")),
         State::Failed(why) => (t.form_dim, format!("Could not check: {}.{last}", why.trim_end_matches('.'))),
     };
     let act = line(ui, colour, &text, |ui| match view.state {
         State::Ready(_) => main_button(ui, "Restart to Update", true).clicked().then_some(Act::Restart),
-        State::Checking => None,
+        State::Checking | State::Downloading { .. } => None,
         _ => button(ui, "Check Now").clicked().then_some(Act::Check),
     });
     match &view.state {
+        State::Downloading { .. } => note(ui, "You can keep working. It installs when you quit."),
         State::Ready(_) => note(ui, "It installs when you quit. You are asked about unsaved work first."),
         State::Offered(_) if system => {
             note(ui, "Your system's software updater installs it with your other updates, or run:");

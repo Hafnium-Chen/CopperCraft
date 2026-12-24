@@ -708,20 +708,6 @@ impl Shell {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
     }
 
-    /// Help > Check for Updates: Sparkle's window in the installed macOS app (nothing in a development
-    /// build), a message on Windows. Linux installs updates itself.
-    fn check_for_updates(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            coppercraft_update::check();
-            self.messages.push("checking for updates (the installed app shows the result)".into());
-        }
-        #[cfg(target_os = "windows")]
-        self.ask_for_updates();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        self.messages.push("the system's software updater installs new versions of CopperCraft with its other updates".into());
-    }
-
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
@@ -1498,8 +1484,10 @@ impl eframe::App for Shell {
         self.annotation_dialog(&ctx);
         self.back_annotate_dialog(&ctx);
         self.param_manager_dialog(&ctx);
+        let mut work = ui.available_rect_before_wrap();
         if self.home_page(ui) {
             self.windows_show(&ctx);
+            self.update_card(&ctx, work);
             self.finish_key_save(&ctx);
             return;
         }
@@ -1511,6 +1499,7 @@ impl eframe::App for Shell {
             self.layer_strip(ui, i);
         }
         self.docks(ui, |this, ui, documents, over_panel| {
+            work = documents;
             ui.scope_builder(egui::UiBuilder::new().max_rect(documents), |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                     if none {
@@ -1566,6 +1555,7 @@ impl eframe::App for Shell {
         self.project_options_window(&ctx);
         self.sheet_marks_poll();
         self.windows_show(&ctx);
+        self.update_card(&ctx, docking::bar_area(work));
         self.finish_key_save(&ctx);
     }
 }

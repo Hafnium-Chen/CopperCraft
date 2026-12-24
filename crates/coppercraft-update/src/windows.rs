@@ -24,6 +24,8 @@ use crate::{Channel, feed};
 const KEY: Option<&str> = option_env!("COPPERCRAFT_UPDATE_KEY");
 const FEED_LIMIT: usize = 1 << 20;
 const INSTALLER_LIMIT: usize = 1 << 30;
+/// How often a download tells how far it is.
+const STEP: usize = 256 * 1024;
 
 /// Whether the installer put this copy here, so that it can also replace it.
 pub fn installed() -> bool {
@@ -41,17 +43,18 @@ pub struct Installer {
 }
 
 /// The newest build on this channel, downloaded and checked, if it is newer than this copy.
-/// Takes as long as the download; `stop` is asked now and then whether anybody still waits.
-pub fn fetch(channel: Channel, stop: &dyn Fn() -> bool) -> Result<Option<Installer>, String> {
+/// Takes as long as the download, and tells `news` its version, the bytes so far and all of them.
+/// `stop` is asked now and then whether anybody still waits.
+pub fn fetch(channel: Channel, stop: &dyn Fn() -> bool, news: &dyn Fn(&str, usize, usize)) -> Result<Option<Installer>, String> {
     let (key, ours) = KEY.zip(crate::build()).ok_or("this copy was not built to update itself")?;
-    let Some(package) = feed::newer(&get(channel.feed(), FEED_LIMIT, stop)?, key, "windows", ours)? else { return Ok(None) };
+    let Some(package) = feed::newer(&get(channel.feed(), FEED_LIMIT, stop, &|_| {})?, key, "windows", ours)? else { return Ok(None) };
     if package.length > INSTALLER_LIMIT {
         return Err(format!("the update {} is too large", package.title));
     }
     let folder = private_folder().map_err(|e| format!("could not make a folder for the update: {e}"))?;
     let path = folder.join(format!("CopperCraft-{}-Setup.exe", package.number()));
     if !std::fs::read(&path).is_ok_and(|data| package.is_genuine(&data, key)) {
-        let data = get(&package.url, package.length, stop)?;
+        let data = get(&package.url, package.length, stop, &|got| news(package.version(), got, package.length))?;
         if !package.is_genuine(&data, key) {
             return Err(format!("the download of {} is not signed by CopperCraft, so it was not installed", package.title));
         }
@@ -65,8 +68,8 @@ pub fn fetch(channel: Channel, stop: &dyn Fn() -> bool) -> Result<Option<Install
 }
 
 impl Installer {
-    pub fn title(&self) -> &str {
-        &self.package.title
+    pub fn version(&self) -> &str {
+        self.package.version()
     }
 
     /// Start it in place of this copy, without questions; `reopen` opens CopperCraft when it is done.
@@ -193,8 +196,9 @@ impl Handle {
 }
 
 /// The file at an https address, of at most `limit` bytes. Never over plain HTTP, never from a cache
-/// (CI lets one keep the feed for six hours), and without any name, password or cookie.
-fn get(url: &str, limit: usize, stop: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
+/// (CI lets one keep the feed for six hours), and without any name, password or cookie. `news` gets
+/// the bytes so far, at the start and every [`STEP`].
+fn get(url: &str, limit: usize, stop: &dyn Fn() -> bool, news: &dyn Fn(usize)) -> Result<Vec<u8>, String> {
     let (host, path) = url.strip_prefix("https://").and_then(|u| u.split_once('/')).ok_or("updates only come over https")?;
     let (agent, host, path, verb) = (wide(concat!("CopperCraft/", env!("CARGO_PKG_VERSION"))), wide(host), wide(format!("/{path}")), wide("GET"));
     let headers = wide("Cache-Control: no-cache\r\n");
@@ -223,6 +227,7 @@ fn get(url: &str, limit: usize, stop: &dyn Fn() -> bool) -> Result<Vec<u8>, Stri
             return Err(format!("the server answered {status}"));
         }
         let (mut data, mut part) = (Vec::new(), vec![0u8; 1 << 16]);
+        news(0);
         loop {
             let mut read = 0;
             if WinHttpReadData(request.0, part.as_mut_ptr().cast(), part.len() as u32, &mut read) == 0 {
@@ -231,7 +236,11 @@ fn get(url: &str, limit: usize, stop: &dyn Fn() -> bool) -> Result<Vec<u8>, Stri
             if read == 0 {
                 return Ok(data);
             }
+            let before = data.len();
             data.extend_from_slice(&part[..read as usize]);
+            if before / STEP != data.len() / STEP {
+                news(data.len());
+            }
             if data.len() > limit {
                 return Err("the server sent more than expected".into());
             }

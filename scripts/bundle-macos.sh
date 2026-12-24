@@ -213,7 +213,8 @@ if [ -n "$channel" ]; then
   plutil -insert SUSignedFeedFailureExpirationInterval -integer 0 "$plist"
   plutil -insert SUScheduledCheckInterval -integer 3600 "$plist"
   plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
-  plutil -insert SUAutomaticallyUpdate -bool YES "$plist"
+  # CopperCraft starts the download itself, as Sparkle's own would not tell how far it is.
+  plutil -insert SUAllowsAutomaticUpdates -bool NO "$plist"
 fi
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
