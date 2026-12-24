@@ -368,4 +368,117 @@ mod tests {
         let mut none = crate::session();
         assert_eq!(changes(&mut none)["state"], "none");
     }
+
+    /// Each kind of edit on its own counts as a change here: it is named, the plain load asks, and
+    /// `keep` keeps it. Some have no line in a comparison of two designs.
+    #[test]
+    fn no_edit_is_lost_without_a_word() {
+        let edits = [
+            ("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": "50R"})),
+            ("pcb.stackup", json!({"board": 0, "finish": "ENIG", "mask": "black"})),
+            ("pcb.board.options", json!({"board": 0, "origin": ["5mm", "5mm"]})),
+            ("pcb.place.drill_table", json!({"board": 0, "at": ["40mm", "30mm"]})),
+            ("sch.guide.add", json!({"sheet": 0, "axis": "x", "at": "1000mil"})),
+            ("pcb.diff_pair.set", json!({"board": 0, "name": "D", "positive": "NetR1_1", "negative": "NetR1_2"})),
+            ("sch.harness.type", json!({"name": "SPI", "signals": ["SCK", "MOSI"]})),
+            ("sch.sheet.set", json!({"sheet": 0, "size": "A3"})),
+        ];
+        let b = Bench::new("words");
+        let mut open: Vec<(Session, &str)> = vec![];
+        for (id, v) in edits {
+            let mut s = b.open();
+            s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
+            open.push((s, id));
+        }
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let mut lost = vec![];
+        for (mut s, id) in open {
+            let mine = s.project.clone();
+            let r = changes(&mut s);
+            if r["here"].as_array().is_none_or(Vec::is_empty) || s.run("project.reload_altium", json!({})).is_ok() {
+                lost.push(id);
+                continue;
+            }
+            let r = s.run("project.reload_altium", json!({"keep": true})).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!(!r["kept"].as_array().unwrap().is_empty() && r["dropped"] == json!([]), "{id}: {r}");
+            let (p, q) = (&s.project, &mine);
+            let (x, y) = (&p.boards[0], &q.boards[0]);
+            let same = (&x.impedance, &x.fab, &x.options, &x.tables, &x.pairs) == (&y.impedance, &y.fab, &y.options, &y.tables, &y.pairs) && (&p.sheets[0].guides, p.sheets[0].size, &p.harness_types) == (&q.sheets[0].guides, q.sheets[0].size, &q.harness_types);
+            assert!(same && at(&s, "R2") == (25, 10), "{id}");
+        }
+        assert_eq!(lost, [""; 0]);
+    }
+
+    /// The way between the two programs: what is made here goes to Altium and comes back. It is one
+    /// object, not two.
+    #[test]
+    fn what_came_back_from_altium_is_not_doubled() {
+        let b = Bench::new("loop");
+        let mut s = b.open();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["4000mil", "1000mil"], "designator": "R4"})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "2000mil"], ["1500mil", "2000mil"]]})).unwrap();
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1200mil", "2000mil"], "text": "SDA"})).unwrap();
+        s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "net": "GND"})).unwrap();
+        s.run("sch.place.text", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "text": "Power input"})).unwrap();
+        s.run("sch.place.drawing_tools.note", json!({"sheet": 0, "a": ["1000mil", "5000mil"], "b": ["3000mil", "4000mil"], "text": "Check"})).unwrap();
+        s.run("sch.place.drawing_tools.rectangle", json!({"sheet": 0, "a": ["4000mil", "3000mil"], "b": ["5000mil", "4000mil"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        // Off Altium's grid of 2.54 nm, which moves each of them a little.
+        place(&mut s, "R4", "40.123456mm", "10.000001mm");
+        place(&mut s, "R1", "10.123457mm", "20mm");
+        for (id, v) in [
+            ("pcb.place.via", json!({"board": 0, "at": ["50.123456mm", "30.000001mm"], "diameter": "0.6mm", "hole": "0.3mm"})),
+            ("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["40.1234mm", "20mm"], ["45.0001mm", "20mm"]], "width": "0.2001mm", "net": "GND"})),
+            ("pcb.place.arc", json!({"board": 0, "layer": "top_silk", "centre": ["30.1234mm", "20mm"], "radius": "2mm", "start": 0, "end": 180, "width": "0.2mm"})),
+            ("pcb.place.pad", json!({"board": 0, "at": ["20.1234mm", "20mm"], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "shape": "round", "name": "TP1"})),
+            ("pcb.place.fill", json!({"board": 0, "layer": "top", "a": ["5.1234mm", "25mm"], "b": ["8mm", "28mm"]})),
+            ("pcb.place.region", json!({"board": 0, "kind": "copper", "layer": "top", "points": [["50.1234mm", "5mm"], ["55mm", "5mm"], ["55mm", "9mm"]]})),
+            ("pcb.place.text", json!({"board": 0, "at": ["2.1234mm", "2mm"], "text": "REV A", "layer": "top_silk", "height": "1mm"})),
+            ("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "bottom", "points": [["1.1234mm", "1mm"], ["59mm", "1mm"], ["59mm", "39mm"], ["1mm", "39mm"]]})),
+        ] {
+            s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+        let count = |s: &Session| {
+            let mut n = std::collections::BTreeMap::new();
+            let (b, p) = (&s.project.boards[0], &s.project.sheets[0]);
+            for k in b.items.iter().map(|i| coppercraft_vcs::pcb_object(&i.kind)) { *n.entry(k).or_insert(0) += 1; }
+            for k in p.items.iter().map(|i| coppercraft_vcs::sch_object(&i.kind)) { *n.entry(k).or_insert(0) += 1; }
+            n.insert("parts on the board", b.components.len());
+            n
+        };
+        let was = count(&s);
+        let out = b.root.join("out");
+        s.run("export.altium", json!({"dir": out})).unwrap();
+        for f in std::fs::read_dir(&out).unwrap().flatten() {
+            std::fs::copy(f.path(), b.prj.with_file_name(f.file_name())).unwrap();
+        }
+        // More work in Altium on top of it, and more here.
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        place(&mut s, "R3", "35mm", "10mm");
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], &r["both"]), (&json!(true), &json!([])), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!(count(&s), was);
+        assert_eq!((vias(&s), at(&s, "R1"), at(&s, "R2"), at(&s, "R3"), at(&s, "R4")), (5, (10, 20), (25, 10), (35, 10), (40, 10)));
+        assert_eq!(changes(&mut s)["state"], "same");
+        // Every part on the board still has its part on the sheet.
+        let r = s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        assert_eq!(count(&s), was, "{r}");
+    }
+
+    /// A new part of one name on both sides is one object when it is the same part, and is refused
+    /// by name when it is not.
+    #[test]
+    fn a_new_part_on_both_sides_that_differs_is_refused_by_name() {
+        let b = Bench::new("twins");
+        let mut s = b.open();
+        let add = |s: &mut Session, part: &str| s.run("pcb.place.footprint", json!({"board": 0, "part": part, "at": ["40mm", "10mm"], "designator": "R9"})).unwrap();
+        add(&mut s, "RES-0603");
+        b.in_altium(|s| { add(s, "CAP-0805"); });
+        let r = changes(&mut s);
+        let both = r["both"].as_array().unwrap();
+        assert!(r["can_keep"] == false && both.len() == 1 && both[0].as_str().unwrap().contains("R9"), "{r}");
+        let e = s.run("project.reload_altium", json!({"keep": true})).unwrap_err().to_string();
+        assert!(e.contains("R9"), "{e}");
+    }
 }
