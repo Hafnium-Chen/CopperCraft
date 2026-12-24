@@ -96,11 +96,14 @@ A project imported by an older version keeps the pin's own name: import it again
    are replaced, your own scoped rules are kept. design.check then reports `fab` against the rules in force: "meets the
    JLCPCB 2-layer rules (...)" or a list of what fails, including silk
    lines and text too thin or small to print. Change a rule by name, or add a scoped one that wins over the default:
-   `rules.set {"name": "Width", "values": {"MAXLIMIT": "1mm"}}`,
+   `rules.set {"name": "Width", "values": {"MAXLIMIT": "1mm"}}` (for every layer: a width the rule had for one layer
+   alone, such as TOPLAYER_MAXWIDTH, is replaced too, and `warnings` names it),
    `rules.set {"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}`.
    Give every length a unit (`"0.3mm"`, `"12mil"`; a bare JSON number is nanometres). A new rule must be given its
    limit (Clearance `GAP`, Width `MINLIMIT` or `MAXLIMIT`), and a key the kind does not have is refused with the
-   list of those it has.
+   list of those it has. A Width rule's `MINLIMIT`, `PREFEREDWIDTH` and `MAXLIMIT` are for every layer; give
+   `TOPLAYER_MINWIDTH` (`_PREFWIDTH`, `_MAXWIDTH`; also `BOTTOMLAYER`, `MIDLAYER1`) after or with them for one layer.
+   A differential pair's track widths are checked by its DiffPairsRouting rule, not by a Width rule.
    `rules.import` / `rules.export` read and write Altium `.RUL` and native `.ccrules` files. DRC messages name
    the rule that failed, e.g. `Clearance (Power) 0.3mm: ...`. Pours keep the same gaps: to hold a ground pour off
    controlled impedance traces, run `rules.set {"name": "PourOffPairs", "kind": "Clearance", "scope1": "InPolygon", "scope2": "InAnyDifferentialPair and (IsTrack or IsArc)", "values": {"GAP": "0.5mm"}}`
@@ -353,8 +356,13 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours (in the app a click on "Pours out of date: N" in the status bar runs it); `shelve_selected` / `shelve_all_polygons` put pours aside
    (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back, refilled and selected.
    `pcb.pour.list {"board": 0}` gives the pours in pour order with `id`, `net`, `layer` and `state` ("poured", "out of date", "empty",
-   "shelved"); where pours overlap the earlier one takes the copper, so `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour once,
-   first poured first) changes who wins and repours. `pcb.pour.repour {"board": 0, "ids": [..]}` repours just those.
+   "shelved"); where pours overlap the earlier one takes the copper. A new pour goes first, or just below the pours it is drawn round;
+   `"order": 0` in `pcb.pour.add` names its place, the lowest pouring first, and the pours from there on move down.
+   `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour once, first poured first) changes who wins, and
+   `pcb.pour.smallest_first {"board": 0}` puts the small pours of each layer before the big ones round them. A pour with `blocked_by` can never
+   fill, because the pours of other nets listed there cover all of it: `pcb.pour.unblock {"board": 0, "id": 50}` moves it above them.
+   None of these repours anything, and nor does `pcb.pour.add` beyond the new pour: `stale_pours` in the answer lists the pours to repour, so
+   finish with `pcb.pour.repour {"board": 0}` before you check or export. `pcb.pour.repour {"board": 0, "ids": [..]}` repours just those.
    **Arcs, slots, frames, rooms (optional).** `pcb.place.arc.arc_edge {"start": [..], "end": [..], "layer": "top_silk"}` is a quarter arc through two points
    (`"flip": true` for the other side); `pcb.place.arc.arc_any_angle {"centre", "start", "end"}` and `pcb.place.arc.full_circle {"centre", "radius"}`;
    `pcb.place.keepout.arc` / `pcb.place.keepout.full_circle` make keepout bands; `pcb.place.slot {"at", "length", "width", "plated"}` is a routed slot;
@@ -406,7 +414,7 @@ A project imported by an older version keeps the pin's own name: import it again
     openings thinner than MinimumSolderMaskSliver, starter 0.05 mm), `hole_to_hole` (drills closer than
     HoleToHoleClearance edge to edge), `net_antenna` (a track end that reaches nothing on its net: route it on or
     `edit.delete` the stub), `height` (a part's tallest 3D body outside its Height rule), `unpoured_polygon`
-    (a pour never poured, out of date or shelved: `pcb.pour.repour`; a polygon whose outline encloses nothing is not reported, `pcb.pour.list` has it as `empty`), `net_length` (a routed net's length outside its Length rule's MINLIMIT or MAXLIMIT), `via_under_smd` (a via inside an SMD pad, only under a ViasUnderSMD rule with ALLOWED false), `via_count` (a net with more vias than its MaximumViaCount LIMIT), `smd_to_corner` (a track turning too soon after an SMD pad; SMDToCorner DISTANCE), `smd_neck_down` (a track wider than SMDNeckDown PERCENT of its pad), `polygon_connect` (a pad or via on a pour's net joined to it by fewer thermal spokes than the pour's relief asks, default 4 of 10 mil; clear room round it or change the pour's connect style; a hole on an internal plane is held to its PlaneConnect rule and reported when less than half its spokes are left), `room` (a part its RoomDefinition rule's scope names that is not wholly inside the room, is on the other side of the board from it, or overlaps a room that keeps its parts outside: move the part with `pcb.component.place` or change the room), `unchecked_scope` (a warning, not an error: a rule whose scope names a component class the board does not have, such as a room placed without `parts`, so it checks no part: make the class with `pcb.component_class.set`, or give the rule another scope with `rules.set`), `permitted_layer` (a part on a side its PermittedLayers rule bans), `parallel_segment` (tracks on different nets side by side closer than a ParallelSegment rule allows), `unconnected_pin` (only under an UnConnectedPin rule: a pad
+    (a pour never poured, out of date or shelved: `pcb.pour.repour`; a polygon whose outline encloses nothing is not reported, `pcb.pour.list` has it as `empty`), `pour_blocked` (a warning: a pour that can never fill, as pours of other nets above it cover all of it: `pcb.pour.unblock`, then repour), `net_length` (a routed net's length outside its Length rule's MINLIMIT or MAXLIMIT), `via_under_smd` (a via inside an SMD pad, only under a ViasUnderSMD rule with ALLOWED false), `via_count` (a net with more vias than its MaximumViaCount LIMIT), `smd_to_corner` (a track turning too soon after an SMD pad; SMDToCorner DISTANCE), `smd_neck_down` (a track wider than SMDNeckDown PERCENT of its pad), `polygon_connect` (a pad or via on a pour's net joined to it by fewer thermal spokes than the pour's relief asks, default 4 of 10 mil; clear room round it or change the pour's connect style; a hole on an internal plane is held to its PlaneConnect rule and reported when less than half its spokes are left), `room` (a part its RoomDefinition rule's scope names that is not wholly inside the room, is on the other side of the board from it, or overlaps a room that keeps its parts outside: move the part with `pcb.component.place` or change the room), `unchecked_scope` (a warning, not an error: a rule whose scope names a component class the board does not have, such as a room placed without `parts`, so it checks no part: make the class with `pcb.component_class.set`, or give the rule another scope with `rules.set`), `permitted_layer` (a part on a side its PermittedLayers rule bans), `parallel_segment` (tracks on different nets side by side closer than a ParallelSegment rule allows), `unconnected_pin` (only under an UnConnectedPin rule: a pad
     on a net that no track, via or pour reaches), `routing_layer` (a track on a layer its RoutingLayers rule turns off),
     `diff_pair` (a differential pair's track off the DiffPairsRouting width for its layer, its two nets closer than
     the minimum gap, or a net running apart from its partner for longer than the maximum uncoupled length: route it

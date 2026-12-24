@@ -282,10 +282,12 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
         if let Some(c) = &a.comment {
             r.set_comment(c);
         }
-        let mut replaced = false;
+        let (mut replaced, mut warnings) = (false, vec![]);
         let mut gap: Option<String> = None;
-        for (k, val) in &a.values {
-            let key = k.to_ascii_uppercase();
+        // The limits for every layer first, so a width given for one layer stays.
+        let mut values: Vec<(String, &Value)> = a.values.iter().map(|(k, val)| (k.to_ascii_uppercase(), val)).collect();
+        values.sort_by_key(|(key, _)| layer_width(key).is_some());
+        for (key, val) in values {
             check_key(r, &kind, &key)?;
             let text = value_text(&kind, &key, val)?;
             // GENERICCLEARANCE is Altium's second copy of GAP. Its table by object type wins over
@@ -303,12 +305,19 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
                 gap = Some(text);
                 continue;
             }
-            r.set(&key, text);
+            let lost: Vec<String> = r.set_everywhere(&key, &text).into_iter().filter(|(k, _)| !a.values.keys().any(|g| g.eq_ignore_ascii_case(k))).map(|(k, v)| format!("{k} {v}")).collect();
+            if !lost.is_empty() {
+                let more = if lost.len() > 3 { format!(" and {} more", lost.len() - 3) } else { String::new() };
+                warnings.push(format!("rule `{}` had other widths of its own for single layers ({}{more}). {key} now applies to every layer: edit.undo brings them back, or give them together with {key} to keep them", a.name, lost[..lost.len().min(3)].join(", ")));
+            }
         }
         let r = &b.rules[i];
         let mut out = json!({"created": created, "rule": rule_json(r)});
         if replaced && r.get("OBJECTCLEARANCES").is_none() {
-            out["warnings"] = json!([format!("rule `{}` had its own clearance for some pairs of object types (OBJECTCLEARANCES). GAP now applies to every pair, as in Altium: edit.undo brings them back, or give OBJECTCLEARANCES together with GAP to keep them", r.name())]);
+            warnings.push(format!("rule `{}` had its own clearance for some pairs of object types (OBJECTCLEARANCES). GAP now applies to every pair, as in Altium: edit.undo brings them back, or give OBJECTCLEARANCES together with GAP to keep them", r.name()));
+        }
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
         }
         Ok(out)
     });

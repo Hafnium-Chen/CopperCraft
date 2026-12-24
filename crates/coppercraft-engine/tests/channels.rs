@@ -766,6 +766,8 @@ fn classes_pairs_and_rules_follow_a_renamed_net() {
     copper(&mut s, "3V3", 10);
     s.run("pcb.class.set", json!({"name": "Power", "nets": ["3V3", "B"]})).unwrap();
     s.run("pcb.diff_pair.set", json!({"name": "PAIR", "positive": "3V3", "negative": "B"})).unwrap();
+    // A pair's widths are its pair rule's to check; without one, the Width rule has them.
+    s.run("rules.set", json!({"name": "DiffPairsRouting", "enabled": false})).unwrap();
     width_rule(&mut s, "Supply", "InNet('3V3')");
     width_rule(&mut s, "Loose", "not (innet( \"3v3\" ) or InNet('B')) and InNetClass('3V3')");
     let was = broken(&mut s, "Supply");
