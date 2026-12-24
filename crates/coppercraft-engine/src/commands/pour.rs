@@ -113,14 +113,23 @@ fn summary(b: &pcb::Board, id: Id) -> Value {
     let mut v = json!({"id": id.0, "name": p.name, "area_mm2": (area * 1000.0).round() / 1000.0 + 0.0, "islands": p.fill.len()});
     if p.fill.is_empty() {
         v["warning"] = json!(empty_reason(b, id, p));
+    } else if area * 1e13 < coppercraft_model::geom::ring_area(&p.outline).abs() && let Some(why) = blocked_reason(b, id, p) {
+        // Only dots over the pads and vias of its own net.
+        v["warning"] = json!(why);
     }
     v
 }
 
+/// Why pour `id` can never fill where it is in the pour order, if it cannot.
+fn blocked_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> Option<String> {
+    let x = coppercraft_pour::blocked(b).into_iter().find(|x| x.id == id)?;
+    Some(format!("pour {} will never pour: {} above it in the pour order covers all of it. Move it up with pcb.pour.unblock, then repour", p.name, super::pour_manage::labels(b, &x.by)))
+}
+
 /// Why pour `id` came out empty: islands all removed for want of copper on its net, or no room at all.
 fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> String {
-    if let Some(x) = coppercraft_pour::blocked(b).into_iter().find(|x| x.id == id) {
-        return format!("pour {} will never pour: {} above it in the pour order covers all of it. Move it up with pcb.pour.unblock, then repour", p.name, super::pour_manage::labels(b, &x.by));
+    if let Some(why) = blocked_reason(b, id, p) {
+        return why;
     }
     let net = p.net.and_then(|n| b.nets.get(n.0 as usize)).map(|n| n.name.as_str());
     if let (Some(net), true) = (net, p.remove_islands) {

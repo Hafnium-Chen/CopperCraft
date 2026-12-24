@@ -59,11 +59,17 @@ fn areas(board: &Board) -> Vec<Area<'_>> {
 pub fn blocked(board: &Board) -> Vec<Blocked> {
     let layers = Copper::of(board);
     let all = areas(board);
+    let copper = std::cell::OnceCell::new();
+    let copper = || copper.get_or_init(|| flat::flatten(board, Settings::from_board(board).tolerance.max(100))).as_slice();
     all.iter().enumerate().filter(|(_, a)| !matches!(layers.0[a.layer], Layer::Plane(_)) && !a.shape.is_empty()).filter_map(|(i, a)| {
         // One poured and still empty takes no copper from anyone.
         let above: Vec<&Area> = all[..i].iter().filter(|b| b.layer == a.layer && b.bounds.meets(&a.bounds) && !(b.pour.poured != 0 && b.pour.fill.is_empty())).collect();
+        // A corner none of them reaches says no at once, before any cutting.
+        if !a.pour.outline.iter().all(|q| above.iter().any(|b| coppercraft_model::outline::near(&b.pour.outline, *q, 20_000))) {
+            return None;
+        }
         let by = covering(a, &above)?;
-        (!in_a_gap(a, &by)).then(|| Blocked { id: a.id, by: by.iter().map(|b| b.id).collect() })
+        (!in_a_gap(board, a, &by, copper)).then(|| Blocked { id: a.id, by: by.iter().map(|b| b.id).collect() })
     }).collect()
 }
 
@@ -89,15 +95,28 @@ fn covering<'a>(a: &Area, above: &[&'a Area<'a>]) -> Option<Vec<&'a Area<'a>>> {
 }
 
 /// Whether `a` has copper that shares nothing with that of `by`, as in a gap one leaves round an
-/// island of its own.
-fn in_a_gap(a: &Area, by: &[&Area]) -> bool {
+/// island of its own. What it has over a pad, via or track of its own net is not that: a covered
+/// pour keeps such a dot in the clearance round each.
+fn in_a_gap<'c>(board: &Board, a: &Area, by: &[&Area], copper: impl Fn() -> &'c [flat::Cu]) -> bool {
     if a.pour.fill.is_empty() || by.iter().any(|b| b.pour.fill.is_empty()) {
         return false;
     }
     let shape = |g: &Polygon| -> Vec<Contour> { geo::polygon(&std::iter::once(g.outline.clone()).chain(g.holes.iter().cloned()).collect::<Vec<_>>()) };
     let near = |g: &&Polygon| geo::bounds(geo::polygon(std::slice::from_ref(&g.outline)).iter().flatten()).meets(&a.bounds);
     let theirs = geo::Pieces::new(by.iter().flat_map(|b| b.pour.fill.iter().filter(near).flat_map(shape)).collect());
-    !a.pour.fill.iter().any(|g| theirs.overlap(&shape(g)))
+    let free: Vec<Contour> = a.pour.fill.iter().map(shape).filter(|g| !theirs.overlap(g)).flatten().collect();
+    if free.is_empty() {
+        return false;
+    }
+    let s = Settings::from_board(board);
+    let mut own = vec![];
+    for c in copper().iter().filter(|c| c.layer == a.layer && c.net == a.net && matches!(c.role, Role::Copper | Role::Pad | Role::Via)) {
+        if !c.item.is_some_and(|i| matches!(board.items[i].kind, Kind::Pour(_))) {
+            // A rim narrower than the least width of a pour is no pour either.
+            c.geo.grown(s.min_width as f64, s.tolerance.max(100) as f64, &mut own);
+        }
+    }
+    !nothing(&op(&geo::union(&free), &geo::union(&own), OverlayRule::Difference))
 }
 
 /// Put the new pour `id` in the order: above every other pour, or, when it encloses pours of

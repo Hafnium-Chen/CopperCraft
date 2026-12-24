@@ -968,6 +968,9 @@ impl Shell {
             for sel in selection {
                 view::board_selected(p, xf, index, project, sel, stroke, 40);
             }
+            if let Some(b) = project.boards.get(index).filter(|_| !selection.is_empty()) {
+                self.blocked.say_again(p, xf, b, &self.layers);
+            }
             if let Some((sel, stroke)) = self.hot_pick(hover, tol, stroke.color).filter(|(s, _)| !selection.contains(s)) {
                 view::board_selected(p, xf, index, project, &sel, stroke, 15);
             }

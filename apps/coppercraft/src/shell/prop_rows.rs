@@ -145,10 +145,11 @@ pub fn warning(ui: &mut Ui, colour: Color32, head: &str, text: &str, fixes: impl
         });
         ui.horizontal_wrapped(fixes);
     });
-    let band = Rect::from_x_y_ranges(ui.max_rect().x_range().expand(PAD), top..=ui.cursor().top());
-    ui.painter().set(under, egui::Shape::rect_filled(band, 0.0, colour.gamma_multiply(0.14)));
-    let bar = band.with_max_x(ui.max_rect().left() - PAD + 4.0);
-    ui.painter().with_clip_rect(ui.clip_rect()).rect_filled(bar, 0.0, colour);
+    // The panel shows less than all of the padding.
+    let across = ui.max_rect().x_range().expand(PAD).intersection(ui.clip_rect().x_range());
+    let band = Rect::from_x_y_ranges(across, top..=ui.cursor().top());
+    ui.painter().set(under, egui::Shape::rect_filled(band, 0.0, colour.gamma_multiply(0.08)));
+    ui.painter().rect_filled(band.with_max_x(across.min + 4.0), 0.0, colour);
 }
 
 /// A button filled with `fill`. True when it was clicked.

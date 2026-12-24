@@ -335,6 +335,23 @@ mod tests {
         assert!(e.contains("no pour above Polygon 2 covers all of it"), "{e}");
     }
 
+    /// It keeps a dot of copper over each via and pad of its own net, which is not pouring.
+    #[test]
+    fn a_covered_pour_with_vias_of_its_own_net_is_blocked_after_a_repour() {
+        let mut s = bare();
+        for (at, net) in [(["5mm", "5mm"], "GND"), (["22mm", "14mm"], "VCC"), (["27mm", "17mm"], "VCC")] {
+            s.run("pcb.place.via", json!({"board": 0, "at": at, "diameter": "0.8mm", "hole": "0.4mm", "net": net})).unwrap();
+        }
+        let g = pour(&mut s, "GND", "top", [2, 1], 38, 28);
+        let v = pour(&mut s, "VCC", "top", [20, 10], 10, 10);
+        s.run("pcb.pour.reorder", json!({"board": 0, "ids": [g, v]})).unwrap();
+        let r = s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        assert!(r["pours"][1]["warning"].as_str().is_some_and(|w| w.contains("will never pour: GND above it")), "{r}");
+        assert_eq!(list(&mut s)[1]["blocked_by"], json!([g]));
+        s.run("pcb.pour.unblock", json!({"board": 0, "id": v})).unwrap();
+        all_fill(&mut s);
+    }
+
     #[test]
     fn two_pours_can_block_one_between_them_and_a_gap_in_one_does_not() {
         let mut s = bare();

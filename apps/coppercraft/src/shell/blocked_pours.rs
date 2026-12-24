@@ -66,6 +66,19 @@ impl BlockedPours {
         }
         new
     }
+
+    /// The words of [`draw`] once more, over the tint of what is selected on board `b`.
+    pub fn say_again(&self, p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[Layer]) {
+        for m in self.0.iter().filter(|x| x.0.id == b.id).flat_map(|x| x.1.iter()).filter(|m| m.shows(layers)) {
+            say(p, m, Rect::from_points(&m.outline.iter().map(|q| xf.p(*q)).collect::<Vec<_>>()));
+        }
+    }
+}
+
+impl Mark {
+    fn shows(&self, layers: &[Layer]) -> bool {
+        layers.iter().any(|l| l.id == self.layer && l.visible)
+    }
 }
 
 fn marks(b: &pcb::Board) -> Vec<Mark> {
@@ -77,7 +90,7 @@ fn marks(b: &pcb::Board) -> Vec<Mark> {
 
 /// Stripe each pour of `marks` whose layer shows, and say why where the words fit in it.
 pub fn draw(p: &egui::Painter, xf: &Xf, marks: &[Mark], layers: &[Layer]) {
-    for m in marks.iter().filter(|m| layers.iter().any(|l| l.id == m.layer && l.visible)) {
+    for m in marks.iter().filter(|m| m.shows(layers)) {
         let mut ring: Vec<Pos2> = m.outline.iter().map(|q| xf.p(*q)).collect();
         let Some(&first) = ring.first() else { continue };
         let bounds = Rect::from_points(&ring);
@@ -151,7 +164,7 @@ impl Shell {
             if rows::filled(ui, "Fix This", "Pour it before the pours that cover it. Nothing is repoured until you ask", AMBER, BOX) {
                 self.engine_start("pcb.pour.unblock", json!({"board": w.board, "id": w.id}));
             }
-            if rows::button(ui, "Pour Manager", 14.0).on_hover_text("Tools > Polygon Pours > Polygon Manager: every pour in its order").clicked() {
+            if rows::button_in(ui, "Pour Manager", 14.0, 32.0).on_hover_text("Tools > Polygon Pours > Polygon Manager: every pour in its order").clicked() {
                 self.areas.manager = true;
             }
         });
