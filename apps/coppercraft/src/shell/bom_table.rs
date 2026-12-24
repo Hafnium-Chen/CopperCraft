@@ -43,7 +43,6 @@ pub struct Line {
 pub struct Problem {
     pub kind: String,
     pub error: bool,
-    pub title: String,
     pub parts: Vec<String>,
     pub details: Vec<String>,
 }
@@ -83,7 +82,6 @@ impl Bill {
         let problems = v["problems"].as_array().into_iter().flatten().map(|p| Problem {
             kind: p["kind"].as_str().unwrap_or_default().into(),
             error: p["severity"] == "error",
-            title: p["title"].as_str().unwrap_or_default().into(),
             parts: words(&p["parts"]),
             details: words(&p["details"]),
         }).collect();
@@ -277,7 +275,7 @@ impl Table {
                     }
                     let color = if l.status == Status::NotFitted { t.text_dim } else if c.missing(l) { t.warning } else { t.text };
                     let bold = matches!(c, Col::Cell(n, _) if l.changed.contains(n));
-                    self.cell(ui, cell, &c.text(l), c, color, bold, &font);
+                    self.cell(ui, cell, &c.text(l), c, (color, bold), &font);
                     x += w;
                 }
                 ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, t.file_border));
@@ -288,14 +286,14 @@ impl Table {
             ui.painter().hline(bar.x_range(), bar.bottom(), Stroke::new(1.0, t.file_border));
             let mut x = all.left();
             for (c, w) in cols.iter().zip(&self.widths) {
-                self.cell(ui, Rect::from_min_size(pos2(x, top), vec2(*w, head)), c.title(), c, t.text_dim, false, &font);
+                self.cell(ui, Rect::from_min_size(pos2(x, top), vec2(*w, head)), c.title(), c, (t.text_dim, false), &font);
                 x += w;
             }
         });
         clicked
     }
 
-    fn cell(&self, ui: &Ui, r: Rect, text: &str, col: &Col, color: Color32, bold: bool, font: &egui::FontId) {
+    fn cell(&self, ui: &Ui, r: Rect, text: &str, col: &Col, (color, bold): (Color32, bool), font: &egui::FontId) {
         if text.is_empty() {
             return;
         }
