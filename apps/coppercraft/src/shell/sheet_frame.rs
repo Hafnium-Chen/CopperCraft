@@ -36,7 +36,7 @@ pub(super) fn paint(p: &Painter, xf: &Xf, project: &Project, sheet: usize) {
                 let side = |a: f64, lo, hi| if a < 0.25 { lo } else if a > 0.75 { hi } else { egui::Align::Center };
                 let anchor = egui::Align2([side(anchor.0, egui::Align::Min, egui::Align::Max), side(anchor.1, egui::Align::Max, egui::Align::Min)]);
                 let face = coppercraft_model::pcb::TextFont::TrueType { family: "Inter".into(), bold, italic: false };
-                crate::view::text_in(p, xf, &face, at, &text, inter::cell(height), anchor, 0.0, rgb(c));
+                crate::view::text_on(p, xf, &face, at, &text, inter::cell(height), anchor, 0.0, rgb(c));
             }
             Prim::Text { text, at, height, anchor, bold, rgb: c, fit, .. } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
             Prim::Logo { min, max, fallback, art } => {

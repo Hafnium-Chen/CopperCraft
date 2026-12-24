@@ -4,9 +4,11 @@
 mod par;
 mod pick;
 mod thumb;
+mod words;
 
 pub use pick::{BoardPickCache, Look, Under, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
+pub use words::label_box;
 
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
@@ -381,7 +383,7 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
         return;
     }
     let galley = laid_out(p, s, px, color);
-    let pos = anchor.anchor_size(xf.p(at), galley.size()).min;
+    let pos = anchor.anchor_size(xf.p(at) - vec2(0.0, words::rise(anchor) * px), galley.size()).min;
     if angle.rem_euclid(360.0) == 0.0 {
         p.galley(pos, galley, color);
     } else {
@@ -406,9 +408,17 @@ fn letter(face: &coppercraft_gerber::ttf::Face, c: char, family: &str, bold: boo
 }
 
 /// [`text`] in `font`: a TrueType family fills its glyph outlines, `Stroke` is the schematic's
-/// default font. Outlines are tessellated once per text and placement and kept.
+/// default font. In both, text set by its bottom stands on the bottom of its line ([`sch::text_baseline`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
+    let lift = if font.is_stroke() || anchor.y() != egui::Align::Max { 0 } else { coppercraft_gerber::ttf::descent(font, size) };
+    text_on(p, xf, font, at + pt(0, lift).rotated(angle), s, size, anchor, angle, color);
+}
+
+/// [`text_in`] with a TrueType face set by its bottom standing on its baseline, as a sheet's frame places it.
+/// Outlines are tessellated once per text and placement and kept.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn text_on(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
     let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
         return text(p, xf, at, s, size, anchor, angle, color);
     };
@@ -463,12 +473,15 @@ fn name_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, 
     }
     l.text = text;
     let lines = if font.is_stroke() {
-        // The default font is egui's here, its capitals 0.15 of the height below the top of the line.
+        // The default font is egui's here, the bar 0.07 of the height below the top of the line.
         let h = l.size as f64;
         let size = |s: &str| laid_out(p, s, px, color).size() / px;
-        let top = (1.0 - l.anchor.1) * f64::from(size(&l.text).y) - 0.15;
+        let top = (1.0 - l.anchor.1) * f64::from(size(&l.text).y) - 0.15 + f64::from(words::rise(align(l.anchor)));
         look::overbars(&l, &bars, top * h, |s| f64::from(size(s).x) * h)
     } else {
+        if l.anchor.1 < 0.25 {
+            l.at = l.at + pt(0, coppercraft_gerber::ttf::descent(font, l.size)).rotated(l.angle);
+        }
         coppercraft_gerber::ttf::overbars(font, &l, &bars)
     };
     for line in lines {
@@ -563,9 +576,7 @@ pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
 /// A net label in colour `ink` (its own Color, when it has one).
 fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32) {
     let (angle, anchor) = l.readable();
-    // The stroke font's galley stands on its bottom, a TrueType face on its baseline.
-    let at = if l.font.is_stroke() { l.box_bottom() } else { l.baseline() };
-    name_in(p, xf, &l.font, sch::LabelPlace { text: l.text.clone(), at, anchor, size: l.height(), angle, flipped: false }, ink);
+    name_in(p, xf, &l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, ink);
 }
 
 /// The connection points to mark on the canvas: those of net labels that are selected (`ids`) or
@@ -894,8 +905,9 @@ fn underline(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame, line: &str, at: Poi
     if matches!(f.font, coppercraft_model::pcb::TextFont::TrueType { .. }) {
         return coppercraft_gerber::ttf::underline(f, line, at, ax).map(|q| xf.p(q));
     }
-    let size = laid_out(p, line, xf.len(f.size).max(1.0), Color32::PLACEHOLDER).size();
-    let r = align((ax, 1.0)).anchor_size(xf.p(at), size);
+    let (px, anchor) = (xf.len(f.size).max(1.0), align((ax, 1.0)));
+    let size = laid_out(p, line, px, Color32::PLACEHOLDER).size();
+    let r = anchor.anchor_size(xf.p(at) - vec2(0.0, words::rise(anchor) * px), size);
     [r.left_bottom(), r.right_bottom()]
 }
 
@@ -1117,15 +1129,9 @@ fn power_port_in(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort, ink: Color32) 
     }
     if pp.show_net {
         let h = pp.font.height();
-        // The stroke font's galley is its whole line: move it so the letters themselves stand
-        // where the look puts them, above a descent and below the room over the capitals.
-        let shift = match l.anchor.1 {
-            _ if !pp.font.face.is_stroke() => 0.0,
-            y if y < 0.25 => -sch::EM * sch::DESCENT,
-            y if y > 0.75 => 0.15,
-            _ => 0.0,
-        };
-        let at = l.label + pt(0, (h as f64 * shift).round() as Coord);
+        // In the stroke font the look places the baseline itself, so take back the descent.
+        let on_line = pp.font.face.is_stroke() && l.anchor.1 < 0.25;
+        let at = l.label - pt(0, if on_line { coppercraft_gerber::ttf::descent(&pp.font.face, h) } else { 0 });
         name_in(p, xf, &pp.font.face, sch::LabelPlace { text: pp.net.clone(), at, anchor: l.anchor, size: h, angle: 0.0, flipped: false }, ink);
     }
 }
@@ -2176,7 +2182,7 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
         sch::Kind::Component(c) => component_box(c),
         sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
         sch::Kind::HarnessConnector(c) => coppercraft_model::geom::Rect::new(c.at, c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)),
-        sch::Kind::NetLabel(l) => l.rect(),
+        sch::Kind::NetLabel(l) => words::net_label_box(l),
         sch::Kind::PowerPort(p) => {
             let tip = Point::polar(p.at, 5_080_000, p.angle);
             coppercraft_model::geom::Rect::new(p.at, tip).inflate(2_540_000)
@@ -2185,7 +2191,7 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
         sch::Kind::BusEntry { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
         sch::Kind::Port(p) => coppercraft_model::geom::Rect::new(p.at - coppercraft_model::geom::pt(0, p.height / 2), p.at + coppercraft_model::geom::pt(p.width, p.height / 2)),
         sch::Kind::SheetSymbol(s) => coppercraft_model::geom::Rect::new(s.at, s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)),
-        sch::Kind::Text(t) => at(t.at, 1_270_000),
+        sch::Kind::Text(t) => label_box(&t.font, &t.place()),
         sch::Kind::Shape(s) => s.bbox(),
         sch::Kind::TextFrame(f) => {
             let (lo, hi) = f.shown_box();
@@ -2330,7 +2336,7 @@ pub fn pick_sheet_entry(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<(u64
             let size = entry.font.height();
             let layout = sch::entry_look(symbol, entry, size);
             let body: Rect = layout.outline().iter().copied().collect();
-            let label = sch::label_rect(&sch::LabelPlace {
+            let label = label_box(&entry.font.face, &sch::LabelPlace {
                 text: sch::parse_overbar(&entry.name).0, at: layout.text_at, anchor: layout.anchor, size, angle: layout.angle, flipped: false,
             });
             if !body.inflate(tol).contains(q) && !label.inflate(tol).contains(q) {
@@ -2421,24 +2427,20 @@ pub fn anchors(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) 
 
 /// A part's designator or comment text under `q` on a sheet, as `D:U1` or `C:U1`, for dragging it on its own.
 pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> {
-    let hit = |l: &sch::LabelPlace| {
-        let r = sch::label_rect(l);
-        let t = tol as f64;
-        !l.text.is_empty() && (q.x as f64) >= r.min.x as f64 - t && (q.x as f64) <= r.max.x as f64 + t && (q.y as f64) >= r.min.y as f64 - t && (q.y as f64) <= r.max.y as f64 + t
-    };
+    let hit = |font: &pcb::TextFont, l: &sch::LabelPlace| !l.text.is_empty() && label_box(font, l).inflate(tol).contains(q);
     let room = sch::LabelRoom::new(sheet);
     sheet.items.iter().rev().find_map(|i| {
         let sch::Kind::Component(c) = &i.kind else { return None };
         let (d, v) = room.labels(c);
         // A unit of a multi-unit part is named `U1#2`, so its label moves alone.
         let name = if c.part_count > 1 { format!("{}#{}", c.designator, c.part) } else { c.designator.clone() };
-        if hit(&d) {
+        if hit(&part_text::get(c, part_text::DESIGNATOR_TEXT).font, &d) {
             Some(format!("D:{name}"))
-        } else if let Some(v) = v.filter(hit) {
+        } else if let Some(v) = v.filter(|v| hit(&part_text::get(c, part_text::COMMENT_TEXT).font, v)) {
             Some(format!("C:{name}")).filter(|_| !v.text.is_empty())
         } else {
             // A shown parameter: `P:<item id>|<parameter>`.
-            coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
+            coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(&pcb::TextFont::Stroke, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
         }
     })
 }
@@ -2656,7 +2658,7 @@ mod tests {
     }
 
     /// The shapes one frame of `draw` adds, flattened.
-    fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
+    pub(super) fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
         fn flat(s: Shape, out: &mut Vec<Shape>) {
             match s {
                 Shape::Vec(v) => v.into_iter().for_each(|s| flat(s, out)),
@@ -3508,7 +3510,8 @@ mod tests {
                 let [a, b] = underline(p, &xf, &frame, &frame.text, pt(0, 0), ax);
                 let top = xf.p(pt(0, 0));
                 assert!((b.x - a.x - words.x).abs() < 0.5 && (a.x - (top.x - ax as f32 * words.x)).abs() < 0.5, "as wide as the words at {ax}");
-                assert!(a.y == b.y && (a.y - top.y - words.y).abs() < 0.5, "under them, not through them");
+                let rise = words::rise(align((ax, 1.0))) * xf.len(frame.size);
+                assert!(a.y == b.y && (a.y - top.y - words.y + rise).abs() < 0.5, "under them, not through them");
             }
         });
         out.textures_delta.clear();

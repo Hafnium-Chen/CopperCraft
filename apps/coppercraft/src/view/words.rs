@@ -1,0 +1,102 @@
+//! Where the letters of sheet text really are on screen: the box they are clicked and marked by.
+
+use coppercraft_model::geom::{Coord, Rect};
+use coppercraft_model::pcb::TextFont;
+use coppercraft_model::sch::{self, LabelPlace};
+use egui::{Align, Align2};
+
+/// The letter widths of egui's default font (Ubuntu Light), which the canvas draws the default
+/// sheet font in, for ASCII 32..=126 in 1/1000 of the text's size. The PDF uses Arial's.
+const ADVANCE: [u16; 95] = [
+    228, 274, 392, 653, 564, 831, 648, 240, 310, 310, 472, 564, 246, 282, 246, 359, 564, 564, 564, 564, 564, 564, 564, 564, 564, 564, 246, 246, 564, 564, 564, 380, 940, 641, 630, 609, 702, 555, 520, 658, 692, 248, 487, 599, 502, 865, 709, 774, 592, 774, 618, 517, 548, 680, 624, 921, 608, 569, 560, 310, 359, 310, 564, 490, 376, 509, 583, 460, 583, 548, 376, 573, 569, 237, 237, 495, 255, 863, 569, 582, 583, 583, 374, 428, 387, 569, 480, 775, 499, 474, 455, 319, 262, 319, 564,
+];
+
+/// The room that font leaves above its capitals, and as much below its baseline, as a part of its size.
+const ROOM: f32 = 0.225;
+
+/// How far up the canvas moves a line of the default font set by `anchor`, as a part of its size, so
+/// that its letters stand where [`sch::text_baseline`] has them and not where egui's line box does.
+pub(super) fn rise(anchor: Align2) -> f32 {
+    match anchor.y() {
+        Align::Min => ROOM,
+        Align::Center => 0.0,
+        Align::Max => (sch::EM * sch::DESCENT) as f32 - ROOM,
+    }
+}
+
+/// The box the letters of `l` cover on the canvas, drawn in `font`.
+pub fn label_box(font: &TextFont, l: &LabelPlace) -> Rect {
+    let width = match font {
+        TextFont::TrueType { family, bold, italic } => coppercraft_gerber::ttf::advance_styled(&l.text, family, *bold, *italic, l.size),
+        _ => {
+            let part = |c: char| if (' '..='~').contains(&c) { ADVANCE[c as usize - 32] } else { 564 };
+            l.text.chars().map(|c| Coord::from(part(c))).sum::<Coord>() * l.size / 1000
+        }
+    };
+    sch::label_rect_wide(l, width)
+}
+
+/// The box of a net label's letters, down to its connection point.
+pub(super) fn net_label_box(l: &sch::Label) -> Rect {
+    let (angle, anchor) = l.readable();
+    let mut r = label_box(&l.font, &LabelPlace { text: sch::parse_overbar(&l.text).0, at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false });
+    r.add(l.at);
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::{Xf, align, text_in};
+    use coppercraft_model::geom::pt;
+    use egui::{Color32, Pos2, Shape};
+
+    /// The letters of the text shapes in `shapes`, as drawn: the box round their ink, turned with them.
+    fn ink(shapes: &[Shape]) -> egui::Rect {
+        let mut r = egui::Rect::NOTHING;
+        for s in shapes {
+            match s {
+                Shape::Text(t) => {
+                    let turn = egui::emath::Rot2::from_angle(t.angle);
+                    let at = |q: Pos2| t.pos + turn * q.to_vec2();
+                    for row in &t.galley.rows {
+                        for v in &row.visuals.mesh.vertices {
+                            r.extend_with(at(row.pos + v.pos.to_vec2()));
+                        }
+                    }
+                }
+                Shape::Mesh(m) => m.vertices.iter().for_each(|v| r.extend_with(v.pos)),
+                _ => {}
+            }
+        }
+        r
+    }
+
+    /// The box a text is clicked and marked by is the box its letters are drawn in.
+    #[test]
+    fn a_labels_box_is_round_the_letters_drawn() {
+        let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let h: Coord = 1_800_000;
+        // No text starts or ends in a 1: that digit carries a fifth of its height in blank beside it.
+        let mut wrong = vec![];
+        for font in [TextFont::Stroke, TextFont::TrueType { family: "Arial".into(), bold: false, italic: false }] {
+            for text in ["24MHZ", "R2", "VCC3V3", "220NF", "USB_DP"] {
+                for angle in [0.0, 90.0] {
+                    for anchor in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (0.0, 1.0), (1.0, 0.0)] {
+                        let l = sch::LabelPlace { text: text.into(), at: pt(0, 0), anchor, size: h, angle, flipped: false };
+                        let drawn = ink(&crate::view::tests::scene(|p| text_in(p, &xf, &font, l.at, text, h, align(anchor), angle, Color32::BLACK)));
+                        let r = label_box(&font, &l);
+                        let want = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
+                        let px = xf.len(h);
+                        let off = [drawn.min.x - want.min.x, drawn.min.y - want.min.y, drawn.max.x - want.max.x, drawn.max.y - want.max.y].map(|d| d / px);
+                        let hang = if text.contains('_') { 0.3 } else { 0.1 };
+                        if off.iter().any(|d| d.abs() > hang) {
+                            wrong.push(format!("{text} at {angle}, {anchor:?}, default font {}: off by {off:.2?} of its height", font.is_stroke()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}
