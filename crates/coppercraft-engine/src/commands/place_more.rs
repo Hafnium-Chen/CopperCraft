@@ -240,8 +240,10 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
             }
             lines.push(cur);
         }
-        let pitch = height * 3 / 2;
-        let need = 2 * margin + height + (lines.len() as Coord - 1) * pitch;
+        // The tail of a `g` keeps clear of the line below it, and of the frame.
+        let tail = |l: &String| coppercraft_model::stroke_font::depth(l, height);
+        let pitch = height * 3 / 2 + if lines.iter().any(|l| tail(l) > 0) { height / 4 } else { 0 };
+        let need = 2 * margin + height + (lines.len() as Coord - 1) * pitch + (lines.last().map_or(0, tail) - margin / 2).max(0);
         if need > r.height() {
             return Err(Error::Refused(format!("the text needs {} lines, {:.1} mm of height, but the frame is {:.1} mm high: make it taller or the text smaller", lines.len(), need as f64 / 1e6, r.height() as f64 / 1e6)));
         }
@@ -653,6 +655,15 @@ mod tests {
         assert!(e.contains("taller"), "{e}");
         let e = s.run("pcb.place.text_frame", json!({"a": ["2mm", "2mm"], "b": ["6mm", "14mm"], "text": "Extraordinarily", "height": "1mm"})).unwrap_err().to_string();
         assert!(e.contains("wider"), "{e}");
+        // Tails stay clear of the line below and of the frame; capitals stand as close as before.
+        for (text, pitch) in [("Type Hub", 1_750_000), ("TYPE HUB", 1_500_000)] {
+            let mut s = board();
+            s.run("pcb.place.text_frame", json!({"a": ["2mm", "2mm"], "b": ["7mm", "5.75mm"], "text": text, "height": "1mm"})).unwrap();
+            let y: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Text(t) = &i.kind { Some(t.at.y) } else { None }).collect();
+            assert_eq!((y.len(), y[0] - y[1]), (2, pitch), "{text}");
+        }
+        let e = s.run("pcb.place.text_frame", json!({"a": ["2mm", "2mm"], "b": ["22mm", "4mm"], "text": "Type", "margin": "0.5mm"})).err();
+        assert!(e.is_some_and(|e| e.to_string().contains("taller")));
     }
 
     #[test]

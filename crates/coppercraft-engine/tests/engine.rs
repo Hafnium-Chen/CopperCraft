@@ -45,6 +45,7 @@ mod part_items;
 mod part_keys;
 mod part_params;
 mod part_text;
+mod pin_pad_case;
 mod pin_table;
 mod project_files;
 mod project_lib;

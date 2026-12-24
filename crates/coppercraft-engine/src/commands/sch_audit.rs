@@ -2,7 +2,7 @@
 //! check, swapping a part for another and resetting unique identifiers.
 
 use crate::{Command, Error, Result, Sel, Session, params};
-use coppercraft_model::{Param, pcb, sch};
+use coppercraft_model::{Param, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -142,13 +142,6 @@ pub(super) fn selected_footprint_parts<'a>(s: &'a Session, designators: &[String
     }).collect()
 }
 
-pub(super) fn footprint_pads(fp: &pcb::Footprint) -> BTreeSet<&str> {
-    fp.items.iter().filter_map(|item| match &item.kind {
-        pcb::Kind::Pad(pad) if !pad.name.is_empty() => Some(pad.name.as_str()),
-        _ => None,
-    }).collect()
-}
-
 cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints That Fit", "The library footprints that could go on the components named in `designators`: its named pads are exactly their pin numbers (every unit of a multi-unit part; unnamed mounting pads do not count), so a resistor is offered two-pad footprints, never an IC. The current footprint comes first. `query` narrows them with library.search words, best match first. Returns `footprints` [{footprint, part (a library part that uses it), pads, current}]; give its `part` to sch.tools.footprint_manager.set, as two footprints with different pads can have one name.", edits: false, effect: Reads,
     example: json!({"designators": ["R1"], "query": "0805"}),
     run: |s, v| {
@@ -172,12 +165,11 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
             }
             let applied = group[group.len() - 1];
             let fp = &applied.footprint;
-            let pads = footprint_pads(fp);
-            if selected.iter().any(|(_, needed)| *needed != pads) {
+            if selected.iter().any(|(_, needed)| !fp.fits(needed)) {
                 continue;
             }
             let current = selected.iter().any(|(c, _)| footprint_now(s, c).eq_ignore_ascii_case(&fp.name) && super::choosefp::land(s, c).is_none_or(|p| super::choosefp::same_pads(&p.footprint, fp)));
-            out.push(json!({"footprint": fp.name, "part": applied.id, "pads": pads.len(), "current": current}));
+            out.push(json!({"footprint": fp.name, "part": applied.id, "pads": fp.pad_names().len(), "current": current}));
         }
         // The current footprint first; a stable sort keeps the search's order after it.
         out.sort_by_key(|o| !o["current"].as_bool().unwrap_or(false));
@@ -203,9 +195,8 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
         let part = from.filter(|p| !p.symbol_only())
             .ok_or_else(|| Error::Refused(format!("no library has a footprint `{want}`; find one with library.search or make it with library.create_part")))?;
         let name = part.footprint.name.clone();
-        let pads = footprint_pads(&part.footprint);
         let selected = selected_footprint_parts(s, &a.designators)?;
-        if let Some((c, needed)) = selected.iter().find(|(_, needed)| *needed != pads) {
+        if let Some((c, needed)) = selected.iter().find(|(_, needed)| !part.footprint.fits(needed)) {
             let (no_pad, no_pin) = super::choosefp::pairing(needed.iter().copied(), &part.footprint);
             let why = super::choosefp::mismatch_text(&no_pad, &no_pin).unwrap_or_default();
             return Err(Error::Refused(format!("{name} does not match the pin numbers of {}: {why}. Choose a footprint with the same numbers, or change the part's pins (part.open)", c.designator)));

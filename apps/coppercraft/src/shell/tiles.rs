@@ -260,9 +260,7 @@ impl Shell {
                 if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == index) {
                     checks::draw_marks(&p, &xf, index, marks, None);
                 }
-                for sel in &marked {
-                    view::board_selected(&p, &xf, index, project, sel, egui::Stroke::new(1.5, view::SELECTED), 40);
-                }
+                view::board_selected(&p, &xf, index, project, &marked, egui::Stroke::new(1.5, view::SELECTED), 40);
             }
             // Reports, part editors and the like draw themselves only while they are worked in.
             _ => {

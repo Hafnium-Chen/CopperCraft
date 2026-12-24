@@ -49,7 +49,7 @@
     "clippy::unnecessary_cast": 2,
     "clippy::unnecessary_lazy_evaluations": 1,
     "clippy::unnecessary_sort_by": 2,
-    "clippy::unwrap_used": 53,
+    "clippy::unwrap_used": 41,
     "clippy::wrong_self_convention": 2,
     "dead_code": 4,
     "deprecated": 8,

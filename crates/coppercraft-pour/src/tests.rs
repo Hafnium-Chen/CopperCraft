@@ -256,6 +256,19 @@ fn the_box_round_outline_text_on_copper_covers_what_is_drawn() {
     }
 }
 
+/// The tail of a small letter is copper too, so a pour keeps clear of it.
+#[test]
+fn the_box_round_stroke_text_on_copper_covers_its_tails() {
+    let mut b = led();
+    b.items.clear();
+    b.components.clear();
+    let (id, height, stroke) = (next_id(&b), 2_000_000, 200_000);
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: "Hygj".into(), height, stroke, angle: 0.0, mirror: false, font: TextFont::Stroke }) }.into());
+    let low = crate::flat::flatten(&b, 100).iter().map(|c| c.geo.bounds().0.y).min().unwrap();
+    let drawn = coppercraft_model::stroke_font::strokes("Hygj", height, false).iter().map(|(a, b)| a.y.min(b.y)).min().unwrap() - stroke / 2;
+    assert!(drawn < -height / 4 && low <= drawn, "{low} {drawn}");
+}
+
 /// Two copper layers of tracks, vias and pads, with four overlapping pours on each.
 fn busy() -> (Board, Vec<Id>) {
     let mut b = plain();
