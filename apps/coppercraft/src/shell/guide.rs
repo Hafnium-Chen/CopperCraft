@@ -1,6 +1,7 @@
 //! Help > Getting Started: the steps from an empty project to fab files. Each step names a command;
 //! its menu path and keys are looked up in the menus and keymap, so the guide cannot drift from them.
 
+use super::dialog::{Part, Popup, Size, button};
 use super::{Shell, outline};
 use coppercraft_keymap::Context;
 use eframe::egui;
@@ -36,12 +37,9 @@ pub(super) fn menu_path(nodes: &[outline::Node], command: &str) -> Option<Vec<St
 
 impl Shell {
     pub(super) fn getting_started(&mut self, ctx: &egui::Context) {
-        let mut open = true;
-        let style = ctx.global_style();
-        super::dialog::window(ctx, "Getting Started", super::dialog::Size::Medium)
-            .open(&mut open)
-            .with(|w| w.frame(egui::Frame::window(&style).fill(style.visuals.panel_fill)))
-            .show(ctx, |ui| {
+        let mut close = false;
+        let shown = Popup { id: "getting_started", title: "Getting Started", subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
+            Part::Body => {
                 ui.label("From an empty project to files a board house can make. Keys are pressed one after another, not together.");
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(ui.available_height()).show(ui, |ui| {
@@ -71,8 +69,13 @@ impl Shell {
                     ui.add_space(6.0);
                     ui.weak("Ctrl+Z undoes any step and Edit > Undo History lists them. Ctrl+S saves.");
                 });
-            });
-        self.fm.guide = open;
+            }
+            Part::Buttons => {
+                close = button(ui, "Close").clicked();
+            }
+            Part::Status => {}
+        });
+        self.fm.guide = !shown.close && !close;
     }
 }
 

@@ -16,6 +16,7 @@ mod several;
 
 pub(in crate::shell) use preview3d::{footprint_source, one_part_board};
 
+use crate::shell::dialog::{Kept, Part, Popup, Size, button, main_button};
 use super::super::boxsel::BoxSel;
 use super::super::{DocKind, Shell, grid};
 use super::library::{footprint_extent, symbol_extent};
@@ -135,6 +136,9 @@ impl PeSel {
     }
 }
 
+/// The rows read from a pin table and the symbol made of them, or why there is none.
+type PinSymbol = (Result<Vec<coppercraft_parts::pintable::PinRow>, String>, Result<sch::Symbol, String>);
+
 pub(in crate::shell) struct PeState {
     pub tool: PeTool,
     /// Points clicked so far by a line, rectangle or arc tool.
@@ -165,6 +169,8 @@ pub(in crate::shell) struct PeState {
     pub wizard: Option<super::fp_wizard::Wizard>,
     /// The pasted pin table of Symbol From Pins, while its window is open.
     pub pin_table: Option<String>,
+    /// The pins and the symbol that text gives.
+    pin_symbol: Kept<String, PinSymbol>,
     /// The Component Pin Editor window is open.
     pub pin_editor: bool,
     /// The rows ticked in it, by unit and place in the unit, and the part they belong to.
@@ -200,6 +206,7 @@ impl Default for PeState {
             cells: Default::default(),
             wizard: None,
             pin_table: None,
+            pin_symbol: Kept::default(),
             pin_editor: false,
             ticked: Default::default(),
             check: None,
@@ -725,72 +732,78 @@ impl Shell {
     /// The Symbol From Pins window: paste a datasheet pin table, see the box symbol, apply it.
     fn pe_pin_table(&mut self, ctx: &egui::Context, _canvas: egui::Rect) {
         use coppercraft_parts::pintable::{self as pt, side_of, side_word, type_word};
-        let Some(text) = self.pn.pe.pin_table.as_mut() else { return };
-        let (mut open, mut apply) = (true, false);
-        let rows = pt::parse_table(text);
-        let made = rows.clone().and_then(|rows| pt::symbol(&rows));
-        crate::shell::dialog::window(ctx, "Symbol From Pins", crate::shell::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(380.0);
-                    ui.label("Paste the pin table as CSV or TSV, one pin a line:\nnumber, name, type, side. Type is in, out, bidir, power,\npassive, oc or hiz; side (left, right, top, bottom) is\noptional. A header row and quoted cells are fine.");
-                    ui.add(egui::TextEdit::multiline(text).code_editor().desired_rows(12).desired_width(380.0).hint_text("number, name, type, side\n1,OUT,out\n2,V-,power\n3,IN+,in\n4,IN-,in\n5,V+,power"));
-                    ui.add_space(4.0);
-                    ui.strong("Pins");
-                    egui::ScrollArea::vertical().max_height(190.0).auto_shrink([false, true]).show(ui, |ui| match (&rows, &made) {
-                        (Ok(rows), Ok(sym)) => {
-                            egui::Grid::new("pe_pin_rows").striped(true).num_columns(4).min_col_width(50.0).show(ui, |ui| {
-                                for h in ["Pin", "Name", "Type", "Side"] {
-                                    ui.weak(h);
-                                }
-                                ui.end_row();
-                                for r in rows {
-                                    // The side the layout chose, marked when the table gave none.
-                                    let at = sym.pins.iter().find(|p| p.number == r.number).map(|p| side_word(side_of(p.angle))).unwrap_or("");
-                                    ui.label(&r.number);
-                                    ui.label(&r.name);
-                                    ui.label(type_word(r.kind));
-                                    if r.side.is_some() { ui.label(at) } else { ui.weak(format!("{at} (auto)")) };
-                                    ui.end_row();
-                                }
-                            });
-                        }
-                        _ => drop(ui.weak("The pins appear here as the table reads.")),
-                    });
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(400.0, 460.0), Sense::hover());
-                    let p = ui.painter_at(rect);
-                    p.rect_filled(rect, 4.0, Color32::from_rgb(0xFF, 0xFC, 0xF8));
-                    match &made {
-                        Ok(sym) => {
-                            let ext = symbol_extent(sym);
-                            let mil = |c: i64| c as f32 / view::NM_PER_MIL;
-                            let zoom = (rect.width() / (mil(ext.width()) * 1.15)).min(rect.height() / (mil(ext.height()) * 1.15));
-                            let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
-                            view::symbol_ghost(&p, &xf, sym, &Placement::default(), false);
-                            let side = |a: f64| sym.pins.iter().filter(|x| x.angle == a).count();
-                            ui.label(format!("{} pins: {} left, {} right, {} top, {} bottom", sym.pins.len(), side(180.0), side(0.0), side(90.0), side(270.0)));
-                            ui.weak("200 mil pins on the 100 mil grid, grouped by type.");
-                        }
-                        Err(e) if text.trim().is_empty() => drop(ui.weak(e)),
-                        Err(e) => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, e)),
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(made.is_ok(), egui::Button::new("Replace Symbol")).on_hover_text("Replace this part's symbol (part.symbol.from_pins)").clicked() {
-                            apply = true;
-                        }
-                        if ui.button("Clear").clicked() {
-                            text.clear();
-                        }
-                    });
-                });
-            });
+        let pe = &mut self.pn.pe;
+        let Some(text) = pe.pin_table.as_mut() else { return };
+        let (mut apply, mut cancel) = (false, false);
+        let (rows, made) = pe.pin_symbol.get(text.clone(), || {
+            let rows = pt::parse_table(text);
+            let made = rows.clone().and_then(|rows| pt::symbol(&rows));
+            (rows, made)
         });
-        if !open {
+        let shown = Popup { id: "symbol_from_pins", title: "Symbol From Pins", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(380.0);
+                        ui.label("Paste the pin table as CSV or TSV, one pin a line:\nnumber, name, type, side. Type is in, out, bidir, power,\npassive, oc or hiz; side (left, right, top, bottom) is\noptional. A header row and quoted cells are fine.");
+                        ui.add(egui::TextEdit::multiline(text).code_editor().desired_rows(12).desired_width(380.0).hint_text("number, name, type, side\n1,OUT,out\n2,V-,power\n3,IN+,in\n4,IN-,in\n5,V+,power"));
+                        ui.add_space(4.0);
+                        ui.strong("Pins");
+                        egui::ScrollArea::vertical().max_height(190.0).auto_shrink([false, true]).show(ui, |ui| match (rows, made) {
+                            (Ok(rows), Ok(sym)) => {
+                                egui::Grid::new("pe_pin_rows").striped(true).num_columns(4).min_col_width(50.0).show(ui, |ui| {
+                                    for h in ["Pin", "Name", "Type", "Side"] {
+                                        ui.weak(h);
+                                    }
+                                    ui.end_row();
+                                    for r in rows {
+                                        // The side the layout chose, marked when the table gave none.
+                                        let at = sym.pins.iter().find(|p| p.number == r.number).map(|p| side_word(side_of(p.angle))).unwrap_or("");
+                                        ui.label(&r.number);
+                                        ui.label(&r.name);
+                                        ui.label(type_word(r.kind));
+                                        if r.side.is_some() { ui.label(at) } else { ui.weak(format!("{at} (auto)")) };
+                                        ui.end_row();
+                                    }
+                                });
+                            }
+                            _ => drop(ui.weak("The pins appear here as the table reads.")),
+                        });
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(400.0, 460.0), Sense::hover());
+                        let p = ui.painter_at(rect);
+                        p.rect_filled(rect, 4.0, Color32::from_rgb(0xFF, 0xFC, 0xF8));
+                        match made {
+                            Ok(sym) => {
+                                let ext = symbol_extent(sym);
+                                let mil = |c: i64| c as f32 / view::NM_PER_MIL;
+                                let zoom = (rect.width() / (mil(ext.width()) * 1.15)).min(rect.height() / (mil(ext.height()) * 1.15));
+                                let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
+                                view::symbol_ghost(&p, &xf, sym, &Placement::default(), false);
+                                let side = |a: f64| sym.pins.iter().filter(|x| x.angle == a).count();
+                                ui.label(format!("{} pins: {} left, {} right, {} top, {} bottom", sym.pins.len(), side(180.0), side(0.0), side(90.0), side(270.0)));
+                                ui.weak("200 mil pins on the 100 mil grid, grouped by type.");
+                            }
+                            Err(e) if text.trim().is_empty() => drop(ui.weak(e)),
+                            Err(e) => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, e)),
+                        }
+                    });
+                });
+            }
+            Part::Buttons => {
+                apply |= main_button(ui, "Replace Symbol", made.is_ok()).on_hover_text("Replace this part's symbol (part.symbol.from_pins)").clicked();
+                cancel |= button(ui, "Cancel").clicked();
+                if button(ui, "Clear").clicked() {
+                    text.clear();
+                }
+            }
+            Part::Status => {}
+        });
+        if shown.close || cancel {
             self.pn.pe.pin_table = None;
-        } else if apply {
+        } else if apply || shown.enter && made.is_ok() {
             self.pe_command("part.pins.apply");
         }
     }

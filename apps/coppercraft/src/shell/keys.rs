@@ -326,6 +326,11 @@ impl Shell {
         if self.prefs_capturing() {
             return;
         }
+        // Esc gives up picking a net from the canvas; the popup that asked stays open.
+        if super::net_pick::active() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            super::net_pick::cancel();
+            return;
+        }
         // Esc only closes the move dialog: it must not also run Cancel and drop the selection.
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.close_move_dialog() {
             return;
@@ -350,6 +355,7 @@ impl Shell {
         }
         let mut strokes = Vec::new();
         let mut pasted = None;
+        let pin_table = self.wiz.takes_paste(ctx);
         ctx.input(|i| {
             for e in &i.events {
                 match e {
@@ -363,6 +369,7 @@ impl Shell {
                     // egui turns Ctrl/Cmd+C/X/V into these events and sends no key event for them.
                     egui::Event::Copy => strokes.push(command_stroke("C")),
                     egui::Event::Cut => strokes.push(command_stroke("X")),
+                    egui::Event::Paste(_) if pin_table => {}
                     egui::Event::Paste(text) => {
                         // Another Coppercraft window's copy arrives as JSON text.
                         if let Some(v) = serde_json::from_str::<serde_json::Value>(text).ok().filter(|v| v["kind"].is_string() && v["at"].is_array()) {
@@ -379,8 +386,13 @@ impl Shell {
         }
         let (context, active) = (self.context(), self.tool_active());
         let symbol = self.pe_symbol_active();
+        let popup = super::dialog::takes_keys(ctx);
         for s in strokes {
             let label = s.to_string();
+            // They answer the popup in front, and must not also cancel or finish on the board.
+            if popup && self.keys.pending.is_none() && matches!(label.as_str(), "Esc" | "Enter") {
+                continue;
+            }
             // 1-4 set a tuning tool's amplitude and gap, not the 3D view.
             if self.keys.pending.is_none() && self.tune_key(&label) {
                 continue;

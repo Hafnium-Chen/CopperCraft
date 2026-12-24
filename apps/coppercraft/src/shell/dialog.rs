@@ -1,9 +1,8 @@
-//! Native file and message dialogs, and opening a file in another program, with a stand-in for
+//! Native file dialogs, and opening a file in another program, with a stand-in for
 //! automated runs. Tests and headless runs (`recovery::automated`) must never pop a window or
 //! launch a program, so there:
 //! - a folder or save dialog answers with a fresh folder under the system temp folder,
 //! - an open dialog answers the file in COPPERCRAFT_PICK, else "cancelled" (there is no file to pick),
-//! - a question answers No, the safe choice,
 //! - opening a file in another program is skipped,
 //!
 //! and each one is noted in a per-thread log (`take_log`) so tests can see what a command asked.
@@ -13,8 +12,6 @@ use super::popout;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-pub use rfd::{MessageButtons, MessageDialogResult};
 
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -133,41 +130,6 @@ impl FileDialog {
     }
 }
 
-pub struct MessageDialog {
-    inner: rfd::MessageDialog,
-    title: String,
-}
-
-impl MessageDialog {
-    pub fn new() -> Self {
-        Self { inner: rfd::MessageDialog::new(), title: String::new() }
-    }
-
-    pub fn set_title(mut self, title: impl Into<String>) -> Self {
-        self.title = title.into();
-        self.inner = self.inner.set_title(self.title.clone());
-        self
-    }
-
-    pub fn set_description(mut self, text: impl Into<String>) -> Self {
-        self.inner = self.inner.set_description(text);
-        self
-    }
-
-    pub fn set_buttons(mut self, buttons: MessageButtons) -> Self {
-        self.inner = self.inner.set_buttons(buttons);
-        self
-    }
-
-    pub fn show(self) -> MessageDialogResult {
-        if automated() {
-            note(format!("question answered No: {}", self.title));
-            return MessageDialogResult::No;
-        }
-        self.inner.show()
-    }
-}
-
 /// Open a file or folder in the system's program for it (Finder, the PDF viewer).
 pub fn launch(path: &Path) -> std::io::Result<()> {
     if automated() {
@@ -213,10 +175,10 @@ impl Size {
     }
 }
 
-/// A dialog window of a standard size class. Every dialog is built with this (a test checks), so
-/// size, centring and resizing are the same everywhere. Dialogs sit on the Foreground layer, so the
+/// The window from before [`Popup`], for the Engineering Change Order window only: it is being
+/// rebuilt on the shared popup on branch eco-groups, and this goes with it. Dialogs sit on the Foreground layer, so the
 /// canvas's floating Active Bar (also Foreground, but older) never paints over one.
-pub fn window<'a>(ctx: &egui::Context, title: impl Into<String>, size: Size) -> Window<'a> {
+pub(super) fn window<'a>(ctx: &egui::Context, title: impl Into<String>, size: Size) -> Window<'a> {
     let title = title.into();
     let s = size.of(ctx);
     let id = egui::Id::unique(title.as_str());
@@ -330,6 +292,22 @@ pub fn block_input(ctx: &egui::Context, id: &str) {
     modal(egui::Id::unique(("block", id))).backdrop_color(egui::Color32::TRANSPARENT).frame(egui::Frame::NONE).show(ctx, |_| {});
 }
 
+/// What a popup lists, worked out again only when its key changes, not on every frame.
+pub struct Kept<K, T>(Option<(K, T)>);
+
+impl<K, T> Default for Kept<K, T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<K: PartialEq, T> Kept<K, T> {
+    pub fn get(&mut self, key: K, make: impl FnOnce() -> T) -> &T {
+        let old = self.0.take().filter(|(k, _)| *k == key);
+        &self.0.insert(old.unwrap_or_else(|| (key, make()))).1
+    }
+}
+
 const HEADER: f32 = 44.0;
 const FOOTER: f32 = 54.0;
 
@@ -384,7 +362,7 @@ impl Popup<'_> {
                 let keys = Keys::read(ui.ctx());
                 let fill = egui::Frame::NONE.fill(solidcraft_theme::Tokens::get().dialog_bg);
                 shown.close |= egui::CentralPanel::default().frame(fill).show(ui, |ui| self.contents(ui, s, Place::Out(&mut back), &mut content)).inner;
-                keys.apply(ui.ctx(), &mut shown);
+                keys.apply(ui.ctx(), None, &mut shown);
             });
             shown.close |= closed;
             if back {
@@ -406,11 +384,14 @@ impl Popup<'_> {
         };
         // Read before the body: a drop-down it holds takes Esc for itself.
         let keys = Keys::read(ctx);
+        let opening = !ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id)));
         let Some(r) = centred(ctx, id, window).show(ctx, |ui| self.contents(ui, s, Place::Main(&mut leave), content)) else { return UNSHOWN };
         leave_main(ctx, id, id.with("move"), r.response.rect, leave);
         let mut shown = Shown { close: r.inner.unwrap_or(false), enter: false, rect: r.response.rect };
-        if ctx.memory(|m| m.allows_interaction(r.response.layer_id)) {
-            keys.apply(ctx, &mut shown);
+        let layer = r.response.layer_id;
+        Keys::note(ctx);
+        if in_front(ctx, layer, opening) && ctx.memory(|m| m.allows_interaction(layer)) {
+            keys.apply(ctx, Some(layer), &mut shown);
         }
         shown
     }
@@ -438,7 +419,7 @@ impl Popup<'_> {
         });
         let mut shown = Shown { close: r.inner || (beside_closes && r.backdrop_response.clicked()), enter: false, rect: r.response.rect };
         if r.is_top_modal {
-            keys.apply(ctx, &mut shown);
+            keys.apply(ctx, Some(r.response.layer_id), &mut shown);
         }
         shown
     }
@@ -502,28 +483,92 @@ fn frame() -> egui::Frame {
     egui::Frame::NONE.fill(t.dialog_bg).stroke(egui::Stroke::new(1.0, t.dialog_border)).corner_radius(10).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(80) })
 }
 
+fn front_key() -> egui::Id {
+    egui::Id::unique("popup in front")
+}
+
+/// Whether the popup called `id` has the keys, in the main window or in one of its own.
+pub fn has_keys(ctx: &egui::Context, id: &str) -> bool {
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(("popup", id)));
+    ctx.viewport_id() != egui::ViewportId::ROOT || ctx.data(|d| d.get_temp::<Option<egui::LayerId>>(front_key())).flatten() == Some(layer)
+}
+
+/// Whether Esc and Enter belong to a popup in the main window now, not to the board.
+pub fn takes_keys(ctx: &egui::Context) -> bool {
+    let front = ctx.data(|d| d.get_temp::<Option<egui::LayerId>>(front_key())).flatten();
+    ctx.memory(|m| m.top_modal_layer().is_some() || front.is_some_and(|l| m.areas().is_visible(&l)))
+}
+
+/// Whether the keys go to the popup on `layer`, while others and the board can be used beside it:
+/// it has just opened, or it was the last thing pressed. A menu opened from a popup is still that
+/// popup's.
+fn in_front(ctx: &egui::Context, layer: egui::LayerId, opening: bool) -> bool {
+    let key = front_key();
+    let was = ctx.data(|d| d.get_temp::<Option<egui::LayerId>>(key)).flatten();
+    let gone = |l: &egui::LayerId| !ctx.memory(|m| m.areas().is_visible(l));
+    let mut now = if opening || was.as_ref().is_some_and(gone) { Some(layer) } else { was };
+    if ctx.input(|i| i.pointer.any_pressed())
+        && let Some(at) = ctx.pointer_interact_pos()
+    {
+        match ctx.layer_id_at(at) {
+            Some(l) if l == layer => now = Some(layer),
+            Some(l) if l.order >= egui::Order::Foreground => {}
+            _ => now = None,
+        }
+    }
+    if now != was {
+        ctx.data_mut(|d| d.insert_temp(key, now));
+    }
+    now == Some(layer)
+}
+
 /// Esc and Enter as they stood before the popup's widgets saw them.
 struct Keys {
     esc: bool,
     enter: bool,
+    /// The text box being typed in.
+    typing: Option<egui::Id>,
 }
 
 impl Keys {
     fn read(ctx: &egui::Context) -> Self {
+        let focused = ctx.memory(|m| m.focused());
+        // A box drawn before the popup has let go already when Enter ended its line.
+        let last = ctx.data(|d| d.get_temp::<egui::Id>(Self::last_typed())).filter(|id| focused.is_none() && ctx.memory(|m| m.had_focus_last_frame(*id)));
+        let typing = focused.filter(|_| ctx.text_edit_focused()).or(last);
         // A focused button or box takes Enter for itself; a text field does not.
-        let other_focus = ctx.memory(|m| m.focused().is_some()) && !ctx.text_edit_focused();
+        let other_focus = focused.is_some() && typing.is_none();
         Keys {
             esc: !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape)),
             enter: !other_focus && !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Enter)),
+            typing,
+        }
+    }
+
+    fn last_typed() -> egui::Id {
+        egui::Id::unique("popup last typed")
+    }
+
+    /// Whether Enter belongs to the text box being typed in: it starts a new line there (a box of
+    /// one line has let go of the keyboard by now), or the box is not on the popup's `layer`.
+    fn typed(&self, ctx: &egui::Context, layer: Option<egui::LayerId>) -> bool {
+        let Some(id) = self.typing else { return false };
+        ctx.memory(|m| m.has_focus(id)) || layer.is_some_and(|l| ctx.read_response(id).is_some_and(|r| r.layer_id != l))
+    }
+
+    /// Remember the text box being typed in, for the next frame's [`Self::read`].
+    fn note(ctx: &egui::Context) {
+        if ctx.text_edit_focused() && let Some(id) = ctx.memory(|m| m.focused()) {
+            ctx.data_mut(|d| d.insert_temp(Self::last_typed(), id));
         }
     }
 
     /// Hand the keys to this popup, so nothing under it acts on them too.
-    fn apply(self, ctx: &egui::Context, shown: &mut Shown) {
+    fn apply(self, ctx: &egui::Context, layer: Option<egui::LayerId>, shown: &mut Shown) {
         if self.esc {
             shown.close |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
-        if self.enter {
+        if self.enter && !self.typed(ctx, layer) {
             shown.enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
     }
@@ -539,8 +584,13 @@ fn styled_button(ui: &mut egui::Ui, button: egui::Button<'_>, enabled: bool) -> 
 
 /// A popup's ordinary button.
 pub fn button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    button_when(ui, text, true)
+}
+
+/// [`button`], greyed unless `enabled`.
+pub fn button_when(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     let edge = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
-    styled_button(ui, egui::Button::new(text).stroke(edge), true)
+    styled_button(ui, egui::Button::new(text).stroke(edge), enabled)
 }
 
 /// The popup's main action, filled with the accent colour. Say what it will do ("Place 10 Pads").
@@ -557,6 +607,24 @@ pub fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response
         ui.add(egui::TextEdit::singleline(text).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
     })
     .inner
+}
+
+/// Keep the cursor in a prompt's field while nothing else has it.
+pub fn keep_focus(ui: &egui::Ui, field: &egui::Response) {
+    if !field.lost_focus() && ui.memory(|m| m.focused().is_none()) {
+        field.request_focus();
+    }
+}
+
+/// Whether Enter ended the line in `field`, a box with its own button beside it. The key goes to
+/// that button, not to the popup's main action.
+pub fn take_enter(ui: &egui::Ui, field: &egui::Response) -> bool {
+    field.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+}
+
+/// What stops the main action, for the footer. Hover shows all of a long one.
+pub fn problem(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(text).color(solidcraft_theme::Tokens::get().error)).truncate());
 }
 
 /// Either/or: the choices side by side, the chosen one filled. True when it changed.
@@ -657,149 +725,4 @@ pub fn bar(ui: &mut egui::Ui, fraction: Option<f32>) {
 }
 
 #[cfg(test)]
-mod size_tests {
-    /// Every dialog in the app declares a size class: none builds an egui::Window or a modal by
-    /// hand; they are a [`super::Popup`] or (until they are moved) a [`super::window`].
-    #[test]
-    fn every_dialog_declares_a_size_class() {
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for e in std::fs::read_dir(dir).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    walk(&p, out);
-                } else if p.extension().is_some_and(|x| x == "rs") {
-                    out.push(p);
-                }
-            }
-        }
-        let mut files = vec![];
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-        let needle = ["Window", "::new("].concat();
-        let modal = ["Modal", "::new("].concat();
-        let (mut bare, mut sized) = (vec![], 0);
-        for f in &files {
-            let text = std::fs::read_to_string(f).unwrap();
-            sized += text.matches("dialog::window(").count() + text.matches("Popup {").count();
-            if f.ends_with("shell/dialog.rs") {
-                continue;
-            }
-            for (i, line) in text.lines().enumerate() {
-                if line.contains(&modal) && !line.trim_start().starts_with("//") {
-                    bare.push(format!("{}:{} (use dialog::Popup)", f.display(), i + 1));
-                }
-                if line.contains(&needle) && !line.trim_start().starts_with("//") {
-                    bare.push(format!("{}:{}", f.display(), i + 1));
-                }
-            }
-        }
-        assert!(bare.is_empty(), "dialogs without a size class (use dialog::window): {bare:#?}");
-        assert!(sized >= 30, "only {sized} dialogs found; the walk missed the sources");
-    }
-
-    #[test]
-    fn sizes_are_standard_and_capped_by_the_window() {
-        use super::Size;
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2000.0, 1400.0))), ..Default::default() }, |_| {});
-        out.textures_delta.clear();
-        assert_eq!(Size::Small.of(&ctx), egui::vec2(420.0, 200.0));
-        assert_eq!(Size::Large.of(&ctx), egui::vec2(1000.0, 680.0));
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() }, |_| {});
-        out.textures_delta.clear();
-        assert_eq!(Size::Large.of(&ctx), egui::vec2(720.0, 540.0));
-    }
-
-    /// A dialog opens in the middle each time: not where an earlier session left it, and still in
-    /// the middle when its content makes it grow. Once pressed it stays where the user puts it.
-    #[test]
-    fn dialogs_open_centred_whatever_egui_remembers() {
-        use egui::{Event, Pos2, Rect, pos2, vec2};
-        const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 1000.0));
-        let id = egui::Id::unique("centre_test");
-        let frame = |ctx: &egui::Context, body: egui::Vec2, events: Vec<Event>| {
-            let mut rect = Rect::NOTHING;
-            let input = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| {
-                let r = super::window(ui.ctx(), "Rules", super::Size::Large).id(id).show(ui.ctx(), |ui| ui.set_min_size(body));
-                rect = r.unwrap();
-            });
-            out.textures_delta.clear();
-            rect
-        };
-        let middle = |r: Rect| (r.center() - SCREEN.center()).length() < 2.0;
-        let small = vec2(300.0, 200.0);
-        let ctx = egui::Context::default();
-        // What a restart restores: a place, and no size.
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), ..Default::default() }, |ui| {
-            let old = egui::Window::new("old").id(id).order(egui::Order::Foreground).current_pos(pos2(20.0, 20.0));
-            old.show(ui.ctx(), |ui| ui.label("x"));
-        });
-        out.textures_delta.clear();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
-        out.textures_delta.clear();
-        for _ in 0..3 {
-            let r = frame(&ctx, small, vec![]);
-            assert!(middle(r), "opened at {r:?}");
-        }
-        let grown = vec2(1200.0, 800.0);
-        let r = (0..3).map(|_| frame(&ctx, grown, vec![])).last().unwrap();
-        assert!(middle(r) && r.width() >= 1200.0, "grew to {r:?}");
-
-        let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        let title = r.center_top() + vec2(0.0, 12.0);
-        frame(&ctx, grown, vec![Event::PointerMoved(title)]);
-        frame(&ctx, grown, vec![button(title, true)]);
-        let to = title + vec2(-150.0, 60.0);
-        frame(&ctx, grown, vec![Event::PointerMoved(to)]);
-        frame(&ctx, grown, vec![button(to, false)]);
-        let moved = frame(&ctx, grown, vec![]);
-        assert!((moved.min - r.min - vec2(-150.0, 60.0)).length() < 2.0, "dragged from {r:?} to {moved:?}");
-        // Closed and opened again: the middle.
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), ..Default::default() }, |_| {});
-        out.textures_delta.clear();
-        let r = (0..3).map(|_| frame(&ctx, grown, vec![])).last().unwrap();
-        assert!(middle(r), "opened again at {r:?}");
-    }
-
-    fn frame_with(ctx: &egui::Context, events: Vec<egui::Event>, popup: &super::Popup, modal: bool) -> (super::Shown, Vec<super::Part>) {
-        let mut shown = super::UNSHOWN;
-        let mut parts = vec![];
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), events, ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| {
-            let body = |ui: &mut egui::Ui, part| {
-                parts.push(part);
-                ui.label("x");
-            };
-            shown = if modal { popup.show_modal(ui.ctx(), body) } else { popup.show(ui.ctx(), body) };
-        });
-        out.textures_delta.clear();
-        (shown, parts)
-    }
-
-    /// A popup draws body, buttons and status, keeps its size, and turns Esc and Enter into
-    /// cancel and the main action.
-    #[test]
-    fn a_popup_has_three_parts_and_answers_esc_and_enter() {
-        use super::{Part, Popup, Size};
-        let key = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
-        for modal in [false, true] {
-            let ctx = egui::Context::default();
-            let popup = Popup { id: "t", title: "Title", subtitle: "sub", size: Size::Large };
-            let mut last = frame_with(&ctx, vec![], &popup, modal);
-            for _ in 0..3 {
-                last = frame_with(&ctx, vec![], &popup, modal);
-            }
-            assert_eq!(last.1, [Part::Body, Part::Buttons, Part::Status], "modal {modal}");
-            assert!(!last.0.close && !last.0.enter);
-            let size = last.0.rect.size();
-            assert!((size.x - 1000.0).abs() < 8.0 && (size.y - 680.0).abs() < 8.0, "modal {modal}: {size:?}");
-            assert!(frame_with(&ctx, key(egui::Key::Escape), &popup, modal).0.close, "Esc, modal {modal}");
-            assert!(frame_with(&ctx, key(egui::Key::Enter), &popup, modal).0.enter, "Enter, modal {modal}");
-        }
-        let ctx = egui::Context::default();
-        let small = Popup { id: "s", title: "Title", subtitle: "", size: Size::Small };
-        frame_with(&ctx, vec![], &small, true);
-        let rect = frame_with(&ctx, vec![], &small, true).0.rect;
-        assert!(rect.height() < 200.0, "a small popup fits its content: {rect:?}");
-    }
-}
+mod tests;

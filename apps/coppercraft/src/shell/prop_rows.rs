@@ -232,6 +232,19 @@ pub fn text_box<'a>(text: &'a mut String, hint: &str, focused: bool, wrong: bool
     egui::TextEdit::singleline(text).hint_text(hint.to_string()).font(FontId::proportional(14.0)).align(Align2::LEFT_CENTER).frame(box_frame(focused, wrong, 10))
 }
 
+/// A [`text_box`] of a set size, for a popup's form. Its edge is red while `wrong`.
+pub fn entry(ui: &mut Ui, size: egui::Vec2, text: &mut String, hint: &str, wrong: bool) -> Response {
+    let id = ui.next_auto_id().with("entry");
+    let focused = ui.memory(|m| m.has_focus(id));
+    let font = FontId::proportional(font_of(size.y));
+    ui.add_sized(size, text_box(text, hint, focused, wrong).font(font).id(id).min_size(size).desired_width(size.x - 20.0))
+}
+
+/// The text size of a control this high.
+fn font_of(height: f32) -> f32 {
+    if height < CONTROL { 13.0 } else { 14.0 }
+}
+
 /// What a [`field`] shows: its value, the grey hint of an empty one, and the unit at its right.
 #[derive(Clone, Copy, Default)]
 pub struct Shown<'a> {
@@ -273,7 +286,13 @@ pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32
 
 /// A box that opens a menu of choices.
 pub fn dropdown(ui: &mut Ui, width: f32, now: &str, menu: impl FnOnce(&mut Ui)) {
-    let r = opener(ui, width, now);
+    dropdown_in(ui, vec2(width, CONTROL), now, menu);
+}
+
+/// A [`dropdown`] of a set size.
+pub fn dropdown_in(ui: &mut Ui, size: egui::Vec2, now: &str, menu: impl FnOnce(&mut Ui)) {
+    let r = opener_in(ui, size, now);
+    let width = size.x;
     egui::Popup::menu(&r).show(|ui| {
         ui.set_min_width(width);
         menu(ui);
@@ -282,12 +301,16 @@ pub fn dropdown(ui: &mut Ui, width: f32, now: &str, menu: impl FnOnce(&mut Ui)) 
 
 /// The box of a [`dropdown`], for a choice made in a window of its own.
 pub fn opener(ui: &mut Ui, width: f32, now: &str) -> Response {
+    opener_in(ui, vec2(width, CONTROL), now)
+}
+
+fn opener_in(ui: &mut Ui, size: egui::Vec2, now: &str) -> Response {
     let t = Tokens::get();
-    let (rect, r) = ui.allocate_exact_size(vec2(width, CONTROL), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     r.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, true, now));
     let edge = if r.hovered() || r.has_focus() { t.accent } else { t.control_border };
     ui.painter().rect(rect, 6.0, t.control_fill, Stroke::new(1.0, edge), StrokeKind::Inside);
-    write(ui, rect, rect.left() + 11.0, now, 14.0, t.text, width - 36.0);
+    write(ui, rect, rect.left() + 11.0, now, font_of(size.y), t.text, size.x - 36.0);
     chevron(ui, pos2(rect.right() - 16.0, rect.center().y), true, t.text);
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -306,8 +329,13 @@ fn arrow(name: &str) -> Option<egui::Vec2> {
 /// Either/or in one box, the chosen one filled. Each choice is its value, name and hover text. A
 /// name that is one arrow is drawn as one.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, width: f32, now: T, choices: &[(T, &str, &str)]) -> Option<T> {
+    segmented_in(ui, vec2(width, CONTROL), now, choices)
+}
+
+/// [`segmented`] of a set size.
+pub fn segmented_in<T: PartialEq + Copy>(ui: &mut Ui, size: egui::Vec2, now: T, choices: &[(T, &str, &str)]) -> Option<T> {
     let t = Tokens::get();
-    let (rect, base) = ui.allocate_exact_size(vec2(width, CONTROL), Sense::hover());
+    let (rect, base) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect(rect, 6.0, t.control_fill, Stroke::new(1.0, t.control_border), StrokeKind::Inside);
     let inner = rect.shrink(3.0);
     let each = (inner.width() - 2.0 * (choices.len() as f32 - 1.0)) / choices.len() as f32;
@@ -331,7 +359,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, width: f32, now: T, choices: 
                 ui.painter().line(vec![tip - to * 4.0 + side, tip, tip - to * 4.0 - side], Stroke::new(1.5, c));
             }
             None => {
-                ui.painter().text(at.center(), Align2::CENTER_CENTER, name, FontId::proportional(14.0), c);
+                ui.painter().text(at.center(), Align2::CENTER_CENTER, name, FontId::proportional(font_of(size.y)), c);
             }
         }
         if r.clicked() && !on {
