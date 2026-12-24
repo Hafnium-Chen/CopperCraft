@@ -8,12 +8,13 @@ mod git;
 use super::library::part_diff;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::LibraryPin;
-use git::{branch_tip, commit_tree, default_branch, push};
-pub(super) use git::{git, git_bytes, git_env, git_output, git_within, hide, identity, into_working_folder, shown, too_long};
+use git::{TRANSFER, branch_tip, commit_tree, default_branch, push};
+pub(super) use git::{LIMIT, git, git_bytes, git_env, git_output, git_within, hide, identity, into_working_folder, shown, too_long};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub fn all() -> Vec<&'static Command> {
     vec![&LIB_ADD, &LIB_UPDATE, &LIB_REMOVE, &LIB_COMMIT]
@@ -64,14 +65,24 @@ pub(super) fn verify_checkout(dir: &Path, name: &str, url: &str) -> Result<()> {
 }
 
 /// The checkout of `name`: cloned from `url` if missing, else fetched. Refuses a cache entry that came from another url.
-pub(super) fn ensure_checkout(cache: &Path, name: &str, url: &str) -> Result<PathBuf> {
+fn ensure_checkout(cache: &Path, name: &str, url: &str) -> Result<PathBuf> {
+    checkout_within(cache, name, url, LIMIT, TRANSFER)
+}
+
+/// Its server has `answer` to say that it is there, and `transfer` to send the library.
+fn checkout_within(cache: &Path, name: &str, url: &str, answer: Duration, transfer: Duration) -> Result<PathBuf> {
     let dir = cache.join(name);
     if dir.join(".git").exists() {
         verify_checkout(&dir, name, url)?;
-        git(Some(&dir), &["fetch", "-q", "--tags", "origin"]).map_err(|e| refuse(format!("cannot fetch {}: {}; check the url and your access", shown(url), hide(&e, url))))?;
+        let ask = |args: &[&str], limit| git_within(Some(&dir), args, &[url], limit);
+        ask(&["ls-remote", "origin", "HEAD"], answer).and_then(|_| ask(&["fetch", "-q", "--tags", "origin"], transfer)).map_err(|e| refuse(format!("cannot fetch {}: {}; check the url and your access", shown(url), hide(&e, url))))?;
     } else {
         std::fs::create_dir_all(cache).map_err(|e| refuse(format!("cannot make {}: {e}", cache.display())))?;
-        git(None, &["clone", "-q", "--", url, &dir.to_string_lossy()]).map_err(|e| refuse(format!("cannot clone {}: {e}; check the url (a git address or a local path) and your access", shown(url))))?;
+        let ask = |args: &[&str], limit| git_within(None, args, &[url], limit);
+        ask(&["ls-remote", "--", url, "HEAD"], answer).and_then(|_| ask(&["clone", "-q", "--", url, &dir.to_string_lossy()], transfer).inspect_err(|e| {
+            // A git that was stopped leaves half a copy, which would pass for a whole one.
+            if too_long(e) { let _ = std::fs::remove_dir_all(&dir); }
+        })).map_err(|e| refuse(format!("cannot clone {}: {e}; check the url (a git address or a local path) and your access", shown(url))))?;
     }
     Ok(dir)
 }
@@ -335,14 +346,15 @@ fn add_local(s: &mut Session, name: &str, path: &str, use_library: bool) -> Resu
     Ok(json!({"name": name, "path": file, "parts": parts.len(), "ids": parts.iter().take(100).map(|p| &p.id).collect::<Vec<_>>(), "next": "library.search finds its parts; sch.place.part places them; save the project to keep the library listed"}))
 }
 
-cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a newer commit (`rev`: a commit, tag or branch; default the repository's latest). Without `apply` it fetches and shows what would change: `changed` parts (what differs: symbol, footprint, fields, verification), `new`, `removed`, and which of them `used_by_design` places. With `apply: true` it checks that commit out and moves the pin. Components already placed keep the copy they have. It refuses a commit that brings a part id the project already uses for a different part; `use_library: true` takes the library's copy, which replaces the project's own when a placed part uses it, on the next save.", edits: true, effect: Files,
+cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a newer commit (`rev`: a commit, tag or branch; default the repository's latest). Without `apply` it fetches and shows what would change: `changed` parts (what differs: symbol, footprint, fields, verification), `new`, `removed`, and which of them `used_by_design` places. With `apply: true` it checks that commit out and moves the pin. Components already placed keep the copy they have. It refuses a commit that brings a part id the project already uses for a different part; `use_library: true` takes the library's copy, which replaces the project's own when a placed part uses it, on the next save. The address comes from the project, so one that was not added or agreed to on this computer is refused before anything is contacted: show it to the user, and when they say yes give exactly that address as `approve_address`. It is then remembered on this computer.", edits: true, effect: Files,
     example: json!({"name": "team-parts"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { name: String, #[serde(default)] rev: Option<String>, #[serde(default)] apply: bool, #[serde(default)] use_library: bool }
+        struct A { name: String, #[serde(default)] rev: Option<String>, #[serde(default)] apply: bool, #[serde(default)] use_library: bool, #[serde(default)] approve_address: String }
         let a: A = params("library.update", v)?;
         let pin = pin_of(s, &a.name)?;
         check_pin(&pin)?;
+        super::contribute::agreed(s, &pin, Some(&a.approve_address), "run this again")?;
         let dir = ensure_checkout(&s.cache, &pin.name, &pin.url)?;
         let target = resolve(&dir, a.rev.as_deref())?;
         if target == pin.rev {
@@ -418,14 +430,15 @@ fn changed_library_paths(dir: &Path, pin: &LibraryPin) -> Result<BTreeSet<String
     Ok(tracked.split('\0').chain(untracked.split('\0')).filter(|path| !is_folder(path)).map(str::to_string).collect())
 }
 
-cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made or edited in a pinned library (library.create_part with `library`, or part.save of one of its parts): commits its .cclib files in the checkout with `message` (default lists the parts), pushes the commit to the repository's branch (`branch`, default its default branch) and moves the project's pin to it, so every project that updates the library gets the parts. Refused, changing nothing, when there is nothing to commit, when the repository has newer commits than the pin (library.update with apply first; your edits stay), or when git cannot push.", edits: true, effect: Files,
+cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made or edited in a pinned library (library.create_part with `library`, or part.save of one of its parts): commits its .cclib files in the checkout with `message` (default lists the parts), pushes the commit to the repository's branch (`branch`, default its default branch) and moves the project's pin to it, so every project that updates the library gets the parts. Refused, changing nothing, when there is nothing to commit, when the repository has newer commits than the pin (library.update with apply first; your edits stay), or when git cannot push. An address that was not added or agreed to on this computer is refused before anything is contacted, as in library.update: when the user says yes to it, give exactly that address as `approve_address`.", edits: true, effect: Files,
     example: json!({"name": "team-parts", "message": "Add USB2514B-I/M2"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { name: String, #[serde(default)] message: Option<String>, #[serde(default)] branch: Option<String> }
+        struct A { name: String, #[serde(default)] message: Option<String>, #[serde(default)] branch: Option<String>, #[serde(default)] approve_address: String }
         let a: A = params("library.commit", v)?;
         let pin = pin_of(s, &a.name)?;
         check_pin(&pin)?;
+        super::contribute::agreed(s, &pin, Some(&a.approve_address), "run this again")?;
         let dir = ensure_checkout(&s.cache, &pin.name, &pin.url)?;
         let files = changed_library_paths(&dir, &pin)?;
         if files.is_empty() {
@@ -482,7 +495,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         let mut reset = vec!["--literal-pathspecs", "reset", "-q", &rev, "--"];
         reset.extend(files.iter().map(String::as_str));
         let index_warning = git(Some(&dir), &reset).err().map(|error| format!("the library is published, but Git could not refresh its local index: {error}"));
-        let _ = git(Some(&dir), &["fetch", "-q", "origin"]);
+        let _ = git_within(Some(&dir), &["fetch", "-q", "origin"], &[&pin.url], TRANSFER);
         if let Some(l) = s.project.libraries.iter_mut().find(|l| l.name == pin.name) {
             l.rev = rev.clone();
         }
@@ -618,6 +631,24 @@ mod tests {
         let e = s.run("library.update", json!({"name": "team", "apply": true})).unwrap_err().to_string();
         assert!(e.contains("TEAM-R9"), "{e}");
         assert_eq!((s.project.libraries[0].rev.clone(), s.library.get("TEAM-R9").unwrap().mpn.as_str()), (rev, "MINE"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// One that says nothing, and one that is too slow to send it all.
+    #[test]
+    fn a_library_that_takes_too_long_is_given_up_on_and_leaves_no_half_copy() {
+        use std::time::{Duration, Instant};
+        let (root, _) = remote("slow");
+        let cache = root.join("cache");
+        let (second, long) = (Duration::from_secs(1), Duration::from_secs(60));
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let start = Instant::now();
+        let e = super::checkout_within(&cache, "silent", &format!("http://{}/a.git", server.local_addr().unwrap()), second, long).unwrap_err().to_string();
+        assert!(e.contains("did not finish answering") && start.elapsed() < Duration::from_secs(20), "{e}");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let e = super::checkout_within(&cache, "slow", &url, long, Duration::ZERO).unwrap_err().to_string();
+        assert!(e.contains("did not finish answering") && !cache.join("slow").exists(), "{e}");
+        assert!(super::checkout_within(&cache, "slow", &url, long, long).unwrap().join("parts.cclib").is_file());
         std::fs::remove_dir_all(root).ok();
     }
 

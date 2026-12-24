@@ -479,8 +479,11 @@ impl Shell {
                 let id = v["id"].as_str().unwrap_or("").to_string();
                 self.messages.push(format!("Make Part: made {id} ({} pins, {})", v["pins"], v["footprint"].as_str().unwrap_or("")));
                 if let Some(lib) = v["library"].as_str().filter(|_| self.wiz.share) {
+                    let new = coppercraft_engine::commands::contribute::address(&self.session, lib).is_ok_and(|(_, known)| !known);
                     match self.session.run("library.commit", json!({"name": lib})) {
                         Ok(c) => self.messages.push(format!("Make Part: committed {id} to {lib} ({}) and moved the pin; save the project to keep it", c["rev"].as_str().unwrap_or("").get(..10).unwrap_or(""))),
+                        // The refusal is written for an agent.
+                        Err(_) if new => self.messages.push(format!("Make Part: {id} is in {lib}'s checkout but not shared: the library's address has not been used on this computer. Commit in Design > Add/Remove Library asks about it")),
                         Err(e) => self.messages.push(format!("Make Part: {id} is in {lib}'s checkout but not shared: {e}")),
                     }
                 }

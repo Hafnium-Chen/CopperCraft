@@ -227,6 +227,30 @@ fn a_new_address_is_asked_about_in_the_window_before_anything_goes_there() {
     says(&b.open(&["AMP"]), "Ready to share?");
 }
 
+/// Add/Remove Library asks the same before it fetches.
+#[test]
+fn a_new_address_is_asked_about_before_a_library_is_updated() {
+    let mut b = Bench::new("updateaddress", true);
+    let at = b.move_library();
+    sh(&b.s.session.cache.join("team"), &["remote", "set-url", "origin", &at]);
+    b.s.pn.libs_open = true;
+    b.s.libs_run("library.update", json!({"name": "team"}));
+    let known = |b: &Bench| address(&b.s.session, "team").unwrap().1;
+    let mut window = |b: &mut Bench| {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 950.0))), ..Default::default() };
+        let out = b.ctx.clone().run_ui(input, |ui| b.s.libs_window(ui.ctx()));
+        out.shapes.iter().filter_map(|x| if let Shape::Text(t) = &x.shape { Some(t.galley.job.text.clone()) } else { None }).collect::<Vec<_>>()
+    };
+    window(&mut b);
+    let texts = window(&mut b);
+    for what in ["Is this address right?", "Use This Address", at.as_str()] { says(&texts, what) }
+    assert!(!known(&b) && !texts.iter().any(|t| t.contains("up_to_date")), "{texts:?}");
+    b.s.libs_run("library.update", json!({"name": "team", "approve_address": at}));
+    let texts = window(&mut b);
+    says(&texts, "up_to_date");
+    assert!(known(&b) && !texts.iter().any(|t| t == "Is this address right?"), "{texts:?}");
+}
+
 #[test]
 fn a_text_that_may_be_a_price_has_a_note_beside_it() {
     let mut b = Bench::new("doubt", true);
