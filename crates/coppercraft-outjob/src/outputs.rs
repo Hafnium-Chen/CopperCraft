@@ -1,8 +1,8 @@
 //! The generators behind each output kind.
 
 use crate::{BomFormat, BomSettings, NetlistSettings, PnpSettings, Result, Units};
-use coppercraft_geom::{to_mil, to_mm};
-use coppercraft_model::pcb::Board;
+use coppercraft_geom::{Point, to_mil, to_mm};
+use coppercraft_model::pcb::{Board, Kind};
 use crate::rows::{Finding, Line, Rows};
 use coppercraft_model::order::custom_order_number;
 use coppercraft_model::{Param, Project, param};
@@ -336,8 +336,16 @@ pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &P
     Ok(out)
 }
 
+/// Where Altium says a part is (its Center-X, Center-Y): the middle of the box around its pads'
+/// centres, square to the board. A part without pads is at its reference point.
+fn pads_centre(c: &coppercraft_model::pcb::Component) -> Point {
+    let at = || c.footprint.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some(c.placement.apply(p.at)) } else { None });
+    let middle = |f: fn(Point) -> i64| Some((at().map(f).min()? + at().map(f).max()?) / 2);
+    middle(|p| p.x).zip(middle(|p| p.y)).map_or(c.placement.at, |(x, y)| Point { x, y })
+}
+
 /// The pick-and-place (centroid) table: designator, value, package, centre X/Y in `s.units`,
-/// rotation and side, one row per fitted component.
+/// (the middle of its pads, [`pads_centre`]), rotation and side, one row per fitted component.
 pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &PnpSettings, warnings: &mut Vec<String>) -> Result<Table> {
     Ok(Rows::build(project, Some(board), variant)?.pnp(board, s, warnings))
 }
@@ -356,9 +364,9 @@ fn pnp_table_from_lines(all: &Rows, board: &Board, s: &PnpSettings) -> Table {
         let c = &board.components[l.index];
         let rot = if s.jlcpcb { crate::jlc::cpl_rotation(c) } else { c.placement.rotation.rem_euclid(360.0) };
         let rot = if rot.abs() < 1e-9 { 0.0 } else { rot };
-        let at = if s.jlcpcb { crate::jlc::centroid(c) } else { c.placement.at };
+        let at = if s.jlcpcb { crate::jlc::centroid(c) } else { pads_centre(c) };
         // From the board's user origin, as the Gerbers and drill files are, so the files line up.
-        let at = coppercraft_model::geom::Point { x: at.x - origin.x, y: at.y - origin.y };
+        let at = Point { x: at.x - origin.x, y: at.y - origin.y };
         let p = |name: &str| param(&l.params, name).unwrap_or("").to_string();
         rows.push(columns.iter().map(|col| match split_column(col).1.to_ascii_lowercase().as_str() {
             "designator" | "ref" | "refdes" => l.designator.clone(),
@@ -558,5 +566,30 @@ mod order_number_tests {
         let board = Board { components: vec![at(1_000_000).into(), at(2_000_000).into()], ..Default::default() };
         let s = PnpSettings { columns: vec!["X".into()], ..Default::default() };
         assert_eq!(pnp_table(&Project::default(), &board, None, &s, &mut vec![]).unwrap().1, [["1.0000"], ["2.0000"]]);
+    }
+
+    /// A connector whose footprint origin is pin 1, turned 30 degrees: Altium's Center-X/Y is the
+    /// middle of the box, square to the board, around the pad centres. Pad sizes play no part.
+    #[test]
+    fn a_parts_centre_is_the_middle_of_its_pads_as_altium_writes_it() {
+        use coppercraft_geom::{BoardPlacement, Placement, pt};
+        use coppercraft_model::{Id, pcb};
+        let pad = |x, y, w| pcb::Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, y), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(w, 1_000_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
+        let part = |mirror, items| pcb::Component {
+            id: Id(1), origin: None, designator: "J1".into(),
+            placement: BoardPlacement::from_xf(Placement { at: pt(10_000_000, 20_000_000), rotation: 30.0, mirror }),
+            footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new(),
+        };
+        let pads = || vec![pad(0, 0, 1_000_000), pad(4_000_000, 0, 5_000_000), pad(4_000_000, 2_000_000, 1_000_000)];
+        let xy = |c: pcb::Component| {
+            let board = Board { components: vec![c.into()], ..Default::default() };
+            let s = PnpSettings { columns: vec!["Mid X".into(), "Mid Y".into()], ..Default::default() };
+            pnp_table(&Project::default(), &board, None, &s, &mut vec![]).unwrap().1.remove(0)
+        };
+        // Turned: (0, 0), (3.4641, 2), (2.4641, 3.7321).
+        assert_eq!(xy(part(false, pads())), ["11.7321", "21.8660"]);
+        // On the bottom: (0, 0), (-3.4641, -2), (-4.4641, -0.2679).
+        assert_eq!(xy(part(true, pads())), ["7.7679", "19.0000"]);
+        assert_eq!(xy(part(false, vec![])), ["10.0000", "20.0000"], "no pads: the reference point");
     }
 }

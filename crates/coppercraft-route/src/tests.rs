@@ -41,7 +41,7 @@ fn track(b: &mut Board, net: u32, pts: &[Point]) -> Vec<Id> {
 
 fn via(b: &mut Board, net: u32, at: Point) -> Id {
     let id = Id(next_id(b));
-    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) }.into());
+    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) }.into());
     id
 }
 

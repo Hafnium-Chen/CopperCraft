@@ -455,7 +455,7 @@ mod tests {
     fn copies_keep_their_removed_inner_pads() {
         use crate::pcb::{Layer, Via};
         let mut c = child();
-        let via = Via { at: pt(mm(4.0), mm(2.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(3) };
+        let via = Via { at: pt(mm(4.0), mm(2.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(3), mask: Default::default() };
         let inside = Item { id: Id(5), origin: None, net: Some(NetId(0)), kind: Kind::Via(via.clone()) };
         c.components[0].footprint.items.push(inside);
         c.items.push(Item { id: Id(4), origin: None, net: Some(NetId(0)), kind: Kind::Via(via) }.into());

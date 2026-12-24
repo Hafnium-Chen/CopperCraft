@@ -17,7 +17,8 @@ fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("coppercraft-engine-vcs-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+    // Windows adds \\?\ to a full path, which git does not take.
+    PathBuf::from(dir.canonicalize().unwrap().to_str().unwrap().trim_start_matches(r"\\?\"))
 }
 
 fn nudge(s: &mut Session, designator: &str, dx_mm: i64) {
