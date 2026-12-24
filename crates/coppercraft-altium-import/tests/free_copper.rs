@@ -14,7 +14,7 @@ fn square(x: i64, y: i64, w: i64) -> Vec<Point> {
 }
 
 fn board(kinds: Vec<(Option<u32>, Kind)>) -> Board {
-    let copper = |k: u8| StackLayer { layer: Some(Layer::Copper(k)), name: format!("L{k}"), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let copper = |k: u8| StackLayer { altium: None, layer: Some(Layer::Copper(k)), name: format!("L{k}"), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
     let c = square(0, 0, 50);
     Board {
         name: "B".into(),
