@@ -934,7 +934,7 @@ impl Shell {
         let desc = job.extra.get("description").and_then(Value::as_str).unwrap_or("").to_string();
         let row_h = t.control_height.max(24.0);
 
-        egui::ScrollArea::vertical().id_salt("outjob-editor").auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::both().id_salt("outjob-editor").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
             let w = ui.available_width();
             // Header: the job, its fab, board and variant, and Generate All.
@@ -1016,9 +1016,13 @@ impl Shell {
             ui.add_space(t.space_12);
 
             // Three columns, as Altium's editor: the outputs, the wires, and the containers they write into.
-            let cards_w = 320.0_f32.min(w * 0.32);
-            let gutter = 96.0_f32;
-            let table_w = w - cards_w - gutter;
+            let cards_w = 320.0_f32.min(w * 0.32).max(220.0);
+            let gutter = 96.0_f32.min(w * 0.08);
+            let [src_w, on_w, cfg_w, port_w] = [150.0, 58.0, 84.0, 18.0];
+            let var_w = if choose { 190.0 } else { 0.0 };
+            // Where the page is too narrow for every column it scrolls sideways, so the wires never cross them.
+            let fixed_w = 14.0 + 24.0 + src_w + var_w + on_w + cfg_w + port_w + 7.0 * t.space_8;
+            let table_w = (w - cards_w - gutter).max(fixed_w + 110.0);
             let sel = state(|s| s.selected.clone()).filter(|(p, _)| *p == path).map(|(_, id)| id);
             let focus = state(|s| s.focus.clone()).filter(|(p, _)| *p == path).map(|(_, c)| c);
             let by_name = |n: &str| job.containers.iter().position(|c| c.name == n);
@@ -1037,12 +1041,7 @@ impl Shell {
                 ui.allocate_ui_with_layout(vec2(table_w, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.x = t.space_8;
                     ui.set_width(table_w);
-                    let src_w = 150.0;
-                    let var_w = if choose { 190.0 } else { 0.0 };
-                    let on_w = 58.0;
-                    let cfg_w = 84.0;
-                    let port_w = 18.0;
-                    let name_w = (table_w - 14.0 - 24.0 - src_w - var_w - on_w - cfg_w - port_w - 7.0 * t.space_8).max(110.0);
+                    let name_w = table_w - fixed_w;
                     ui.horizontal(|ui| {
                         cell(ui, 14.0 + 24.0 + t.space_8, 18.0, |_| {});
                         for (label, cw) in [("Name", name_w), ("Data Source", src_w), ("Variant", var_w), ("Enabled", on_w)] {
