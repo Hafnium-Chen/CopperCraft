@@ -2,6 +2,7 @@
 //! the fields we understand, and encoding re-emits untouched records byte for byte, so files we
 //! only partly understand still round-trip.
 
+pub mod compare;
 pub mod ole;
 pub mod patch;
 pub mod pcb;
