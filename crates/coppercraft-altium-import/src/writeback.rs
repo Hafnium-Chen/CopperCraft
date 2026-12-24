@@ -1724,13 +1724,14 @@ fn sync_pairs(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) 
 fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file: &str) -> Vec<coppercraft_model::Id> {
     let mut regions = 0;
     let mut unflagged = vec![];
+    let mut fresh = Fresh::new(doc);
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => add_pour(doc, cv, p, it.net, false, file, report),
             Kind::Region { layer, polygon, kind: RegionKind::KeepOut } if add_region(doc, None, *layer, polygon, RegionKind::KeepOut, None, file) => *report.added.entry("Regions6".into()).or_default() += 1,
             Kind::Region { .. } => regions += 1,
             _ => {
-                match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file) {
+                match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file, &mut fresh) {
                     Err(e) => report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind))),
                     Ok(flagged) => {
                         unflagged.extend((!flagged).then_some(it.id));
@@ -1751,7 +1752,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
             report.warnings.push(format!("{file}: {} was not written: the file has no room for more components", c.designator));
             continue;
         }
-        let rec = component_record(doc, c, file, ci);
+        let rec = component_record(&mut fresh, c, file, ci);
         doc.components_mut().push(rec);
         *report.added.entry("Components6".into()).or_default() += 1;
         let owner = Owner { index: ci as u16, c };
@@ -1767,7 +1768,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
                 regions += 1;
                 continue;
             }
-            match add_item(doc, cv, it, Some(owner), board.stripped_layers(it.id, None), file) {
+            match add_item(doc, cv, it, Some(owner), board.stripped_layers(it.id, None), file, &mut fresh) {
                 Ok(flagged) => {
                     unflagged.extend((!flagged).then_some(it.id));
                     *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
@@ -1871,7 +1872,7 @@ fn text_role(t: &coppercraft_model::pcb::Text, owner: Option<Owner>) -> (String,
 
 /// Append one primitive. Free tracks, arcs and vias copy a free record of the file when it has
 /// one (so flags we do not model keep the file's habits); everything else is built from scratch.
-fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: &[Layer], file: &str) -> Result<bool, String> {
+fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: &[Layer], file: &str, fresh: &mut Fresh) -> Result<bool, String> {
     use ap::build;
     let pl = owner.map(|o| o.c.placement.xf());
     if let Some(e) = on_plane(&it.kind) {
@@ -1909,7 +1910,8 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
         }
         Kind::Text(t) => {
             let (s, role) = text_role(t, owner);
-            let wide = doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0);
+            let wide = fresh.wide;
+            fresh.wide += 1;
             doc.wide_strings_mut().push(build::wide_string(wide, &s));
             let mut x = build::text(&s, wide, role);
             x.set_true_type(true_type(t));
@@ -1960,15 +1962,14 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
         }
         _ => {}
     }
-    give_unique_id(doc, stream, n, file);
+    fresh.give_unique_id(doc, stream, n, file);
     Ok(flagged)
 }
 
 /// A Components6 record for a new component. Its unique id links it to the schematic part with
 /// the same id (see [`altium_id`]).
-fn component_record(doc: &PcbDoc, c: &coppercraft_model::pcb::Component, file: &str, ci: usize) -> PropRecord {
-    let taken = unique_ids(doc);
-    let id = (0..).map(|k| letters(&format!("{file}/Components6/{ci}"), k)).find(|id| !taken.contains(id)).unwrap_or_default();
+fn component_record(fresh: &mut Fresh, c: &coppercraft_model::pcb::Component, file: &str, ci: usize) -> PropRecord {
+    let id = fresh.id(&format!("{file}/Components6/{ci}"));
     let has = |special: bool| c.footprint.items.iter().any(|it| matches!(&it.kind, Kind::Text(t) if text_role(t, Some(Owner { index: 0, c })).1 == Some(special)));
     let tf = |b: bool| if b { "TRUE" } else { "FALSE" };
     let pl = c.placement;
@@ -2063,13 +2064,50 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: 
     }
 }
 
-/// Every unique id in the document (primitives and components).
-fn unique_ids(doc: &PcbDoc) -> std::collections::BTreeSet<String> {
-    let mut out: std::collections::BTreeSet<String> = doc.components().iter().filter_map(|c| c.get("UNIQUEID")).collect();
-    if let Some(ap::Data::Props(r)) = doc.streams.get("UniqueIDPrimitiveInformation") {
-        out.extend(r.items.iter().filter_map(|p| p.get("UNIQUEID")));
+/// What new records must not repeat, read from the file once: a big board adds 100,000 of them.
+struct Fresh {
+    /// Every unique id in the document (primitives and components).
+    ids: std::collections::HashSet<String>,
+    /// The first unique id entry for each kind of primitive.
+    entries: BTreeMap<&'static str, PropRecord>,
+    /// The next free number in the wide string table.
+    wide: u32,
+}
+
+impl Fresh {
+    fn new(doc: &PcbDoc) -> Self {
+        let mut ids: std::collections::HashSet<String> = doc.components().iter().filter_map(|c| c.get("UNIQUEID")).collect();
+        if let Some(ap::Data::Props(r)) = doc.streams.get("UniqueIDPrimitiveInformation") {
+            ids.extend(r.items.iter().filter_map(|p| p.get("UNIQUEID")));
+        }
+        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0) }
     }
-    out
+
+    /// An unused unique id made from `seed`.
+    fn id(&mut self, seed: &str) -> String {
+        let id = (0..).map(|k| letters(seed, k)).find(|id| !self.ids.contains(id)).unwrap_or_default();
+        self.ids.insert(id.clone());
+        id
+    }
+
+    /// Give new record `n` of `stream` its own unique id, the way Altium does, when the file keeps
+    /// unique ids for that kind of primitive. The entry is a copy of an existing one for the kind.
+    fn give_unique_id(&mut self, doc: &mut PcbDoc, stream: &str, n: usize, file: &str) {
+        let obj = object_id(stream);
+        let Some(ap::Data::Props(r)) = doc.streams.get_mut("UniqueIDPrimitiveInformation") else { return };
+        let mut rec = self
+            .entries
+            .entry(obj)
+            .or_insert_with(|| {
+                let first = r.items.iter().find(|p| p.get("PRIMITIVEOBJECTID").is_some_and(|o| o.eq_ignore_ascii_case(obj)));
+                // A file written from scratch has none to copy.
+                first.cloned().unwrap_or_else(|| PropRecord::from_pairs(&[("PRIMITIVEINDEX", "0"), ("PRIMITIVEOBJECTID", obj), ("UNIQUEID", "")]))
+            })
+            .clone();
+        rec.set("PRIMITIVEINDEX", &n.to_string());
+        rec.set("UNIQUEID", &self.id(&format!("{file}/{stream}/{n}")));
+        r.items.push(rec);
+    }
 }
 
 /// Eight capital letters, the form Altium gives every object. Derived from the file, stream,
@@ -2080,21 +2118,6 @@ fn letters(seed: &str, attempt: u32) -> String {
         h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     }
     (0..8).map(|k| char::from(b'A' + ((h >> (k * 8)) % 26) as u8)).collect()
-}
-
-/// Give new record `n` of `stream` its own unique id, the way Altium does, when the file keeps
-/// unique ids for that kind of primitive. The entry is a copy of an existing one for the kind.
-fn give_unique_id(doc: &mut PcbDoc, stream: &str, n: usize, file: &str) {
-    let obj = object_id(stream);
-    let taken = unique_ids(doc);
-    let Some(ap::Data::Props(r)) = doc.streams.get_mut("UniqueIDPrimitiveInformation") else { return };
-    // A file written from scratch has none to copy.
-    let template = r.items.iter().find(|p| p.get("PRIMITIVEOBJECTID").is_some_and(|o| o.eq_ignore_ascii_case(obj))).cloned();
-    let mut rec = template.unwrap_or_else(|| PropRecord::from_pairs(&[("PRIMITIVEINDEX", "0"), ("PRIMITIVEOBJECTID", obj), ("UNIQUEID", "")]));
-    let id = (0..).map(|k| letters(&format!("{file}/{stream}/{n}"), k)).find(|id| !taken.contains(id)).unwrap_or_default();
-    rec.set("PRIMITIVEINDEX", &n.to_string());
-    rec.set("UNIQUEID", &id);
-    r.items.push(rec);
 }
 
 #[cfg(test)]
