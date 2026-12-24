@@ -33,7 +33,9 @@ cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved w
         let other = path.is_none() || (asked && s.path.as_ref().map(real) != path.as_ref().map(real));
         // Parts outlive a save of the project: an autosaved project older than its files stays out of their way.
         let pending = crate::autosave::pending(s, path.as_deref());
-        let newer = project.exists() && pending.is_none_or(|p| p.autosave == project || p.parts.is_empty());
+        // One that waited through a save is older than the files, and still what was asked for.
+        let waited = crate::autosave::waiting(s, &dir).is_some_and(|w| w.project);
+        let newer = project.exists() && (waited || pending.is_none_or(|p| p.autosave == project || p.parts.is_empty()));
         let mut closed = vec![];
         if newer {
             closed = recover(s, &project, path.clone(), other)?;
@@ -43,6 +45,7 @@ cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved w
             closed = opened["parts_closed"].as_array().into_iter().flatten().filter_map(|id| Some(id.as_str()?.to_string())).collect();
         }
         let parts = crate::autosave::restore_parts(s, &dir);
+        s.waiting = None;
         if path.is_none() {
             // The work is this session's now: kept in its own autosave, and offered to no other.
             crate::autosave::write(s).map_err(Error::Refused)?;

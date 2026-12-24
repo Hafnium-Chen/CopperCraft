@@ -53,6 +53,13 @@ impl Pad {
         self.main().get(62).copied().unwrap_or(0)
     }
 
+    /// The (mask, paste) expansions: the pad's own, or where the rules give them the ones Altium
+    /// last worked out.
+    pub fn expansions(&self) -> (i32, i32) {
+        let m = self.main();
+        if m.len() >= 94 { (rd_i32(m, 90), rd_i32(m, 86)) } else { (0, 0) }
+    }
+
     pub fn plated(&self) -> bool {
         self.main().get(60).copied().unwrap_or(0) != 0
     }

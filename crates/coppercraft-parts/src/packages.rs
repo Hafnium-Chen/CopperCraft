@@ -20,7 +20,7 @@ fn rect_pad(name: &str, at: (f64, f64), size: (f64, f64)) -> pcb::Kind {
 fn ep_pad(size: (f64, f64)) -> pcb::Kind {
     let name = "EP";
     let shrink = size.0.min(size.1) * 0.1125;
-    pad(name, (0.0, 0.0), size, PadShape::Rect, Expansion { mask: None, paste: Some(-nm(shrink)) })
+    pad(name, (0.0, 0.0), size, PadShape::Rect, Expansion { mask: None, paste: Some(-nm(shrink)), tented: Default::default() })
 }
 
 fn qfn_pad_width(pitch: f64) -> f64 {
@@ -230,7 +230,7 @@ pub fn to252() -> Footprint {
     for (n, y) in [("1", 2.28), ("2", 0.0), ("3", -2.28)] {
         it.add(rect_pad(n, (-5.04, y), (2.2, 1.2)));
     }
-    it.add(pad("2", (1.26, 0.0), (6.4, 5.8), PadShape::RoundRect(25), Expansion { mask: None, paste: Some(-nm(0.6)) }));
+    it.add(pad("2", (1.26, 0.0), (6.4, 5.8), PadShape::RoundRect(25), Expansion { mask: None, paste: Some(-nm(0.6)), tented: Default::default() }));
     it.line((-4.0, 3.3), (-0.5, 3.3));
     it.line((-4.0, -3.3), (-0.5, -3.3));
     pin1_marker(&mut it, (-4.0, -3.3, 3.0, 3.3));
@@ -374,7 +374,7 @@ pub fn test_point(diameter: f64) -> Footprint {
 /// A 1 mm round fiducial with a 2 mm solder mask opening. The pad has no name.
 pub fn fiducial() -> Footprint {
     let mut it = Items::default();
-    it.add(pad("", (0.0, 0.0), (1.0, 1.0), PadShape::Round, Expansion { mask: Some(nm(0.5)), paste: None }));
+    it.add(pad("", (0.0, 0.0), (1.0, 1.0), PadShape::Round, Expansion { mask: Some(nm(0.5)), paste: None, tented: Default::default() }));
     it.finish("Fiducial_1mm_Mask2mm", "Fiducial, 1 mm pad, 2 mm mask opening")
 }
 
