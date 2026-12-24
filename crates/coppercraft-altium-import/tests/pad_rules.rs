@@ -87,11 +87,10 @@ fn pads_and_vias_have_the_values_of_the_rules_that_apply_to_them() {
 /// Altium's defaults where the board has no such rule.
 #[test]
 fn a_board_without_rules_has_altiums_default_values() {
-    let doc = written(vec![pad(1, Some(true), None, Expansion::default()), via(2, None, ViaMask::default())], vec![]);
-    let pad = doc.pads()[0].prim().sub(4);
-    assert_eq!(pad_values(pad), [10, 4, 10, 20, 20, 0, 4]);
-    // A hole without a net joins no plane.
-    assert_eq!((pad[67], pad[96]), (0, 0));
+    let doc = written(vec![pad(1, Some(true), None, Expansion::default()), pad(3, Some(false), None, Expansion::default()), pad(4, Some(false), Some(NetId(0)), Expansion::default()), via(2, None, ViaMask::default())], vec![]);
+    assert!(doc.pads().iter().all(|p| pad_values(p.prim().sub(4)) == [10, 4, 10, 20, 20, 0, 4]));
+    // Only a hole with neither plating nor a net has no way to join a plane.
+    assert_eq!(doc.pads().iter().map(|p| (p.prim().sub(4)[67], p.prim().sub(4)[96])).collect::<Vec<_>>(), [(1, 1), (0, 0), (1, 1)]);
     assert_eq!(via_values(doc.vias()[0].prim().sub(0)), [10, 4, 10, 20, 20, 4]);
 }
 
