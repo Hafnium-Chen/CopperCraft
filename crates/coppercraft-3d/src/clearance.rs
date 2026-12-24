@@ -361,8 +361,11 @@ mod tests {
     use crate::NoModels;
     use coppercraft_model::{Id, Param};
 
+    /// An outline and the heights it spans.
+    type Prism<'a> = (&'a [(f64, f64)], f64, f64);
+
     /// A part at `x`, 0 mm with an extruded body of this outline (mm) and heights, or none.
-    fn part(x: f64, body: Option<(&[(f64, f64)], f64, f64)>, params: Vec<Param>) -> pcb::Component {
+    fn part(x: f64, body: Option<Prism>, params: Vec<Param>) -> pcb::Component {
         let mm = |v: f64| (v * 1e6) as i64;
         let bodies = body.into_iter().map(|(o, from, to)| pcb::Body { standoff: mm(from), height: mm(to), ..pcb::Body::for_model(o.iter().map(|p| pt(mm(p.0), mm(p.1))).collect(), None) }).collect();
         let pad = pcb::Kind::Fill { layer: pcb::Layer::Copper(0), a: pt(mm(-0.5), mm(-0.5)), b: pt(mm(0.5), mm(0.5)), angle: 0.0 };

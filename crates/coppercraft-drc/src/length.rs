@@ -341,7 +341,7 @@ mod tests {
     /// Two copper layers of 35 um with 1.5 mm between them.
     fn two_layers() -> pcb::LayerStack {
         let sl = |layer, kind, thickness| pcb::StackLayer { layer, name: String::new(), kind, thickness, material: String::new(), dielectric_constant: None, ply: None };
-        pcb::LayerStack { layers: vec![sl(Some(TOP), pcb::StackKind::Signal, 35_000), sl(None, pcb::StackKind::Dielectric, mm(1.5)), sl(Some(Layer::Copper(1)), pcb::StackKind::Signal, 35_000)], ..Default::default() }
+        pcb::LayerStack { layers: vec![sl(Some(TOP), pcb::StackKind::Signal, 35_000), sl(None, pcb::StackKind::Dielectric, mm(1.5)), sl(Some(Layer::Copper(1)), pcb::StackKind::Signal, 35_000)] }
     }
 
     #[test]
