@@ -142,7 +142,8 @@ A project imported by an older version keeps the pin's own name: import it again
    Change a placed part with `pcb.component.set {"designator": "R1", "new_designator": "R10", "comment": "1k",
    "footprint": "RES-0805", "layer": "bottom", "rotation": 90, "x": "13mm", "y": "10mm", "locked": true}`;
    only the fields you give change. A new designator is also given to the schematic part, and a new
-   footprint keeps the nets of pads with the same name.
+   footprint keeps the nets of pads with the same name. Give several parts the same comment, footprint,
+   side, rotation or lock at once with `"designators": ["R1", "R2"]`; `pcb.pour.set` takes `"ids"` the same way.
    Rotation is the same number on both sides: a bottom part is flipped top to bottom in its own
    frame, then turned by `rotation`, and `pcb.flip` keeps the number.
    Swap two equal pins of a part on the board (gate inputs, GPIOs) to untangle routing with
