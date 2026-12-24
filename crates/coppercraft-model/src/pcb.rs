@@ -354,11 +354,36 @@ impl Pad {
     /// Swap the top and bottom sides, as when the board's sides become a bottom part's own. The
     /// inner layers keep their copper.
     pub fn swap_sides(&mut self) {
+        self.expansion.tented = self.expansion.tented.swapped();
         let Some(bottom) = &mut self.bottom else { return };
         let mid = self.mid.unwrap_or((self.shape, self.size));
         std::mem::swap(&mut self.shape, &mut bottom.0);
         std::mem::swap(&mut self.size, &mut bottom.1);
         self.mid = (mid != (self.shape, self.size)).then_some(mid);
+    }
+}
+
+/// The top and bottom of the board, or of a footprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Sides {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub top: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bottom: bool,
+}
+
+impl Sides {
+    pub fn is_none(&self) -> bool {
+        *self == Sides::default()
+    }
+    /// As seen from the other side of the board.
+    pub fn swapped(self) -> Sides {
+        Sides { top: self.bottom, bottom: self.top }
+    }
+    /// Side `side` of the board (0 top, 1 bottom) for sides held by something on it, `mirror` when
+    /// that is on the bottom.
+    pub fn on(self, side: usize, mirror: bool) -> bool {
+        if (side == 0) != mirror { self.top } else { self.bottom }
     }
 }
 
@@ -369,6 +394,9 @@ pub struct Expansion {
     pub mask: Option<Coord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paste: Option<Coord>,
+    /// Sides where solder mask covers the pad: no opening, whatever the expansion.
+    #[serde(default, skip_serializing_if = "Sides::is_none")]
+    pub tented: Sides,
 }
 
 impl Expansion {
@@ -384,13 +412,33 @@ pub struct Via {
     pub hole: Coord,
     pub from: Layer,
     pub to: Layer,
+    #[serde(default, skip_serializing_if = "ViaMask::is_tented")]
+    pub mask: ViaMask,
+}
+
+/// A via's solder mask openings: none (tented) unless it says otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ViaMask {
+    /// Sides where the mask leaves the via bare.
+    #[serde(default, skip_serializing_if = "Sides::is_none")]
+    pub open: Sides,
+    /// How far the opening reaches past the via's pad; unset follows the board rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expansion: Option<Coord>,
+}
+
+impl ViaMask {
+    /// Covered on both sides, as a new via is.
+    pub fn is_tented(&self) -> bool {
+        *self == ViaMask::default()
+    }
 }
 
 impl Via {
     /// The via seen from the other side of the board, `side` giving each layer's opposite: the ends
     /// swap too, so `from` stays above `to`.
     pub fn flipped(&self, side: impl Fn(Layer) -> Layer) -> Via {
-        Via { from: side(self.to), to: side(self.from), ..self.clone() }
+        Via { from: side(self.to), to: side(self.from), mask: ViaMask { open: self.mask.open.swapped(), ..self.mask }, ..self.clone() }
     }
 }
 
@@ -801,6 +849,10 @@ pub const VIA_REV: u32 = 7;
 /// The [`Board::imported`] revision from which keepouts on copper layers are read as keepouts.
 /// Before, they were copper.
 pub const KEEPOUT_REV: u32 = 8;
+
+/// The [`Board::imported`] revision from which solder mask openings are read as Altium has them:
+/// tented vias and pads. Before, every via was covered and every pad open.
+pub const MASK_REV: u32 = 9;
 
 /// A table on a fab drawing layer that fills itself from the board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

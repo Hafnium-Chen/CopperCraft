@@ -1572,7 +1572,7 @@ fn copper_on_an_internal_plane_is_not_written() {
     let track = |layer| Kind::Track { layer, a: pt(0, 0), b: pt(DX, DX), width: DX };
     let outline = vec![pt(0, 0), pt(DX * 10, 0), pt(DX * 10, DX * 10)];
     let pour = Pour { name: "Fill".into(), layer: Layer::Copper(2), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
-    let via = Via { at: pt(0, 0), diameter: DX * 2, hole: DX, from: Layer::Copper(0), to: Layer::Copper(2) };
+    let via = Via { at: pt(0, 0), diameter: DX * 2, hole: DX, from: Layer::Copper(0), to: Layer::Copper(2), mask: Default::default() };
     for (k, kind) in [track(Layer::Copper(3)), track(Layer::Copper(2)), track(Layer::Plane(1)), Kind::Via(via), Kind::Pour(pour)].into_iter().enumerate() {
         b.items.push(Item { id: coppercraft_model::Id(9_999_000 + k as u64), origin: None, net: None, kind }.into());
     }

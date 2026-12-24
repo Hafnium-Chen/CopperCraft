@@ -267,7 +267,7 @@ mod tests {
         b.items.push(track(1, pcb::Layer::Copper(0), mm(2.0, 2.0), mm(4.0, 2.0)).into());
         b.items.push(track(2, pcb::Layer::Copper(0), mm(4.0, 5.0), mm(12.0, 5.0)).into());
         b.items.push(track(3, pcb::Layer::Copper(1), mm(3.0, 3.0), mm(4.0, 3.0)).into());
-        b.items.push(item(4, pcb::Kind::Via(pcb::Via { at: mm(3.0, 4.0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) })).into());
+        b.items.push(item(4, pcb::Kind::Via(pcb::Via { at: mm(3.0, 4.0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() })).into());
         b
     }
 

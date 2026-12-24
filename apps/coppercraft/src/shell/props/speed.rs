@@ -50,7 +50,7 @@ fn a_large_selection_on_a_board() {
     for n in 0..40_000_i64 {
         let at = pt(n % 200 * MM, n / 200 * MM);
         let kind = if n % 4 == 0 {
-            pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: layer(0), to: layer(1) })
+            pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: layer(0), to: layer(1), mask: Default::default() })
         } else {
             pcb::Kind::Track { layer: layer(0), a: at, b: pt(at.x + MM / 2, at.y), width: 150_000 + n % 3 * 50_000 }
         };

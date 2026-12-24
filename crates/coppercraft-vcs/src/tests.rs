@@ -4,7 +4,8 @@ fn scratch(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("coppercraft-vcs-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d.canonicalize().unwrap()
+    // Windows adds \\?\ to a full path, which git and the merge driver's command do not take.
+    PathBuf::from(d.canonicalize().unwrap().to_str().unwrap().trim_start_matches(r"\\?\"))
 }
 
 fn status(r: &Repo) -> Vec<(String, FileStatus)> {
@@ -177,6 +178,66 @@ fn a_project_at_the_root_commits_everything() {
     git_cli(&d, &["rm", "-q", "firmware/old.c"]);
     assert_eq!(r.commit_all("all").unwrap().files.len(), 3);
     assert_eq!(git_cli(&d, &["status", "--porcelain"]), "");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Issue 951: Git for Windows writes text files with CRLF line endings unless told not to. That is
+/// no change of the user's, and it is not what a revision records.
+#[test]
+fn line_endings_git_wrote_are_no_change_and_a_real_edit_still_is() {
+    let d = scratch("crlf");
+    let mut a = init(&d.join("a")).unwrap();
+    write(&d, "a/a.ccsch", "one\ntwo\n");
+    write(&d, "a/b.ccsch", "one\n");
+    write(&d, "a/kept.bat", "crlf\r\n");
+    a.commit_all("first").unwrap();
+    git_cli(&d, &["clone", "-q", "-c", "core.autocrlf=true", "a", "b"]);
+    let b = d.join("b");
+    let read = |f: &str| std::fs::read_to_string(b.join(f)).unwrap();
+    assert_eq!(read("a.ccsch"), "one\r\ntwo\r\n", "git changed the line endings");
+    let mut r = open(&b).unwrap();
+    assert!(status(&r).is_empty(), "{:?}", status(&r));
+
+    // A pull brings files with CRLF in, and the next one is not refused for them.
+    for text in ["one\nthree\n", "one\nfour\n"] {
+        write(&d, "a/a.ccsch", text);
+        a.commit_all("next").unwrap();
+        assert_eq!(r.pull(None).unwrap().files.len(), 1);
+        assert_eq!(read("a.ccsch"), text.replace('\n', "\r\n"));
+        assert!(status(&r).is_empty(), "{:?}", status(&r));
+    }
+
+    // An edit is seen with either line ending, a pull leaves it alone, and only it is recorded.
+    write(&d, "a/a.ccsch", "one\nfive\n");
+    a.commit_all("theirs").unwrap();
+    for mine in ["one\r\nmine\r\n", "one\nmine\n"] {
+        write(&b, "a.ccsch", mine);
+        assert_eq!(status(&r), [("a.ccsch".to_string(), FileStatus::Modified)]);
+        assert!(r.pull(None).unwrap_err().to_string().contains("(a.ccsch)"));
+        assert_eq!(read("a.ccsch"), mine);
+    }
+    r.discard().unwrap();
+    assert!(status(&r).is_empty());
+    write(&b, "b.ccsch", "mine\r\n");
+    write(&b, "new.ccsch", "new\r\n");
+    let files: Vec<String> = r.commit_all("mine").unwrap().files.into_iter().map(|f| f.path).collect();
+    assert_eq!(files, ["b.ccsch", "new.ccsch"]);
+    assert_eq!((r.read_at("HEAD", "b.ccsch").unwrap(), r.read_at("HEAD", "new.ccsch").unwrap()), (b"mine\n".to_vec(), b"new\n".to_vec()));
+    assert!(status(&r).is_empty() && git_cli(&b, &["status", "--porcelain"]).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Where git leaves line endings alone, changing them is a change.
+#[test]
+fn line_endings_count_where_git_does_not_convert_them() {
+    let d = scratch("lf");
+    init(&d).unwrap();
+    git_cli(&d, &["config", "core.autocrlf", "false"]);
+    write(&d, "a.ccsch", "one\n");
+    let mut r = open(&d).unwrap();
+    r.commit_all("first").unwrap();
+    write(&d, "a.ccsch", "one\r\n");
+    assert_eq!(status(&r), [("a.ccsch".to_string(), FileStatus::Modified)]);
     let _ = std::fs::remove_dir_all(&d);
 }
 

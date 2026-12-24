@@ -237,7 +237,7 @@ impl Proposal {
             add.push(pcb::Item { id: next(), origin: None, net, kind: pcb::Kind::Arc { layer: a.layer, arc: a.arc, width: a.width } });
         }
         for v in &self.vias {
-            add.push(pcb::Item { id: next(), origin: None, net, kind: pcb::Kind::Via(pcb::Via { at: v.at, diameter: v.diameter, hole: v.hole, from: v.from, to: v.to }) });
+            add.push(pcb::Item { id: next(), origin: None, net, kind: pcb::Kind::Via(pcb::Via { at: v.at, diameter: v.diameter, hole: v.hole, from: v.from, to: v.to, mask: Default::default() }) });
         }
         board.items.extend(add.into_iter().map(Into::into));
         out
