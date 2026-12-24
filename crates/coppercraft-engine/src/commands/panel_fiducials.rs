@@ -138,7 +138,7 @@ pub(super) fn place(f: &Fiducials, s: &Strips, r: &Rules, layers: &[Layer], warn
         warnings.push("the panel is so short that two fiducials meet: use a smaller fiducials.from_end".into());
     }
     let index = f.chosen() | if s.level { 0 } else { UPRIGHT };
-    let expansion = Expansion { mask: Some((mask - size) / 2), paste: Some(-size) };
+    let expansion = Expansion { mask: Some((mask - size) / 2), paste: Some(-size), tented: Default::default() };
     let dot = |at: Point, layer: Layer| Kind::Pad(Pad { name: "Fiducial".into(), at, angle: 0.0, layer, shape: PadShape::Round, size: pt(size, size), bottom: None, mid: None, expansion, hole: None, net: None });
     let kinds = spots.iter().flat_map(|p| layers.iter().map(|l| (dot(*p, *l), index))).collect();
     let fab = r.len("fiducial_inset");
