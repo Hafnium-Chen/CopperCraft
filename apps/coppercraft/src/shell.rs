@@ -59,6 +59,7 @@ mod pause;
 mod boardtools;
 mod pair_tools;
 mod tiles;
+mod flat;
 mod pointer;
 mod tune_tool;
 mod checks;
@@ -255,6 +256,8 @@ pub struct Shell {
     drag_view: Option<(coppercraft_model::geom::Point, coppercraft_model::Project)>,
     /// The active board, ready to draw; rebuilt when the design or the view filters change.
     board_cache: view::BoardCache,
+    /// Panels with their copies stamped in, for 2D, the tiles and 3D.
+    flats: flat::Flats,
     board_pick_cache: std::cell::RefCell<view::BoardPickCache>,
     sheet_cache: view::SheetCache,
     tiles: tiles::Tiles,
@@ -362,6 +365,7 @@ impl Shell {
             drag: None,
             drag_view: None,
             board_cache: view::BoardCache::default(),
+            flats: Default::default(),
             board_pick_cache: Default::default(),
             sheet_cache: view::SheetCache::default(),
             tiles: tiles::Tiles::default(),
@@ -998,11 +1002,9 @@ impl Shell {
                 }
                 if let Some(board) = project.boards.get(doc.index).filter(|_| planning::is_on(doc.index)) {
                     planning::draw(&p, &xf, doc.index, board);
-                } else if let Some(board) = project.boards.get(doc.index) {
+                } else if let Some(flat::Flat { board, refused }) = self.flats.get(project, doc.index) {
                     // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
-                    let flat = (!board.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(project, doc.index));
-                    let refused = flat.as_ref().and_then(|f| f.as_ref().err());
-                    let board = flat.as_ref().and_then(|f| f.as_ref().ok()).unwrap_or(board);
+                    let board = &*board;
                     let shown = self.pn.board_view(board);
                     let key = {
                         use std::hash::{Hash, Hasher};
@@ -1028,12 +1030,8 @@ impl Shell {
                         let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();
                         checks::draw_marks(&p, &xf, doc.index, marks, mark_hover);
                     }
-                    // The copies cannot be drawn: say why over the bare panel.
                     if let Some(e) = refused {
-                        let text = p.layout(format!("The boards on this panel are not shown: {e}"), egui::FontId::proportional(14.0), Color32::WHITE, (rect.width() - 80.0).clamp(120.0, 640.0));
-                        let at = pos2(rect.center().x - text.size().x / 2.0, rect.top() + 64.0);
-                        p.rect_filled(Rect::from_min_size(at, text.size()).expand(10.0), 4.0, Color32::from_rgb(0x8A, 0x24, 0x1C));
-                        p.galley(at, text, Color32::WHITE);
+                        flat::draw_refusal(&p, rect, &e);
                     }
                 }
             }
