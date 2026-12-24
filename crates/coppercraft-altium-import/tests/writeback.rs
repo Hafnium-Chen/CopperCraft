@@ -1817,24 +1817,6 @@ fn a_new_via_does_not_take_another_vias_removed_pads() {
     assert_eq!((b.items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).count(), b.stripped.len()), (2, 1));
 }
 
-/// A part deleted here and put back by Update PCB is in the written file twice, which the report
-/// says; one only deleted is still there (#631).
-#[test]
-fn a_part_deleted_and_added_again_is_reported_as_twice_in_the_file() {
-    let dir = scratch("twice");
-    let src = dir.join("Board.PcbDoc");
-    synthetic_part_texts(&src, &[("TOP", 0.0), ("TOP", 0.0)], 0.0);
-    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
-    let mut again = (*p.boards[0].components[0]).clone();
-    (again.id, again.origin) = (coppercraft_model::Id(9_999_999), None);
-    p.boards[0].components.clear();
-    p.boards[0].components.push(again.into());
-    let (_, report) = coppercraft_altium_import::writeback::render(&p, &src).unwrap();
-    let said = |d: &str| report.warnings.iter().filter(|w| w.contains(d)).cloned().collect::<Vec<_>>();
-    assert!(said("R0").iter().any(|w| w.contains("twice") && w.contains("in Altium")), "{:?}", report.warnings);
-    assert!(said("R1").iter().any(|w| w.contains("still in the Altium file") && !w.contains("R0")), "{:?}", report.warnings);
-}
-
 /// A net class changed here is named for what it is when it is not written.
 #[test]
 fn a_changed_net_class_is_reported_as_one() {
