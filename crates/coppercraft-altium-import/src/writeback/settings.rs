@@ -62,7 +62,7 @@ pub(super) fn write(doc: &mut SchDoc, was: &Sheet, sheet: &Sheet, ids: &mut BTre
         }
         left.extend([("border colour", was.frame.border_color != sheet.frame.border_color), ("hidden reference zones", was.frame.hide_zones != sheet.frame.hide_zones)].iter().filter(|s| s.1).map(|s| s.0));
     }
-    if was.system_font != sheet.system_font {
+    if was.system_font != sheet.system_font && super::fonts::set_system(doc, &sheet.system_font).is_err() {
         left.push("system font");
     }
     if !left.is_empty() {
