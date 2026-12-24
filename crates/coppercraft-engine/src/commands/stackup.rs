@@ -281,15 +281,16 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
             let (mat, dk) = if core { ("FR-4 core", 4.6) } else { ("FR-4 prepreg", 4.4) };
             // The names stay as they always were (Core 1, Prepreg 1, Core 2...), which scripts and saved files refer to.
             let n = if m == 2 { "Core".into() } else if k % 2 == 1 { format!("Core {}", k.div_ceil(2)) } else { format!("Prepreg {}", k / 2) };
-            layers.push(pcb::StackLayer { layer: None, name: n, kind: StackKind::Dielectric, thickness: t, material: mat.into(), dielectric_constant: Some(dk), ply: Ply::of(mat) });
+            layers.push(pcb::StackLayer { layer: None, name: n, kind: StackKind::Dielectric, thickness: t, material: mat.into(), dielectric_constant: Some(dk), ply: Ply::of(mat), altium: None });
         }
         let t = if k == 0 || k + 1 == m { outer } else { inner };
-        layers.push(pcb::StackLayer { layer: Some(pcb::Layer::Copper(k as u8)), name, kind, thickness: t, material: "Copper".into(), dielectric_constant: None, ply: None });
+        layers.push(pcb::StackLayer { layer: Some(pcb::Layer::Copper(k as u8)), name, kind, thickness: t, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None });
     }
     // Keep any non-copper, non-dielectric entries (mask, overlay, paste) at the outside.
     let top: Vec<pcb::StackLayer> = b.stack.layers.iter().take_while(|l| !matches!(l.kind, StackKind::Signal | StackKind::Plane | StackKind::Dielectric)).cloned().collect();
     let bottom: Vec<pcb::StackLayer> = b.stack.layers.iter().rev().take_while(|l| !matches!(l.kind, StackKind::Signal | StackKind::Plane | StackKind::Dielectric)).cloned().collect::<Vec<_>>().into_iter().rev().collect();
-    b.stack.layers = top.into_iter().chain(layers).chain(bottom).collect();
+    let old = std::mem::replace(&mut b.stack.layers, top.into_iter().chain(layers).chain(bottom).collect());
+    b.stack.keep_altium(&pcb::LayerStack { layers: old });
     b.stackup = None;
     Ok(())
 }

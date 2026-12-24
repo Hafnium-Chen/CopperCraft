@@ -601,7 +601,8 @@ fn corpus_delete_round_trips() {
     assert!(infos(&doc) == want, "information records follow the deletion");
     for s in &doc.compound.streams {
         let n = s.path.trim_start_matches('/').split('/').next().unwrap_or("");
-        if !["Tracks6", "Pads6"].contains(&n) && !coppercraft_altium_import::writeback::INDEXED.contains(&n) {
+        // Those with numbers in them are checked in tests/references.rs.
+        if !["Tracks6", "Pads6", "Dimensions6"].contains(&n) && !n.contains("Viol") && !coppercraft_altium_import::writeback::INDEXED.contains(&n) {
             assert!(orig.compound.stream(&s.path) == Some(&s.data[..]), "a stream that should not change did");
         }
     }

@@ -194,8 +194,9 @@ def measure(build, boards, sheet, work):
     edits = commands(build, large, sch_bench.script(index, sch_bench.items(large, name), work / "saved"), work)
     for step in ("place wire", "drag part, wires follow", "undo", "compile", "ERC", "save"):
         out[f"Schematic: {step}"] = edits[step]
-    board = commands(build, dense, [("repour", {"command": "pcb.pour.repour", "params": {}}), ("DRC", {"command": "pcb.drc", "params": {}})], work)
-    out["Board: repour"], out["Board: DRC"] = board["repour"], board["DRC"]
+    steps = [("repour", "pcb.pour.repour", {}), ("DRC", "pcb.drc", {}), ("KiCad", "export.kicad", {"dir": str(build.work / "kicad")})]
+    board = commands(build, dense, [(step, {"command": c, "params": p}) for step, c, p in steps], work)
+    out["Board: repour"], out["Board: DRC"], out["Export to KiCad"] = board["repour"], board["DRC"], board["KiCad"]
     ok, secs, mb, _ = bench.timed([build.cli, "convert", str(source("large")), str(build.work / "import"), "--overwrite"])
     if not ok:
         sys.exit(f"{build.given.name}: the Altium import failed")

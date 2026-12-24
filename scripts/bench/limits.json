@@ -119,6 +119,10 @@
   "Board: DRC": {
    "floor": 300
   },
+  "Export to KiCad": {
+   "floor": 500,
+   "budget": 3000
+  },
   "Import from Altium": {
    "floor": 500
   },

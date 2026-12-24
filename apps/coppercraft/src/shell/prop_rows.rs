@@ -130,12 +130,36 @@ pub fn button(ui: &mut Ui, text: &str, size: f32) -> Response {
 /// The one filled button of a panel: what is most often done next. True when it was clicked.
 pub fn primary(ui: &mut Ui, text: &str, tip: &str) -> bool {
     let t = Tokens::get();
-    let galley = ui.painter().layout_no_wrap(text.into(), bold(ui, 14.0), t.on_accent);
+    filled(ui, text, tip, t.accent, t.on_accent)
+}
+
+/// A band across the panel, with a bar at its left, that says what is wrong and holds the fixes.
+pub fn warning(ui: &mut Ui, colour: Color32, head: &str, text: &str, fixes: impl FnOnce(&mut Ui)) {
+    let under = ui.painter().add(egui::Shape::Noop);
+    let top = ui.cursor().top();
+    rows(ui, 14.0, 14.0, GAP, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.add(egui::Label::new(RichText::new(head).font(bold(ui, 14.0)).strong()).wrap());
+            ui.add(egui::Label::new(RichText::new(text).size(13.0)).wrap());
+        });
+        ui.horizontal_wrapped(fixes);
+    });
+    // The panel shows less than all of the padding.
+    let across = ui.max_rect().x_range().expand(PAD).intersection(ui.clip_rect().x_range());
+    let band = Rect::from_x_y_ranges(across, top..=ui.cursor().top());
+    ui.painter().set(under, egui::Shape::rect_filled(band, 0.0, colour.gamma_multiply(0.08)));
+    ui.painter().rect_filled(band.with_max_x(across.min + 4.0), 0.0, colour);
+}
+
+/// A button filled with `fill`. True when it was clicked.
+pub fn filled(ui: &mut Ui, text: &str, tip: &str, fill: Color32, ink: Color32) -> bool {
+    let galley = ui.painter().layout_no_wrap(text.into(), bold(ui, 14.0), ink);
     let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 32.0), Sense::click());
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
     let lit = r.hovered() || r.has_focus();
-    ui.painter().rect_filled(rect, 6.0, if lit { t.accent.gamma_multiply(0.85) } else { t.accent });
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, t.on_accent);
+    ui.painter().rect_filled(rect, 6.0, if lit { fill.gamma_multiply(0.85) } else { fill });
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
     let r = r.on_hover_cursor(CursorIcon::PointingHand);
     if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() }
 }

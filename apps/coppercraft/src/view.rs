@@ -703,7 +703,7 @@ fn sheet_items(
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
             sch::Kind::Text(t) => free_text(p, xf, t, &coppercraft_model::params::special(&t.text, &[&sheet.params]), rgb(item.style.color.unwrap_or(DESIGNATOR))),
-            sch::Kind::Shape(s) => sheet_shape(p, xf, s),
+            sch::Kind::Shape(s) => sheet_shape(p, xf, s, &sheet.params),
             sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
             sch::Kind::Image(m) => picture(p, xf, m),
@@ -823,8 +823,8 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
 
 
 /// A drawing shape placed on a sheet: blue outline, pale fill only when `filled` (a symbol's
-/// shapes use the body colours instead, see [`shape`]).
-fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
+/// shapes use the body colours instead, see [`shape`]). `=Name` text shows that one of `params`.
+fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, params: &[coppercraft_model::Param]) {
     let line = |w: Coord| xf.stroke(w, 1.0, rgb(DRAWING));
     let ring = |pts: Vec<Point>, w: Coord, filled: bool| {
         let pts: Vec<Pos2> = pts.into_iter().map(|q| xf.p(q)).collect();
@@ -845,7 +845,10 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
             let t = f64::from(i) / 48.0 * std::f64::consts::TAU;
             *centre + coppercraft_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)
         }).collect(), *width, *filled),
-        sch::Shape::Text(_) => shape(p, xf, s, sch::Style::default(), &|q| q, 0.0, ""),
+        sch::Shape::Text(t) => {
+            let t = sch::Text { text: coppercraft_model::params::special(&t.text, &[params]), ..t.clone() };
+            shape(p, xf, &sch::Shape::Text(t), sch::Style::default(), &|q| q, 0.0, "");
+        }
     }
 }
 
@@ -3232,7 +3235,7 @@ mod tests {
     #[test]
     fn layer_tabs_follow_the_stack_and_the_mechanical_layers_in_use() {
         use pcb::Layer::*;
-        let sl = |l: pcb::Layer, name: &str| pcb::StackLayer { layer: Some(l), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |l: pcb::Layer, name: &str| pcb::StackLayer { layer: Some(l), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let mut b = pcb::Board::default();
         b.stack.layers = vec![sl(Copper(0), ""), sl(Copper(1), ""), sl(Copper(2), "GND"), sl(Copper(3), "")];
         let tabs = board_layers(&b, &[Mechanical(13), Copper(0), Mechanical(2), DrillDrawing]);
@@ -3507,6 +3510,23 @@ mod tests {
         let r = text_box(&t);
         assert_eq!((r.min, r.max.y), (pt(-1, -1), 600_001));
         assert!((1_300_000..=1_800_000).contains(&r.max.x), "{r:?}");
+    }
+
+    /// A title block drawn on the sheet shows its values, as the exports do (#888).
+    #[test]
+    fn sheet_text_shows_the_parameter_it_names() {
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let t = sch::Text { at: pt(0, 0), text: "=project_title".into(), size: 10, angle: 0.0, justify: Default::default(), font: Default::default() };
+        for kind in [sch::Kind::Text(t.clone()), sch::Kind::Shape(sch::Shape::Text(t))] {
+            let sheet = sch::Sheet {
+                params: vec![coppercraft_model::Param { name: "Project_Title".into(), value: "Clock".into() }],
+                items: vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }.into()],
+                ..Default::default()
+            };
+            let cache = SheetCache::default();
+            let words: String = scene(|p| sheet_cached(p, &xf, &cache, &sheet)).iter().filter_map(|s| if let Shape::Text(t) = s { Some(t.galley.text().to_string()) } else { None }).collect();
+            assert_eq!(words, "Clock");
+        }
     }
 
     #[test]

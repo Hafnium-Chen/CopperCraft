@@ -145,7 +145,8 @@ Similar) take under 3 ms each; select connection up to 8 ms.
 
 `scripts/bench/release_check.py` compares two builds before a release ([checklist](release-checklist.md))
 and fails when the new one is slower than `scripts/bench/limits.json` allows. It uses AFC v3.1 for opening,
-frames, tabs, schematic edits, import and the memory of a full repour (once for each build), and LimeSDR-PCIe for dragging on a board, 3D, repour and DRC.
+frames, tabs, schematic edits, import and the memory of a full repour (once for each build), and LimeSDR-PCIe
+for dragging on a board, 3D, repour, DRC and KiCad export.
 The sheet is the busiest one of AFC v3.1, FMC_connector.
 
 CopperCraft 0.1.1 is the first release, so its first table is 0.1.1 against itself. Apple M1 Max,
@@ -193,6 +194,8 @@ are not its best times:
 | Download, Linux | 30.4 MB | 30.4 MB | +0% | 36.5 MB | pass |
 | Download, Windows | 28.8 MB | 28.8 MB | +0% | 34.5 MB | pass |
 | Installed, Mac | 184 MB | 184 MB | +0% | 221 MB | pass |
+
+"Export to KiCad" was added after this table. It takes 1.3 to 1.4 s on a busy M1 Max, and its budget is 3 s.
 
 The day before's beta, 2026.12.23.3316, against 0.1.1 fails on one thing: a click on a large board takes
 60 ms in 0.1.1 and took 46 ms in that beta (+31%), in every round. Nothing else is over its limit, and the

@@ -344,7 +344,7 @@ mod tests {
         let mut s = Shell::new(&egui::Context::default(), None);
         s.session.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
         s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
-        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let copper = [Layer::Copper(0), Layer::Plane(0), Layer::Plane(1), Layer::Copper(3)];
         s.session.project.boards[0].stack = LayerStack { layers: copper.map(|l| sl(l, if matches!(l, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal })).into() };
         assert_eq!(copper.map(|l| s.layer_arg(l)), [json!(0), json!(1), json!(2), json!(3)]);
