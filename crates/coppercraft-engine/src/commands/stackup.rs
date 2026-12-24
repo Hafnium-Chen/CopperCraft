@@ -272,6 +272,8 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
     } else {
         (1..m).map(|k| if k == m - 1 { diel - diel / gaps * (gaps - 1) } else { diel / gaps }).collect()
     };
+    // Older boards call the prepregs Core and the cores Prepreg. One that does keeps its names while its layer count stays.
+    let swapped = m > 2 && b.stack.layers.iter().filter(|l| l.kind == StackKind::Dielectric).map(|l| l.name.clone()).eq((1..m).map(|k| format!("{} {}", if k % 2 == 1 { "Core" } else { "Prepreg" }, k.div_ceil(2))));
     let mut layers = vec![];
     for (k, (name, kind)) in list.into_iter().enumerate() {
         if k > 0 {
@@ -279,8 +281,7 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
             // Prepreg on the outside and between cores, a core in the middle, as fabs press them.
             let core = m == 2 || k % 2 == 0;
             let (mat, dk) = if core { ("FR-4 core", 4.6) } else { ("FR-4 prepreg", 4.4) };
-            // The names stay as they always were (Core 1, Prepreg 1, Core 2...), which scripts and saved files refer to.
-            let n = if m == 2 { "Core".into() } else if k % 2 == 1 { format!("Core {}", k.div_ceil(2)) } else { format!("Prepreg {}", k / 2) };
+            let n = if m == 2 { "Core".into() } else if core != swapped { format!("Core {}", k.div_ceil(2)) } else { format!("Prepreg {}", k.div_ceil(2)) };
             layers.push(pcb::StackLayer { layer: None, name: n, kind: StackKind::Dielectric, thickness: t, material: mat.into(), dielectric_constant: Some(dk), ply: Ply::of(mat), altium: None });
         }
         let t = if k == 0 || k + 1 == m { outer } else { inner };
@@ -369,6 +370,7 @@ cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layer
 #[cfg(test)]
 mod tests {
     use crate::Session;
+    use coppercraft_model::pcb::{Ply, StackKind};
     use serde_json::json;
 
     #[test]
@@ -497,6 +499,28 @@ mod tests {
         s.project.boards[0].stack.layers.iter().filter(|l| l.kind == coppercraft_model::pcb::StackKind::Dielectric).map(|l| (l.thickness, l.dielectric_constant.unwrap())).collect()
     }
 
+    fn dielectric_names(s: &Session) -> Vec<&str> {
+        s.project.boards[0].stack.layers.iter().filter(|l| l.kind == StackKind::Dielectric).map(|l| l.name.as_str()).collect()
+    }
+
+    #[test]
+    fn dielectrics_are_named_by_what_they_are_and_an_older_board_keeps_its_names() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 6})).unwrap();
+        assert_eq!(dielectric_names(&s), ["Prepreg 1", "Core 1", "Prepreg 2", "Core 2", "Prepreg 3"]);
+        for l in s.project.boards[0].stack.layers.iter().filter(|l| l.kind == StackKind::Dielectric) {
+            assert!(l.name.starts_with(if l.ply == Some(Ply::Core) { "Core" } else { "Prepreg" }), "{l:?}");
+        }
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        let old = ["Core 1", "Prepreg 1", "Core 2"];
+        for (l, n) in s.project.boards[0].stack.layers.iter_mut().filter(|l| l.kind == StackKind::Dielectric).zip(old) {
+            l.name = n.into();
+        }
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4, "thickness": "1.2mm"})).unwrap();
+        assert_eq!(dielectric_names(&s), old);
+    }
+
     #[test]
     fn a_default_four_layer_stack_is_thin_prepreg_outside_a_core() {
         let mut s = crate::session();
@@ -505,9 +529,7 @@ mod tests {
         assert_eq!(r["thickness_mm"].as_f64(), Some(1.6), "{r}");
         let d = dielectrics(&s);
         assert_eq!((d[0], d[2]), ((200_000, 4.4), (200_000, 4.4)), "{d:?}");
-        // The rows keep their old names, which scripts refer to.
-        let names: Vec<&str> = s.project.boards[0].stack.layers.iter().filter(|l| l.kind == coppercraft_model::pcb::StackKind::Dielectric).map(|l| l.name.as_str()).collect();
-        assert_eq!(names, ["Core 1", "Prepreg 1", "Core 2"]);
+        assert_eq!(dielectric_names(&s), ["Prepreg 1", "Core 1", "Prepreg 2"]);
         assert!(d[1].0 > 1_000_000 && d[1].1 == 4.6, "{d:?}");
         // So a 50 ohm outer track is a realistic width, not a millimetre.
         let r = s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
