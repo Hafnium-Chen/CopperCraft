@@ -271,7 +271,8 @@ A project imported by an older version keeps the pin's own name: import it again
    `"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Every committed route
    leaves no clearance violations, and corners that are not needed are removed (your `through` and `to_points`
    corners are kept). Keepouts and board cutouts are obstacles; pours are not: a route cuts through a pour and
-   the pours it crosses repour around it (listed in `repoured`).
+   the pours it crosses repour around it (listed in `repoured`). In the running app nothing repours unless asked:
+   there the same commands leave the fills alone and list the pours to repour in `stale_pours`.
    Fan out an IC's ground pads to a plane or the other side with `pcb.fanout {"net": "GND", "component": "U1"}`:
    a short stub and a via per SMD pad on the net, straight out from the part (`layer` picks where the via leads,
    `gap` the pad-to-via spacing). Pads with no room come back in `skipped` with the reason.
@@ -330,7 +331,7 @@ A project imported by an older version keeps the pin's own name: import it again
    fills at once (thermal spokes to GND pads). The net must already be on the board (a pour removes islands touching no copper of
    its net, so a new net would pour nothing); a fill that comes out empty has a `warning` saying why. Leave out `net` for a No Net pour,
    or set `"settings": {"remove_islands": false}` for a plane on a net with no copper yet. After moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc never repours: it lists `stale_pours` and reports each as a violation, found by a hash of what the pour was poured from, so a check stays fast).
-   `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours; `shelve_selected` / `shelve_all_polygons` put pours aside
+   `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours (in the app a click on "Pours out of date: N" in the status bar runs it); `shelve_selected` / `shelve_all_polygons` put pours aside
    (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back, refilled and selected.
    `pcb.pour.list {"board": 0}` gives the pours in pour order with `id`, `net`, `layer` and `state` ("poured", "out of date", "empty",
    "shelved"); where pours overlap the earlier one takes the copper, so `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour once,
@@ -349,7 +350,7 @@ A project imported by an older version keeps the pin's own name: import it again
    Teardrop options: `"objects": ["vias", "tht", "smd"]`, `"nets": [...]`, `"scope": "selected"` (selected vias, parts and
    tracks), `"length"`/`"width"` as fractions of the pad width (1 = 100%); running it again replaces the teardrops in scope.
    `pcb.via_shield {"board": 0, "net": "GND", "nets": ["CLK"], "pitch": "1.5mm"}` puts a row each side of the tracks
-   (`"distance"` sets the offset). Every via and teardrop is checked before it is kept and pours are repoured, so DRC
+   (`"distance"` sets the offset). Every via and teardrop is checked before it is kept and pours are repoured (in the app they wait for you, see `stale_pours`), so DRC
    stays clean; a via goes only inside the net's pour, so pour the net first.
    **Dimensions for the fab drawing (optional).** `pcb.place.dimension {"board": 0, "a": [0, 0], "b": ["25mm", 0], "offset": "-3mm"}`
    measures a to b and draws it on Mechanical 1 (`layer` for another non-copper layer): extension lines, arrows and the value.

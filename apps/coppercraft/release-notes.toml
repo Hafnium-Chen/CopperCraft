@@ -20,6 +20,14 @@ title = "See what an update will change"
 about = "The Engineering Change Order window groups changes by type as in Altium. Untick what you do not want, and it says why a change cannot be made."
 
 [[release.item]]
+title = "The layer you edit is on top"
+about = "The selected layer is drawn over all the others, with only pads, vias and that side's silkscreen above it. In single layer mode you can only select and snap to what is on that layer."
+
+[[release.item]]
+title = "Pours refill only when you ask"
+about = "Edits no longer repour the board. The status bar says how many pours are out of date, and a click there refills them."
+
+[[release.item]]
 title = "Drag your way"
 about = "Two-click tools also draw by dragging. Hold Ctrl (Cmd on a Mac) while you drag on a board or footprint to leave the grid."
 

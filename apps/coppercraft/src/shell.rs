@@ -90,6 +90,7 @@ mod fp_choose;
 mod via_pick;
 mod size_pick;
 mod pour_mgr;
+mod stale_pours;
 mod pair_offer;
 mod pick_list;
 mod panelize;
@@ -289,6 +290,7 @@ pub struct Shell {
     windows: doc_windows::Windows,
     /// The last board the ratsnest was worked out for, and its connections.
     rats: board_open::Rats,
+    stale_pours: stale_pours::StalePours,
     board_open: board_open::BoardOpen,
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
@@ -396,6 +398,7 @@ impl Shell {
             tiles: tiles::Tiles::default(),
             windows: Default::default(),
             rats: None,
+            stale_pours: Default::default(),
             board_open: Default::default(),
             drc: None,
             check_reports: vec![],
@@ -917,10 +920,12 @@ impl Shell {
             if self.kind() == DocKind::Pcb
                 && !self.dr_is(self.active)
                 && !self.st_is(self.active)
-                && let Some((_, rats)) = &self.rats
             {
-                ui.separator();
-                ui.monospace(format!("Unrouted: {}", rats.len()));
+                if let Some((_, rats)) = &self.rats {
+                    ui.separator();
+                    ui.monospace(format!("Unrouted: {}", rats.len()));
+                }
+                self.stale_pours_label(ui);
             }
             if self.kind() == DocKind::Pcb
                 && let Some(net) = &self.hover_net
