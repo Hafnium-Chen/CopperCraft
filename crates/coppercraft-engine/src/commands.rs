@@ -169,6 +169,7 @@ mod select;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
 pub mod stackup;
+pub mod stackup_apply;
 mod stitch;
 mod stack_layer;
 mod board_edit;
@@ -287,6 +288,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(frames::all());
     v.extend(harness::all());
     v.extend(stackup::all());
+    v.extend(stackup_apply::all());
     v.extend(stack_layer::all());
     v.extend(board_edit::all());
     v.extend(pad_array::all());

@@ -106,6 +106,7 @@ fn board() -> Board {
         id: Id(50),
         name: "Main".into(),
         file: "Main.PcbDoc".into(),
+        stackup: None,
         stack: LayerStack {
             layers: vec![
                 layer(Layer::Copper(0), "Top", StackKind::Signal),

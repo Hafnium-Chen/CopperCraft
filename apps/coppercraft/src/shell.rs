@@ -71,6 +71,7 @@ mod checks;
 mod smart_pdf;
 mod page_setup;
 mod eco;
+mod stackup_pick;
 mod engine_run;
 mod findbox;
 mod focus;
@@ -176,6 +177,15 @@ impl Doc {
     fn new(key: DocKey, name: String, kind: DocKind, index: usize) -> Self {
         let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
         Self { key, name, kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0) }
+    }
+
+    /// Centre on `r` with some of what is round it.
+    fn look_at(&mut self, r: coppercraft_model::geom::Rect) {
+        let mil = |v: i64| v as f32 / view::NM_PER_MIL;
+        let centre = r.centre();
+        self.centre = pos2(mil(centre.x), mil(centre.y));
+        self.zoom = (500.0 / mil(r.width().max(r.height())).max(100.0)).clamp(0.005, 50.0);
+        self.fit = None;
     }
 
     fn xf(&self, canvas: Rect) -> view::Xf {
@@ -323,6 +333,7 @@ pub struct Shell {
     /// Design > Make Part.
     wiz: part_wizard::Wizard,
     eco: eco::Eco,
+    stackup_pick: stackup_pick::Picker,
     /// Edit > Find Text and Replace Text.
     findbox: findbox::FindBox,
     /// Cross-probing between the schematic and the board (shell/cross.rs).
@@ -424,6 +435,7 @@ impl Shell {
             rules_ed: Default::default(),
             wiz: Default::default(),
             eco: Default::default(),
+            stackup_pick: Default::default(),
             findbox: Default::default(),
             cross: Default::default(),
             areas: Default::default(),
@@ -1433,6 +1445,7 @@ impl eframe::App for Shell {
         self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
+        self.stackup_window(&ctx);
         self.pour_manager(&ctx);
         self.oj_config_window(&ctx);
         self.oj_name_window(&ctx);

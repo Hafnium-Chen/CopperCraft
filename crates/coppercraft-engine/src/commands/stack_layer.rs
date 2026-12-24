@@ -46,11 +46,17 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
         let names = || b.stack.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ");
         let i = match &which {
             Value::Number(n) => n.as_u64().map(|n| n as usize).filter(|n| *n < b.stack.layers.len()),
-            Value::String(n) => b.stack.layers.iter().position(|l| l.name.eq_ignore_ascii_case(n.trim())),
+            Value::String(n) => b.stack.layers.iter().position(|l| l.name.eq_ignore_ascii_case(n.trim())).or_else(|| {
+                // "Core" is "Core 1" on a board with one core.
+                let mut hits = (0..b.stack.layers.len()).filter(|i| b.stack.layers[*i].name.strip_suffix(" 1").is_some_and(|x| x.eq_ignore_ascii_case(n.trim())));
+                hits.next().filter(|_| !b.stack.layers.iter().any(|l| l.name.eq_ignore_ascii_case(&format!("{} 2", n.trim()))))
+            }),
             _ => None,
         }
         .ok_or_else(|| Error::Refused(format!("no stack layer {which}: give a name ({}) or a row number from 0", names())))?;
         let copper = matches!(b.stack.layers[i].kind, StackKind::Signal | StackKind::Plane);
+        let nth = b.stack.layers[..i].iter().filter(|l| l.kind == StackKind::Dielectric).count();
+        let (was, dielectric) = ((b.stack.layers[i].thickness, b.stack.layers[i].dielectric_constant), b.stack.layers[i].kind == StackKind::Dielectric);
         let l = &mut b.stack.layers[i];
         if let Some(t) = &a.thickness {
             let t = weight(t).ok_or_else(|| Error::Refused(format!("thickness `{t}`: write it like \"0.2mm\", \"8mil\" or, on copper, \"1oz\"")))?;
@@ -88,6 +94,15 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
             }
         }
         let out = row(i, l);
+        let now = (l.thickness, l.dielectric_constant);
+        if let Some(c) = b.stackup.as_mut() {
+            // A Dk given for one that was assumed fills a gap; any other change departs from the fab's page.
+            let filled = dielectric && a.dk.is_some() && c.assumed.contains(&nth);
+            if filled {
+                c.assumed.retain(|x| *x != nth);
+            }
+            c.changed |= was.0 != now.0 || (was.1 != now.1 && !filled);
+        }
         let t = b.thickness();
         if t > 3_200_000 {
             return Err(Error::Refused(format!("the board would be {:.2} mm thick; fabs build up to 3.2 mm, so make a layer thinner", to_mm(t))));

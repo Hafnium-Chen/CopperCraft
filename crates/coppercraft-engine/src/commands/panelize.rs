@@ -616,7 +616,7 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
         if pb.stack.copper_count() != child.stack.copper_count() {
             super::stackup::renumber(pb, child.stack.copper_count().max(2))?;
         }
-        pb.stack = child.stack.clone();
+        (pb.stack, pb.stackup) = (child.stack.clone(), child.stackup.clone());
         pb.items.extend(items.into_iter().map(Into::into));
         (pb.outline, pb.cutouts, pb.arrays) = (outline, cutouts, vec![array]);
         Ok(json!({"board": pi, "name": pb.name, "child": child.name, "copies": a.rows * a.cols, "size_mm": [wmm, hmm], "separation": format!("{sep:?}").to_ascii_lowercase(), "gap": gap, "rail_width": if any_rail { rw } else { 0 },
@@ -1125,7 +1125,7 @@ mod tests {
         s.project.boards[0].items.retain(|i| !inner.contains(&i.id));
         s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
         let e = s.run("pcb.panel.auto", json!({"board": pi, "cols": 2})).unwrap_err().to_string();
-        assert!(e.contains("delete or move them first"), "{e}");
+        assert!(e.contains("a 2-layer board does not have that layer"), "{e}");
         assert_eq!(s.project.boards[pi].stack.copper_count(), 4);
     }
 

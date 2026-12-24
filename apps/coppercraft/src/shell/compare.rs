@@ -388,12 +388,7 @@ impl Shell {
         let Some((kind, index)) = target else { return };
         let Some(d) = self.docs.iter().position(|d| d.kind == kind && d.index == index) else { return };
         self.active = d;
-        let doc = &mut self.docs[d];
-        let mil = |v: i64| v as f32 / view::NM_PER_MIL;
-        let centre = r.centre();
-        doc.centre = pos2(mil(centre.x), mil(centre.y));
-        doc.zoom = (500.0 / mil(r.width().max(r.height())).max(100.0)).clamp(0.005, 50.0);
-        doc.fit = None;
+        self.docs[d].look_at(r);
     }
 }
 

@@ -131,9 +131,50 @@ pub struct LayerStack {
     pub layers: Vec<StackLayer>,
 }
 
+/// The solder mask on each side of a board whose stack lists no mask layers.
+pub const DEFAULT_MASK: Coord = 10_000;
+
 impl LayerStack {
+    pub fn has_masks(&self) -> bool {
+        self.layers.iter().any(|l| l.kind == StackKind::SolderMask)
+    }
+
+    /// Finished thickness: every layer, plus [`DEFAULT_MASK`] a side when none is solder mask.
+    pub fn thickness(&self) -> Coord {
+        self.layers.iter().map(|l| l.thickness).sum::<Coord>() + if self.has_masks() || self.layers.is_empty() { 0 } else { 2 * DEFAULT_MASK }
+    }
+
     pub fn copper_count(&self) -> usize {
         self.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).count()
+    }
+}
+
+/// The published stackup a board's stack was set from, so that it can say so later.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ChosenStackup {
+    pub id: String,
+    pub name: String,
+    /// Empty for a portable stackup, which is no particular fab's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fab: String,
+    /// The page it was read from, and the day.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub read: String,
+    /// The dielectrics, counted from the top, whose Dk nobody publishes: an assumed value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumed: Vec<usize>,
+    /// Edited since: no longer what the page gives.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+}
+
+impl ChosenStackup {
+    /// Whether the dielectric in row `i` of `stack` has an assumed Dk.
+    pub fn assumes(&self, stack: &LayerStack, i: usize) -> bool {
+        let dielectric = |l: &StackLayer| l.kind == StackKind::Dielectric;
+        stack.layers.get(i).is_some_and(dielectric) && self.assumed.contains(&stack.layers[..i].iter().filter(|l| dielectric(l)).count())
     }
 }
 
@@ -675,6 +716,9 @@ pub struct Board {
     pub name: String,
     pub file: String,
     pub stack: LayerStack,
+    /// Where the stack came from, when it was picked from the published ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stackup: Option<ChosenStackup>,
     pub outline: Vec<Edge>,
     #[serde(default)]
     pub cutouts: Vec<Vec<Edge>>,
@@ -920,10 +964,8 @@ impl Board {
     pub fn net_name(&self, id: NetId) -> Option<&str> {
         self.nets.get(id.0 as usize).map(|n| n.name.as_str())
     }
-    /// Finished thickness: every stack layer, plus 10 um of solder mask a side when the stack
-    /// lists no mask layers.
+    /// The stack's finished thickness ([`LayerStack::thickness`]).
     pub fn thickness(&self) -> Coord {
-        let masks = self.stack.layers.iter().any(|l| l.kind == StackKind::SolderMask);
-        self.stack.layers.iter().map(|l| l.thickness).sum::<Coord>() + if masks || self.stack.layers.is_empty() { 0 } else { 20_000 }
+        self.stack.thickness()
     }
 }
