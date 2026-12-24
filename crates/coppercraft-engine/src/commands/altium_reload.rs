@@ -96,6 +96,10 @@ pub fn keep_originals(s: &Session) -> bool {
     matches!((&s.project.altium, &s.altium_originals), (Some(link), Some(store)) if link.keep(store))
 }
 
+/// Whether an export may write over the Altium files a design was imported from. The app's words
+/// about saving go by this too.
+pub const OVER_ORIGINALS: bool = false;
+
 cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. Changes nothing.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| {

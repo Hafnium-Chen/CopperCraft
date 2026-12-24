@@ -25,6 +25,13 @@ fn the_message_says_what_can_be_kept() {
     assert!(w.mine && !w.can_keep && w.rows[2].1.contains("no copy"), "{w:?}");
 }
 
+/// Save is only said to write over Altium's files when the export command does so.
+#[test]
+fn the_foot_goes_by_the_switch_for_saving_over_the_originals() {
+    assert!(foot(true).contains("Save asks again") && !foot(true).contains("not available"));
+    assert!(foot(false).contains("not available yet: your changes stay in the CopperCraft project.") && !foot(false).contains("Save asks"));
+}
+
 /// A change in Altium while the design is open is marked, asked about, and loaded with the changes
 /// made here; closing the message leaves the mark.
 #[test]
@@ -80,6 +87,8 @@ fn a_change_in_altium_is_marked_asked_about_and_loaded() {
     assert_eq!(s.pn.marks.outside(), ["Board.PcbDoc"]);
     let text = frame(&mut s, vec![]);
     assert!(text.iter().any(|t| t.0 == "Board.PcbDoc was changed in Altium"), "{text:?}");
+    let foot = foot(OVER_ORIGINALS).lines().last().unwrap();
+    assert!(text.iter().any(|t| t.0.contains(foot)), "{text:?}");
     frame(&mut s, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
     assert!(s.altium.ask.is_none() && !s.pn.marks.outside().is_empty() && vias(&s) == 2, "closed: nothing loaded, still marked");
     s.altium_ask();

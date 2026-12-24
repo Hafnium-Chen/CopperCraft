@@ -1,5 +1,6 @@
 //! Import an Altium project or document into a new native project, and write it back.
 
+use super::altium_reload::OVER_ORIGINALS;
 use crate::{Command, Error, params};
 use coppercraft_model::{pcb::Kind, sch};
 use serde::Deserialize;
@@ -66,10 +67,10 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         };
         let (source, said) = if a.new_files { (None, None) } else { originals(s, a.source)? };
         let real = |p: &std::path::Path| std::fs::canonicalize(p).ok();
-        if let (None, Some(theirs)) = (&source, s.project.altium.as_ref().and_then(|l| real(l.path.parent()?)))
-            && real(&dir) == Some(theirs)
-        {
-            return Err(Error::Refused(format!("nothing was written: {} is the folder the Altium originals are in, and new files would replace them. Give another `dir`", dir.display())));
+        let theirs = source.as_deref().or(s.project.altium.as_ref().map(|l| l.path.as_path())).and_then(|p| real(p.parent()?));
+        if (source.is_none() || !OVER_ORIGINALS) && theirs.is_some() && real(&dir) == theirs {
+            let why = if source.is_none() { "new files would replace them" } else { "saving over them is not available yet" };
+            return Err(Error::Refused(format!("nothing was written: {} is the folder the Altium originals are in, and {why}. Give another `dir`", dir.display())));
         }
         let r = match source {
             Some(source) => coppercraft_altium_import::writeback::export(&coppercraft_model::panel::with_text(&s.project), &source, &dir),
@@ -173,6 +174,7 @@ cmd!(LIB_EXPORT_ALTIUM, "library.export.altium", "Export Altium Library", "Write
 
 #[cfg(test)]
 mod tests {
+    use super::OVER_ORIGINALS;
     use crate::Session;
     use serde_json::json;
 
@@ -260,6 +262,10 @@ mod tests {
         let r = s.run("export.altium", json!({"dir": root.join("same")})).unwrap();
         assert_eq!(r["warnings"], json!([]), "{r}");
         assert_eq!(std::fs::read(root.join("same/Main.SchDoc")).unwrap(), was);
+        let over = s.run("export.altium", json!({"dir": root.join("b/altium")}));
+        assert_eq!(over.is_ok(), OVER_ORIGINALS, "{over:?}");
+        assert!(over.is_ok() || over.unwrap_err().to_string().contains("saving over them is not available yet"));
+        assert_eq!(std::fs::read(&sheet).unwrap(), was);
 
         // Changed outside: refused by name, nothing written, unless new files are asked for.
         std::fs::write(&sheet, [&was[..], b" "].concat()).unwrap();

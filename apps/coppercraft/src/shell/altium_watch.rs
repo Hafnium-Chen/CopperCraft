@@ -5,7 +5,7 @@
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::jobs::{Job, Update, Worker};
 use super::{Shell, msgs, recovery};
-use coppercraft_engine::commands::altium_reload::altium_now;
+use coppercraft_engine::commands::altium_reload::{OVER_ORIGINALS, altium_now};
 use coppercraft_model::AltiumLink;
 use egui::{Context, Label, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
@@ -15,7 +15,14 @@ use std::time::{Duration, SystemTime};
 /// How often the files are looked at. One is read only when its time or size changed, and only
 /// once two looks agree, so a file Altium is still writing is left alone.
 const EVERY: Duration = Duration::from_secs(2);
-const FOOT: &str = "Close this to carry on. The file stays marked Changed, and Save asks again before it writes over Altium's version.";
+/// What closing the message means, true to whether Altium's files can be saved over.
+const fn foot(over_originals: bool) -> &'static str {
+    if over_originals {
+        "Close this to carry on. The file stays marked Changed, and Save asks again before it writes over Altium's version."
+    } else {
+        "Close this to carry on. The file stays marked Changed.\nSaving over the Altium files is not available yet: your changes stay in the CopperCraft project."
+    }
+}
 /// The rows of one side that are shown; the rest are counted.
 const SHOWN: usize = 8;
 
@@ -226,7 +233,7 @@ impl Shell {
         let Some(v) = &self.altium.ask else { return };
         let w = words(v, self.altium.before, self.session.dirty);
         let (mut act, mut close) = (None, false);
-        let shown = Popup { id: "altium_changed", title: &w.title, subtitle: "", size: Size::Note { width: 820, foot: FOOT } }.show_modal(ctx, |ui, part| match part {
+        let shown = Popup { id: "altium_changed", title: &w.title, subtitle: "", size: Size::Note { width: 820, foot: foot(OVER_ORIGINALS) } }.show_modal(ctx, |ui, part| match part {
             Part::Body => {
                 ui.add(Label::new(&w.text).wrap());
                 ui.add_space(6.0);
