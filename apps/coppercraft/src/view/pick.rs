@@ -244,7 +244,8 @@ impl Scan<'_> {
         let active = self.look.active.is_some_and(|l| on_layer(k, l));
         match (k, layer_of(k)) {
             (Kind::Pour(_), _) => if active { 5 } else { 6 },
-            (Kind::Region { .. }, _) => if active { 3 } else { 4 },
+            // The keep-out layer counts for every layer, so there the smaller of two comes first.
+            (Kind::Region { .. }, l) => if active || l == Layer::KeepOut { 3 } else { 4 },
             _ if active => 0,
             (_, l @ (Layer::TopOverlay | Layer::BottomOverlay)) => self.near_side(l == Layer::BottomOverlay),
             _ => 2,
@@ -294,7 +295,7 @@ impl Scan<'_> {
 /// Everything under `q` within `tol`, in the order clicks take it, as in Altium. Things on the
 /// active layer come first, then parts and silkscreen on its side of the board, then the other
 /// layers, then regions, and pours last, so that neither hides what lies on it (of these too the
-/// active layer's first); among those the smallest first, and of equals the newest. A part's own
+/// active layer's and keep-outs first); among those the smallest first, and of equals the newest. A part's own
 /// lines come straight after the part. Nothing on a hidden layer is listed.
 pub fn under(b: &Board, q: Point, tol: Coord, look: &Look) -> Vec<Under> {
     let copper = b.stack.copper_count();
@@ -408,7 +409,7 @@ mod tests {
         b.items.push(region(30, RegionKind::Copper, Layer::Copper(0), 7 * MM).into());
         b.items.push(region(31, RegionKind::KeepOut, Layer::KeepOut, 6 * MM).into());
         b.items.push(region(32, RegionKind::Cutout, Layer::Copper(1), 5 * MM).into());
-        for (active, regions) in [(Layer::Copper(0), [30, 32, 31]), (Layer::KeepOut, [31, 32, 30]), (Layer::TopOverlay, [32, 31, 30])] {
+        for (active, regions) in [(Layer::Copper(0), [31, 30, 32]), (Layer::KeepOut, [31, 32, 30]), (Layer::TopOverlay, [31, 32, 30])] {
             let list = at_origin(&b, active, &|_| true);
             assert_eq!(list[list.len() - 4..], [(regions[0], None), (regions[1], None), (regions[2], None), (22, None)], "{active:?}");
             assert_eq!(list.len(), 10);
