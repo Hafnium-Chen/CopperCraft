@@ -384,8 +384,10 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         }
         let path = save_as::save_to(s, &path)?;
         s.path = Some(path.clone());
-        save_project_lib(s, &path)?;
+        let lib = save_project_lib(s, &path);
+        // The design files are written, whatever became of the library.
         s.see_disk();
+        lib?;
         let repo = if first {
             vcs::ensure_repo(&path)?
         } else {

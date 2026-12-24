@@ -999,6 +999,17 @@ pub fn own_files(path: &Path) -> Vec<PathBuf> {
     std::iter::once(file).chain(docs).collect()
 }
 
+/// The sheets and boards that [`save`] of `project` to `path`, its own file, would remove: the
+/// `.ccprj` there lists them and `project` has them no more.
+pub fn removed_by_save(project: &Project, path: &Path) -> Vec<PathBuf> {
+    let names = doc_names(project, Some(path));
+    let kept: BTreeSet<String> = names.sheets.iter().chain(&names.boards).map(|n| n.to_lowercase()).collect();
+    let Ok(file) = locate(path) else { return vec![] };
+    let dir = dir_of(&file);
+    let prev = std::fs::read(&file).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    prev.sheets.values().chain(prev.boards.values()).filter(|rel| !kept.contains(&rel.to_lowercase())).map(|rel| dir.join(rel)).filter(|f| f.is_file()).collect()
+}
+
 /// The file `open` reads for `path`: `path` itself, or a folder's single .ccprj.
 pub fn locate(path: &Path) -> Result<PathBuf, Error> {
     Ok(if path.is_dir() {

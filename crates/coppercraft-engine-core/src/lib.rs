@@ -264,6 +264,13 @@ impl Session {
         self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
+    /// The names of the sheets and boards that a save would remove: the project on disk has them
+    /// and the design open here does not.
+    pub fn removed_by_save(&self) -> Vec<String> {
+        let gone = self.path.as_deref().map(|p| coppercraft_model::file::removed_by_save(&self.project, p)).unwrap_or_default();
+        gone.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
+    }
+
     /// Fill in what title blocks show by themselves: the revision from version control and the
     /// date of the last save or commit. Opening, saving and committing call it.
     pub fn refresh_stamp(&mut self) {
