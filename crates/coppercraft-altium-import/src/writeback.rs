@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod classes;
+mod connect;
 mod nets;
 mod new;
 mod older;
@@ -421,7 +422,8 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
                 u(bz.y),
                 shape_code(bs),
                 hole.map_or(0.0, |h| u(h.diameter)),
-                f64::from(u8::from(hole.is_some_and(|h| h.plated))),
+                // Altium's pads without a hole say plated too.
+                f64::from(u8::from(hole.is_none_or(|h| h.plated))),
                 p.expansion.mask.map_or(UNSET, u),
                 p.expansion.paste.map_or(UNSET, u),
                 u(mz.x),
@@ -1724,6 +1726,7 @@ fn sync_pairs(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) 
 fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file: &str) -> Vec<coppercraft_model::Id> {
     let mut regions = 0;
     let mut unflagged = vec![];
+    let rules = connect::Rules::of(board);
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => add_pour(doc, cv, p, it.net, false, file, report),
@@ -1733,6 +1736,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
                 match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file) {
                     Err(e) => report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind))),
                     Ok(flagged) => {
+                        rules.fill(doc, it, None);
                         unflagged.extend((!flagged).then_some(it.id));
                         *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
                     }
@@ -1769,6 +1773,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
             }
             match add_item(doc, cv, it, Some(owner), board.stripped_layers(it.id, None), file) {
                 Ok(flagged) => {
+                    rules.fill(doc, it, Some(owner));
                     unflagged.extend((!flagged).then_some(it.id));
                     *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
                 }
