@@ -534,29 +534,22 @@ pub fn main_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Respon
 
 /// A one-line text field.
 pub fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response {
+    search(ui, text, "", width)
+}
+
+/// A one-line text field that says in `hint`, while it is empty, what it searches.
+pub fn search(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
     let edge = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
     ui.scope(|ui| {
         ui.visuals_mut().widgets.inactive.bg_stroke = edge;
-        ui.add(egui::TextEdit::singleline(text).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
-    })
-    .inner
-}
-
-/// A box to search in, `width` wide.
-pub fn search(ui: &mut egui::Ui, text: &mut String, hint: String, width: f32) -> egui::Response {
-    ui.scope(|ui| {
-        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
         ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
     })
     .inner
 }
 
-/// A one-line filter that says in the empty field what it filters by; true while it is typed in.
+/// [`search`] for a filter: true while it is typed in.
 pub fn filter_field(ui: &mut egui::Ui, text: &mut String, width: f32, hint: &str) -> bool {
-    let r = field(ui, text, width);
-    if text.is_empty() {
-        ui.painter().text(r.rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, hint, egui::FontId::proportional(13.0), solidcraft_theme::Tokens::get().text_dim);
-    }
+    let r = search(ui, text, hint, width);
     r.has_focus() || r.lost_focus()
 }
 

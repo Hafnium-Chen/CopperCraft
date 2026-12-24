@@ -279,7 +279,7 @@ impl Open {
 
     fn body(&mut self, ui: &mut Ui, s: &Session, m: &Model) {
         ui.horizontal(|ui| {
-            search(ui, &mut self.search, format!("Search {} components", m.own.len()), 230.0);
+            search(ui, &mut self.search, &format!("Search {} components", m.own.len()), 230.0);
             ui.checkbox(&mut self.varied, "Only Show Varied Components").on_hover_text("Leave out the parts that are the same in every variant");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.add(egui::Label::new(RichText::new("Empty means fitted, the same as the base design.").color(Tokens::get().text_dim)).truncate()));
         });
@@ -470,7 +470,7 @@ impl Open {
         let shown = Popup { id: "variant_alternate", title: "Alternate Part", subtitle: &subtitle, size: Size::Large }.show_modal(ctx, |ui, part| match part {
             Part::Body => {
                 ui.horizontal(|ui| {
-                    let r = search(ui, &mut f.search, "Search the libraries".into(), 280.0);
+                    let r = search(ui, &mut f.search, "Search the libraries", 280.0);
                     keep_focus(ui, &r);
                     if r.changed() {
                         f.chosen = None;
