@@ -493,6 +493,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
 
 #[cfg(test)]
 mod tests {
+    use coppercraft_model::LibraryPin;
     use serde_json::json;
     use std::path::Path;
 
