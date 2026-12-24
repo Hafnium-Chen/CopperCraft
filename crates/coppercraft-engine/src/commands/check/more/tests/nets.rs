@@ -108,6 +108,14 @@ fn frame(s: &mut Session, at: (i64, i64)) {
     s.run("sch.place.part", json!({"sheet": 0, "at": [at.0 * MIL, at.1 * MIL], "part": "RES-0603", "designator": "R1"})).unwrap();
 }
 
+/// A sheet symbol with one entry, and its sheet below where the port of that name is another type.
+fn bus_below(s: &mut Session, name: &str, entry: &str, port: &str) {
+    let sym = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "Sub", "file": "Sub.SchDoc", "entries": [{"name": name, "side": "left", "offset": "200mil", "io": entry}]})).unwrap();
+    s.run("sch.design.create_sheet_from_symbol", json!({"sheet": 0, "id": sym["id"]})).unwrap();
+    let below = s.project.sheets[1].items.iter().find(|i| matches!(i.kind, sch::Kind::Port(_))).unwrap().id.0;
+    s.run("sch.set_property", json!({"sheet": 1, "id": below, "name": "io", "value": port})).unwrap();
+}
+
 /// One sheet per kind a No ERC marker can waive, for the kinds about nets and whole objects.
 pub(super) fn waivable() -> Vec<(&'static str, Fixture)> {
     vec![
@@ -130,6 +138,7 @@ pub(super) fn waivable() -> Vec<(&'static str, Fixture)> {
             s.run("sch.place.power_port", json!({"sheet": 0, "at": [at.x, at.y], "net": "VDD"})).unwrap();
         }),
         ("diff_pair_unconnected_pin", half_a_pair),
+        ("bus_type_mismatch", |s| bus_below(s, "D[0..7]", "output", "input")),
         ("bus_mixed_labels", |s| {
             s.run("sch.place.bus", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["3000mil", "1000mil"]]})).unwrap();
             label(s, (1500, 1000), "A[0..n]");
@@ -362,4 +371,21 @@ fn an_unwired_supply_pin_warns_unless_the_project_says_otherwise() {
         (p.hidden, p.hidden_net) = (true, Some("VDD".into()));
     });
     assert_eq!(violations(&mut s, "unconnected_pin").len(), 0);
+}
+
+#[test]
+fn a_bus_has_one_type_at_its_entry_and_its_port() {
+    let found = |name, entry, port| {
+        let mut s = top();
+        bus_below(&mut s, name, entry, port);
+        violations(&mut s, "bus_type_mismatch")
+    };
+    let v = found("D[0..7]", "output", "input");
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0]["message"], "bus D[0..7] has type output at its sheet entry on Top but input at its port on Sub");
+    assert_eq!(found("Repeat(D[0..7])", "bidirectional", "input").len(), 1);
+    // The same type on both, a type nobody has chosen, and one net on its own are all fine.
+    for (name, entry, port) in [("D[0..7]", "input", "input"), ("D[0..7]", "unspecified", "input"), ("D[0..7]", "output", "unspecified"), ("CLK", "output", "input")] {
+        assert_eq!(found(name, entry, port).len(), 0, "{name} {entry} {port}");
+    }
 }

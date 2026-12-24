@@ -19,7 +19,7 @@ fn port_slot(io: PortIo) -> usize {
     }
 }
 
-fn word(io: PortIo) -> &'static str {
+pub(super) fn word(io: PortIo) -> &'static str {
     match io {
         PortIo::Input => "input",
         PortIo::Output => "output",

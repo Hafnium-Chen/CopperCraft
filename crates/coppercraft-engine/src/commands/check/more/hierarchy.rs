@@ -1,10 +1,12 @@
 //! The sheet hierarchy: sheet symbols and the sheets below them, entries and ports, and sheets
 //! nothing refers to.
 
+use super::bus::{Bus, bus};
+use super::ports::word;
 use super::{Ctx, Spot, View, loc, report};
 use crate::commands::check::{ErcViolation, SchRef};
 use coppercraft_connect::channels::port_name;
-use coppercraft_model::sch;
+use coppercraft_model::sch::{self, PortIo};
 use std::collections::{BTreeMap, HashSet};
 
 /// A bus name without its range, so `D[0..7]` and `D[0..3]` are the same signal.
@@ -12,7 +14,12 @@ fn base(name: &str) -> &str {
     name.split('[').next().unwrap_or(name)
 }
 
-/// Every sheet entry needs the port of the same name below it, and the same bus width.
+/// Whether a port of this type says which way its signal goes.
+fn directed(io: PortIo) -> bool {
+    matches!(io, PortIo::Input | PortIo::Output | PortIo::Bidirectional)
+}
+
+/// Every sheet entry needs the port of the same name below it, and a bus the same width and type.
 pub(super) fn entries(c: &Ctx, out: &mut Vec<ErcViolation>) {
     let p = c.p;
     for (si, sheet) in p.sheets.iter().enumerate() {
@@ -20,14 +27,20 @@ pub(super) fn entries(c: &Ctx, out: &mut Vec<ErcViolation>) {
             let sch::Kind::SheetSymbol(ss) = &item.kind else { continue };
             let Some(ci) = coppercraft_connect::child_sheet(p, ss).filter(|&c| c != si) else { continue };
             let child = &p.sheets[ci];
-            let ports: Vec<&str> = child.items.iter().filter_map(|i| if let sch::Kind::Port(x) = &i.kind { Some(x.name.as_str()) } else { None }).collect();
+            let below: Vec<(&str, PortIo)> = child.items.iter().filter_map(|i| if let sch::Kind::Port(x) = &i.kind { Some((x.name.as_str(), x.io)) } else { None }).collect();
+            let ports: Vec<&str> = below.iter().map(|x| x.0).collect();
             for e in &ss.entries {
                 // `Repeat(SIG)` is port SIG of each channel.
                 let name = port_name(&e.name);
+                let at = coppercraft_connect::entry_point(ss, e);
                 if ports.contains(&name) {
+                    // An unspecified port or entry says nothing of its type, so it differs from none.
+                    let port = below.iter().find(|x| x.0 == name).map(|x| x.1).filter(|_| below.iter().filter(|x| x.0 == name).all(|x| directed(x.1) && x.1 != e.io));
+                    if let Some(io) = port && directed(e.io) && matches!(bus(name), Bus::Range { .. }) {
+                        report(out, "bus_type_mismatch", Spot { sheet: si, id: item.id.0, at }, format!("bus {name} has type {} at its sheet entry on {} but {} at its port on {}", word(e.io), sheet.name, word(io), child.name), format!("give both the type the bus has for sheet {}: change the entry with sch.sheet_entry.set, or the port with sch.set_property {{\"name\": \"io\"}}", child.name));
+                    }
                     continue;
                 }
-                let at = coppercraft_connect::entry_point(ss, e);
                 let items = vec![SchRef { sheet: si, id: item.id.0, pin: None }];
                 let width = coppercraft_connect::expand(name).len();
                 if width > 1 && let Some(other) = ports.iter().find(|n| base(n) == base(name) && coppercraft_connect::expand(n).len() != width) {
