@@ -186,6 +186,9 @@ pub struct Session {
     /// Where this session's autosave goes while its project has never been saved: a folder of
     /// its own under `<app data>/autosave/unsaved` (tests point it elsewhere).
     pub unsaved_autosave: std::path::PathBuf,
+    /// Where copies of the Altium files behind imported projects are kept, to tell later what
+    /// changed in them. None (the default) keeps none.
+    pub altium_originals: Option<std::path::PathBuf>,
     /// The autosave project.open told of, while it is neither recovered nor discarded.
     pub waiting: Option<Waiting>,
 }
@@ -214,6 +217,11 @@ pub fn app_data() -> std::path::PathBuf {
     }
 }
 
+/// Where the app, the command line and the MCP server keep [`Session::altium_originals`].
+pub fn altium_originals() -> std::path::PathBuf {
+    app_data().join("altium-originals")
+}
+
 /// A folder name no other session has: this process, the time, and a count within the process.
 fn session_key() -> String {
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -235,7 +243,7 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), waiting: None };
+        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None };
         s.refresh_stamp();
         s
     }
@@ -282,6 +290,15 @@ impl Session {
         self.reset_history();
         self.refresh_stamp();
         self.record_saved_documents();
+    }
+
+    /// Put another state of the same project in its place, as one step that can be undone. For
+    /// commands: what is open and selected is looked up again.
+    pub fn swap_project(&mut self, mut project: Project) {
+        coppercraft_connect::variants::load(&mut project);
+        self.project = project;
+        self.project_generation = self.project_generation.wrapping_add(1);
+        self.selection.clear();
     }
 
     /// Changes when replacing or restoring a project snapshot that can reuse document and item IDs.
@@ -598,9 +615,18 @@ impl Session {
         Ok(out)
     }
 
+    /// What undo and redo leave as it is: the stamp and templates, and where the Altium originals
+    /// are now. What the originals held goes with the design that was made from them.
+    fn carry_over(&self, to: &mut Project) {
+        (to.stamp, to.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        if let (Some(link), Some(now)) = (&mut to.altium, &self.project.altium) {
+            link.path.clone_from(&now.path);
+        }
+    }
+
     pub fn undo(&mut self) -> Option<String> {
         let (title, mut before, parts, own) = self.undo.pop_back()?;
-        (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        self.carry_over(&mut before);
         let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {
@@ -614,7 +640,7 @@ impl Session {
 
     pub fn redo(&mut self) -> Option<String> {
         let (title, mut after, parts, own) = self.redo.pop()?;
-        (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        self.carry_over(&mut after);
         let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {

@@ -118,6 +118,13 @@ pub(super) fn save_to(s: &crate::Session, path: &Path) -> crate::Result<PathBuf>
     save(&s.project, path).map_err(|e| Error::Refused(e.to_string()))
 }
 
+/// What a save to `path` had no place for, though it was saved.
+pub(super) fn not_saved(s: &crate::Session, path: &Path) -> Vec<String> {
+    let lone = !ext_is(path, &["ccprj"]);
+    let link = s.project.altium.as_ref().filter(|_| lone).map(|l| format!("{} holds one document and not the link to the Altium file it came from, {}. Once it is opened again, export.altium needs that file as `source`; save it as a project (.ccprj) to keep the link", path.file_name().unwrap_or_default().to_string_lossy(), l.path.display()));
+    link.into_iter().collect()
+}
+
 /// Refuse to replace a file that is not this project's own unless `overwrite` asks for it: from
 /// the CLI or MCP nothing else asks first, and the other project's documents are removed.
 fn check_replace(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Result<()> {
@@ -255,7 +262,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
     let repo = vcs::ensure_repo(&path)?;
     let count = left.len();
     left.truncate(LEFT_LISTED);
-    Ok((json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo}), old, moved))
+    Ok((json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": not_saved(s, &path)}), old, moved))
 }
 
 cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,
