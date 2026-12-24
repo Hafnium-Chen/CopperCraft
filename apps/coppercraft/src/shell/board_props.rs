@@ -230,11 +230,23 @@ impl Shell {
     /// What is under `raw` on the active board that the filter `f` lets through, in picking order.
     pub(super) fn board_under(&self, raw: Point, tol: Coord, f: u16) -> Vec<view::Under> {
         let Some((index, b)) = self.board_index().and_then(|i| Some((i, self.session.project.boards.get(i)?))).filter(|_| !self.plan_on()) else { return vec![] };
-        let mut cache = self.board_pick_cache.borrow_mut();
-        cache.update(self.session.edits, index, b);
+        let cache = self.pick_cache(index, b);
         let looks = super::panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
         let shown = |l: pcb::Layer| looks.iter().find(|x| x.layer == l).is_none_or(|x| x.visible);
         view::under(b, raw, tol, &view::Look { cache: &cache, active: self.layers.get(self.active_layer).map(|l| l.id), shown: &shown, on: &|k| lets(f, k) })
+    }
+
+    /// What picking keeps about board `index`, up to date.
+    fn pick_cache(&self, index: usize, b: &pcb::Board) -> std::cell::RefMut<'_, view::BoardPickCache> {
+        let mut cache = self.board_pick_cache.borrow_mut();
+        cache.update(self.session.edits, index, b);
+        cache
+    }
+
+    /// Item `id` of board `index`, without going through every object of the board.
+    pub(super) fn board_item(&self, index: usize, id: u64) -> Option<&pcb::Item> {
+        let b = self.session.project.boards.get(index)?;
+        self.pick_cache(index, b).item(b, id)
     }
 
     /// The board item or part under `raw` that `want` accepts first, whatever the filter says.

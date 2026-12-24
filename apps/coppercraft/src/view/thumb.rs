@@ -17,13 +17,13 @@ const TEXT: f32 = 9.0;
 /// The most pads and lines drawn of a part: past this they are finer than the picture.
 const MOST: usize = 400;
 
-/// Item `id` of the board, or that part (or only `item` of it), seen from `near`. The shapes sit in
+/// Part `id` of the board (or only `item` of it), or the board item that is `own`, seen from `near`. The shapes sit in
 /// a [`SIZE`] picture whose top left corner is 0, 0, and may run over its edges.
-pub fn thumb(b: &pcb::Board, id: u64, item: Option<u64>, near: Point, colour: &dyn Fn(Layer) -> Color32) -> Vec<Shape> {
+pub fn thumb(b: &pcb::Board, own: Option<&Kind>, id: u64, item: Option<u64>, near: Point, colour: &dyn Fn(Layer) -> Color32) -> Vec<Shape> {
     let kinds = match item {
         Some(item) => part_item(b, id, item).map(|(_, k)| k).into_iter().collect(),
-        None => match b.items.iter().find(|i| i.id.0 == id) {
-            Some(i) => vec![i.kind.clone()],
+        None => match own {
+            Some(k) => vec![k.clone()],
             None => b.components.iter().find(|c| c.id.0 == id).map(|c| part(c, b.stack.copper_count())).unwrap_or_default(),
         },
     };
@@ -89,9 +89,7 @@ mod tests {
     use coppercraft_model::geom::pt;
 
     fn picture(kind: Kind, near: Point) -> Vec<Shape> {
-        let mut b = pcb::Board::default();
-        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }.into());
-        thumb(&b, 1, None, near, &|_| Color32::RED)
+        thumb(&pcb::Board::default(), Some(&kind), 1, None, near, &|_| Color32::RED)
     }
 
     fn bounds(shapes: &[Shape]) -> egui::Rect {
