@@ -4,7 +4,7 @@
 
 use super::Shell;
 use super::bom_table::{Bill, Filter, Look, Table, rest, square};
-use super::dialog::{Kept, Part, Popup, Size, button, button_when, either_or, field, keep_focus, main_button, problem, take_enter};
+use super::dialog::{Kept, Part, Popup, Size, button, button_when, either_or, field, keep_focus, main_button, problem, search, take_enter};
 use coppercraft_connect::{channels, variants};
 use coppercraft_engine::{Session, commands::unconfirmed_footprints};
 use coppercraft_model::order::{fill_order, order_field};
@@ -279,7 +279,7 @@ impl Open {
 
     fn body(&mut self, ui: &mut Ui, s: &Session, m: &Model) {
         ui.horizontal(|ui| {
-            egui::TextEdit::singleline(&mut self.search).hint_text(format!("Search {} components", m.own.len())).desired_width(230.0).margin(vec2(8.0, 5.0)).show(ui);
+            search(ui, &mut self.search, format!("Search {} components", m.own.len()), 230.0);
             ui.checkbox(&mut self.varied, "Only Show Varied Components").on_hover_text("Leave out the parts that are the same in every variant");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.add(egui::Label::new(RichText::new("Empty means fitted, the same as the base design.").color(Tokens::get().text_dim)).truncate()));
         });
@@ -358,6 +358,8 @@ impl Open {
         ui.label(format!("In {}:", v.name));
         let was = if v.not_fitted.iter().any(|n| n == d) { Fit::Off } else if v.alternate(d).is_some() { Fit::Alternate } else { Fit::Own };
         let mut now = was;
+        // As high as its choices, so that they stand in the middle of the row.
+        ui.spacing_mut().interact_size.y = 30.0;
         if either_or(ui, &mut now, &[(Fit::Own, "Fitted"), (Fit::Off, "Not Fitted"), (Fit::Alternate, "Alternate Part...")]) {
             self.typing = None;
             if now == Fit::Own && was == Fit::Alternate {
@@ -468,7 +470,7 @@ impl Open {
         let shown = Popup { id: "variant_alternate", title: "Alternate Part", subtitle: &subtitle, size: Size::Large }.show_modal(ctx, |ui, part| match part {
             Part::Body => {
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut f.search).hint_text("Search the libraries").desired_width(280.0).margin(vec2(8.0, 5.0)));
+                    let r = search(ui, &mut f.search, "Search the libraries".into(), 280.0);
                     keep_focus(ui, &r);
                     if r.changed() {
                         f.chosen = None;
@@ -523,6 +525,9 @@ impl Shell {
         let m = o.model.get((self.session.edits, self.session.project_generation(), n), || Rc::new(Model::new(from))).clone();
         o.variant = o.variant.min(m.views.len().saturating_sub(1));
         o.part = o.part.filter(|d| m.own.contains_key(d));
+        if o.part.is_none() {
+            o.part = m.bill.lines.iter().find(|l| !l.looks.is_empty()).map(|l| l.cells[0].clone());
+        }
         let subtitle = self.project_file();
         let (mut ok, mut close) = (false, false);
         let s = &mut self.session;

@@ -74,7 +74,14 @@ impl Shell {
                     let r = rect(view::component_box(c).inflate(1_270_000));
                     // The words go below the value, one line each.
                     let mut at = r.center_bottom() + vec2(0.0, xf.len(2_000_000));
-                    let mut write = |s: String, colour| at.y = p.text(at, Align2::CENTER_TOP, s, font(1_270_000), colour).bottom();
+                    let mut write = |s: String, colour| {
+                        // Readable over what is drawn there.
+                        let g = p.layout_no_wrap(s, font(1_270_000), colour);
+                        let r = Align2::CENTER_TOP.anchor_size(at, g.size());
+                        p.rect_filled(r.expand2(vec2(2.0, 0.0)), 2.0, Color32::from_white_alpha(225));
+                        p.galley(r.min, g, colour);
+                        at.y = r.bottom();
+                    };
                     match &part.off {
                         LeftOff::None => {}
                         // Only some channels leave it out: name them instead of crossing it out.

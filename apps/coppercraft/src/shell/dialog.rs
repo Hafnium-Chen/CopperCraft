@@ -526,6 +526,15 @@ pub fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response
     .inner
 }
 
+/// A box to search in, `width` wide.
+pub fn search(ui: &mut egui::Ui, text: &mut String, hint: String, width: f32) -> egui::Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
+        ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
+    })
+    .inner
+}
+
 /// Keep the cursor in a prompt's field while nothing else has it.
 pub fn keep_focus(ui: &egui::Ui, field: &egui::Response) {
     if !field.lost_focus() && ui.memory(|m| m.focused().is_none()) {

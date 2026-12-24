@@ -207,3 +207,19 @@ fn an_export_with_an_error_lists_the_lines_first() {
     s.mismatch_answer(super::export_anyway::Act::Fix(0));
     assert!(s.stopped.is_none() && !s.bom_is(s.active) && s.session.selection.len() == 1);
 }
+
+/// The window keeps its size, however wide the table is or long a warning.
+#[test]
+fn pick_and_place_keeps_its_size() {
+    let ctx = crate::shell::popout::fake::context();
+    let mut s = shell(&ctx);
+    s.pn_pick_place();
+    let size = egui::vec2(1280.0, 800.0);
+    let mut at = vec![];
+    for _ in 0..10 {
+        let texts = painted(&ctx, size, |ui| s.pick_place_window(ui.ctx()));
+        let of = |what: &str| texts.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("no {what}")).1;
+        at.push(of("Close").right() - of("Pick and Place").left());
+    }
+    assert!(at.iter().all(|w| *w < 1000.0 && *w == at[0]), "{at:?}");
+}
