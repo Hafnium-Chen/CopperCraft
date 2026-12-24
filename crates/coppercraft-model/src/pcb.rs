@@ -115,7 +115,14 @@ pub struct LayerStack {
     pub layers: Vec<StackLayer>,
 }
 
+/// The solder mask on each side of a board whose stack lists no mask layers.
+pub const DEFAULT_MASK: Coord = 10_000;
+
 impl LayerStack {
+    pub fn has_masks(&self) -> bool {
+        self.layers.iter().any(|l| l.kind == StackKind::SolderMask)
+    }
+
     pub fn copper_count(&self) -> usize {
         self.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).count()
     }
@@ -826,10 +833,9 @@ impl Board {
     pub fn net_name(&self, id: NetId) -> Option<&str> {
         self.nets.get(id.0 as usize).map(|n| n.name.as_str())
     }
-    /// Finished thickness: every stack layer, plus 10 um of solder mask a side when the stack
-    /// lists no mask layers.
+    /// Finished thickness: every stack layer, plus [`DEFAULT_MASK`] a side when the stack lists no
+    /// mask layers.
     pub fn thickness(&self) -> Coord {
-        let masks = self.stack.layers.iter().any(|l| l.kind == StackKind::SolderMask);
-        self.stack.layers.iter().map(|l| l.thickness).sum::<Coord>() + if masks || self.stack.layers.is_empty() { 0 } else { 20_000 }
+        self.stack.layers.iter().map(|l| l.thickness).sum::<Coord>() + if self.stack.has_masks() || self.stack.layers.is_empty() { 0 } else { 2 * DEFAULT_MASK }
     }
 }

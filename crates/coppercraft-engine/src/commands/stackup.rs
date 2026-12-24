@@ -346,12 +346,27 @@ pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
     Ok(())
 }
 
+/// The copper of `b` for a stack of `m` layers: a layer that stays keeps its name and kind, and new
+/// ones, signal layers with free names, go in above the bottom.
+fn counted(b: &pcb::Board, m: usize) -> Vec<(String, StackKind)> {
+    let old: Vec<(String, StackKind)> = b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).map(|l| (l.name.clone(), l.kind)).collect();
+    let mut out: Vec<(String, StackKind)> = vec![];
+    for i in 0..m {
+        let kept = if i + 1 == m { old.last().filter(|_| old.len() > 1) } else { old.get(i).filter(|_| i == 0 || i + 1 < old.len()) };
+        let free = |n: &String| !old.iter().chain(&out).any(|o| o.0.eq_ignore_ascii_case(n));
+        let name = || if i == 0 { "Top Layer".into() } else if i + 1 == m { "Bottom Layer".into() } else { (i..).map(|k| format!("Mid-Layer {k}")).find(free).unwrap_or_default() };
+        let row = kept.cloned().unwrap_or_else(|| (name(), StackKind::Signal));
+        out.push(row);
+    }
+    out
+}
+
 /// Rebuild the copper layers (top to bottom) with FR-4 between them, keeping the finished
 /// thickness and the outer copper weight. Copper on the old bottom moves to the new bottom;
 /// copper on an inner layer the new stack drops is refused.
 fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
     let list: Vec<(String, StackKind)> = match arg {
-        LayersArg::Count(m) => (0..m).map(|i| (if i == 0 { "Top Layer".into() } else if i + 1 == m { "Bottom Layer".into() } else { format!("Mid-Layer {i}") }, StackKind::Signal)).collect(),
+        LayersArg::Count(m) => counted(b, m),
         LayersArg::List(v) => v
             .into_iter()
             .map(|c| match c {
@@ -577,6 +592,40 @@ mod tests {
         let e = s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap_err().to_string();
         assert!(e.contains("pours") && e.contains("unshelve"), "{e}");
         assert_eq!(s.project.boards[0].stack.copper_count(), 4);
+    }
+
+    #[test]
+    fn growing_or_shrinking_the_stack_keeps_the_names_and_kinds_of_the_layers_that_stay() {
+        use coppercraft_model::pcb::StackKind::{Plane, Signal};
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let copper = |s: &Session| s.project.boards[0].stack.layers.iter().filter(|l| matches!(l.kind, Plane | Signal)).map(|l| (l.name.clone(), l.kind)).collect::<Vec<_>>();
+        let named = |v: &[(&str, coppercraft_model::pcb::StackKind)]| v.iter().map(|(n, k)| (n.to_string(), *k)).collect::<Vec<_>>();
+        let four = json!({"board": 0, "layers": ["Comp", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Solder"]});
+        for grow in [json!({"board": 0, "layers": 6}), json!({"board": 0, "preset": "JLC06161H-2116"})] {
+            s.run("pcb.stackup", four.clone()).unwrap();
+            s.run("pcb.stackup", grow).unwrap();
+            assert_eq!(copper(&s), named(&[("Comp", Signal), ("GND", Plane), ("PWR", Plane), ("Mid-Layer 3", Signal), ("Mid-Layer 4", Signal), ("Solder", Signal)]));
+            s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+            assert_eq!(copper(&s), named(&[("Comp", Signal), ("GND", Plane), ("PWR", Plane), ("Solder", Signal)]));
+        }
+        // A new layer never takes a name the board already uses.
+        s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", "Mid-Layer 3", "PWR", "Bottom Layer"]})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 6})).unwrap();
+        let names: std::collections::HashSet<_> = copper(&s).into_iter().map(|c| c.0).collect();
+        assert_eq!(names.len(), 6, "{names:?}");
+    }
+
+    #[test]
+    fn solder_mask_counts_on_a_stack_that_lists_no_mask_rows() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        for stack in [json!({"board": 0, "layers": 4}), json!({"board": 0, "preset": "JLC04161H-7628"})] {
+            s.run("pcb.stackup", stack).unwrap();
+            let mut width = |mask: bool| s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50, "solder_mask": mask})).unwrap()["layers"][0]["width"].as_i64().unwrap();
+            let (bare, covered) = (width(false), width(true));
+            assert!(covered < bare, "{covered} covered, {bare} bare");
+        }
     }
 
     fn dielectrics(s: &Session) -> Vec<(i64, f64)> {

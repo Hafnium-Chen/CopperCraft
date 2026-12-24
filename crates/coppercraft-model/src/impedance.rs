@@ -14,10 +14,10 @@
 //! `solder_mask` applies the embedded-microstrip correction of the IPC Design Guide for
 //! Electronic Packaging Utilizing High-Speed Techniques (IPC-2251, 4th working draft, 2001):
 //! `Z = Z_surface (1 - c / 0.1 in)`, `c` the coating over the track, here the stack's solder mask
-//! thickness on that side. The guide calls it an approximation; it is gentle for thin masks,
-//! which field solvers put a little lower still.
+//! thickness on that side (10 um when the stack lists no mask). The guide calls it an
+//! approximation; it is gentle for thin masks, which field solvers put a little lower still.
 
-use crate::pcb::{Layer, LayerStack, StackKind};
+use crate::pcb::{DEFAULT_MASK, Layer, LayerStack, StackKind};
 use coppercraft_geom::Coord;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{E, PI};
@@ -239,14 +239,21 @@ fn row_of(stack: &LayerStack, l: Layer) -> Option<usize> {
     stack.layers.iter().position(|x| x.layer == Some(l))
 }
 
-/// The structure stack row `si` makes with references `top` and `bot`.
 /// The solder mask over stack row `si` on its open side (`up` is toward the top), mm: none when
-/// other copper lies between it and the mask.
+/// other copper lies between it and the mask, [`DEFAULT_MASK`] when the stack lists no mask layers.
 fn coating(stack: &LayerStack, si: usize, up: bool) -> f64 {
     let side: Box<dyn Iterator<Item = &crate::pcb::StackLayer>> = if up { Box::new(stack.layers[..si].iter().rev()) } else { Box::new(stack.layers[si + 1..].iter()) };
-    side.take_while(|l| !is_copper(l.kind)).find(|l| l.kind == StackKind::SolderMask).map_or(0.0, |l| l.thickness as f64 / 1e6)
+    for l in side {
+        match l.kind {
+            k if is_copper(k) => return 0.0,
+            StackKind::SolderMask => return l.thickness as f64 / 1e6,
+            _ => {}
+        }
+    }
+    if stack.has_masks() { 0.0 } else { DEFAULT_MASK as f64 / 1e6 }
 }
 
+/// The structure stack row `si` makes with references `top` and `bot`.
 fn geometry(stack: &LayerStack, si: usize, top: Option<Layer>, bot: Option<Layer>, mask: bool) -> Result<Geo, String> {
     let find = |r: Layer, above: bool| -> Result<usize, String> {
         let i = row_of(stack, r).filter(|&i| is_copper(stack.layers[i].kind)).ok_or_else(|| format!("reference {r:?} is not a copper layer of the stack"))?;

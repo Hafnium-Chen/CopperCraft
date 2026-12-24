@@ -454,7 +454,7 @@ A project imported by an older version keeps the pin's own name: import it again
     copper layer. Controlled impedance (the panel's Impedance tab): `pcb.impedance.profile {"board": 0, "name": "50R", "target": 50}`
     or `{"name": "90R USB", "target": "90R", "differential": true}` (the pair is solved at a 0.15 mm gap; `"gap": "0.2mm"`
     fixes another, `"gap_ratio": 2` makes it twice the solved width, null goes back to the default) solves the track width, and gap, on every signal layer from the stack's dielectric heights, Dk and copper:
-    microstrip on outer layers (bare copper; `"solder_mask": true` applies IPC-2251's coated-microstrip correction from the stack's mask), stripline between two planes. References default to the nearest copper
+    microstrip on outer layers (bare copper; `"solder_mask": true` applies IPC-2251's coated-microstrip correction from the stack's mask, 10 um when the stack lists none), stripline between two planes. References default to the nearest copper
     above and below; `{"layer": "Bottom Layer", "top_ref": "GND", "bottom_ref": "none"}` changes them and `"off": true` drops a layer.
     `pcb.impedance {"board": 0}` lists every profile with each layer's `width`, `gap` and achieved `z` (nm and ohms), or the
     `error` that stopped it (no Dk, no reference). It follows the stack: change a dielectric and the widths change. Profiles
