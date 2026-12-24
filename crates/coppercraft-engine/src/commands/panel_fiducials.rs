@@ -97,8 +97,11 @@ pub(super) struct Strips {
     pub holes: Vec<(Point, Coord)>,
 }
 
-/// The fiducials for those strips, each with its origin's index, and what to tell the person.
-pub(super) fn place(f: &Fiducials, s: &Strips, r: &Rules, layers: &[Layer], warnings: &mut Vec<String>) -> Result<(Vec<(Kind, u32)>, Option<String>)> {
+/// Fiducials, each with its origin's index.
+type Dots = Vec<(Kind, u32)>;
+
+/// The fiducials for those strips, and what to tell the person.
+pub(super) fn place(f: &Fiducials, s: &Strips, r: &Rules, layers: &[Layer], warnings: &mut Vec<String>) -> Result<(Dots, Option<String>)> {
     let size = f.size.unwrap_or(r.len("fiducial"));
     // A larger dot keeps the preset's clear ring round it.
     let mask = f.mask.unwrap_or(size + r.len("fiducial_mask") - r.len("fiducial"));
