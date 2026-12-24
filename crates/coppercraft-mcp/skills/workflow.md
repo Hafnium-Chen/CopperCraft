@@ -498,8 +498,9 @@ A project imported by an older version keeps the pin's own name: import it again
     copper layer. Controlled impedance (the panel's Impedance tab): `pcb.impedance.profile {"board": 0, "name": "50R", "target": 50}`
     or `{"name": "90R USB", "target": "90R", "differential": true}` (the pair is solved at a 0.15 mm gap; `"gap": "0.2mm"`
     fixes another, `"gap_ratio": 2` makes it twice the solved width, null goes back to the default) solves the track width, and gap, on every signal layer from the stack's dielectric heights, Dk and copper:
-    a field solution of the cross-section, to 1 % in impedance for the values given: microstrip on outer layers (bare copper; `"solder_mask": true` puts them under the stack's mask, 10 um of Dk 3.5 where the stack does not say, which takes 5 to 8 % off the width), stripline between two planes. The fab's own spread in height and Dk is larger, so have it confirm the width. References default to the nearest copper
-    above and below; `{"layer": "Bottom Layer", "top_ref": "GND", "bottom_ref": "none"}` changes them and `"off": true` drops a layer.
+    a field solution of the cross-section, to 1 % in impedance for the values given: microstrip on outer layers (bare copper; `"solder_mask": true` puts them under the stack's mask, 10 um of Dk 3.5 where the stack does not say, which takes 5 to 8 % off the width), stripline between two planes. The fab's own spread in height and Dk is larger, so have it confirm the width. References default to the nearest plane above
+    and below (`references` names them); when none is beside the layer, `warning` says what the width rests on: make the poured layer a plane
+    (`pcb.stackup.layer {"layer": "GND", "kind": "plane"}`) or pick it. `{"layer": "Bottom Layer", "top_ref": "GND", "bottom_ref": "none"}` changes them and `"off": true` drops a layer.
     `pcb.impedance {"board": 0}` lists every profile with each layer's `width`, `gap` and achieved `z` (nm and ohms), or the
     `error` that stopped it (no Dk, no reference). It follows the stack: change a dielectric and the widths change. Profiles
     save in the .ccpcb; `pcb.impedance.delete` removes one. Thickness and Dk go into the job file (`DielectricConstant`) and the fab drawing's stackup table. The stackup also goes into the
