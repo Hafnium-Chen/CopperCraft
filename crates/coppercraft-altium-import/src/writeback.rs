@@ -9,9 +9,10 @@
 //! string), component designators, comments, descriptions and locks, component moves, rotations
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
 //! pours (net, name, order, island removal, a moved or reshaped outline; the fill stays as Altium
-//! poured it, so the report asks for a repour), deleted primitives, and new objects with fresh unique ids: tracks, arcs, vias, pads, fills, texts,
-//! pours, nets, and components with their footprint primitives, design rules and the values of the
-//! layer stack (see `setup`).
+//! poured it, so the report asks for a repour), deleted primitives, deleted components with all they
+//! own and components with another footprint (see `parts`), and new objects with fresh unique ids:
+//! tracks, arcs, vias, pads, fills, texts, pours, nets, and components with their footprint
+//! primitives, design rules and the values of the layer stack (see `setup`).
 //! Nets are matched by name: deleted, renamed and reordered ones renumber or rename every
 //! reference in the file (see `nets`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
@@ -41,6 +42,7 @@ mod copper;
 mod nets;
 mod new;
 mod older;
+mod parts;
 mod sch;
 mod setup;
 
@@ -254,7 +256,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
                 let linked = added.linked(board);
                 let board = linked.as_ref().unwrap_or(board);
-                write_board(board, &copper::Known::of(board), &sheets, &mut doc, &name, true, &mut report);
+                write_board(board, &copper::Known::of(board), &sheets, Some(&project.models), &mut doc, &name, &mut report);
                 coppercraft_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
             ("schdoc", _) => match project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name)) {
@@ -765,8 +767,14 @@ fn put_component_props(doc: &mut PcbDoc, i: usize, c: &coppercraft_model::pcb::C
         report.warnings.push(format!("{file}: parameters of {} other than Comment and Description are not written back to the PcbDoc yet (they live on the schematic: change them there)", c.designator));
     }
     any |= put_part_type(&mut doc.components_mut()[i], c, was, file, report);
-    if c.footprint.name != was.footprint.name {
-        report.warnings.push(format!("{file}: {} has a new footprint name, which is not written back yet (swapping a footprint means replacing its pads)", c.designator));
+    // A part added again under its old name can come with a new part on the sheet.
+    if c.unique_id.starts_with('\\') && c.unique_id != was.unique_id {
+        doc.components_mut()[i].set("SOURCEUNIQUEID", &c.unique_id);
+        any = true;
+    }
+    if c.footprint.name != was.footprint.name || parts::swapped(c, was) {
+        parts::name_footprint(doc, i, c);
+        any = true;
     }
     any
 }
@@ -1349,9 +1357,10 @@ fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &
     out
 }
 
-/// Patch `doc` so it matches `board`, recording what changed in `report`. `setup` includes the
-/// design rules and layer stack, which a file written from scratch already has.
-fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, setup: bool, report: &mut Report) {
+/// Patch `doc` so it matches `board`, recording what changed in `report`. `original` has the
+/// project's 3D models when `doc` is the file the board is from. One written from scratch gets
+/// its design rules, layer stack and 3D bodies elsewhere.
+fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], original: Option<&[coppercraft_model::Model]>, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
     let mut reference = crate::pcb::board_as(&mut scratch, doc, file, &mut vec![], board.imported);
     // Renumber first, so what follows compares like with like.
@@ -1372,6 +1381,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], d
     }
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: {msg}"));
 
+    let settled = parts::adopted(board, &reference, file);
+    let board = settled.as_ref().unwrap_or(board);
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
@@ -1381,6 +1392,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], d
     let refs: BTreeMap<u32, BoardPlacement> = reference.components.iter().filter_map(|c| Some((c.origin.as_ref()?.index, c.placement))).collect();
     let ref_comps: BTreeMap<u32, &coppercraft_model::pcb::Component> = reference.components.iter().filter_map(|c| Some((c.origin.as_ref()?.index, &**c))).collect();
     let mut owners: BTreeMap<u16, &coppercraft_model::pcb::Component> = BTreeMap::new();
+    let mut swapped = BTreeSet::new();
     for c in &board.components {
         let Some(o) = c.origin.as_ref().filter(|o| o.file == file && o.stream == "Components6") else { continue };
         let Some(&wc) = ref_comps.get(&o.index) else { continue };
@@ -1393,8 +1405,12 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], d
         let was = wc.placement;
         if was != c.placement {
             put_component(&mut doc.components_mut()[i], was, c.placement);
-            carry(doc, &cv, o.index as u16, Move { old: was.xf(), new: c.placement.xf() }, board.imported, &seen, report);
             any = true;
+        }
+        if parts::swapped(c, wc) {
+            swapped.insert(o.index as u16);
+        } else if was != c.placement {
+            carry(doc, &cv, o.index as u16, Move { old: was.xf(), new: c.placement.xf() }, board.imported, &seen, report);
         }
         if any {
             *report.changed.entry("Components6".into()).or_default() += 1;
@@ -1515,36 +1531,32 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], d
     }
     // Before the deletions, while the records are where the import found them.
     let unflagged = write_pad_flags(board, &reference, doc, &cv, &cur, &old, report);
-    // Deletions. A deleted component's records stay (removing it would renumber every primitive's
-    // component), and so do designator and comment texts, regions and pours.
+    // Deletions. A deleted part goes with all it owns, and one with another footprint loses the old
+    // one's objects. Designator and comment texts of the other parts stay, and so do regions and pours.
     let kept: BTreeSet<u32> = board.components.iter().filter_map(|c| c.origin.as_ref().filter(|o| o.file == file).map(|o| o.index)).collect();
-    let lost: Vec<String> = reference.components.iter().filter(|c| c.origin.as_ref().is_some_and(|o| !kept.contains(&o.index))).map(|c| c.designator.clone()).collect();
-    let (twice, lost): (Vec<String>, Vec<String>) = lost.into_iter().partition(|d| board.components.iter().any(|c| c.origin.is_none() && c.designator == *d));
-    if !twice.is_empty() {
-        warn(report, format!("{} in the file twice, the old part and the new one: delete the old one in Altium before making fabrication files", if twice.len() == 1 { format!("{} is", twice[0]) } else { format!("{} are each", twice.join(", ")) }));
-    }
-    if !lost.is_empty() {
-        warn(report, format!("deleted components are still in the Altium file ({}); deleting components is not written back yet", lost.join(", ")));
-    }
     let lost: BTreeSet<u16> = refs.keys().filter(|k| !kept.contains(k)).map(|&k| k as u16).collect();
     let mut gone: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     for (stream, i) in old.keys().filter(|k| !cur.contains_key(*k)) {
         let i = *i as usize;
         let owner = owner_of(doc, stream, i);
-        let ok = STREAMS.contains(&stream.as_str()) && !owner.is_some_and(|c| lost.contains(&c)) && !(stream == "Texts6" && owner.is_some());
-        if stream == crate::mask::OPENINGS && !owner.is_some_and(|c| lost.contains(&c)) {
+        let ok = STREAMS.contains(&stream.as_str()) && !(stream == "Texts6" && owner.is_some());
+        if owner.is_some_and(|c| lost.contains(&c) || swapped.contains(&c)) {
+            continue; // With its part, below.
+        }
+        if stream == crate::mask::OPENINGS {
             crate::mask::close(doc, i);
             *report.deleted.entry(stream.clone()).or_default() += 1;
         } else if ok {
             gone.entry(stream.as_str()).or_default().push(i);
-        } else if !owner.is_some_and(|c| lost.contains(&c)) {
+        } else {
             *stuck.entry(stream.as_str()).or_default() += 1;
         }
     }
     for (stream, n) in stuck {
         warn(report, format!("{n} {stream} objects deleted here are still in the Altium file (deleting these is not written back yet)"));
     }
+    parts::remove(doc, &lost, &swapped, |stream, i| cur.contains_key(&(stream.to_string(), i)), &mut gone);
     for (stream, idx) in gone {
         *report.deleted.entry(stream.into()).or_default() += idx.len();
         delete(doc, stream, &idx);
@@ -1565,9 +1577,12 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], d
         }
     }
     let mut unflagged = unflagged;
-    unflagged.extend(add_new(board, known, doc, &cv, report, file));
+    // Where each part is in the file now: `None` for a new one.
+    let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));
+    unflagged.extend(add_new(board, known, doc, &cv, report, file, place));
     warn_full_pads(board, &unflagged, file, report);
-    if setup {
+    if let Some(models) = original {
+        new::bodies(board, models, |c| c.origin.is_none() || place(c).is_some_and(|(_, swapped)| swapped), doc, file, report);
         setup::write_rules(board, &reference, |scope| plan.scope(scope), doc, file, report);
         setup::write_stack(board, doc, file, report);
         setup::check_profiles(board, &reference, file, report);
@@ -1599,6 +1614,8 @@ pub(crate) fn object_id(stream: &str) -> &'static str {
         "Fills6" => "Fill",
         "Texts6" => "Text",
         "Regions6" => "Region",
+        "ComponentBodies6" => "ComponentBody",
+        "Components6" => "Component",
         _ => "",
     }
 }
@@ -1627,6 +1644,12 @@ fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
         "Texts6" => remove_at(doc.texts_mut(), &gone),
         "Regions6" => remove_at(doc.regions_mut(), &gone),
         "ShapeBasedRegions6" => remove_at(doc.shape_regions_mut(), &gone),
+        "ComponentBodies6" => remove_at(doc.bodies_mut(), &gone),
+        "ShapeBasedComponentBodies6" => remove_at(doc.shape_bodies_mut(), &gone),
+        "Components6" => {
+            remove_at(doc.components_mut(), &gone);
+            parts::renumber(doc, &gone);
+        }
         _ => return,
     }
     close_up(doc, object_id(stream), &gone);
@@ -1787,10 +1810,11 @@ fn sync_pairs(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) 
     *doc.diff_pairs_mut() = out;
 }
 
-/// Append everything that has no Altium origin: free primitives and pours, and new components
-/// with every primitive of their footprint, each with a fresh unique id.
+/// Append everything that has no Altium origin: free primitives and pours, new components with
+/// every primitive of their footprint, and new primitives of the others, each with a fresh unique
+/// id. `place` has the record of a component that is in the file, and whether its footprint is new.
 /// Returns the new vias whose records could not hold their removed pads.
-fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file: &str) -> Vec<coppercraft_model::Id> {
+fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file: &str, place: impl Fn(&coppercraft_model::pcb::Component) -> Option<(usize, bool)>) -> Vec<coppercraft_model::Id> {
     let mut regions = 0;
     let mut unflagged = vec![];
     let rules = connect::Rules::of(board);
@@ -1817,18 +1841,26 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
             add_pour(doc, cv, p, it.net, None, file, report);
         }
     }
-    for c in board.components.iter().filter(|c| c.origin.is_none()) {
-        let ci = doc.components().len();
-        if ci >= 0xFFFF {
-            report.warnings.push(format!("{file}: {} was not written: the file has no room for more components", c.designator));
-            continue;
-        }
-        let rec = component_record(&mut fresh, c, file, ci);
-        doc.components_mut().push(rec);
-        *report.added.entry("Components6".into()).or_default() += 1;
+    for c in &board.components {
+        let (ci, redrawn) = match (&c.origin, place(c)) {
+            (Some(_), Some((ci, _))) if ci >= doc.components().len() => continue,
+            (Some(_), Some(at)) => at,
+            (Some(_), None) => continue,
+            (None, _) => {
+                let ci = doc.components().len();
+                if ci >= 0xFFFF {
+                    report.warnings.push(format!("{file}: {} was not written: the file has no room for more components", c.designator));
+                    continue;
+                }
+                let rec = component_record(&mut fresh, c, file, ci);
+                doc.components_mut().push(rec);
+                *report.added.entry("Components6".into()).or_default() += 1;
+                (ci, true)
+            }
+        };
         let owner = Owner { index: ci as u16, c };
-        let hidden: Vec<Item> = hidden_texts(c).collect();
-        for it in c.footprint.items.iter().chain(&hidden) {
+        let hidden: Vec<Item> = hidden_texts(c).filter(|_| redrawn).collect();
+        for it in c.footprint.items.iter().filter(|it| c.origin.is_none() || it.origin.is_none()).chain(&hidden) {
             // Filled shapes go with the part: a pin 1 mark, a thermal pad's paste windows, copper, a pour cutout.
             if let Kind::Region { layer, polygon, kind } = &it.kind
                 && copper::add_region(doc, Some(owner), *layer, polygon, *kind, cv.net(it.net), file)

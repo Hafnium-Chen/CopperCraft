@@ -94,6 +94,19 @@ fn a_part_on_a_new_sheet_is_linked_to_its_board_part() {
     let id = |d: &SchDoc, key: &str| d.objects().iter().find(|r| r.get(key).is_some()).and_then(|r| r.get_str("UNIQUEID")).unwrap();
     let path = format!("\\{}\\{}", id(&read("Top.SchDoc"), "XSIZE"), id(&read("Child.SchDoc"), "LIBREFERENCE"));
     assert_eq!(PcbDoc::read(&to.join("B.PcbDoc")).unwrap().components()[0].get("SOURCEUNIQUEID"), Some(path));
+
+    // Deleted and placed again, on the sheet and on the board: linked to the new part.
+    let mut p = import(&to.join("P.PrjPcb")).unwrap().project;
+    p.sheets[1].items.retain(|i| !matches!(i.kind, Kind::Component(_)));
+    p.sheets[1].items.push(part(1 << 31, "R901").into());
+    let c = &mut p.boards[0].components[0];
+    (c.origin, c.id, c.part, c.unique_id) = (None, Id(1 << 32), String::new(), String::new());
+    let again = dir.join("again");
+    export(&p, &to.join("P.PrjPcb"), &again).unwrap();
+    let new = SchDoc::read(&again.join("Child.SchDoc")).unwrap();
+    let board = PcbDoc::read(&again.join("B.PcbDoc")).unwrap();
+    let link = board.components()[0].get("SOURCEUNIQUEID").unwrap();
+    assert_eq!((board.components().len(), link.rsplit('\\').next()), (1, Some(id(&new, "LIBREFERENCE").as_str())));
 }
 
 #[test]

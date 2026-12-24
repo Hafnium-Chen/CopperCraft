@@ -241,24 +241,24 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     rules(b, &mut doc, file, report);
     // Compared before the planes become signal layers, which their pours were not poured on.
     let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), ..Known::forget(&mut nb) };
-    write_board(&nb, &known, &[], &mut doc, file, false, report);
+    write_board(&nb, &known, &[], None, &mut doc, file, report);
     // Every part is new, so the records are in the board's order.
     for (rec, c) in doc.components_mut().iter_mut().zip(&nb.components) {
         rec.set("SOURCELIBREFERENCE", lib_refs.get(&c.id).map_or("", String::as_str));
     }
-    bodies(&nb, models, &mut doc, file, report);
+    bodies(&nb, models, |_| true, &mut doc, file, report);
     doc.to_bytes().map_err(|e| e.to_string())
 }
 
-/// ComponentBodies6 and its shape based twin for every footprint body, each distinct STEP model
+/// ComponentBodies6 and its shape based twin for every footprint body of the parts `of`, each distinct STEP model
 /// embedded once in Models. Altium's model CHECKSUM is left 0.
-fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file: &str, report: &mut Report) {
+pub(super) fn bodies(b: &Board, models: &[coppercraft_model::Model], of: impl Fn(&coppercraft_model::pcb::Component) -> bool, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let u = |v: i64| nm_to_units(v);
     let mil = |v: i64| build::mil(nm_to_units(v));
-    let mut guids: BTreeMap<coppercraft_model::Id, String> = BTreeMap::new();
+    let mut guids: BTreeMap<coppercraft_model::Id, (String, String)> = BTreeMap::new();
     let mut skipped = 0;
     let (mut unread, mut sized) = (BTreeSet::new(), BTreeSet::new());
-    for c in &b.components {
+    for c in b.components.iter().filter(|c| of(c)) {
         let Some(ci) = doc.components().iter().position(|r| r.get("SOURCEDESIGNATOR").as_deref() == Some(c.designator.as_str())) else {
             skipped += c.footprint.bodies.len();
             continue;
@@ -280,15 +280,18 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
             if model.is_none() && body.outline.len() < 3 && body.height == 0 {
                 continue;
             }
-            let guid = model.map(|m| {
+            let (guid, checksum) = model.map(|m| {
                 guids
                     .entry(m.id)
                     .or_insert_with(|| {
+                        if let Some(there) = embedded(doc, m) {
+                            return there;
+                        }
                         *report.added.entry("Models".into()).or_default() += 1;
-                        embed_model(doc, m)
+                        (embed_model(doc, m), "0".into())
                     })
                     .clone()
-            });
+            }).unzip();
             let param = |k: &str| body.params.iter().find(|p| p.name == k).map(|p| p.value.clone());
             // A body needs an outline: one with only a model gets a 1 mm square at the model.
             let at = body.placement.map(|p| p.offset).unwrap_or_default();
@@ -327,7 +330,7 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
             }
             put("TEXTUREROTATION", "0.000".into());
             put("MODELID", guid.clone().unwrap_or_default());
-            put("MODEL.CHECKSUM", "0".into());
+            put("MODEL.CHECKSUM", checksum.unwrap_or_else(|| "0".into()));
             put("MODEL.EMBED", (if guid.is_some() { "TRUE" } else { "FALSE" }).into());
             put("MODEL.NAME", param("MODEL.NAME").or_else(|| model.map(|m| m.name.clone())).unwrap_or_default());
             put("MODEL.2D.X", build::mil(u(at.x)));
@@ -368,6 +371,13 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
     if !sized.is_empty() {
         report.warnings.push(format!("{file}: 3D models of footprint(s) {} are scaled, which Altium cannot do, and are written at their own size: scale the STEP files themselves", names(&sized)));
     }
+}
+
+/// The id and checksum of model `m` when the file has it already.
+fn embedded(doc: &PcbDoc, m: &coppercraft_model::Model) -> Option<(String, String)> {
+    let k = doc.models().iter().enumerate().position(|(k, r)| r.name().as_deref() == Some(m.name.as_str()) && doc.model_step(k).as_deref() == Some(&m.step[..]))?;
+    let r = &doc.models()[k];
+    Some((r.id()?, r.0.get("CHECKSUM").unwrap_or_else(|| "0".into())))
 }
 
 /// Store `m`'s STEP data in the board's Models, and return its GUID.
