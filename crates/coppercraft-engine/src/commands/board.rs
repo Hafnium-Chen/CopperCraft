@@ -68,7 +68,7 @@ pub(crate) fn push(s: &mut Session, board: usize, net: Option<String>, kind: pcb
 // ---- outline
 
 /// Whether segments ab and cd cross or touch (collinear overlaps included).
-fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
+pub(crate) fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
     let side = |p: Point, q: Point, r: Point| (q - p).cross(r - p).signum();
     let on = |p: Point, q: Point, r: Point| r.x >= p.x.min(q.x) && r.x <= p.x.max(q.x) && r.y >= p.y.min(q.y) && r.y <= p.y.max(q.y);
     let (d1, d2, d3, d4) = (side(c, d, a), side(c, d, b), side(a, b, c), side(a, b, d));
