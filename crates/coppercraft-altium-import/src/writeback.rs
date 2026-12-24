@@ -24,13 +24,13 @@
 
 use crate::pcb::Ctx;
 use crate::{Error, erc_levels, file_name, keepout};
-use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
+use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRec, PropRecord};
 use coppercraft_connect::erc_options::{LEVEL_PREFIX, is_option};
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
 use coppercraft_model::{Origin, Project, Shared};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 mod classes;
@@ -1223,7 +1223,7 @@ fn write_inner(t: &mut ap::Pad, a: &Pad, b: &Pad, pl: Option<Placement>, any: &m
 /// Pours shelved or restored since the import: SHELVED follows, and a shelved polygon's poured
 /// copper is taken out of the file. Returns the polygons it wrote.
 fn write_shelf(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) -> Vec<u32> {
-    let shelf = |b: &Board| -> std::collections::BTreeSet<u32> { b.shelved.iter().filter_map(|it| it.origin.as_ref().filter(|o| o.file == file && o.stream == "Polygons6").map(|o| o.index)).collect() };
+    let shelf = |b: &Board| -> BTreeSet<u32> { b.shelved.iter().filter_map(|it| it.origin.as_ref().filter(|o| o.file == file && o.stream == "Polygons6").map(|o| o.index)).collect() };
     let (now, was) = (shelf(board), shelf(reference));
     let mut wrote = vec![];
     for (i, shelved) in now.difference(&was).map(|&i| (i, true)).chain(was.difference(&now).map(|&i| (i, false))) {
@@ -1372,7 +1372,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     }
 
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
-    let mut written_pours = std::collections::BTreeSet::new();
+    let mut written_pours = BTreeSet::new();
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
         if it.kind == was.kind && it.net == was.net && pl == wpl {
@@ -1487,7 +1487,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     let unflagged = write_pad_flags(board, &reference, doc, &cv, &cur, &old, report);
     // Deletions. A deleted component's records stay (removing it would renumber every primitive's
     // component), and so do designator and comment texts, regions and pours.
-    let kept: std::collections::BTreeSet<u32> = board.components.iter().filter_map(|c| c.origin.as_ref().filter(|o| o.file == file).map(|o| o.index)).collect();
+    let kept: BTreeSet<u32> = board.components.iter().filter_map(|c| c.origin.as_ref().filter(|o| o.file == file).map(|o| o.index)).collect();
     let lost: Vec<String> = reference.components.iter().filter(|c| c.origin.as_ref().is_some_and(|o| !kept.contains(&o.index))).map(|c| c.designator.clone()).collect();
     let (twice, lost): (Vec<String>, Vec<String>) = lost.into_iter().partition(|d| board.components.iter().any(|c| c.origin.is_none() && c.designator == *d));
     if !twice.is_empty() {
@@ -1496,7 +1496,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     if !lost.is_empty() {
         warn(report, format!("deleted components are still in the Altium file ({}); deleting components is not written back yet", lost.join(", ")));
     }
-    let lost: std::collections::BTreeSet<u16> = refs.keys().filter(|k| !kept.contains(k)).map(|&k| k as u16).collect();
+    let lost: BTreeSet<u16> = refs.keys().filter(|k| !kept.contains(k)).map(|&k| k as u16).collect();
     let mut gone: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     for (stream, i) in old.keys().filter(|k| !cur.contains_key(*k)) {
@@ -1573,48 +1573,70 @@ pub(crate) fn object_id(stream: &str) -> &'static str {
     }
 }
 
-/// Streams that refer to primitives by (`PRIMITIVEOBJECTID`, `PRIMITIVEINDEX`).
+/// Streams of information about primitives, by (`PRIMITIVEOBJECTID`, `PRIMITIVEINDEX`).
 pub const INDEXED: [&str; 2] = ["UniqueIDPrimitiveInformation", "ExtendedPrimitiveInformation"];
 
-/// Remove records `idx` (sorted) of `stream` and renumber what refers to the ones after them.
+fn remove_at<T>(v: &mut Vec<T>, gone: &BTreeSet<usize>) {
+    let mut k = 0;
+    v.retain(|_| {
+        k += 1;
+        !gone.contains(&(k - 1))
+    });
+}
+
+/// Remove records `idx` of `stream` and renumber what refers to the ones after them.
 /// Header counts follow when the document is encoded.
 fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
-    let set: std::collections::BTreeSet<usize> = idx.iter().copied().collect();
-    fn remove_at<T>(v: &mut Vec<T>, set: &std::collections::BTreeSet<usize>) {
-        let mut k = 0;
-        v.retain(|_| {
-            k += 1;
-            !set.contains(&(k - 1))
-        });
-    }
+    let gone: BTreeSet<usize> = idx.iter().copied().collect();
     match stream {
-        "Tracks6" => remove_at(doc.tracks_mut(), &set),
-        "Arcs6" => remove_at(doc.arcs_mut(), &set),
-        "Vias6" => remove_at(doc.vias_mut(), &set),
-        "Pads6" => remove_at(doc.pads_mut(), &set),
-        "Fills6" => remove_at(doc.fills_mut(), &set),
-        "Texts6" => remove_at(doc.texts_mut(), &set),
-        "Regions6" => remove_at(doc.regions_mut(), &set),
-        "ShapeBasedRegions6" => remove_at(doc.shape_regions_mut(), &set),
+        "Tracks6" => remove_at(doc.tracks_mut(), &gone),
+        "Arcs6" => remove_at(doc.arcs_mut(), &gone),
+        "Vias6" => remove_at(doc.vias_mut(), &gone),
+        "Pads6" => remove_at(doc.pads_mut(), &gone),
+        "Fills6" => remove_at(doc.fills_mut(), &gone),
+        "Texts6" => remove_at(doc.texts_mut(), &gone),
+        "Regions6" => remove_at(doc.regions_mut(), &gone),
+        "ShapeBasedRegions6" => remove_at(doc.shape_regions_mut(), &gone),
         _ => return,
     }
-    let obj = object_id(stream);
-    for name in INDEXED {
-        let Some(ap::Data::Props(recs)) = doc.streams.get_mut(name) else { continue };
-        recs.items.retain_mut(|r| {
-            if !r.get("PRIMITIVEOBJECTID").is_some_and(|o| o.eq_ignore_ascii_case(obj)) {
-                return true;
+    close_up(doc, object_id(stream), &gone);
+}
+
+/// Records `gone` of kind `object` ("Track", "Rule") were removed: give every record that names
+/// one by number its new number. Information about a removed object goes with it, as does a
+/// violation or waiver of one. A dimension stays, attached to nothing there.
+fn close_up(doc: &mut PcbDoc, object: &str, gone: &BTreeSet<usize>) {
+    /// False when the number under `key` is of a removed record.
+    fn follow<const P: usize>(r: &mut PropRec<P>, key: &str, gone: &BTreeSet<usize>) -> bool {
+        let Some(k) = r.get_i64(key).and_then(|k| usize::try_from(k).ok()) else { return true };
+        let before = gone.range(..k).count();
+        if before > 0 && !gone.contains(&k) {
+            r.set(key, &(k - before).to_string());
+        }
+        !gone.contains(&k)
+    }
+    let is = |v: Option<String>| v.is_some_and(|v| !object.is_empty() && v.eq_ignore_ascii_case(object));
+    for (name, data) in &mut doc.streams {
+        match data {
+            ap::Data::Props(r) if INDEXED.contains(&name.as_str()) => r.items.retain_mut(|r| !is(r.get("PRIMITIVEOBJECTID")) || follow(r, "PRIMITIVEINDEX", gone)),
+            // WaivedViolations, and a stream for each kind of violation.
+            ap::Data::Props(r) if r.items.first().is_some_and(|r| r.contains("RULEINDEX")) => r.items.retain_mut(|r| {
+                (object != "Rule" || follow(r, "RULEINDEX", gone)) && [1, 2].into_iter().all(|n| !["ID", "KIND"].iter().any(|k| is(r.get(&format!("PRIM{n}{k}")))) || follow(r, &format!("PRIM{n}INDEX"), gone))
+            }),
+            ap::Data::Rules(r) if name == "Dimensions6" => {
+                for r in &mut r.items {
+                    let ends = (0..).take_while(|n| r.contains(&format!("REFERENCE{n}PRIM"))).count();
+                    for n in 0..ends {
+                        let key = |k: &str| format!("REFERENCE{n}{k}");
+                        if is(r.get(&key("OBJECTSTRING"))) && !follow(r, &key("PRIM"), gone) {
+                            // As Altium writes an end that is on no object.
+                            [("PRIM", "-1"), ("OBJECTID", "-1"), ("OBJECTSTRING", "NoObject"), ("ANCHOR", "-1")].iter().for_each(|(k, v)| r.set(&key(k), v));
+                        }
+                    }
+                }
             }
-            let Some(k) = r.get_i64("PRIMITIVEINDEX").and_then(|k| usize::try_from(k).ok()) else { return true };
-            if set.contains(&k) {
-                return false;
-            }
-            let before = set.range(..k).count();
-            if before > 0 {
-                r.set("PRIMITIVEINDEX", &(k - before).to_string());
-            }
-            true
-        });
+            _ => {}
+        }
     }
 }
 
@@ -1634,7 +1656,7 @@ fn put_pad_flags(doc: &mut PcbDoc, cv: &Conv, n: usize, layers: &[Layer]) -> boo
 /// record. Returns the vias whose records could not hold them.
 fn write_pad_flags(board: &Board, reference: &Board, doc: &mut PcbDoc, cv: &Conv, cur: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, old: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, report: &mut Report) -> Vec<coppercraft_model::Id> {
     let mut failed = vec![];
-    let set = |l: &[Layer]| l.iter().copied().collect::<std::collections::BTreeSet<_>>();
+    let set = |l: &[Layer]| l.iter().copied().collect::<BTreeSet<_>>();
     for (key, &(it, pl)) in cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
         let layers = board.stripped_layers(it.id, None);
@@ -2086,8 +2108,8 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: 
 }
 
 /// Every unique id in the document (primitives and components).
-fn unique_ids(doc: &PcbDoc) -> std::collections::BTreeSet<String> {
-    let mut out: std::collections::BTreeSet<String> = doc.components().iter().filter_map(|c| c.get("UNIQUEID")).collect();
+fn unique_ids(doc: &PcbDoc) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = doc.components().iter().filter_map(|c| c.get("UNIQUEID")).collect();
     if let Some(ap::Data::Props(r)) = doc.streams.get("UniqueIDPrimitiveInformation") {
         out.extend(r.items.iter().filter_map(|p| p.get("UNIQUEID")));
     }
