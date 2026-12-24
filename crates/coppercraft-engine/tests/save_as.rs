@@ -235,7 +235,7 @@ fn a_save_never_undoes_what_something_else_saved_since() {
     let mut b = coppercraft_engine::session();
     b.run("project.open", json!({"path": file})).unwrap();
     let sheet = |s: &Session| s.project.sheets[0].name.clone();
-    let edit = |s: &mut Session, r: &str| s.run("sch.place.part", json!({"part": "RES-0603", "at": ["200mm", "100mm"], "designator": r})).unwrap();
+    let edit = |s: &mut Session, r: &str| s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["200mm", "100mm"], "designator": r})).unwrap();
     edit(&mut b, "R71");
     b.run("project.save", json!({})).unwrap();
     b.run("project.save", json!({})).unwrap();

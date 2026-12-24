@@ -229,8 +229,6 @@ impl Session {
         s
     }
 
-    /// Fill in what title blocks show by themselves: the revision from version control and the
-    /// date of the last save or commit. Opening, saving and committing call it.
     /// Take the project's files as they are now for the ones this session read or wrote.
     pub fn see_disk(&mut self) {
         self.on_disk = self.path.as_deref().map(coppercraft_model::file::Seen::now).unwrap_or_default();
@@ -241,6 +239,8 @@ impl Session {
         self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
+    /// Fill in what title blocks show by themselves: the revision from version control and the
+    /// date of the last save or commit. Opening, saving and committing call it.
     pub fn refresh_stamp(&mut self) {
         let mut stamp = (self.hooks.stamp)(self.path.as_deref(), self.dirty);
         stamp.files = coppercraft_model::file::doc_names(&self.project, self.path.as_deref()).sheets;
