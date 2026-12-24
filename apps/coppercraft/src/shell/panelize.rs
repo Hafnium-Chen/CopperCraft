@@ -39,6 +39,8 @@ pub struct PanelDlg {
     separation: String,
     preset: String,
     fiducials: bool,
+    /// Dot, mask opening, from the edge and from the end; blank for the default.
+    dots: [String; 4],
     tooling: bool,
     /// None: the preset's own choice (JLCPCB asks for the marks).
     vcut_marks: Option<bool>,
@@ -62,7 +64,7 @@ struct Made {
 impl Default for PanelDlg {
     fn default() -> Self {
         let s = String::new;
-        Self { open: false, board: 0, panel: None, name: s(), typed: false, grid: "3 x 2".into(), gap: s(), rail: s(), sides: "top_bottom".into(), separation: "mousebite".into(), preset: "JLCPCB".into(), fiducials: true, tooling: true, vcut_marks: None, text: StripText::default(), new_text: StripText::default(), values: vec![], preview: None }
+        Self { open: false, board: 0, panel: None, name: s(), typed: false, grid: "3 x 2".into(), gap: s(), rail: s(), sides: "top_bottom".into(), separation: "mousebite".into(), preset: "JLCPCB".into(), fiducials: true, dots: Default::default(), tooling: true, vcut_marks: None, text: StripText::default(), new_text: StripText::default(), values: vec![], preview: None }
     }
 }
 
@@ -89,6 +91,12 @@ impl PanelDlg {
         project.boards.get(self.board).map_or_else(String::new, |b| coppercraft_engine::commands::panel_name(project, &b.name, rows.saturating_mul(cols)))
     }
 
+    /// `fiducials`: every measure named, so that a box emptied goes back to the default.
+    fn dots_param(&self) -> Value {
+        let named = DOTS.iter().zip(&self.dots).map(|(d, v)| (d.0.to_string(), json!(if v.trim().is_empty() { "preset" } else { v.trim() })));
+        if self.fiducials { Value::Object(named.collect()) } else { json!(false) }
+    }
+
     /// The command's params; blank fields take the preset's numbers.
     fn params(&self) -> Value {
         let (cols, rows) = self.copies();
@@ -97,7 +105,7 @@ impl PanelDlg {
             rails["width"] = json!(self.rail.trim());
         }
         let mut p = json!({"board": self.panel.unwrap_or(self.board), "rows": rows, "cols": cols, "rails": rails, "separation": self.separation, "preset": self.preset,
-            "fiducials": self.fiducials, "tooling_holes": self.tooling, "strip_text": self.text.params(self.strips())});
+            "fiducials": self.dots_param(), "tooling_holes": self.tooling, "strip_text": self.text.params(self.strips())});
         if self.panel.is_none() && self.typed && !self.name.trim().is_empty() {
             p["name"] = json!(self.name.trim());
         }
@@ -134,6 +142,10 @@ impl Shell {
         if let Some(a) = d.panel.and_then(|p| boards[p].arrays.first()) {
             d.grid = format!("{} x {}", a.cols, a.rows);
         }
+        if let Some(p) = d.panel {
+            let f = coppercraft_engine::commands::Fiducials::of(&boards[p]);
+            d.dots = [f.size, f.mask, f.from_edge, f.from_end].map(|v| v.map_or_else(String::new, |v| format!("{}mm", coppercraft_model::geom::to_mm(v))));
+        }
         d.text = d.panel.map_or_else(|| d.new_text.clone(), |p| StripText::of(&boards[p]));
         d.values = strips::values(&self.session.project, d.panel.unwrap_or(b));
         self.panel_dlg.typed = false;
@@ -143,7 +155,7 @@ impl Shell {
     }
 
     /// Screenshot hooks: `panel:rows=N`, `panel:cols=N`, `panel:name=TEXT`, `panel:sep=vscore`, `panel:sides=all`,
-    /// `panel:gap=LEN`, `panel:preset=PCBWay`, `panel:top=TEXT`, `panel:bottom=TEXT`, `panel:side=bottom_silk`,
+    /// `panel:gap=LEN`, `panel:dots=SIZE,MASK,EDGE,END`, `panel:preset=PCBWay`, `panel:top=TEXT`, `panel:bottom=TEXT`, `panel:side=bottom_silk`,
     /// `panel:align=left`, `panel:height=LEN`, `panel:ok`.
     pub(super) fn panelize_dev(&mut self, c: &str) -> bool {
         let Some(c) = c.strip_prefix("panel:") else { return false };
@@ -160,6 +172,7 @@ impl Shell {
             Some(("sep", v)) => d.separation = v.into(),
             Some(("sides", v)) => d.sides = v.into(),
             Some(("gap", v)) => d.gap = v.into(),
+            Some(("dots", v)) => v.split(',').zip(&mut d.dots).for_each(|(v, to)| *to = v.into()),
             Some(("preset", v)) => d.preset = v.into(),
             _ if c == "ok" => self.panelize_go(),
             _ => return false,
@@ -217,12 +230,15 @@ impl Shell {
                         layout(ui, d, &default_name);
                     });
                     ui.add_space(12.0);
-                    ui.vertical(|ui| preview(ui, d.preview.as_ref().map(|x| &x.1)));
+                    // Beside the boxes, where it is seen without scrolling.
+                    ui.vertical(|ui| {
+                        preview(ui, d.preview.as_ref().map(|x| &x.1));
+                        complaints(ui, d.preview.as_ref().map(|x| &x.1));
+                    });
                 });
                 ui.separator();
                 let there = d.strips();
                 strips::show(ui, &mut d.text, &d.values, there);
-                complaints(ui, d.preview.as_ref().map(|x| &x.1));
             }
             Part::Buttons => {
                 go |= main_button(ui, "OK", ready).clicked();
@@ -266,6 +282,14 @@ fn combo(ui: &mut egui::Ui, id: &str, v: &mut String, opts: &[(&str, &str)], wid
     });
 }
 
+/// The fiducial boxes: the command's name for each, the label and what it is.
+const DOTS: [(&str, &str, &str); 4] = [
+    ("size", "Dot", "Across the copper dot"),
+    ("mask", "Mask opening", "Across the opening in the solder mask round the dot"),
+    ("from_edge", "From edge", "From the panel edge to the dot's centre"),
+    ("from_end", "From end", "From the end of the strip to the dot's centre"),
+];
+
 /// The form on the left: what goes on the panel and how it comes apart.
 fn layout(ui: &mut egui::Ui, d: &mut PanelDlg, default_name: &str) {
     let hinted = |ui: &mut egui::Ui, v: &mut String, hint: &str, on: bool| {
@@ -302,6 +326,21 @@ fn layout(ui: &mut egui::Ui, d: &mut PanelDlg, default_name: &str) {
         ui.end_row();
     });
     ui.checkbox(&mut d.fiducials, "Fiducials");
+    if d.fiducials && d.sides != "none" {
+        let own = coppercraft_engine::commands::fiducial_lengths(&d.preset, &d.dots[0]).unwrap_or_default();
+        let of = |v: String| format!("{v} ({})", d.preset);
+        let hints = [of(own[0].clone()), of(own[1].clone()), "Middle of the strip".into(), of(own[2].clone())];
+        egui::Grid::new("panelize_dots").num_columns(2).min_col_width(LABEL).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
+            for ((d, v), hint) in DOTS.iter().zip(&mut d.dots).zip(&hints) {
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(d.1).on_hover_text(d.2);
+                });
+                hinted(ui, v, hint, true);
+                ui.end_row();
+            }
+        });
+    }
     ui.checkbox(&mut d.tooling, "Tooling holes");
     if d.separation == "vscore" {
         let mut on = d.vcut_marks.unwrap_or(d.preset == "JLCPCB");
@@ -345,6 +384,9 @@ fn complaints(ui: &mut egui::Ui, made: Option<&Result<Made, String>>) {
     let t = Tokens::get();
     match made {
         Some(Ok(m)) => {
+            if let Some(a) = m.result["fiducial_advice"].as_str() {
+                ui.weak(a);
+            }
             egui::ScrollArea::vertical().id_salt("panelize_warnings").max_height(110.0).show(ui, |ui| {
                 for w in m.result["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     ui.colored_label(t.warning, w);
@@ -387,6 +429,32 @@ mod tests {
         assert!(shell.panelize_command("app.new.panel"));
         assert_eq!(named(&mut shell, &[]), format!("{board}-x15-2"));
         assert_eq!(made(&shell), format!("{board}-x15-2"));
+    }
+
+    /// The fiducial boxes reach the panel, and show what it has when it is laid out again.
+    #[test]
+    fn the_fiducial_boxes_set_the_dots_and_show_them_again() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.session.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        let make = |s: &mut Shell| {
+            let (command, p) = (s.panel_dlg.command(), s.panel_dlg.params());
+            s.session.run(command, p).unwrap()["board"].as_u64().unwrap() as usize
+        };
+        assert!(shell.panelize_command("app.new.panel"));
+        assert!(shell.panelize_dev("panel:dots=1.5mm,,,12mm"));
+        let hint = |dot: &str| coppercraft_engine::commands::fiducial_lengths("JLCPCB", dot).unwrap()[1].clone();
+        assert_eq!(["", "1.5mm", "2mm", "mm"].map(hint), ["2mm", "2.5mm", "3mm", "2mm"], "the opening a dot gets");
+        let pi = make(&mut shell);
+        shell.rebuild_docs();
+        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == pi).unwrap();
+        shell.panel_dlg.dots = Default::default();
+        assert!(shell.panelize_command("pcb.design.panelization"));
+        assert_eq!(shell.panel_dlg.dots, ["1.5mm", "", "", "12mm"].map(String::from));
+        // An emptied box goes back to the default.
+        shell.panel_dlg.dots[0].clear();
+        make(&mut shell);
+        let has = coppercraft_engine::commands::Fiducials::of(&shell.session.project.boards[pi]);
+        assert_eq!((has.size, has.from_end), (None, Some(12_000_000)));
     }
 
     /// The strip boxes: filled in for a new panel, the panel's own when it is laid out again, and

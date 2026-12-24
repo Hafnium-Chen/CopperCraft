@@ -5,7 +5,7 @@ use super::bus::{Bus, bus};
 use super::ports::word;
 use super::{Ctx, Spot, View, loc, report};
 use crate::commands::check::{ErcViolation, SchRef};
-use coppercraft_connect::channels::port_name;
+use coppercraft_connect::{channels::port_name, spelling::{fold, same}, top};
 use coppercraft_model::sch::{self, PortIo};
 use std::collections::{BTreeMap, HashSet};
 
@@ -33,9 +33,9 @@ pub(super) fn entries(c: &Ctx, out: &mut Vec<ErcViolation>) {
                 // `Repeat(SIG)` is port SIG of each channel.
                 let name = port_name(&e.name);
                 let at = coppercraft_connect::entry_point(ss, e);
-                if ports.contains(&name) {
+                if ports.iter().any(|x| same(x, name)) {
                     // An unspecified port or entry says nothing of its type, so it differs from none.
-                    let port = below.iter().find(|x| x.0 == name).map(|x| x.1).filter(|_| below.iter().filter(|x| x.0 == name).all(|x| directed(x.1) && x.1 != e.io));
+                    let port = below.iter().find(|x| same(x.0, name)).map(|x| x.1).filter(|_| below.iter().filter(|x| same(x.0, name)).all(|x| directed(x.1) && x.1 != e.io));
                     if let Some(io) = port && directed(e.io) && matches!(bus(name), Bus::Range { .. }) {
                         report(out, "bus_type_mismatch", Spot { sheet: si, id: item.id.0, at }, format!("bus {name} has type {} at its sheet entry on {} but {} at its port on {}", word(e.io), sheet.name, word(io), child.name), format!("give both the type the bus has for sheet {}: change the entry with sch.sheet_entry.set, or the port with sch.set_property {{\"name\": \"io\"}}", child.name));
                     }
@@ -43,7 +43,7 @@ pub(super) fn entries(c: &Ctx, out: &mut Vec<ErcViolation>) {
                 }
                 let items = vec![SchRef { sheet: si, id: item.id.0, pin: None }];
                 let width = coppercraft_connect::expand(name).len();
-                if width > 1 && let Some(other) = ports.iter().find(|n| base(n) == base(name) && coppercraft_connect::expand(n).len() != width) {
+                if width > 1 && let Some(other) = ports.iter().find(|n| same(base(n), base(name)) && coppercraft_connect::expand(n).len() != width) {
                     out.push(ErcViolation { kind: "bus_width_mismatch", message: format!("sheet entry {} on {} is {width} wide but port {other} on {} is {} wide", e.name, sheet.name, child.name, coppercraft_connect::expand(other).len()), fix: format!("make both the same range: rename the entry or the port (sch.set_property {{\"name\": \"name\"}}) so they read alike, for example {}", e.name), at: Some(at), items, ..Default::default() });
                 } else {
                     out.push(ErcViolation { kind: "sheet_entry_no_port", message: format!("sheet entry {} on {} has no port {name} on sheet {}", e.name, sheet.name, child.name), fix: format!("place a port named {name} on sheet {} (sch.place.port), or remove the entry", child.name), at: Some(at), items, ..Default::default() });
@@ -56,7 +56,7 @@ pub(super) fn entries(c: &Ctx, out: &mut Vec<ErcViolation>) {
 /// The sheet symbols and ports of one drawn sheet.
 pub(super) fn symbols(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
     let mut names: HashSet<String> = HashSet::new();
-    let mut ports: HashSet<&str> = HashSet::new();
+    let mut ports: HashSet<String> = HashSet::new();
     for item in &v.sheet.items {
         match &item.kind {
             sch::Kind::SheetSymbol(ss) => {
@@ -65,13 +65,13 @@ pub(super) fn symbols(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
                 if !ss.name.is_empty() && !names.insert(ss.name.to_lowercase()) {
                     report(out, "sheet_name_clash", spot, format!("two sheet symbols on {} are both named {}", v.sheet.name, ss.name), "give each sheet symbol on a sheet its own name (sch.set_property {\"name\": \"name\"}); to use one sheet several times, name one symbol Repeat(Name, 1, 4)");
                 }
-                let mut seen: HashSet<&str> = HashSet::new();
-                for (i, e) in ss.entries.iter().enumerate().filter(|(_, e)| !seen.insert(e.name.as_str())) {
+                let mut seen: HashSet<String> = HashSet::new();
+                for (i, e) in ss.entries.iter().enumerate().filter(|(_, e)| !seen.insert(fold(&e.name))) {
                     let at = coppercraft_connect::entry_point(ss, e);
                     report(out, "sheet_symbol_duplicate_entry", v.spot(item, at), format!("sheet symbol {} on {} has two entries named {}; both are port {} of the sheet below, so they are one net", ss.name, v.sheet.name, e.name, port_name(&e.name)), format!("rename one: sch.sheet_entry.set {{\"sheet\": {}, \"id\": {}, \"entry\": {i}, \"name\": ...}}, or delete it", v.si, item.id.0));
                 }
             }
-            sch::Kind::Port(x) if !x.name.is_empty() && !ports.insert(x.name.as_str()) => {
+            sch::Kind::Port(x) if !x.name.is_empty() && !ports.insert(fold(&x.name)) => {
                 report(out, "duplicate_ports", v.spot(item, x.at), format!("sheet {} has port {} more than once at {}; ports of one name on a sheet are one net", v.sheet.name, x.name, loc(x.at)), "nothing to do when that is meant; otherwise rename one (sch.set_property {\"name\": \"name\"}) or delete it");
             }
             _ => {}
@@ -166,11 +166,11 @@ fn circular(c: &Ctx, out: &mut Vec<ErcViolation>) {
 fn unlinked_ports(c: &Ctx, parents: &BTreeMap<usize, Vec<Parent>>, out: &mut Vec<ErcViolation>) {
     let p = c.drawing;
     for (&ci, ups) in parents {
-        let named: HashSet<&str> = ups.iter().flat_map(|up| up.symbol.entries.iter().map(|e| base(port_name(&e.name)))).collect();
+        let named: HashSet<String> = ups.iter().flat_map(|up| up.symbol.entries.iter().map(|e| fold(base(port_name(&e.name))))).collect();
         let up = &ups[0];
         for item in &p.sheets[ci].items {
             let sch::Kind::Port(port) = &item.kind else { continue };
-            if port.io == sch::PortIo::OffSheet || named.contains(base(&port.name)) {
+            if port.io == sch::PortIo::OffSheet || named.contains(&fold(base(&port.name))) {
                 continue;
             }
             let spot = Spot { sheet: ci, id: item.id.0, at: port.at };
@@ -182,13 +182,16 @@ fn unlinked_ports(c: &Ctx, parents: &BTreeMap<usize, Vec<Parent>>, out: &mut Vec
 /// More than one sheet with a circuit on it that no sheet symbol refers to, in a design that has
 /// a hierarchy: only one can be the top.
 fn top_sheets(c: &Ctx, parents: &BTreeMap<usize, Vec<Parent>>, out: &mut Vec<ErcViolation>) {
-    let p = c.drawing;
-    let circuit = |s: &sch::Sheet| s.items.iter().any(|i| matches!(i.kind, sch::Kind::Component(_) | sch::Kind::Port(_) | sch::Kind::SheetSymbol(_)));
-    let tops: Vec<usize> = (0..p.sheets.len()).filter(|i| !parents.contains_key(i) && circuit(&p.sheets[*i])).collect();
+    let p = c.whole;
+    let tops = top::candidates(p);
     if parents.is_empty() || tops.len() < 2 {
         return;
     }
     let names: Vec<&str> = tops.iter().map(|&i| p.sheets[i].name.as_str()).collect();
     let items = tops.iter().filter_map(|&i| p.sheets[i].items.first().map(|it| SchRef { sheet: i, id: it.id.0, pin: None })).collect();
-    out.push(ErcViolation { kind: "multiple_top_level", message: format!("{} sheets have no sheet symbol above them: {}. Only one can be the top of the design, and the ports of the others join nothing", tops.len(), names.join(", ")), fix: "place a sheet symbol for each of the others on the sheet above it (sch.place.sheet_symbol {\"child_sheet\": ...}), or remove a sheet that is not part of the design (sch.sheet.remove)".into(), at: None, items, ..Default::default() });
+    let (what, choose) = match top::top_sheet(p) {
+        Some(t) => (format!("{} is used as the top, and what is not under it is in no netlist, BOM or board: {}", p.sheets[t].name, top::left_out_names(p).join(", ")), "; to use another sheet as the top, sch.set_top_sheet"),
+        None => ("Only one can be the top of the design, and the ports of the others join nothing".to_string(), ", or name the top to leave the others out (sch.set_top_sheet {\"sheet\": ...})"),
+    };
+    out.push(ErcViolation { kind: "multiple_top_level", message: format!("{} sheets have no sheet symbol above them: {}. {what}", tops.len(), names.join(", ")), fix: format!("place a sheet symbol for each of the others on the sheet above it (sch.place.sheet_symbol {{\"child_sheet\": ...}}), or remove a sheet that is not part of the design (sch.sheet.remove){choose}"), at: None, items, ..Default::default() });
 }

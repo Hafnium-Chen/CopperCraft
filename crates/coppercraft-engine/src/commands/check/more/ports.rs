@@ -4,6 +4,7 @@
 use super::{Ctx, View, loc};
 use crate::commands::check::{ErcViolation, SchRef};
 use coppercraft_connect::erc_options::{SLOT_NAMES, UNCONNECTED, slot};
+use coppercraft_connect::spelling::fold;
 use coppercraft_connect::{NetScope, entry_point, port_ends};
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{self, PinType, PortIo};
@@ -36,13 +37,13 @@ fn matrix_name(io: PortIo, what: &str) -> String {
 }
 
 /// How often each port name is used on all the sheets, when ports join by name; else nothing.
-pub(super) fn names<'a>(c: &'a Ctx) -> BTreeMap<&'a str, usize> {
+pub(super) fn names(c: &Ctx) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
     if coppercraft_connect::net_scope(c.p) == NetScope::Flat || !coppercraft_connect::hierarchical(c.p) {
         for sheet in &c.drawing.sheets {
             for item in &sheet.items {
                 if let sch::Kind::Port(x) = &item.kind {
-                    *out.entry(x.name.as_str()).or_default() += 1;
+                    *out.entry(fold(&x.name)).or_default() += 1;
                 }
             }
         }
@@ -69,13 +70,13 @@ fn push(c: &Ctx, out: &mut Vec<ErcViolation>, kind: &'static str, types: [usize;
     }
 }
 
-pub(super) fn check(c: &Ctx, v: &View, names: &BTreeMap<&str, usize>, out: &mut Vec<ErcViolation>) {
+pub(super) fn check(c: &Ctx, v: &View, names: &BTreeMap<String, usize>, out: &mut Vec<ErcViolation>) {
     let item_ref = |item: &sch::Item| SchRef { sheet: v.si, id: item.id.0, pin: None };
     let ports: Vec<(&sch::Item, &sch::Port)> = v.sheet.items.iter().filter_map(|i| if let sch::Kind::Port(x) = &i.kind { Some((&**i, x)) } else { None }).collect();
     for (item, x) in &ports {
         let place = format!("on {} at {}", v.sheet.name, loc(x.at));
         let mark = |kind: &str| format!("sch.place.no_erc {{\"sheet\": {}, \"at\": [{}, {}], \"violation\": \"{kind}\"}}", v.si, x.at.x, x.at.y);
-        if !x.name.is_empty() && names.get(x.name.as_str()) == Some(&1) {
+        if !x.name.is_empty() && names.get(&fold(&x.name)) == Some(&1) {
             super::report(out, "port_no_match", v.spot(item, x.at), format!("port {} {place} is the only port of that name, so it joins nothing", x.name), format!("place a port named {} on the sheet it should reach (sch.place.port), rename this one to match (sch.set_property {{\"name\": \"name\"}}), or mark it as meant with {}", x.name, mark("port_no_match")));
         }
         if !port_ends(x).iter().any(|e| touched(v, item, *e)) {

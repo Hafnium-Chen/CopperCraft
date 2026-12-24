@@ -5,6 +5,7 @@
 
 use super::layer::Layer;
 use super::prim::{Primitive, i32_field, prim_type};
+use super::record::rd_i32;
 
 prim_type!(Via, super::prim::kind::VIA, 0);
 
@@ -58,6 +59,34 @@ impl Via {
         let flags: [u8; 30] = std::array::from_fn(|k| u8::from(ids.contains(&(k as u8 + 2))));
         self.patch(210, &flags);
         true
+    }
+
+    /// The solder mask expansion on the board's (top, bottom): the via's own, or with
+    /// [`Via::mask_from_rule`] the one Altium last worked out from the rules. A short record has
+    /// one for both sides.
+    pub fn mask_expansion(&self) -> (i32, i32) {
+        let m = self.main();
+        let top = if m.len() >= 58 { rd_i32(m, 54) } else { 0 };
+        (top, if m.len() >= 246 && self.mask_from_rule() == Some(false) { rd_i32(m, 242) } else { top })
+    }
+
+    /// Whether the rules give the mask expansion rather than the via itself; none in a record that
+    /// does not say.
+    pub fn mask_from_rule(&self) -> Option<bool> {
+        self.main().get(66).map(|&m| m != 2)
+    }
+
+    /// Give the via its own mask expansion on both sides, or none to follow the rules.
+    pub fn set_mask_expansion(&mut self, own: Option<i32>) {
+        if self.main().len() < 67 {
+            return;
+        }
+        self.patch(66, &[if own.is_some() { 2 } else { 1 }]);
+        let Some(v) = own else { return };
+        self.patch(54, &v.to_le_bytes());
+        if self.main().len() >= 246 {
+            self.patch(242, &v.to_le_bytes());
+        }
     }
 
     pub fn set_layers(&mut self, from: u8, to: u8) {

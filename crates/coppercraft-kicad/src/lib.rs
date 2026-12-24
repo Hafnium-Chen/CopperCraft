@@ -16,6 +16,7 @@ mod netdiff;
 mod pcb;
 mod pro;
 mod sch;
+mod slit;
 mod symbols;
 mod util;
 pub mod wks;
@@ -130,12 +131,17 @@ fn board_rules(project: &Project, dir: &Path, stems: &[String], files: &mut File
 /// Write `project` into `dir` (created if needed) as `<name>.kicad_pro` and friends.
 pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files, Error> {
     let io = |p: &Path, source| Error::Io { path: p.to_path_buf(), source };
+    // KiCad tells clk from CLK, which are one net here.
+    let project = &*coppercraft_connect::spelling::one_way(project);
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let name = if name.is_empty() { "project" } else { name };
     let stem = sanitize(name);
     let nick = stem.clone();
     let fp_nick = stem.clone();
     let mut files = Files::default();
+    // KiCad takes every sheet in its hierarchy to be part of the design.
+    let left = coppercraft_connect::top::left_out_names(project);
+    let project = &*coppercraft_connect::top::under(project);
 
     let models = models::Written::write(project, dir, &stem).map_err(|e| io(&dir.join(format!("{stem}.3dshapes")), e))?;
 
@@ -196,6 +202,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
     files.root_sheet = dir.join(&plan.root_file);
     files.warnings = sch::unwritten(&plan, project);
+    files.warnings.extend((!left.is_empty()).then(|| format!("sheets that are not under the top sheet are left out: {}", left.join(", "))));
     files.warnings.extend(netdiff::warnings(project));
     files.warnings.extend(pictures_left_out(project));
     files.warnings.extend(models.missing(project));

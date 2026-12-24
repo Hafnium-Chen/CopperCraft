@@ -160,14 +160,17 @@ pub mod pcb_route;
 mod ipc2581;
 mod step;
 mod fab_outputs;
+mod panel_fiducials;
 mod panelize;
 mod strip_text;
-pub use panelize::{panel_lengths, panel_name};
+pub use panel_fiducials::Fiducials;
+pub use panelize::{fiducial_lengths, panel_lengths, panel_name};
 mod pdf;
 mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+mod top_sheet;
 mod break_wire;
 pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
 pub mod sheet_sync;
@@ -286,6 +289,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(save_as::all());
     v.extend(add_existing::all());
     v.extend(sheets::all());
+    v.extend(top_sheet::all());
     v.extend(guides::all());
     v.extend(break_wire::all());
     v.extend(sheet_sync::all());
@@ -333,7 +337,10 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let unmatched = coppercraft_connect::variants::load(&mut p);
         let recovery = crate::autosave::pending(s, Some(&a.path));
         let closed = close_parts(s);
-        s.replace(p, Some(a.path));
+        s.replace(p, Some(a.path.clone()));
+        if let Some(found) = &recovery {
+            crate::autosave::wait_for(s, &a.path, found);
+        }
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
             .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
             .chain(s.project.models.iter().filter(|m| m.missing()).map(|m| format!("the file of 3D model {} is missing (models/{}.step in the project's folder): its parts are drawn with a plain body. Put the file back and open the project again, or give the parts another model", m.name, m.sha256())))
@@ -345,7 +352,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit). An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`.", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -379,9 +386,13 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             None
         };
         s.dirty = false;
-        crate::autosave::saved(s, old.as_deref());
+        let waiting = crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
-        Ok(json!({"path": path, "new_repository": repo}))
+        let mut out = json!({"path": path, "new_repository": repo});
+        if let Some(waiting) = waiting {
+            out["recovery"] = json!(waiting);
+        }
+        Ok(out)
     });
 
 /// After a save: write `<project>.cclib` with the parts the design uses, and list it in the
@@ -974,7 +985,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
                 }
             },
         };
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) }.into());
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
         let pours = pour::touch(b, coppercraft_pour::stale(b), refill)?;
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });

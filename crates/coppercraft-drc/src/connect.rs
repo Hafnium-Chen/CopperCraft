@@ -347,7 +347,7 @@ mod tests {
     }
 
     fn via(b: &mut Board, id: u64, net: u32, x: f64, y: f64) {
-        let v = Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+        let v = Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2), mask: Default::default() };
         b.items.push(Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Via(v) }.into());
     }
 

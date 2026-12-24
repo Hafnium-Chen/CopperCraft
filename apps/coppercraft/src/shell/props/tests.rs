@@ -66,7 +66,7 @@ fn fill(s: &mut Shell) {
     let mut add = |id, kind| b.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind }.into());
     add(TRACK[0], track(1, 200_000));
     add(TRACK[1], track(2, 300_000));
-    add(VIA, pcb::Kind::Via(pcb::Via { at: pt(3 * MM, 3 * MM), diameter: 600_000, hole: 300_000, from: top, to: pcb::Layer::Copper(1) }));
+    add(VIA, pcb::Kind::Via(pcb::Via { at: pt(3 * MM, 3 * MM), diameter: 600_000, hole: 300_000, from: top, to: pcb::Layer::Copper(1), mask: Default::default() }));
     add(TEXT, pcb::Kind::Text(text));
     let square = [[20, 20], [30, 20], [30, 30], [20, 30]].map(|p| p.map(|v| v * MM));
     s.session.run("pcb.pour.add", json!({"board": 0, "layer": "top", "points": square})).unwrap();

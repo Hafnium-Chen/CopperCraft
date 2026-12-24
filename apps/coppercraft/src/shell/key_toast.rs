@@ -48,6 +48,7 @@ impl Shell {
         let before = self.messages.items.last().map_or(0, |m| m.no);
         let routing = matches!(self.tool, super::tools::Tool::Route { .. });
         let wiring = self.kind() == super::DocKind::Schematic && self.wiring();
+        let holding = self.hold_name().is_some();
         use super::tools::Tool;
         let placing = matches!(self.tool, Tool::PlacePart { .. } | Tool::Power { .. } | Tool::Label { .. } | Tool::Paste { .. });
         self.key_command(command);
@@ -65,6 +66,7 @@ impl Shell {
         let (title, summary) = match command {
             "edit.rotate" if routing => ("Flip Corner".to_string(), Some(self.route_posture())),
             "edit.cycle_corner_mode" if routing => ("Corner Mode".to_string(), Some(self.route_posture())),
+            "edit.cycle_corner_mode" if holding => ("Corner Mode".to_string(), self.hold_name().map(str::to_string)),
             // While placing, Space turns what is on the cursor: nothing selected is rotated.
             "edit.rotate" | "edit.cycle_corner_mode" if placing => ("Rotate".to_string(), None),
             "edit.rotate" if wiring => ("Flip Corner".to_string(), Some(coppercraft_engine::sch_snap::CORNERS[self.ssnap.corner as usize].to_string())),

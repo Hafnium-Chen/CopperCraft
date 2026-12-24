@@ -6,7 +6,7 @@ mod pick;
 mod thumb;
 mod words;
 
-pub use pick::{BoardPickCache, Look, Under, under};
+pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
 pub use words::{hovered_label, label_box, text_mark};
 
@@ -703,7 +703,7 @@ fn sheet_items(
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
             sch::Kind::Text(t) => free_text(p, xf, t, &coppercraft_model::params::special(&t.text, &[&sheet.params]), rgb(item.style.color.unwrap_or(DESIGNATOR))),
-            sch::Kind::Shape(s) => sheet_shape(p, xf, s),
+            sch::Kind::Shape(s) => sheet_shape(p, xf, s, &sheet.params),
             sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
             sch::Kind::Image(m) => picture(p, xf, m),
@@ -823,8 +823,8 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
 
 
 /// A drawing shape placed on a sheet: blue outline, pale fill only when `filled` (a symbol's
-/// shapes use the body colours instead, see [`shape`]).
-fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
+/// shapes use the body colours instead, see [`shape`]). `=Name` text shows that one of `params`.
+fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, params: &[coppercraft_model::Param]) {
     let line = |w: Coord| xf.stroke(w, 1.0, rgb(DRAWING));
     let ring = |pts: Vec<Point>, w: Coord, filled: bool| {
         let pts: Vec<Pos2> = pts.into_iter().map(|q| xf.p(q)).collect();
@@ -845,7 +845,10 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
             let t = f64::from(i) / 48.0 * std::f64::consts::TAU;
             *centre + coppercraft_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)
         }).collect(), *width, *filled),
-        sch::Shape::Text(_) => shape(p, xf, s, sch::Style::default(), &|q| q, 0.0, ""),
+        sch::Shape::Text(t) => {
+            let t = sch::Text { text: coppercraft_model::params::special(&t.text, &[params]), ..t.clone() };
+            shape(p, xf, &sch::Shape::Text(t), sch::Style::default(), &|q| q, 0.0, "");
+        }
     }
 }
 
@@ -3260,7 +3263,7 @@ mod tests {
                     name: "Top copper".into(), layer: top, fill: vec![coppercraft_model::geom::Polygon::new(outline.clone())].into(),
                     outline, net: None, order: 0, remove_islands: false, settings: Default::default(), poured: 0,
                 })),
-                item(3, Some(pcb::NetId(1)), pcb::Kind::Via(pcb::Via { at: pt(0, mm), diameter: mm, hole: mm / 2, from: top, to: inner })),
+                item(3, Some(pcb::NetId(1)), pcb::Kind::Via(pcb::Via { at: pt(0, mm), diameter: mm, hole: mm / 2, from: top, to: inner, mask: Default::default() })),
                 item(4, None, pcb::Kind::Fill { layer: pcb::Layer::TopSolder, a: pt(-mm, mm / 2), b: pt(mm, 3 * mm / 2), angle: 0.0 }),
                 item(5, None, pcb::Kind::Pad(pcb::Pad {
                     name: "1".into(), at: pt(0, 0), angle: 0.0, layer: inner, shape: pcb::PadShape::Rect,
@@ -3453,7 +3456,7 @@ mod tests {
         let mut b = pcb::Board { nets: vec![pcb::Net { name: "VIN".into() }], ..Default::default() };
         let vin = b.net("VIN");
         let track = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(10_000_000, 0), width: 250_000 };
-        let via = pcb::Kind::Via(pcb::Via { at: pt(0, 5_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) });
+        let via = pcb::Kind::Via(pcb::Via { at: pt(0, 5_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() });
         b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: vin, kind: track }.into());
         b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: via }.into());
         assert_eq!(copper_at(&b, pt(5_000_000, 100_000), 0, &|_| Some(0)), Some(vin));
@@ -3507,6 +3510,23 @@ mod tests {
         let r = text_box(&t);
         assert_eq!((r.min, r.max.y), (pt(-1, -1), 600_001));
         assert!((1_300_000..=1_800_000).contains(&r.max.x), "{r:?}");
+    }
+
+    /// A title block drawn on the sheet shows its values, as the exports do (#888).
+    #[test]
+    fn sheet_text_shows_the_parameter_it_names() {
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let t = sch::Text { at: pt(0, 0), text: "=project_title".into(), size: 10, angle: 0.0, justify: Default::default(), font: Default::default() };
+        for kind in [sch::Kind::Text(t.clone()), sch::Kind::Shape(sch::Shape::Text(t))] {
+            let sheet = sch::Sheet {
+                params: vec![coppercraft_model::Param { name: "Project_Title".into(), value: "Clock".into() }],
+                items: vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }.into()],
+                ..Default::default()
+            };
+            let cache = SheetCache::default();
+            let words: String = scene(|p| sheet_cached(p, &xf, &cache, &sheet)).iter().filter_map(|s| if let Shape::Text(t) = s { Some(t.galley.text().to_string()) } else { None }).collect();
+            assert_eq!(words, "Clock");
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@ use coppercraft_model::Project;
 
 pub mod autosave;
 pub mod commands;
+pub mod line_up;
 pub mod pcb_snap;
 pub mod sch_snap;
 pub mod stackups;

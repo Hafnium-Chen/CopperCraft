@@ -2,7 +2,7 @@
 //! per sheet and one PcbDoc per board. Boards go through the same writer as an edited board
 //! (every object is new), sheets are written record by record here.
 
-use super::{Rendered, Report, altium_id, letters, write_board};
+use super::{Rendered, Report, altium_id, copper::Known, letters, write_board};
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
 use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_to_units};
@@ -179,7 +179,7 @@ fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
     if names.is_empty() {
         return;
     }
-    report.warnings.push(format!("{file}: {} written as signal layers with their copper poured: Altium's internal plane layers cannot hold pours. Repour All in Altium after opening", names.join(", ")));
+    report.warnings.push(format!("{file}: {} written as signal layers with their copper poured: Altium's internal plane layers cannot hold pours", names.join(", ")));
     let to = |l: &mut Layer| {
         if let Some(&(_, new)) = moved.iter().find(|m| m.0 == *l) {
             *l = new;
@@ -245,16 +245,9 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     cutouts(b, &mut doc, report);
     classes(b, &mut doc, file);
     rules(b, &mut doc, file, report);
-    for it in nb.items.iter_mut().chain(&mut nb.shelved) {
-        it.origin = None;
-    }
-    for c in &mut nb.components {
-        c.origin = None;
-        for it in &mut c.footprint.items {
-            it.origin = None;
-        }
-    }
-    write_board(&nb, &[], &mut doc, file, false, report);
+    // Compared before the planes become signal layers, which their pours were not poured on.
+    let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), ..Known::forget(&mut nb) };
+    write_board(&nb, &known, &[], &mut doc, file, false, report);
     // Every part is new, so the records are in the board's order.
     for (rec, c) in doc.components_mut().iter_mut().zip(&nb.components) {
         rec.set("SOURCELIBREFERENCE", lib_refs.get(&c.id).map_or("", String::as_str));
@@ -324,6 +317,7 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
             put("SUBPOLYINDEX", "-1".into());
             put("UNIONINDEX", "0".into());
             put("ARCRESOLUTION", "0.5mil".into());
+            // The same in both streams: with TRUE in the second, Altium reads two bodies.
             put("ISSHAPEBASED", "FALSE".into());
             put("CAVITYHEIGHT", "0mil".into());
             put("STANDOFFHEIGHT", mil(body.standoff));
@@ -362,10 +356,9 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
                     put("MODEL.EXTRUDED.MAXZ", mil(body.height));
                 }
             }
+            let props = PropRecord::from_pairs(&p);
             for shape in [false, true] {
-                let flag = if shape { "TRUE" } else { "FALSE" };
-                let props: Vec<(String, String)> = p.iter().map(|(k, v)| (k.clone(), if k == "ISSHAPEBASED" { flag.into() } else { v.clone() })).collect();
-                let rec = build::body(layer, ci as u16, &PropRecord::from_pairs(&props), &verts, shape);
+                let rec = build::body(layer, ci as u16, &props, &verts, shape);
                 if shape { doc.shape_bodies_mut() } else { doc.bodies_mut() }.push(rec);
             }
             *report.added.entry("ComponentBodies6".into()).or_default() += 1;
@@ -424,7 +417,7 @@ fn cutouts(b: &Board, doc: &mut PcbDoc, report: &mut Report) {
                 ("SUBPOLYINDEX", "-1"),
                 ("UNIONINDEX", "0"),
                 ("ARCRESOLUTION", "0.5mil"),
-                ("ISSHAPEBASED", if shape { "TRUE" } else { "FALSE" }),
+                ("ISSHAPEBASED", "FALSE"),
                 ("CAVITYHEIGHT", "0mil"),
             ]);
             let reg = build::region(74, &props, &verts, shape);
