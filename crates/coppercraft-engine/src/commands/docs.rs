@@ -163,9 +163,9 @@ fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footp
     if let Some(mut fp) = fp {
         // The same footprint reloaded keeps the model the board has when the library's cannot
         // be embedded this time.
-        if has_model && fp.name == c.footprint.name && !fp.bodies.iter().any(|b| b.model.is_some()) && let Some(id) = c.footprint.bodies.iter().find_map(|b| b.model) {
-            super::part_3d::link_model(&mut fp, id);
-            warning = warning.map(|w: String| w.replace("the board shows a generated body", "the model already on the board is kept"));
+        if has_model && fp.name == c.footprint.name && !fp.bodies.iter().any(|b| b.model.is_some()) && c.footprint.bodies.iter().any(|b| b.model.is_some()) {
+            super::part_3d::keep_models(&mut fp, &c.footprint);
+            warning = warning.map(|w: String| w.replace("the board shows a generated body", "the model already on the board is kept").replace("the board goes without it", "the model already on the board is kept"));
         }
         // A new footprint has none of the original's records: the component is new.
         c.origin = None;

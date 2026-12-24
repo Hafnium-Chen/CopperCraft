@@ -231,17 +231,15 @@ fn a_replaced_part_can_keep_its_footprint_and_a_misfit_is_a_problem() {
 fn a_part_that_cannot_be_added_is_a_problem_and_the_rest_goes_on_without_it() {
     let mut s = placed();
     place(&mut s, "RES-0603", "R4", 1000, 3000);
-    super::super::edit_sch_parts(&mut s, |c| c.designator == "R4", |c| c.lib_ref = "GONE".into());
+    super::super::edit_sch_parts(&mut s, |c| c.designator == "R4", |c| (c.lib_ref, c.footprints) = ("GONE".into(), vec!["NOWHERE".into()]));
     run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
     let list = preview(&mut s, FORWARD);
     assert_eq!(ids(&list), ["add_component:R4", "change_comment:R1.Value"]);
     assert_eq!(list[0].problem.as_deref(), Some("R4: part `GONE` is not in the library"));
-    // Ticked, it fails and changes nothing, with or without other changes left out.
-    let before = s.project.clone();
-    for p in [json!({}), json!({"leave_out": ["change_comment"]})] {
-        let e = s.run(FORWARD, p).unwrap_err().to_string();
-        assert!(e.contains("GONE") && s.project == before, "{e}");
-    }
+    // Ticked, it stays off the board all the same, and the answer names it.
+    let r = run(&mut s, FORWARD, json!({"leave_out": ["change_comment"]}));
+    assert_eq!(r["no_footprint"], json!(["R4"]));
+    assert!(!has(&s, "R4"));
     run(&mut s, FORWARD, json!({"leave_out": ["add_component:R4"]}));
     assert!(!has(&s, "R4"));
     assert!(preview(&mut s, FORWARD).iter().all(|c| c.object == "R4"));

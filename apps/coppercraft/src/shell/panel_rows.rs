@@ -30,6 +30,8 @@ pub enum Glyph {
     Panel,
     Library,
     Part,
+    Symbol,
+    Footprint,
     Net,
     Job,
     Variant,
@@ -67,6 +69,16 @@ impl Glyph {
                 &[(11., 5.5), (14., 5.5)],
                 &[(11., 10.5), (14., 10.5)],
             ],
+            Glyph::Symbol => &[&[(4., 3.), (13., 8.), (4., 13.), (4., 3.)], &[(1.5, 5.5), (4., 5.5)], &[(1.5, 10.5), (4., 10.5)], &[(13., 8.), (15., 8.)]],
+            Glyph::Footprint => &[
+                &[(5., 2.5), (11., 2.5), (11., 13.5), (5., 13.5), (5., 2.5)],
+                &[(1.5, 4.5), (4., 4.5)],
+                &[(1.5, 8.), (4., 8.)],
+                &[(1.5, 11.5), (4., 11.5)],
+                &[(12., 4.5), (14.5, 4.5)],
+                &[(12., 8.), (14.5, 8.)],
+                &[(12., 11.5), (14.5, 11.5)],
+            ],
             Glyph::Net => &[&[(2., 12.), (8., 12.), (8., 4.), (14., 4.)]],
             Glyph::Job => &[PAGE, &[(5.5, 8.), (10.5, 8.)], &[(5.5, 10.5), (10.5, 10.5)]],
             Glyph::Variant => &[&[(4., 3.), (4., 13.)], &[(4., 6.), (5.1, 7.5), (7.5, 8.), (9.9, 8.5), (11., 10.), (11., 13.)]],
@@ -82,8 +94,8 @@ impl Glyph {
         match self {
             Glyph::Project => warn_ink(t),
             Glyph::Sheet => t.accent,
-            Glyph::Board | Glyph::Panel => t.sketch_ink,
-            Glyph::Library | Glyph::Part => t.form_tab_ink,
+            Glyph::Board | Glyph::Panel | Glyph::Footprint => t.sketch_ink,
+            Glyph::Library | Glyph::Part | Glyph::Symbol => t.form_tab_ink,
             Glyph::Folder | Glyph::Net | Glyph::Job | Glyph::Variant => t.form_dim,
             Glyph::Save | Glyph::Plus | Glyph::Tick | Glyph::Folds | Glyph::Search => t.form_ink,
         }
@@ -131,6 +143,12 @@ pub enum Fold {
     Leaf,
     Shut,
     Open,
+}
+
+impl Fold {
+    pub fn of(open: bool) -> Fold {
+        if open { Fold::Open } else { Fold::Shut }
+    }
 }
 
 pub struct Row<'a> {

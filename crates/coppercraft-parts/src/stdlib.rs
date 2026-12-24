@@ -282,8 +282,7 @@ fn usb_a_fp() -> (Footprint, Value) {
 
 /// USB-C 2.0 receptacle (HRO TYPE-C-31-M-12) and a generic USB-A receptacle.
 pub fn usb() -> Vec<Part> {
-    let mut c = generate::usb_c_16p();
-    c.footprint_source = Some(generator("usb_c_16p", json!({}), "pads match KiCad's Connector_USB USB_C_Receptacle_HRO_TYPE-C-31-M-12 footprint, not HRO's recommended pattern; unverified"));
+    let c = generate::usb_c_16p();
     let (m, maker) = (c.mpn.clone(), c.manufacturer.clone());
     let a = make(
         "USB-A-RECEPTACLE-THT",

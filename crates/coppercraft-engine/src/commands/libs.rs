@@ -3,9 +3,13 @@
 //! searching and placing new parts; a project opens without it because its own `<project>.cclib`
 //! already holds every part the design uses.
 
+mod git;
+
 use super::library::part_diff;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::LibraryPin;
+use git::{branch_tip, commit_tree, default_branch, push};
+pub(super) use git::{git, git_bytes, git_env, git_output, git_within, hide, identity, into_working_folder, shown, too_long};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -15,42 +19,20 @@ pub fn all() -> Vec<&'static Command> {
     vec![&LIB_ADD, &LIB_UPDATE, &LIB_REMOVE, &LIB_COMMIT]
 }
 
-/// Run system git (never prompting for a password), returning stdout or its first error line.
-fn git(dir: Option<&Path>, args: &[&str]) -> std::result::Result<String, String> {
-    git_output(dir, args, None).map(|text| text.trim().to_string())
-}
-
-fn git_output(dir: Option<&Path>, args: &[&str], index: Option<&Path>) -> std::result::Result<String, String> {
-    let mut c = std::process::Command::new("git");
-    if let Some(d) = dir {
-        c.arg("-C").arg(d);
-    }
-    if let Some(index) = index {
-        c.env("GIT_INDEX_FILE", index);
-    }
-    let out = c.args(args).env("GIT_TERMINAL_PROMPT", "0").output().map_err(|e| format!("cannot run git ({e}); install git and try again"))?;
-    if out.status.success() {
-        String::from_utf8(out.stdout).map_err(|_| "Git returned a non-UTF-8 path or result".into())
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        Err(err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("git failed").to_string())
-    }
-}
-
-fn refuse(e: String) -> Error {
+pub(super) fn refuse(e: String) -> Error {
     Error::Refused(e)
 }
 
-fn check_name(name: &str) -> Result<()> {
+pub(super) fn check_name(name: &str) -> Result<()> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) || name.starts_with('.') {
         return Err(refuse(format!("`{name}` is not a usable library name; use letters, digits, `-`, `_` or `.` (for example \"team-parts\")")));
     }
     Ok(())
 }
 
-fn check_path(path: &str) -> Result<()> {
+pub(super) fn check_path(path: &str) -> Result<()> {
     let p = Path::new(path);
-    if path.is_empty() || p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if path.is_empty() || path.contains(['\\', ':']) || path.chars().any(char::is_control) || p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return Err(refuse(format!("`path` is the .cclib file inside the repository (\"parts.cclib\", \"libs/team.cclib\"), a folder in it whose .cclib files all load (\"passives\"), or \".\" for every .cclib in it; not `{path}`")));
     }
     Ok(())
@@ -58,7 +40,7 @@ fn check_path(path: &str) -> Result<()> {
 
 pub use coppercraft_engine_core::footprints::is_folder;
 
-fn verify_checkout(dir: &Path, name: &str, url: &str) -> Result<()> {
+pub(super) fn verify_checkout(dir: &Path, name: &str, url: &str) -> Result<()> {
     let origin = git(Some(dir), &["remote", "get-url", "origin"]).map_err(refuse)?;
     if origin != url {
         return Err(refuse(format!("library cache {name} belongs to a different repository; use a separate library name or restore its configured checkout")));
@@ -67,14 +49,14 @@ fn verify_checkout(dir: &Path, name: &str, url: &str) -> Result<()> {
 }
 
 /// The checkout of `name`: cloned from `url` if missing, else fetched. Refuses a cache entry that came from another url.
-fn ensure_checkout(cache: &Path, name: &str, url: &str) -> Result<PathBuf> {
+pub(super) fn ensure_checkout(cache: &Path, name: &str, url: &str) -> Result<PathBuf> {
     let dir = cache.join(name);
     if dir.join(".git").exists() {
         verify_checkout(&dir, name, url)?;
-        git(Some(&dir), &["fetch", "-q", "--tags", "origin"]).map_err(|e| refuse(format!("cannot fetch {url}: {e}; check the url and your access")))?;
+        git(Some(&dir), &["fetch", "-q", "--tags", "origin"]).map_err(|e| refuse(format!("cannot fetch {}: {}; check the url and your access", shown(url), hide(&e, url))))?;
     } else {
         std::fs::create_dir_all(cache).map_err(|e| refuse(format!("cannot make {}: {e}", cache.display())))?;
-        git(None, &["clone", "-q", "--", url, &dir.to_string_lossy()]).map_err(|e| refuse(format!("cannot clone {url}: {e}; check the url (a git address or a local path) and your access")))?;
+        git(None, &["clone", "-q", "--", url, &dir.to_string_lossy()]).map_err(|e| refuse(format!("cannot clone {}: {e}; check the url (a git address or a local path) and your access", shown(url))))?;
     }
     Ok(dir)
 }
@@ -120,7 +102,7 @@ fn checkout(dir: &Path, rev: &str) -> Result<()> {
     git(Some(dir), &["checkout", "-q", "--detach", rev]).map(|_| ()).map_err(|e| refuse(format!("cannot move {} to {}: {e}; commit or discard the edits in that folder first", dir.display(), &rev[..10])))
 }
 
-fn pin_of(s: &Session, name: &str) -> Result<LibraryPin> {
+pub(super) fn pin_of(s: &Session, name: &str) -> Result<LibraryPin> {
     s.project.libraries.iter().find(|l| l.name.eq_ignore_ascii_case(name) && !l.url.is_empty()).cloned().ok_or_else(|| {
         let names: Vec<&str> = s.project.libraries.iter().filter(|l| !l.url.is_empty()).map(|l| l.name.as_str()).collect();
         refuse(if names.is_empty() { format!("the project lists no pinned library `{name}` (library.add {{name, url, path}} adds one)") } else { format!("the project lists no pinned library `{name}`; it has: {}", names.join(", ")) })
@@ -257,7 +239,9 @@ cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project,
             check_clashes(s, &parts, &a.name)?;
         }
         checkout(&dir, &rev)?;
-        s.project.libraries.push(LibraryPin { name: a.name.clone(), url: a.url, rev: rev.clone(), path: a.path });
+        let pin = LibraryPin { name: a.name.clone(), url: a.url, rev: rev.clone(), path: a.path };
+        super::contribute::added(s, &pin);
+        s.project.libraries.push(pin);
         s.load_project_parts();
         Ok(json!({"name": a.name, "rev": rev, "parts": parts.len(), "checkout": dir, "next": "library.search finds its parts; sch.place.part places them"}))
     });
@@ -278,13 +262,13 @@ pub(super) fn is_added_file(s: &Session, file: &Path) -> bool {
 /// Parts are found by id alone, so a library whose part has the id of a different part already in
 /// the project would hide it (or be hidden): name them instead of adding it.
 fn check_clashes(s: &Session, parts: &[coppercraft_parts::Part], what: &str) -> Result<()> {
-    let loaded = &s.library.parts[s.library.base.min(s.library.parts.len())..];
+    // A built-in counts only when a library of the project holds it too.
+    let loaded = |id: &str| s.library.parts.iter().enumerate().rev().find(|(i, q)| q.id.eq_ignore_ascii_case(id) && (*i >= s.library.base || s.pinned.contains_key(&q.id)));
     let clashes: Vec<String> = parts.iter().filter_map(|p| {
-        let same = |q: &&coppercraft_parts::Part| q.id.eq_ignore_ascii_case(&p.id);
-        if let Some(q) = loaded.iter().rev().find(same) {
+        if let Some((_, q)) = loaded(&p.id) {
             return (q != p).then(|| format!("`{}` (in {})", q.id, s.part_source(&q.id)));
         }
-        s.editing.iter().find(same).filter(|q| *q != p).map(|q| format!("`{}` (open, not saved)", q.id))
+        s.editing.iter().find(|q| q.id.eq_ignore_ascii_case(&p.id)).filter(|q| *q != p).map(|q| format!("`{}` (open, not saved)", q.id))
     }).collect();
     if clashes.is_empty() {
         return Ok(());
@@ -441,15 +425,13 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         let removed: Vec<String> = old.iter().filter(|o| !new.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
         let branch = match a.branch.filter(|b| !b.is_empty()) {
             Some(b) => b,
-            None => git(Some(&dir), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-                .map(|h| h.trim_start_matches("origin/").to_string())
-                .map_err(|_| refuse(format!("cannot tell the default branch of {}; give its branch name", pin.url)))?,
+            None => default_branch(&dir).map_err(|_| refuse(format!("cannot tell the default branch of {}; give its branch name", shown(&pin.url))))?,
         };
         let head = git(Some(&dir), &["rev-parse", "HEAD"]).map_err(refuse)?;
-        if let Ok(tip) = git(Some(&dir), &["rev-parse", "--verify", &format!("origin/{branch}^{{commit}}")])
+        if let Some(tip) = branch_tip(&dir, &branch)
             && tip != head
         {
-            return Err(refuse(format!("{} has newer commits on {branch} than the checkout ({} is at {}); run library.update with apply first, then commit again", pin.url, pin.name, &head[..head.len().min(10)])));
+            return Err(refuse(format!("{} has newer commits on {branch} than the checkout ({} is at {}); run library.update with apply first, then commit again", shown(&pin.url), pin.name, &head[..head.len().min(10)])));
         }
         let temp = tempfile::tempdir().map_err(|e| refuse(format!("cannot create a temporary Git index: {e}")))?;
         let index = temp.path().join("index");
@@ -469,35 +451,17 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
             if !removed.is_empty() { m += &format!("{}Remove {}", if m.is_empty() { "" } else { "; " }, removed.join(", ")); }
             if m.is_empty() { "Update library".into() } else { m }
         });
-        // The user's git identity, or CopperCraft's when git has none.
-        let mut args = vec![];
-        if git(Some(&dir), &["config", "user.email"]).is_err() {
-            args.extend(["-c", "user.name=CopperCraft", "-c", "user.email=library@coppercraft.invalid"]);
-        }
         let tree = git_output(Some(&dir), &["write-tree"], Some(&index)).map_err(refuse)?;
-        args.extend(["commit-tree", tree.trim(), "-p", &head, "-m", message.as_str()]);
-        if git(Some(&dir), &["config", "--bool", "commit.gpgSign"]).is_ok_and(|value| value == "true") {
-            args.push("-S");
-        }
-        let rev = git(Some(&dir), &args).map_err(|e| refuse(format!("cannot write library commit: {e}")))?;
+        let rev = commit_tree(&dir, tree.trim(), &head, &message).map_err(|e| refuse(format!("cannot write library commit: {e}")))?;
         git(Some(&dir), &["update-ref", "-m", &message, "HEAD", &rev, &head])
             .map_err(|e| refuse(format!("checkout changed while preparing library commit; retry after checking its current revision: {e}")))?;
-        if let Err(e) = git(Some(&dir), &["push", "-q", "origin", &format!("{rev}:refs/heads/{branch}")]) {
-            // A local working folder with the branch checked out takes the commit by fast-forward instead.
-            let work = Path::new(&pin.url);
-            let ff = work.join(".git").exists()
-                && git(Some(work), &["symbolic-ref", "--short", "HEAD"]).is_ok_and(|b| b == branch)
-                && git(Some(work), &["status", "--porcelain", "--untracked-files=no"]).is_ok_and(|st| st.is_empty())
-                && git(Some(work), &["fetch", "-q", &dir.to_string_lossy(), &rev]).is_ok()
-                && git(Some(work), &["merge", "-q", "--ff-only", &rev]).is_ok();
-            if !ff {
-                let reason = format!("cannot push to {} ({e}); check your access, or for a local folder commit or discard its own edits and check out {branch} there. Your edits stay in {}", pin.url, dir.display());
-                let restored = git(Some(&dir), &["update-ref", "HEAD", &head, &rev]);
-                return Err(refuse(match restored {
-                    Ok(_) => reason,
-                    Err(err) => format!("{reason}. Git could not restore the previous checkout commit: {err}"),
-                }));
-            }
+        if let Err(e) = push(&dir, &pin.url, &rev, &branch) {
+            let reason = format!("cannot push to {} ({}); check your access, or for a local folder commit or discard its own edits and check out {branch} there. Your edits stay in {}", shown(&pin.url), hide(&e, &pin.url), dir.display());
+            let restored = git(Some(&dir), &["update-ref", "HEAD", &head, &rev]);
+            return Err(refuse(match restored {
+                Ok(_) => reason,
+                Err(err) => format!("{reason}. Git could not restore the previous checkout commit: {err}"),
+            }));
         }
         // Match the real index to the new commit for these files only. The push is already
         // complete, so a local index error is reported without withholding the new project pin.
@@ -992,6 +956,45 @@ mod tests {
         assert_eq!(r["parts"], 1, "{r}");
         s.run("library.remove", json!({"name": "all"})).unwrap();
         assert!(s.library.get("TEAM-C1").is_some() && s.library.get("TEAM-R1").is_none(), "only the folder's parts stay");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #475: a library whose parts are the built-in ones is still that library: its parts are
+    /// listed, edited in its file, and a different part with one of their ids is a clash.
+    #[test]
+    fn a_library_of_built_in_parts_keeps_its_parts_and_its_ids() {
+        let root = std::env::temp_dir().join(format!("coppercraft-std-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run("library.generate.standard", json!({"out": root.join("std"), "only": ["connectors/headers"]})).unwrap();
+        s.run("project.save", json!({"path": root.join("proj/p.ccprj")})).unwrap();
+        let lib = root.join("proj/std-copy.cclib");
+        std::fs::copy(root.join("std/connectors/headers.cclib"), &lib).unwrap();
+        let parts = coppercraft_parts::cclib::load(&lib).unwrap();
+        let same = parts.iter().find(|p| coppercraft_parts::starter().contains(p)).expect("a part the program holds too").clone();
+        let r = s.run("library.add", json!({"name": "std-copy", "path": lib})).unwrap();
+        assert_eq!(r["parts"], parts.len());
+        assert!(parts.iter().all(|p| s.part_source(&p.id) == "std-copy" && s.pinned.contains_key(&p.id)));
+        assert_eq!(s.library.parts.iter().filter(|p| p.id == same.id).count(), 1, "found once in a search");
+
+        let mut other = same.clone();
+        other.description = "A different part".into();
+        let clash = root.join("proj/clash.cclib");
+        coppercraft_parts::cclib::save(&clash, &[other]).unwrap();
+        let e = s.run("library.add", json!({"path": clash})).unwrap_err().to_string();
+        assert!(e.contains(&same.id) && e.contains("std-copy"), "{e}");
+        assert!(s.project.libraries.iter().all(|l| l.name != "clash"));
+
+        // Edited in place, as any part of an added library, and renamed there.
+        assert_eq!(s.run("part.open", json!({"part": same.id})).unwrap()["part"], json!(same.id));
+        s.run("part.set", json!({"part": same.id, "description": "Ours"})).unwrap();
+        s.run("part.save", json!({"part": same.id})).unwrap();
+        assert_eq!(s.library.get(&same.id).unwrap().description, "Ours");
+        let next = parts.iter().find(|p| p.id != same.id && coppercraft_parts::starter().contains(p)).unwrap();
+        s.run("part.rename", json!({"part": next.id, "to": "OUR-HEADER"})).unwrap();
+        let ids: Vec<String> = coppercraft_parts::cclib::load(&lib).unwrap().into_iter().map(|p| p.id).collect();
+        assert!(ids.contains(&"OUR-HEADER".to_string()) && !ids.contains(&next.id));
+        assert_eq!(s.part_source("OUR-HEADER"), "std-copy");
         std::fs::remove_dir_all(root).ok();
     }
 }

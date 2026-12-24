@@ -355,7 +355,7 @@ fn sanitise(name: &str, fallback: &str) -> String {
     if s.is_empty() { fallback.into() } else { s }
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }

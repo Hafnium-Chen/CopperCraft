@@ -64,17 +64,7 @@ impl Ctx<'_> {
 
     /// The layer seen from the other side of the board (for bottom-side footprints).
     pub(crate) fn flip(&self, l: Layer) -> Layer {
-        let last = self.n() - 1;
-        match l {
-            Layer::Copper(k) => Layer::Copper(last - k.min(last)),
-            Layer::TopOverlay => Layer::BottomOverlay,
-            Layer::BottomOverlay => Layer::TopOverlay,
-            Layer::TopPaste => Layer::BottomPaste,
-            Layer::BottomPaste => Layer::TopPaste,
-            Layer::TopSolder => Layer::BottomSolder,
-            Layer::BottomSolder => Layer::TopSolder,
-            l => l.paired_mechanical(),
-        }
+        l.other_side(self.n().into())
     }
 
     /// The place of copper layer `l` in the stack, as [`coppercraft_model::copper::position`].
@@ -726,7 +716,7 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
         let placement = model.map(|_| {
             let (rx, ry, rz) = bd.model_rotation().unwrap_or_default();
             let at = pt(len(props.get("MODEL.2D.X")).unwrap_or(0), len(props.get("MODEL.2D.Y")).unwrap_or(0));
-            ModelPlacement { offset: fr.p(at), angle: fr.angle(num(props.get("MODEL.2D.ROTATION"))), rotation: [rx, ry, rz], dz: len(props.get("MODEL.3D.DZ")).unwrap_or(standoff) }
+            ModelPlacement { offset: fr.p(at), angle: fr.angle(num(props.get("MODEL.2D.ROTATION"))), rotation: [rx, ry, rz], dz: len(props.get("MODEL.3D.DZ")).unwrap_or(standoff), ..Default::default() }
         });
         let layer = cx.layer(bd.v7_layer().unwrap_or(bd.layer()));
         let layer = if fr.pl.mirror { cx.flip(layer) } else { layer };
@@ -740,6 +730,7 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
             height: bd.overall_height().map(nm).unwrap_or(0),
             params,
             placement,
+            file: String::new(),
             origin: origin(cx.file, "ComponentBodies6", i),
         });
     }

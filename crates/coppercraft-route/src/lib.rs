@@ -294,12 +294,7 @@ impl InteractiveRoute {
                     pcb::Kind::Pad(p) if p.name == num => Some((i, p)),
                     _ => None,
                 }).ok_or_else(|| format!("{des} has no pad {num}"))?;
-                let l = match pad.layer {
-                    // A part on the bottom swaps sides, both ways.
-                    Layer::Copper(n) if c.bottom() => ix.world.layers.iter().rev().nth(n.into()).or(ix.world.layers.first()).copied(),
-                    Layer::MultiLayer => None,
-                    l => Some(l),
-                };
+                let l = Some(c.board_layer(pad.layer, ix.world.layers.len())).filter(|l| *l != Layer::MultiLayer);
                 (c.placement.apply(pad.at), l, pad.net.or(item.net))
             }
             Start::Item(id) => {

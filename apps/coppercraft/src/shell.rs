@@ -75,6 +75,7 @@ mod engine_run;
 mod findbox;
 mod focus;
 mod font_pick;
+mod footprint_tools;
 mod areas;
 mod board_edit;
 mod board_props;
@@ -92,6 +93,8 @@ mod selmore;
 mod aligndlg;
 mod netdlg;
 mod fp_choose;
+mod contribute;
+mod need_footprint;
 mod via_pick;
 mod size_pick;
 mod pour_mgr;
@@ -670,10 +673,7 @@ impl Shell {
                 self.engine_start("sch.tools.annotate", json!({}));
                 return;
             }
-            "sch.design.update_pcb" | "pcb.design.import_changes" => {
-                let board = self.board_index().or_else(|| self.docs.iter().find(|d| d.kind == DocKind::Pcb).map(|d| d.index)).unwrap_or(0);
-                return self.open_eco(board);
-            }
+            "sch.design.update_pcb" | "pcb.design.import_changes" => return self.update_pcb(),
             "pcb.design.update_schematics_in_project" => return self.open_eco_back(board),
             "project.show_differences" => return self.compare_choose(),
             "project.component_links" => {
@@ -966,6 +966,7 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
+        self.fp_banner(ui);
         let whole = ui.available_rect_before_wrap();
         if self.pe_canvas(ui, over_panel) {
             self.pause_overlay(ui, whole);
@@ -1421,6 +1422,7 @@ impl eframe::App for Shell {
         self.component_links(&ctx);
         self.component_table(&ctx);
         self.schlib_prompt(&ctx);
+        self.fp_prompt(&ctx);
         self.close_documents_window(&ctx);
         self.bom_window(&ctx);
         self.class_window(&ctx);

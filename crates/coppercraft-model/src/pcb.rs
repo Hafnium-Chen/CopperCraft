@@ -45,6 +45,22 @@ impl Layer {
     /// the V-score lines and "V-CUT" text JLCPCB asks for there; Mechanical 10.
     pub const OUTLINE_MARKS: Layer = Layer::Mechanical(10);
 
+    /// The same layer seen from the other side of a board with `copper` copper layers. Whatever
+    /// flips with a part goes through this: both outer copper layers swap, and the inner ones.
+    pub fn other_side(self, copper: usize) -> Layer {
+        let last = copper.max(2) as u8 - 1;
+        match self {
+            Layer::Copper(n) => Layer::Copper(last - n.min(last)),
+            Layer::TopOverlay => Layer::BottomOverlay,
+            Layer::BottomOverlay => Layer::TopOverlay,
+            Layer::TopPaste => Layer::BottomPaste,
+            Layer::BottomPaste => Layer::TopPaste,
+            Layer::TopSolder => Layer::BottomSolder,
+            Layer::BottomSolder => Layer::TopSolder,
+            l => l.paired_mechanical(),
+        }
+    }
+
     /// Altium's component layer pairs for mechanical layers: the courtyards. Any other layer is
     /// returned as is. Every place that flips a part to the other side applies this.
     pub fn paired_mechanical(self) -> Layer {
@@ -435,19 +451,63 @@ pub struct Body {
     /// Where the model sits on the footprint, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<ModelPlacement>,
+    /// The STEP file of a model that is not embedded: in a library, each model after the part's
+    /// own (a path as the part's), and on a board a `${VAR}` path, which is never embedded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
 }
 
-/// A 3D model's place in its footprint's frame: `offset` of the model origin, `angle` about Z on
-/// the board (degrees, counter-clockwise), then the model's own `rotation` about X, Y and Z and
-/// its height `dz` above the body's layer.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+impl Body {
+    /// A body on Mechanical 13 with no height of its own, for a model to stand on.
+    pub fn for_model(outline: Vec<Point>, placement: Option<ModelPlacement>) -> Body {
+        Body { model: None, layer: Layer::Mechanical(13), outline, standoff: 0, height: 0, params: vec![], placement, file: String::new(), origin: None }
+    }
+
+    /// Does it hold a 3D model, embedded or by its file?
+    pub fn has_model(&self) -> bool {
+        self.model.is_some() || !self.file.is_empty()
+    }
+
+    /// Where its model sits: with no placement of its own, on the footprint's origin at the
+    /// body's standoff.
+    pub fn model_place(&self) -> ModelPlacement {
+        self.placement.unwrap_or(ModelPlacement { dz: self.standoff, ..Default::default() })
+    }
+}
+
+/// A 3D model's place in its footprint's frame: the model is sized by `scale` along its own axes,
+/// turned by `rotation` about X, then Y, then Z, turned by `angle` about Z on the board (degrees,
+/// counter-clockwise), and its origin put at `offset`, `dz` above the body's layer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ModelPlacement {
     pub offset: Point,
     pub angle: f64,
     pub rotation: [f64; 3],
     pub dz: Coord,
+    #[serde(default = "actual_size", skip_serializing_if = "ModelPlacement::is_actual_size")]
+    pub scale: [f64; 3],
+}
+
+fn actual_size() -> [f64; 3] {
+    [1.0; 3]
+}
+
+impl ModelPlacement {
+    fn is_actual_size(scale: &[f64; 3]) -> bool {
+        *scale == actual_size()
+    }
+
+    pub fn scaled(&self) -> bool {
+        !Self::is_actual_size(&self.scale)
+    }
+}
+
+impl Default for ModelPlacement {
+    fn default() -> Self {
+        ModelPlacement { offset: Point::default(), angle: 0.0, rotation: [0.0; 3], dz: 0, scale: actual_size() }
+    }
 }
 
 /// A copper pour: its outline and rules, and the fill last computed for it.
@@ -542,6 +602,20 @@ pub struct Footprint {
     pub bodies: Vec<Body>,
 }
 
+impl Footprint {
+    /// The body that carries the part's own model: the one with a model placement (an imported
+    /// body keeps it without the model), else the first, else one added with `outline`. A body
+    /// that names a file has a further model.
+    pub fn carrier(&mut self, outline: impl FnOnce(&Footprint) -> Vec<Point>) -> usize {
+        let free = |b: &Body| b.file.is_empty();
+        self.bodies.iter().position(|b| free(b) && b.placement.is_some()).or_else(|| self.bodies.iter().position(free)).unwrap_or_else(|| {
+            let outline = outline(self);
+            self.bodies.push(Body::for_model(outline, None));
+            self.bodies.len() - 1
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Component {
     pub id: Id,
@@ -568,6 +642,12 @@ pub const COMPONENT_KIND: &str = "ComponentKind";
 impl Component {
     pub fn bottom(&self) -> bool {
         self.placement.mirror
+    }
+
+    /// The board layer that `layer` of this part's footprint is on, on a board with `copper` copper
+    /// layers.
+    pub fn board_layer(&self, layer: Layer, copper: usize) -> Layer {
+        if self.bottom() { layer.other_side(copper) } else { layer }
     }
 
     /// A net tie joins the nets on its pads on purpose, so copper inside it may touch across them.
