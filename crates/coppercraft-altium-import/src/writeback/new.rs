@@ -87,8 +87,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         report.warnings.push(format!("{prj}: the variants ({}) are not written: set them up in Altium under Project > Variants", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
     // The scope has its own line above and the check levels sections of their own; only what those
-    // cannot hold is a parameter.
-    text.push_str(&crate::erc_levels::sections(&project.params));
+    // cannot hold is a parameter. Altium has the parameters first.
     let params: Vec<_> = project.params.iter().filter(|p| !crate::erc_levels::fits(p) && !p.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).collect();
     if !params.is_empty() {
         text.push_str("\r\n");
@@ -96,6 +95,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
             text.push_str(&format!("[Parameter{}]\r\nName={}\r\nValue={}\r\n", k + 1, p.name, p.value));
         }
     }
+    text.push_str(&crate::erc_levels::sections(&project.params));
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
     Ok((files, report))
