@@ -44,6 +44,10 @@ impl Outline {
 }
 
 impl BoardPickCache {
+    pub fn is_of(&self, edits: u64, index: usize) -> bool {
+        self.key == Some((edits, index, show_special()))
+    }
+
     pub fn update(&mut self, edits: u64, index: usize, b: &Board) {
         let key = (edits, index, show_special());
         if self.key == Some(key) {

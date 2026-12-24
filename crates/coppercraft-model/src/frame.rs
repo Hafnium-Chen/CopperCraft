@@ -29,9 +29,11 @@ use crate::sch::{Justify, Sheet, justify_anchor};
 use crate::{Id, Project};
 use serde::{Deserialize, Serialize};
 
+mod board;
 mod column;
 mod fields;
 pub mod inter;
+pub use board::{BOARD_VALUES, names as text_values};
 pub use fields::{Fields, Stamp, child_sheet, date_of, in_list, key, paper_for, sheet_order, sheet_tree};
 pub use column::{Cell, Column, Each, Row};
 

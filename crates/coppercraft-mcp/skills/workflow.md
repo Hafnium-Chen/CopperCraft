@@ -215,7 +215,7 @@ A project imported by an older version keeps the pin's own name: import it again
    to its pads), `{"item": 42}` (one connection, pad to pad through that track) or `{}` for all of it.
    Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
-   Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
+   Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV {Rev}", "height": "1mm"}` (`{Rev}`, `{Date}` and the other values under Panels fill themselves in; `"layer": "bottom_silk"`
    is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper, where it carries no net: pcb.drc checks its plotted shapes like any other copper
    and pours keep clear of its box); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
    Text is the single-line stroke font unless you give `"font": "Inter"`, `"JetBrains Mono"` or `"Liberation Sans"` (filled TrueType; Liberation Sans has Arial's widths,
@@ -548,7 +548,20 @@ A project imported by an older version keeps the pin's own name: import it again
     not given comes from `preset` ("JLCPCB" or "PCBWay": templates/panels/*.ccpanel, each with its source page and a
     `note` where the fab's pages disagree); `warnings` lists what breaks a fab limit (JLCPCB: V-score panels 70 to 475
     mm, routed panels up to 250 mm a side). The result has `board` (the panel's index), `size_mm`, `tabs`,
-    `mouse_bites`, `vscores`. Then run every output on the panel's board: Gerbers (plus a `V_Score` Gerber), drill, IPC-2581, STEP, PnP
+    `mouse_bites`, `vscores` and `strip_text`. Label the strips with `strip_text: {top, bottom, layer: "top_silk" (default) | "bottom_silk",
+    align: "left" | "centre" (default) | "right", height (default "1.5mm")}`, for example
+    `{"top": "{Board}  REV {Rev}  {Date}", "bottom": "PANEL {PanelX} x {PanelY}  STEP {StepX} x {StepY}"}`. It is placed clear of the
+    tooling holes, the fiducials and, when there is room, the V-score lines. The result gives each text as it was asked for (`text`) and as it
+    prints (`shows`). Text too long or too tall for its strip is left off, and `warnings` says how much to shorten it or what `height` fits, so
+    read `warnings`. Laying the panel out again keeps a strip's text unless you name it; `""` clears it.
+    Values in board text: `{Board}` (the board's name), `{Rev}`, `{Date}`, `{Fab}`; `{PanelX}` `{PanelY}` (the panel's size), `{Columns}`
+    `{Rows}` `{Copies}`, `{Strip}` (the strip width), `{Separation}`; `{GapX}` `{GapY}` between copies, `{StepX}` `{StepY}` from one copy to
+    the next; `{BoardX}` `{BoardY}`, `{Layers}`, `{Thickness}` of one board; and any project parameter by its name. They work in any board
+    text (`pcb.place.text`, `pcb.set_text`, `pcb.place.text_frame`), stay live (the text follows when the panel or the revision changes), and
+    are filled in the same everywhere: 2D, 3D, Gerbers, PDFs and `screenshot`. Lengths read "124 mm". `{Rev}` is the project's `Revision`
+    parameter, else its newest revision, else the git commit. A name there is no value for is refused with the list of known ones. On a plain
+    board the panel values are those of a panel of one. KiCad and Altium exports hold the words, not the values.
+    Then run every output on the panel's board: Gerbers (plus a `V_Score` Gerber), drill, IPC-2581, STEP, PnP
     with designators `R1_1`, `R1_2`..., BOM quantities times the copies, the fab drawing with the array and dashed
     V-scores. Each copy's pads keep the solder and paste mask expansion of their own board's rules; the panel's rules
     cover its rails (and the pads of a board that has no such rule). `pcb.drc` and `design.check` on the panel check every copy against its neighbours and the rails, and

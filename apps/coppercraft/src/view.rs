@@ -2167,7 +2167,8 @@ pub fn board_selected(p: &egui::Painter, xf: &Xf, index: usize, project: &copper
     let (id, rings) = match *sel {
         Sel::Board { board, id } if board == index => {
             let copies = || b.arrays.iter().find(|a| a.id.0 == id).map(|a| coppercraft_model::panel::outlines(project, a));
-            (id, board_item_outline(b, id, min_r).or_else(copies))
+            let words = || coppercraft_model::panel::own_words(project, index, id).and_then(|k| kind_outline(&k, min_r));
+            (id, words().or_else(|| board_item_outline(b, id, min_r)).or_else(copies))
         }
         Sel::Part { board, id, item } if board == index => {
             let Some(rings) = part_item(b, id, item).and_then(|i| kind_outline(&i.1, min_r)) else { return };

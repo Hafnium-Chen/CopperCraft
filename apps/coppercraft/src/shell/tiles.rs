@@ -238,7 +238,7 @@ impl Shell {
                     (&mut pane.board, &mut pane.rats, &mut pane.open, &mut pane.layers, &mut pane.layer)
                 };
                 let (shown, show) = (self.pn.board_view(board), &self.pn.show);
-                let key = board_key(self.session.edits, index, board, None, show);
+                let key = board_key(self.flats.mark(self.session.edits), index, board, None, show);
                 let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown) else {
                     return board_open::notice(ui, rect, &board.name);
                 };

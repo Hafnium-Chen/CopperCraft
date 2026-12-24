@@ -192,7 +192,8 @@ impl Shell {
             let shown = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible);
             let n = self.layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.id { Some(n) } else { None }).max().unwrap_or(1);
             let f = super::board_props::filter();
-            self.session.project.boards.get(board).map(|bd| {
+            let own = coppercraft_model::panel::own_text(&self.session.project, board);
+            own.as_ref().or(self.session.project.boards.get(board).map(|b| &**b)).map(|bd| {
                 let ids = board_hits(bd, r, window, f, &shown, pcb::Layer::Copper(n));
                 let texts = text_hits(bd, r, window, f, &shown, &ids).into_iter().map(|(id, item)| Sel::Part { board, id, item });
                 let arrays = super::panels::arrays::boxed(&self.session.project, board, r, window, f);
