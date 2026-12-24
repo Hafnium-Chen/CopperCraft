@@ -178,7 +178,7 @@ A project imported by an older version keeps the pin's own name: import it again
    `project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_active
    {"variant": "Lite"}` (null for the base design) picks the one the BOM, pick and place, IPC-2581, STEP and output jobs build when
    none is named; the BOM then lists the variant's `not_fitted` parts apart. `project.variant.list`, `.rename` and
-   `.remove` manage them (`.rename` warns in `warning` when an Output Job still builds the old name). A variant holds the part itself, not its designator: renaming, annotating or renumbering
+   `.remove` manage them, and `project.variant.update {"changes": [{"command": "project.variant.fit", "params": {...}}, ...]}` makes several of these changes as one undo step, or none when one is refused (`.rename` warns in `warning` when an Output Job still builds the old name). A variant holds the part itself, not its designator: renaming, annotating or renumbering
    keeps it, on the sheets and on every board, before and after Update PCB. A part that is deleted and placed again is a
    new part, fitted in every variant: the command that removes a named part says so in `warnings`, and `design.check`
    fails until you say again (`project.variant.exclude` on the name, then set it). `project.variant.list` gives each

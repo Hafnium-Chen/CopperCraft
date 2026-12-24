@@ -77,6 +77,40 @@ fn the_active_variant_drives_bom_and_pick_and_place() {
 }
 
 #[test]
+fn several_changes_to_the_variants_are_one_undo_step() {
+    let mut s = led();
+    let change = |c: &str, p: Value| json!({"command": format!("project.variant.{c}"), "params": p});
+    let r = s.run("project.variant.update", json!({"changes": [
+        change("add", json!({"name": "Lite"})),
+        change("fit", json!({"variant": "Lite", "designators": "D1", "fitted": false})),
+        change("alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-0805"})),
+        change("set_active", json!({"variant": "Lite"})),
+    ]})).unwrap();
+    assert_eq!((&r["changes"], &r["active"]), (&json!(4), &json!("Lite")), "{r}");
+    assert!(r["warning"].as_str().unwrap().contains("confirm_footprint") && !fitted(&s, "D1"), "{r}");
+    let v = coppercraft_connect::variants::view(&s.project, None, None).unwrap();
+    let wrong = coppercraft_engine::commands::unconfirmed_footprints(&s, &v);
+    assert!(wrong.len() == 1 && wrong["R1"].contains("RES-0805"), "{wrong:?}");
+    let before = s.project.clone();
+    for (bad, want) in [
+        (json!([]), "`changes` is empty"),
+        (json!([change("rename", json!({"variant": "Lite", "name": "Basic"})), change("fit", json!({"designators": "Q7", "fitted": false}))]), "change 2 (project.variant.fit): "),
+        (json!([{"command": "sch.sheet.add", "params": {"name": "X"}}]), "not a change to a variant"),
+        (json!([change("list", json!({}))]), "not a change to a variant"),
+    ] {
+        let e = s.run("project.variant.update", json!({"changes": bad})).unwrap_err().to_string();
+        assert!(e.contains(want), "{e}");
+        assert!(s.project == before, "a refused list changes nothing");
+    }
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "RES-0805", "confirm_footprint": true})).unwrap();
+    let v = coppercraft_connect::variants::view(&s.project, None, None).unwrap();
+    assert!(coppercraft_engine::commands::unconfirmed_footprints(&s, &v).is_empty());
+    s.run("edit.undo", json!({})).unwrap();
+    s.run("edit.undo", json!({})).unwrap();
+    assert!(s.project.variants.is_empty());
+}
+
+#[test]
 fn hierarchy_and_measure() {
     let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();

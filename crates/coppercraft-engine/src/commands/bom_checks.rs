@@ -7,10 +7,10 @@ use crate::{Error, Result, Session};
 use coppercraft_connect::channels;
 use coppercraft_connect::variants::Index;
 use coppercraft_model::pcb::Board;
-use coppercraft_model::{Param, Project, param};
+use coppercraft_model::{Param, Project, Variant, param};
 use coppercraft_outjob::{Finding, Line, Parts, Rows};
 use coppercraft_parts::{Library, mpn};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The variant parameter that says which alternate's other footprint was checked to fit.
 pub(super) const CONFIRMED: &str = "_FootprintConfirmed";
@@ -100,11 +100,29 @@ fn wrong_numbers(library: &Library, lines: &[Line]) -> Vec<(String, String)> {
     }).collect()
 }
 
+/// The alternate of `designator` when nobody confirmed that it fits its footprint.
+fn unconfirmed<'a>(v: &'a Variant, designator: &str) -> Option<&'a str> {
+    v.alternate(designator).filter(|id| v.value(designator, CONFIRMED) != Some(id))
+}
+
+/// The parts of the sheets whose alternate in `v` has another footprint that nobody confirmed, with
+/// what is wrong. `v` is by the designators of the sheets.
+pub fn unconfirmed_footprints(s: &Session, v: &Variant) -> BTreeMap<String, String> {
+    if !v.overrides.iter().any(|(d, _)| unconfirmed(v, d).is_some()) {
+        return BTreeMap::new();
+    }
+    channels::parts(&s.project).project.sch_components().filter_map(|(_, c)| {
+        let alt = s.library.get(unconfirmed(v, &c.designator)?)?;
+        let has = super::choosefp::another_land(s, c, alt)?;
+        Some((c.designator.clone(), format!("{} has footprint {}, but {} has {has}", alt.id, alt.footprint.name, c.designator)))
+    }).collect()
+}
+
 /// The parts whose alternate has a footprint the board does not have, unless it was confirmed.
 fn other_footprints(s: &Session, project: &Project, board: Option<&Board>, rows: &Rows) -> Vec<(String, String)> {
     let Some(var) = rows.variant.as_ref() else { return vec![] };
     let swapped: Vec<_> = rows.lines.iter().filter(|l| l.fitted).filter_map(|l| {
-        let id = var.alternate(&l.designator).filter(|id| var.value(&l.designator, CONFIRMED) != Some(id))?;
+        let id = unconfirmed(var, &l.designator)?;
         Some((l, s.library.get(id)?))
     }).collect();
     if swapped.is_empty() {
