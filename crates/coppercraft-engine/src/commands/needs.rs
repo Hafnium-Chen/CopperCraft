@@ -72,7 +72,7 @@ impl<'a> Lands<'a> {
     fn fits(&self, pins: &BTreeSet<&str>) -> usize {
         self.named("");
         self.names.get().into_iter().flat_map(HashMap::values).map(|parts| {
-            let fit: Vec<&Part> = parts.iter().copied().filter(|p| super::sch_audit::footprint_pads(&p.footprint) == *pins).collect();
+            let fit: Vec<&Part> = parts.iter().copied().filter(|p| p.footprint.fits(pins)).collect();
             super::footprint::by_pads(&fit).len()
         }).sum()
     }
