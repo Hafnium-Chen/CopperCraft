@@ -47,6 +47,23 @@ fn chips_and_search_list_the_checks_they_name() {
 }
 
 #[test]
+fn an_allowed_pair_of_pins_is_not_a_conflict_found() {
+    let part = |name: &str, x: i64| ("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, 0], "designator": name}));
+    let (_, s, mut d) = draft(&[part("R1", 0), part("R2", 50_800_000), ("sch.connect", json!({"from": "R1.2", "to": "R2.1"}))]);
+    d.counts = Some(count(s.session.clone()));
+    let passive = slot(PinType::Passive);
+    assert_eq!(d.counts.as_ref().unwrap().pairs[&(passive, passive)], 1);
+    assert_eq!((d.found("pin_conflict"), d.found("unconnected_pin")), (0, 2));
+    assert!(!d.listed(Filter::Found).any(|k| k.id == "pin_conflict"));
+    // It is one as soon as the square, or the check itself, says so.
+    d.now.set_slots(passive, passive, Level::Warning);
+    assert_eq!(d.found("pin_conflict"), 1);
+    d.now.set_slots(passive, passive, Level::NoReport);
+    d.set(kind("pin_conflict").unwrap(), Some(Level::Error));
+    assert_eq!(d.found("pin_conflict"), 1);
+}
+
+#[test]
 fn a_finding_opens_the_square_or_the_check_that_decides() {
     let (.., mut d) = draft(&[]);
     let pair = (slot(PinType::Input), UNCONNECTED);

@@ -62,7 +62,8 @@ pub(super) struct Show {
 /// How many of each kind, and of each pair of types, this project has now, also of what is not reported.
 #[derive(Default, Debug)]
 struct Counts {
-    kinds: HashMap<String, usize>,
+    /// By the pair of types it is about, if any: an allowed pair on a net is no violation.
+    kinds: HashMap<String, HashMap<Option<(usize, usize)>, usize>>,
     pairs: HashMap<(usize, usize), usize>,
 }
 
@@ -115,9 +116,10 @@ fn count(mut session: Session) -> Counts {
     let mut out = Counts::default();
     let Ok(v) = session.run("sch.erc", json!({"show_not_reported": true})) else { return out };
     for x in ["violations", "not_reported"].iter().flat_map(|k| v[*k].as_array().into_iter().flatten()) {
-        *out.kinds.entry(x["kind"].as_str().unwrap_or_default().into()).or_default() += 1;
-        if let Some((a, b)) = x["types"][0].as_str().and_then(slot_named).zip(x["types"][1].as_str().and_then(slot_named)) {
-            *out.pairs.entry((a.min(b), a.max(b))).or_default() += 1;
+        let pair = x["types"][0].as_str().and_then(slot_named).zip(x["types"][1].as_str().and_then(slot_named)).map(|(a, b)| (a.min(b), a.max(b)));
+        *out.kinds.entry(x["kind"].as_str().unwrap_or_default().into()).or_default().entry(pair).or_default() += 1;
+        if let Some(pair) = pair {
+            *out.pairs.entry(pair).or_default() += 1;
         }
     }
     out
@@ -202,7 +204,9 @@ impl Draft {
     }
 
     fn found(&self, id: &str) -> usize {
-        self.counts.as_ref().and_then(|c| c.kinds.get(id)).copied().unwrap_or(0)
+        let by_matrix = self.now.level_of(id).is_none();
+        let allowed = |pair: &Option<(usize, usize)>| by_matrix && pair.is_some_and(|(a, b)| ![a, b].contains(&UNCONNECTED) && self.now.matrix[a][b] == Level::NoReport);
+        self.counts.iter().filter_map(|c| c.kinds.get(id)).flatten().filter(|(pair, _)| !allowed(pair)).map(|(_, n)| n).sum()
     }
 
     /// The checks the search and the chosen chip leave.
