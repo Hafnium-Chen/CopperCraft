@@ -11,7 +11,7 @@
 //! pours (net, name, order, island removal, a moved or reshaped outline; the fill stays as Altium
 //! poured it, so the report asks for a repour), deleted primitives, and new objects with fresh unique ids: tracks, arcs, vias, pads, fills, texts,
 //! pours, nets, and components with their footprint primitives, design rules and the values of the
-//! layer stack (see `setup`).
+//! layer stack (see `setup`), and the board outline and cutouts (see `outline`).
 //! Nets are matched by name: deleted, renamed and reordered ones renumber or rename every
 //! reference in the file (see `nets`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
@@ -37,6 +37,7 @@ mod classes;
 mod nets;
 mod new;
 mod older;
+mod outline;
 mod sch;
 mod setup;
 
@@ -1335,6 +1336,8 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     }
     classes::sync(board, &reference, doc, file, report);
     sync_pairs(board, doc, file, report);
+    let cut = if setup { outline::sync(board, &reference, doc, file, report) } else { vec![] };
+    outline::warn_splits(board, file, report);
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
     let as_copper = if board.imported < keepout::KEEPOUT_REV { copper_keepouts(doc, &cv) } else { 0 };
     if as_copper > 0 {
@@ -1498,6 +1501,9 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     }
     let lost: BTreeSet<u16> = refs.keys().filter(|k| !kept.contains(k)).map(|&k| k as u16).collect();
     let mut gone: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (stream, i) in cut {
+        gone.entry(stream).or_default().push(i);
+    }
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     for (stream, i) in old.keys().filter(|k| !cur.contains_key(*k)) {
         let i = *i as usize;

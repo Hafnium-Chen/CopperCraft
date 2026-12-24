@@ -268,6 +268,15 @@ impl Region {
         self.view().holes(shape_based)
     }
 
+    /// Give the region another outline; its properties and holes stay.
+    pub fn set_outline(&mut self, shape_based: bool, outline: &[super::OutlineVertex]) {
+        let (v, sub) = (self.view(), self.main());
+        let mut out = sub[..v.count_at()].to_vec();
+        out.extend(super::build::vertices(outline, shape_based));
+        out.extend_from_slice(sub.get(v.holes_at(shape_based)..).unwrap_or(&[]));
+        self.0.replace_sub(0, &out);
+    }
+
     /// Move outline vertex `i` in place. Returns false if `i` is out of range.
     pub fn set_vertex(&mut self, shape_based: bool, i: usize, x: f64, y: f64) -> bool {
         patch_vertex(self.0.sub_mut(0), shape_based, i, x, y)

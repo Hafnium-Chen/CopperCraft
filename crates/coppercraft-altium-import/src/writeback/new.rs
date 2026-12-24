@@ -196,12 +196,12 @@ fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
     }
 }
 
-fn norm(a: f64) -> f64 {
+pub(super) fn norm(a: f64) -> f64 {
     a.rem_euclid(360.0)
 }
 
 /// Board6 outline vertices: each edge from its start, arcs with their centre and angles.
-fn outline(edges: &[Edge]) -> Vec<OutlineVertex> {
+pub(super) fn outline(edges: &[Edge]) -> Vec<OutlineVertex> {
     let u = |v: i64| nm_to_units(v);
     // An arc over a half turn goes as two halves, so a full circle keeps distinct ends.
     let halves = edges.iter().flat_map(|e| match e {
@@ -237,7 +237,9 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     super::setup::mask_keys(b, &mut record);
     crate::impedance::write_profiles(&mut record, &b.impedance);
     let mut doc = PcbDoc::blank(record);
-    cutouts(b, &mut doc, report);
+    for c in &b.cutouts {
+        cutout(c, &mut doc, report);
+    }
     classes(b, &mut doc, file);
     rules(b, &mut doc, file, report);
     for it in nb.items.iter_mut().chain(&mut nb.shelved) {
@@ -403,30 +405,31 @@ fn model_guid(step: &[u8], seed: u64) -> String {
     format!("{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}", a >> 32, (a >> 16) & 0xFFFF, a & 0xFFFF, b >> 48, b & 0xFFFF_FFFF_FFFF)
 }
 
-/// Board cutouts: a multi-layer region marked ISBOARDCUTOUT, written both ways Altium keeps
+/// A board cutout: a multi-layer region marked ISBOARDCUTOUT, written both ways Altium keeps
 /// regions (Regions6 points, ShapeBasedRegions6 arcs).
-fn cutouts(b: &Board, doc: &mut PcbDoc, report: &mut Report) {
-    for c in b.cutouts.iter().filter(|c| c.len() >= 2 || matches!(c.first(), Some(Edge::Arc { .. }))) {
-        let verts = outline(c);
-        for shape in [false, true] {
-            let props = PropRecord::from_pairs(&[
-                ("V7_LAYER", "MULTILAYER"),
-                ("NAME", " "),
-                ("LAYER", "MULTILAYER"),
-                ("KEEPOUT", "FALSE"),
-                ("ISBOARDCUTOUT", "TRUE"),
-                ("KIND", "0"),
-                ("SUBPOLYINDEX", "-1"),
-                ("UNIONINDEX", "0"),
-                ("ARCRESOLUTION", "0.5mil"),
-                ("ISSHAPEBASED", "FALSE"),
-                ("CAVITYHEIGHT", "0mil"),
-            ]);
-            let reg = build::region(74, &props, &verts, shape);
-            if shape { doc.shape_regions_mut() } else { doc.regions_mut() }.push(reg);
-        }
-        *report.added.entry("Regions6".into()).or_default() += 1;
+pub(super) fn cutout(c: &[Edge], doc: &mut PcbDoc, report: &mut Report) {
+    if c.len() < 2 && !matches!(c.first(), Some(Edge::Arc { .. })) {
+        return;
     }
+    let verts = outline(c);
+    for shape in [false, true] {
+        let props = PropRecord::from_pairs(&[
+            ("V7_LAYER", "MULTILAYER"),
+            ("NAME", " "),
+            ("LAYER", "MULTILAYER"),
+            ("KEEPOUT", "FALSE"),
+            ("ISBOARDCUTOUT", "TRUE"),
+            ("KIND", "0"),
+            ("SUBPOLYINDEX", "-1"),
+            ("UNIONINDEX", "0"),
+            ("ARCRESOLUTION", "0.5mil"),
+            ("ISSHAPEBASED", "FALSE"),
+            ("CAVITYHEIGHT", "0mil"),
+        ]);
+        let reg = build::region(74, &props, &verts, shape);
+        if shape { doc.shape_regions_mut() } else { doc.regions_mut() }.push(reg);
+    }
+    *report.added.entry("Regions6".into()).or_default() += 1;
 }
 
 /// Classes6: Altium's superclasses (every net, component, pad, layer...) and the board's net

@@ -210,6 +210,17 @@ fn outline_edges(r: &PropRecord) -> Vec<Edge> {
     out
 }
 
+/// Whether a region is a hole through the board.
+pub(crate) fn is_cutout(r: &ap::Region) -> bool {
+    r.props().get_bool("ISBOARDCUTOUT") == Some(true) || r.kind() == Some(5)
+}
+
+/// The Regions6 records of the board's cutouts, in the order the import has them.
+pub(crate) fn cutouts(d: &PcbDoc) -> Vec<usize> {
+    let pours = d.polygons().len();
+    d.regions().iter().enumerate().filter(|(_, r)| is_cutout(r) && r.polygon().is_none_or(|p| usize::from(p) >= pours) && region_polygon(r).outline.len() >= 3).map(|(i, _)| i).collect()
+}
+
 /// An edge chain as points, arcs flattened to 1 um.
 fn edge_points(edges: &[Edge]) -> Vec<Point> {
     let mut out: Vec<Point> = vec![];
@@ -657,11 +668,10 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let props = r.props();
         let layer = cx.layer(r.v7_layer().unwrap_or(r.layer()));
         let kind = match r.kind().unwrap_or(0) {
-            _ if props.get_bool("ISBOARDCUTOUT") == Some(true) => RegionKind::BoardCutout,
+            _ if is_cutout(r) => RegionKind::BoardCutout,
             0 if layer == Layer::KeepOut || crate::keepout::is_region(rev, r.is_keepout(), layer) || props.get_bool("ISKEEPOUT") == Some(true) => RegionKind::KeepOut,
             0 => RegionKind::Copper,
             1 => RegionKind::Cutout,
-            5 => RegionKind::BoardCutout,
             _ => RegionKind::KeepOut,
         };
         if kind == RegionKind::BoardCutout {
