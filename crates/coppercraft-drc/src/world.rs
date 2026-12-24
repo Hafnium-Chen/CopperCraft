@@ -105,7 +105,7 @@ impl World {
     /// What the rules see of a new free track (`layer` is a position) or, with `layer` None, a
     /// through via, on `net`.
     pub fn info(&self, board: &Board, kind: ObjectKind, net: Option<NetId>, layer: Option<usize>, hole: Option<Coord>) -> Info {
-        Info { layer: Some(layer.map_or("MultiLayer".into(), |p| layer_name(p, self.layers.len()))), hole, ..Info::new(kind).on(board, &self.nets, net) }
+        Info { layer: Some(layer.map_or("MultiLayer".into(), |p| layer_name(p, self.layers.len()))), hole, through: kind == ObjectKind::Via, ..Info::new(kind).on(board, &self.nets, net) }
     }
 
     /// The clearance DRC asks between two objects on different nets.
@@ -184,8 +184,7 @@ pub(crate) fn copper_clearance(rules: &[Rule], a: &Info, b: &Info) -> Coord {
 
 /// The impedance-driven width used for new tracks and by the Width rule checker.
 pub(crate) fn profile_width(rule: &Rule, stack: &LayerStack, profiles: &[coppercraft_model::impedance::ImpedanceProfile], layer: Layer) -> Option<Coord> {
-    let followed = coppercraft_model::impedance::followed(rule, profiles)?;
-    coppercraft_model::impedance::resolve(stack, profiles, &followed.name, layer).map(|(width, _)| round10(width))
+    coppercraft_model::impedance::asked(rule, stack, profiles).iter().find(|s| s.layer == layer).map(|s| round10(s.width))
 }
 
 /// Sizes written in mil come back a nanometre off; new copper gets the round number.
