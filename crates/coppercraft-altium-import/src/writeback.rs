@@ -1767,14 +1767,14 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
     let mut regions = 0;
     let mut unflagged = vec![];
     let rules = connect::Rules::of(board);
-    let mut fresh = Fresh::new(doc);
+    let mut fresh = Fresh::new(doc, &known.keepouts);
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report),
             Kind::Region { layer, polygon, kind } if copper::add_region(doc, None, *layer, polygon, *kind, cv.net(it.net), file) => *report.added.entry("Regions6".into()).or_default() += 1,
             Kind::Region { .. } => regions += 1,
             _ => {
-                match add_item(doc, cv, it, None, known.keepouts.contains(&it.id), board.stripped_layers(it.id, None), file, &mut fresh) {
+                match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file, &mut fresh) {
                     Err(e) => report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind))),
                     Ok(flagged) => {
                         rules.fill(doc, it, None);
@@ -1813,7 +1813,7 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
                 regions += 1;
                 continue;
             }
-            match add_item(doc, cv, it, Some(owner), known.keepouts.contains(&it.id), board.stripped_layers(it.id, None), file, &mut fresh) {
+            match add_item(doc, cv, it, Some(owner), board.stripped_layers(it.id, None), file, &mut fresh) {
                 Ok(flagged) => {
                     rules.fill(doc, it, Some(owner));
                     unflagged.extend((!flagged).then_some(it.id));
@@ -1892,9 +1892,10 @@ fn hidden_texts(c: &coppercraft_model::pcb::Component) -> impl Iterator<Item = I
 
 /// Append one primitive. Free tracks, arcs and vias copy a free record of the file when it has
 /// one (so flags we do not model keep the file's habits); everything else is built from scratch.
-/// `keepout` flags one on a copper layer; on the keepout layer everything is one.
-fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, keepout: bool, removed: &[Layer], file: &str, fresh: &mut Fresh) -> Result<bool, String> {
+/// On the keepout layer everything is a keepout; `fresh` knows those on a copper layer.
+fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: &[Layer], file: &str, fresh: &mut Fresh) -> Result<bool, String> {
     use ap::build;
+    let keepout = fresh.keepouts.contains(&it.id);
     let pl = owner.map(|o| o.c.placement.xf());
     if let Some(e) = on_plane(&it.kind) {
         return Err(e);
@@ -2103,22 +2104,24 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Op
 }
 
 /// What new records must not repeat, read from the file once: a big board adds 100,000 of them.
-struct Fresh {
+struct Fresh<'a> {
     /// Every unique id in the document (primitives and components).
     ids: std::collections::HashSet<String>,
     /// The first unique id entry for each kind of primitive.
     entries: BTreeMap<&'static str, PropRecord>,
     /// The next free number in the wide string table.
     wide: u32,
+    /// Tracks, arcs and fills that are keepouts on a copper layer.
+    keepouts: &'a BTreeSet<coppercraft_model::Id>,
 }
 
-impl Fresh {
-    fn new(doc: &PcbDoc) -> Self {
+impl<'a> Fresh<'a> {
+    fn new(doc: &PcbDoc, keepouts: &'a BTreeSet<coppercraft_model::Id>) -> Self {
         let mut ids: std::collections::HashSet<String> = doc.components().iter().filter_map(|c| c.get("UNIQUEID")).collect();
         if let Some(ap::Data::Props(r)) = doc.streams.get("UniqueIDPrimitiveInformation") {
             ids.extend(r.items.iter().filter_map(|p| p.get("UNIQUEID")));
         }
-        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0) }
+        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0), keepouts }
     }
 
     /// An unused unique id made from `seed`.
