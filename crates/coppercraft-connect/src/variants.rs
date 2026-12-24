@@ -14,6 +14,8 @@ pub struct Index {
     of: HashMap<String, String>,
     /// Designators that two parts have, not as units of one part: they say neither.
     shared: BTreeSet<String>,
+    /// The Altium unique id of each designator that has one.
+    altium: HashMap<String, String>,
 }
 
 /// A part a variant can be about: its name, its key (empty when it has none) and, for a part on
@@ -42,12 +44,24 @@ impl Index {
             (d.to_string(), u.into_iter().map(|(_, id, path)| if path.is_empty() { id.to_string() } else { format!("{path}/{id}") }).collect())
         }).collect();
         let of = units.iter().flat_map(|(d, keys)| keys.iter().map(move |k| (k.clone(), d.clone()))).collect();
-        Index { units, of, shared }
+        let altium = d.project.sch_components().filter(|(_, c)| !c.unique_id.is_empty() && !c.unique_id.starts_with(channels::LINK)).map(|(_, c)| (c.designator.clone(), c.unique_id.clone())).collect();
+        Index { units, of, shared, altium }
+    }
+
+    /// Whether the schematic part with the designator of board part `c` is another part that took
+    /// its name: Altium gave both a unique id, and they differ.
+    pub fn is_another(&self, c: &pcb::Component) -> bool {
+        c.part.is_empty() && c.unique_id.starts_with('\\') && !self.is_shared(&c.designator) && self.units.get(&c.designator).is_some_and(|u| u.len() == 1) && self.altium.get(&c.designator).is_some_and(|u| c.unique_id.rsplit('\\').next() != Some(u))
     }
 
     /// Whether two different parts have this designator, so it does not say which is meant.
     pub fn is_shared(&self, designator: &str) -> bool {
         self.shared.contains(designator)
+    }
+
+    /// Whether any designator is on two different parts.
+    pub fn any_shared(&self) -> bool {
+        !self.shared.is_empty()
     }
 
     /// Every part of the sheets by designator, with its key.
@@ -62,6 +76,12 @@ impl Index {
 
     pub fn key(&self, designator: &str) -> Option<&str> {
         self.units.get(designator).map(|k| k[0].as_str())
+    }
+
+    /// The key of the part that the unit with key `key` is of. Two parts of one name are each
+    /// their own.
+    pub fn part_of<'a>(&'a self, key: &'a str) -> &'a str {
+        self.name_of(key).filter(|d| !self.is_shared(d)).map_or(key, |d| self.units[d][0].as_str())
     }
 
     /// The designator on the sheets of the part with key `key`.
@@ -80,7 +100,7 @@ impl Index {
 
     /// Whether `entry` is about the part with key `key`: the key itself or another of its units.
     pub fn about(&self, entry: &str, key: &str) -> bool {
-        !key.is_empty() && (covers(entry, key) || self.name_of(key).is_some_and(|d| self.units[d].iter().any(|k| covers(entry, k))))
+        !key.is_empty() && (covers(entry, key) || self.name_of(key).filter(|d| !self.is_shared(d)).is_some_and(|d| self.units[d].iter().any(|k| covers(entry, k))))
     }
 
     pub fn is(&self, r: &PartRef, t: Target) -> bool {
@@ -160,16 +180,17 @@ pub fn view(project: &Project, name: Option<&str>, board: Option<&pcb::Board>) -
 }
 
 /// The parts of `board` that have no key, so that no entry for a schematic part applies to them,
-/// when the schematic has a part of their name and none of `variants` names them as a part only
+/// when the schematic has a part of their name that can be theirs and none of `variants` names them as a part only
 /// on a board.
 pub fn unkeyed<'a>(index: &Index, variants: &[StoredVariant], board: &'a pcb::Board) -> Vec<&'a str> {
     let named = |id: Id| variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r))).any(|r| matches!(r, PartRef::BoardPart { board_part, .. } if *board_part == id));
-    board.components.iter().filter(|c| c.part.is_empty() && index.key(&c.designator).is_some() && !named(c.id)).map(|c| c.designator.as_str()).collect()
+    board.components.iter().filter(|c| c.part.is_empty() && index.key(&c.designator).is_some() && !index.is_another(c) && !named(c.id)).map(|c| c.designator.as_str()).collect()
 }
 
-/// Replace each name written on its own by the part it means: the schematic part of that name or
-/// with the Altium unique id `uids` gives it, the drawn part in every channel, what a board calls
-/// that, else it stays a name. Returns (variant, name) for those.
+/// Replace each name written on its own by the part it means. With an Altium unique id in `uids`
+/// it is the board part with that id, else the schematic part with it, and never another part that
+/// has taken the name. Else it is the schematic part of that name, the drawn part in every
+/// channel, or what a board calls that. What none is stays a name. Returns (variant, name) for those.
 pub fn resolve(project: &mut Project, uids: &BTreeMap<String, String>) -> Vec<(String, String)> {
     let legacy = |r: &PartRef| matches!(r, PartRef::Legacy(_));
     if !project.variants.iter().any(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r)).any(legacy)) {
@@ -181,21 +202,29 @@ pub fn resolve(project: &mut Project, uids: &BTreeMap<String, String>) -> Vec<(S
         let index = Index::new(&d);
         on_sheets = index.parts().map(|(name, _)| name.to_string()).collect();
         let channels = d.channels_of();
-        let mut by_uid: HashMap<&str, BTreeSet<&str>> = HashMap::new();
-        for (_, c) in d.project.sch_components().filter(|(_, c)| !c.unique_id.is_empty()) {
-            by_uid.entry(&c.unique_id).or_default().insert(&c.designator);
-        }
+        let by_uid = channels::parts_by_uid(&d, &index);
         let of = |name: &str| -> Vec<PartRef> {
             let part = |key: &str| PartRef::Part { part: index.entry_key(key), was: name.to_string() };
             // A drawn name on a repeated sheet is that part in every channel.
             let drawn = |names: &[&str]| names.first().and_then(|n| index.key(n)).map(|k| part(k.rsplit('/').next().unwrap_or(k)));
-            if let Some(names) = uids.get(name).and_then(|u| by_uid.get(u.rsplit('\\').next().unwrap_or(u)).or_else(|| by_uid.get(u.as_str()))) {
+            let on_board = |is: &dyn Fn(&pcb::Component) -> bool| -> Vec<PartRef> {
+                let mut on: Vec<PartRef> = project.boards.iter().flat_map(|b| &b.components).filter(|c| is(c)).map(|c| if c.part.is_empty() { PartRef::BoardPart { board_part: c.id, was: name.to_string() } } else { part(&c.part) }).collect();
+                on.sort();
+                on.dedup();
+                on
+            };
+            let uid = uids.get(name).filter(|u| !u.is_empty());
+            // The whole path of ids says which channel's part it is.
+            if let Some(on) = uid.map(|u| on_board(&|c| c.unique_id == *u)).filter(|on| !on.is_empty()) {
+                return on;
+            }
+            if let Some(keys) = uid.and_then(|u| by_uid.get(u.rsplit('\\').next().unwrap_or(u)).or_else(|| by_uid.get(u.as_str()))) {
                 // In several channels the id does not say which: the name has to.
-                if names.len() == 1 {
-                    return names.first().and_then(|n| index.key(n)).map(part).into_iter().collect();
+                if keys.len() == 1 {
+                    return keys.iter().map(|k| part(k)).collect();
                 }
             }
-            if index.is_shared(name) {
+            if index.is_shared(name) || uid.is_some_and(|u| index.altium.get(name).is_some_and(|s| u.rsplit('\\').next() != Some(s))) {
                 return vec![];
             }
             if let Some(key) = index.key(name) {
@@ -204,10 +233,7 @@ pub fn resolve(project: &mut Project, uids: &BTreeMap<String, String>) -> Vec<(S
             if let Some(r) = channels.get(name).and_then(|n| drawn(&n.iter().map(String::as_str).collect::<Vec<_>>())) {
                 return vec![r];
             }
-            let mut on: Vec<PartRef> = project.boards.iter().flat_map(|b| &b.components).filter(|c| c.designator == name).map(|c| if c.part.is_empty() { PartRef::BoardPart { board_part: c.id, was: name.to_string() } } else { part(&c.part) }).collect();
-            on.sort();
-            on.dedup();
-            on
+            on_board(&|c| c.designator == name)
         };
         project.variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r))).filter(|r| legacy(r)).map(|r| (r.was().to_string(), of(r.was()))).collect()
     };

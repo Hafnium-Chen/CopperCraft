@@ -152,9 +152,9 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
                     }
                     continue;
                 }
-                let r = PathBuf::from(slashed);
-                if src_dir.join(&r).is_file() {
-                    rel.push(r);
+                let from = crate::document(&src_dir, &slashed);
+                if from.is_file() {
+                    rel.push(from.strip_prefix(&src_dir).map_or_else(|_| PathBuf::from(slashed), Path::to_path_buf));
                 }
             }
         }

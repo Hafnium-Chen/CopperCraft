@@ -28,6 +28,13 @@ pub struct Instance {
     pub path: String,
 }
 
+impl Instance {
+    /// The key of the part drawn as item `id` on this sheet: what [`pcb::Component::part`] holds.
+    pub fn key(&self, id: Id) -> String {
+        if self.path.is_empty() { id.0.to_string() } else { format!("{}/{}", self.path, id.0) }
+    }
+}
+
 /// Something wrong with the repeats, on the sheet symbol to fix. The symbol is left out of the
 /// compiled design.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,18 +113,26 @@ pub fn part_keys(d: &Design) -> BTreeMap<String, String> {
     index.parts().filter(|(d, _)| !index.is_shared(d)).map(|(d, k)| (d.to_string(), k.to_string())).collect()
 }
 
-/// Give each part of `board` that has no key the one of its schematic part: the one its unique id
-/// names (a channel link, or Altium's id as the last step of its path) when only one part has it,
-/// else the one with its designator. `d` is [`parts`] of the project.
-pub fn key_board(d: &Design, board: &mut pcb::Board) {
-    let keys = part_keys(d);
-    let mut by_uid: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (_, c) in d.project.sch_components().filter(|(_, c)| !c.unique_id.is_empty()) {
-        let names = by_uid.entry(&c.unique_id).or_default();
-        if !names.contains(&c.designator.as_str()) {
-            names.push(&c.designator);
+/// The keys of the parts with each unique id.
+pub(crate) fn parts_by_uid<'a>(d: &'a Design, index: &crate::variants::Index) -> HashMap<&'a str, BTreeSet<String>> {
+    let mut out: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    for (sheet, i) in d.project.sheets.iter().zip(&d.instances) {
+        for item in &sheet.items {
+            if let Kind::Component(c) = &item.kind && !c.unique_id.is_empty() {
+                out.entry(&c.unique_id).or_default().insert(index.part_of(&i.key(item.id)).to_string());
+            }
         }
     }
+    out
+}
+
+/// Give each part of `board` that has no key the one of its schematic part: the one its unique id
+/// names (a channel link, or Altium's id as the last step of its path) when only one part has it,
+/// else the one with its designator, unless Altium's ids say that is another part. `d` is
+/// [`parts`] of the project.
+pub fn key_board(d: &Design, board: &mut pcb::Board) {
+    let index = crate::variants::Index::new(d);
+    let by_uid = parts_by_uid(d, &index);
     let linked = |c: &pcb::Component| by_uid.get(c.unique_id.as_str()).or_else(|| by_uid.get(c.unique_id.rsplit('\\').next()?));
     for k in 0..board.components.len() {
         let c = &board.components[k];
@@ -125,13 +140,38 @@ pub fn key_board(d: &Design, board: &mut pcb::Board) {
             continue;
         }
         let key = match linked(c) {
-            Some(names) if names.len() == 1 => keys.get(names[0]),
-            _ => keys.get(&c.designator),
+            Some(keys) if keys.len() == 1 => keys.first().cloned(),
+            _ => index.key(&c.designator).filter(|_| !index.is_shared(&c.designator) && !index.is_another(c)).map(str::to_string),
         };
-        if let Some(key) = key.cloned() {
+        if let Some(key) = key {
             board.components[k].part = key;
         }
     }
+}
+
+/// [`key_board`] for a board just read from Altium, whose parts name the sheet symbols above them
+/// too: `\\SYMBOL\\SYMBOL\\PART`, so each channel of a repeated sheet is told apart whatever its parts
+/// are called. `drawn` is the project as drawn and `symbols` the unique id of each sheet symbol.
+pub fn key_board_by_path(drawn: &Project, symbols: &HashMap<Id, String>, d: &Design, board: &mut pcb::Board) {
+    let index = crate::variants::Index::new(d);
+    let mut by_path: HashMap<String, String> = HashMap::new();
+    for i in &d.instances {
+        let step = |s: &str| symbols.get(&Id(s.split(':').next()?.parse().ok()?)).filter(|u| !u.is_empty()).map(|u| format!("\\{u}"));
+        let Some(above) = i.path.split('/').filter(|s| !s.is_empty()).map(step).collect::<Option<String>>() else { continue };
+        for item in &drawn.sheets[i.sheet].items {
+            let key = i.key(item.id);
+            if let Kind::Component(c) = &item.kind && !c.unique_id.is_empty() && index.name_of(&key).is_some() {
+                // Two sheets nothing opens can hold the same symbols: the first one is the design.
+                by_path.entry(format!("{above}\\{}", c.unique_id)).or_insert_with(|| index.part_of(&key).to_string());
+            }
+        }
+    }
+    for c in board.components.iter_mut().filter(|c| c.part.is_empty()) {
+        if let Some(key) = by_path.get(&c.unique_id) {
+            c.part.clone_from(key);
+        }
+    }
+    key_board(d, board);
 }
 
 /// How the unique id of a channel's board part starts, so it is not taken for an Altium one.

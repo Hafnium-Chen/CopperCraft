@@ -269,7 +269,7 @@ impl Found {
                 let prj = prj::Prj::parse(&String::from_utf8_lossy(&text));
                 let dir = path.parent().unwrap_or(Path::new("."));
                 for d in prj.documents() {
-                    let p = dir.join(d.replace('\\', "/"));
+                    let p = crate::document(dir, &d);
                     if !matches!(ext(&p).as_str(), "schdoc" | "pcbdoc" | "schlib" | "pcblib" | "intlib") {
                         continue;
                     }
