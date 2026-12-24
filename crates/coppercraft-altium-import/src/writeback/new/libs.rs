@@ -180,7 +180,7 @@ fn binary_pin(r: &Record) -> Option<Record> {
 }
 
 fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: BTreeMap::new(), pictures: vec![], named: BTreeMap::new() };
+    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: Default::default(), pictures: vec![], named: BTreeMap::new() };
     let room = LabelRoom::new(&Default::default());
     let mut c = Compound::default();
     let mut taken: BTreeSet<String> = ["FILEHEADER", "SECTIONKEYS", "STORAGE"].map(String::from).into();
@@ -210,7 +210,7 @@ fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium
             shown: None,
             attrs: Default::default(),
         };
-        w.component(&comp, &room, &format!("{file}/{}", p.id));
+        w.component(Id::default(), &comp, &room, &format!("{file}/{}", p.id));
         for u in 2..=units {
             w.unit(0, &symbol(u), u, &SHEET_FRAME);
         }
