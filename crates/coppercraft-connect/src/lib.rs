@@ -12,6 +12,7 @@ pub mod directives;
 pub mod erc_kinds;
 pub mod erc_options;
 pub mod harness;
+pub mod spelling;
 mod ties;
 pub mod variants;
 pub mod xref;
@@ -21,6 +22,7 @@ use coppercraft_model::contact::{Contacts, Lines, Part};
 use coppercraft_model::geom::{Point, distance_to_segment, to_mm};
 use coppercraft_model::sch::{Kind, SheetEntry, SheetSymbol};
 use serde::Serialize;
+use spelling::{fold, same};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -40,6 +42,8 @@ pub struct Net {
 pub enum NetIssue {
     /// One net with several names.
     Names,
+    /// One name with capital letters in different places.
+    Spelling,
     /// Two separate nets with one name.
     Duplicate,
     /// One pin on several nets.
@@ -298,11 +302,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let local_labels = scope != NetScope::Global;
     let global_ports = matches!(scope, NetScope::Flat | NetScope::Global);
     let power_key = |si: usize, name: &str| {
-        if scope == NetScope::StrictHierarchical { format!("{si}/{name}") } else { name.to_string() }
+        if scope == NetScope::StrictHierarchical { format!("{si}/{}", fold(name)) } else { fold(name) }
     };
     let hz = harness::analyse_scoped(project, local_labels, global_ports);
     let mut harness_nodes: Vec<(usize, usize, String, usize)> = vec![]; // (sheet, item, entry, node)
-    let label_key = |si: usize, text: &str| if local_labels { format!("{si}/{text}") } else { text.to_string() };
+    let label_key = |si: usize, text: &str| if local_labels { format!("{si}/{}", fold(text)) } else { fold(text) };
     let mut uf = Uf(vec![]);
     let mut pins: Vec<(usize, PinRef)> = vec![];
     let mut names: Vec<(usize, Strength, String, usize)> = vec![];
@@ -321,8 +325,8 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let (mut touches, mut corner_on_side, mut wire_nodes) = (vec![], vec![], HashSet::new());
 
     // With global net labels a power port's name counts from any sheet, otherwise from its own.
-    let every_power: HashSet<&str> = if local_labels { HashSet::new() } else {
-        project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(p.net.as_str()) } else { None }).collect()
+    let every_power: HashSet<String> = if local_labels { HashSet::new() } else {
+        project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(fold(&p.net)) } else { None }).collect()
     };
 
     for (si, sheet) in project.sheets.iter().enumerate() {
@@ -368,7 +372,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                         if let Some(net) = pin.power_net() {
                             // Hidden power pins join their Connect To net, or the net named
                             // after them, as in Altium.
-                            let key = if scope == NetScope::StrictHierarchical { (Strength::Power, format!("/{net}")) } else { (Strength::Power, net.to_string()) };
+                            let key = if scope == NetScope::StrictHierarchical { (Strength::Power, format!("/{}", fold(net))) } else { (Strength::Power, fold(net)) };
                             let g = group(&mut uf, &mut global, key);
                             uf.join(n, g);
                             names.push((n, Strength::Power, net.to_string(), si));
@@ -399,7 +403,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     port_nodes.push((si, item.id, n));
                     names.push((n, Strength::Port, p.name.clone(), si));
                     if global_ports || p.io == coppercraft_model::sch::PortIo::OffSheet {
-                        let g = group(&mut uf, &mut global, (Strength::Port, p.name.clone()));
+                        let g = group(&mut uf, &mut global, (Strength::Port, fold(&p.name)));
                         uf.join(n, g);
                     }
                     let ends = port_ends(p);
@@ -439,11 +443,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
         // A net label and a power port of the same name are one net, as in Altium: on one sheet,
         // or on any sheets when net labels are global.
-        let own_power: HashSet<&str> = sheet.items.iter().filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(p.net.as_str()) } else { None }).collect();
+        let own_power: HashSet<String> = sheet.items.iter().filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(fold(&p.net)) } else { None }).collect();
         let powers = if local_labels { &own_power } else { &every_power };
         for i in &sheet.items {
             if let Kind::NetLabel(l) = &i.kind
-                && powers.contains(l.text.as_str())
+                && powers.contains(&fold(&l.text))
             {
                 let a = group(&mut uf, &mut global, (Strength::Label, label_key(si, &l.text)));
                 let b = group(&mut uf, &mut global, (Strength::Power, power_key(si, &l.text)));
@@ -521,15 +525,17 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     if scope == NetScope::Flat {
         let mut bus_members = HashMap::new();
         for (sheet, name, _, _) in &ports {
-            let Some((prefix, first, last, suffix)) = bus_range(name) else { continue };
+            let name = fold(name);
+            let Some((prefix, first, last, suffix)) = bus_range(&name) else { continue };
             let range = first.min(last)..=first.max(last);
             for item in &project.sheets[*sheet].items {
                 let Kind::NetLabel(label) = &item.kind else { continue };
-                let Some(digits) = label.text.strip_prefix(prefix).and_then(|text| text.strip_suffix(suffix)) else { continue };
+                let text = fold(&label.text);
+                let Some(digits) = text.strip_prefix(prefix).and_then(|text| text.strip_suffix(suffix)) else { continue };
                 let Ok(index) = digits.parse::<i64>() else { continue };
                 if range.contains(&index) && digits == index.to_string() {
                     let local = group(&mut uf, &mut global, (Strength::Label, label_key(*sheet, &label.text)));
-                    let shared = *bus_members.entry((name, index)).or_insert(local);
+                    let shared = *bus_members.entry((name.clone(), index)).or_insert(local);
                     uf.join(local, shared);
                 }
             }
@@ -546,7 +552,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     for (si, child, name, node, on_bus) in &entries {
         let mut found = false;
         for (psi, pname, pnode, port_on_bus) in &ports {
-            if psi != child || pname != name {
+            if psi != child || !same(pname, name) {
                 continue;
             }
             found = true;
@@ -570,7 +576,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     // A Repeat entry gives each channel's port the matching member of the bus it is wired to.
     for (si, child, name, bus, ch) in &fans {
         let (parent, below) = (&project.sheets[*si].name, &project.sheets[*child].name);
-        let mut on_port = ports.iter().filter(|p| p.0 == *child && p.1 == *name).map(|p| p.2).peekable();
+        let mut on_port = ports.iter().filter(|p| p.0 == *child && same(&p.1, name)).map(|p| p.2).peekable();
         if on_port.peek().is_none() {
             warnings.push(format!("sheet entry Repeat({name}) on {parent} has no port {name} on sheet {below}"));
         }
@@ -588,13 +594,21 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     }
 
     // Harnesses: an entry joins the same-named entry on every connector of its signal harness.
-    let mut shared: HashMap<(usize, &str), usize> = HashMap::new();
+    let mut shared: HashMap<(usize, String), (usize, &str)> = HashMap::new();
+    let mut noted: Vec<(String, NetIssue, usize)> = vec![]; // what is said of the net a node is on
     for (si, ii, name, n) in &harness_nodes {
         if let Some(&g) = hz.group_of.get(&(*si, *ii)) {
-            match shared.get(&(g, name.as_str())) {
-                Some(&m) => uf.join(*n, m),
+            match shared.get(&(g, fold(name))) {
+                Some(&(m, first)) => {
+                    uf.join(*n, m);
+                    let said = spelling::said(first, &[name]);
+                    if first != name && !warnings.contains(&said) {
+                        noted.push((said.clone(), NetIssue::Spelling, m));
+                        warnings.push(said);
+                    }
+                }
                 None => {
-                    shared.insert((g, name.as_str()), *n);
+                    shared.insert((g, fold(name)), (*n, name));
                 }
             }
         }
@@ -610,13 +624,15 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let r = uf.find(n);
         groups.entry(r).or_default().0.insert(p);
     }
+    let mut nodes: HashMap<usize, Vec<(usize, &str)>> = HashMap::new(); // the names on each root
     for (n, s, name, si) in &names {
         let r = uf.find(*n);
+        nodes.entry(r).or_default().push((*n, name));
         groups.entry(r).or_default().1.push((*s, name, *si));
     }
     // (name, sheet the name came from, pins)
     let mut nets: Vec<(String, usize, Vec<PinRef>, usize)> = vec![];
-    let (mut named_twice, mut about) = (vec![], HashMap::new());
+    let mut about = HashMap::new();
     for (root, (pins, mut nm)) in groups {
         if pins.is_empty() {
             continue;
@@ -629,10 +645,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             Some(&(_, n, si)) => {
                 // Two different names from labels, power ports or ports are a conflict; a repeated
                 // sheet's port has to join nets of other names.
-                let others: BTreeSet<&str> = nm.iter().filter(|x| x.0 > Strength::Entry && x.1 != n && (x.0 != Strength::Port || suffix_of(x.2).is_empty())).map(|x| x.1).collect();
+                let others: BTreeMap<String, &str> = nm.iter().rev().filter(|x| x.0 > Strength::Entry && !same(x.1, n) && (x.0 != Strength::Port || suffix_of(x.2).is_empty())).map(|x| (fold(x.1), x.1)).collect();
                 let mut unplaced = vec![];
-                for other in others {
-                    let mut of = |name: &str| names.iter().filter(|x| x.2 == name && uf.find(x.0) == root).map(|x| x.0).collect::<Vec<_>>();
+                for other in others.into_values() {
+                    let of = |name: &str| nodes[&root].iter().filter(|x| same(x.1, name)).map(|x| x.0).collect::<Vec<_>>();
                     let Some((t, wire)) = ties.get_or_insert_with(|| ties::Ties::new(&touches, &wire_nodes)).between(&of(n), &of(other)) else {
                         unplaced.push(other);
                         continue;
@@ -642,11 +658,15 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     let said = format!("{what} at {} on {}", at_mm(t.at), project.sheets[t.sheet].name);
                     let items = [t.a, t.b].into_iter().filter_map(|x| Some(item_nodes.iter().chain(&port_nodes).find(|i| i.2 == x)?.1)).collect();
                     places.insert(said.clone(), Place { sheet: t.sheet, at: t.at, items, names: [n, other].map(str::to_string) });
-                    named_twice.push((said.clone(), root));
+                    noted.push((said.clone(), NetIssue::Names, root));
                     warnings.push(said);
                 }
                 if !unplaced.is_empty() {
                     warnings.push(format!("net {n} also named {}", unplaced.join(", ")));
+                }
+                for said in spelling::mixed(&nm) {
+                    noted.push((said.clone(), NetIssue::Spelling, root));
+                    warnings.push(said);
                 }
                 (channels::net_name(n, &suffix), si)
             }
@@ -666,11 +686,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut root_name: HashMap<usize, String> = HashMap::new();
     for (name, sheet, pins, root) in nets {
         let mut unique = name.clone();
-        if seen.contains(&unique) {
+        if seen.contains(&fold(&unique)) {
             let sheet_name = project.sheets.get(sheet).map(|s| s.name.replace(' ', "_")).unwrap_or_default();
             unique = format!("{sheet_name}_{name}");
             let mut k = 2;
-            while seen.contains(&unique) {
+            while seen.contains(&fold(&unique)) {
                 unique = format!("{sheet_name}_{name}_{k}");
                 k += 1;
             }
@@ -680,7 +700,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 about.insert(warnings[warnings.len() - 1].clone(), (NetIssue::Duplicate, unique.clone()));
             }
         }
-        seen.insert(unique.clone());
+        seen.insert(fold(&unique));
         root_name.insert(root, unique.clone());
         out.push(Net { name: unique, pins });
     }
@@ -698,7 +718,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         warnings.push(format!("pin {d}.{p} is on {} nets, {}, but it is one pin and the board gives it only one of them; wire it the same on every unit of {d} (if two different parts are both called {d}, rename one)", nets.len(), nets.into_iter().collect::<Vec<_>>().join(" and ")));
         about.insert(warnings[warnings.len() - 1].clone(), (NetIssue::SplitPin, first));
     }
-    about.extend(named_twice.into_iter().filter_map(|(w, root)| Some((w, (NetIssue::Names, root_name.get(&root)?.clone())))));
+    about.extend(noted.into_iter().filter_map(|(w, issue, n)| Some((w, (issue, root_name.get(&uf.find(n))?.clone())))));
     let entries = entry_nodes.into_iter().map(|(key, n)| {
         let root = uf.find(n);
         (key, (root, root_name.get(&root).cloned()))
@@ -802,7 +822,7 @@ fn fan_bus(sheet: &coppercraft_model::sch::Sheet, at: Point, port: &str) -> Opti
     let mine = flood(&buses, buses.iter().map(reached).collect());
     let ranges: Vec<(&str, Point)> = sheet.items.iter().filter_map(|i| if let Kind::NetLabel(l) = &i.kind { bus_range(&l.text).map(|_| (l.text.as_str(), l.at)) } else { None }).collect();
     let on_mine = |p: Point| buses.iter().zip(&mine).any(|(b, m)| *m && touch(p, b));
-    ranges.iter().find(|r| on_mine(r.1)).or_else(|| ranges.iter().find(|r| bus_range(r.0).is_some_and(|b| b.0 == port && b.3.is_empty()))).map(|r| r.0.to_string())
+    ranges.iter().find(|r| on_mine(r.1)).or_else(|| ranges.iter().find(|r| bus_range(r.0).is_some_and(|b| same(b.0, port) && b.3.is_empty()))).map(|r| r.0.to_string())
 }
 
 /// Whether an end of one line lies on the other.
@@ -1067,6 +1087,65 @@ mod tests {
     fn symbol(sheet: &mut sch::Sheet, child: &str, at: (f64, f64), entries: &[&str]) {
         let entries = entries.iter().enumerate().map(|(i, n)| sch::SheetEntry { name: (*n).into(), side: sch::Side::Left, offset: mil(200.0 * (i as f64 + 1.0)), io: sch::PortIo::Bidirectional, ..Default::default() }).collect();
         push(sheet, Kind::SheetSymbol(sch::SheetSymbol { at: pt(mil(at.0), mil(at.1)), size: pt(mil(1000.0), mil(1000.0)), name: child.into(), file: format!("{child}.SchDoc"), entries, ..Default::default() }));
+    }
+
+    /// Altium's documentation: labels `abc` and `ABC` are one net.
+    #[test]
+    fn names_that_differ_only_in_capital_letters_are_one_net() {
+        let named_by = |scope: &str, kinds: [fn(&mut sch::Sheet, &str, (f64, f64)); 2], sheets: usize| {
+            let mut p = Project::new("t");
+            p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: scope.into() });
+            let mut drawn = vec![named("One"), named("Two")];
+            for (k, (d, name)) in [("R1", "M1_NCS"), ("R2", "M1_nCS")].into_iter().enumerate() {
+                let (s, y) = (&mut drawn[k.min(sheets - 1)], 1000.0 + 1000.0 * k as f64);
+                place(s, "RES-0603", d, (1000.0, y), 0.0); // pin 2 at (1200,y)
+                wire(s, &[(1200.0, y), (1400.0, y)]);
+                kinds[k](s, name, (1400.0, y));
+            }
+            p.sheets = drawn.into_iter().map(Into::into).collect();
+            netlist(&p)
+        };
+        for (scope, kinds, sheets, one) in [
+            ("Global", [label as fn(&mut _, &_, _), label], 1, true),
+            ("Global", [label, label], 2, true),
+            ("Hierarchical", [label, label], 2, false),
+            ("Hierarchical", [label, power], 1, true),
+            ("Hierarchical", [power, power], 2, true),
+            ("StrictHierarchical", [power, power], 2, false),
+            ("Flat", [port, port], 2, true),
+        ] {
+            let n = named_by(scope, kinds, sheets);
+            let said: Vec<_> = n.warnings.iter().filter(|w| w.contains("is also spelled")).collect();
+            assert_eq!(n.net_of("R1", "2") == n.net_of("R2", "2"), one, "{scope} {sheets}: {:?}", n.nets);
+            assert_eq!(said.len(), usize::from(one), "{scope} {sheets}: {:?}", n.warnings);
+            assert!(!n.warnings.iter().any(|w| w.contains("also named") || w.contains(" and ") && w.contains("joins")), "{:?}", n.warnings);
+            if one {
+                assert_eq!(n.about[said[0]].0, NetIssue::Spelling);
+            } else {
+                // Two nets, and names a program that ignores capital letters still tells apart.
+                assert!(!same(n.net_of("R1", "2").unwrap(), n.net_of("R2", "2").unwrap()), "{:?}", n.nets);
+            }
+        }
+    }
+
+    #[test]
+    fn a_sheet_entry_and_a_bus_reach_the_port_whatever_its_capital_letters() {
+        let mut p = two_sheets();
+        let before = netlist(&p);
+        assert_eq!(before.net_of("R1", "2"), before.net_of("R2", "1"));
+        for i in &mut p.sheets[1].items {
+            if let Kind::Port(x) = &mut i.kind {
+                x.name = x.name.to_lowercase();
+            }
+        }
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{:?}", n.warnings);
+        assert!(!n.warnings.iter().any(|w| w.contains("has no port")), "{:?}", n.warnings);
+        assert!(n.warnings.iter().any(|w| w.contains("is also spelled")), "{:?}", n.warnings);
+        // One spelling for a program that tells them apart, and the same nets.
+        let one = netlist(&spelling::one_way(&p));
+        assert_eq!(one.nets.iter().map(|n| &n.pins).collect::<BTreeSet<_>>(), n.nets.iter().map(|n| &n.pins).collect::<BTreeSet<_>>());
+        assert!(one.warnings.is_empty(), "{:?}", one.warnings);
     }
 
     /// R1.2 -> parent wire -> sheet entry SIG -> child port SIG -> wire -> R2.1.

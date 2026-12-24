@@ -44,6 +44,7 @@ pub const KINDS: &[Check] = &[
     check("Nets", "connection_problem", "Nets with possible connection problems", "A port or sheet entry against what shares its net", None, 12, true),
     check("Nets", "unconnected_object", "Unconnected objects in net", "A port or sheet entry wired to nothing", None, 0, true),
     check("Nets", "net_short", "Nets with multiple names", "One net with two names", Some(Warning), 14, true),
+    check("Nets", "net_name_spelling", "Net names that differ only in capital letters", "One net with its name spelled two ways", Some(Warning), 0, true),
     check("Nets", "duplicate_nets", "Duplicate Nets", "Two separate nets with one name", Some(Error), 34, true),
     check("Nets", "pin_on_two_nets", "Pin on two nets", "One pin wired differently on two units of a part", Some(Error), 0, true),
     check("Nets", "hidden_net_added", "Adding hidden net to sheet", "Hidden pins that make a net nothing drawn is on", Some(Warning), 15, true),
