@@ -220,12 +220,20 @@ impl<K, T> Default for Kept<K, T> {
 
 impl<K: PartialEq, T> Kept<K, T> {
     pub fn get(&mut self, key: K, make: impl FnOnce() -> T) -> &T {
-        let old = self.0.take().filter(|(k, _)| *k == key);
-        &self.0.insert(old.unwrap_or_else(|| (key, make()))).1
+        self.get_with(key, |_| make())
     }
 
-    #[cfg(test)]
-    pub fn get_kept(&self) -> Option<&T> {
+    /// [`Kept::get`] for a `make` that reads the key.
+    pub fn get_with(&mut self, key: K, make: impl FnOnce(&K) -> T) -> &T {
+        let old = self.0.take().filter(|(k, _)| *k == key);
+        &self.0.insert(old.unwrap_or_else(|| {
+            let made = make(&key);
+            (key, made)
+        })).1
+    }
+
+    /// What was made last, if anything.
+    pub fn now(&self) -> Option<&T> {
         self.0.as_ref().map(|k| &k.1)
     }
 }

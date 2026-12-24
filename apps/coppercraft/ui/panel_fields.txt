@@ -478,19 +478,19 @@
 [panel.components]
 # Search
 + Search Bar
-- Filter By Category
-- Filter By Parameter
-- Libraries Selector
++ Filter By Category
++ Filter By Parameter
++ Libraries Selector
 # Parts
 - Type Column
 - Part Columns Chooser
-- Place Part Menu
++ Place Part Menu
 # Details
 + Datasheet
 - Models Section
 - Parameters Section
 - Supplier Links
-- Where Used
++ Where Used
 - Revision History
 
 [panel.pcb]

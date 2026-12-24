@@ -401,8 +401,8 @@ id, so the 121 resistors of one size share one footprint line.
 |---|---|---|---|
 {rows}
 `{MANIFEST}` lists the files with their part counts and SHA-256, and the generator that made
-them. Pin a commit of this repository in a project (Components panel, Libraries, Add Library,
-with the folder as the file) and every family's parts show in the Components panel.
+them. Pin a commit of this repository in a project (Design > Add/Remove Library, with
+the folder as the file) and every family's parts show in the Components panel.
 
 ## How it is made
 

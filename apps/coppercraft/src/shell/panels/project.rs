@@ -102,8 +102,8 @@ impl Shell {
 pub(in crate::shell) fn trust_badge(v: Option<&str>) -> (&'static str, egui::Color32, &'static str) {
     match v.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("yes") => ("Verified", solidcraft_theme::Tokens::get().form_success, "Checked against the datasheet or the IPC standard"),
-        Some("reference-checked") => ("Reference-checked", solidcraft_theme::Tokens::get().warning, "Footprint compared with a reference library only, not the datasheet"),
-        _ => ("Unverified", solidcraft_theme::Tokens::get().error, "Not checked against a datasheet: check the footprint before ordering boards"),
+        Some("reference-checked") => ("Reference-checked", crate::shell::panel_rows::warn_ink(&solidcraft_theme::Tokens::get()), "Footprint compared with a reference library only, not the datasheet"),
+        _ => ("Not verified", crate::shell::panel_rows::warn_ink(&solidcraft_theme::Tokens::get()), "Not checked against a datasheet: check the footprint before ordering boards"),
     }
 }
 
@@ -113,7 +113,7 @@ mod tests {
     fn trust_reads_the_verified_parameter() {
         assert_eq!(super::trust_badge(Some("YES")).0, "Verified");
         assert_eq!(super::trust_badge(Some("reference-checked")).0, "Reference-checked");
-        assert_eq!(super::trust_badge(Some("no")).0, "Unverified");
-        assert_eq!(super::trust_badge(None).0, "Unverified");
+        assert_eq!(super::trust_badge(Some("no")).0, "Not verified");
+        assert_eq!(super::trust_badge(None).0, "Not verified");
     }
 }

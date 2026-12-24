@@ -101,7 +101,7 @@ impl Glyph {
         }
     }
 
-    fn paint(self, p: &Painter, r: Rect, stroke: Stroke) {
+    pub fn paint(self, p: &Painter, r: Rect, stroke: Stroke) {
         let s = r.width() / 16.0;
         for line in self.lines() {
             p.add(Shape::line(line.iter().map(|&(x, y)| r.min + vec2(x * s, y * s)).collect(), stroke));
@@ -110,7 +110,7 @@ impl Glyph {
 }
 
 /// Amber that reads as text on the card in both themes.
-fn warn_ink(t: &Tokens) -> Color32 {
+pub fn warn_ink(t: &Tokens) -> Color32 {
     if solidcraft_theme::is_dark() { t.warning } else { t.pref_note }
 }
 

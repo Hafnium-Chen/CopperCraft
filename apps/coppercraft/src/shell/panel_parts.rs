@@ -144,12 +144,26 @@ pub fn chip(ui: &mut Ui, label: &str, count: Option<usize>, tip: &str, on: bool)
 
 /// `count` rows of [`ROW`] height, of which only those in view are drawn: `add` gets the number of
 /// each. It scrolls with the panel around it.
-pub fn list(ui: &mut Ui, count: usize, mut add: impl FnMut(&mut Ui, usize)) {
-    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), count as f32 * ROW), Sense::hover());
-    let row = |y: f32| (((y - all.top()) / ROW).max(0.0) as usize).min(count);
+pub fn list(ui: &mut Ui, count: usize, add: impl FnMut(&mut Ui, usize)) {
+    list_by(ui, count, |i| i as f32 * ROW, add);
+}
+
+/// [`list`] with rows of any height: `top` gives where each one starts, and at `count` where the
+/// last one ends.
+pub fn list_by(ui: &mut Ui, count: usize, top: impl Fn(usize) -> f32, mut add: impl FnMut(&mut Ui, usize)) {
+    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), top(count)), Sense::hover());
+    // How many rows start above `y`.
+    let above = |y: f32| {
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let mid = (low + high) / 2;
+            if top(mid) < y - all.top() { low = mid + 1 } else { high = mid }
+        }
+        low
+    };
     let clip = ui.clip_rect();
-    let seen = row(clip.top())..row(clip.bottom() + ROW);
-    let at = Rect::from_min_max(pos2(all.left(), all.top() + seen.start as f32 * ROW), all.max);
+    let seen = above(clip.top() + 0.5).saturating_sub(1)..above(clip.bottom());
+    let at = Rect::from_min_max(pos2(all.left(), all.top() + top(seen.start)), all.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(Align::Min)));
     child.spacing_mut().item_spacing.y = 0.0;
     seen.for_each(|i| add(&mut child, i));
