@@ -78,25 +78,23 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         let bytes = board_doc(board, &project.models, file, &links, &mut report).map_err(|msg| Error::Read { path: file.clone(), msg })?;
         files.push((file.clone(), bytes));
     }
-    let mut text = String::from("[Design]\r\nVersion=1.0\r\nHierarchyMode=0\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
+    let scope = crate::prj::scope_line(coppercraft_connect::net_scope(project));
+    let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
     for (k, f) in sheet_files.iter().chain(&board_files).enumerate() {
         text.push_str(&format!("\r\n[Document{}]\r\nDocumentPath={f}\r\nAnnotationEnabled=1\r\n", k + 1));
     }
     if !project.variants.is_empty() {
         report.warnings.push(format!("{prj}: the variants ({}) are not written: set them up in Altium under Project > Variants", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
-    // The check levels have sections of their own; only what those cannot hold is a parameter.
+    // The scope has its own line above and the check levels sections of their own; only what those
+    // cannot hold is a parameter.
     text.push_str(&crate::erc_levels::sections(&project.params));
-    let params: Vec<_> = project.params.iter().filter(|p| !crate::erc_levels::fits(p)).collect();
+    let params: Vec<_> = project.params.iter().filter(|p| !crate::erc_levels::fits(p) && !p.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).collect();
     if !params.is_empty() {
         text.push_str("\r\n");
         for (k, p) in params.iter().enumerate() {
             text.push_str(&format!("[Parameter{}]\r\nName={}\r\nValue={}\r\n", k + 1, p.name, p.value));
         }
-    }
-    let scope = coppercraft_connect::net_scope(project);
-    if scope != coppercraft_connect::NetScope::Automatic {
-        report.warnings.push(format!("{prj}: the Net Identifier Scope ({}) is not written as Altium's own setting, so Altium opens the project as Automatic and nets may join or split differently: set it in Altium under Project Options > Options", scope.name()));
     }
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
@@ -265,6 +263,7 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
     let mil = |v: i64| build::mil(nm_to_units(v));
     let mut guids: BTreeMap<coppercraft_model::Id, String> = BTreeMap::new();
     let mut skipped = 0;
+    let (mut unread, mut sized) = (BTreeSet::new(), BTreeSet::new());
     for c in &b.components {
         let Some(ci) = doc.components().iter().position(|r| r.get("SOURCEDESIGNATOR").as_deref() == Some(c.designator.as_str())) else {
             skipped += c.footprint.bodies.len();
@@ -277,25 +276,22 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
                 continue;
             };
             let model = body.model.and_then(|id| models.iter().find(|m| m.id == id && !m.step.is_empty()));
+            if model.is_none() && body.has_model() {
+                unread.insert(c.footprint.name.as_str());
+            }
+            if model.is_some() && body.placement.is_some_and(|p| p.scaled()) {
+                sized.insert(c.footprint.name.as_str());
+            }
+            // Only there to carry a model, which is not in the project.
+            if model.is_none() && body.outline.len() < 3 && body.height == 0 {
+                continue;
+            }
             let guid = model.map(|m| {
                 guids
                     .entry(m.id)
                     .or_insert_with(|| {
-                        let guid = model_guid(&m.step, m.id.0);
-                        let props = PropRecord::from_pairs(&[
-                            ("EMBED", "TRUE"),
-                            ("MODELSOURCE", "Undefined"),
-                            ("ID", guid.as_str()),
-                            ("ROTX", "0.000"),
-                            ("ROTY", "0.000"),
-                            ("ROTZ", "0.000"),
-                            ("DZ", "0"),
-                            ("CHECKSUM", "0"),
-                            ("NAME", m.name.as_str()),
-                        ]);
-                        build::add_model(doc, props, &m.step);
                         *report.added.entry("Models".into()).or_default() += 1;
-                        guid
+                        embed_model(doc, m)
                     })
                     .clone()
             });
@@ -308,7 +304,7 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
                 [(-1, -1), (1, -1), (1, 1), (-1, 1)].iter().map(|&(x, y)| Point { x: at.x + x * 500_000, y: at.y + y * 500_000 }).collect()
             };
             let verts: Vec<OutlineVertex> = outline.iter().map(|&p| pl.apply(p)).map(|p| OutlineVertex { x: u(p.x), y: u(p.y), arc: None }).collect();
-            let mp = body.placement.unwrap_or_default();
+            let mp = if model.is_some() { body.model_place() } else { body.placement.unwrap_or_default() };
             let at = pl.apply(mp.offset);
             let angle = norm(if pl.mirror { pl.rotation + 180.0 - mp.angle } else { pl.rotation + mp.angle });
             let kind = param("MODEL.MODELTYPE").unwrap_or_else(|| (if guid.is_some() { "1" } else { "0" }).into());
@@ -371,6 +367,31 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
     if skipped > 0 {
         report.warnings.push(format!("{file}: {skipped} 3D bodies have no Altium layer or component and are not written"));
     }
+    let names = |s: &BTreeSet<&str>| s.iter().copied().collect::<Vec<_>>().join(", ");
+    if !unread.is_empty() {
+        report.warnings.push(format!("{file}: 3D models of footprint(s) {} are not in the project file and are not written: set the folder their paths name, or attach the STEP files to the parts (part.model.set) and run Update PCB", names(&unread)));
+    }
+    if !sized.is_empty() {
+        report.warnings.push(format!("{file}: 3D models of footprint(s) {} are scaled, which Altium cannot do, and are written at their own size: scale the STEP files themselves", names(&sized)));
+    }
+}
+
+/// Store `m`'s STEP data in the board's Models, and return its GUID.
+fn embed_model(doc: &mut PcbDoc, m: &coppercraft_model::Model) -> String {
+    let guid = model_guid(&m.step, m.id.0);
+    let props = PropRecord::from_pairs(&[
+        ("EMBED", "TRUE"),
+        ("MODELSOURCE", "Undefined"),
+        ("ID", guid.as_str()),
+        ("ROTX", "0.000"),
+        ("ROTY", "0.000"),
+        ("ROTZ", "0.000"),
+        ("DZ", "0"),
+        ("CHECKSUM", "0"),
+        ("NAME", m.name.as_str()),
+    ]);
+    build::add_model(doc, props, &m.step);
+    guid
 }
 
 /// An Altium style GUID for a model, from its STEP data and id.

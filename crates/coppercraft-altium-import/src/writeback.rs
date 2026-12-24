@@ -16,7 +16,8 @@
 //! reference in the file (see `nets`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
-//! In the .PrjPcb: the levels of the electrical checks and the connection matrix (see `erc_levels`).
+//! In the .PrjPcb: the net identifier scope, the levels of the electrical checks and the connection
+//! matrix (see `erc_levels`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
 //!
 //! A project that did not come from Altium is written from scratch by [`export_new`].
@@ -118,7 +119,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = vec![];
     let mut changed_variants = None;
-    // The .PrjPcb with the check levels written into it.
+    // The .PrjPcb with the net identifier scope and the check levels written into it.
     let mut project_file = None;
     let mut outside = Vec::new();
     match ext(source).as_str() {
@@ -126,18 +127,20 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             let text = std::fs::read(source).map_err(io(source))?;
             rel.push(PathBuf::from(file_name(source)));
             let prj = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
-            // Only the check levels are written into the project file, so say when its parameters no longer match.
+            // Only the scope and the check levels are written into the project file, so say when its parameters no longer match.
             let mut was = Project::new("");
-            prj.apply(&mut was);
-            let plain = |p: &Project| p.params.iter().filter(|x| !is_option(&x.name)).cloned().collect::<Vec<_>>();
-            if plain(&was) != plain(project) {
-                changed_params.push(format!("{}: changed project parameters (the Net Identifier Scope is among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
+            let scope = coppercraft_connect::net_scope(project);
+            let scoped = crate::prj::with_scope(&text, scope);
+            crate::prj::Prj::parse(&String::from_utf8_lossy(&scoped)).apply(&mut was);
+            let plain = |p: &Project| p.params.iter().filter(|x| !is_option(&x.name) && !x.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).cloned().collect::<Vec<_>>();
+            if plain(&was) != plain(project) || coppercraft_connect::net_scope(&was) != scope {
+                changed_params.push(format!("{}: changed project parameters are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
             }
             let ours = |p: &Project| p.params.iter().filter(|x| is_option(&x.name) && !erc_levels::fits(x)).cloned().collect::<Vec<_>>();
             if ours(&was) != ours(project) {
                 changed_params.push(format!("{}: levels of checks that only CopperCraft has ({}) are not written to the .PrjPcb, which has no place for them: they stay in the .ccprj", file_name(source), ours(project).iter().map(|x| x.name.trim_start_matches(LEVEL_PREFIX)).collect::<Vec<_>>().join(", ")));
             }
-            let (patched, left) = erc_levels::patch(&text, &project.params);
+            let (patched, left) = erc_levels::patch(&scoped, &project.params);
             if !left.is_empty() {
                 changed_params.push(format!("{}: the .PrjPcb has its own setting for {}, and this project uses the default, so the file keeps what it had: to change it there, set the level you want with sch.erc.set_level or sch.erc.set_matrix and export again", file_name(source), left.join(", ")));
             }
@@ -1044,13 +1047,11 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
                 }
             }
         }
-        if now.name != was.name {
-            if now.name.is_ascii() {
-                rec.set("NAME", &now.name);
-                any = true;
-            } else {
-                warn(report, "has a name with non ASCII letters, which is not written back".into());
-            }
+        // Boards imported before the character codes were read have them as the name.
+        let name = crate::pcb::polygon_name(&now.name);
+        if name != was.name {
+            rec.set("NAME", &crate::pcb::polygon_codes(&name));
+            any = true;
         }
         if now.order != was.order {
             rec.set("POURINDEX", &now.order.to_string());
@@ -2036,7 +2037,7 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: 
         ("SHELVED", tf(shelved).into()),
         ("REMOVEISLANDSBYAREA", "TRUE".into()),
         ("ISLANDAREATHRESHOLD", "2500000000".into()),
-        ("NAME", if p.name.is_ascii() { p.name.clone() } else { format!("Polygon {}", doc.polygons().len()) }),
+        ("NAME", crate::pcb::polygon_codes(&p.name)),
         ("POURINDEX", p.order.to_string()),
     ]
     .into_iter()

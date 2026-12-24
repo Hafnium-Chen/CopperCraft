@@ -287,6 +287,9 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
             check_key(r, &kind, &key)?;
             let text = value_text(&kind, &key, val)?;
             r.set(&key, text);
+            if kind == RuleKind::Clearance && key == "GAP" {
+                r.remove("OBJECTCLEARANCES");
+            }
         }
         Ok(json!({"created": created, "rule": rule_json(&b.rules[i])}))
     });

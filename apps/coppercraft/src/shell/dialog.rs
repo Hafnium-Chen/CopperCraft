@@ -159,6 +159,8 @@ pub enum Size {
     Large,
     /// A page with pictures beside its form, this high: the Footprint Wizard's steps.
     Wide(u16),
+    /// A list beside a page about the chosen row, this high: the stackup picker.
+    Panes(u16),
 }
 
 impl Size {
@@ -169,6 +171,7 @@ impl Size {
             Size::Medium => (640.0, 480.0),
             Size::Large => (1000.0, 680.0),
             Size::Wide(h) => (1180.0, h.into()),
+            Size::Panes(h) => (1280.0, h.into()),
         };
         let r = ctx.content_rect();
         egui::vec2(w.min(r.width() * 0.9), h.min(r.height() * 0.9))
@@ -220,8 +223,21 @@ impl<K, T> Default for Kept<K, T> {
 
 impl<K: PartialEq, T> Kept<K, T> {
     pub fn get(&mut self, key: K, make: impl FnOnce() -> T) -> &T {
+        self.get_with(key, |_| make())
+    }
+
+    /// [`Kept::get`] for a `make` that reads the key.
+    pub fn get_with(&mut self, key: K, make: impl FnOnce(&K) -> T) -> &T {
         let old = self.0.take().filter(|(k, _)| *k == key);
-        &self.0.insert(old.unwrap_or_else(|| (key, make()))).1
+        &self.0.insert(old.unwrap_or_else(|| {
+            let made = make(&key);
+            (key, made)
+        })).1
+    }
+
+    /// What was made last, if anything.
+    pub fn now(&self) -> Option<&T> {
+        self.0.as_ref().map(|k| &k.1)
     }
 }
 
@@ -524,6 +540,15 @@ pub fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response
         ui.add(egui::TextEdit::singleline(text).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
     })
     .inner
+}
+
+/// A one-line filter that says in the empty field what it filters by; true while it is typed in.
+pub fn filter_field(ui: &mut egui::Ui, text: &mut String, width: f32, hint: &str) -> bool {
+    let r = field(ui, text, width);
+    if text.is_empty() {
+        ui.painter().text(r.rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, hint, egui::FontId::proportional(13.0), solidcraft_theme::Tokens::get().text_dim);
+    }
+    r.has_focus() || r.lost_focus()
 }
 
 /// Keep the cursor in a prompt's field while nothing else has it.

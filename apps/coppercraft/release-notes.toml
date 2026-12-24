@@ -20,6 +20,10 @@ title = "A tidier Projects panel"
 about = "Sheets, boards, libraries, variants and outputs are in one tree, with the check result and git state of each file at the right edge."
 
 [[release.item]]
+title = "Find and place parts faster"
+about = "The Components panel lists every part, with its symbol, footprint and value under the list, and says which are not verified. Manufacturer Part Search shows prices and stock, and adds a part to your project."
+
+[[release.item]]
 title = "Panels you can work with"
 about = "The boards on a panel can be selected and moved, they show their parts in 3D, and rounded rails and slots draw correctly in 2D. A new panel is named after its board and the number of copies, such as sensor-node-x12."
 
@@ -61,11 +65,11 @@ about = "Edits no longer repour the board. The status bar says how many pours ar
 
 [[release.item]]
 title = "Pours keep the gap your rules ask for"
-about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Pours can be shelved and brought back as often as you like."
+about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Imported boards with such rules ask for one repour. Pours can be shelved and brought back as often as you like."
 
 [[release.item]]
 title = "Altium keepouts and pair classes"
-about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Differential pair classes come in too, so the rules that name them are checked. Import your Altium projects again to correct boards you already have."
+about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Differential pair classes come in too, so the rules that name them are checked. Impedance rules keep the widths Altium worked out. Import your Altium projects again to correct boards you already have."
 
 [[release.item]]
 title = "Drag your way"

@@ -511,6 +511,8 @@ mod tests {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        // The symbols have no entries, so Automatic would make one net of the two.
+        s.run("sch.set_net_scope", json!({"scope": "Hierarchical"})).unwrap();
         joined(&mut s, 1, 1000, "SIG");
         for y in ["2000mil", "4000mil"] {
             s.run("sch.place.sheet_symbol", json!({"sheet": 1, "at": ["2000mil", y], "child_sheet": "Channel"})).unwrap();

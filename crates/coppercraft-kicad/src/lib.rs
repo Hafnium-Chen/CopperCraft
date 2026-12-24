@@ -9,6 +9,7 @@ pub mod import;
 pub mod sexpr;
 
 mod dru;
+mod exact;
 mod layers;
 pub mod models;
 mod netdiff;
@@ -44,6 +45,8 @@ pub struct Files {
     pub symbol_lib: PathBuf,
     pub footprint_lib: PathBuf,
     pub footprints: Vec<PathBuf>,
+    /// The STEP files of the 3D models in the project.
+    pub models: Vec<PathBuf>,
     pub sym_lib_table: PathBuf,
     pub fp_lib_table: PathBuf,
     /// The `.kicad_dru` custom rules file, when any rule needed one.
@@ -68,6 +71,7 @@ impl Files {
         v.extend(self.schematics.iter().map(PathBuf::as_path));
         v.extend(self.boards.iter().map(PathBuf::as_path));
         v.extend(self.footprints.iter().map(PathBuf::as_path));
+        v.extend(self.models.iter().map(PathBuf::as_path));
         v
     }
 }
@@ -88,7 +92,8 @@ fn fp_key(fp: &Footprint) -> String {
             k
         })
         .collect();
-    format!("{}|{}|{:?}", fp.name, fp.description, items)
+    let models: Vec<_> = fp.bodies.iter().filter(|b| b.has_model()).map(|b| (b.model, &b.file, b.model_place())).collect();
+    format!("{}|{}|{:?}|{:?}", fp.name, fp.description, items, models)
 }
 
 /// The pictures on each sheet, which the schematic export does not write.
@@ -132,6 +137,8 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     let fp_nick = stem.clone();
     let mut files = Files::default();
 
+    let models = models::Written::write(project, dir, &stem).map_err(|e| io(&dir.join(format!("{stem}.3dshapes")), e))?;
+
     // Footprint library: one entry per unique footprint, named after it and made unique.
     let mut fp_names = Unique::default();
     let mut fp_by_key: HashMap<String, String> = HashMap::new();
@@ -148,7 +155,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
             let base = if c.footprint.name.is_empty() { "Footprint" } else { &c.footprint.name };
             let unique = fp_names.take(&sanitize(base));
             let path = pretty.join(format!("{unique}.kicad_mod"));
-            write(&path, &pcb::footprint_file(&lm, &c.footprint, &unique).to_text())?;
+            write(&path, &pcb::footprint_file(&lm, &c.footprint, &unique, &models).to_text())?;
             files.footprints.push(path);
             fp_by_name.entry(c.footprint.name.clone()).or_insert_with(|| unique.clone());
             fp_by_key.insert(key, unique);
@@ -191,6 +198,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     files.warnings = sch::unwritten(&plan, project);
     files.warnings.extend(netdiff::warnings(project));
     files.warnings.extend(pictures_left_out(project));
+    files.warnings.extend(models.missing(project));
 
     // Boards.
     let mut stems = Unique::default();
@@ -204,12 +212,14 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         let lib_name = |c: &coppercraft_model::pcb::Component| {
             fp_by_key.get(&fp_key(&c.footprint)).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
         };
-        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs };
+        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, models: &models };
         let p = dir.join(file);
         write(&p, &pcb::board_file(b, bi, &fpn).to_text())?;
         files.boards.push(p);
         files.warnings.extend(pcb::unwritten(b));
     }
+
+    files.models = models.files;
 
     // Libraries and tables.
     files.symbol_lib = dir.join(format!("{stem}.kicad_sym"));

@@ -172,11 +172,13 @@ fn shapes(project: &Project, v: &Value) -> Vec<(Id, Option<u64>, Shape)> {
     {
         return vec![(sheet.id, Some(item.id.0), Shape::Wire(points.clone(), items.iter().filter_map(end).collect()))];
     }
+    // With several wires no one of them is what joins the names: the spot where they meet is marked.
+    let one_wire = items.iter().filter(|x| matches!(x.1.kind, sch::Kind::Wire { .. })).count() == 1;
     items.iter().map(|x @ (sheet, item, _)| {
         let bounds = view::sheet_item_box(item);
         let shape = match &item.kind {
             sch::Kind::Component(_) if end(x).is_some() => Shape::Ring(end(x).unwrap_or_default()),
-            sch::Kind::Wire { points, .. } if kind == "net_short" => Shape::Wire(points.clone(), vec![points[0], points[points.len() - 1]]),
+            sch::Kind::Wire { points, .. } if kind == "net_short" && one_wire => Shape::Wire(points.clone(), vec![points[0], points[points.len() - 1]]),
             sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => {
                 let on = |p: &Point| points.windows(2).any(|w| distance_to_segment(*p, w[0], w[1]) < 1000.0);
                 Shape::Ring(at.filter(on).unwrap_or(points[0]))

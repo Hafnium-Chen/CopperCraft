@@ -366,8 +366,8 @@ mod tests {
         for out in [false, true] {
             let ctx = fake::context();
             let mut shell = Shell::new(&ctx, None);
-            shell.engine("pcb.outline.rect", json!({"a": [0, 0], "b": ["100mm", "100mm"]})).expect("a board");
-            shell.engine("pcb.place.fill", json!({"layer": "Top Layer", "a": ["2mm", "2mm"], "b": ["98mm", "98mm"]})).expect("a fill");
+            shell.engine("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "100mm"]})).expect("a board");
+            shell.engine("pcb.place.fill", json!({"layer": "Top Layer", "a": ["2mm", "2mm"], "b": ["58mm", "98mm"]})).expect("a fill");
             shell.rebuild_docs();
             shell.active = shell.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
             shell.open_rules_editor(0);
@@ -387,7 +387,7 @@ mod tests {
             }
             assert_eq!(frame(&mut shell, vec![]).1.len(), usize::from(out));
             let free = super::super::docking::uncovered().unwrap();
-            // The window is 800 tall in the middle of 1000: the board shows under it.
+            // The window is 800 tall in the middle of 1000: the (tall, narrow) board shows under it.
             let on = if out { free.center() } else { egui::pos2(free.center().x, 930.0) };
             let (zoom, centre) = (shell.docs[shell.active].zoom, shell.docs[shell.active].centre);
             for events in fake::click(on) {

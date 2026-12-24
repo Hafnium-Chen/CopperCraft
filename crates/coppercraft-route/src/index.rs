@@ -5,7 +5,7 @@ use coppercraft_drc::world::{Shape, World, distance};
 use coppercraft_drc::{Info, ItemRef};
 use coppercraft_geom::{Coord, Point, Rect, pt};
 use coppercraft_model::pcb::{self, Board, NetId};
-use coppercraft_model::rules::{ObjectInfo, ObjectKind, RuleKind, of_kind};
+use coppercraft_model::rules::{Clearances, ObjectInfo, ObjectKind, RuleKind, of_kind};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 use std::cell::RefCell;
@@ -90,8 +90,8 @@ impl Index {
         let trees = (0..n)
             .map(|l| RTree::bulk_load(obs.iter().enumerate().filter(|(_, o)| o.layer.is_none_or(|x| x == l)).map(|(i, o)| GeomWithData::new(Rectangle::from_corners([o.shape.bbox.min.x, o.shape.bbox.min.y], [o.shape.bbox.max.x, o.shape.bbox.max.y]), i)).collect()))
             .collect();
-        let gaps = of_kind(&world.rules, &RuleKind::Clearance).into_iter().chain(of_kind(&world.rules, &RuleKind::BoardOutlineClearance)).filter_map(|r| r.length("GAP")).map(|l| l.0);
-        let max_gap = gaps.max().unwrap_or(0).max(0);
+        let outline = of_kind(&world.rules, &RuleKind::BoardOutlineClearance).into_iter().filter_map(|r| r.length("GAP")).map(|l| l.0);
+        let max_gap = outline.fold(Clearances::of(&world.rules).reach(), i64::max);
         Index { world, obs, trees, max_gap }
     }
 

@@ -810,6 +810,12 @@ impl PartType {
         !matches!(self, PartType::Graphical | PartType::NetTie | PartType::StandardNoBom)
     }
 
+    /// Does Update PCB put a part of this type on the board? Not Graphical and Mechanical ones,
+    /// which Altium too adds to neither side; one already on the board stays there.
+    pub fn on_board(self) -> bool {
+        !matches!(self, PartType::Graphical | PartType::Mechanical)
+    }
+
     /// Does the part join the nets on its pads on purpose? The board check then lets the copper
     /// inside its footprint touch across those nets.
     pub fn is_net_tie(self) -> bool {
@@ -1877,50 +1883,7 @@ pub fn component_labels_in(sheet: &Sheet, c: &Component) -> (LabelPlace, Option<
     LabelRoom::new(sheet).labels(c)
 }
 
-/// Where junction dots go on a sheet without anyone placing them: a point where three or more
-/// connections meet (a wire end on the side of another wire, three wires at a corner, a wire
-/// crossing the end of a pin). Drawn from the geometry, so they appear and vanish as wires are added and
-/// removed. Dots someone placed by hand are separate items.
-pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
-    let mut segs: Vec<(Point, Point)> = vec![];
-    let mut cands: Vec<Point> = vec![];
-    let mut pins: std::collections::HashMap<Point, usize> = Default::default();
-    for item in &sheet.items {
-        match &item.kind {
-            Kind::Wire { points, .. } => {
-                segs.extend(points.windows(2).map(|w| (w[0], w[1])));
-                cands.extend(points.iter().copied());
-            }
-            Kind::Component(c) => {
-                for p in c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part) {
-                    *pins.entry(c.placement.apply(p.hot())).or_default() += 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    cands.extend(pins.keys().copied());
-    cands.sort_by_key(|p| (p.x, p.y));
-    cands.dedup();
-    // Only segments whose box holds a point can end on it or pass through it.
-    let near = coppercraft_geom::RectGrid::from_entries(SHEET_GRID_CELL, segs.iter().enumerate().map(|(i, (a, b))| (i, seg_box(*a, *b))).collect());
-    let mut out = vec![];
-    for q in cands {
-        let mine = || near.candidates_at(q).map(|i| segs[i]);
-        let mut arms = pins.get(&q).copied().unwrap_or(0);
-        for (a, b) in mine() {
-            if a == q || b == q {
-                arms += 1;
-            } else if coppercraft_geom::distance_to_segment(q, a, b) < 1.0 {
-                arms += 2;
-            }
-        }
-        if arms >= 3 {
-            out.push(q);
-        }
-    }
-    out
-}
+pub use crate::contact::junction_points;
 
 /// The designator as drawn: U1 for an ordinary part, U1A and U1B for the units of a multi-unit one.
 pub fn part_designator(c: &Component) -> String {

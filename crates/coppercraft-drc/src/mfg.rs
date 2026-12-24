@@ -57,6 +57,7 @@ fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
 /// Altium checks text by its rectangle too, and the box does not change when upside down text is
 /// turned to read.
 fn text_box(t: &Text, xf: Place) -> Option<Vec<Point>> {
+    let t = &xf.words(t);
     let r: Rect = match &t.font {
         coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a, *b]).collect(),
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
@@ -566,7 +567,7 @@ mod tests {
     fn parts_taller_than_the_height_rule_are_flagged() {
         let mut b = Board::default();
         let mut c = part("C1", pt(0, 0), vec![]);
-        c.footprint.bodies.push(Body { model: None, layer: Layer::Mechanical(13), outline: vec![], standoff: 0, height: mm(12.0), params: vec![], placement: None, origin: None });
+        c.footprint.bodies.push(Body { model: None, layer: Layer::Mechanical(13), outline: vec![], standoff: 0, height: mm(12.0), params: vec![], placement: None, file: String::new(), origin: None });
         b.components.push(c.into());
         assert!(kinds(&b).is_empty(), "no Height rule, no check");
         let mut r = Rule::new(RuleKind::Height, "Tall", 1);

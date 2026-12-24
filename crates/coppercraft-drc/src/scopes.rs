@@ -1,7 +1,7 @@
 //! Rule scopes DRC cannot evaluate.
 
 use super::*;
-use coppercraft_model::rules::Expr;
+use coppercraft_model::rules::{Expr, Func};
 
 impl Ctx<'_> {
     /// One warning for each enabled rule whose scope uses something that cannot be evaluated: an
@@ -10,10 +10,12 @@ impl Ctx<'_> {
     pub(crate) fn unsupported_scopes(&mut self) {
         let classed_pairs = !self.board.pair_classes.is_empty();
         for rule in self.rules.iter().filter(|r| used(r)) {
+            // Mask and paste expansions ask pads that do not know their differential pair.
+            let pairs = !matches!(rule.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion);
             let (a, b) = rule.queries();
             let mut odd = vec![];
             for q in [a, b] {
-                q.expr.each(&mut |e| odd.extend(unsupported(e, classed_pairs)));
+                q.expr.each(&mut |e| odd.extend(unsupported(e, classed_pairs, pairs)));
             }
             odd.sort();
             odd.dedup();
@@ -35,9 +37,15 @@ pub(crate) fn used(r: &Rule) -> bool {
     r.enabled() && (checks(&r.kind()) || matches!(r.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion))
 }
 
-/// What `e` itself asks that DRC cannot answer.
-fn unsupported(e: &Expr, classed_pairs: bool) -> Option<String> {
-    if Info::answers(e, classed_pairs) {
+/// What `e` itself asks that DRC cannot answer. `pairs`: the rule is checked on objects that know
+/// their differential pair.
+fn unsupported(e: &Expr, classed_pairs: bool, pairs: bool) -> Option<String> {
+    let of_pair = match e {
+        Expr::Call(f, _) => matches!(f, Func::InDifferentialPair | Func::InAnyDifferentialPair | Func::InDifferentialPairClass),
+        Expr::Cmp(property, ..) => property.eq_ignore_ascii_case("DifferentialPair"),
+        _ => false,
+    };
+    if Info::answers(e, classed_pairs) && (pairs || !of_pair) {
         return None;
     }
     match e {
@@ -98,7 +106,7 @@ mod tests {
         assert!(warnings(vec![rule("Fine", "InDifferentialPairClass('All Differential Pairs')", "All")]).is_empty());
         // Mask and paste expansion rules are applied when Gerbers are made: theirs count too.
         let mut mask = Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1);
-        mask.set_scope1("IsBGA");
+        mask.set_scope1("IsBGA or InDifferentialPair('USB')");
         assert_eq!(warnings(vec![mask.clone()]).len(), 1);
         // So does a component class the board does not have.
         mask.set_scope1("InComponentClass('Fine')");

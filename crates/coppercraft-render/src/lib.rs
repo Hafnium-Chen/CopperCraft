@@ -242,7 +242,11 @@ impl<'a> View<'a> {
         if self.tint.hollow {
             return;
         }
-        let rgb = self.tint.fill.unwrap_or(rgb);
+        self.fill_plain(rings, self.tint.fill.unwrap_or(rgb), alpha);
+    }
+
+    /// Filled in `rgb` whatever fill the object has, as the outlines of its text are.
+    fn fill_plain(&mut self, rings: &[&[Point]], rgb: u32, alpha: u8) {
         let rs: Vec<Vec<Xy>> = rings.iter().map(|r| r.iter().map(|q| self.xy(*q)).collect()).collect();
         let refs: Vec<&[Xy]> = rs.iter().map(Vec::as_slice).collect();
         self.canvas.fill(&refs, rgb, alpha);
@@ -366,7 +370,7 @@ impl View<'_> {
         for poly in coppercraft_shapes::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor) {
             let mut rings: Vec<&[Point]> = vec![&poly.outline];
             rings.extend(poly.holes.iter().map(Vec::as_slice));
-            self.fill(&rings, rgb, 255);
+            self.fill_plain(&rings, rgb, 255);
         }
     }
 }
@@ -453,25 +457,9 @@ fn layer_rank(l: pcb::Layer) -> i32 {
 }
 
 /// The layers drawn when the caller names none: everything but mask and paste, which would
-/// cover the copper.
+/// cover the copper, and the layers the board itself hides.
 fn shown_by_default(l: pcb::Layer) -> bool {
     !matches!(l, pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste)
-}
-
-/// The same layer on the other side of the board.
-pub fn swap_side(l: pcb::Layer, copper: usize) -> pcb::Layer {
-    use pcb::Layer::*;
-    let last = copper.max(2) as u8 - 1;
-    match l {
-        Copper(n) => Copper(last - n.min(last)),
-        TopOverlay => BottomOverlay,
-        BottomOverlay => TopOverlay,
-        TopPaste => BottomPaste,
-        BottomPaste => TopPaste,
-        TopSolder => BottomSolder,
-        BottomSolder => TopSolder,
-        l => l.paired_mechanical(),
-    }
 }
 
 pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
@@ -487,8 +475,8 @@ pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
 
 /// A footprint's primitives placed in board space (bottom-side parts on the swapped layers).
 pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
-    let pl = c.placement.xf();
-    let side = |l: pcb::Layer| if pl.mirror { swap_side(l, copper) } else { l };
+    let (pl, place) = (c.placement.xf(), coppercraft_shapes::Place::of(c));
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(copper) } else { l };
     let mut out = vec![];
     for i in &c.footprint.items {
         let mut k = i.kind.clone();
@@ -513,7 +501,7 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
                 pad.angle = pl.angle(pad.angle);
             }
             pcb::Kind::Via(v) => *v = pcb::Via { at: pl.apply(v.at), ..if pl.mirror { v.flipped(side) } else { v.clone() } },
-            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..coppercraft_shapes::font::placed_text(t, &pl) },
+            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..place.text(t) },
             pcb::Kind::Region { layer, polygon, .. } => {
                 *layer = side(*layer);
                 polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
@@ -602,7 +590,7 @@ pub fn draw_board(v: &mut View, b: &pcb::Board, layers: Option<&[pcb::Layer]>) {
     }
     let shown = |l: pcb::Layer| match layers {
         Some(ls) => ls.contains(&l) || (l == pcb::Layer::MultiLayer && ls.iter().any(|x| x.is_copper())),
-        None => shown_by_default(l),
+        None => shown_by_default(l) && b.options.as_ref().is_none_or(|o| !o.hidden_layers.contains(&l)),
     };
     let mut order: Vec<pcb::Layer> = prims.iter().map(layer_of).collect();
     order.sort_by_key(|l| layer_rank(*l));
@@ -1601,5 +1589,40 @@ mod overbar_tests {
                 assert!((f64::from(to.0 - from.0) - fault).abs() < 1.0, "{what}: {} for {fault}", to.0 - from.0);
             }
         }
+    }
+
+    /// A part's `.Designator` text draws as its name, and a board opens without the layers it hides (#849).
+    #[test]
+    fn a_board_draws_special_strings_as_values_and_hides_its_hidden_layers() {
+        use coppercraft_model::pcb::*;
+        let text = |words: &str| Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Mechanical(13), at: pt(0, 0), text: words.into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default() }) };
+        let picture = |items: Vec<Item>, hidden: Vec<Layer>| {
+            let mut c = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "R7".into(), placement: Default::default(), footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false };
+            c.footprint.items = items;
+            let corners = [pt(-9_000_000, -9_000_000), pt(9_000_000, -9_000_000), pt(9_000_000, 9_000_000), pt(-9_000_000, 9_000_000)];
+            let outline = (0..4).map(|i| Edge::Line { a: corners[i], b: corners[(i + 1) % 4] }).collect();
+            board_png(&Board { outline, components: vec![c.into()], options: Some(BoardOptions { hidden_layers: hidden, ..Default::default() }), ..Default::default() }, None, 300).unwrap()
+        };
+        assert!(picture(vec![text(".Designator")], vec![]) == picture(vec![text("R7")], vec![]));
+        let (shown, bare) = (picture(vec![text("R7")], vec![]), picture(vec![], vec![]));
+        assert!(shown != bare && picture(vec![text("R7")], vec![Layer::Mechanical(13)]) == bare);
+    }
+
+    /// Glyphs are drawn in the text's colour whatever fill its object has: Altium's texts are not
+    /// solid, and a sheet symbol's names are not its paper (#850).
+    #[test]
+    fn text_outlines_ignore_the_fill_of_their_object() {
+        let picture = |hollow, fill| {
+            let mut pic = Pixmap::new(200, 60).unwrap();
+            let extent = Rect { min: pt(0, 0), max: pt(20_000_000, 6_000_000) };
+            let mut v = View::fit(&mut pic, extent, (0.0, 0.0, 200.0, 60.0), true, false);
+            v.tint = sch::Style { color: Some(0x0000FF), fill, hollow, ..Default::default() };
+            let font = coppercraft_model::pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: true, italic: false };
+            v.text_in(&font, "Title", pt(1_000_000, 1_000_000), 4_000_000, 0.0, (0.0, 0.0), 1.0, 0);
+            pic
+        };
+        let plain = picture(false, None);
+        assert!(plain.pixels().iter().any(|p| p.blue() > 200 && p.red() == 0));
+        assert!(picture(true, None) == plain && picture(false, Some(0xFFFF00)) == plain);
     }
 }

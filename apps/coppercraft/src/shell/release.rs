@@ -62,7 +62,7 @@ impl Shell {
                 r.request_focus();
             }
             ui.add(egui::TextEdit::singleline(&mut st.notes).hint_text("Notes (optional)").desired_width(180.0));
-            let tip = "Check the design is ready, run the output job into Project Outputs/<name>, save those files as a revision and tag it. Commit your work first.";
+            let tip = "Check the design is ready, run the output job into Project Outputs/<name>, save those files as a revision and tag it. Commit your work first; open part edits are saved and included.";
             if ui.add_enabled(!st.name.trim().is_empty(), egui::Button::new("Release")).on_hover_text(tip).clicked() {
                 go = Some((st.name.trim().to_string(), st.notes.trim().to_string()));
             }

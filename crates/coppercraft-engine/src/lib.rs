@@ -14,6 +14,7 @@ pub mod autosave;
 pub mod commands;
 pub mod pcb_snap;
 pub mod sch_snap;
+pub mod stackups;
 #[cfg(test)]
 mod session_tests;
 

@@ -3,6 +3,7 @@
 //! Save / Don't Save / Cancel before closing the window or the project, or opening another,
 //! with unsaved changes.
 
+use super::footprint_tools::save::Then;
 use super::{DocKey, Shell};
 use coppercraft_engine::autosave;
 use egui::ViewportCommand;
@@ -173,12 +174,16 @@ impl Shell {
         self.session.dirty || self.dirty_parts().next().is_some()
     }
 
-    /// Save the parts and the project before the session goes. False leaves it unsaved.
+    /// Save the parts and the project before the session goes. False leaves it unsaved, or
+    /// waiting for the answer to a question about a shared footprint.
     pub(super) fn save_all(&mut self) -> bool {
         if self.session.path.is_none() && !self.save_design(false) {
             return false;
         }
-        let parts = self.dirty_parts().map(str::to_string).collect();
+        let parts: std::collections::BTreeSet<String> = self.dirty_parts().map(str::to_string).collect();
+        if self.fp_ask_first(&parts, if self.rec.closing.is_some() { Then::Close } else { Then::All }) {
+            return false;
+        }
         if let Err(error) = coppercraft_engine::commands::part::save_for_tab_close(&mut self.session, &parts) {
             self.messages.push(error.to_string());
             return false;
@@ -282,7 +287,7 @@ impl Shell {
         if !super::native_menu::close_swallowed() {
             self.hold_close(ctx);
         }
-        if self.job_writing() {
+        if self.job_writing() || self.pn.fp_save.is_some() {
             return;
         }
         let choice = if let Some(after) = &self.rec.closing {
@@ -316,17 +321,7 @@ impl Shell {
                 self.engine("project.recover", json!({"path": path, "discard": discard}));
             }
             Some(Choice::Save) => {
-                match self.rec.closing.clone() {
-                    Some(After::Tabs(docs)) => self.dt_save_before_close(&docs),
-                    _ => {
-                        let seen = self.messages.len();
-                        if !self.save_all() {
-                            self.rec.problem = self.messages.last().filter(|_| self.messages.len() > seen).cloned();
-                            return;
-                        }
-                    }
-                }
-                self.finish_guard_if_ready(ctx);
+                self.guard_save(ctx);
             }
             Some(Choice::DontSave) => {
                 if let Some(after) = self.rec.closing.take() {
@@ -336,12 +331,30 @@ impl Shell {
                     self.carry_out(ctx, after);
                 }
             }
-            Some(Choice::Cancel) => {
-                if matches!(self.rec.closing.take(), Some(After::Create)) {
-                    self.np_reopen();
+            Some(Choice::Cancel) => self.guard_cancel(),
+            None => {}
+        }
+    }
+
+    /// Save, the answer to the unsaved changes question, then go on closing.
+    pub(super) fn guard_save(&mut self, ctx: &egui::Context) {
+        match self.rec.closing.clone() {
+            Some(After::Tabs(docs)) => self.dt_save_before_close(&docs),
+            _ => {
+                let seen = self.messages.len();
+                if !self.save_all() {
+                    self.rec.problem = self.messages.last().filter(|_| self.messages.len() > seen).cloned();
+                    return;
                 }
             }
-            None => {}
+        }
+        self.finish_guard_if_ready(ctx);
+    }
+
+    /// Cancel: what was to close stays open.
+    pub(super) fn guard_cancel(&mut self) {
+        if matches!(self.rec.closing.take(), Some(After::Create)) {
+            self.np_reopen();
         }
     }
 

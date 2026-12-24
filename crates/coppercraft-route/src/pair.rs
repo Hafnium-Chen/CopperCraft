@@ -109,11 +109,13 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
         width = d.layers.iter().find(|(n, _)| n.eq_ignore_ascii_case(&lname)).and_then(|(_, x)| x.preferred.or(x.min)).map(|x| x.0);
         gap = d.gaps.preferred_gap.or(d.gaps.min_gap).map(|x| x.0);
         // A rule that names an impedance profile routes at the width and gap the profile solves
-        // to on this layer; an unknown or unsolvable profile falls back to the rule's own values.
+        // to on this layer. An unknown or unsolvable profile falls back to the rule's own values,
+        // and a rule from Altium keeps the ones Altium solved.
         if let Some(name) = r.get("IMPEDANCEPROFILE") {
             target = board.impedance.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.target);
             if let Some(&layer) = w.layers.get(l)
-                && let Some((pw, pg)) = coppercraft_model::impedance::resolve(&board.stack, &board.impedance, name, layer)
+                && let Some(p) = coppercraft_model::impedance::followed(r, &board.impedance)
+                && let Some((pw, pg)) = coppercraft_model::impedance::resolve(&board.stack, &board.impedance, &p.name, layer)
             {
                 (width, gap, solved) = (Some(pw), pg.or(gap), true);
             }
@@ -284,11 +286,7 @@ fn pad_at(board: &Board, layers: &[Layer], r: &str) -> Result<PadAt, String> {
             _ => None,
         })
         .ok_or_else(|| format!("{des} has no pad {num}"))?;
-    let layer = match pad.layer {
-        Layer::Copper(0) if c.bottom() => layers.last().copied(),
-        Layer::MultiLayer => None,
-        l => Some(l),
-    };
+    let layer = Some(c.board_layer(pad.layer, layers.len())).filter(|l| *l != Layer::MultiLayer);
     Ok(PadAt { at: c.placement.apply(pad.at), layer, net: pad.net.or(item.net), centre: c.placement.at, reach: pad.size.x.max(pad.size.y) as f64 / 2.0 })
 }
 

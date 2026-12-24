@@ -118,10 +118,10 @@ fn indices(v: &View, ranges: &[Range], out: &mut Vec<ErcViolation>) {
     if ranges.is_empty() {
         return;
     }
-    let entry_wires: HashSet<u64> = v.bus_entries.iter().flat_map(|at| v.wires.through(*at)).collect();
+    let entry_wires: HashSet<u64> = v.bus_entries.iter().flat_map(|at| v.wires.joined(*at, None)).collect();
     for item in &v.sheet.items {
         let sch::Kind::NetLabel(l) = &item.kind else { continue };
-        if !v.wires.through(l.at).any(|w| entry_wires.contains(&w)) {
+        if !v.wires.joined(l.at, None).into_iter().any(|w| entry_wires.contains(&w)) {
             continue;
         }
         let fits: Vec<(&Range, i64)> = ranges.iter().filter_map(|r| Some((r, r.index_of(&l.text)?))).collect();
@@ -138,9 +138,9 @@ fn wire_ends(v: &View, ranges: &[Range], out: &mut Vec<ErcViolation>) {
     // The wire from a `Repeat(...)` sheet entry ends on the bus that carries its channels.
     let repeats: HashSet<u64> = v.sheet.items.iter().filter_map(|i| if let sch::Kind::SheetSymbol(ss) = &i.kind { Some(ss) } else { None })
         .flat_map(|ss| ss.entries.iter().filter(|e| coppercraft_connect::channels::repeat_port(&e.name).is_some()).map(move |e| coppercraft_connect::entry_point(ss, e)))
-        .flat_map(|at| v.wires.through(at)).collect();
+        .flat_map(|at| v.wires.joined(at, None)).collect();
     for r in ranges.iter().filter(|r| r.first != r.last && !v.buses.hit(r.spot.at)) {
-        if v.wires.through(r.spot.at).any(|w| !repeats.contains(&w)) {
+        if v.wires.joined(r.spot.at, None).iter().any(|w| !repeats.contains(w)) {
             report(out, "bus_wire_mismatch", r.spot, format!("{} on {} at {} is a bus, but it is on a wire, which carries one net", r.name, v.sheet.name, loc(r.spot.at)), "draw a bus there in place of the wire (sch.place.bus), or give the wire the name of one net (sch.set_property)");
         }
     }

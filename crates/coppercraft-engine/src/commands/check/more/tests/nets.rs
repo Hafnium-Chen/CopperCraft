@@ -260,7 +260,7 @@ fn a_net_with_two_names_is_a_warning_at_its_labels() {
     two_names(&mut s);
     let v = violations(&mut s, "net_short");
     assert_eq!((v.len(), &v[0]["severity"]), (1, &json!("warning")));
-    assert_eq!(v[0]["items"].as_array().unwrap().len(), 2, "both labels: {}", v[0]);
+    assert_eq!(v[0]["items"].as_array().unwrap().len(), 3, "both labels and the wire that joins them: {}", v[0]);
     // A marker anywhere on a wire of the net covers what is about the whole net.
     let p = pin(&s, "1");
     s.run("sch.place.no_erc", json!({"sheet": 0, "at": [p.0 - 2500 * MIL, p.1], "violation": "net_short"})).unwrap();
@@ -471,10 +471,9 @@ fn the_wire_that_joins_two_named_nets_is_named() {
     let one = across(&mut s, 2000);
     let v = short(&mut s);
     assert_eq!(v.items.last().map(|r| r.id), one, "{v:?}");
-    assert!(v.message.contains("joins them") && v.fix.contains("delete that wire"), "{v:?}");
+    assert!(v.message.starts_with("Wire joins DN and DP at (") && v.fix.contains("delete that wire"), "{v:?}");
     // With a second wire across, neither alone joins them, so none is blamed.
     across(&mut s, 2500);
     let v = short(&mut s);
-    assert_eq!(v.items.len(), 2, "{v:?}");
-    assert!(!v.message.contains("joins them"), "{v:?}");
+    assert!(!v.fix.contains("delete that wire"), "{v:?}");
 }

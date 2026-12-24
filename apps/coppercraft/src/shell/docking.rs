@@ -148,6 +148,8 @@ pub(super) struct Docking {
     /// A panel shown without a tool stays.
     restore: Option<(InstanceId, InstanceId)>,
     away: Away,
+    /// Whether Messages was in the bottom dock last frame: Log joins it when it arrives there.
+    messages_low: Option<bool>,
     /// The Altium-style right-click menu on a panel's title bar or tab: where it was opened and for which panel.
     menu: Option<(egui::Pos2, InstanceId)>,
     menu_id: egui::Id,
@@ -215,7 +217,7 @@ fn registry_allowing(panels: &[super::outline::Node], allow: &std::collections::
             allowed_zones,
             default_zone,
             min_size: Size { width: 180.0, height: 120.0 },
-            default_size: Size { width: 280.0, height: 260.0 },
+            default_size: Size { width: SIDE, height: 260.0 },
             // No limit on height: a docked panel fills its column however tall the window is.
             max_size: Size { width: 1600.0, height: MAX_LOGICAL },
             edge_rule: EdgeRule::None,
@@ -263,6 +265,25 @@ fn section(name: &str) -> SectionId {
     SectionId::new(format!("dock.{name}")).expect("section id")
 }
 
+/// How wide a side dock is until the user drags it, and what it was before 0.2.
+const SIDE: f32 = 320.0;
+const OLD_SIDE: f32 = 280.0;
+/// The record of [`SIDE`] in a layout.json: one without it holds the old default.
+const SIDE_KEY: &str = "side_dock";
+
+/// Give the side docks still at the old default width the new one. Widths the user set stay.
+fn widen(layout: &mut Layout) {
+    let new = |w: &mut f32| if *w == OLD_SIDE { *w = SIDE };
+    layout.columns.iter_mut().for_each(|c| new(&mut c.width));
+    let side = |zone| matches!(zone, Zone::Left | Zone::Right);
+    layout.sections.iter_mut().filter(|s| side(s.location.zone())).for_each(|s| new(&mut s.size.width));
+    // What a closed panel opens at again.
+    for m in layout.instances.iter_mut().map(|i| &mut i.memory).filter(|m| side(m.location.zone())) {
+        new(&mut m.size.width);
+        m.column_width.iter_mut().for_each(new);
+    }
+}
+
 /// Where a panel opens for the first time: as a tab of the first section in its default dock,
 /// else a new section there.
 fn first_destination(layout: &Layout, registry: &PanelRegistry, kind: &PanelKind) -> Destination {
@@ -272,7 +293,7 @@ fn first_destination(layout: &Layout, registry: &PanelRegistry, kind: &PanelKind
     }
     // Named after the panel: an emptied dock's section id stays reserved by placement memory.
     let id = section(&format!("{}.{}", zone_name(zone), kind.0.trim_start_matches("view.panel.")));
-    Destination::NewSection { section: id, index: 0, location: SectionLocation::Dock { zone }, size: Size { width: 280.0, height: 260.0 } }
+    Destination::NewSection { section: id, index: 0, location: SectionLocation::Dock { zone }, size: Size { width: SIDE, height: 260.0 } }
 }
 
 fn zone_name(zone: Zone) -> &'static str {
@@ -300,7 +321,7 @@ pub(super) fn default_layout(registry: &PanelRegistry) -> PanelResult<Layout> {
             Destination::JoinTab { section: section(sec), index: usize::MAX }
         } else if let Some(above) = sec.strip_suffix(".below") {
             made.push(sec);
-            Destination::Relative { section: section(above), placement: RelativePlacement::Below, new_section: section(sec), new_column: None, size: Size { width: 280.0, height: 220.0 } }
+            Destination::Relative { section: section(above), placement: RelativePlacement::Below, new_section: section(sec), new_column: None, size: Size { width: SIDE, height: 220.0 } }
         } else {
             made.push(sec);
             let zone = match sec {
@@ -308,7 +329,7 @@ pub(super) fn default_layout(registry: &PanelRegistry) -> PanelResult<Layout> {
                 "bottom" => Zone::Bottom,
                 _ => Zone::Right,
             };
-            let size = if zone == Zone::Bottom { Size { width: 600.0, height: 200.0 } } else { Size { width: 280.0, height: 400.0 } };
+            let size = if zone == Zone::Bottom { Size { width: 600.0, height: 200.0 } } else { Size { width: SIDE, height: 400.0 } };
             Destination::NewSection { section: section(sec), index: 0, location: SectionLocation::Dock { zone }, size }
         };
         mutations.push(Mutation::Open { kind, instance: InstanceId::new(id)?, destination: Some(destination) });
@@ -339,6 +360,7 @@ const AWAY: &str = "opens_with_its_editor";
 fn save_bytes(layout: &Layout, away: &Away, registry: &PanelRegistry) -> PanelResult<Vec<u8>> {
     let mut envelope = LayoutEnvelope::new(layout.clone());
     envelope.retained_data = away.iter().map(|(id, front)| (id.clone(), serde_json::json!({ AWAY: front }))).collect();
+    envelope.retained_data.insert(InstanceId::new(SIDE_KEY)?, serde_json::json!(SIDE));
     encode(&envelope, registry)
 }
 
@@ -346,7 +368,10 @@ fn save_bytes(layout: &Layout, away: &Away, registry: &PanelRegistry) -> PanelRe
 fn load_bytes(bytes: Option<&[u8]>, registry: &PanelRegistry) -> PanelResult<(Layout, Away)> {
     let fallback = default_layout(registry)?;
     let Some(bytes) = bytes else { return Ok((fallback, Away::new())) };
-    let envelope = decode(bytes, registry, &fallback)?.envelope;
+    let mut envelope = decode(bytes, registry, &fallback)?.envelope;
+    if envelope.retained_data.keys().all(|k| k.0 != SIDE_KEY) {
+        widen(&mut envelope.layout);
+    }
     let away = envelope.retained_data.into_iter().filter_map(|(id, v)| Some((id, v.get(AWAY)?.as_bool()?))).collect();
     Ok((envelope.layout, away))
 }
@@ -370,7 +395,7 @@ impl Docking {
         let mut host = WorkspacePanelHost::new(options)?;
         host.set_float_on_empty_drop(true);
         let saved_revision = runtime.layout().inspect().revision;
-        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, nodes: panels.to_vec(), save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None, away, menu: None, menu_id: egui::Id::unique("panel-menu"), held: None, clicked: None, allow: Default::default(), unmaximized: Default::default() })
+        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, nodes: panels.to_vec(), save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None, away, messages_low: None, menu: None, menu_id: egui::Id::unique("panel-menu"), held: None, clicked: None, allow: Default::default(), unmaximized: Default::default() })
     }
 
     fn apply(&mut self, models: &Models, mutations: Vec<Mutation>) -> PanelResult<LayoutReply> {
@@ -428,7 +453,7 @@ impl Docking {
     }
 
     /// The panel at the front of every group.
-    fn fronts_of_all(&self) -> Vec<InstanceId> {
+    pub(super) fn fronts_of_all(&self) -> Vec<InstanceId> {
         self.runtime.layout().layout().sections.iter().filter_map(|s| self.front_of(s.tabs.first()?)).collect()
     }
 
@@ -515,6 +540,26 @@ impl Docking {
         self.apply(models, vec![Mutation::Open { kind, instance: id.clone(), destination }]).map_err(err)?;
         self.apply(models, vec![Mutation::Activate { instance: id }]).map_err(err)?;
         Ok(())
+    }
+
+    /// Messages has just been docked at the bottom: open Log as its second tab, unless it is open.
+    fn pair_log(&mut self, models: &Models) -> PanelResult<()> {
+        let [messages, log] = ["view.panel.messages", "view.panel.log"].map(|p| instance(p).expect("a panel id"));
+        let layout = self.runtime.layout().layout();
+        let open = |id: &InstanceId| layout.instance(id).is_ok_and(|i| i.requested_open);
+        let low = layout.containing(&messages).ok().filter(|s| open(&messages) && s.location == SectionLocation::Dock { zone: Zone::Bottom }).map(|s| (s.id.clone(), s.tabs.len()));
+        let was = self.messages_low.replace(low.is_some());
+        let (Some((section, index)), Some(false)) = (low, was) else { return Ok(()) };
+        if open(&log) {
+            return Ok(());
+        }
+        let join = Destination::JoinTab { section, index };
+        let step = if layout.instance(&log).is_ok() { Mutation::Move { instance: log.clone(), destination: join } } else { Mutation::Open { kind: PanelKind::new("view.panel.log")?, instance: log.clone(), destination: Some(join) } };
+        self.apply(models, vec![step])?;
+        if !self.runtime.layout().layout().instance(&log).is_ok_and(|i| i.requested_open) {
+            self.apply(models, vec![Mutation::Open { kind: PanelKind::new("view.panel.log")?, instance: log, destination: None }])?;
+        }
+        self.apply(models, vec![Mutation::Activate { instance: messages }]).map(|_| ())
     }
 
     /// Queue the pointer events that drag `panel` by its header to `target`.
@@ -751,7 +796,6 @@ impl Shell {
 
     /// The body of one panel.
     pub(super) fn panel_content(&mut self, ui: &mut egui::Ui, id: &str) {
-        self.soon_fields(ui, id, true);
         match id {
             "view.panel.properties" => self.properties(ui),
             "view.panel.messages" => self.messages_panel(ui),
@@ -764,7 +808,7 @@ impl Shell {
                 self.panel_body(ui, other, &label);
             }
         }
-        self.soon_fields(ui, id, false);
+        self.soon_fields(ui, id);
     }
 
     /// Draw the documents over the whole window (`documents`), then the panel cards over them.
@@ -802,6 +846,9 @@ impl Shell {
             }
         }
         if let Err(e) = d.follow_editor(&models) {
+            self.messages.push(format!("panels: {e}"));
+        }
+        if let Err(e) = d.pair_log(&models) {
             self.messages.push(format!("panels: {e}"));
         }
         if idle {
@@ -930,7 +977,7 @@ impl Docking {
         let layout = self.runtime.layout().layout();
         match layout.sections.iter().find(|s| s.location == SectionLocation::Dock { zone } && !s.tabs.contains(panel)) {
             Some(s) => Destination::JoinTab { section: s.id.clone(), index: s.tabs.len() },
-            None => Destination::NewSection { section: section(&format!("{}.{}", zone_name(zone), panel.0.trim_start_matches("view.panel."))), index: 0, location: SectionLocation::Dock { zone }, size: Size { width: 280.0, height: 260.0 } },
+            None => Destination::NewSection { section: section(&format!("{}.{}", zone_name(zone), panel.0.trim_start_matches("view.panel."))), index: 0, location: SectionLocation::Dock { zone }, size: Size { width: SIDE, height: 260.0 } },
         }
     }
 
@@ -1056,7 +1103,7 @@ impl Docking {
 
     fn float_move(&self, panel: &InstanceId, at: egui::Pos2) -> Mutation {
         let id = section(&format!("float.{}", panel.0.trim_start_matches("view.panel.")));
-        Mutation::Move { instance: panel.clone(), destination: Destination::NewSection { section: id, index: 0, location: SectionLocation::Floating { origin: Point { x: at.x, y: at.y } }, size: Size { width: 320.0, height: 360.0 } } }
+        Mutation::Move { instance: panel.clone(), destination: Destination::NewSection { section: id, index: 0, location: SectionLocation::Floating { origin: Point { x: at.x, y: at.y } }, size: Size { width: SIDE, height: 360.0 } } }
     }
 }
 
@@ -1075,30 +1122,37 @@ pub(super) fn uncovered() -> Option<egui::Rect> {
     FREE.get()
 }
 
+/// Where a bar floating over `canvas` goes: the part of it no panel covers, or all of it when
+/// the panels leave next to nothing.
+pub(super) fn bar_area(canvas: egui::Rect) -> egui::Rect {
+    uncovered().map(|f| f.intersect(canvas)).filter(|f| f.width() > 60.0 && f.height() > 60.0).unwrap_or(canvas)
+}
+
 /// Say that `area` is all free, for a window with no panels; returns what was free before.
 pub(super) fn set_uncovered(area: Option<egui::Rect>) -> Option<egui::Rect> {
     FREE.replace(area)
 }
 
-/// The biggest rectangle of `area` left after cutting each panel off at the side that keeps the
-/// most room.
+/// The biggest rectangle of `area` that none of `panels` is in.
 fn free_area(area: egui::Rect, panels: impl Iterator<Item = egui::Rect>) -> egui::Rect {
-    let mut r = area;
-    for p in panels {
-        if !p.intersects(r) {
-            continue;
-        }
-        let cuts = [
-            egui::Rect::from_min_max(egui::pos2(p.max.x, r.min.y), r.max),
-            egui::Rect::from_min_max(r.min, egui::pos2(p.min.x, r.max.y)),
-            egui::Rect::from_min_max(egui::pos2(r.min.x, p.max.y), r.max),
-            egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, p.min.y)),
-        ];
-        if let Some(best) = cuts.into_iter().filter(|c| c.is_positive()).max_by(|a, b| a.area().total_cmp(&b.area())) {
-            r = best;
+    let mut panels: Vec<egui::Rect> = panels.map(|p| p.intersect(area)).filter(|p| p.is_positive()).collect();
+    panels.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let edges = |side: fn(&egui::Rect) -> f32, end: f32| panels.iter().map(side).chain([end]).collect::<Vec<_>>();
+    let (lefts, rights) = (edges(egui::Rect::right, area.left()), edges(egui::Rect::left, area.right()));
+    let mut best = egui::Rect::NOTHING;
+    for (&left, &right) in lefts.iter().flat_map(|l| rights.iter().map(move |r| (l, r))).filter(|(l, r)| l < r) {
+        // Down this strip, the gap above each panel in it and the one under the last.
+        let mut top = area.top();
+        let within = panels.iter().filter(|p| p.left() < right && p.right() > left).map(|p| (p.top(), p.bottom()));
+        for (above, below) in within.chain([(area.bottom(), area.bottom())]) {
+            let gap = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, above));
+            if gap.is_positive() && (!best.is_positive() || gap.area() > best.area()) {
+                best = gap;
+            }
+            top = top.max(below);
         }
     }
-    r
+    if best.is_positive() { best } else { area }
 }
 
 #[cfg(test)]
@@ -1111,6 +1165,10 @@ mod tests {
         let free = super::free_area(area, [r(10.0, 10.0, 200.0, 600.0), r(800.0, 40.0, 990.0, 500.0), r(10.0, 650.0, 990.0, 790.0)].into_iter());
         assert_eq!(free, r(200.0, 0.0, 800.0, 650.0));
         assert_eq!(super::free_area(area, std::iter::empty()), area);
+        // A list along the bottom of a small window leaves the side panels short.
+        let area = r(0.0, 0.0, 1100.0, 590.0);
+        let panels = [r(7.0, 7.0, 327.0, 317.0), r(773.0, 7.0, 1093.0, 160.0), r(773.0, 167.0, 1093.0, 317.0), r(7.0, 324.0, 1093.0, 583.0)];
+        assert_eq!(super::free_area(area, panels.into_iter()), r(327.0, 0.0, 773.0, 324.0));
     }
 
     use super::*;
@@ -1327,6 +1385,88 @@ mod tests {
     }
 
     #[test]
+    fn side_docks_are_320_wide_unless_the_user_set_a_width() {
+        let registry = registry(&panels());
+        let layout = default_layout(&registry).unwrap();
+        assert!(layout.columns.len() == 2 && layout.columns.iter().all(|c| c.width == 320.0), "{:?}", layout.columns);
+        // A layout.json from before 0.2: the left dock as it came, the right one dragged to 410.
+        let mut old = layout;
+        old.columns[0].width = 280.0;
+        old.columns[1].width = 410.0;
+        let encode_old = |l: &Layout| encode(&LayoutEnvelope::new(l.clone()), &registry).unwrap();
+        let widths = |bytes: &[u8]| load_bytes(Some(bytes), &registry).unwrap().0.columns.iter().map(|c| c.width).collect::<Vec<_>>();
+        assert_eq!(widths(&encode_old(&old)), [320.0, 410.0]);
+        // 280 chosen in this version is the user's own.
+        assert_eq!(widths(&save_bytes(&old, &Away::new(), &registry).unwrap()), [280.0, 410.0]);
+    }
+
+    /// Every card on screen, and where the Active Bar is, in a window `size` big.
+    fn cards_and_bar(kind: DocKind, size: egui::Vec2, list: bool) -> (Vec<egui::Rect>, egui::Rect) {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|d| d.kind == kind).unwrap();
+        if list {
+            shell.dock_show(if kind == DocKind::Pcb { "view.panel.pcb_list" } else { "view.panel.sch_list" });
+        }
+        for _ in 0..4 {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked))).textures_delta.clear();
+        }
+        let frame = shell.docking.as_ref().unwrap().host.frame().unwrap();
+        let name = if kind == DocKind::Pcb { "pcb" } else { "schematic" };
+        (frame.layout.sections.iter().map(|s| egui_rect(s.outer)).collect(), ctx.memory(|m| m.area_rect(egui::Id::unique(("active_bar", name)))).unwrap())
+    }
+
+    #[test]
+    fn the_active_bar_never_covers_a_panel() {
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            for width in [900.0, 1000.0, 1100.0, 1300.0, 1600.0] {
+                for list in [false, true] {
+                    let (cards, bar) = cards_and_bar(kind, egui::vec2(width, 700.0), list);
+                    assert_eq!(cards.len(), 3 + usize::from(list));
+                    assert!(cards.iter().all(|c| !c.intersects(bar)), "{width}, list {list}: {bar:?} is over one of {cards:?}");
+                }
+            }
+            // With room for it, one row.
+            assert!(cards_and_bar(kind, egui::vec2(1600.0, 750.0), false).1.height() < 40.0);
+        }
+    }
+
+    #[test]
+    fn unbuilt_items_are_folded_under_coming_soon() {
+        for id in ["navigator", "components", "pcb", "pcb_filter"] {
+            let ctx = egui::Context::default();
+            let mut shell = Shell::new(&ctx, None);
+            shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+            let mut see = |events: Vec<egui::Event>| {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 2400.0)));
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                    ui.set_max_height(1000.0);
+                    shell.panel_content(ui, &format!("view.panel.{id}"));
+                });
+                out.textures_delta.clear();
+                super::super::popout::fake::text(&out.shapes)
+            };
+            see(vec![]);
+            let shut = see(vec![]);
+            let kind = super::super::panel_fields::kind(&format!("panel.{id}")).unwrap();
+            let unbuilt: Vec<&str> = kind.sections.iter().flat_map(|s| &s.1).filter(|f| !f.1).map(|f| f.0.as_str()).collect();
+            let soon = shut.iter().find(|t| t.0 == "Coming soon").unwrap_or_else(|| panic!("{id}: {shut:?}")).clone();
+            assert!(shut.iter().any(|t| t.0 == unbuilt.len().to_string()), "{id} counts them");
+            assert!(shut.iter().all(|t| t.0 != "Soon"), "{id} keeps them folded");
+            let at = soon.1.center();
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            see(vec![egui::Event::PointerMoved(at)]);
+            see(vec![press(true)]);
+            see(vec![press(false)]);
+            let open: Vec<String> = see(vec![]).into_iter().map(|t| t.0).collect();
+            for name in unbuilt {
+                assert!(open.iter().any(|t| t == name), "{id}: {name} is not under Coming soon in {open:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_new_panel_opens_where_its_dock_was_emptied() {
         let registry = registry(&panels());
         let mut service = LayoutService::new(registry.clone(), default_layout(&registry).unwrap(), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 }).unwrap();
@@ -1354,6 +1494,26 @@ mod tests {
 
     fn filled(gaps: &[f32]) -> bool {
         gaps.iter().all(|g| g.abs() < 1.0)
+    }
+
+    #[test]
+    fn log_becomes_the_second_tab_when_messages_is_docked_at_the_bottom() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        gaps_and_height(&mut shell, &ctx, 800.0, "right");
+        let [messages, log] = ["view.panel.messages", "view.panel.log"].map(|p| InstanceId::new(p).unwrap());
+        let open = |s: &Shell| s.docking.as_ref().unwrap().runtime.layout().layout().instance(&log).is_ok_and(|i| i.requested_open);
+        assert!(!open(&shell));
+        let low = Mutation::Move { instance: messages.clone(), destination: Destination::NewSection { section: section("low"), index: 0, location: SectionLocation::Dock { zone: Zone::Bottom }, size: Size { width: 900.0, height: 200.0 } } };
+        shell.docking.as_mut().unwrap().apply(&Models("sch"), vec![low]).unwrap();
+        gaps_and_height(&mut shell, &ctx, 800.0, "right");
+        let layout = shell.docking.as_ref().unwrap().runtime.layout().layout().clone();
+        let tabs = layout.containing(&messages).unwrap();
+        assert!(open(&shell) && tabs.tabs.iter().eq([&messages, &log]) && tabs.active == messages, "{tabs:?}");
+        // Closed again, it stays closed.
+        shell.docking.as_mut().unwrap().apply(&Models("sch"), vec![Mutation::Close { instance: log.clone() }]).unwrap();
+        gaps_and_height(&mut shell, &ctx, 800.0, "right");
+        assert!(!open(&shell));
     }
 
     #[test]

@@ -204,6 +204,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::{DocKind, Shell};
+    const NET_BOX: (&str, usize) = (crate::shell::props::NET_BOX, 0);
     use coppercraft_model::geom::pt;
     use coppercraft_model::pcb;
     use serde_json::json;
@@ -233,27 +234,28 @@ mod tests {
         let edits = s.session.edits;
 
         // The Properties box for the via starts the picker; a click on the track picks GND.
+        s.session.run("edit.select", json!({"items": [{"in": "board", "board": board, "id": via}]})).unwrap();
         let ctx = egui::Context::default();
-        frame(&ctx, |ui| s.board_properties(ui, board, via));
-        super::start("board_prop_net");
+        frame(&ctx, |ui| assert!(s.selection_props(ui)));
+        super::start(NET_BOX);
         assert!(super::active());
         let tol = 100_000;
         assert!(!s.net_pick_click(pt(mm(20), mm(30) + mm(5)), tol), "empty board picks nothing");
         assert!(super::active(), "a miss keeps the picker waiting");
         assert!(s.net_pick_click(pt(mm(20), mm(10)), tol));
         assert!(!super::active());
-        // The box takes the net when it is next drawn and commits it with pcb.set_net.
-        frame(&ctx, |ui| s.board_properties(ui, board, via));
+        // The box takes the net when it is next drawn and commits it.
+        frame(&ctx, |ui| assert!(s.selection_props(ui)));
         assert_eq!(net_of(&s).as_deref(), Some("GND"));
         assert_eq!(s.session.edits, edits + 1, "one command, so one undo step");
         s.session.run("edit.undo", json!({})).unwrap();
         assert_eq!(net_of(&s), None);
 
         // Esc (app.cancel) stops the picker and leaves the selection alone.
-        super::start("board_prop_net");
+        super::start(NET_BOX);
         s.dispatch("app.cancel");
         assert!(!super::active());
-        assert_eq!(super::take("board_prop_net"), None);
+        assert_eq!(super::take(NET_BOX), None);
     }
 
     #[test]

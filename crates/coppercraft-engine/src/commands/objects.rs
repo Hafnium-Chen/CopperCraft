@@ -47,6 +47,8 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         let mut hit = |k: &str| given.iter_mut().filter(|g| g.0 == k).for_each(|g| g.2 = true);
         let mut changed = 0;
         let mut warnings = vec![];
+        // Where each item is, so a large selection does not search the board once an item.
+        let mut at: std::collections::HashMap<usize, std::collections::HashMap<Id, usize>> = Default::default();
         for sel in items {
             if let Sel::Part { board, id, item } = sel {
                 let (c, i) = super::part_item(s, board, id, item)?;
@@ -60,7 +62,8 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                 b.nets.push(pcb::Net { name });
                 pcb::NetId(b.nets.len() as u32 - 1)
             })));
-            let Some(item) = b.items.iter_mut().find(|i| i.id == Id(id)) else {
+            let at = at.entry(board).or_insert_with(|| b.items.iter().enumerate().map(|(k, i)| (i.id, k)).collect());
+            let Some(item) = at.get(&Id(id)).map(|k| &mut b.items[*k]) else {
                 let what = if b.components.iter().any(|c| c.id == Id(id)) { "is a component (use pcb.component.set)" } else { "is not on the board" };
                 return Err(Error::Refused(format!("item {id} {what}")));
             };
@@ -435,7 +438,8 @@ cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-p
         let project = coppercraft_model::panel::flatten_project(&s.project, a.board).map_err(Error::Refused)?;
         let b = project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
         let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), absolute: a.absolute, ..Default::default() };
-        let mut warnings = vec![];
+        // The table can be looked at; its files (export.pick_and_place, reports.export_csv) wait.
+        let mut warnings: Vec<String> = super::needs::ready(s).err().map(|e| e.to_string()).into_iter().collect();
         let (columns, rows) = coppercraft_outjob::pnp_table(&project, b, variant.as_deref(), &set, &mut warnings);
         Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant}))
     });

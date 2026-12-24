@@ -2,7 +2,7 @@
 //! double-click, and the list in Properties. A directive on the edge of a blanket shows the same.
 //! The nets come from the engine, as for `sch.blanket.nets` and Update PCB.
 
-use super::{Shell, view};
+use super::{Shell, prop_rows as rows, view};
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{BlanketPlan as Plan, blanket_at};
 use coppercraft_model::geom::distance_to_segment;
@@ -68,18 +68,20 @@ impl Shell {
     pub(super) fn cover_props(&mut self, ui: &mut Ui, sheet: usize) {
         let Some(cover) = self.covered(sheet) else { return };
         let plan = &cover.plan;
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new("Covers").strong());
-        if plan.nets.is_empty() {
-            ui.weak("Covers no nets");
-            return;
-        }
-        ui.label(format!("Net Class: {}", plan.class.as_deref().unwrap_or("None")));
-        for pair in plan.pairs() {
-            ui.label(format!("Differential Pair: {}", pair.name)).on_hover_text(format!("{} and {}", pair.positive, pair.negative));
-        }
-        ui.weak(format!("{} net{}", plan.nets.len(), if plan.nets.len() == 1 { "" } else { "s" }));
-        let picked = plan.nets.iter().filter(|net| ui.selectable_label(false, net.as_str()).on_hover_text("Zoom to this net").clicked()).last();
+        let mut picked = None;
+        rows::section(ui, |ui| {
+            rows::heading(ui, "Covers");
+            if plan.nets.is_empty() {
+                rows::note(ui, "Covers no nets");
+                return;
+            }
+            rows::row(ui, "Net Class", "", |ui| ui.label(plan.class.as_deref().unwrap_or("None")));
+            for pair in plan.pairs() {
+                rows::row(ui, "Differential Pair", &format!("{} and {}", pair.positive, pair.negative), |ui| ui.label(&pair.name));
+            }
+            rows::note(ui, &format!("{} net{}", plan.nets.len(), if plan.nets.len() == 1 { "" } else { "s" }));
+            picked = plan.nets.iter().filter(|net| ui.selectable_label(false, net.as_str()).on_hover_text("Zoom to this net").clicked()).last();
+        });
         if let Some(net) = picked {
             self.cover_zoom(sheet, net);
         }
@@ -125,7 +127,7 @@ fn drawn_on(sheet: &sch::Sheet, netlist: &coppercraft_connect::Netlist, si: usiz
 /// Fade everything on the sheet but what the blanket covers.
 pub fn dim(p: &egui::Painter, xf: &view::Xf, cache: &view::SheetCache, sheet: &sch::Sheet, cover: Option<&Covered>) {
     if let Some(c) = cover.filter(|c| !c.ids.is_empty()) {
-        view::sheet_mask(p, xf, cache, sheet, &c.ids);
+        view::sheet_mask(p, xf, cache, sheet, &c.ids, 0xC8);
     }
 }
 
@@ -224,7 +226,7 @@ mod tests {
         let (mut s, bl, ..) = board();
         s.tool_click(EDGE_AT, Click::Left, 5 * MIL);
         let said = frame(&mut s, |s, ui| s.cover_props(ui, 0));
-        assert!(said.contains("Net Class: Fast") && said.contains("2 nets") && said.contains("\nA\n") && !said.contains("EDGE"), "{said}");
+        assert!(said.contains("Net Class\n") && said.contains("\nFast\n") && said.contains("2 nets") && said.contains("\nA\n") && !said.contains("EDGE"), "{said}");
         let edits = s.session.edits;
         s.cover_zoom(0, "B");
         let centre = s.docs[s.active].centre;

@@ -77,14 +77,16 @@ const GOLD: Rgb = Rgb(222, 184, 92);
 const LED: Rgb = Rgb(236, 240, 228);
 const BUTTON: Rgb = Rgb(70, 70, 76);
 
-/// The model a component refers to: an embedded one on its footprint's bodies, else a KiCad
-/// stock model for a KiCad-named chip footprint.
-pub fn model_of(c: &Component) -> Option<(ModelRef, Option<&pcb::Body>)> {
-    if let Some(b) = c.footprint.bodies.iter().find(|b| b.model.is_some()) {
-        return Some((ModelRef::Embedded(b.model?), Some(b)));
+/// The models a component shows, each with the body that places it: every one its footprint's
+/// bodies hold, else a KiCad stock model for a KiCad-named chip footprint.
+pub fn models_of(c: &Component) -> Vec<(ModelRef, Option<&pcb::Body>)> {
+    let held = |b: &pcb::Body| b.model.map(ModelRef::Embedded).or_else(|| (!b.file.is_empty()).then(|| ModelRef::Path(b.file.clone())));
+    let own: Vec<_> = c.footprint.bodies.iter().filter_map(|b| held(b).map(|r| (r, Some(b)))).collect();
+    if !own.is_empty() {
+        return own;
     }
     let p = coppercraft_model::param(&c.params, "3D Model").or_else(|| coppercraft_model::param(&c.params, "Model3D")).map(str::to_string);
-    p.or_else(|| coppercraft_kicad::models::model_path(&c.footprint.name)).map(|p| (ModelRef::Path(p), None))
+    p.or_else(|| coppercraft_kicad::models::model_path(&c.footprint.name)).map(|p| (ModelRef::Path(p), None)).into_iter().collect()
 }
 
 /// A package's body height in mm from the component's `Height` parameter, else its footprint
@@ -625,16 +627,15 @@ fn altium_colour(s: &str) -> Option<Rgb> {
     Some(Rgb((v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8))
 }
 
-/// A model's placement in the footprint frame (mm): Altium's model rotation about X, Y and Z,
-/// then the turn on the board, then the offset and height above the layer.
+/// A model's placement in the footprint frame (mm), once it is sized ([`scaled`]): Altium's model
+/// rotation about X, Y and Z, then the turn on the board, then the offset and height above the layer.
 fn model_xf(body: Option<&pcb::Body>) -> impl Fn(Vec3) -> Vec3 + Clone {
-    let pl = body.and_then(|b| b.placement).unwrap_or_default();
     // An explicit placement offsets the STEP origin. The body standoff describes
     // its underside and is the placement fallback for bodies without that transform.
-    let height = body.map_or(0, |b| b.placement.map_or(b.standoff, |placement| placement.dz));
+    let pl = body.map(pcb::Body::model_place).unwrap_or_default();
     let [rx, ry, rz] = pl.rotation.map(f64::to_radians);
     let a = pl.angle.to_radians();
-    let (ox, oy, dz) = (mm(pl.offset.x), mm(pl.offset.y), mm(height));
+    let (ox, oy, dz) = (mm(pl.offset.x), mm(pl.offset.y), mm(pl.dz));
     move |v: Vec3| {
         let (s, c) = rx.sin_cos();
         let v = Vec3::new(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
@@ -646,20 +647,40 @@ fn model_xf(body: Option<&pcb::Body>) -> impl Fn(Vec3) -> Vec3 + Clone {
     }
 }
 
-/// A component's body in board space (mm).
-pub fn body(c: &Component, frame: &Frame, models: &dyn Models) -> Body3d {
-    match placed(c, frame, models) {
-        Some(pl) => {
-            let mut out = Builder::default();
-            out.append(&pl.mesh, |p| pl.xf.p(p), |n| pl.xf.d(n), pl.xf.flips());
-            Body3d { designator: c.designator.clone(), source: Source::Model(pl.model), height: pl.height, bottom: frame.bottom, pieces: vec![(pl.colour, out.mesh)] }
-        }
-        None => generated(c, frame),
+/// A mesh sized along its own axes, so the map that places it stays rigid.
+fn scaled(m: &Mesh, [x, y, z]: [f64; 3]) -> Mesh {
+    use solidcraft_viewport::vec::Vec3Ops;
+    // A normal shrinks where its surface grows; an odd number of mirrored axes turns triangles over.
+    let normal = |n: Vec3| Vec3::new(n.x / x, n.y / y, n.z / z).normalized().unwrap_or(n);
+    let mut out = m.clone();
+    out.positions.iter_mut().for_each(|p| *p = Vec3::new(p.x * x, p.y * y, p.z * z));
+    out.normals.iter_mut().for_each(|n| *n = normal(*n));
+    if x * y * z < 0.0 {
+        out.triangles.iter_mut().for_each(|t| t.swap(1, 2));
     }
+    out
 }
 
-/// A component's model and where it goes: the mesh as read, in the model's own frame, and the
-/// map from there to board space, so parts that share a model share its mesh too.
+/// A component's body in board space (mm): every model it has that can be read, else a body
+/// made from its footprint.
+pub fn body(c: &Component, frame: &Frame, models: &dyn Models) -> Body3d {
+    let placed = placed(c, frame, models);
+    let Some(first) = placed.first() else { return generated(c, frame) };
+    let pieces = placed.iter().map(|pl| {
+        let mut out = Builder::default();
+        out.append(&pl.mesh, |p| pl.xf.p(p), |n| pl.xf.d(n), pl.xf.flips());
+        (pl.colour, out.mesh)
+    }).collect();
+    Body3d { designator: c.designator.clone(), source: Source::Model(first.model.clone()), height: tallest(&placed), bottom: frame.bottom, pieces }
+}
+
+/// How far the models of a part reach above the board, mm.
+pub(crate) fn tallest(placed: &[Placed]) -> f64 {
+    placed.iter().map(|p| p.height).fold(0.0, f64::max)
+}
+
+/// A component's model and where it goes: the mesh as read (sized, if its placement says so), in
+/// the model's own frame, and the map from there to board space, so parts that share a model share its mesh too.
 pub struct Placed {
     pub model: ModelRef,
     pub mesh: Arc<Mesh>,
@@ -669,15 +690,17 @@ pub struct Placed {
     pub height: f64,
 }
 
-/// The component's model placed on the board, if it has one that can be read.
-pub fn placed(c: &Component, frame: &Frame, models: &dyn Models) -> Option<Placed> {
-    let (r, b) = model_of(c)?;
-    let mesh = models.mesh(&r)?;
-    Some(place(c, frame, r, b, mesh))
+/// The component's models placed on the board, those that can be read.
+pub fn placed(c: &Component, frame: &Frame, models: &dyn Models) -> Vec<Placed> {
+    models_of(c).into_iter().filter_map(|(r, b)| models.mesh(&r).map(|mesh| place(c, frame, r, b, mesh))).collect()
 }
 
 pub(crate) fn place(c: &Component, frame: &Frame, r: ModelRef, b: Option<&pcb::Body>, mesh: Arc<Mesh>) -> Placed {
     let mxf = model_xf(b);
+    let mesh = match b.and_then(|b| b.placement).filter(pcb::ModelPlacement::scaled) {
+        Some(pl) => Arc::new(scaled(&mesh, pl.scale)),
+        None => mesh,
+    };
     // Measured over a metre so the nanometre rounding of board points does not show.
     let at = |v: Vec3| frame.p(mxf(v));
     let o = at(Vec3::new(0.0, 0.0, 0.0));
@@ -759,7 +782,7 @@ mod placement_tests {
     fn explicit_step_height_places_the_origin_without_adding_standoff() {
         let mut body = pcb::Body {
             model: None, layer: pcb::Layer::TopOverlay, outline: vec![], height: 5_732_412,
-            standoff: 2_000_000, params: vec![], origin: None,
+            standoff: 2_000_000, params: vec![], file: String::new(), origin: None,
             placement: Some(pcb::ModelPlacement { rotation: [90.0, 0.0, 90.0], dz: 3_000_000, ..Default::default() }),
         };
         let bottom = Vec3::new(0.0, -1.0, 0.0);

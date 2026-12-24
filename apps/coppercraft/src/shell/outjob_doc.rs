@@ -587,7 +587,7 @@ fn variant_combo(ui: &mut Ui, id: String, current: Option<&str>, none: &str, nam
 }
 
 /// A tick or a cross in a circle, `d` across, centred in `r`.
-fn mark(ui: &Ui, r: egui::Rect, ok: bool) {
+pub(super) fn mark(ui: &Ui, r: egui::Rect, ok: bool) {
     let t = solidcraft_theme::Tokens::get();
     let c = if ok { t.form_success } else { t.error };
     let p = ui.painter();
@@ -605,7 +605,7 @@ fn mark(ui: &Ui, r: egui::Rect, ok: bool) {
 }
 
 /// A warning triangle filling `r`.
-fn warn_icon(ui: &Ui, r: egui::Rect) {
+pub(super) fn warn_icon(ui: &Ui, r: egui::Rect) {
     let t = solidcraft_theme::Tokens::get();
     let p = ui.painter();
     let (a, b, c) = (egui::pos2(r.center().x, r.top() + 1.0), egui::pos2(r.right(), r.bottom() - 1.0), egui::pos2(r.left(), r.bottom() - 1.0));
@@ -634,7 +634,7 @@ fn dot(ui: &mut Ui, c: Color32) {
     ui.painter().circle_filled(r.center(), 4.0, c);
 }
 
-fn primary(ui: &mut Ui, text: &str, size: egui::Vec2) -> egui::Response {
+pub(super) fn primary(ui: &mut Ui, text: &str, size: egui::Vec2) -> egui::Response {
     let t = solidcraft_theme::Tokens::get();
     ui.add(egui::Button::new(RichText::new(text).strong().color(t.on_accent)).fill(t.accent).min_size(size))
 }

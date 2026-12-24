@@ -38,7 +38,7 @@ pub fn date_of(secs: i64) -> String {
 }
 
 /// The values a sheet's frame fills its fields from.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Fields(Vec<(String, String)>);
 
 /// A field or parameter name as it is matched: case, spaces, `_` and `-` do not count, and
@@ -151,18 +151,25 @@ impl Fields {
         f.set("Size", &paper_of(sheet.size).map_or_else(|| "Custom".to_string(), |p| if p.name.len() == 1 { format!("ANSI {}", p.name) } else { p.name.to_string() }));
         f.set("Revision", &project.stamp.revision);
         f.set("Date", &project.stamp.date);
+        f.add_params(project, &sheet.params);
+        f
+    }
+
+    /// Fill in the project's parameters and a sheet's own (`own`, which win), and the current
+    /// revision they add up to: a "Revision" parameter, else the newest entry of the "Rev" list,
+    /// else what version control says.
+    pub(super) fn add_params(&mut self, project: &Project, own: &[crate::Param]) {
         let given = |p: &&crate::Param| !p.value.trim().is_empty();
         // A sheet with its own notes or revision history shows those, not a mix with the project's.
-        let own = |list: &str| sheet.params.iter().filter(given).any(|p| key(&p.name) == format!("{list}1"));
-        let hidden: Vec<&str> = ["note", "rev"].into_iter().filter(|l| own(l)).collect();
-        for p in project.params.iter().filter(|p| !hidden.iter().any(|l| in_list(&p.name, l))).chain(&sheet.params).filter(given) {
-            f.set(&p.name, &p.value);
+        let has_list = |list: &str| own.iter().filter(given).any(|p| key(&p.name) == format!("{list}1"));
+        let hidden: Vec<&str> = ["note", "rev"].into_iter().filter(|l| has_list(l)).collect();
+        for p in project.params.iter().filter(|p| !hidden.iter().any(|l| in_list(&p.name, l))).chain(own).filter(given) {
+            self.set(&p.name, &p.value);
         }
-        let by_hand = project.params.iter().chain(&sheet.params).filter(given).any(|p| key(&p.name) == "revision");
-        let newest = f.0.iter().filter_map(|(k, v)| Some((k.strip_prefix("rev")?.parse::<usize>().ok()?, v))).max_by_key(|x| x.0).map(|x| x.1.clone());
-        let current = newest.filter(|_| !by_hand).or_else(|| f.get("Revision").map(str::to_string)).unwrap_or_default();
-        f.set("CurrentRevision", &current);
-        f
+        let by_hand = project.params.iter().chain(own).filter(given).any(|p| key(&p.name) == "revision");
+        let newest = self.0.iter().filter_map(|(k, v)| Some((k.strip_prefix("rev")?.parse::<usize>().ok()?, v))).max_by_key(|x| x.0).map(|x| x.1.clone());
+        let current = newest.filter(|_| !by_hand).or_else(|| self.get("Revision").map(str::to_string)).unwrap_or_default();
+        self.set("CurrentRevision", &current);
     }
 
     pub fn set(&mut self, name: &str, value: &str) {
