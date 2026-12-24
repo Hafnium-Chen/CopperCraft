@@ -258,6 +258,16 @@ pub struct Boot {
     inbox: Inbox,
 }
 
+/// The shell with `open`, or at the Home page (scripted runs get an empty project to draw in).
+fn start(ctx: &egui::Context, open: Option<PathBuf>) -> Shell {
+    let home = open.is_none() && crate::shell::starts_at_home();
+    let mut shell = Shell::new(ctx, open);
+    if home {
+        shell.start_at_home();
+    }
+    shell
+}
+
 impl Boot {
     pub fn new(ctx: &egui::Context, open: Option<PathBuf>, splash: bool, inbox: Inbox) -> Self {
         #[cfg(target_os = "macos")]
@@ -289,7 +299,7 @@ impl Boot {
             boot.art = Some(Art::load(ctx));
             boot.phase = Phase::Splash;
         } else {
-            boot.shell = Some(Shell::new(ctx, boot.open.take()));
+            boot.shell = Some(start(ctx, boot.open.take()));
         }
         boot
     }
@@ -322,10 +332,10 @@ impl Boot {
         if self.shell.is_none() && self.frame >= 3 {
             let what = match &self.open {
                 Some(p) => format!("Opening {}...", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                None => "Preparing a new project...".into(),
+                None => "Starting...".into(),
             };
             let t = Instant::now();
-            self.shell = Some(Shell::new(&ctx, self.open.take()));
+            self.shell = Some(start(&ctx, self.open.take()));
             if timing() {
                 eprintln!("COPPERCRAFT_TIMING: Shell::new {:.1} ms, {:.0} ms after start", t.elapsed().as_secs_f64() * 1e3, self.start.elapsed().as_secs_f64() * 1e3);
             }
@@ -470,10 +480,18 @@ impl eframe::App for Boot {
         }
         if let Some(shell) = &mut self.shell {
             shell.dev_logic(ctx);
+            shell.background(ctx);
         } else if headless() {
             // Still loading: keep a hidden headless window's ui running so the splash finishes.
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn on_exit(&mut self) {
+        if let Some(shell) = &mut self.shell {
+            shell.install_update();
         }
     }
 

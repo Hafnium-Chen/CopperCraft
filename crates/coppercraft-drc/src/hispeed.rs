@@ -5,36 +5,6 @@
 use super::*;
 use crate::routing::layer_key;
 
-/// A differential pair by its two nets.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Pair {
-    pub name: String,
-    pub pos: NetId,
-    pub neg: NetId,
-}
-
-const SUFFIXES: [(&str, &str); 3] = [("+", "-"), ("_P", "_N"), ("P", "N")];
-
-/// The pairs defined in the Differential Pairs Editor (`board.pairs`), then every other pair of
-/// nets named like a differential pair: `D+`/`D-`, `USB_P`/`USB_N`, `DP`/`DN`.
-pub fn diff_pairs(board: &Board) -> Vec<Pair> {
-    let mut out: Vec<Pair> = board.pairs.iter().filter_map(|d| Some(Pair { name: d.name.clone(), pos: board.net(&d.positive)?, neg: board.net(&d.negative)? })).collect();
-    for (i, n) in board.nets.iter().enumerate() {
-        if out.iter().any(|q| q.pos.0 as usize == i || q.neg.0 as usize == i) {
-            continue;
-        }
-        for (p, m) in SUFFIXES {
-            let Some(stem) = n.name.strip_suffix(p).filter(|s| !s.is_empty()) else { continue };
-            if let Some(neg) = board.net(&format!("{stem}{m}")) {
-                let name = stem.trim_end_matches('_');
-                out.push(Pair { name: if name.is_empty() { stem } else { name }.to_string(), pos: NetId(i as u32), neg });
-                break;
-            }
-        }
-    }
-    out
-}
-
 /// The routed nets one MatchedLengths rule holds to the same length.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LengthGroup {
@@ -109,6 +79,9 @@ impl ObjectInfo for InPair<'_> {
     }
     fn layer(&self) -> Option<&str> {
         self.info.layer()
+    }
+    fn diff_pair_classes(&self) -> &[String] {
+        self.info.diff_pair_classes()
     }
     fn diff_pair(&self) -> Option<&str> {
         self.pair
@@ -265,7 +238,7 @@ impl<'a> Ctx<'a> {
 
     fn run_info(&self, board: &Board, r: &Run) -> Info {
         let item = board.items.iter().find(|i| i.id == r.id).expect("run comes from the board");
-        self.info(item, Place::FREE, None)
+        self.info(item, None)
     }
 
     /// Assign layers to the rule that routes them. A rule may cover multiple layers and
@@ -279,8 +252,8 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             let Some(layer) = self.layer_name(run.layer, false) else { continue };
-            let positive = world::free_copper_info(board, ObjectKind::Track, Some(p.pos), layer.clone(), None);
-            let negative = world::free_copper_info(board, ObjectKind::Track, Some(p.neg), layer, None);
+            let positive = Info { layer: Some(layer.clone()), ..Info::new(ObjectKind::Track).on(board, &self.nets, Some(p.pos)) };
+            let negative = Info { layer: Some(layer), ..Info::new(ObjectKind::Track).on(board, &self.nets, Some(p.neg)) };
             let Some(rule) = applicable(self.rules, &RuleKind::DiffPairsRouting, &InPair { info: &positive, pair: Some(&p.name) }, None) else { continue };
             let clearance = world::copper_clearance(self.rules, &positive, &negative);
             if let Some((_, layers)) = groups.iter_mut().find(|(r, _)| std::ptr::eq(*r, rule)) {
@@ -299,9 +272,8 @@ impl<'a> Ctx<'a> {
         let tag = label(rule, "");
         let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
         // A rule that names an impedance profile asks for the width and gap that profile solves
-        // to on each layer (Altium's impedance-driven rule), not its own numbers.
-        let solutions: Vec<_> = rule.get("IMPEDANCEPROFILE")
-            .and_then(|name| board.impedance.iter().find(|profile| profile.name.eq_ignore_ascii_case(name)))
+        // to on each layer, not its own numbers, unless Altium solved those from the profile.
+        let solutions: Vec<_> = coppercraft_model::impedance::followed(rule, &board.impedance)
             .map(|profile| coppercraft_model::impedance::solve(&board.stack, profile).into_iter().flatten().collect())
             .unwrap_or_default();
         let profile = |layer: Layer| solutions.iter().find(|solution| solution.layer == layer);
@@ -545,6 +517,16 @@ mod tests {
         let pcb::Kind::Track { width, .. } = &mut wide.items[0].kind else { unreachable!() };
         *width = mm(0.5);
         assert!(check(&wide).iter().any(|v| v.kind == Kind::DiffPair && v.message.contains("impedance profile 90R")), "{:?}", check(&wide));
+        // A rule from Altium keeps the numbers Altium solved, until the profile's target changes.
+        let mut altiums = wide.clone();
+        altiums.items.truncate(1);
+        for (k, v) in [("IMPEDANCEPROFILEDRIVEN", "TRUE"), ("IMPEDANCEPROFILEID", "{BDEF7C71-D2E7-4D47-A912-49F6A8C457FD}"), ("IMPEDANCEPROFILEVALUE", "90.000000")] {
+            altiums.rules[0].set(k, v);
+        }
+        let named = |b: &Board| check(b).iter().any(|v| v.message.contains("impedance profile 90R"));
+        assert!(!named(&altiums), "{:?}", check(&altiums));
+        altiums.impedance[0].target = 85.0;
+        assert!(named(&altiums), "{:?}", check(&altiums));
         // 0.15 mm apart passes the rule's 0.1 mm but not the profile's 0.2 mm.
         let mut close = b.clone();
         let pcb::Kind::Track { a, b: e, .. } = &mut close.items[1].kind else { unreachable!() };

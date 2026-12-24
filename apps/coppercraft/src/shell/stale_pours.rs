@@ -1,0 +1,145 @@
+//! "Pours out of date: N" in the status bar. No edit refills a pour here, so the window says how
+//! many wait for it, and a click repours those.
+
+use super::Shell;
+use super::jobs::Job;
+use coppercraft_model::{Shared, pcb};
+use egui::{Color32, RichText};
+
+/// The boards last counted and being counted. Comparing a pour with the copper around it takes a
+/// while on a big board, so it is done on a thread of its own, once for each change to the board
+/// and one at a time; the last count stands until the next is ready.
+#[derive(Default)]
+pub(super) struct StalePours {
+    counted: Option<(Shared<pcb::Board>, usize)>,
+    job: Option<(Shared<pcb::Board>, Job<usize>)>,
+}
+
+impl StalePours {
+    /// How many pours of `b` are out of date, as far as is known now. Never waits.
+    fn count(&mut self, b: &Shared<pcb::Board>, ctx: &egui::Context) -> usize {
+        if let Some(done) = self.job.as_mut().and_then(|j| j.1.poll_done()) {
+            // A count that failed is not tried again on the same board.
+            self.counted = self.job.take().map(|(board, _)| (board, done.unwrap_or(0)));
+        }
+        if self.job.is_none() && self.counted.as_ref().is_none_or(|c| !Shared::same(&c.0, b)) {
+            let board = b.clone();
+            self.job = Some((b.clone(), Job::start("Checking pours", ctx, move |_| coppercraft_pour::stale(&board).len())));
+        }
+        self.counted.as_ref().filter(|c| c.0.id == b.id).map_or(0, |c| c.1)
+    }
+}
+
+impl Shell {
+    pub(super) fn stale_pours_label(&mut self, ui: &mut egui::Ui) {
+        let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return };
+        let n = self.stale_pours.count(b, ui.ctx());
+        if n == 0 {
+            return;
+        }
+        ui.separator();
+        let text = RichText::new(format!("Pours out of date: {n}")).monospace().color(Color32::from_rgb(0xF0, 0xB0, 0x40));
+        let label = ui.add(egui::Label::new(text).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if label.on_hover_text("The copper around these pours has changed since they were filled. Click to repour them (Tools > Polygon Pours > Repour Modified).").clicked() {
+            self.dispatch("pcb.tools.polygon_pours.repour_modified");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::popout::fake;
+    use super::super::{DocKind, Shell};
+    use coppercraft_engine::Sel;
+    use coppercraft_model::{geom::Polygon, pcb};
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    /// A board with a poured ground pour and a VCC track through it, and the track's id.
+    fn board(ctx: &egui::Context) -> (Shell, u64) {
+        let mut s = Shell::new(ctx, None);
+        let mut run = |id: &str, v| s.session.run(id, v).unwrap();
+        run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]}));
+        for (x, net) in [("5mm", "GND"), ("20mm", "VCC")] {
+            run("pcb.place.via", json!({"board": 0, "at": [x, "5mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": net}));
+        }
+        let id = run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["20mm", "5mm"], ["20mm", "20mm"]], "width": "0.25mm", "net": "VCC"}))["ids"][0].as_u64().unwrap();
+        run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": "GND", "points": [["1mm", "1mm"], ["39mm", "1mm"], ["39mm", "29mm"], ["1mm", "29mm"]]}));
+        s.rebuild_docs();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        (s, id)
+    }
+
+    fn fill(s: &Shell) -> Vec<Polygon> {
+        s.session.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Pour(p) = &i.kind { Some(p.fill.to_vec()) } else { None }).flatten().collect()
+    }
+
+    /// The status bar's text with `events`, once the count is of the board as it is.
+    fn bar(ctx: &egui::Context, s: &mut Shell, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        let start = Instant::now();
+        let mut events = Some(events);
+        loop {
+            let busy = s.job_running();
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 40.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events: events.take().unwrap_or_default(), ..Default::default() }, |ui| {
+                s.status_bar(ui);
+                s.jobs_frame(ui.ctx());
+            });
+            out.textures_delta.clear();
+            if s.stale_pours.job.is_none() && !busy && !s.job_running() {
+                return out.shapes.iter().filter_map(|x| if let egui::Shape::Text(t) = &x.shape { Some((t.galley.job.text.clone(), t.visual_bounding_rect())) } else { None }).collect();
+            }
+            assert!(start.elapsed().as_secs() < 60, "the pours were never counted");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn an_edit_leaves_the_fill_and_the_status_bar_counts_it_until_it_is_repoured() {
+        let ctx = egui::Context::default();
+        let (mut s, track) = board(&ctx);
+        s.jobs.wait_not_at_all();
+        let shown = |bar: &[(String, egui::Rect)]| bar.iter().find(|t| t.0.starts_with("Pours")).cloned();
+        assert_eq!(shown(&bar(&ctx, &mut s, vec![])), None, "nothing is said when every pour is current");
+        let poured = fill(&s);
+        s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: track }]})).unwrap();
+        s.dispatch("edit.delete");
+        let (text, at) = shown(&bar(&ctx, &mut s, vec![])).expect("the count shows");
+        assert!(!s.session.project.boards[0].items.iter().any(|i| i.id.0 == track));
+        assert_eq!((text.as_str(), fill(&s) == poured), ("Pours out of date: 1", true));
+        s.dispatch("edit.undo");
+        assert_eq!((shown(&bar(&ctx, &mut s, vec![])), fill(&s) == poured), (None, true), "undo of an edit leaves the fill, which fits again");
+        s.dispatch("edit.redo");
+        assert!(shown(&bar(&ctx, &mut s, vec![])).is_some());
+        for events in fake::click(at.center()) {
+            bar(&ctx, &mut s, events);
+        }
+        assert_eq!(shown(&bar(&ctx, &mut s, vec![])), None);
+        assert!(fill(&s) != poured, "a click repours it");
+    }
+
+    #[test]
+    fn repour_selected_leaves_the_other_pours() {
+        let ctx = egui::Context::default();
+        let (mut s, track) = board(&ctx);
+        let bottom = s.session.run("pcb.pour.add", json!({"board": 0, "layer": 1, "net": "GND", "points": [["1mm", "1mm"], ["39mm", "1mm"], ["39mm", "29mm"], ["1mm", "29mm"]]})).unwrap()["id"].as_u64().unwrap();
+        let repour = |s: &mut Shell| {
+            s.dispatch("pcb.tools.polygon_pours.repour_selected");
+            bar(&ctx, s, vec![]);
+        };
+        for id in [track, s.session.project.boards[0].items.iter().find(|i| matches!(i.kind, pcb::Kind::Via(_)) && i.net == Some(pcb::NetId(1))).unwrap().id.0] {
+            s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id }]})).unwrap();
+            s.session.run("edit.delete", json!({})).unwrap();
+        }
+        let old = coppercraft_pour::stale(&s.session.project.boards[0]);
+        assert_eq!(old.len(), 2);
+        s.session.run("edit.select", json!({"items": []})).unwrap();
+        repour(&mut s);
+        assert_eq!(coppercraft_pour::stale(&s.session.project.boards[0]), old, "nothing is selected");
+        assert!(s.messages.last().unwrap().contains("select a polygon pour"), "{:?}", s.messages.last());
+        s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: bottom }]})).unwrap();
+        repour(&mut s);
+        let left: Vec<u64> = coppercraft_pour::stale(&s.session.project.boards[0]).iter().map(|i| i.0).collect();
+        assert_eq!(left, old.iter().map(|i| i.0).filter(|i| *i != bottom).collect::<Vec<_>>());
+    }
+}

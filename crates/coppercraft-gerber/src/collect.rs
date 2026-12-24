@@ -74,10 +74,10 @@ struct Ctx<'a> {
     bare: &'a [Layer],
 }
 
-/// The copper positions (0 is the top) a via is drilled between, when it does not go right
-/// through: a blind or buried via.
+/// The copper positions (0 is the top) a via, as placed on the board, is drilled between when it
+/// does not go right through: a blind or buried via.
 pub fn via_span(board: &Board, v: &Via) -> Option<(u8, u8)> {
-    Copper::of(board).blind(v)
+    Copper::of(board).blind(v, Place::FREE)
 }
 
 /// Refuse a via, free or in a footprint, that starts or ends on a layer the stack does not have:
@@ -90,7 +90,7 @@ pub fn check_vias(board: &Board) -> Result<(), String> {
     };
     let mut bad = vec![];
     let mut note = |v: &Via, at: Point, owner: &str| {
-        if copper.via(v).is_none() {
+        if copper.via(v, Place::FREE).is_none() {
             bad.push(format!("the via at ({:.3}, {:.3}) mm{owner} from {} to {}", at.x as f64 / 1e6, at.y as f64 / 1e6, name(v.from), name(v.to)));
         }
     };
@@ -120,19 +120,19 @@ pub fn check_vias(board: &Board) -> Result<(), String> {
 pub fn blind_warning(board: &Board) -> Option<String> {
     let copper = Copper::of(board);
     let (mut n, mut pairs, mut parts) = (0, std::collections::BTreeSet::new(), Vec::<&str>::new());
-    let mut note = |k: &Kind| {
+    let mut note = |k: &Kind, place: Place| {
         let Kind::Via(v) = k else { return false };
-        let Some(s) = copper.blind(v) else { return false };
+        let Some(s) = copper.blind(v, place) else { return false };
         n += 1;
         pairs.insert(s);
         true
     };
     for it in &board.items {
-        note(&it.kind);
+        note(&it.kind, Place::FREE);
     }
     for c in &board.components {
         // Every one is counted, so no `any`, which stops at the first.
-        if c.footprint.items.iter().filter(|it| note(&it.kind)).count() > 0 {
+        if c.footprint.items.iter().filter(|it| note(&it.kind, Place::of(c))).count() > 0 {
             parts.push(&c.designator);
         }
     }
@@ -143,7 +143,17 @@ pub fn blind_warning(board: &Board) -> Option<String> {
     let more = if parts.len() > 10 { format!(" and {} more", parts.len() - 10) } else { String::new() };
     parts.truncate(10);
     let held = if parts.is_empty() { String::new() } else { format!(", some in the footprints of {}{more}", parts.join(", ")) };
-    Some(format!("blind or buried vias: {n} ({pairs}){held}. They are drilled from their own files: check they are meant to be blind and that the fab offers them"))
+    // Such a board has them with the board's layers, not the footprint's.
+    let old = (1..VIA_REV).contains(&board.imported) && board.components.iter().any(|c| c.bottom() && c.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Via(v) if copper.blind(v, Place::of(c)).is_some())));
+    let old = if old { ". This board was imported from Altium by an older CopperCraft, which read those in bottom-side parts from the wrong side: import it again before making fab files" } else { "" };
+    Some(format!("blind or buried vias: {n} ({pairs}){held}. They are drilled from their own files: check they are meant to be blind and that the fab offers them{old}"))
+}
+
+/// What to know before sending `board`'s files to a fab: its blind and buried vias, and keepouts
+/// an older import may have left as copper.
+pub fn fab_warnings(board: &Board) -> Vec<String> {
+    let keepouts = (1..KEEPOUT_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which read keepouts on copper layers as copper, so these files may have copper where the design keeps it out: import it again before making fab files".to_string());
+    blind_warning(board).into_iter().chain(keepouts).collect()
 }
 
 pub fn collect(board: &Board, opts: &Options) -> Collected {
@@ -362,7 +372,7 @@ impl Ctx<'_> {
     }
 
     fn via(&mut self, v: &Via, xf: Place) {
-        let Some((a, b)) = self.copper.via(v) else { return };
+        let Some((a, b)) = self.copper.via(v, xf) else { return };
         for p in a..=b {
             if self.unused(p) {
                 continue;

@@ -160,6 +160,14 @@ pub struct DiffPair {
     pub negative: String,
 }
 
+/// A differential pair class: pairs by name, for rule scopes such as
+/// `InDifferentialPairClass('USB')`. Read from an Altium board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PairClass {
+    pub name: String,
+    pub pairs: Vec<String>,
+}
+
 /// PCB constraints added by the previous schematic update. Existing PCB entries stay
 /// PCB-owned even when a schematic directive also requests them.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -300,6 +308,14 @@ pub struct Via {
     pub hole: Coord,
     pub from: Layer,
     pub to: Layer,
+}
+
+impl Via {
+    /// The via seen from the other side of the board, `side` giving each layer's opposite: the ends
+    /// swap too, so `from` stays above `to`.
+    pub fn flipped(&self, side: impl Fn(Layer) -> Layer) -> Via {
+        Via { from: side(self.to), to: side(self.from), ..self.clone() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,6 +606,8 @@ pub struct Board {
     /// Pairs defined in the Differential Pairs Editor; nets named like a pair (_P/_N) count too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<DiffPair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pair_classes: Vec<PairClass>,
     #[serde(default, skip_serializing_if = "SchematicConstraints::is_empty")]
     pub schematic_constraints: SchematicConstraints,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -628,6 +646,14 @@ pub struct Board {
     #[serde(default, skip_serializing_if = "crate::file::is_zero")]
     pub imported: u32,
 }
+
+/// The [`Board::imported`] revision from which a via in a bottom-side part has its footprint's
+/// layers, like the part's other copper. Before, it had the board's.
+pub const VIA_REV: u32 = 7;
+
+/// The [`Board::imported`] revision from which keepouts on copper layers are read as keepouts.
+/// Before, they were copper.
+pub const KEEPOUT_REV: u32 = 8;
 
 /// A table on a fab drawing layer that fills itself from the board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

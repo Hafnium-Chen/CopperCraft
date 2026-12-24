@@ -2,6 +2,7 @@
 //! Save As (the project with its libraries and job files, `project.save_as`), Recent Projects,
 //! Close (asking about unsaved changes first, see `recovery`), and the Undo History window (`edit.history`, `edit.undo`).
 
+use super::dialog::{Part, Popup, Size, button};
 use super::recovery::After;
 use super::{Shell, outline};
 use serde_json::json;
@@ -102,6 +103,11 @@ impl Shell {
         };
         let Some(path) = path else { return false };
         let picked = self.session.path.as_ref() != Some(&path);
+        let changed = if picked { vec![] } else { self.session.changed_on_disk() };
+        if !changed.is_empty() {
+            self.ask_changed_on_disk(&path, &changed);
+            return false;
+        }
         if self.engine("project.save", json!({"path": path, "overwrite": picked && confirmed(&path)})).is_none() {
             return false;
         }
@@ -221,31 +227,37 @@ impl Shell {
             let (u, r) = self.session.history();
             (u.into_iter().map(String::from).collect(), r.into_iter().map(String::from).collect())
         };
-        let mut open = true;
+        let mut close = false;
         let mut go: Option<(&str, usize)> = None;
-        super::dialog::window(ctx, "Undo History", super::dialog::Size::Medium).open(&mut open).with(|w| w.frame(egui::Frame::window(&ctx.global_style()).fill(ctx.global_style().visuals.panel_fill))).show(ctx, |ui| {
-            ui.weak("Click a step to go back to just after it. Ctrl+Z undoes one, Ctrl+Y redoes one.");
-            ui.separator();
-            egui::ScrollArea::vertical().max_height((ui.available_height() - 40.0).max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
-                if ui.selectable_label(undo.is_empty(), "Opened").on_hover_text("Undo everything").clicked() && !undo.is_empty() {
-                    go = Some(("edit.undo", undo.len()));
-                }
-                for (i, title) in undo.iter().enumerate() {
-                    let current = i + 1 == undo.len();
-                    let r = ui.selectable_label(current, format!("{}. {title}", i + 1));
-                    if r.clicked() && !current {
-                        go = Some(("edit.undo", undo.len() - 1 - i));
+        let shown = Popup { id: "undo_history", title: "Undo History", subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.weak("Click a step to go back to just after it. Ctrl+Z undoes one, Ctrl+Y redoes one.");
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+                    if ui.selectable_label(undo.is_empty(), "Opened").on_hover_text("Undo everything").clicked() && !undo.is_empty() {
+                        go = Some(("edit.undo", undo.len()));
                     }
-                }
-                for (j, title) in redo.iter().enumerate() {
-                    let text = egui::RichText::new(format!("{}. {title}", undo.len() + j + 1)).weak().italics();
-                    if ui.selectable_label(false, text).on_hover_text("Undone; click to redo up to here").clicked() {
-                        go = Some(("edit.redo", j + 1));
+                    for (i, title) in undo.iter().enumerate() {
+                        let current = i + 1 == undo.len();
+                        let r = ui.selectable_label(current, format!("{}. {title}", i + 1));
+                        if r.clicked() && !current {
+                            go = Some(("edit.undo", undo.len() - 1 - i));
+                        }
                     }
-                }
-            });
+                    for (j, title) in redo.iter().enumerate() {
+                        let text = egui::RichText::new(format!("{}. {title}", undo.len() + j + 1)).weak().italics();
+                        if ui.selectable_label(false, text).on_hover_text("Undone; click to redo up to here").clicked() {
+                            go = Some(("edit.redo", j + 1));
+                        }
+                    }
+                });
+            }
+            Part::Buttons => {
+                close = button(ui, "Close").clicked();
+            }
+            Part::Status => {}
         });
-        self.fm.history = open;
+        self.fm.history = !shown.close && !close;
         if let Some((id, steps)) = go {
             self.engine(id, json!({"steps": steps}));
         }

@@ -98,6 +98,28 @@ impl Shell {
         matches!(self.tool, Tool::Route { .. }).then(|| MODES[self.opts.route_mode as usize].2)
     }
 
+    /// The copper layer a new track starts on: the current one. An internal plane is negative and
+    /// cannot be routed on, so there it is the nearest signal layer (the upper of two as near),
+    /// which becomes the current layer, and a message says so.
+    fn route_start_layer(&mut self, board: usize) -> u8 {
+        let now = &self.layers[self.active_layer];
+        let plane = match now.id {
+            pcb::Layer::Copper(n) => return n,
+            l @ pcb::Layer::Plane(_) => l,
+            _ => return 0,
+        };
+        let copper = coppercraft_model::copper::layers(&self.session.project.boards[board]);
+        let here = copper.iter().position(|l| *l == plane).unwrap_or(0);
+        let near = copper.iter().enumerate().filter_map(|(i, l)| if let pcb::Layer::Copper(n) = l { Some((i.abs_diff(here), *n)) } else { None });
+        let n = near.min_by_key(|(far, _)| *far).map_or(0, |(_, n)| n);
+        let from = now.name;
+        if let Some(i) = self.layers.iter().position(|l| l.id == pcb::Layer::Copper(n)) {
+            self.active_layer = i;
+            self.messages.push(format!("{from} is an internal plane, which cannot be routed on: routing on {}, the nearest signal layer", self.layers[i].name));
+        }
+        n
+    }
+
     /// A left click with the route tool at a snapped point; `copper` is the net of the pad, via
     /// or track end under it (Some(None) for copper on no net).
     pub(super) fn live_click(&mut self, at: Point, copper: Option<Option<String>>) {
@@ -107,10 +129,7 @@ impl Shell {
             return;
         }
         let Some(l) = &mut self.live else {
-            let layer = match self.layers[self.active_layer].id {
-                pcb::Layer::Copper(n) => n,
-                _ => 0,
-            };
+            let layer = self.route_start_layer(board);
             let width = len(&self.opts.width).filter(|_| self.opts.width_set);
             self.live = self.live_begin(board, at, layer, width, self.opts.route_via);
             if let Some(l) = &self.live {
@@ -470,5 +489,31 @@ mod tests {
         s.live_finish();
         let tracks: Vec<_> = items(&s).into_iter().filter(|k| matches!(k, pcb::Kind::Track { .. })).collect();
         assert_eq!(tracks.len(), 1, "{tracks:?}");
+    }
+
+    /// An internal plane cannot be routed on: the track starts on the signal layer nearest to it
+    /// in the stack, whose tab comes forward, and a message says so (#812).
+    #[test]
+    fn a_route_started_on_an_internal_plane_goes_to_the_nearest_signal_layer() {
+        use pcb::{Layer, LayerStack, StackKind, StackLayer};
+        let sl = |layer| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if matches!(layer, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let copper = [Layer::Copper(0), Layer::Plane(0), Layer::Plane(1), Layer::Copper(3), Layer::Plane(2), Layer::Copper(5)];
+        // Plane 3 has a signal layer on each side: the upper one, as from the top down.
+        for (plane, to) in [(0, 0), (1, 3), (2, 3)] {
+            let mut s = shell();
+            s.session.project.boards[0].stack = LayerStack { layers: copper.map(sl).into() };
+            let tabs = crate::view::board_layers(&s.session.project.boards[0], &[]);
+            super::super::sync_layers(&mut s.layers, &mut s.active_layer, tabs, copper.len());
+            s.active_layer = s.layers.iter().position(|l| l.id == Layer::Plane(plane)).unwrap();
+            s.live_click(p(20.0, 20.0), None);
+            assert_eq!(s.live.as_ref().map(|l| l.r.layer()), Some(Layer::Copper(to)), "from plane {plane}");
+            assert_eq!(s.layers[s.active_layer].id, Layer::Copper(to), "from plane {plane}");
+            let said = s.messages.last().map(|m| m.to_string()).unwrap_or_default();
+            assert!(said.contains(&format!("Plane({plane}) is an internal plane")) && said.contains(&format!("routing on Copper({to})")), "{said}");
+            s.live_move(p(30.0, 20.0));
+            s.live_click(p(30.0, 20.0), None);
+            s.live_finish();
+            assert!(items(&s).iter().any(|k| matches!(k, pcb::Kind::Track { layer, .. } if *layer == Layer::Copper(to))), "from plane {plane}: {:?}", items(&s));
+        }
     }
 }

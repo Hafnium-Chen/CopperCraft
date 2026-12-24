@@ -6,17 +6,9 @@
 //! `V9_IMPEDANCEPROFILEn_*` keys.
 
 use coppercraft_altium::pcb::PropRecord;
+pub use coppercraft_model::impedance::profile_guid;
 use coppercraft_model::impedance::ImpedanceProfile;
 use coppercraft_model::rules::{Rule, RuleKind};
-
-/// The GUID a profile goes by in Altium files we write: fixed by its name, so every export of
-/// the same board gives the same id.
-pub fn profile_guid(name: &str) -> String {
-    let name = name.to_ascii_lowercase();
-    let fnv = |basis: u64| name.bytes().fold(basis, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    let (a, b) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142));
-    format!("{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}", a >> 32, (a >> 16) & 0xFFFF, a & 0xFFFF, b >> 48, b & 0xFFFF_FFFF_FFFF)
-}
 
 /// Put `profiles` in a Board6 record: id, name, target and whether it is a pair. Altium keeps
 /// each profile's per-layer widths in `V9_TRACEIMPEDANCEn_*` keys tied to its V9 stack, which

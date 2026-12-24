@@ -499,6 +499,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-buffer"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "block2"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -777,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "coppercraft-3d",
@@ -788,7 +797,6 @@ dependencies = [
  "coppercraft-engine",
  "coppercraft-gerber",
  "coppercraft-keymap",
- "coppercraft-macos-update",
  "coppercraft-mcp",
  "coppercraft-model",
  "coppercraft-models",
@@ -797,6 +805,7 @@ dependencies = [
  "coppercraft-pour",
  "coppercraft-render",
  "coppercraft-route",
+ "coppercraft-update",
  "coppercraft-vcs",
  "earcutr",
  "eframe",
@@ -804,6 +813,7 @@ dependencies = [
  "fmv-macos-events",
  "hidapi",
  "image",
+ "jiff",
  "muda",
  "rfd",
  "rstar",
@@ -820,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-3d"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cad-mesh",
  "cad-values",
@@ -839,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-agent"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nix 0.30.1",
  "serde_json",
@@ -847,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-altium"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cfb",
  "thiserror 2.0.21",
@@ -855,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-altium-import"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-altium",
  "coppercraft-connect",
@@ -873,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-bench"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-engine",
@@ -884,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-engine",
@@ -897,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-commands-reports"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-drc",
@@ -911,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-connect"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-model",
  "coppercraft-parts",
@@ -920,7 +930,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-drc"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-engine",
  "coppercraft-geom",
@@ -933,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-3d",
  "coppercraft-altium",
@@ -962,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-engine-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-model",
@@ -974,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-geom"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -982,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-gerber"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-geom",
  "coppercraft-model",
@@ -995,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-keymap"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1004,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-kicad"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-drc",
@@ -1018,15 +1028,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "coppercraft-macos-update"
-version = "0.1.1"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "coppercraft-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-3d",
  "coppercraft-engine",
@@ -1040,32 +1043,33 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-model"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-geom",
  "coppercraft-rules",
+ "foldhash 0.2.0",
  "jiff",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "coppercraft-models"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cad-mesh",
  "cad-values",
  "coppercraft-3d",
  "coppercraft-model",
- "sha2",
+ "sha2 0.10.9",
  "solidcraft-kernel",
 ]
 
 [[package]]
 name = "coppercraft-outjob"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cad-mesh",
  "coppercraft-3d",
@@ -1086,13 +1090,13 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-parts"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-drc",
  "coppercraft-model",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "strsim",
  "tempfile",
  "thiserror 2.0.21",
@@ -1100,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-pour"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-drc",
  "coppercraft-engine",
@@ -1114,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-render"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-gerber",
@@ -1127,7 +1131,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-route"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-drc",
  "coppercraft-geom",
@@ -1139,7 +1143,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-rules"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-altium",
  "serde",
@@ -1148,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-shapes"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-geom",
  "coppercraft-model",
@@ -1157,8 +1161,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "coppercraft-update"
+version = "0.1.2"
+dependencies = [
+ "cc",
+ "ed25519-dalek",
+ "quick-xml",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "coppercraft-vcs"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coppercraft-model",
  "gix",
@@ -1212,6 +1226,15 @@ name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "cpufeatures"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
@@ -1276,10 +1299,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "crypto-common"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
+
+[[package]]
+name = "curve25519-dalek"
+version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "curve25519-dalek-derive",
+ "digest 0.11.3",
+ "fiat-crypto",
+ "rustc_version",
+ "subtle",
+]
+
+[[package]]
+name = "curve25519-dalek-derive"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "defmt"
@@ -1327,8 +1385,18 @@ version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
- "block-buffer",
- "crypto-common",
+ "block-buffer 0.10.4",
+ "crypto-common 0.1.7",
+]
+
+[[package]]
+name = "digest"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
+dependencies = [
+ "block-buffer 0.12.3",
+ "crypto-common 0.2.2",
 ]
 
 [[package]]
@@ -1420,6 +1488,27 @@ dependencies = [
  "bytemuck",
  "emath",
  "serde",
+]
+
+[[package]]
+name = "ed25519"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
+dependencies = [
+ "signature",
+]
+
+[[package]]
+name = "ed25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
+dependencies = [
+ "curve25519-dalek",
+ "ed25519",
+ "sha2 0.11.3",
+ "subtle",
 ]
 
 [[package]]
@@ -1709,6 +1798,12 @@ name = "fearless_simd"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
+
+[[package]]
+name = "fiat-crypto"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "filetime"
@@ -2884,6 +2979,15 @@ dependencies = [
  "nix 0.30.1",
  "pkg-config",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hybrid-array"
+version = "0.4.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
+dependencies = [
+ "typenum",
 ]
 
 [[package]]
@@ -4672,8 +4776,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
- "cpufeatures",
- "digest",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -4691,6 +4806,12 @@ dependencies = [
  "errno",
  "libc",
 ]
+
+[[package]]
+name = "signature"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 
 [[package]]
 name = "simd-adler32"
@@ -5027,7 +5148,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "solidcore-ops",
  "solidcore-record",
  "solidcore-step",
@@ -5273,6 +5394,12 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
+name = "subtle"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"

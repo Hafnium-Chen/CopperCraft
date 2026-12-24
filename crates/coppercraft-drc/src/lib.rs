@@ -22,7 +22,8 @@ mod select;
 pub mod world;
 
 pub use bodies::{BodyShape, body_clearance};
-pub use hispeed::{LengthGroup, Pair, diff_pairs, length_groups, within_pair};
+pub use coppercraft_model::pairs::{Pair, diff_pairs};
+pub use hispeed::{LengthGroup, length_groups, within_pair};
 pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};
 pub use select::query;
@@ -31,9 +32,9 @@ pub use world::Info;
 use coppercraft_geom::{Coord, Point, Polygon, Rect, mm, pt, to_mm};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, *};
-use coppercraft_model::rules::values::{NetScope, RuleValues};
-use coppercraft_model::rules::{self as coppercraft_rules, ObjectInfo, ObjectKind, applicable, of_kind};
-use coppercraft_shapes::{self as shapes, Copper, Corners, PadOutline, Place, Removed, covers, font, hole_ends, slot_length};
+use coppercraft_model::rules::values::RuleValues;
+use coppercraft_model::rules::{self as coppercraft_rules, Clearances, ObjectInfo, ObjectKind, applicable, of_kind};
+use coppercraft_shapes::{self as shapes, Copper, Corners, Nets, PadOutline, Place, Removed, covers, font, hole_ends, slot_length};
 use geom::{Geo, distance, distance_within};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -46,6 +47,9 @@ const TOUCH: f64 = 1.0;
 /// and rounded corners are flattened, so a gap drawn exactly at the rule can measure a hair
 /// short. Nothing a fab could see.
 const SLACK: f64 = 1000.0;
+/// How far a size may be past its limit from converting between mil and mm alone: 0.4 mm of via
+/// is 399999 nm in an Altium file.
+const ROUNDING: Coord = 10;
 
 /// How far a flattened arc may stray from the true one, in nanometres.
 const ARC_TOLERANCE: Coord = 400;
@@ -354,8 +358,10 @@ impl Near {
 struct Ctx<'a> {
     board: &'a Board,
     rules: &'a [Rule],
-    profile_widths: HashMap<(&'a str, Layer), Option<Coord>>,
+    /// The width each Width rule's impedance profile solves to, by the rule's place in `rules`.
+    profile_widths: HashMap<(usize, Layer), Option<Coord>>,
     infos: Vec<Info>,
+    nets: Nets,
     copper: Copper,
     objs: Vec<Obj>,
     out: Vec<Violation>,
@@ -443,7 +449,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
+        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -469,38 +475,14 @@ impl<'a> Ctx<'a> {
         self.copper.name(l, mirror)
     }
 
-    fn info(&self, item: &Item, xf: Place, comp: Option<&Component>) -> Info {
-        let (kind, layer, net, polygon, name, hole) = match &item.kind {
-            pcb::Kind::Track { layer, .. } => (ObjectKind::Track, Some(*layer), item.net, None, None, None),
-            pcb::Kind::Arc { layer, .. } => (ObjectKind::Arc, Some(*layer), item.net, None, None, None),
-            pcb::Kind::Via(v) => (ObjectKind::Via, Some(Layer::MultiLayer), item.net, None, None, Some(v.hole)),
-            pcb::Kind::Pad(p) => (ObjectKind::Pad, Some(p.layer), p.net.or(item.net), None, Some(p.name.clone()), p.hole.as_ref().map(|h| h.diameter)),
-            pcb::Kind::Fill { layer, .. } => (ObjectKind::Fill, Some(*layer), item.net, None, None, None),
-            pcb::Kind::Region { layer, .. } => (ObjectKind::Region, Some(*layer), item.net, None, None, None),
-            pcb::Kind::Text(t) => (ObjectKind::Text, Some(t.layer), item.net, None, None, None),
-            pcb::Kind::Pour(p) => (ObjectKind::Polygon, Some(p.layer), p.net.or(item.net), Some(p.name.clone()), Some(p.name.clone()), None),
-            pcb::Kind::Dimension(d) => (ObjectKind::Other, Some(d.layer), None, None, None, None),
-        };
-        let net = net.and_then(|n| self.board.net_name(n)).map(str::to_string);
-        let classes = net.as_ref().map_or_else(Vec::new, |n| self.board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
-        Info {
-            kind,
-            net,
-            classes,
-            part_classes: comp.map_or_else(Vec::new, |c| self.board.component_classes_of(&c.designator)),
-            component: comp.map(|c| c.designator.clone()),
-            footprint: comp.map(|c| c.footprint.name.clone()),
-            layer: layer.and_then(|l| self.layer_name(l, xf.mirror())),
-            polygon,
-            name,
-            hole,
-        }
+    fn info(&self, item: &Item, comp: Option<&Component>) -> Info {
+        Info::item(self.board, &self.nets, &self.copper, item, comp)
     }
 
     fn item(&mut self, item: &Item, xf: Place, comp: Option<&Component>) {
         let owner = self.owners;
         self.owners += 1;
-        let info = self.info(item, xf, comp);
+        let info = self.info(item, comp);
         self.infos.push(info);
         if let Some(c) = comp.filter(|c| c.is_net_tie()) {
             self.ties.insert(owner, c.id);
@@ -576,10 +558,11 @@ impl<'a> Ctx<'a> {
     fn width(&mut self, owner: usize, (layer, mirror): (Layer, bool), width: Coord, key: &ItemRef, at: Point) {
         let Some(r) = applicable(self.rules, &RuleKind::Width, &self.infos[owner], None) else { return };
         let RuleValues::Width(w) = r.values() else { return };
-        let profile = r.get("IMPEDANCEPROFILE").and_then(|name| {
+        let profile = r.get("IMPEDANCEPROFILE").and_then(|_| {
+            let rule = self.rules.iter().position(|x| std::ptr::eq(x, r))?;
             let position = *self.copper.targets(layer, mirror).first()?;
             let layer = self.copper.0[position];
-            *self.profile_widths.entry((name, layer))
+            *self.profile_widths.entry((rule, layer))
                 .or_insert_with(|| world::profile_width(r, &self.board.stack, &self.board.impedance, layer))
         });
         let (min, max) = profile.map_or_else(
@@ -592,9 +575,9 @@ impl<'a> Ctx<'a> {
             (None, Some(b)) => format!("max {}", mm_str(b)),
             (None, None) => return,
         };
-        let msg = if min.is_some_and(|m| width < m) {
+        let msg = if min.is_some_and(|m| width < m - ROUNDING) {
             "under the minimum"
-        } else if max.is_some_and(|m| width > m) {
+        } else if max.is_some_and(|m| width > m + ROUNDING) {
             "over the maximum"
         } else {
             return;
@@ -611,9 +594,9 @@ impl<'a> Ctx<'a> {
             && h.absolute != Some(false)
         {
             let (min, max) = (h.min.map(|l| l.0), h.max.map(|l| l.0));
-            let bad = if min.is_some_and(|m| dia < m) {
+            let bad = if min.is_some_and(|m| dia < m - ROUNDING) {
                 Some(("under the minimum", min.unwrap_or_default()))
-            } else if max.is_some_and(|m| dia > m) {
+            } else if max.is_some_and(|m| dia > m + ROUNDING) {
                 Some(("over the maximum", max.unwrap_or_default()))
             } else {
                 None
@@ -628,7 +611,7 @@ impl<'a> Ctx<'a> {
             && let Some(min) = r.length("MINIMUMRING")
         {
             let ring = (copper - dia) / 2;
-            if ring < min.0 {
+            if ring < min.0 - ROUNDING {
                 let on = layer.and_then(|l| self.copper.name(l, false)).map_or(String::new(), |n| format!(" on {n}"));
                 let m = format!("{}: {key}: annular ring {:.3} mm{on} is under the minimum", label(r, &mm_str(min.0)), to_mm(ring));
                 self.out.push(Violation { kind: Kind::AnnularRing, message: m, at, items: vec![key.clone()] });
@@ -640,7 +623,7 @@ impl<'a> Ctx<'a> {
         let at = xf.p(v.at);
         self.hole(owner, v.hole, Some((v.diameter, None)), key, at);
         self.via_size(owner, v, key, at);
-        let Some((a, b)) = self.copper.via(v) else { return };
+        let Some((a, b)) = self.copper.via(v, xf) else { return };
         let bare = self.removed.item(item.id);
         for p in a..=b {
             // Without a pad on a layer, only the barrel is there; an internal plane never has pads.
@@ -655,9 +638,9 @@ impl<'a> Ctx<'a> {
         let RuleValues::RoutingVias(rv) = r.values() else { return };
         let checks = [("diameter", v.diameter, rv.min_width.map(|l| l.0), rv.max_width.map(|l| l.0)), ("hole", v.hole, rv.min_hole.map(|l| l.0), rv.max_hole.map(|l| l.0))];
         for (what, size, min, max) in checks {
-            let (msg, limit) = if let Some(m) = min.filter(|m| size < *m) {
+            let (msg, limit) = if let Some(m) = min.filter(|m| size < *m - ROUNDING) {
                 ("under the minimum", m)
-            } else if let Some(m) = max.filter(|m| size > *m) {
+            } else if let Some(m) = max.filter(|m| size > *m + ROUNDING) {
                 ("over the maximum", m)
             } else {
                 continue;
@@ -752,12 +735,8 @@ impl<'a> Ctx<'a> {
 
     /// Clearance, shorts and connectivity, from one sweep over each layer.
     fn pairs(&mut self, board: &Board) {
-        let margin = of_kind(self.rules, &RuleKind::Clearance).iter().filter_map(|r| r.length("GAP")).map(|l| l.0).max().unwrap_or(0).max(0);
-        // Different nets (or one without a net): rules scoped to same-net pairs do not apply.
-        let clearances: Vec<&Rule> = of_kind(self.rules, &RuleKind::Clearance)
-            .into_iter()
-            .filter(|r| !matches!(r.get("NETSCOPE").map(<NetScope as coppercraft_rules::values::Field>::parse), Some(Some(NetScope::SameNet))))
-            .collect();
+        let clearances = Clearances::of(self.rules);
+        let margin = clearances.reach();
         let mut uf = self.copper_islands();
         // One violation per pair of items, at their closest pieces (a pour is many pieces).
         let mut seen: HashMap<(Kind, ItemRef, ItemRef), (usize, f64)> = HashMap::new();
@@ -806,12 +785,11 @@ impl<'a> Ctx<'a> {
                         if d + SLACK >= margin as f64 {
                             continue;
                         }
-                        let Some(&r) = clearances.iter().find(|r| r.applies(ia, Some(ib))) else { continue };
-                        let Some(gap) = r.length("GAP") else { continue };
-                        if d + SLACK >= gap.0 as f64 {
+                        let Some((r, gap)) = clearances.between(ia, ib) else { continue };
+                        if d + SLACK >= gap as f64 {
                             continue;
                         }
-                        (Kind::Clearance, format!("{}: {{a}} and {{b}} are {:.3} mm apart", label(r, &mm_str(gap.0)), to_mm(d.max(0.0).round() as Coord)))
+                        (Kind::Clearance, format!("{}: {{a}} and {{b}} are {:.3} mm apart", label(r, &mm_str(gap)), to_mm(d.max(0.0).round() as Coord)))
                     };
                     let (ka, kb) = if oi.key <= oj.key { (oi.key.clone(), oj.key.clone()) } else { (oj.key.clone(), oi.key.clone()) };
                     let message = message.replace("{a}", &ka.to_string()).replace("{b}", &kb.to_string());

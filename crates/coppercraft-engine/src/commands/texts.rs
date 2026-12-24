@@ -4,7 +4,7 @@
 use super::board::{LayerArg, default_stroke, font_arg, layer, move_text};
 use super::{Len, Targets, board_mut, convert, targets};
 use crate::{Command, Error, Sel, Session, params};
-use coppercraft_model::part_text::{board_text, set_by_hand};
+use coppercraft_model::part_text::{set_by_hand, silk_text};
 use coppercraft_model::{Id, pcb};
 use coppercraft_model::geom::{Placement, pt};
 use serde::Deserialize;
@@ -41,12 +41,13 @@ pub(crate) fn owned(c: &pcb::Component, k: &pcb::Kind) -> Error {
 }
 
 /// Change one text of a placed part with `f`, which gets where the part lies and says whether it
-/// placed the text: a designator or comment placed by hand stays there until it is reset.
+/// placed the text: a silkscreen designator or comment placed by hand stays there until it is reset.
 pub(crate) fn edit(s: &mut Session, board: usize, id: u64, item: u64, f: impl FnOnce(&mut pcb::Text, &Placement) -> crate::Result<bool>) -> crate::Result<()> {
     let (c, i) = part_item(s, board, id, item)?;
     let pcb::Kind::Text(t) = &i.kind else { return Err(owned(c, &i.kind)) };
-    let (which, mut t) = (board_text(c, t), t.clone());
+    let mut t = t.clone();
     let placed = f(&mut t, &c.placement.xf())?;
+    let which = silk_text(c, &t);
     let c = board_mut(s, board)?.components.iter_mut().find(|c| c.id == Id(id)).expect("found above");
     if let Some(i) = c.footprint.items.iter_mut().find(|i| i.id == Id(item)) {
         i.kind = pcb::Kind::Text(t);
@@ -115,7 +116,7 @@ impl Change {
     }
 }
 
-cmd!(PCB_TEXT_SET, "pcb.text.set", "Edit Strings", "Change the properties of `items`, or the selection, together: free board strings and the designators and comments of parts (`{\"in\": \"part\", ...}`). Give any of `height` (the stroke follows it), `stroke`, `layer`, `rotation` in degrees as seen on the board, `x`, `y`, and `font` (`stroke` or a TrueType family) with `bold` and `italic`; what is left out stays as it is. Placing or turning a part's text turns its `autoposition` off, so automatic placement leaves it alone; `autoposition: true` puts it back beside its part.", edits: true,
+cmd!(PCB_TEXT_SET, "pcb.text.set", "Edit Strings", "Change the properties of `items`, or the selection, together: free board strings and the designators and comments of parts (`{\"in\": \"part\", ...}`). Give any of `height` (the stroke follows it), `stroke`, `layer`, `rotation` in degrees as seen on the board, `x`, `y`, and `font` (`stroke` or a TrueType family) with `bold` and `italic`; what is left out stays as it is. Placing or turning a part's text turns its `autoposition` off, so automatic placement leaves it alone; `autoposition: true` puts it back beside its part. Only the silkscreen copy of a designator or comment has it, not one on a fab layer.", edits: true,
     example: json!({"items": [{"in": "part", "board": 0, "id": 12, "item": 3}, {"in": "board", "board": 0, "id": 40}], "height": "1mm", "stroke": "0.15mm", "layer": "top_silk", "rotation": 90}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -138,11 +139,12 @@ cmd!(PCB_TEXT_SET, "pcb.text.set", "Edit Strings", "Change the properties of `it
             if let Sel::Part { id, item, .. } = *sel {
                 edit(s, board, id, item, |t, pl| c.apply(t, pl, last).map(|()| c.places() || a.autoposition == Some(false)))?;
                 let (part, i) = part_item(s, board, id, item)?;
-                if a.autoposition == Some(true)
-                    && let pcb::Kind::Text(t) = &i.kind
-                    && let Some(comment) = board_text(part, t)
-                {
-                    reset(board_mut(s, board)?, Id(id), comment)?;
+                if let (Some(on), pcb::Kind::Text(t)) = (a.autoposition, &i.kind) {
+                    let comment = silk_text(part, t)
+                        .ok_or_else(|| Error::Refused(format!("this text of {} has no Autoposition: only its designator and comment on the silkscreen do, so select those", part.designator)))?;
+                    if on {
+                        reset(board_mut(s, board)?, Id(id), comment)?;
+                    }
                 }
                 continue;
             }

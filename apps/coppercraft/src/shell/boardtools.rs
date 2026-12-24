@@ -30,7 +30,17 @@ impl Shell {
             "pcb.tools.component_placement.arrange_within_rectangle" => Tool::Arrange { corner: None },
             "pcb.place.string" => Tool::Text,
             "pcb.place.hole" => Tool::Hole,
-            "pcb.tools.repour_all" | "pcb.tools.polygon_pours.repour_selected" => {
+            "pcb.tools.polygon_pours.repour_selected" => {
+                let b = &self.session.project.boards[board];
+                let pour = |id: &u64| b.items.iter().any(|i| i.id.0 == *id && matches!(i.kind, pcb::Kind::Pour(_)));
+                let ids: Vec<u64> = self.session.selection.iter().filter_map(|s| if let Sel::Board { board: at, id } = s { (*at == board).then_some(*id) } else { None }).filter(pour).collect();
+                match ids[..] {
+                    [] => self.messages.push("Repour Selected: select a polygon pour first (click its edge)".into()),
+                    _ => self.engine_start("pcb.pour.repour", json!({"board": board, "ids": ids})),
+                }
+                return true;
+            }
+            "pcb.tools.repour_all" => {
                 self.engine_start("pcb.pour.repour", json!({"board": board}));
                 return true;
             }
@@ -193,7 +203,7 @@ impl Shell {
         let nets: Vec<String> = self.board_index().and_then(|b| self.session.project.boards.get(b)).map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
         let layer = self.layers[self.active_layer].name;
         let (title, hint) = match &self.tool {
-            Tool::Shape { rect: true, .. } => ("Board Shape", "Click two opposite corners"),
+            Tool::Shape { rect: true, .. } => ("Board Shape", "Click two opposite corners, or drag from one to the other"),
             Tool::Shape { .. } => ("Board Shape", "Click each corner; click the first again, or right click, to close"),
             Tool::Pour { .. } => ("Polygon Pour", "Click each corner; click the first again, press Enter or right click to pour"),
             Tool::Arrange { .. } => ("Arrange Within Rectangle", "Select the parts first, then click two opposite corners of the area"),

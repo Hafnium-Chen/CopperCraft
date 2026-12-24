@@ -6,7 +6,7 @@
 use super::{DocKey, Shell};
 use coppercraft_engine::autosave;
 use egui::ViewportCommand;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -23,6 +23,23 @@ pub struct State {
     /// Checked for an autosave of a never-saved project at start-up.
     started: bool,
     title: String,
+    /// The question waiting for its answer.
+    confirm: Option<Confirm>,
+    /// The project being opened again as it is on disk: its autosave goes once that worked.
+    reloading: Option<PathBuf>,
+}
+
+/// A question before a command that cannot be taken back.
+#[derive(Clone)]
+pub(super) struct Confirm {
+    pub title: &'static str,
+    pub text: String,
+    /// The button that goes ahead.
+    pub yes: &'static str,
+    /// The command it runs, with its params.
+    pub run: (&'static str, Value),
+    /// Offer to open this project again as it is on disk instead.
+    pub reload: Option<PathBuf>,
 }
 
 /// Something that replaces or ends the open project.
@@ -30,6 +47,8 @@ pub struct State {
 pub(super) enum After {
     /// Close the window (quit).
     Window,
+    /// Quit, install the update that is ready, and open the new version.
+    Restart,
     /// File > Close: back to an empty project and the Home page.
     Close,
     /// Open this project instead.
@@ -72,6 +91,14 @@ impl Shell {
         self.rec.offer = autosave::pending(&self.session, path).map(|p| (path.map(Path::to_path_buf), p));
     }
 
+    /// The project at `path` was read (`ok`) or could not be: a Reload gives up the autosave only
+    /// when it was.
+    pub(super) fn reloaded(&mut self, path: &Path, ok: bool) {
+        if self.rec.reloading.take().is_some_and(|p| ok && p == path) {
+            autosave::discard(path);
+        }
+    }
+
     /// Close the project, open another, or quit: first asking about unsaved changes (not in automated runs).
     pub(super) fn guard(&mut self, after: After) {
         self.rec.closing = Some(after);
@@ -88,9 +115,62 @@ impl Shell {
         }
     }
 
+    /// Ask first, then run its command.
+    pub(super) fn confirm(&mut self, question: Confirm) {
+        self.rec.confirm = Some(question);
+    }
+
+    /// Ask what to do about files something else changed since the project was opened. What the
+    /// save was for (closing, opening another) is dropped: it can be asked for again after.
+    pub(super) fn ask_changed_on_disk(&mut self, path: &Path, changed: &[String]) {
+        self.rec.closing = None;
+        let (files, were, them) = if let [one] = changed { (one.clone(), "was", "it") } else { (changed.join(", "), "were", "them") };
+        self.confirm(Confirm {
+            title: "Files Changed on Disk",
+            text: format!("{files} {were} changed by another program or git since this project was opened. Save Over replaces {them} with what is open here. Reload opens the project again as it is on disk, and loses edits you have not saved."),
+            yes: "Save Over",
+            run: ("project.save", json!({"path": path, "overwrite": true})),
+            reload: Some(path.to_path_buf()),
+        });
+    }
+
+    /// The question asked now, for tests.
+    #[cfg(test)]
+    pub(super) fn asking(&self) -> Option<&'static str> {
+        self.rec.confirm.as_ref().map(|c| c.title)
+    }
+
+    /// Draw the question. Enter does not go ahead: that takes a click.
+    pub(super) fn confirm_window(&mut self, ctx: &egui::Context) {
+        use super::dialog::{Part, Popup, Size, button, main_button};
+        let Some(c) = &self.rec.confirm else { return };
+        let (mut go, mut reload, mut cancel) = (false, false, false);
+        let shown = Popup { id: "confirm", title: c.title, subtitle: "", size: Size::Small }.show_modal(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.label(&c.text);
+            }
+            Part::Buttons => {
+                go |= main_button(ui, c.yes, true).clicked();
+                reload |= c.reload.is_some() && button(ui, "Reload").clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
+        });
+        if !(go || reload || cancel || shown.close) {
+            return;
+        }
+        let Some(c) = self.rec.confirm.take() else { return };
+        if go {
+            self.engine(c.run.0, c.run.1);
+        } else if let Some(path) = c.reload.filter(|_| reload) {
+            self.rec.reloading = Some(path.clone());
+            self.open_reporting(&path);
+        }
+    }
+
     /// Quitting waits on the unsaved-changes prompt (or has passed it and the window is closing).
     pub(super) fn quitting(&self) -> bool {
-        matches!(self.rec.closing, Some(After::Window)) || self.rec.may_close
+        matches!(self.rec.closing, Some(After::Window | After::Restart)) || self.rec.may_close
     }
 
     fn dirty_parts(&self) -> impl Iterator<Item = &str> {
@@ -156,13 +236,42 @@ impl Shell {
     /// Native Quit can arrive while the window has logic frames only. Close a clean window
     /// immediately and restore a dirty one so its existing confirmation can render.
     pub(crate) fn quit_from_os(&mut self, ctx: &egui::Context) {
+        // Already answered: this is the updater asking, to restart.
+        if self.rec.may_close {
+            return ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         self.guard(After::Window);
         self.finish_guard_if_ready(ctx);
         if self.rec.closing.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
-            ctx.request_repaint();
+            super::doc_windows::bring_up(ctx, egui::ViewportId::ROOT);
+        }
+    }
+
+    /// The main window is asked to close with unsaved work, or while files are being written: keep it, and bring it up.
+    fn hold_close(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && (self.job_writing() || self.unsaved()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.guard(After::Window);
+            super::doc_windows::bring_up(ctx, egui::ViewportId::ROOT);
+        }
+    }
+
+    /// What must go on while no window can be seen, when no frame is drawn: autosave, and not
+    /// closing on unsaved work.
+    pub(crate) fn background(&mut self, ctx: &egui::Context) {
+        if automated() {
+            return;
+        }
+        self.rec.timer.every = super::prefs::autosave_every();
+        if let Some(Err(e)) = self.rec.timer.tick(&self.session) {
+            self.messages.push(e);
+        }
+        if self.session.dirty {
+            ctx.request_repaint_after(self.rec.timer.every);
+        }
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.hold_close(ctx);
         }
     }
 
@@ -172,24 +281,16 @@ impl Shell {
         if automated() {
             return self.title(ctx);
         }
+        self.home.keep_open(self.session.path.as_deref());
         if !self.rec.started {
             self.rec.started = true;
             if self.session.path.is_none() && self.rec.offer.is_none() && self.dev.frame == 0 {
                 self.offer_recovery(None);
             }
         }
-        self.rec.timer.every = super::prefs::autosave_every();
-        if let Some(Err(e)) = self.rec.timer.tick(&self.session) {
-            self.messages.push(e);
-        }
-        if self.session.dirty {
-            ctx.request_repaint_after(self.rec.timer.every);
-        }
         self.title(ctx);
-
-        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && (self.job_writing() || self.unsaved()) && !super::native_menu::close_swallowed() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.guard(After::Window);
+        if !super::native_menu::close_swallowed() {
+            self.hold_close(ctx);
         }
         if self.job_writing() {
             return;
@@ -198,6 +299,7 @@ impl Shell {
             let name = self.display_name();
             let doing = match after {
                 After::Window => "quitting",
+                After::Restart => "restarting to update",
                 After::Close => "closing it",
                 After::Open(_) => "opening another project",
                 After::Example(_) => "opening the example",
@@ -259,8 +361,12 @@ impl Shell {
                 self.rec.may_close = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
+            After::Restart => {
+                self.rec.may_close = true;
+                self.restart_to_update(ctx);
+            }
             After::Close => {
-                self.new_project();
+                self.no_project();
                 self.home_show();
                 self.messages.push("closed the project".into());
             }
@@ -278,7 +384,7 @@ impl Shell {
 
     /// "LED Board.ccprj* - Coppercraft": the star marks unsaved changes.
     fn title(&mut self, ctx: &egui::Context) {
-        let title = format!("{}{} - CopperCraft", self.display_name(), if self.session.dirty { "*" } else { "" });
+        let title = if self.nothing_open() { "CopperCraft".into() } else { format!("{}{} - CopperCraft", self.display_name(), if self.session.dirty { "*" } else { "" }) };
         if title != self.rec.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.rec.title = title;
@@ -348,6 +454,78 @@ mod tests {
         s.dispatch("app.exit");
         assert!(s.quitting(), "app.exit waits for Save / Don't Save / Cancel");
         assert!(!s.rec.may_close, "the window may not close before the answer");
+    }
+
+    /// Remove from Project asks in a popup: Enter does not answer it, Cancel keeps the sheet and
+    /// the button removes it.
+    #[test]
+    fn removing_a_document_takes_a_click_on_remove() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Schematic).unwrap();
+        let sheets = |s: &Shell| s.session.project.sheets.len();
+        let before = sheets(&s);
+        let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.confirm_window(ui.ctx())).0;
+        for (button, left) in [("Cancel", before), ("Remove", before - 1)] {
+            s.dispatch("project.remove_from_project");
+            assert_eq!(s.asking(), Some("Remove from Project"));
+            frame(&mut s, vec![]);
+            let key = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            let text = frame(&mut s, vec![key]);
+            assert!(s.asking().is_some() && sheets(&s) == before, "Enter does not answer it");
+            let at = text.iter().find(|t| t.0 == button).expect("the button").1.center();
+            for events in fake::click(at) {
+                frame(&mut s, events);
+            }
+            assert_eq!((s.asking(), sheets(&s)), (None, left), "{button}");
+        }
+    }
+
+    /// Saving over files something else changed asks: Cancel leaves both as they are, Reload opens
+    /// what is on disk, and Save Over writes what is open.
+    #[test]
+    fn a_save_over_changed_files_asks_first() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-changed-on-disk-{}", std::process::id()));
+        let file = dir.join("Work.ccprj");
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine("project.save", serde_json::json!({"path": file})).unwrap();
+        let sheet = dir.join(&s.session.project.stamp.files[0]);
+        let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.confirm_window(ui.ctx())).0;
+        for button in ["Cancel", "Reload", "Save Over"] {
+            let theirs = format!("{}\n", std::fs::read_to_string(&sheet).unwrap());
+            std::fs::write(&sheet, &theirs).unwrap();
+            s.session.dirty = true;
+            s.guard(super::After::Window);
+            assert!(!s.save_all() && !s.quitting(), "the quit waits to be asked for again");
+            assert_eq!(s.asking(), Some("Files Changed on Disk"));
+            frame(&mut s, vec![]);
+            let text = frame(&mut s, vec![]);
+            let at = text.iter().find(|t| t.0 == button).expect("the button").1.center();
+            for events in fake::click(at) {
+                frame(&mut s, events);
+            }
+            assert_eq!(s.asking(), None, "{button}");
+            assert_eq!(std::fs::read_to_string(&sheet).unwrap() == theirs, button != "Save Over", "{button}");
+            assert_eq!(s.session.changed_on_disk().is_empty(), button != "Cancel", "{button}");
+        }
+        assert!(s.save_design(false), "nothing left to ask about");
+        // A Reload keeps the autosave until the files have opened.
+        let (autosaved, good) = (coppercraft_engine::autosave::dir_for(&file), std::fs::read_to_string(&sheet).unwrap());
+        for (text, kept) in [("<<<<<<< ours\n", true), (good.as_str(), false)] {
+            std::fs::create_dir_all(&autosaved).unwrap();
+            std::fs::write(&sheet, text).unwrap();
+            s.rec.reloading = Some(file.clone());
+            s.open_reporting(&file);
+            assert_eq!(autosaved.exists(), kept, "{text}");
+        }
+        s.rec.reloading = Some(file.clone());
+        s.job_cancel();
+        assert!(s.rec.reloading.is_none(), "a cancelled Reload is over");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

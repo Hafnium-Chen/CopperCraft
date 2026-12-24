@@ -11,6 +11,8 @@ use coppercraft_model::pcb::Board;
 /// Altium's KIND of a net class and of a component class.
 pub(crate) const NET: u8 = 0;
 pub(crate) const COMPONENT: u8 = 1;
+/// Altium's KIND of a differential pair class. Nothing here edits those, so a file keeps its own.
+pub(super) const PAIR: u8 = 6;
 
 /// Whether a Classes6 record is one of the design's own classes of `kind`, not a superclass.
 pub(crate) fn own(r: &PropRecord, kind: u8) -> bool {

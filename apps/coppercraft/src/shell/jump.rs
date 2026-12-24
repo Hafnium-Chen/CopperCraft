@@ -3,6 +3,7 @@
 //! Measure Selected Objects, Report Single Pin Nets, Report Duplicate Net Names, Report Project
 //! Statistics). Jumps only move the view; they never change the design.
 
+use super::dialog::{Part, Popup, Size, button, keep_focus, main_button};
 use super::Shell;
 use crate::view;
 use coppercraft_model::geom::Point;
@@ -145,26 +146,27 @@ impl Shell {
             let Some(k) = j.ask else { return };
             (k, j.text.clone())
         };
-        let (mut go, mut open, mut esc) = (false, true, false);
+        let (mut go, mut cancel) = (false, false);
+        let title = if kind == "location" { "Jump to Location" } else { "Jump to Net" };
         let hint = if kind == "location" { "x, y such as 10mm, 5mm (units: mm, mil, in)" } else { "net name, such as GND" };
-        super::dialog::window(ctx, if kind == "location" { "Jump to Location" } else { "Jump to Net" }, super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
-            ui.weak(hint);
-            let r = ui.text_edit_singleline(&mut text);
-            // Read Enter before asking for focus again: the request would hide that it was lost.
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if !enter {
-                r.request_focus();
+        let shown = Popup { id: "jump", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.weak(hint);
+                let r = ui.text_edit_singleline(&mut text);
+                keep_focus(ui, &r);
             }
-            esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-            go = ui.button("Jump").clicked() || enter;
+            Part::Buttons => {
+                go |= main_button(ui, "Jump", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
         });
-        open &= !esc;
         let mut j = JUMPS.lock().unwrap();
         j.text = text.clone();
-        if !open {
+        if shown.close || cancel {
             j.ask = None;
         }
-        if !go {
+        if !go && !shown.enter {
             return;
         }
         j.ask = None;

@@ -130,6 +130,22 @@ fn check_replace(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Res
     )))
 }
 
+/// Refuse to save over what another program or git wrote to this project's files since they were
+/// read, unless `overwrite` asks for it.
+pub(super) fn check_disk(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Result<()> {
+    if overwrite || !dest.is_file() || replaces(s, dest) {
+        return Ok(());
+    }
+    let changed = s.changed_on_disk();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Refused(format!(
+        "nothing was saved: {} changed on disk since this project was opened, by another program or git, and saving would undo that. Open the project again with project.open to take those changes (edits made here since the last save are lost), save this one elsewhere with project.save_as, or pass \"overwrite\": true to project.save to keep what is open here",
+        changed.join(", ")
+    )))
+}
+
 /// Refuse a save to a new place in a folder that holds another project: sheets and boards are
 /// named after themselves, so the two projects would write to the same files. `dest` is the
 /// file the save would write; saving to the project's current file is always allowed.
@@ -165,6 +181,7 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
     s.project.name = name;
     let dest = dest?;
     check_folder(s, &dest, overwrite)?;
+    check_disk(s, &dest, overwrite)?;
     let new_lib = dest.with_extension(coppercraft_parts::cclib::EXT);
     if let Some(old) = old_lib.filter(|f| *f != new_lib && f.is_file()) {
         coppercraft_parts::cclib::load(old).map_err(|e| Error::Refused(format!("nothing was saved: cannot read {}: {e}, so its parts would be left behind. Mend the file or move it elsewhere, then save again", old.display())))?;
@@ -229,6 +246,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
         let alone = coppercraft_parts::cclib::read(old).unwrap_or_default().footprints;
         super::footprint::add_to(&new, alone)?;
     }
+    s.see_disk();
     s.load_project_parts();
     let repo = vcs::ensure_repo(&path)?;
     let count = left.len();
@@ -249,13 +267,13 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
 cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Output Job and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false, effect: Files,
     example: json!({"path": "/path/to/snapshot/design.ccprj"}),
     run: |s, v| {
-        let (project, path, dirty) = (s.project.clone(), s.path.clone(), s.dirty);
+        let (project, path, dirty, on_disk) = (s.project.clone(), s.path.clone(), s.dirty, s.on_disk.clone());
         let copy = save_elsewhere(s, v);
         // The copy's files are new; the original's unsaved work, and its autosave, are as they were.
         if let Some(copy) = s.path.as_deref().filter(|p| copy.is_ok() && Some(*p) != path.as_deref()) {
             crate::autosave::discard(copy);
         }
-        (s.project, s.path, s.dirty) = (project, path, dirty);
+        (s.project, s.path, s.dirty, s.on_disk) = (project, path, dirty, on_disk);
         s.load_project_parts();
         copy.map(|(out, _)| out)
     });

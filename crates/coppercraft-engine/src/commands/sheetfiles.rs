@@ -21,23 +21,23 @@ fn project_dir(s: &Session) -> Option<PathBuf> {
 }
 
 /// Add the sheets of `path` to the project and place a sheet symbol for the first on `sheet`.
-fn place_from(s: &mut Session, sheet: usize, at: Value, path: &Path) -> Result<(Value, usize)> {
+fn place_from(s: &mut Session, sheet: usize, at: Value, path: &Path) -> Result<(Value, usize, Value)> {
     let r = s.run_within("project.add_existing_to_project", json!({"path": path}))?;
     let Some(child) = r["sheets"].get(0).and_then(Value::as_u64).map(|i| i as usize) else {
         return Err(Error::Refused(format!("{} has no schematic sheet; pick a .ccsch file", path.display())));
     };
     let sym = s.run_within("sch.place.sheet_symbol", json!({"sheet": sheet, "at": at, "child_sheet": child}))?;
-    Ok((sym, child))
+    Ok((sym, child, r["warnings"].clone()))
 }
 
-cmd!(SCH_ADD_SHEET_FROM_FILE, "sch.place.add_sheet_from_file", "Add Sheet From File", "Copy the sheet saved in another file (`path`: a .ccsch, or a project whose first sheet is used) into this project and place a sheet symbol for it with its top left corner at `at`, with an entry for each port on that sheet. A relative path is read from the project's folder.", edits: true,
+cmd!(SCH_ADD_SHEET_FROM_FILE, "sch.place.add_sheet_from_file", "Add Sheet From File", "Copy the sheet saved in another file (`path`: a .ccsch, or a project whose first sheet is used) into this project and place a sheet symbol for it with its top left corner at `at`, with an entry for each port on that sheet. A relative path is read from the project's folder. `warnings` names what that project has that did not come along, such as its variants.", edits: true,
     example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "path": "Power.ccsch"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { sheet: usize, at: Value, path: PathBuf }
         let a: A = params("sch.place.add_sheet_from_file", v)?;
-        let (sym, child) = place_from(s, a.sheet, a.at, &a.path)?;
-        Ok(json!({"id": sym["id"], "entries": sym["entries"], "child_sheet": child, "name": s.project.sheets[child].name}))
+        let (sym, child, warnings) = place_from(s, a.sheet, a.at, &a.path)?;
+        Ok(json!({"id": sym["id"], "entries": sym["entries"], "child_sheet": child, "name": s.project.sheets[child].name, "warnings": warnings}))
     });
 
 /// The folders searched for device sheets: `folder` if given, else `Device Sheets` beside the
@@ -105,7 +105,7 @@ cmd!(SCH_DEVICE_SHEET, "sch.place.device_sheet_symbol", "Device Sheet Symbol", "
         };
         let Some(at) = a.at else { return Err(Error::Refused("give `at`, the symbol's top left corner".into())) };
         let path = path.canonicalize().unwrap_or_else(|_| path.clone());
-        let (sym, child) = place_from(s, a.sheet, at, &path)?;
+        let (sym, child, _) = place_from(s, a.sheet, at, &path)?;
         super::sheets::set_param(&mut s.project.sheets[child].params, DEVICE, path.display().to_string());
         if let Some(file) = coppercraft_model::file::open(&path).ok().and_then(|p| p.sheets.into_iter().next()) {
             remember(&mut s.project.sheets[child], &file.items);

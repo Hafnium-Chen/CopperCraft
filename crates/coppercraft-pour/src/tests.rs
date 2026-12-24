@@ -3,6 +3,8 @@ use coppercraft_geom::{pt, segment_distance};
 use coppercraft_model::pcb::{Item, NetId, Pour, RegionKind, Text, TextFont};
 use crate::flat::Geo;
 
+mod scoped;
+
 fn led() -> Board {
     let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
@@ -549,16 +551,18 @@ fn a_hole_in_a_split_of_a_plane_joins_by_the_split_net() {
     let mut b = plain();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
     let id = add_pour(&mut b, Layer::Plane(0), None, pt(0, 0), pt(mm(10.0), mm(10.0)));
-    add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(mm(5.0), 0), pt(mm(10.0), mm(10.0)));
+    let split = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(mm(5.0), 0), pt(mm(10.0), mm(10.0)));
     for (at, net) in [(pt(mm(3.0), mm(5.0)), 0), (pt(mm(7.0), mm(5.0)), 0)] {
         let id = next_id(&b);
         let v = Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
         b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(v) }.into());
     }
-    let fill = pour(&b, id, &Settings { min_width: 0, ..Settings::default() }).unwrap();
+    let s = Settings { min_width: 0, ..Settings::default() };
+    let (plane, split) = (pour(&b, id, &s).unwrap(), pour(&b, split, &s).unwrap());
     // Cleared to 0.404 mm (a relief would leave copper out to 0.658 mm).
-    assert!(!inside(&fill, pt(mm(3.0) + mm(0.3), mm(5.0))) && inside(&fill, pt(mm(3.0) + mm(0.5), mm(5.0))), "outside the split the netless plane clears the via");
-    assert!(inside(&fill, pt(mm(7.0) + mm(0.5), mm(5.0))) && !inside(&fill, pt(mm(7.0) + mm(0.78), mm(5.0))), "inside it the via is relieved");
+    assert!(!inside(&plane, pt(mm(3.0) + mm(0.3), mm(5.0))) && inside(&plane, pt(mm(3.0) + mm(0.5), mm(5.0))), "outside the split the netless plane clears the via");
+    assert!(inside(&split, pt(mm(7.0) + mm(0.5), mm(5.0))) && !inside(&split, pt(mm(7.0) + mm(0.78), mm(5.0))), "inside it the via is relieved");
+    assert!(!inside(&plane, pt(mm(7.0) + mm(0.5), mm(5.0))), "the split is not the plane's to fill");
 }
 
 /// A plane's antipads come from the PlaneClearance rule, so changing the rule makes the plane out
@@ -662,6 +666,59 @@ fn a_split_keeps_the_plane_around_it_off_its_holes_in_either_pour_order() {
         let shorts: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Short).map(|v| v.message).collect();
         assert!(shorts.is_empty(), "{case}: {shorts:?}");
         assert!(stale(&b).is_empty(), "{case}");
+    }
+}
+
+/// A plane with no net of its own is only the ground its splits are cut from: filled first, it
+/// must not cover them and join their nets together (#815).
+#[test]
+fn a_plane_with_no_net_never_joins_its_splits_in_either_pour_order() {
+    for plane_first in [true, false] {
+        let mut b = plane_board();
+        let plane = add_pour(&mut b, Layer::Plane(0), None, pt(0, 0), pt(mm(10.0), mm(10.0)));
+        let left = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(4.0), mm(10.0)));
+        let right = add_pour(&mut b, Layer::Plane(0), Some(NetId(1)), pt(mm(5.0), 0), pt(mm(10.0), mm(10.0)));
+        for it in b.items.iter_mut() {
+            let first = (it.id == plane) == plane_first;
+            if let Kind::Pour(p) = &mut it.kind {
+                p.order = u32::from(!first) as _;
+            }
+        }
+        add_via(&mut b, 2.0, 0);
+        add_via(&mut b, 7.0, 1);
+        repour_all(&mut b).unwrap();
+        let at = |id, x: f64| inside(stored(&b, id), pt(mm(x), mm(2.0)));
+        assert!(at(left, 2.0) && at(right, 7.0) && !at(plane, 2.0) && !at(plane, 7.0) && at(plane, 4.5), "plane first {plane_first}: {:.2} mm2", area(stored(&b, plane)) / 1e12);
+        let found: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short)).map(|v| v.message).collect();
+        assert!(found.is_empty(), "plane first {plane_first}: {found:?}");
+        assert!(stale(&b).is_empty());
+    }
+}
+
+/// A pour placed by copper number (`Copper(2)`) on a stack that lists that position as an internal
+/// plane splits the plane like one stored on the plane itself, whichever pour fills first (#816).
+#[test]
+fn a_split_stored_by_copper_number_still_splits_the_plane() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    for (whole, half) in [(Layer::Plane(1), Layer::Copper(2)), (Layer::Copper(2), Layer::Plane(1)), (Layer::Copper(2), Layer::Copper(2)), (Layer::Plane(1), Layer::Plane(1))] {
+        let mut b = plain();
+        b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Plane(1), StackKind::Plane), sl(Layer::Copper(3), StackKind::Signal)] };
+        let plane = add_pour(&mut b, whole, Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        let split = add_pour(&mut b, half, Some(NetId(1)), pt(mm(5.0), 0), pt(mm(10.0), mm(10.0)));
+        for (x, net) in [(2.0, 0), (6.5, 1), (8.5, 1)] {
+            let v = coppercraft_model::pcb::Via { at: pt(mm(x), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(3) };
+            let id = next_id(&b);
+            b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(v) }.into());
+        }
+        repour_all(&mut b).unwrap();
+        let at = |id, x: f64| inside(stored(&b, id), pt(mm(x), mm(2.0)));
+        assert!(at(split, 7.0) && !at(plane, 7.0) && at(plane, 2.0) && !at(split, 2.0), "{whole:?} and {half:?}: split {:.2} mm2", area(stored(&b, split)) / 1e12);
+        // Neither layer id gets the plane's holes a positive pour's spokes: 0.45 mm is relief copper.
+        assert!(inside(stored(&b, split), pt(mm(6.95), mm(5.0))), "{whole:?} and {half:?}: a plane has no pads");
+        let found: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short | coppercraft_drc::Kind::Unrouted)).map(|v| v.message).collect();
+        assert!(found.is_empty(), "{whole:?} and {half:?}: {found:?}");
+        assert!(stale(&b).is_empty(), "{whole:?} and {half:?}");
     }
 }
 

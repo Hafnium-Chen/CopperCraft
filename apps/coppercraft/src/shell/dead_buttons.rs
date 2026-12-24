@@ -29,8 +29,18 @@ fn shell(kind: DocKind) -> Shell {
     s
 }
 
+/// In a process of its own: it presses the snap, view and filter switches too, and those are shared
+/// by the whole program, so tests running beside it would find snapping off.
 #[test]
 fn every_built_command_does_something() {
+    const ALONE: &str = "COPPERCRAFT_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = "shell::dead_buttons::every_built_command_does_something";
+        let run = std::process::Command::new(std::env::current_exe().unwrap()).args([name, "--exact"]).env(ALONE, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&run.stderr));
+        return;
+    }
     // A command that never returns names itself rather than hanging the test run.
     static AT: AtomicUsize = AtomicUsize::new(usize::MAX);
     let ids: Vec<&str> = soon::BUILT.to_vec();
@@ -64,7 +74,7 @@ fn every_built_command_does_something() {
                     let new: Vec<&str> = s.messages.items.iter().skip(before).map(|m| m.text.as_str()).collect();
                     let fell = new.iter().any(|m| *m == format!("command: {id}"));
                     live |= !fell;
-                    traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.quitting() || s.docs.len() != docs);
+                    traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.quitting() || s.asking().is_some() || s.docs.len() != docs);
                 }
             }
         }

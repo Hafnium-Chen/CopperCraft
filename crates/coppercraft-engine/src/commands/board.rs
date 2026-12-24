@@ -334,7 +334,10 @@ cmd!(PCB_TEXT_MOVE, "pcb.text.move", "Move Designator", "Move a component's desi
             return Ok(json!({"autoposition": true}));
         }
         let pl = c.placement;
-        let at = c.footprint.items.iter().position(|i| matches!(&i.kind, pcb::Kind::Text(t) if part_text::board_text(c, t) == Some(comment)));
+        // The silkscreen copy, or the one there is when a footprint has it only on another layer.
+        let find = |which: fn(&pcb::Component, &pcb::Text) -> Option<bool>| c.footprint.items.iter().position(|i| matches!(&i.kind, pcb::Kind::Text(t) if which(c, t) == Some(comment)));
+        let silk = find(part_text::silk_text);
+        let at = silk.or_else(|| find(part_text::board_text));
         let item = at.map(|i| &mut c.footprint.items[i])
             .ok_or_else(|| Error::Refused(format!("{} has no {} text on its footprint", a.designator, if comment { "comment" } else { "designator" })))?;
         let pcb::Kind::Text(t) = &mut item.kind else { unreachable!() };
@@ -349,7 +352,9 @@ cmd!(PCB_TEXT_MOVE, "pcb.text.move", "Move Designator", "Move a component's desi
             let d = r - pl.rotation;
             t.angle = (if pl.mirror { 180.0 - d } else { d }).rem_euclid(360.0);
         }
-        part_text::set_by_hand(c, comment, true);
+        if silk.is_some() {
+            part_text::set_by_hand(c, comment, true);
+        }
         Ok(json!({"at": to}))
     });
 

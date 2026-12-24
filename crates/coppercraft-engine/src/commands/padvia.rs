@@ -323,6 +323,7 @@ pub(crate) fn restore_joined_pads(before: &coppercraft_model::Project, after: &m
     }
 }
 
+/// Whether `v`, as placed on the board, passes `l` between its ends.
 fn via_on(v: &pcb::Via, b: &pcb::Board, l: pcb::Layer) -> bool {
     let pos = |x: pcb::Layer| b.stack.layers.iter().filter_map(|s| s.layer).position(|y| y == x);
     match (pos(v.from), pos(v.to), pos(l)) {
@@ -399,8 +400,10 @@ pub(super) fn kicad_pads_warning(p: &coppercraft_model::Project) -> Option<Strin
     for b in &p.boards {
         let at = spots(b);
         let inner = inner_layers(b);
-        let vias: std::collections::HashMap<Id, &pcb::Via> = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items)).filter_map(|i| match &i.kind {
-            pcb::Kind::Via(v) => Some((i.id, v)),
+        let last = b.stack.copper_count().max(2) as u8 - 1;
+        let in_parts = b.components.iter().flat_map(|c| c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Via(_))).map(move |i| (i.id, super::convert::placed(&i.kind, &c.placement.xf(), last, ""))));
+        let vias: std::collections::HashMap<Id, pcb::Via> = b.items.iter().map(|i| (i.id, i.kind.clone())).chain(in_parts).filter_map(|(id, k)| match k {
+            pcb::Kind::Via(v) => Some((id, v)),
             _ => None,
         }).collect();
         for s in &b.stripped {
@@ -669,8 +672,8 @@ mod tests {
         let flags = s.project.boards[0].stripped.clone();
         s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
         assert_eq!(s.project.boards[0].stripped, flags, "a pour never brings a pad back");
-        s.follow_pours = true;
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["10mm", "10mm"], ["14mm", "10mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+        s.run("pcb.tools.polygon_pours.repour_modified", json!({"board": 0})).unwrap();
         let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, pcb::Kind::Via(_))).unwrap().id;
         assert_eq!(s.project.boards[0].stripped_layers(id, None), [pcb::Layer::Copper(2)]);
         let r = s.run("pcb.drc", json!({"board": 0})).unwrap().to_string();

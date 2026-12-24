@@ -288,7 +288,13 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
             let text = value_text(&kind, &key, val)?;
             r.set(&key, text);
         }
-        Ok(json!({"created": created, "rule": rule_json(&b.rules[i])}))
+        let r = &b.rules[i];
+        let mut out = json!({"created": created, "rule": rule_json(r)});
+        // Altium's table by object type wins over GAP, so a new GAP may not reach some pairs.
+        if a.values.keys().any(|k| k.eq_ignore_ascii_case("GAP")) && r.get("OBJECTCLEARANCES").is_some_and(|t| !t.trim().is_empty()) {
+            out["warnings"] = json!([format!("rule `{}` also has its own clearance for some pairs of object types (OBJECTCLEARANCES), and those pairs keep it whatever GAP is: set OBJECTCLEARANCES to \"\" to use GAP for every pair", r.name())]);
+        }
+        Ok(out)
     });
 
 cmd!(RULES_DELETE, "rules.delete", "Delete Rule", "Delete a design rule by name. With no rule of a kind left, the checker falls back to its built-in limits.", edits: true,

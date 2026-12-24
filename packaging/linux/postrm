@@ -1,0 +1,11 @@
+#!/bin/sh
+# The apt source goes with the package, also a changed one: the key it names has just gone.
+set -e
+case "$1" in
+  remove | purge)
+    if [ -e /var/lib/coppercraft/apt.sources ]; then
+      rm -f /etc/apt/sources.list.d/coppercraft.sources /var/lib/coppercraft/apt.sources
+      rmdir /var/lib/coppercraft 2>/dev/null || true
+    fi
+    ;;
+esac

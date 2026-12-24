@@ -1,17 +1,17 @@
 # Board Planning Mode Active Bar: the board shape and its regions, no copper tools.
 Board Shape
-  Redefine Board Shape                          pcb.design.board_shape.redefine_board_shape icon=board
-  Define from Rectangle                         pcb.design.board_shape.define_from_rectangle icon=board
-  Define from Selected Objects                  pcb.design.board_shape.define_from_selected_objects icon=board
+  Redefine Board Shape                          pcb.design.board_shape.redefine_board_shape icon=board-redefine
+  Define from Rectangle                         pcb.design.board_shape.define_from_rectangle icon=board-rectangle
+  Define from Selected Objects                  pcb.design.board_shape.define_from_selected_objects icon=board-from-selected
 Edit Board Shape
-  Edit Board Shape                              pcb.design.board_shape.edit_board_shape icon=move
-  Move Board Shape                              pcb.design.board_shape.move_board_shape icon=move
+  Edit Board Shape                              pcb.design.board_shape.edit_board_shape icon=board-edit
+  Move Board Shape                              pcb.design.board_shape.move_board_shape icon=board-move
 Split Lines
-  Define Split Line                             pcb.design.board_shape.define_split_line icon=track
-  Remove Split Line                             pcb.board.split_line.remove icon=track
+  Define Split Line                             pcb.design.board_shape.define_split_line icon=split-line
+  Remove Split Line                             pcb.board.split_line.remove icon=split-line-remove
 Layer Stack
-  Layer Stack Manager                           pcb.layer_stack icon=board
-  New Sub-Stack (Rigid-Flex)                    pcb.board.region.new_sub_stack icon=board
+  Layer Stack Manager                           pcb.layer_stack icon=layer-stack
+  New Sub-Stack (Rigid-Flex)                    pcb.board.region.new_sub_stack icon=sub-stack
 View
-  2D Layout Mode                                view.2d_layout_mode icon=select
-  3D Layout Mode                                view.3d_layout_mode icon=select
+  2D Layout Mode                                view.2d_layout_mode icon=view-2d
+  3D Layout Mode                                view.3d_layout_mode icon=view-3d

@@ -85,6 +85,9 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
             }
             Sel::Board { board, id } => {
                 let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+                if let Some(a) = super::array(s, sel) {
+                    return Err(Error::Refused(format!("the array of {} cannot be copied: add rows or columns to it, or place another with pcb.place.embedded_board", a.child)));
+                }
                 clip.last_copper = Some(b.stack.copper_count().max(2) as u8 - 1);
                 if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
                     let mut c = (**c).clone();
@@ -303,6 +306,9 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
             if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
                 return Some(super::align::body_box(c));
             }
+            if let Some(a) = super::array(s, sel) {
+                return Some(coppercraft_model::panel::array_box(&s.project, a));
+            }
             let Some(item) = b.items.iter().find(|i| i.id == Id(id)) else { return Some(Rect::new(at, at)) };
             Some(kind_box(&item.kind))
         }
@@ -446,7 +452,7 @@ cmd!(EDIT_SPACING, "edit.spacing", "Set Spacing", "Change the gaps between `item
         Ok(json!({"moved": n, "step": step * sign}))
     });
 
-cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol. A placed board part cannot be mirrored (the command changes nothing): flip it to the other side with pcb.flip or rotate it.", edits: true,
+cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or in place, about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol, and sheet symbols and harness connectors take their entries to the matching edges. A placed board part cannot be mirrored (the command changes nothing): flip it to the other side with pcb.flip or rotate it.", edits: true,
     example: json!({"axis": "x"}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -439,12 +439,10 @@ cmd!(REPOUR_MODIFIED, "pcb.tools.polygon_pours.repour_modified", "Repour Modifie
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.tools.polygon_pours.repour_modified", v)?;
         let b = board_mut(s, a.board)?;
-        let stale = coppercraft_pour::stale(b);
-        let set = coppercraft_pour::Settings::from_board(b);
-        // In pour order, since earlier pours are obstacles to later ones.
-        let ordered: Vec<Id> = pour_item_ids(b).into_iter().filter(|id| stale.contains(id)).collect();
-        coppercraft_pour::repour_many(b, &ordered, &set).map_err(|e| Error::Refused(e.to_string()))?;
-        Ok(json!({"repoured": ordered.iter().map(|i| i.0).collect::<Vec<_>>()}))
+        let (ids, set) = (pour_item_ids(b), coppercraft_pour::Settings::from_board(b));
+        // A refilled pour is new copper for the pours after it, so each is judged when its turn comes.
+        let done = coppercraft_pour::repour_changed(b, &ids, &set).map_err(|e| Error::Refused(e.to_string()))?;
+        Ok(json!({"repoured": done.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
 #[derive(Deserialize)]
@@ -503,18 +501,36 @@ cmd!(SHELVE_ALL, "pcb.tools.polygon_pours.shelve_all_polygons", "Shelve All Poly
         Ok(json!({"shelved": done}))
     });
 
+/// The pours on the shelf, with their board.
+pub(super) fn on_shelf(s: &Session) -> Vec<Sel> {
+    s.project.boards.iter().enumerate().flat_map(|(board, b)| b.shelved.iter().map(move |i| Sel::Board { board, id: i.id.0 })).collect()
+}
+
+/// Select the pours that came back since the shelf held `was`: Shelve Selected takes them again.
+pub(super) fn select_unshelved(s: &mut Session, was: Vec<Sel>) {
+    let still = on_shelf(s);
+    let back: Vec<Sel> = was.into_iter().filter(|x| !still.contains(x)).collect();
+    if !back.is_empty() {
+        s.selection = back;
+    }
+}
+
 /// Bring shelved pours `only` (all when None) back and refill them in pour order.
 fn restore(b: &mut pcb::Board, only: Option<&[u64]>) -> Result<Vec<u64>> {
     let (back, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut b.shelved).into_iter().partition(|it| only.is_none_or(|o| o.contains(&it.id.0)));
     b.shelved = stay;
     let ids: Vec<Id> = back.iter().map(|i| i.id).collect();
-    b.items.extend(back);
+    // Back to where it was drawn: of two pours at one place in the pour order, the first fills first.
+    for it in back {
+        let at = b.items.iter().position(|x| x.id > it.id).unwrap_or(b.items.len());
+        b.items.insert(at, it);
+    }
     let set = coppercraft_pour::Settings::from_board(b);
     coppercraft_pour::repour_many(b, &ids, &set).map_err(|e| Error::Refused(e.to_string()))?;
     Ok(ids.iter().map(|i| i.0).collect())
 }
 
-cmd!(RESTORE_ALL, "pcb.tools.polygon_pours.restore_all_polygons", "Unshelve All Polygons", "Bring every shelved polygon pour back onto the board and refill it.", edits: true,
+cmd!(RESTORE_ALL, "pcb.tools.polygon_pours.restore_all_polygons", "Unshelve All Polygons", "Bring every shelved polygon pour back onto the board, refill it and select it.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -524,10 +540,13 @@ cmd!(RESTORE_ALL, "pcb.tools.polygon_pours.restore_all_polygons", "Unshelve All 
         if b.shelved.is_empty() {
             return Err(Error::Refused("no polygon pours are shelved".into()));
         }
-        Ok(json!({"restored": restore(b, None)?}))
+        let was = on_shelf(s);
+        let done = restore(board_mut(s, a.board)?, None)?;
+        select_unshelved(s, was);
+        Ok(json!({"restored": done}))
     });
 
-cmd!(RESTORE_SELECTED, "pcb.tools.polygon_pours.restore_selected", "Unshelve Selected", "Bring the shelved polygon pours listed in `ids` back onto the board and refill them. Shelved pours cannot be selected (they are not drawn), so the refusal for a missing `ids` lists what is on the shelf.", edits: true,
+cmd!(RESTORE_SELECTED, "pcb.tools.polygon_pours.restore_selected", "Unshelve Selected", "Bring the shelved polygon pours listed in `ids` back onto the board, refill them and select them. Shelved pours cannot be selected (they are not drawn), so the refusal for a missing `ids` lists what is on the shelf.", edits: true,
     example: json!({"board": 0, "ids": [12]}),
     run: |s, v| {
         let a: Ids = params("pcb.tools.polygon_pours.restore_selected", v)?;
@@ -539,7 +558,10 @@ cmd!(RESTORE_SELECTED, "pcb.tools.polygon_pours.restore_selected", "Unshelve Sel
         if let Some(bad) = ids.iter().find(|i| !b.shelved.iter().any(|x| x.id.0 == **i)) {
             return Err(Error::Refused(format!("id {bad} is not a shelved pour; shelved: {}", if shelf.is_empty() { "none".into() } else { shelf.join(", ") })));
         }
-        Ok(json!({"restored": restore(b, Some(&ids))?}))
+        let was = on_shelf(s);
+        let done = restore(board_mut(s, a.board)?, Some(&ids))?;
+        select_unshelved(s, was);
+        Ok(json!({"restored": done}))
     });
 
 #[cfg(test)]

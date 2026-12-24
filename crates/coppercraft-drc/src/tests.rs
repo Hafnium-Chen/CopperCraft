@@ -69,6 +69,19 @@ fn thin_via_ring_and_small_hole() {
     assert_eq!(v[0].items, vec![ItemRef::Item(Id(1))]);
 }
 
+/// A size a nanometre or two short from the conversion between mil and mm still meets its limit.
+#[test]
+fn sizes_short_only_by_unit_rounding_pass() {
+    let ring = Rules::default().min_annular;
+    let mut b = board();
+    let via = |id, diameter, hole| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter, hole, from: Layer::Copper(0), to: Layer::Copper(1) }) };
+    let hole = Rules::default().min_hole;
+    b.items = vec![via(1, hole + 2 * ring - 1, hole - 1), via(2, hole + 2 * ring - 40, hole)].into_iter().map(Into::into).collect();
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::AnnularRing]);
+    assert_eq!(v[0].items, vec![ItemRef::Item(Id(2))]);
+}
+
 #[test]
 fn track_near_edge() {
     let mut b = board();
@@ -346,4 +359,25 @@ fn the_annular_ring_is_the_smallest_on_any_layer_of_the_pad() {
     assert!(rings(inner, 0.9, 1.6, inner).is_empty(), "the inner pad is removed");
     assert!(rings(Some(Layer::Plane(0)), 0.9, 1.6, None).is_empty(), "planes have no pads");
     assert!(rings(inner, 0.0, 1.6, None).is_empty(), "size 0 is no pad on that layer");
+}
+
+/// A blind via from a bottom-side part's own top runs from the board's bottom: it touches a track
+/// there and not one on the top.
+#[test]
+fn a_blind_via_in_a_bottom_part_is_checked_on_the_layers_it_joins() {
+    let on = |layer: u8| {
+        let mut b = board();
+        b.stack.layers = (0..4).map(|i| pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None }).collect();
+        let via = pcb::Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) };
+        let placement = coppercraft_geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: true };
+        let items = vec![Item { id: Id(5), origin: None, net: n(1), kind: pcb::Kind::Via(via) }];
+        b.components = vec![Component { id: Id(9), origin: None, designator: "U1".into(), placement, footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into()];
+        let mut t = track(1, n(0), (-2.0, 0.0), (2.0, 0.0), 0.2);
+        if let pcb::Kind::Track { layer: l, .. } = &mut t.kind {
+            *l = Layer::Copper(layer);
+        }
+        b.items = vec![t.into()];
+        kinds(&run(&b)).contains(&Kind::Short)
+    };
+    assert_eq!([0, 1, 2, 3].map(on), [false, false, true, true]);
 }

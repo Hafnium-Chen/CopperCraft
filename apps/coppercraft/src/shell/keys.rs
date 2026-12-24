@@ -241,7 +241,7 @@ impl Shell {
 
     /// One stroke typed as text (the dev hook): a resolved command, if any.
     pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
-        if self.via_pick_key(stroke) || self.pair_offer_key(stroke) || self.size_pick_key(stroke) {
+        if self.via_pick_key(stroke) || self.pair_offer_key(stroke) || self.size_pick_key(stroke) || self.pick_list_key(stroke) {
             return None;
         }
         if self.keys.pending.is_none() && self.tune_key(stroke) {
@@ -286,21 +286,22 @@ impl Shell {
     /// An editor-owned Tab still goes through the keymap and egui's repeat detection. Give it
     /// the synthetic command-only modifier so egui does not treat it as widget focus navigation.
     /// Native key events always accompany `command` with the physical Ctrl or Cmd flag.
-    pub(super) fn pcb_tab_raw_input(&self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    pub(super) fn pcb_tab_events(&self, ctx: &egui::Context, events: &mut [egui::Event]) -> bool {
         let tab = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if !modifiers.any());
-        if !raw.events.iter().any(tab) || self.home.active || self.annotation.is_some()
+        if !events.iter().any(tab) || self.home.active || self.annotation.is_some()
             || ctx.egui_wants_keyboard_input() || self.prefs_capturing() || !self.keys.typed.is_empty()
-            || !(self.pcb_tab_seed().is_some() || self.tab_is_the_drawings() || self.can_pause() || self.opts.paused)
-            || !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), self.context(), false),
+            || !(self.pick_list_live() || self.pcb_tab_seed().is_some() || self.tab_is_the_drawings() || self.can_pause() || self.opts.paused)
+            || !self.pick_list_live() && !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), self.context(), false),
                 Outcome::Command(command) if command == "edit.properties")
         {
-            return;
+            return false;
         }
-        for event in raw.events.iter_mut().filter(|e| tab(e)) {
+        for event in events.iter_mut().filter(|e| tab(e)) {
             if let egui::Event::Key { modifiers, .. } = event {
                 *modifiers = egui::Modifiers::COMMAND;
             }
         }
+        true
     }
 
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -308,7 +309,7 @@ impl Shell {
             self.keys.pcb_tab_selection = None;
         }
         // A list at the cursor (via net, pair offer, width or via size) has the keyboard while it is open.
-        if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) || self.size_pick_keys(ctx) {
+        if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) || self.size_pick_keys(ctx) || self.pick_list_keys(ctx) {
             return;
         }
         if let Some(text) = self.keys.to_system.take() {
@@ -323,6 +324,11 @@ impl Shell {
             return;
         }
         if self.prefs_capturing() {
+            return;
+        }
+        // Esc gives up picking a net from the canvas; the popup that asked stays open.
+        if super::net_pick::active() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            super::net_pick::cancel();
             return;
         }
         // Esc only closes the move dialog: it must not also run Cancel and drop the selection.
@@ -349,6 +355,7 @@ impl Shell {
         }
         let mut strokes = Vec::new();
         let mut pasted = None;
+        let pin_table = self.wiz.takes_paste(ctx);
         ctx.input(|i| {
             for e in &i.events {
                 match e {
@@ -362,6 +369,7 @@ impl Shell {
                     // egui turns Ctrl/Cmd+C/X/V into these events and sends no key event for them.
                     egui::Event::Copy => strokes.push(command_stroke("C")),
                     egui::Event::Cut => strokes.push(command_stroke("X")),
+                    egui::Event::Paste(_) if pin_table => {}
                     egui::Event::Paste(text) => {
                         // Another Coppercraft window's copy arrives as JSON text.
                         if let Some(v) = serde_json::from_str::<serde_json::Value>(text).ok().filter(|v| v["kind"].is_string() && v["at"].is_array()) {
@@ -378,8 +386,13 @@ impl Shell {
         }
         let (context, active) = (self.context(), self.tool_active());
         let symbol = self.pe_symbol_active();
+        let popup = super::dialog::takes_keys(ctx);
         for s in strokes {
             let label = s.to_string();
+            // They answer the popup in front, and must not also cancel or finish on the board.
+            if popup && self.keys.pending.is_none() && matches!(label.as_str(), "Esc" | "Enter") {
+                continue;
+            }
             // 1-4 set a tuning tool's amplitude and gap, not the 3D view.
             if self.keys.pending.is_none() && self.tune_key(&label) {
                 continue;
@@ -954,7 +967,7 @@ mod tests {
                     }).collect(),
                     ..Default::default()
                 };
-                shell.pcb_tab_raw_input(&ctx, &mut input);
+                shell.pcb_tab_events(&ctx, &mut input.events);
                 let mut output = ctx.run_ui(input, |ui| {
                     shell.handle_keys(ui.ctx());
                     ui.text_edit_singleline(&mut panel_field);

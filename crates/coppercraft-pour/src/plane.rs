@@ -5,7 +5,9 @@
 //! object by object, unless the pour's own settings name them.
 
 use super::*;
+use book::Gaps;
 use coppercraft_model::pcb::NetId;
+use coppercraft_shapes::Info;
 use flat::Geo;
 use geo::Shape;
 
@@ -19,6 +21,8 @@ pub(crate) enum Join {
 
 /// Altium's default plane relief: 20 mil from the hole to the air gap.
 const EXPANSION: f64 = 508_000.0;
+/// Altium's plane reliefs have their spokes on the diagonals.
+const SPOKES_AT: f64 = 45.0;
 
 fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> Join {
     if let Some(c) = explicit {
@@ -44,34 +48,44 @@ fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> J
     }
 }
 
+/// The relief of a hole on an internal plane by its PlaneConnect `rule` and the pour's own
+/// settings, and how far from the hole's edge its air gap starts. None when the hole joins the
+/// plane directly or not at all.
+pub fn plane_relief(overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Option<(Connect, Coord)> {
+    match join(rule, if via { overrides.vias } else { overrides.pads }, 0.0) {
+        Join::Relief { expansion, gap, width, spokes } => Some((Connect::Relief { spokes, angle: SPOKES_AT, conductor_width: width as Coord, air_gap: gap as Coord }, expansion as Coord)),
+        _ => None,
+    }
+}
+
 /// The best priority rule that applies to the hole's pad or via.
-fn first<'a>(rules: &[&'a Rule], scope: Option<&ThermalScope>) -> Option<&'a Rule> {
+fn first<'a>(rules: &[&'a Rule], scope: Option<&Info>) -> Option<&'a Rule> {
     scope.and_then(|sc| rules.iter().copied().find(|r| r.applies(sc, None)))
 }
 
 /// A pour on the plane's layer: its outline's area, the outline, its net and its item index.
 pub(crate) type Split = (f64, Polygon, Option<NetId>, usize);
 
-/// The pours on plane layer `layer`, smallest first: Altium splits a plane with polygons on its
-/// layer, and a hole belongs to the net of the smallest one around it.
-pub(crate) fn splits(board: &Board, layer: Layer) -> Vec<Split> {
+/// The pours on the plane at copper position `pos`, smallest first: Altium splits a plane with
+/// polygons on its layer, and a hole belongs to the net of the smallest one around it. A pour can
+/// name the plane itself or its place in the stack (`Copper(2)`).
+pub(crate) fn splits(board: &Board, layers: &Copper, pos: usize) -> Vec<Split> {
     let mut splits: Vec<Split> = board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(q) if q.layer == layer => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net), i)),
+        Kind::Pour(q) if layers.pos(q.layer) == Some(pos) => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net), i)),
         _ => None,
     }).collect();
     splits.sort_by(|a, b| a.0.total_cmp(&b.0));
     splits
 }
 
-/// The smaller splits that take their area from the pour `idx` of net `net`, whichever fills first.
+/// The smaller splits that take their area from the pour `idx` of net `net` (or of none), whichever
+/// fills first.
 pub(crate) fn taken(splits: &[Split], idx: usize, net: Option<NetId>) -> impl Iterator<Item = &Split> {
-    splits.iter().take_while(move |s| s.3 != idx).filter(move |s| net.is_some() && s.2.is_some() && s.2 != net)
+    splits.iter().take_while(move |s| s.3 != idx).filter(move |s| s.2.is_some() && s.2 != net)
 }
 
-/// The plane being filled: how many copper layers the board has, the plane's net and the pours
-/// that split its layer, smallest first.
+/// The plane being filled: its net and the pours that split its layer, smallest first.
 pub(crate) struct On<'a> {
-    pub layers: usize,
     pub net: Option<NetId>,
     pub splits: &'a [Split],
     /// The item index of the pour being filled.
@@ -87,7 +101,7 @@ impl On<'_> {
 
 /// The board's plane rules, best priority first.
 pub(crate) struct Rules<'a> {
-    board: &'a Board,
+    book: &'a Book<'a>,
     clear: Vec<&'a Rule>,
     connect: Vec<&'a Rule>,
     /// The clearance and connect rules for the whole board.
@@ -95,10 +109,10 @@ pub(crate) struct Rules<'a> {
 }
 
 impl<'a> Rules<'a> {
-    pub fn of(board: &'a Board) -> Rules<'a> {
-        let rules = &board.rules;
+    pub fn of(book: &'a Book) -> Rules<'a> {
+        let rules = &book.board.rules;
         let (clear, connect) = (RuleKind::PlaneClearance, RuleKind::PlaneConnect);
-        Rules { board, clear: of_kind(rules, &clear), connect: of_kind(rules, &connect), wide: (board_wide(rules, &clear), board_wide(rules, &connect)) }
+        Rules { book, clear: of_kind(rules, &clear), connect: of_kind(rules, &connect), wide: (board_wide(rules, &clear), board_wide(rules, &connect)) }
     }
 
     /// What the plane does at hole `c`, by the rules `clear` and `connect`.
@@ -109,16 +123,16 @@ impl<'a> Rules<'a> {
         });
         let clearance = clearance.unwrap_or(s.clearance) as f64;
         // The hole joins the plane, or the split of it that it sits in, if they share its net.
-        // A plane with a net never reaches into a split of another one.
+        // A plane never reaches into a split of another net, whether it has one of its own or not.
         let here = on.net_at(c.at);
-        let ours = matches!(c.role, Role::Hole(true)) && here.is_some() && c.net == here && (on.net.is_none() || here == on.net);
+        let ours = matches!(c.role, Role::Hole(true)) && here.is_some() && c.net == here && here == on.net;
         if ours { join(connect, if via { o.vias } else { o.pads }, clearance) } else { Join::Clear(clearance) }
     }
 
     /// The join at hole `c`, and the one the board-wide rules alone would give it.
     fn hole(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> (Join, Join) {
-        let scope = thermal_scope(self.board, c, on.layers);
-        let via = scope.as_ref().is_some_and(|sc| sc.kind() == ObjectKind::Via);
+        let scope = self.book.info(c);
+        let via = scope.as_ref().is_some_and(|sc| sc.kind == ObjectKind::Via);
         let how = Self::by(c, on, s, o, via, first(&self.clear, scope.as_ref()), first(&self.connect, scope.as_ref()));
         (how, Self::by(c, on, s, o, via, self.wide.0, self.wide.1))
     }
@@ -135,12 +149,12 @@ impl<'a> Rules<'a> {
     }
 }
 
-pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSettings, allowed: &Shapes, tol: f64) -> Shapes {
+pub(crate) fn fill(clear: &Gaps, cu: &[&Cu], on: &On, s: &Settings, o: &PourSettings, allowed: &Shapes, tol: f64) -> Shapes {
     let net = on.net;
-    let rules = Rules::of(board);
+    let rules = Rules::of(clear.book);
     let mut obstacles: Vec<Contour> = vec![];
     for split in taken(on.splits, on.idx, net) {
-        Geo::Poly(vec![split.1.outline.clone()]).grown(s.clearance as f64, tol, &mut obstacles);
+        Geo::Poly(vec![split.1.outline.clone()]).grown(clear.to_pour(split.3) as f64, tol, &mut obstacles);
     }
     // Each relief's air gap less its own spokes; Altium clears them all, so one relief's gap cuts
     // through a neighbour's spokes and copper.
@@ -156,7 +170,7 @@ pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSet
             Role::KeepOut => continue,
             // Other copper on the plane layer (another pour, a region) keeps clear if it is not ours.
             Role::Copper if net.is_none() || c.net != net => {
-                c.geo.grown(s.clearance as f64, tol, &mut obstacles);
+                c.geo.grown(clear.to(c) as f64, tol, &mut obstacles);
                 continue;
             }
             // A plane has no pads: the hole stands for each pad and via.
@@ -170,7 +184,7 @@ pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSet
                 c.geo.grown(expansion + gap, tol, &mut outer);
                 c.geo.grown(expansion, tol, &mut inner);
                 // A slot's spokes leave from the centre of its nearer round end, as Altium's do.
-                let bars = crate::spoke_bars(c, 45.0, spokes, expansion + gap, width, |d| match c.geo {
+                let bars = crate::spoke_bars(c, SPOKES_AT, spokes, expansion + gap, width, |d| match c.geo {
                     Geo::Cap(a, b, _) => if (b.x - a.x) as f64 * d.0 + (b.y - a.y) as f64 * d.1 >= 0.0 { b } else { a },
                     _ => c.at,
                 });

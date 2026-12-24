@@ -1,5 +1,5 @@
 use crate::*;
-use coppercraft_geom::{Point, distance_to_segment, pt, ring_contains};
+use coppercraft_geom::{Point, distance_to_segment, pt, ring_area, ring_contains};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::*;
 
@@ -86,9 +86,23 @@ fn a_plane_keeps_its_copper_number() {
     let copper = Copper(vec![Layer::Copper(0), Layer::Plane(0), Layer::Copper(2), Layer::Copper(3)]);
     assert_eq!((copper.pos(Layer::Plane(0)), copper.pos(Layer::Copper(1)), copper.pos(Layer::Copper(4))), (Some(1), Some(1), None));
     let via = |from, to| Via { at: Point::ZERO, diameter: 2, hole: 1, from, to };
-    assert_eq!(copper.blind(&via(Layer::Copper(3), Layer::Copper(0))), None);
-    assert_eq!(copper.blind(&via(Layer::Copper(1), Layer::Copper(0))), Some((0, 1)));
-    assert_eq!(copper.via(&via(Layer::Copper(0), Layer::Copper(9))), None);
+    assert_eq!(copper.blind(&via(Layer::Copper(3), Layer::Copper(0)), Place::FREE), None);
+    assert_eq!(copper.blind(&via(Layer::Copper(1), Layer::Copper(0)), Place::FREE), Some((0, 1)));
+    assert_eq!(copper.via(&via(Layer::Copper(0), Layer::Copper(9)), Place::FREE), None);
+}
+
+#[test]
+fn a_blind_via_in_a_bottom_part_starts_at_the_bottom() {
+    let via = |from, to| Kind::Via(Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from, to });
+    let four = |l: &Layer| StackLayer { name: String::new(), kind: StackKind::Signal, layer: Some(*l), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None };
+    let board = Board {
+        stack: LayerStack { layers: FOUR.iter().map(four).collect() },
+        items: vec![item(1, via(FOUR[0], FOUR[1])).into()],
+        components: vec![bottom_part(vec![item(2, via(FOUR[0], FOUR[1])), item(3, via(FOUR[0], FOUR[3]))]).into()],
+        ..Default::default()
+    };
+    let spans: Vec<_> = drills(&board).iter().map(|d| d.span).collect();
+    assert_eq!(spans, [Some((0, 1)), Some((2, 3)), None]);
 }
 
 #[test]
@@ -124,4 +138,26 @@ fn drills_and_cutouts_include_those_in_parts() {
     let part = Place::of(&board.components[0]);
     assert_eq!(cutouts(&board), [square.clone(), part.ring(&square)]);
     assert_ne!(part.ring(&square), square);
+}
+
+/// A slot inside is a hole, one over the edge is a notch, one right across makes two pieces, and
+/// two that overlap (wound either way) are one opening.
+#[test]
+fn a_board_less_its_cuts_is_open_where_they_are() {
+    let mm = |v: i64| v * 1_000_000;
+    let rect = |x0, y0, x1, y1| vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))];
+    let board = || rect(0, 0, 20, 10);
+    let area = |ps: &[coppercraft_geom::Polygon]| ps.iter().map(|p| (ring_area(&p.outline).abs() - p.holes.iter().map(|h| ring_area(h).abs()).sum::<f64>()) / 1e12).sum::<f64>();
+    let plain = less(board(), &[]);
+    assert_eq!((plain.len(), plain[0].outline.clone(), plain[0].holes.len()), (1, board(), 0));
+    let inside = less(board(), &[rect(2, 2, 4, 8)]);
+    assert_eq!((inside.len(), inside[0].holes.len(), area(&inside)), (1, 1, 188.0));
+    let notch = less(board(), &[rect(2, 5, 4, 12)]);
+    assert_eq!((notch.len(), notch[0].holes.len(), area(&notch)), (1, 0, 190.0));
+    let split = less(board(), &[rect(9, 0, 11, 10)]);
+    assert_eq!((split.len(), area(&split)), (2, 180.0));
+    let mut turned = rect(3, 3, 6, 6);
+    turned.reverse();
+    let joined = less(board(), &[rect(2, 2, 4, 8), turned]);
+    assert_eq!((joined.len(), joined[0].holes.len(), area(&joined)), (1, 1, 182.0));
 }

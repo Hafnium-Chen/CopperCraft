@@ -42,13 +42,13 @@ impl Area {
 
     fn hint(self) -> &'static str {
         match self {
-            Area::Fill | Area::KeepoutFill => "Click two opposite corners",
+            Area::Fill | Area::KeepoutFill => "Click two opposite corners, or drag from one to the other",
             Area::KeepoutTrack => "Click each point of the line; right click or double click ends it",
             _ => "Click each corner; click the first again, or right click, to close",
         }
     }
 
-    fn rect(self) -> bool {
+    pub(super) fn rect(self) -> bool {
         matches!(self, Area::Fill | Area::KeepoutFill)
     }
 }
@@ -192,15 +192,6 @@ impl Shell {
         true
     }
 
-    /// Place a cutout, then pour the board around it.
-    fn cutout_place(&mut self, board: usize, region: serde_json::Value) {
-        self.engine_job("pcb.place.region", region, move |shell, placed| {
-            if placed.is_some() {
-                shell.engine_start("pcb.pour.repour", json!({"board": board}));
-            }
-        });
-    }
-
     /// Finish the area in progress (Esc or a closing click). Too few points does nothing.
     pub(super) fn area_finish(&mut self) {
         let Tool::Area { kind, points } = self.tool.clone() else { return };
@@ -218,10 +209,10 @@ impl Shell {
                 self.engine_start("pcb.place.region", json!({"board": board, "points": p, "layer": layer, "net": net}));
             }
             Area::PourCutout => {
-                self.cutout_place(board, json!({"board": board, "points": p, "layer": layer, "kind": "pour_cutout"}));
+                self.engine_start("pcb.place.region", json!({"board": board, "points": p, "layer": layer, "kind": "pour_cutout"}));
             }
             Area::BoardCutout => {
-                self.cutout_place(board, json!({"board": board, "points": p, "kind": "board_cutout"}));
+                self.engine_start("pcb.place.region", json!({"board": board, "points": p, "kind": "board_cutout"}));
             }
             Area::Keepout => {
                 self.engine_start("pcb.place.region", json!({"board": board, "points": p, "layer": layer, "kind": "keepout"}));

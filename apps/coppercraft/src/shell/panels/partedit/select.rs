@@ -16,7 +16,7 @@ pub(super) fn hits(part: &Part, symbol: bool, unit: u32, r: Rect, window: bool) 
         let items = &part.footprint.items;
         let b = pcb::Board { items: items.iter().cloned().map(Shared::from).collect(), ..Default::default() };
         let shown = |l: pcb::Layer| FP_LAYERS.contains(&(l, true));
-        return boxsel::board_hits(&b, r, window, u16::MAX, &shown, pcb::Layer::Copper(1)).into_iter().map(|id| PeSel::on_footprint(part, id)).collect();
+        return boxsel::board_hits(&b, r, window, u16::MAX, &shown, false).into_iter().map(|id| PeSel::on_footprint(part, id)).collect();
     }
     // The symbol as a sheet of its own: a pin is a line from its body end to its electrical end.
     let sym = unit_symbol(part, unit);
@@ -105,7 +105,7 @@ impl Shell {
         } else if let Some(b) = self.pn.pe.boxsel.take() {
             self.pn.pe.sel = self.pe_box_result(&b, &part, symbol, end);
         } else if let Some(start) = self.pn.pe.grab.take()
-            && let by = snap(end - start, step(symbol))
+            && let by = snap(end - start, self.pe_drag_step(symbol))
             && by != Point::ZERO
             && let Some(mut params) = self.pe_picked(&part)
         {
@@ -113,6 +113,11 @@ impl Shell {
             self.pe_run("part.item.move", params);
         }
         true
+    }
+
+    /// The grid a drag moves by: none on a footprint with Ctrl held. A symbol's pins stay on it.
+    fn pe_drag_step(&self, symbol: bool) -> Coord {
+        if !symbol && (self.opts.ctrl || self.dev.ctrl) { 1 } else { step(symbol) }
     }
 
     fn pe_box_result(&self, b: &BoxSel<PeSel>, part: &Part, symbol: bool, cur: Point) -> Vec<PeSel> {
@@ -130,7 +135,7 @@ impl Shell {
     /// `part` with the selection moved as far as it has been dragged.
     pub(super) fn pe_dragged(&self, part: Part, symbol: bool, now: Option<Point>) -> Part {
         match (self.pn.pe.grab, now, self.pe_picked(&part)) {
-            (Some(start), Some(now), Some(items)) => part_items::moved(part, items, snap(now - start, step(symbol))),
+            (Some(start), Some(now), Some(items)) => part_items::moved(part, items, snap(now - start, self.pe_drag_step(symbol))),
             _ => part,
         }
     }

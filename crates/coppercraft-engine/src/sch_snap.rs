@@ -434,6 +434,23 @@ mod tests {
     }
 
     #[test]
+    fn a_part_turned_or_flipped_on_the_cursor_does_not_jump_away() {
+        let s = session();
+        for p in s.library.parts.iter().filter(|p| !p.symbol.pins.is_empty()) {
+            let middle = |rotation, mirror| {
+                let at = part_origin(&p.symbol, 1, rotation, mirror, pt(5 * G, 5 * G), G);
+                let r = symbol_box(&p.symbol, 1, &Placement { at, rotation, mirror });
+                r.min + r.max
+            };
+            for (rotation, mirror) in [(90.0, false), (180.0, false), (270.0, false), (0.0, true), (90.0, true), (180.0, true), (270.0, true)] {
+                // Twice the middle, and both places are rounded to the grid.
+                let d = middle(rotation, mirror) - middle(0.0, false);
+                assert!(d.x.abs() <= 2 * G && d.y.abs() <= 2 * G, "{} at {rotation} {mirror}: {d:?}", p.id);
+            }
+        }
+    }
+
+    #[test]
     fn rotating_about_the_turn_point_keeps_pins_on_the_grid() {
         let mut s = session();
         let mut ids = vec![];

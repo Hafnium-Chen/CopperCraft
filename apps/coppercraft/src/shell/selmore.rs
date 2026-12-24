@@ -83,6 +83,7 @@ impl Shell {
         v["points"] = points.iter().map(|q| json!([q.x, q.y])).collect();
         v["replace"] = json!(true);
         self.engine("edit.select.lasso_select", v);
+        self.keep_pickable();
         self.tool = Tool::Lasso { points: vec![] };
     }
 

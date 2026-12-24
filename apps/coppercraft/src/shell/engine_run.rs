@@ -9,11 +9,10 @@ use serde_json::Value;
 
 type Outcome = Result<Value, Error>;
 
-/// Commands that can take more than about 0.2 s on a large board, whatever they change: the window
-/// never waits for these. Any other change to copper can be as slow, by the repour that follows it.
+/// Commands that can take more than about 0.2 s on a large board: the window never waits for these.
 const SLOW: &[&str] = &[
     "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
-    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "sch.update_from_pcb",
+    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "sch.update_from_pcb",
 ];
 
 /// The session as it was when a job took its copy.
@@ -118,6 +117,7 @@ impl Shell {
                 match id {
                     "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
                     "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
+                    "project.add_existing_to_project" | "sch.place.add_sheet_from_file" => self.transfer_warnings("Added", title, &v),
                     "project.save_as" | "project.save_copy" => {
                         if let Some(w) = file_menu::left_behind_note(&v) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
@@ -285,9 +285,9 @@ mod tests {
         }
     }
 
-    /// Space, and the click that puts a copy down: the pour around it is not the window's to wait for.
+    /// Space, and the click that puts a copy down, pour nothing.
     #[test]
-    fn turning_and_pasting_repour_off_the_windows_thread_and_leave_the_parts_selected() {
+    fn turning_and_pasting_pour_nothing_and_leave_the_parts_selected() {
         let ctx = egui::Context::default();
         let mut shell = board(&ctx);
         let id = shell.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["20mm", "15mm"], "designator": "R1"})).unwrap()["id"].clone();
