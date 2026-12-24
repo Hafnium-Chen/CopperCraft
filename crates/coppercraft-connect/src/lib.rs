@@ -115,7 +115,8 @@ pub const SCOPE_PARAM: &str = "NetIdentifierScope";
 /// How far net labels and ports reach, as Altium's Net Identifier Scope option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum NetScope {
-    /// Global when the project has no sheet symbols, hierarchical when it has.
+    /// Hierarchical when a sheet symbol has a sheet entry. With symbols but no entries, Flat when
+    /// there are ports and Global when there are none, as Altium. Global with no sheet symbols.
     #[default]
     Automatic,
     /// Net labels and ports join by name across every sheet; sheet entries still join the
@@ -267,14 +268,20 @@ fn group(uf: &mut Uf, global: &mut HashMap<(Strength, String), usize>, key: (Str
     *global.entry(key).or_insert_with(|| uf.add())
 }
 
-/// Resolve Automatic using the original project defaults so existing designs keep their connectivity.
+/// Resolve Automatic (see [`NetScope::Automatic`]). With no sheet symbols ports and labels both join
+/// by name, where Altium would choose Flat, so existing designs keep their connectivity.
 fn effective_scope(project: &Project) -> NetScope {
-    match net_scope(project) {
-        NetScope::Automatic if project.sheets.iter().any(|sheet| {
-            sheet.items.iter().any(|item| matches!(item.kind, Kind::SheetSymbol(_)))
-        }) => NetScope::Hierarchical,
-        NetScope::Automatic => NetScope::Global,
-        explicit => explicit,
+    let explicit = net_scope(project);
+    if explicit != NetScope::Automatic {
+        return explicit;
+    }
+    let any = |f: fn(&Kind) -> bool| project.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
+    if any(|k| matches!(k, Kind::SheetSymbol(s) if !s.entries.is_empty())) {
+        NetScope::Hierarchical
+    } else if any(|k| matches!(k, Kind::SheetSymbol(_))) && any(|k| matches!(k, Kind::Port(_))) {
+        NetScope::Flat
+    } else {
+        NetScope::Global
     }
 }
 
@@ -1133,6 +1140,35 @@ mod tests {
         assert_eq!(build("Automatic"), (true, true, true));
         assert_eq!(build("Hierarchical"), (false, false, true));
         assert_eq!(build("Strict Hierarchical"), (false, false, false));
+    }
+
+    #[test]
+    fn automatic_scope_with_symbols_but_no_entries_joins_ports() {
+        let build = |ports: bool, entries: &[&str]| {
+            let sheet = |name: &str, part: [&str; 2]| {
+                let mut s = named(name);
+                for (r, y) in part.iter().zip([1000.0, 2000.0]) {
+                    place(&mut s, "RES-0603", r, (1000.0, y), 0.0);
+                    wire(&mut s, &[(800.0, y), (600.0, y)]);
+                }
+                label(&mut s, "L", (600.0, 1000.0));
+                if ports {
+                    port(&mut s, "P", (600.0, 2000.0));
+                }
+                s
+            };
+            let mut top = named("Top");
+            symbol(&mut top, "A", (3000.0, 3000.0), entries);
+            symbol(&mut top, "B", (6000.0, 3000.0), entries);
+            let mut p = Project::new("t");
+            p.sheets = vec![top.into(), sheet("A", ["R1", "R3"]).into(), sheet("B", ["R2", "R4"]).into()];
+            let n = netlist(&p);
+            // (the label joins the two sheets, the port does)
+            (n.net_of("R1", "1") == n.net_of("R2", "1"), n.net_of("R3", "1").is_some() && n.net_of("R3", "1") == n.net_of("R4", "1"))
+        };
+        assert_eq!(build(true, &[]), (false, true)); // Flat
+        assert!(build(false, &[]).0); // Global
+        assert_eq!(build(true, &["P"]), (false, false)); // Hierarchical, the entries not wired together
     }
 
     #[test]
