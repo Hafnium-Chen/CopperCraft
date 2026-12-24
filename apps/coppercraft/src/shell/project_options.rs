@@ -348,7 +348,8 @@ fn error_reporting(ui: &mut Ui, d: &mut Draft) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if button(ui, "Set To Installation Defaults").on_hover_text("Every check back to the level it comes with; the matrix has a button of its own").clicked() {
-                d.now.levels.clear();
+                // Not those of checks only Altium has: they are not listed here.
+                d.now.levels.retain(|k, _| kind(k).is_none());
             }
         });
     });

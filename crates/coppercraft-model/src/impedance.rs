@@ -378,10 +378,10 @@ mod tests {
     use crate::pcb::StackLayer;
 
     fn cu(n: u8, kind: StackKind, t: Coord) -> StackLayer {
-        StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{}", n + 1), kind, thickness: t, material: "Copper".into(), dielectric_constant: None, ply: None }
+        StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{}", n + 1), kind, thickness: t, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None }
     }
     fn diel(t: Coord, dk: f64) -> StackLayer {
-        StackLayer { layer: None, name: "Diel".into(), kind: StackKind::Dielectric, thickness: t, material: "FR-4".into(), dielectric_constant: Some(dk), ply: None }
+        StackLayer { layer: None, name: "Diel".into(), kind: StackKind::Dielectric, thickness: t, material: "FR-4".into(), dielectric_constant: Some(dk), ply: None, altium: None }
     }
     const OZ: Coord = 35_000;
 
@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn solder_mask_is_optional_and_only_covers_surface_layers() {
         let mut s = four_layer();
-        let mask = |n: &str| StackLayer { layer: None, name: n.into(), kind: StackKind::SolderMask, thickness: 20_000, material: "Solder Resist".into(), dielectric_constant: Some(3.5), ply: None };
+        let mask = |n: &str| StackLayer { layer: None, name: n.into(), kind: StackKind::SolderMask, thickness: 20_000, material: "Solder Resist".into(), dielectric_constant: Some(3.5), ply: None, altium: None };
         s.layers.insert(0, mask("Top Solder"));
         s.layers.push(mask("Bottom Solder"));
         let bare = solve(&s, &profile(50.0, false));
