@@ -2237,23 +2237,44 @@ use coppercraft_model::geom::pt;
 pub const VARIANT: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x20);
 pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0xB4, 0xFF);
 
-/// The outline `line` of `sel`, an object of board `index` or one inside a part of it: around its
-/// shape, filled as strong as `fill`, else around its box.
-pub fn board_selected(p: &egui::Painter, xf: &Xf, index: usize, project: &coppercraft_model::Project, sel: &Sel, line: Stroke, fill: u8) {
+/// The outline `line` of each of `sels`, objects of board `index` or ones inside a part of it:
+/// around its shape, filled as strong as `fill`, else around its box. The board is gone through once
+/// however many there are.
+pub fn board_selected<'a>(p: &egui::Painter, xf: &Xf, index: usize, project: &coppercraft_model::Project, sels: impl IntoIterator<Item = &'a Sel>, line: Stroke, fill: u8) {
     let Some(b) = project.boards.get(index) else { return };
+    let sels: Vec<&Sel> = sels.into_iter().filter(|s| matches!(s, Sel::Board { board, .. } | Sel::Part { board, .. } if *board == index)).collect();
+    if sels.is_empty() {
+        return;
+    }
+    let ids: std::collections::HashSet<u64> = sels.iter().filter_map(|s| if let Sel::Board { id, .. } | Sel::Part { id, .. } = s { Some(*id) } else { None }).collect();
+    let items: std::collections::HashMap<u64, &pcb::Item> = b.items.iter().filter(|i| ids.contains(&i.id.0)).map(|i| (i.id.0, &**i)).collect();
+    let parts: std::collections::HashMap<u64, &pcb::Component> = b.components.iter().filter(|c| ids.contains(&c.id.0)).map(|c| (c.id.0, &**c)).collect();
     let min_r = (2.0 / xf.zoom * NM_PER_MIL) as Coord;
-    let (id, rings) = match *sel {
-        Sel::Board { board, id } if board == index => {
-            let copies = || b.arrays.iter().find(|a| a.id.0 == id).map(|a| coppercraft_model::panel::outlines(project, a));
-            let words = || coppercraft_model::panel::own_words(project, index, id).and_then(|k| kind_outline(&k, min_r));
-            (id, words().or_else(|| board_item_outline(b, id, min_r)).or_else(copies))
-        }
-        Sel::Part { board, id, item } if board == index => {
-            let Some(rings) = part_item(b, id, item).and_then(|i| kind_outline(&i.1, min_r)) else { return };
-            (id, Some(rings))
-        }
-        _ => return,
-    };
+    for sel in sels {
+        let (rings, bounds) = match *sel {
+            Sel::Board { id, .. } => match (parts.get(&id), items.get(&id)) {
+                (Some(c), _) => (Some(shape::component_rings(c, min_r)).filter(|r| !r.is_empty()), Some(footprint_box(c))),
+                (None, Some(i)) => {
+                    let words = coppercraft_model::panel::own_words(project, index, i);
+                    let kind = words.as_ref().unwrap_or(&i.kind);
+                    let rings = kind_outline(kind, min_r);
+                    let bounds = rings.is_none().then(|| kind_box(kind));
+                    (rings, bounds)
+                }
+                (None, None) => (b.arrays.iter().find(|a| a.id.0 == id).map(|a| coppercraft_model::panel::outlines(project, a)), None),
+            },
+            Sel::Part { id, item, .. } => {
+                let Some(rings) = parts.get(&id).and_then(|c| part_item_of(b, c, item)).and_then(|k| kind_outline(&k, min_r)) else { continue };
+                (Some(rings), None)
+            }
+            _ => continue,
+        };
+        selected_outline(p, xf, rings, bounds, line, fill);
+    }
+}
+
+/// One selected object: along its `rings`, else round its box.
+fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, bounds: Option<coppercraft_model::geom::Rect>, line: Stroke, fill: u8) {
     if let Some(rings) = rings {
         for r in rings {
             let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
@@ -2268,24 +2289,14 @@ pub fn board_selected(p: &egui::Painter, xf: &Xf, index: usize, project: &copper
             }
             p.add(closed_line(pts, line));
         }
-    } else if let Some(r) = board_item_box(b, id).filter(|r| !r.is_empty()) {
+    } else if let Some(r) = bounds.filter(|r| !r.is_empty()) {
         let r = r.inflate((3.0 / xf.zoom * NM_PER_MIL) as Coord);
         p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 2.0, line, egui::StrokeKind::Outside);
     }
 }
 
-/// The rings a selected board object is outlined with: its own shape, in nm. A part is the outlines
-/// of its pads, silk and body turned with it; text is its turned box. `min_r` is the least
-/// half-width to draw, so thin tracks stay visible.
-pub fn board_item_outline(b: &pcb::Board, id: u64, min_r: Coord) -> Option<Vec<Vec<Point>>> {
-    if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
-        let rings = shape::component_rings(c, min_r);
-        return (!rings.is_empty()).then_some(rings);
-    }
-    kind_outline(&b.items.iter().find(|i| i.id.0 == id)?.kind, min_r)
-}
-
-/// [`board_item_outline`] for one primitive, as placed on the board.
+/// The rings a selected primitive `k`, as placed on the board, is outlined with: its own shape, in
+/// nm; text is its turned box. `min_r` is the least half-width to draw, so thin tracks stay visible.
 pub fn kind_outline(k: &pcb::Kind, min_r: Coord) -> Option<Vec<Vec<Point>>> {
     match k {
         pcb::Kind::Text(t) => Some(vec![text_ring(t)]),
@@ -2524,7 +2535,8 @@ pub fn owners_box(b: &pcb::Board, ids: &std::collections::HashSet<Owner>) -> Opt
     b.items.iter().filter(|i| ids.contains(&(i.id.0, 0))).map(|i| kind_box(&i.kind)).chain(parts).reduce(|a, b| a.union(b))
 }
 
-fn kind_box(k: &pcb::Kind) -> coppercraft_model::geom::Rect {
+/// The box round `k`.
+pub fn kind_box(k: &pcb::Kind) -> coppercraft_model::geom::Rect {
     match k {
         pcb::Kind::Track { a, b, width, .. } => coppercraft_model::geom::Rect::new(*a, *b).inflate(width / 2),
         pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
@@ -2625,6 +2637,15 @@ impl BoardGhost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The outline of the part or object `id`.
+    fn board_item_outline(b: &pcb::Board, id: u64, min_r: Coord) -> Option<Vec<Vec<Point>>> {
+        if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
+            let rings = shape::component_rings(c, min_r);
+            return (!rings.is_empty()).then_some(rings);
+        }
+        kind_outline(&b.items.iter().find(|i| i.id.0 == id)?.kind, min_r)
+    }
     use coppercraft_model::geom::pt;
 
     /// Two windows drawn in turn, as the sheet and the board on two screens: each keeps its text.

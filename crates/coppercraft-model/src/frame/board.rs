@@ -225,7 +225,7 @@ mod tests {
         let whole = panel::flatten(&p, 0).unwrap();
         for (i, x) in whole.items.iter().enumerate() {
             let Kind::Text(t) = &x.kind else { panic!("not text") };
-            assert_eq!((t.text.as_str(), panel::own_words(&p, 0, x.id.0).as_ref()), ("N Sensor", Some(&x.kind)));
+            assert_eq!((t.text.as_str(), panel::own_words(&p, 0, x).as_ref()), ("N Sensor", Some(&x.kind)));
             let end = t.at.x + crate::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing());
             assert!(if i == 0 { t.at.x == 0 } else { (end - 50_000_000).abs() <= 1 }, "{i}: ends at {end}");
         }
