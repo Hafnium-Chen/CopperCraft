@@ -67,7 +67,12 @@ pub(crate) fn report(stack: &pcb::LayerStack, p: &ImpedanceProfile) -> Value {
     let layers: Vec<Value> = imp::solve(stack, p)
         .into_iter()
         .map(|r| match r {
-            Ok(x) => serde_json::to_value(x).unwrap_or_default(),
+            Ok(x) => {
+                let names: Vec<&str> = stack.layers.iter().filter(|l| l.layer.is_some() && (l.layer == x.top_ref || l.layer == x.bottom_ref)).map(|l| l.name.as_str()).collect();
+                let mut v = serde_json::to_value(&x).unwrap_or_default();
+                v["references"] = json!(names);
+                v
+            }
             Err(e) => serde_json::to_value(e).unwrap_or_default(),
         })
         .collect();
@@ -143,7 +148,7 @@ fn changed_sizes(b: &pcb::Board, i: usize, o: &Rule, old: &pcb::Board) -> Vec<St
     out
 }
 
-cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's impedance profiles, each solved on every signal layer: the track `width` (and `gap` for a differential pair) that hits the target, the impedance `z` that width really gives, the structure (microstrip on an outer layer, stripline between two planes), the reference layers and the dielectric height and Dk used. Widths follow the stack: change a dielectric and the numbers change. `profile` picks one. Lengths are in nm.", edits: false, effect: Reads,
+cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's impedance profiles, each solved on every signal layer: the track `width` (and `gap` for a differential pair) that hits the target, the impedance `z` that width really gives, the structure (microstrip on an outer layer, stripline between two planes), the `references` it is worked out against (the nearest planes, or the layers picked) and the dielectric height and Dk used. A `warning` says when no plane is beside the layer. Widths follow the stack: change a dielectric and the numbers change. `profile` picks one. Lengths are in nm.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -158,7 +163,7 @@ cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's imp
         Ok(json!({"profiles": list}))
     });
 
-cmd!(PCB_IMPEDANCE_PROFILE, "pcb.impedance.profile", "Impedance Profile", "Make or change a named impedance profile, as on the Layer Stack Manager's Impedance tab. `target` is the impedance in ohms (50, \"90R\"); `differential` true makes it an edge-coupled pair whose target is the pair's differential impedance, solved with a 0.15 mm gap unless `gap` fixes another (\"0.2mm\") or `gap_ratio` makes it a multiple of the solved width (2 for gap = 2 x width); null goes back to the 0.15 mm default. `solder_mask` true counts the stack's solder mask over outer-layer tracks (IPC-2251's coated microstrip correction); by default they are bare copper. Each signal layer uses its nearest copper layers above and below as references; `layer` with `top_ref` / `bottom_ref` (a layer name, number, or \"none\") changes that for one layer, and `off` true leaves the layer out. `rename` gives it a new name. Returns the profile solved on every layer, as pcb.impedance.", edits: true,
+cmd!(PCB_IMPEDANCE_PROFILE, "pcb.impedance.profile", "Impedance Profile", "Make or change a named impedance profile, as on the Layer Stack Manager's Impedance tab. `target` is the impedance in ohms (50, \"90R\"); `differential` true makes it an edge-coupled pair whose target is the pair's differential impedance, solved with a 0.15 mm gap unless `gap` fixes another (\"0.2mm\") or `gap_ratio` makes it a multiple of the solved width (2 for gap = 2 x width); null goes back to the 0.15 mm default. `solder_mask` true puts outer-layer tracks under the stack's solder mask, with its thickness and Dk (10 um and 3.5 where the stack does not say); by default they are bare copper. Widths come from a field solution of the cross-section, to 1 % in impedance for the heights, Dk and copper given. Each signal layer uses the nearest plane above and below as its references, and with no plane at all the copper next to it; `layer` with `top_ref` / `bottom_ref` (a layer name, number, or \"none\") changes that for one layer, and `off` true leaves the layer out. `rename` gives it a new name. Returns the profile solved on every layer, as pcb.impedance.", edits: true,
     example: json!({"board": 0, "name": "90R USB", "target": "90R", "differential": true}),
     run: |s, v| {
         #[derive(Deserialize)]

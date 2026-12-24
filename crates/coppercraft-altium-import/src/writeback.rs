@@ -34,13 +34,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 mod classes;
+mod connect;
+mod copper;
 mod nets;
 mod new;
 mod older;
 mod sch;
 mod setup;
 
-pub use new::{Models, export_library, export_new, render_library, render_new};
+pub use new::{Models, export_library, export_new, render_library, render_new, there_and_back};
 
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]
@@ -119,7 +121,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = vec![];
     let mut changed_variants = None;
-    // The .PrjPcb with the net identifier scope and the check levels written into it.
+    // The .PrjPcb with the net options and the check levels written into it.
     let mut project_file = None;
     let mut outside = Vec::new();
     match ext(source).as_str() {
@@ -127,12 +129,12 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             let text = std::fs::read(source).map_err(io(source))?;
             rel.push(PathBuf::from(file_name(source)));
             let prj = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
-            // Only the scope and the check levels are written into the project file, so say when its parameters no longer match.
+            // Only the net options and the check levels are written into the project file, so say when its parameters no longer match.
             let mut was = Project::new("");
             let scope = coppercraft_connect::net_scope(project);
-            let scoped = crate::prj::with_scope(&text, scope);
+            let scoped = crate::prj::with_naming(&crate::prj::with_scope(&text, scope), project);
             crate::prj::Prj::parse(&String::from_utf8_lossy(&scoped)).apply(&mut was);
-            let plain = |p: &Project| p.params.iter().filter(|x| !is_option(&x.name) && ![coppercraft_connect::SCOPE_PARAM, coppercraft_connect::top::TOP_PARAM].iter().any(|n| x.name.eq_ignore_ascii_case(n))).cloned().collect::<Vec<_>>();
+            let plain = |p: &Project| p.params.iter().filter(|x| !is_option(&x.name) && !coppercraft_connect::is_net_option(&x.name) && !x.name.eq_ignore_ascii_case(coppercraft_connect::top::TOP_PARAM)).cloned().collect::<Vec<_>>();
             if plain(&was) != plain(project) || coppercraft_connect::net_scope(&was) != scope {
                 changed_params.push(format!("{}: changed project parameters are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
             }
@@ -248,7 +250,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
         let out = match (ext(&from).as_str(), project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))) {
             ("pcbdoc", Some(board)) => {
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
-                write_board(board, &sheets, &mut doc, &name, true, &mut report);
+                write_board(board, &copper::Known::of(board), &sheets, &mut doc, &name, true, &mut report);
                 coppercraft_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
             ("schdoc", _) => match project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name)) {
@@ -423,7 +425,8 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
                 u(bz.y),
                 shape_code(bs),
                 hole.map_or(0.0, |h| u(h.diameter)),
-                f64::from(u8::from(hole.is_some_and(|h| h.plated))),
+                // Altium's pads without a hole say plated too.
+                f64::from(u8::from(hole.is_none_or(|h| h.plated))),
                 p.expansion.mask.map_or(UNSET, u),
                 p.expansion.paste.map_or(UNSET, u),
                 u(mz.x),
@@ -1321,7 +1324,7 @@ fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &
 
 /// Patch `doc` so it matches `board`, recording what changed in `report`. `setup` includes the
 /// design rules and layer stack, which a file written from scratch already has.
-fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, setup: bool, report: &mut Report) {
+fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, setup: bool, report: &mut Report) {
     let mut scratch = Project::new("reference");
     let mut reference = crate::pcb::board_as(&mut scratch, doc, file, &mut vec![], board.imported);
     // Renumber first, so what follows compares like with like.
@@ -1535,7 +1538,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         }
     }
     let mut unflagged = unflagged;
-    unflagged.extend(add_new(board, doc, &cv, report, file));
+    unflagged.extend(add_new(board, known, doc, &cv, report, file));
     warn_full_pads(board, &unflagged, file, report);
     if setup {
         setup::write_rules(board, &reference, |scope| plan.scope(scope), doc, file, report);
@@ -1757,26 +1760,24 @@ fn sync_pairs(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) 
     *doc.diff_pairs_mut() = out;
 }
 
-fn is_opening(l: Layer) -> bool {
-    matches!(l, Layer::TopSolder | Layer::BottomSolder | Layer::TopPaste | Layer::BottomPaste)
-}
-
 /// Append everything that has no Altium origin: free primitives and pours, and new components
 /// with every primitive of their footprint, each with a fresh unique id.
 /// Returns the new vias whose records could not hold their removed pads.
-fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file: &str) -> Vec<coppercraft_model::Id> {
+fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file: &str) -> Vec<coppercraft_model::Id> {
     let mut regions = 0;
     let mut unflagged = vec![];
-    let mut fresh = Fresh::new(doc);
+    let rules = connect::Rules::of(board);
+    let mut fresh = Fresh::new(doc, &known.keepouts);
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
-            Kind::Pour(p) => add_pour(doc, cv, p, it.net, false, file, report),
-            Kind::Region { layer, polygon, kind } if (*kind == RegionKind::KeepOut || is_opening(*layer)) && add_region(doc, None, *layer, polygon, *kind, None, file) => *report.added.entry("Regions6".into()).or_default() += 1,
+            Kind::Pour(p) => add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report),
+            Kind::Region { layer, polygon, kind } if copper::add_region(doc, None, *layer, polygon, *kind, cv.net(it.net), file) => *report.added.entry("Regions6".into()).or_default() += 1,
             Kind::Region { .. } => regions += 1,
             _ => {
                 match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file, &mut fresh) {
                     Err(e) => report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind))),
                     Ok(flagged) => {
+                        rules.fill(doc, it, None);
                         unflagged.extend((!flagged).then_some(it.id));
                         *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
                     }
@@ -1786,7 +1787,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
     }
     for it in board.shelved.iter().filter(|it| it.origin.is_none()) {
         if let Kind::Pour(p) = &it.kind {
-            add_pour(doc, cv, p, it.net, true, file, report);
+            add_pour(doc, cv, p, it.net, None, file, report);
         }
     }
     for c in board.components.iter().filter(|c| c.origin.is_none()) {
@@ -1803,7 +1804,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
         for it in c.footprint.items.iter().chain(&hidden) {
             // Filled shapes go with the part: a pin 1 mark, a thermal pad's paste windows, copper, a pour cutout.
             if let Kind::Region { layer, polygon, kind } = &it.kind
-                && add_region(doc, Some(owner), *layer, polygon, *kind, cv.net(it.net), file)
+                && copper::add_region(doc, Some(owner), *layer, polygon, *kind, cv.net(it.net), file)
             {
                 *report.added.entry("Regions6".into()).or_default() += 1;
                 continue;
@@ -1814,6 +1815,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
             }
             match add_item(doc, cv, it, Some(owner), board.stripped_layers(it.id, None), file, &mut fresh) {
                 Ok(flagged) => {
+                    rules.fill(doc, it, Some(owner));
                     unflagged.extend((!flagged).then_some(it.id));
                     *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
                 }
@@ -1822,52 +1824,9 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
         }
     }
     if regions > 0 {
-        report.warnings.push(format!("{file}: {regions} new regions were not written (new regions are not written yet; draw them in Altium)"));
+        report.warnings.push(format!("{file}: {regions} new regions were not written (a board cutout drawn as a region, a pour inside a part, or a shape on a layer this file does not have): draw them in Altium"));
     }
     unflagged
-}
-
-/// Write a filled shape, pour cutout or keepout of a new component, or free on the board, both
-/// ways Altium keeps regions (Regions6 points, ShapeBasedRegions6 vertices). `false` when the
-/// file has no such layer or the shape is one a new region cannot say yet: one with holes, a
-/// board cutout, or a keepout that is on neither copper nor the keepout layer.
-fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, polygon: &Polygon, kind: RegionKind, net: Option<f64>, file: &str) -> bool {
-    let code = match kind {
-        RegionKind::Copper => "0",
-        RegionKind::KeepOut if layer == Layer::KeepOut || layer.is_copper() => "0",
-        RegionKind::Cutout => "1",
-        _ => return false,
-    };
-    if !polygon.holes.is_empty() {
-        return false;
-    }
-    let pl = owner.map(|o| o.c.placement.xf()).unwrap_or_default();
-    let Some((id, v7)) = footprint_layer(doc, file, pl, layer) else { return false };
-    let verts: Vec<ap::OutlineVertex> = polygon.outline.iter().map(|&p| pl.apply(p)).map(|p| ap::OutlineVertex { x: ap::nm_to_units(p.x), y: ap::nm_to_units(p.y), arc: None }).collect();
-    for shape in [false, true] {
-        let mut props = PropRecord::from_pairs(&[
-            ("V7_LAYER", v7.as_str()),
-            ("NAME", " "),
-            ("KIND", code),
-            ("SUBPOLYINDEX", "-1"),
-            ("UNIONINDEX", "0"),
-            ("ARCRESOLUTION", "0.5mil"),
-            // The same in both streams: with TRUE in the second, Altium reads two regions.
-            ("ISSHAPEBASED", "FALSE"),
-            ("CAVITYHEIGHT", "0mil"),
-        ]);
-        if kind == RegionKind::KeepOut {
-            props.set("KEEPOUTRESTRICTIONS", "31");
-        }
-        let mut region = ap::build::region(id, &props, &verts, shape);
-        region.set_component(owner.map(|o| o.index));
-        region.set_keepout(kind == RegionKind::KeepOut);
-        if let Some(v) = net {
-            set_net(&mut region, v);
-        }
-        if shape { doc.shape_regions_mut() } else { doc.regions_mut() }.push(region);
-    }
-    true
 }
 
 /// A new component that footprint primitives are being written for.
@@ -1933,8 +1892,10 @@ fn hidden_texts(c: &coppercraft_model::pcb::Component) -> impl Iterator<Item = I
 
 /// Append one primitive. Free tracks, arcs and vias copy a free record of the file when it has
 /// one (so flags we do not model keep the file's habits); everything else is built from scratch.
+/// On the keepout layer everything is a keepout; `fresh` knows those on a copper layer.
 fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: &[Layer], file: &str, fresh: &mut Fresh) -> Result<bool, String> {
     use ap::build;
+    let keepout = fresh.keepouts.contains(&it.id);
     let pl = owner.map(|o| o.c.placement.xf());
     if let Some(e) = on_plane(&it.kind) {
         return Err(e);
@@ -2021,10 +1982,22 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
                 build::set_pad_slot(t, ap::nm_to_units(slot), 0.0);
             }
         }
+        Kind::Track { layer, .. } => copper_or_keepout(&mut doc.tracks_mut()[n], keepout || *layer == Layer::KeepOut, 45),
+        Kind::Arc { layer, .. } => copper_or_keepout(&mut doc.arcs_mut()[n], keepout || *layer == Layer::KeepOut, 56),
+        Kind::Fill { layer, .. } => copper_or_keepout(&mut doc.fills_mut()[n], keepout || *layer == Layer::KeepOut, 46),
         _ => {}
     }
     fresh.give_unique_id(doc, stream, n, file);
     Ok(flagged)
+}
+
+/// Flag a new record as a keepout of everything, or not at all. A record long enough says at
+/// `kinds` which objects it keeps out.
+fn copper_or_keepout<P: Primitive>(p: &mut P, keepout: bool, kinds: usize) {
+    p.set_keepout(keepout);
+    if keepout && p.main().len() > kinds {
+        p.patch(kinds, &[keepout::ALL as u8]);
+    }
 }
 
 /// A Components6 record for a new component. Its unique id links it to the schematic part with
@@ -2073,9 +2046,9 @@ pub(crate) fn altium_id(native: &str) -> String {
     if native.len() == 8 && native.bytes().all(|b| b.is_ascii_uppercase()) { native.to_string() } else { letters(native, 0) }
 }
 
-/// Append a new pour as a Polygons6 record. Altium pours it on the next repour, so the report
-/// asks for one.
-fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: bool, file: &str, report: &mut Report) {
+/// Append a new pour as a Polygons6 record, with its copper. `stale` is whether that no longer
+/// suits the board, and none for a shelved pour.
+fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Option<bool>, file: &str, report: &mut Report) {
     let warn = |report: &mut Report, msg: &str| report.warnings.push(format!("{file}: new polygon {} {msg}", p.name));
     let Some(layer) = cv.layer(p.layer).map(|l| AL::from_id(l as u8)).and_then(v7_name) else {
         return warn(report, &format!("was not written: layer {:?} has no Altium signal layer in this file", p.layer));
@@ -2100,7 +2073,7 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: 
         ("HATCHSTYLE", "Solid".into()),
         ("USEOCTAGONS", "FALSE".into()),
         ("MINPRIMLENGTH", "3mil".into()),
-        ("SHELVED", tf(shelved).into()),
+        ("SHELVED", tf(stale.is_none()).into()),
         ("REMOVEISLANDSBYAREA", "TRUE".into()),
         ("ISLANDAREATHRESHOLD", "2500000000".into()),
         ("NAME", crate::pcb::polygon_codes(&p.name)),
@@ -2120,28 +2093,35 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: 
     }
     doc.polygons_mut().push(PropRecord::from_pairs(&kv));
     *report.added.entry("Polygons6".into()).or_default() += 1;
-    if !shelved {
+    let Some(stale) = stale else { return };
+    copper::add_fill(doc, p.layer, &p.fill, file);
+    *report.added.entry("Regions6".into()).or_default() += p.fill.len();
+    if stale && p.fill.is_empty() {
         warn(report, "has no fill yet: pour it in Altium (Tools > Polygon Pours > Repour All) before making outputs");
+    } else if stale {
+        warn(report, "has copper that is out of date, written as it is: repour it here and export again, or in Altium (Tools > Polygon Pours > Repour All), before making outputs");
     }
 }
 
 /// What new records must not repeat, read from the file once: a big board adds 100,000 of them.
-struct Fresh {
+struct Fresh<'a> {
     /// Every unique id in the document (primitives and components).
     ids: std::collections::HashSet<String>,
     /// The first unique id entry for each kind of primitive.
     entries: BTreeMap<&'static str, PropRecord>,
     /// The next free number in the wide string table.
     wide: u32,
+    /// Tracks, arcs and fills that are keepouts on a copper layer.
+    keepouts: &'a BTreeSet<coppercraft_model::Id>,
 }
 
-impl Fresh {
-    fn new(doc: &PcbDoc) -> Self {
+impl<'a> Fresh<'a> {
+    fn new(doc: &PcbDoc, keepouts: &'a BTreeSet<coppercraft_model::Id>) -> Self {
         let mut ids: std::collections::HashSet<String> = doc.components().iter().filter_map(|c| c.get("UNIQUEID")).collect();
         if let Some(ap::Data::Props(r)) = doc.streams.get("UniqueIDPrimitiveInformation") {
             ids.extend(r.items.iter().filter_map(|p| p.get("UNIQUEID")));
         }
-        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0) }
+        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0), keepouts }
     }
 
     /// An unused unique id made from `seed`.

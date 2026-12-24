@@ -19,10 +19,12 @@ fn ok_sends_only_what_is_different() {
     d.set(short, Some(Level::Fatal));
     d.now.set_slots(0, UNCONNECTED, Level::NoReport);
     d.scope = "Flat".into();
+    d.naming[0] = true;
     let commands = d.commands();
     let matrix = json!([{"a": SLOT_NAMES[0], "b": SLOT_NAMES[UNCONNECTED], "level": "No Report"}]);
     assert_eq!(commands[0], ("sch.erc.set_options", json!({"levels": {"single_pin_net": "Default", "net_short": "Fatal Error"}, "matrix": matrix})));
     assert_eq!(commands[1], ("sch.set_net_scope", json!({"scope": "Flat"})));
+    assert_eq!(commands[2], ("sch.set_net_naming", json!({"sheet_numbers": true})));
     assert_eq!(d.summary(), "1 check and 1 square of the matrix changed from the defaults.");
     for (command, params) in commands {
         s.session.run(command, params).unwrap();

@@ -12,6 +12,7 @@ pub mod directives;
 pub mod erc_kinds;
 pub mod erc_options;
 pub mod harness;
+mod naming;
 pub mod spelling;
 mod ties;
 pub mod top;
@@ -23,6 +24,7 @@ use coppercraft_model::contact::{Contacts, Lines, Part};
 use coppercraft_model::geom::{Point, distance_to_segment, to_mm};
 use coppercraft_model::sch::{Kind, SheetEntry, SheetSymbol};
 use serde::Serialize;
+pub use naming::{HIGHER_PARAM, NAMING_PARAMS, NUMBERS_PARAM, POWER_PARAM, is_net_option, naming_option};
 use spelling::{fold, same};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -156,7 +158,7 @@ impl Uf {
 }
 
 /// Names by strength, weakest first: a net label beats a power port beats a port beats a sheet
-/// entry, as in Altium.
+/// entry, as in Altium with its naming options off ([`naming`] has those).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Strength {
     Entry,
@@ -313,7 +315,9 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     };
     let hz = harness::analyse_scoped(project, local_labels, global_ports);
     let mut harness_nodes: Vec<(usize, usize, String, usize)> = vec![]; // (sheet, item, entry, node)
+    let mut signals: HashMap<(usize, &str), &str> = HashMap::new(); // the signal each `HARNESS.SIGNAL` label on a sheet names
     let label_key = |si: usize, text: &str| if local_labels { format!("{si}/{}", fold(text)) } else { fold(text) };
+    let mut naming = naming::Naming::new(project);
     let mut uf = Uf(vec![]);
     let mut pins: Vec<(usize, PinRef)> = vec![];
     let mut names: Vec<(usize, Strength, String, usize)> = vec![];
@@ -392,6 +396,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     let n = uf.add();
                     item_nodes.push((si, item.id, n));
                     names.push((n, Strength::Label, l.text.clone(), si));
+                    if let Some(signal) = hz.signal_of.get(&(si, ii)) {
+                        harness_nodes.push((si, ii, signal.clone(), n));
+                        signals.insert((si, &l.text), signal);
+                    }
                     let g = group(&mut uf, &mut global, (Strength::Label, label_key(si, &l.text)));
                     uf.join(n, g);
                     points.push((n, l.at, true));
@@ -513,6 +521,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 bus_sets.entry(*set).or_default().extend(expand(name).iter().map(|m| label_key(si, m)));
             }
         }
+        for (n, _, name, _) in names.iter().filter(|x| naming.numbers && x.3 == si && bus_range(&x.2).is_some()) {
+            if points.iter().any(|p| p.0 == *n && bus_at(p.1).is_some()) {
+                naming.whole.extend(expand(name).iter().map(|m| (si, fold(m))));
+            }
+        }
         // A label on bare sheet, or only on another label or a parameter set, names nothing here.
         for &(n, p, _) in &points {
             if let Some(&id) = label_nodes.get(&n) && !names_net[&p] && !buses_at.near(p, None) {
@@ -621,6 +634,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
     }
 
+    if naming.numbers {
+        let out: HashSet<(usize, usize)> = harness_nodes.iter().filter(|(si, ii, ..)| hz.group_of.get(&(*si, *ii)).is_some_and(|g| hz.leaving.contains(&(*si, *g)))).map(|h| (h.0, uf.find(h.3))).collect();
+        naming.whole.extend(names.iter().filter(|x| out.contains(&(x.3, uf.find(x.0)))).map(|x| (x.3, fold(&x.2))));
+    }
+
     let suffix_of = |si: usize| design.instances.get(si).map_or("", |i| i.suffix.as_str());
     // Group pins and names by root.
     type Group<'a> = (BTreeSet<PinRef>, Vec<(Strength, &'a str, usize)>);
@@ -644,7 +662,9 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         if pins.is_empty() {
             continue;
         }
-        nm.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)).then(a.2.cmp(&b.2)));
+        harness::drop_addresses(&mut nm, &signals);
+        naming.sort(&mut nm);
+        let number = nm.first().and_then(|best| naming.number(project, best, &nm));
         // A name local to one channel carries the channel; one that channels share does not.
         let suffix = nm.iter().take_while(|x| (x.0, x.1) == (nm[0].0, nm[0].1)).map(|x| suffix_of(x.2).to_string()).reduce(|a, b| channels::common(&a, &b)).unwrap_or_default();
         nm.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
@@ -675,7 +695,8 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     noted.push((said.clone(), NetIssue::Spelling, root));
                     warnings.push(said);
                 }
-                (channels::net_name(n, &suffix), si)
+                // A channel's own name already keeps its nets apart, so it takes no number too.
+                (number.filter(|_| suffix.is_empty()).map_or_else(|| channels::net_name(n, &suffix), |number| naming::numbered(n, number)), si)
             }
             None if pins.len() < 2 => continue,
             None => {
@@ -1179,6 +1200,64 @@ mod tests {
         assert_eq!(n.net_of("R2", "1"), Some("SIG"));
         assert_ne!(n.net_of("R1", "1"), Some("SIG"));
         assert!(n.warnings.is_empty(), "{:?}", n.warnings);
+    }
+
+    /// `two_sheets` numbered 1 and 2 with the options in `on`, after `draw` on the top sheet and the child.
+    fn names_with(on: &[&str], draw: impl Fn(&mut sch::Sheet, &mut sch::Sheet)) -> Netlist {
+        let mut p = two_sheets();
+        let (top, child) = p.sheets.split_at_mut(1);
+        draw(&mut top[0], &mut child[0]);
+        for (sheet, number) in p.sheets.iter_mut().zip(["1", "2"]) {
+            sheet.params.push(coppercraft_model::Param { name: "SheetNumber".into(), value: number.into() });
+        }
+        p.params = on.iter().map(|o| o.split_once('=').unwrap_or((o, "1"))).map(|(name, value)| coppercraft_model::Param { name: name.into(), value: value.into() }).collect();
+        netlist(&p)
+    }
+
+    #[test]
+    fn a_net_that_stays_on_its_sheet_takes_the_sheets_number() {
+        // The child's R2.2 is at (1200,1000), and the net of both sheets passes (1400,1200) above and (600,1000) below.
+        let low = |on: &[&str], text: &str| names_with(on, |_, c| label(c, text, (1200.0, 1000.0))).net_of("R2", "2").map(str::to_string).unwrap_or_default();
+        let single = |text: &str| {
+            let n = names_with(&[NUMBERS_PARAM], |_, c| {
+                wire(c, &[(1200.0, 1000.0), (1400.0, 1000.0)]);
+                place(c, "RES-0603", "R3", (1600.0, 1000.0), 0.0);
+                label(c, text, (1300.0, 1000.0));
+            });
+            n.net_of("R2", "2").unwrap().to_string()
+        };
+        assert_eq!([single("CLK"), single("CLK_P"), single("clk_n"), single("A+")], ["CLK_2", "CLK_2_P", "clk_2_n", "A+_2"]);
+        for on in [&[][..], &["AppendSheetNumberToLocalNets=0"], &[NUMBERS_PARAM, "NetIdentifierScope=Global"]] {
+            assert_eq!(low(on, "CLK"), "CLK", "{on:?}");
+        }
+        assert_eq!(low(&[NUMBERS_PARAM], "CLK"), "CLK_2");
+        let both = |draw: fn(&mut sch::Sheet, &mut sch::Sheet)| {
+            let n = names_with(&[NUMBERS_PARAM], draw);
+            assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"));
+            n.net_of("R1", "2").unwrap().to_string()
+        };
+        assert_eq!(both(|_, _| ()), "SIG", "a port names it");
+        assert_eq!(both(|t, _| label(t, "TOP", (1400.0, 1200.0))), "TOP_1", "a sheet entry below does not take it off the sheet");
+        assert_eq!(both(|_, c| label(c, "LOW", (600.0, 1000.0))), "LOW", "it reaches a higher sheet");
+        assert_eq!(both(|t, _| { label(t, "TOP", (1400.0, 1200.0)); power(t, "VCC", (1400.0, 1200.0)); }), "TOP", "a power port reaches every sheet");
+        // A member of a labelled bus keeps its name.
+        let bus = names_with(&[NUMBERS_PARAM], |_, c| {
+            push(c, Kind::Bus { points: vec![pt(mil(3000.0), mil(3000.0)), pt(mil(4000.0), mil(3000.0))], style: Default::default() });
+            label(c, "D[0..3]", (3500.0, 3000.0));
+            label(c, "D2", (1200.0, 1000.0));
+        });
+        assert_eq!(bus.net_of("R2", "2"), Some("D2"));
+    }
+
+    #[test]
+    fn the_project_says_whether_a_power_port_or_the_higher_sheet_names_a_net() {
+        let name = |on: &[&str], draw: fn(&mut sch::Sheet, &mut sch::Sheet)| names_with(on, draw).net_of("R1", "2").unwrap().to_string();
+        let powered = |t: &mut sch::Sheet, c: &mut sch::Sheet| { label(t, "TOP", (1400.0, 1200.0)); power(c, "VCC", (600.0, 1000.0)); };
+        assert_eq!([name(&[], powered), name(&[POWER_PARAM], powered)], ["TOP", "VCC"]);
+        let labelled = |t: &mut sch::Sheet, c: &mut sch::Sheet| { label(t, "TOP", (1400.0, 1200.0)); label(c, "LOW", (600.0, 1000.0)); };
+        assert_eq!([name(&[], labelled), name(&[HIGHER_PARAM], labelled)], ["LOW", "TOP"]);
+        // A label below still beats the sheet entry above it.
+        assert_eq!(name(&[HIGHER_PARAM], |_, c| label(c, "LOW", (600.0, 1000.0))), "LOW");
     }
 
     #[test]
