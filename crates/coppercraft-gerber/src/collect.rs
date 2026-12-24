@@ -62,10 +62,12 @@ enum Target {
 
 struct Ctx<'a> {
     copper: Copper,
-    /// The mask and paste growth of the pad being collected: its own, else its rule's, else the
+    /// The mask and paste growth of the pad or via being collected: its own, else its rule's, else the
     /// options'.
     mask_exp: Coord,
     paste_exp: Coord,
+    /// Sides the mask covers the pad or via on, as its footprint sees them.
+    tented: Sides,
     out: Collected,
     /// Net and component of the item being collected, for copper attributes.
     net: Option<String>,
@@ -149,11 +151,12 @@ pub fn blind_warning(board: &Board) -> Option<String> {
     Some(format!("blind or buried vias: {n} ({pairs}){held}. They are drilled from their own files: check they are meant to be blind and that the fab offers them{old}"))
 }
 
-/// What to know before sending `board`'s files to a fab: its blind and buried vias, and keepouts
-/// an older import may have left as copper.
+/// What to know before sending `board`'s files to a fab: its blind and buried vias, and what an
+/// older import read wrongly: keepouts as copper, and bare vias and copper as covered by mask.
 pub fn fab_warnings(board: &Board) -> Vec<String> {
     let keepouts = (1..KEEPOUT_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which read keepouts on copper layers as copper, so these files may have copper where the design keeps it out: import it again before making fab files".to_string());
-    blind_warning(board).into_iter().chain(keepouts).collect()
+    let mask = (1..MASK_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which did not read where Altium leaves vias and copper bare of solder mask, so the solder mask files cover them: import it again before making fab files".to_string());
+    blind_warning(board).into_iter().chain(keepouts).chain(mask).collect()
 }
 
 pub fn collect(board: &Board, opts: &Options) -> Collected {
@@ -165,6 +168,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
         copper,
         mask_exp: opts.mask_expansion,
         paste_exp: opts.paste_expansion,
+        tented: Sides::default(),
         out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), free_mech: Default::default(), drills: coppercraft_shapes::drills(board) },
         net: None,
         comp: None,
@@ -181,7 +185,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
     for item in &board.items {
         cx.net = net_name(item);
         cx.bare = removed.item(item.id);
-        cx.expand(opts, expansions.of_pad(item, None));
+        cx.expand(opts, expansions.of_item(item, None));
         cx.item(item, Place::FREE);
     }
     for comp in &board.components {
@@ -193,7 +197,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
                 Kind::Via(_) => removed.item(item.id),
                 _ => &[],
             };
-            cx.expand(opts, expansions.of_pad(item, Some(comp)));
+            cx.expand(opts, expansions.of_item(item, Some(comp)));
             cx.item(item, Place::of(comp));
         }
     }
@@ -368,7 +372,7 @@ impl Ctx<'_> {
     }
 
     fn expand(&mut self, opts: &Options, e: Expansion) {
-        (self.mask_exp, self.paste_exp) = (e.mask.unwrap_or(opts.mask_expansion), e.paste.unwrap_or(opts.paste_expansion));
+        (self.mask_exp, self.paste_exp, self.tented) = (e.mask.unwrap_or(opts.mask_expansion), e.paste.unwrap_or(opts.paste_expansion), e.tented);
     }
 
     fn via(&mut self, v: &Via, xf: Place) {
@@ -379,6 +383,9 @@ impl Ctx<'_> {
             }
             let attr = self.attr("ViaPad", None);
             self.out.copper[p].push((Prim::Flash(xf.p(v.at), Ap::C(v.diameter)), attr));
+            if let Some(side) = self.copper.side(p).filter(|&s| !self.tented.on(s, xf.mirror())) {
+                self.out.mask[side].extend(pad_prims(xf.p(v.at), 0.0, PadShape::Round, pt(v.diameter, v.diameter), self.mask_exp));
+            }
         }
     }
 
@@ -391,6 +398,13 @@ impl Ctx<'_> {
     fn pad(&mut self, pad: &Pad, xf: Place) {
         let at = xf.p(pad.at);
         let angle = xf.angle(pad.angle);
+        // A pad on a paste, mask, overlay or mechanical layer is a shape drawn there, as it is.
+        if !matches!(pad.layer, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer) {
+            for prim in pad_prims(at, angle, pad.shape, pad.size, 0) {
+                self.put(pad.layer, xf, prim);
+            }
+            return;
+        }
         // A non-plated hole with no pad bigger than the hole has no copper, only a mask opening.
         let bare = pad.hole.as_ref().filter(|h| !h.plated && covers(h, pad.size));
         let func = match (&pad.hole, &self.comp) {
@@ -409,8 +423,9 @@ impl Ctx<'_> {
             if let Some(side) = self.copper.side(on.at) {
                 // The opening of a bare slot covers the whole slot.
                 let open = bare.map_or(on.size, |h| pt(on.size.x.max(slot_length(h)), on.size.y.max(h.diameter)));
-                let m = pad_prims(at, angle, on.shape, open, self.mask_exp);
-                self.out.mask[side].extend(m);
+                if !self.tented.on(side, xf.mirror()) {
+                    self.out.mask[side].extend(pad_prims(at, angle, on.shape, open, self.mask_exp));
+                }
                 // A paste expansion that shrinks the pad to nothing (fiducials) means no stencil opening.
                 let no_paste = 2 * self.paste_exp <= -on.size.x.min(on.size.y);
                 if pad.hole.is_none() && !no_paste {

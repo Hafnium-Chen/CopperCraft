@@ -39,6 +39,11 @@ fn folder(name: &str) -> PathBuf {
     dir
 }
 
+/// A file's path as KiCad writes it in quotes, where a backslash starts an escape.
+fn quoted(file: &Path) -> String {
+    file.to_string_lossy().replace('\\', "\\\\")
+}
+
 fn model(path: &str, c: &Case) -> String {
     let xyz = |v: [f64; 3]| format!("(xyz {} {} {})", v[0], v[1], v[2]);
     format!("(model \"{path}\" (offset {}) (scale {}) (rotate {}))", xyz(c.2), xyz(c.4), xyz(c.3))
@@ -87,7 +92,7 @@ fn miss(at: &[Vec3], c: &Case) -> f64 {
 fn every_model_lands_where_kicad_puts_it() {
     let dir = folder("place");
     for (i, c) in KICAD.iter().enumerate() {
-        let (s, r) = placed(&dir, &model(&dir.join("box.step").to_string_lossy(), c), c.0, c.1);
+        let (s, r) = placed(&dir, &model(&quoted(&dir.join("box.step")), c), c.0, c.1);
         assert!(r["warnings"].as_array().is_none_or(Vec::is_empty), "{r}");
         let off = miss(&corners(&s, c.0), c);
         assert!(off < 0.01, "case {i}: {off} mm from KiCad's");
@@ -98,7 +103,7 @@ fn every_model_lands_where_kicad_puts_it() {
 #[test]
 fn a_second_model_is_kept() {
     let dir = folder("two");
-    let path = dir.join("box.step").to_string_lossy().into_owned();
+    let path = quoted(&dir.join("box.step"));
     for pair in [[4, 6], [7, 8], [9, 10], [11, 12]] {
         let [a, b] = pair.map(|i| &KICAD[i]);
         let (s, _) = placed(&dir, &(model(&path, a) + &model(&path, b)), a.0, a.1);
@@ -110,7 +115,7 @@ fn a_second_model_is_kept() {
 
 /// The two models of a KiCad case pair, as one footprint's text.
 fn pair(dir: &Path, a: &Case, b: &Case) -> String {
-    let path = dir.join("box.step").to_string_lossy().into_owned();
+    let path = quoted(&dir.join("box.step"));
     model(&path, a) + &model(&path, b)
 }
 
@@ -121,7 +126,7 @@ fn warned(r: &Value, what: &[&str]) -> bool {
 #[test]
 fn old_models_are_placed_in_inches_and_a_model_left_out_is_named() {
     let dir = folder("old");
-    let path = dir.join("box.step").to_string_lossy().into_owned();
+    let path = quoted(&dir.join("box.step"));
     let c = Case(false, 0.0, [2.54, 5.08, 1.27], [0.0; 3], [1.0; 3], [[2.54, 5.08, 1.27], [12.54, 5.08, 1.27], [2.54, 9.08, 1.27], [2.54, 5.08, 3.27]]);
     let old = format!("(model \"{path}\" (at (xyz 0.1 0.2 0.05)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))");
     let hidden = model("hidden.step", &c).replace(" (offset", " (hide yes) (offset");
@@ -153,7 +158,7 @@ fn models_in_a_kicad_project_are_found() {
 #[test]
 fn a_model_that_cannot_be_read_is_named() {
     let dir = folder("gone");
-    let (s, _) = placed(&dir, &(model(&dir.join("box.step").to_string_lossy(), &KICAD[0]) + &model("${COPPERCRAFT_NO_SUCH_FOLDER}/gone.step", &KICAD[1])), false, 0.0);
+    let (s, _) = placed(&dir, &(model(&quoted(&dir.join("box.step")), &KICAD[0]) + &model("${COPPERCRAFT_NO_SUCH_FOLDER}/gone.step", &KICAD[1])), false, 0.0);
     assert!(miss(&corners(&s, false), &KICAD[0]) < 0.01);
     let mut s = s;
     let r = s.run("export.step", json!({"path": dir.join("b.step")})).unwrap();
@@ -293,7 +298,7 @@ fn models_go_out_to_altium_and_come_back() {
 #[test]
 fn a_further_model_is_attached_sized_and_moved_with_the_origin() {
     let dir = folder("edit");
-    let (mut s, _) = placed(&dir, &model(&dir.join("box.step").to_string_lossy(), &KICAD[0]), false, 0.0);
+    let (mut s, _) = placed(&dir, &model(&quoted(&dir.join("box.step")), &KICAD[0]), false, 0.0);
     s.run("part.open", json!({"part": "TWO"})).unwrap();
     let e = s.run("part.model.set", json!({"part": "TWO", "path": "box.step", "body": 1})).unwrap_err().to_string();
     assert!(e.contains("part.body.add"), "{e}");

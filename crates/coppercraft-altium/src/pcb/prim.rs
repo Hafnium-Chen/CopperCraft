@@ -167,6 +167,15 @@ pub trait Primitive: Sized {
         self.set_flags(if v { self.flags() | 0x200 } else { self.flags() & !0x200 });
     }
 
+    /// Solder mask covers a pad or via on the board's (top, bottom): bits 5 and 6 of the flags.
+    fn tented(&self) -> (bool, bool) {
+        (self.flags() & 0x20 != 0, self.flags() & 0x40 != 0)
+    }
+
+    fn set_tented(&mut self, top: bool, bottom: bool) {
+        self.set_flags(self.flags() & !0x60 | if top { 0x20 } else { 0 } | if bottom { 0x40 } else { 0 });
+    }
+
     fn net(&self) -> Option<u16> {
         idx(rd_u16(self.main(), 3))
     }

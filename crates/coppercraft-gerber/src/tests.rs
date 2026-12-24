@@ -36,7 +36,7 @@ pub(crate) fn board() -> Board {
         items: vec![
             item(Kind::Track { layer: Layer::Copper(0), a: pt(mm(5.0), mm(5.0)), b: pt(mm(15.0), mm(5.0)), width: mm(0.25) }),
             item(Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(mm(20.0), mm(10.0)), radius: mm(3.0), start: 0.0, sweep: 90.0 }, width: mm(0.25) }),
-            item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) })),
+            item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })),
             item(Kind::Region { layer: Layer::Copper(0), polygon: tri, kind: RegionKind::Copper }),
             item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(mm(3.0), mm(18.0)), text: "R1 a-b".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
             pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })),
@@ -236,6 +236,25 @@ fn bottom_component_is_mirrored_onto_bottom_copper() {
     assert!(!ts.ev.iter().any(|e| matches!(e, Ev::Draw { from, .. } if from.0 > 15_000_000)));
 }
 
+/// Altium lets a footprint have pads on the paste, mask, overlay and mechanical layers: windows
+/// and marks drawn as pads. Each is its own shape on its own layer, with no expansion.
+#[test]
+fn pads_on_paste_mask_and_drawing_layers_are_plotted() {
+    let marks = |x: f64| [Layer::TopPaste, Layer::TopSolder, Layer::TopOverlay, Layer::Mechanical(3)].map(|l| pad("0", pt(mm(x), 0), l, PadShape::Rect, pt(mm(0.6), mm(0.4)), None)).to_vec();
+    let place = |x: f64, mirror| Placement { at: pt(mm(x), mm(5.0)), rotation: 0.0, mirror };
+    let mut b = Board { name: "demo".into(), ..Default::default() };
+    b.components = vec![comp("U1", place(10.0, false), marks(0.0)).into(), comp("U2", place(20.0, true), marks(1.0)).into()];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    for (file, x) in [("F_Paste", 10.0), ("F_Mask", 10.0), ("F_Silkscreen", 10.0), ("B_Paste", 19.0), ("B_Mask", 19.0), ("B_Silkscreen", 19.0)] {
+        let g = parse(&f[&format!("demo-{file}.gbr")]);
+        let mut at: Vec<_> = g.ev.iter().filter_map(|e| if let Ev::Flash { ap, x, y } = e { Some((g.defs[ap].as_str(), *x, *y)) } else { None }).collect();
+        at.dedup(); // the mask opening is cut from the silk it covers
+        assert_eq!(at, [("R,0.600000X0.400000", mm(x), mm(5.0))], "{file}");
+    }
+    assert_eq!(parse(&f["demo-Mechanical_3.gbr"]).ev.len(), 2);
+    assert!(parse(&f["demo-F_Cu.gbr"]).ev.is_empty(), "no copper");
+}
+
 #[test]
 fn mask_paste_and_silk() {
     let f = files();
@@ -255,6 +274,39 @@ fn mask_paste_and_silk() {
     let d = s.ev.iter().find_map(|e| if let Ev::Draw { ap, from, .. } = e { Some((ap.clone(), *from)) } else { None }).expect("text");
     assert_eq!(s.defs[&d.0], "C,0.150000");
     assert!(d.1.0 >= 3_000_000 && d.1.1 >= 18_000_000 && d.1.1 <= 19_000_000);
+}
+
+#[test]
+fn vias_left_bare_open_the_mask_and_tented_pads_close_it() {
+    let sides = |top, bottom| Sides { top, bottom };
+    let via = |x: f64, to: u8, open, expansion| item(Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(to), mask: ViaMask { open, expansion } }));
+    let mut b = Board { name: "v".into(), ..Default::default() };
+    b.stack.layers = (0..4).map(|i| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None }).collect();
+    b.items = [
+        via(1.0, 3, sides(true, true), None),
+        via(2.0, 3, sides(false, true), Some(mm(0.2))),
+        // A blind via does not reach the bottom, and an expansion past the middle opens nothing.
+        via(3.0, 1, sides(true, true), None),
+        via(4.0, 3, sides(true, true), Some(-mm(1.0))),
+    ].map(Into::into).into();
+    let mut p = pad("1", pt(mm(5.0), mm(5.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.0), mm(1.0)), None);
+    if let Kind::Pad(p) = &mut p.kind {
+        p.expansion.tented = sides(true, false);
+    }
+    b.items.push(p.into());
+    // A rule only for vias, and in a part on the bottom its top is the board's bottom.
+    let mut r = Rule::new(RuleKind::SolderMaskExpansion, "m", 1);
+    r.set("EXPANSION", "0.1mm");
+    r.set_scope1("IsVia");
+    b.rules.push(r);
+    let mut c = (*board().components[0]).clone();
+    c.placement = coppercraft_model::geom::BoardPlacement { at: pt(mm(10.0), 0), rotation: 0.0, mirror: true };
+    c.footprint.items = vec![via(-4.0, 3, sides(true, false), None)];
+    b.components.push(c.into());
+    let c = collect::collect(&b, &Options::default());
+    let holes = |s: usize| c.mask[s].iter().map(|q| if let crate::gbr::Prim::Flash(at, crate::gbr::Ap::C(d)) = q { (at.x as f64 / 1e6, *d) } else { panic!("{q:?}") }).collect::<Vec<_>>();
+    assert_eq!(holes(0), [(1.0, mm(0.8)), (3.0, mm(0.8))]);
+    assert_eq!(holes(1), [(1.0, mm(0.8)), (2.0, mm(1.0)), (5.0, mm(1.1)), (6.0, mm(0.8))]);
 }
 
 #[test]
@@ -581,7 +633,7 @@ fn blind_and_buried_vias_get_their_own_drill_files() {
     let mut b = board();
     let cu = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
     b.stack.layers = [0, 2, 3, 1].into_iter().map(cu).collect();
-    let via = |x: f64, from: u8, to: u8| Kind::Via(Via { at: pt(mm(x), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(from), to: Layer::Copper(to) });
+    let via = |x: f64, from: u8, to: u8| Kind::Via(Via { at: pt(mm(x), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(from), to: Layer::Copper(to), mask: Default::default() });
     let drills = |b: &Board| -> HashMap<String, String> { render(b, &Options::default()).into_iter().filter(|(n, _)| n.ends_with(".drl") || n.ends_with(".gbrjob")).collect() };
     let names = |f: &HashMap<String, String>| { let mut n: Vec<String> = f.keys().cloned().collect(); n.sort(); n };
     let through = drills(&b);
@@ -603,7 +655,7 @@ fn blind_and_buried_vias_get_their_own_drill_files() {
 fn a_blind_via_in_a_bottom_part_is_drilled_from_the_bottom() {
     let mut b = board();
     b.stack.layers = (0..4).map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None }).collect();
-    let via = item(Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }));
+    let via = item(Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }));
     b.items.clear();
     b.components = vec![comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: true }, vec![via]).into()];
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
@@ -625,7 +677,7 @@ fn a_blind_via_in_a_bottom_part_is_drilled_from_the_bottom() {
 #[test]
 fn vias_outside_the_stack_are_refused() {
     let mut b = board();
-    let via = |from: Layer, to: Layer| Kind::Via(Via { at: pt(mm(8.0), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from, to });
+    let via = |from: Layer, to: Layer| Kind::Via(Via { at: pt(mm(8.0), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from, to, mask: Default::default() });
     b.stack.layers.clear();
     b.items.push(item(via(Layer::Copper(0), Layer::Copper(1))).into());
     assert!(check_vias(&b).is_ok());
@@ -638,7 +690,7 @@ fn vias_outside_the_stack_are_refused() {
     b.items.truncate(b.items.len() - 2);
     b.items.push(item(via(Layer::Copper(0), Layer::Copper(1))).into());
     assert!(check_vias(&b).is_ok());
-    assert_eq!(via_span(&b, &Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }), Some((0, 1)));
+    assert_eq!(via_span(&b, &Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }), Some((0, 1)));
 }
 
 #[test]
@@ -647,7 +699,7 @@ fn an_internal_plane_has_no_pad_or_via_flashes() {
     let mut b = board();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
     b.items = vec![
-        item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(2) })).into(),
+        item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(2), mask: Default::default() })).into(),
         pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })).into(),
     ];
     b.components.clear();

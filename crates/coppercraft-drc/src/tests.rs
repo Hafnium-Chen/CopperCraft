@@ -62,7 +62,7 @@ fn narrow_track() {
 #[test]
 fn thin_via_ring_and_small_hole() {
     let mut b = board();
-    let via = |id, d: f64, h: f64| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter: mm(d), hole: mm(h), from: Layer::Copper(0), to: Layer::Copper(1) }) };
+    let via = |id, d: f64, h: f64| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter: mm(d), hole: mm(h), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) };
     b.items = vec![via(1, 0.5, 0.4), via(2, 0.6, 0.2)].into_iter().map(Into::into).collect();
     let v = run(&b);
     assert_eq!(kinds(&v), vec![Kind::AnnularRing, Kind::Hole]);
@@ -74,7 +74,7 @@ fn thin_via_ring_and_small_hole() {
 fn sizes_short_only_by_unit_rounding_pass() {
     let ring = Rules::default().min_annular;
     let mut b = board();
-    let via = |id, diameter, hole| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter, hole, from: Layer::Copper(0), to: Layer::Copper(1) }) };
+    let via = |id, diameter, hole| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter, hole, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) };
     let hole = Rules::default().min_hole;
     b.items = vec![via(1, hole + 2 * ring - 1, hole - 1), via(2, hole + 2 * ring - 40, hole)].into_iter().map(Into::into).collect();
     let v = run(&b);
@@ -225,7 +225,7 @@ fn a_via_without_a_pad_on_a_layer_is_only_its_barrel_there() {
     // A track of another net on the bottom layer, `gap` from the centre of a 0.6 / 0.3 via.
     let run_at = |gap: f64, stripped: bool| {
         let mut b = board();
-        let via = Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) };
+        let via = Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() };
         let mut t = track(2, n(1), (-3.0, gap), (3.0, gap), 0.2);
         if let pcb::Kind::Track { layer, .. } = &mut t.kind {
             *layer = Layer::Copper(1);
@@ -368,7 +368,7 @@ fn a_blind_via_in_a_bottom_part_is_checked_on_the_layers_it_joins() {
     let on = |layer: u8| {
         let mut b = board();
         b.stack.layers = (0..4).map(|i| pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None }).collect();
-        let via = pcb::Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) };
+        let via = pcb::Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() };
         let placement = coppercraft_geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: true };
         let items = vec![Item { id: Id(5), origin: None, net: n(1), kind: pcb::Kind::Via(via) }];
         b.components = vec![Component { id: Id(9), origin: None, designator: "U1".into(), placement, footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into()];
