@@ -502,7 +502,8 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
                         let nearest = |ok: &dyn Fn(Coord) -> bool| meets.iter().copied().filter(|m| ok(*m) && out.iter().all(|o| (o - m).abs() >= tw * 2)).min_by_key(|m| (m - want).abs());
                         // Exactly the middle of its share when nothing is in the way there.
                         let mid = if clear(want) && on_board(want, rel) && (!neighbour || on_board(want, across - rel)) && out.iter().all(|o| (o - want).abs() >= tw * 2) { Some(want) } else { nearest(&clear) };
-                        let mid = mid.or_else(|| if out.is_empty() { nearest(&|_| true).inspect(|_| under_silk = true) } else { None });
+                        // Under silkscreen rather than none: a share of the side left without one lets the board twist.
+                        let mid = mid.or_else(|| nearest(&|m| (m - want).abs() <= len / (2 * n)).inspect(|_| under_silk = true));
                         out.extend(mid);
                     }
                     if out.is_empty() {
@@ -1003,6 +1004,17 @@ mod tests {
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "0.3mm"], ["10mm", "0.3mm"]], "width": "0.2mm", "net": "A"})).unwrap();
         s
+    }
+
+    /// Silkscreen along a whole side costs no tab: the board would twist on the ones left.
+    #[test]
+    fn a_side_covered_in_silkscreen_keeps_all_its_tabs() {
+        let mut s = rect_board();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["100mm", "20mm"]})).unwrap();
+        s.run("pcb.place.fill", json!({"board": 0, "layer": "top_silk", "a": ["0mm", "19.4mm"], "b": ["100mm", "19.6mm"]})).unwrap();
+        let r = s.run("pcb.panel.new", json!({"board": 0, "rows": 1, "cols": 1})).unwrap();
+        assert_eq!(r["tabs"], 4, "{r}");
+        assert!(r["warnings"].to_string().contains("top side of each board sits under silkscreen"), "{r}");
     }
 
     #[test]

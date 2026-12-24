@@ -228,7 +228,7 @@ impl Shell {
                             Some(Ok((panel, child, r))) => {
                                 draw(&p, resp.rect.shrink(10.0), panel, child);
                                 let size = &r["size_mm"];
-                                ui.label(format!("{} copies, {:.1} x {:.1} mm", r["copies"], size[0].as_f64().unwrap_or(0.0), size[1].as_f64().unwrap_or(0.0)));
+                                ui.label(format!("{} {}, {:.1} x {:.1} mm", r["copies"], if r["copies"] == 1 { "copy" } else { "copies" }, size[0].as_f64().unwrap_or(0.0), size[1].as_f64().unwrap_or(0.0)));
                                 let parts: Vec<String> = [("tabs", "tabs"), ("mouse_bites", "mouse-bite holes"), ("vscores", "V-score lines"), ("fiducials", "fiducials"), ("tooling_holes", "tooling holes")]
                                     .iter()
                                     .filter_map(|(k, l)| r[*k].as_u64().filter(|n| *n > 0).map(|n| format!("{n} {l}")))
