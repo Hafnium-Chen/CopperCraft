@@ -7,7 +7,7 @@ use crate::pcb::{STACK_REV, Ctx, checked_kinds, stack_rev1, stack_rows};
 use coppercraft_altium::pcb::stack::{CORE, PREPREG};
 use coppercraft_altium::pcb::{PcbDoc, PropRec, Record, RuleRecord, build::mil, nm_to_units, units};
 use coppercraft_model::pcb::{Board, Layer, Ply, StackKind, StackLayer};
-use coppercraft_model::rules::{Rule, query::nets_named};
+use coppercraft_model::rules::{Rule, RuleKind, query::nets_named};
 use std::collections::BTreeSet;
 
 fn ascii(v: &str) -> bool {
@@ -31,8 +31,20 @@ pub(super) fn set_text<const P: usize>(rec: &mut PropRec<P>, key: &str, value: &
     true
 }
 
+/// Make Altium's second copy of a Clearance rule's gap the same as `GAP`, which is the one we check.
+fn one_gap(r: &mut Rule) {
+    if r.kind() == RuleKind::Clearance
+        && let Some(gap) = r.get("GAP").map(str::to_string)
+        && r.length("GAP") != r.length("GENERICCLEARANCE")
+    {
+        r.set("GENERICCLEARANCE", gap);
+    }
+}
+
 /// A Rules6 record of kind number `code` holding `r`'s properties.
 pub(super) fn rule_record(code: u16, r: &Rule) -> RuleRecord {
+    let mut r = r.clone();
+    one_gap(&mut r);
     let mut raw = RuleRecord::from_pairs(r.props()).raw().to_vec();
     raw[..2].copy_from_slice(&code.to_le_bytes());
     RuleRecord::from_raw(raw)
@@ -125,6 +137,9 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         }
         let mut now = r.clone();
         let differs = |key: &str| r.get(key) != old.get(key) && !(first_import && r.get(key).is_none());
+        if differs("GAP") {
+            one_gap(&mut now);
+        }
         if differs("DRCCHECK") {
             unwritten.push((r.name().into(), "whether the batch check covers it (Altium sets that per kind, under Tools > Design Rule Check)".into()));
         }
@@ -373,7 +388,6 @@ pub(super) fn mask_keys(board: &Board, rec: &mut coppercraft_altium::pcb::PropRe
 mod tests {
     use super::*;
     use coppercraft_model::pcb::Net;
-    use coppercraft_model::rules::RuleKind;
 
     #[test]
     fn a_net_gone_from_the_board_is_told_unless_the_original_lacked_it_too() {

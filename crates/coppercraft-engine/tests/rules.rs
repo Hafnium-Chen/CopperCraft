@@ -285,3 +285,16 @@ fn a_new_gap_says_when_it_replaces_altiums_table() {
     let both = set(&mut s, json!({"GAP": "0.5mm", "OBJECTCLEARANCES": "ClearanceObj_Track-ClearanceObj_Track:59055"}));
     assert!(both.get("warnings").is_none() && both["rule"]["values"]["OBJECTCLEARANCES"].is_string(), "{both}");
 }
+
+#[test]
+fn a_clearance_keeps_altiums_two_copies_of_the_gap_equal() {
+    let mut s = session();
+    let mut set = |values: Value| s.run("rules.set", json!({"name": "C", "kind": "Clearance", "values": values}));
+    let gaps = |r: &Value| (r["rule"]["values"]["GAP"].clone(), r["rule"]["values"]["GENERICCLEARANCE"].clone());
+    for values in [json!({"GAP": "0.2mm"}), json!({"GAP": "0.3mm"}), json!({"GENERICCLEARANCE": "0.4mm"}), json!({"GAP": "0.5mm", "GENERICCLEARANCE": "0.5mm"})] {
+        let (gap, generic) = gaps(&set(values.clone()).unwrap());
+        assert!(gap.is_string() && gap == generic, "{values}: {gap} {generic}");
+    }
+    let e = set(json!({"GAP": "0.2mm", "GENERICCLEARANCE": "0.3mm"})).unwrap_err().to_string();
+    assert!(e.contains("GENERICCLEARANCE") && e.contains("GAP"), "{e}");
+}
