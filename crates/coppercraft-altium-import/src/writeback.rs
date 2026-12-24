@@ -1361,10 +1361,11 @@ fn write_shelf(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, r
 /// The pours whose copper in the file, which is what Altium poured, no longer suits the board:
 /// their fill is not the imported one, or something they are poured around or from changed.
 /// Judged against `reference`, the board as the file has it, so an untouched board has none.
+/// The areas of a split plane are left out: the file has no copper for them, Altium makes it.
 fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -> Vec<String> {
     fn of<'a>(it: &'a Item, file: &str) -> Option<(u32, &'a Pour)> {
         match (&it.kind, &it.origin) {
-            (Kind::Pour(p), Some(o)) if o.file == file && o.stream == "Polygons6" => Some((o.index, p)),
+            (Kind::Pour(p), Some(o)) if o.file == file && o.stream == "Polygons6" && !matches!(p.layer, Layer::Plane(_)) => Some((o.index, p)),
             _ => None,
         }
     }

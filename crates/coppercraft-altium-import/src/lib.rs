@@ -103,8 +103,17 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
     read_otherwise(was, pcb::BOARD_REV, |rev| match rev {
         pcb::NAMES_REV => shared_name(fresh),
         pcb::PART_NAMES_REV => channel_part(fresh),
+        pcb::SPLIT_REV => split_plane(fresh),
         _ => Some(OTHERWISE.into()),
     })
+}
+
+/// The areas of a split plane had no copper before `SPLIT_REV`.
+fn split_plane(fresh: &Project) -> Option<String> {
+    use coppercraft_model::pcb::{Kind, Layer};
+    let area = |i: &coppercraft_model::pcb::Item| matches!(&i.kind, Kind::Pour(p) if matches!(p.layer, Layer::Plane(_))) && i.origin.as_ref().is_some_and(|o| o.stream == "Polygons6");
+    let b = fresh.boards.iter().find(|b| b.items.iter().any(|i| area(i)))?;
+    Some(format!("this design was imported by an older CopperCraft, which left the split internal planes of {} without copper; import it again", b.name))
 }
 
 const OTHERWISE: &str = "this design was imported by another version of CopperCraft, which read the files differently";
@@ -217,9 +226,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let m = std::time::Instant::now();
             spent[2] += m - t;
             let b = board(&mut out.project, &doc, &name, &mut out.warnings);
-            match pcb::planes_filled(&b) {
-                0 => {}
-                n => out.info.push(format!("{name}: {n} internal plane{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" })),
+            for (n, what) in pcb::planes_filled(&b).into_iter().zip(["", " area"]).filter(|(n, _)| *n > 0) {
+                out.info.push(format!("{name}: {n} internal plane{what}{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" }));
             }
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
