@@ -4,6 +4,7 @@
 //! the same one.
 
 use super::components::Seen;
+use crate::shell::eco::view::bold;
 use crate::shell::jobs::Job;
 use crate::shell::part_rows::{self, Drawing, PartRow};
 use crate::shell::{Shell, panel_parts, panel_rows, prop_rows as rows};
@@ -61,22 +62,28 @@ pub(in crate::shell) struct Panel {
     asked: String,
     found: Option<Result<Found, String>>,
     pick: Option<usize>,
-    pins: String,
-    /// What the last button did.
-    out: Option<Result<String, String>>,
+    about: About,
     in_stock: bool,
     has_footprint: bool,
     maker: String,
-    prices: bool,
     /// The selected component's designator, looked up again when it or the design changes.
     target: crate::shell::dialog::Kept<Option<TargetKey>, String>,
+}
+
+/// What the picked offer's details keep.
+#[derive(Default)]
+struct About {
+    pins: String,
+    /// What the last button did.
+    out: Option<Result<String, String>>,
+    prices: bool,
 }
 
 type TargetKey = ((usize, u64), (u64, u64));
 
 impl Default for Panel {
     fn default() -> Self {
-        Panel { asked: String::new(), found: None, pick: None, pins: String::new(), out: None, in_stock: true, has_footprint: false, maker: String::new(), prices: false, target: Default::default() }
+        Panel { asked: String::new(), found: None, pick: None, about: About::default(), in_stock: true, has_footprint: false, maker: String::new(), target: Default::default() }
     }
 }
 
@@ -138,7 +145,7 @@ impl Panel {
         f.shown = (0..f.offers.len()).filter(|&i| lets(&f.offers[i])).collect();
         if !self.pick.is_some_and(|p| f.shown.contains(&p)) {
             self.pick = f.shown.first().copied();
-            self.pins.clear();
+            self.about.pins.clear();
         }
     }
 }
@@ -173,7 +180,7 @@ impl Shell {
         }
         self.pn.sup_job = Some(self.supplier_fetch(ctx, &format!("Searching for {q}"), &q, LIMIT));
         self.pn.sup.asked = q;
-        self.pn.sup.out = None;
+        self.pn.sup.about.out = None;
     }
 
     /// Collect a finished background search.
@@ -189,9 +196,9 @@ impl Shell {
     pub(super) fn supplier_show(&mut self, query: &str, found: Result<Value, String>) {
         let library = self.comps_seen();
         let sup = &mut self.pn.sup;
-        (sup.asked, sup.pick, sup.out) = (query.to_string(), None, None);
+        (sup.asked, sup.pick, sup.about.out) = (query.to_string(), None, None);
         sup.maker.clear();
-        sup.pins.clear();
+        sup.about.pins.clear();
         sup.found = Some(found.and_then(|mut v| {
             let source = origin(&v);
             let offers: Vec<Offer> = serde_json::from_value(v["results"].take()).map_err(|e| format!("The answer could not be read ({e}). Search again."))?;
@@ -281,12 +288,12 @@ impl Shell {
     fn supplier_do(&mut self, ctx: &egui::Context, act: Do, target: String) {
         let at = self.selected_component();
         let sup = &mut self.pn.sup;
-        let (pick, pins) = (|i: usize| if let Some(Ok(f)) = &sup.found { f.offers.get(i) } else { None }, &sup.pins);
+        let (pick, pins) = (|i: usize| if let Some(Ok(f)) = &sup.found { f.offers.get(i) } else { None }, &sup.about.pins);
         match act {
             Do::Pick(i) => {
                 if sup.pick != Some(i) {
-                    (sup.pick, sup.out) = (Some(i), None);
-                    sup.pins.clear();
+                    (sup.pick, sup.about.out) = (Some(i), None);
+                    sup.about.pins.clear();
                 }
             }
             Do::Place(id) => {
@@ -298,7 +305,7 @@ impl Shell {
                 let mut p = json!({"mpn": o.mpn, "manufacturer": o.manufacturer, "package": o.package, "category": o.category, "description": o.description, "lcsc": o.lcsc, "datasheet": o.datasheet});
                 if o.needs_pins {
                     if pins.trim().is_empty() {
-                        sup.out = Some(Err("Paste the pin table from the datasheet first: number, name, type, with one pin on each line.".into()));
+                        sup.about.out = Some(Err("Paste the pin table from the datasheet first: number, name, type, with one pin on each line.".into()));
                         return;
                     }
                     p["pins_csv"] = json!(pins);
@@ -308,13 +315,13 @@ impl Shell {
                 if done.is_ok() {
                     self.pn_library_changed();
                 }
-                self.pn.sup.out = Some(done);
+                self.pn.sup.about.out = Some(done);
             }
             Do::Use(i) => {
                 let (Some(o), Some((sheet, id))) = (pick(i), at) else { return };
                 let p = json!({"sheet": sheet, "id": id, "mpn": o.mpn, "lcsc": o.lcsc, "manufacturer": o.manufacturer, "datasheet": o.datasheet});
                 let said = format!("{target} is now {}, {}. Its symbol and footprint are as they were: check that they fit.", o.mpn, o.lcsc);
-                self.pn.sup.out = Some(self.session.run("part.supplier.attach", p).map(|_| said).map_err(|e| e.to_string()));
+                self.pn.sup.about.out = Some(self.session.run("part.supplier.attach", p).map(|_| said).map_err(|e| e.to_string()));
             }
             Do::NewPart => self.dispatch("design.make_part"),
             Do::Open(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
@@ -383,18 +390,17 @@ fn supplier_list(ui: &mut Ui, sup: &mut Panel, target: Option<&str>, act: &mut O
                 picked = Some(Do::Pick(at));
             }
         });
-    }, |_, ui| offer_details(ui, &f.offers[pick], pick, &mut sup.pins, sup.out.as_ref(), &mut sup.prices, target, act));
+    }, |_, ui| offer_details(ui, &f.offers[pick], pick, &mut sup.about, target, act));
     *act = act.take().or(picked);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn offer_details(ui: &mut Ui, o: &Offer, at: usize, pins: &mut String, out: Option<&Result<String, String>>, prices: &mut bool, target: Option<&str>, act: &mut Option<Do>) {
+fn offer_details(ui: &mut Ui, o: &Offer, at: usize, about: &mut About, target: Option<&str>, act: &mut Option<Do>) {
     let t = Tokens::get();
     let makes = o.in_library.is_none() && o.can_create;
     rows::section(ui, |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            rows::heading(ui, &o.mpn);
+            ui.add(egui::Label::new(egui::RichText::new(&o.mpn).font(bold(ui, 14.0)).color(t.text)).wrap());
             rows::note(ui, &o.description);
         });
         rows::say(ui, "Package", "", &o.package, t.text);
@@ -409,7 +415,7 @@ fn offer_details(ui: &mut Ui, o: &Offer, at: usize, pins: &mut String, out: Opti
         rows::say(ui, "LCSC", "JLCPCB charges a setup fee for an extended part", &format!("{}, {}", o.lcsc, o.library), t.text);
         if makes && o.needs_pins {
             rows::note(ui, "LCSC does not list its pins. Paste the pin table from the datasheet:");
-            ui.add(egui::TextEdit::multiline(pins).hint_text("1, GND, power_in\n2, VOUT, power_out").desired_rows(3).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::multiline(&mut about.pins).hint_text("1, GND, power_in\n2, VOUT, power_out").desired_rows(3).desired_width(f32::INFINITY));
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -427,24 +433,24 @@ fn offer_details(ui: &mut Ui, o: &Offer, at: usize, pins: &mut String, out: Opti
             if !o.datasheet.is_empty() && rows::button(ui, "Datasheet", 14.0).on_hover_text(&o.datasheet).clicked() {
                 *act = Some(Do::Open(o.datasheet.clone()));
             }
-            ui.add_enabled_ui(target.is_some(), |ui| {
-                let r = rows::button(ui, &target.map_or("Use for selected part".into(), |d| format!("Use for {d}")), 14.0);
-                if r.on_hover_text("Put this MPN, maker and LCSC number on the selected component").on_disabled_hover_text("Select a component on the sheet first").clicked() {
-                    *act = Some(Do::Use(at));
-                }
-            });
         });
-        match out {
+        ui.add_enabled_ui(target.is_some(), |ui| {
+            let r = rows::button(ui, &target.map_or("Use for selected part".into(), |d| format!("Use for {d}")), 14.0);
+            if r.on_hover_text("Put this MPN, maker and LCSC number on the selected component").on_disabled_hover_text("Select a component on the sheet first").clicked() {
+                *act = Some(Do::Use(at));
+            }
+        });
+        match &about.out {
             Some(Ok(done)) => drop(ui.add(egui::Label::new(egui::RichText::new(done).size(13.0).color(t.form_success)).wrap())),
             Some(Err(e)) => drop(ui.add(egui::Label::new(egui::RichText::new(e).size(13.0).color(t.error)).wrap())),
             None if makes => rows::note(ui, "It arrives as Not verified. Check it against the datasheet before you order boards."),
             None => {}
         }
     });
-    if rows::fold(ui, "Price breaks", &o.prices.len().to_string(), *prices).clicked() {
-        *prices ^= true;
+    if rows::fold(ui, "Price breaks", &o.prices.len().to_string(), about.prices).clicked() {
+        about.prices ^= true;
     }
-    if *prices {
+    if about.prices {
         rows::fold_body(ui, |ui| {
             if o.prices.is_empty() {
                 rows::note(ui, "LCSC gives no price.");

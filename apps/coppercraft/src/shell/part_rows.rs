@@ -3,7 +3,7 @@
 
 use super::eco::view::bold;
 use super::panel_parts;
-use super::panel_rows::line_text;
+use super::panel_rows::{line_text, lit};
 use egui::{Align, Color32, FontId, Id, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
@@ -77,12 +77,7 @@ impl PartRow<'_> {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIGH), Sense::hover());
         let resp = ui.interact(r, id, Sense::click_and_drag());
         resp.widget_info(|| WidgetInfo::selected(Role::Button, true, self.selected, [self.name, self.under, self.right.0].join(", ")));
-        if self.selected || resp.hovered() || resp.has_focus() || resp.context_menu_opened() {
-            ui.painter().rect_filled(r, 6.0, if self.selected { t.accent_soft } else { t.hover });
-        }
-        if resp.has_focus() {
-            ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-        }
+        lit(ui, &resp, self.selected, 6.0);
         let ink = if self.selected { t.text } else { t.text_dim };
         let at = pos2(r.left() + 10.0, r.center().y - 14.0).round();
         for line in self.drawing.lines() {

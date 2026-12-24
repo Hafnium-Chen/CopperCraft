@@ -92,10 +92,10 @@ fn a_part_without_its_pins_says_what_to_paste_and_is_added_with_them() {
     let at = found(&s).offers.iter().position(|o| o.in_library.is_none() && o.needs_pins).unwrap();
     s.supplier_do(&ctx, Do::Pick(at), String::new());
     s.supplier_do(&ctx, Do::Add(at), String::new());
-    assert!(s.pn.sup.out.as_ref().unwrap().as_ref().unwrap_err().starts_with("Paste the pin table"));
-    s.pn.sup.pins = "1, GND, power_in\n2, VOUT, power_out\n3, VIN, power_in".into();
+    assert!(s.pn.sup.about.out.as_ref().unwrap().as_ref().unwrap_err().starts_with("Paste the pin table"));
+    s.pn.sup.about.pins = "1, GND, power_in\n2, VOUT, power_out\n3, VIN, power_in".into();
     s.supplier_do(&ctx, Do::Add(at), String::new());
-    assert!(s.pn.sup.out.as_ref().unwrap().is_ok(), "{:?}", s.pn.sup.out);
+    assert!(s.pn.sup.about.out.as_ref().unwrap().is_ok(), "{:?}", s.pn.sup.about.out);
     assert!(says(&ctx, &mut s, "Place"), "it is in the library now, with no new search");
     for f in [file.with_extension("cclib"), file] {
         let _ = std::fs::remove_file(f);
@@ -109,7 +109,7 @@ fn a_result_is_put_on_the_selected_component() {
     s.session.selection = vec![Sel::Sheet { sheet: 0, id }];
     assert!(says(&ctx, &mut s, "Use for U9"));
     s.supplier_do(&ctx, Do::Use(0), "U9".into());
-    assert!(s.pn.sup.out.as_ref().unwrap().as_ref().unwrap().starts_with("U9 is now AMS1117"));
+    assert!(s.pn.sup.about.out.as_ref().unwrap().as_ref().unwrap().starts_with("U9 is now AMS1117"));
     s.session.selection.clear();
     assert!(says(&ctx, &mut s, "Use for selected part"));
 }
