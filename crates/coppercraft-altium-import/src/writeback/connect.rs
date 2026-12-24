@@ -100,8 +100,7 @@ impl<'a> Rules<'a> {
                     t.patch(at, &x.to_le_bytes());
                 }
                 t.patch(60, &[u8::from(v.direct), 1, 1, 1, 1]);
-                // The via it was copied from may have a mask set by hand: the file's habit.
-                if t.prim().sub(0).get(66) != Some(&2) {
+                if via.mask.expansion.is_none() {
                     // A rule that closes the mask takes no more than the via's size off it.
                     let mask = v.mask.max(-ap::nm_to_units(via.diameter));
                     t.patch(66, &[1]);

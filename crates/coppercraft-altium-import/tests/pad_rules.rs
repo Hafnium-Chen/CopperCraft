@@ -4,7 +4,7 @@
 use coppercraft_altium::pcb::{PcbDoc, Primitive};
 use coppercraft_altium_import::writeback::render_new;
 use coppercraft_model::geom::pt;
-use coppercraft_model::pcb::{Board, Expansion, Hole, Item, Kind, Layer, Net, NetId, Pad, PadShape, Via};
+use coppercraft_model::pcb::{Board, Expansion, Hole, Item, Kind, Layer, Net, NetId, Pad, PadShape, Sides, Via, ViaMask};
 use coppercraft_model::rules::{Rule, RuleKind};
 use coppercraft_model::{Id, Project};
 
@@ -17,8 +17,8 @@ fn pad(id: u64, hole: Option<bool>, net: Option<NetId>, expansion: Expansion) ->
     Item { id: Id(id), origin: None, net, kind: Kind::Pad(p) }
 }
 
-fn via(id: u64, net: Option<NetId>) -> Item {
-    Item { id: Id(id), origin: None, net, kind: Kind::Via(Via { at: pt(0, 0), diameter: 406_400, hole: 203_200, from: Layer::Copper(0), to: Layer::Copper(1) }) }
+fn via(id: u64, net: Option<NetId>, mask: ViaMask) -> Item {
+    Item { id: Id(id), origin: None, net, kind: Kind::Via(Via { at: pt(0, 0), diameter: 406_400, hole: 203_200, from: Layer::Copper(0), to: Layer::Copper(1), mask }) }
 }
 
 fn rule(kind: RuleKind, name: &str, priority: i64, scope: &str, values: &[(&str, &str)]) -> Rule {
@@ -66,8 +66,9 @@ fn pads_and_vias_have_the_values_of_the_rules_that_apply_to_them() {
         rule(RuleKind::SolderMaskExpansion, "Mask", 2, "All", &[("EXPANSION", "3mil")]),
         rule(RuleKind::PasteMaskExpansion, "Paste", 1, "All", &[("EXPANSION", "-1mil")]),
     ];
-    let own = Expansion { mask: Some(127_000), paste: Some(-50_800) };
-    let doc = written(vec![pad(1, Some(true), Some(NetId(0)), Expansion::default()), pad(2, None, Some(NetId(1)), own), via(3, Some(NetId(0))), via(4, Some(NetId(1)))], rules);
+    let own = Expansion { mask: Some(127_000), paste: Some(-50_800), ..Default::default() };
+    let open = ViaMask { open: Sides { top: true, bottom: true }, expansion: Some(50_800) };
+    let doc = written(vec![pad(1, Some(true), Some(NetId(0)), Expansion::default()), pad(2, None, Some(NetId(1)), own), via(3, Some(NetId(0)), ViaMask::default()), via(4, Some(NetId(1)), ViaMask::default()), via(5, Some(NetId(0)), open)], rules);
     let pads: Vec<&[u8]> = doc.pads().iter().map(|p| p.prim().sub(4)).collect();
     assert_eq!(pad_values(pads[0]), [15, 2, 11, 12, 13, -1, 3]);
     assert_eq!(pad_values(pads[1]), [15, 2, 11, 12, 30, -2, 5]);
@@ -79,12 +80,14 @@ fn pads_and_vias_have_the_values_of_the_rules_that_apply_to_them() {
     assert_eq!(via_values(vias[0]), [9, 4, 8, 7, 13, -16]);
     assert_eq!(via_values(vias[1]), [9, 4, 8, 7, 30, -16]);
     assert_eq!((vias[0][31], &vias[0][59..67]), (2, &[0, 1, 1, 1, 1, 1, 0, 1][..]));
+    // A mask of the via's own stays.
+    assert_eq!((via_values(vias[2]), vias[2][66]), ([9, 4, 8, 7, 13, 2], 2));
 }
 
 /// Altium's defaults where the board has no such rule.
 #[test]
 fn a_board_without_rules_has_altiums_default_values() {
-    let doc = written(vec![pad(1, Some(true), None, Expansion::default()), via(2, None)], vec![]);
+    let doc = written(vec![pad(1, Some(true), None, Expansion::default()), via(2, None, ViaMask::default())], vec![]);
     assert_eq!(pad_values(doc.pads()[0].prim().sub(4)), [10, 4, 10, 20, 20, 0, 4]);
     assert_eq!(via_values(doc.vias()[0].prim().sub(0)), [10, 4, 10, 20, 20, 4]);
 }
