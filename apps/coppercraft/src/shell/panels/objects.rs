@@ -1,17 +1,19 @@
-//! Properties of one track, arc, via or pad; the Bill of Materials panel with its pick-and-place
+//! The Bill of Materials panel with its pick-and-place
 //! tab; and the Find Similar Objects window (Shift+F). Every edit runs pcb.items.set,
 //! sch.set_param or edit.find_similar.
 
 use crate::shell::dialog::{Part, Popup, Size, button, main_button, take_enter};
-use super::{cell, len_text};
-use crate::shell::{DocKind, Shell, tools};
+use super::len_text;
+use crate::shell::bom_table::{self, Bill};
+use crate::shell::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::Sel;
-use coppercraft_model::geom::{Coord, Rect as GRect};
+use coppercraft_model::geom::Rect as GRect;
 use coppercraft_model::pcb;
 use egui::{Ui, vec2};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The open Find Similar Objects window.
 pub struct Similar {
@@ -77,19 +79,12 @@ fn sch_prop(key: &str) -> Option<&'static str> {
 const SHAPES: [(pcb::PadShape, &str, &str); 4] = [(pcb::PadShape::Round, "round", "Round"), (pcb::PadShape::Rect, "rect", "Rectangular"), (pcb::PadShape::Octagon, "octagon", "Octagonal"), (pcb::PadShape::RoundRect(25), "roundrect", "Rounded Rectangle")];
 
 /// A pad shape's name on screen.
-pub(in crate::shell) fn shape_name(now: pcb::PadShape) -> &'static str {
+pub(super) fn shape_name(now: pcb::PadShape) -> &'static str {
     SHAPES.iter().find(|(s, ..)| std::mem::discriminant(s) == std::mem::discriminant(&now)).map_or("", |s| s.2)
 }
 
-
-/// A pad shape drop-down. Gives the picked shape's command name, or "" for `none`, the entry
-/// that means the pad has no shape of its own here.
-pub(super) fn shape_combo(ui: &mut Ui, salt: &str, now: Option<pcb::PadShape>, none: Option<&str>) -> Option<&'static str> {
-    let shown = now.map_or(none.unwrap_or_default(), |s| shape_name(s));
-    egui::ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| shape_choices(ui, now, none)).inner.flatten()
-}
-
-/// The entries of [`shape_combo`]'s list.
+/// The entries of a pad shape list. Gives the picked shape's command name, or "" for `none`, the
+/// entry that means the pad has no shape of its own here.
 pub(super) fn shape_choices(ui: &mut Ui, now: Option<pcb::PadShape>, none: Option<&str>) -> Option<&'static str> {
     let is = |s: pcb::PadShape| now.is_some_and(|n| std::mem::discriminant(&s) == std::mem::discriminant(&n));
     let mut picked = None;
@@ -108,214 +103,10 @@ pub(super) fn shape_choices(ui: &mut Ui, now: Option<pcb::PadShape>, none: Optio
 }
 
 impl Shell {
-    /// Properties of one free track, arc, via or pad, editable. False when the selection is not one.
-    pub(in crate::shell) fn pn_object_props(&mut self, ui: &mut Ui) -> bool {
-        if self.pn_place_props(ui) {
-            return true;
-        }
-        if self.tool != tools::Tool::Select {
-            return false;
-        }
-        if self.pn_board_text_props(ui) {
-            return true;
-        }
-        let [Sel::Board { board, id }] = self.session.selection.as_slice() else { return false };
-        let (board, id) = (*board, *id);
-        let Some(b) = self.session.project.boards.get(board) else { return false };
-        let Some(item) = b.items.iter().find(|i| i.id.0 == id) else { return false };
-        let mm = self.units_mm;
-        let len = |c: Coord| len_text(c, mm);
-        let net = match &item.kind {
-            pcb::Kind::Pad(p) => p.net.or(item.net),
-            _ => item.net,
-        };
-        let now_net = net.and_then(|n| b.net_name(n)).map(str::to_string);
-        let nets: Vec<String> = b.nets.iter().map(|n| n.name.clone()).collect();
-        let copper: Vec<(pcb::Layer, &str)> = self.layers.iter().filter(|l| matches!(l.id, pcb::Layer::Copper(_))).map(|l| (l.id, l.name)).collect();
-        let layer_name = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
-        let deg = |a: f64| format!("{}", (a * 1000.0).round() / 1000.0);
-        let xy = |k: &'static str, p: coppercraft_model::geom::Point| [(k, "x", len(p.x)), (k, "y", len(p.y))];
-        // Editable rows: (label, key, now). Keys ending _x/_y are halves of a point; `name` is text; the
-        // angle keys are degrees; the rest are lengths.
-        let mut fields: Vec<(String, String, String)> = vec![];
-        type Fields = Vec<(String, String, String)>;
-        fn add(f: &mut Fields, label: &str, key: &str, now: String) {
-            f.push((label.into(), key.into(), now));
-        }
-        fn point(f: &mut Fields, label: &str, rows: [(&str, &str, String); 2]) {
-            for (k, axis, now) in rows {
-                f.push((format!("{label} {}", axis.to_uppercase()), format!("{k}_{axis}"), now));
-            }
-        }
-        let mut pts: Vec<(&str, coppercraft_model::geom::Point)> = vec![];
-        // (the copper layer when it can change, via layers, pad shape and plating, read-only rows)
-        let mut layer = None;
-        let mut via = None;
-        let mut pad_shape = None;
-        let mut plated = None;
-        let mut info: Vec<(&str, String)> = vec![];
-        let title = match &item.kind {
-            pcb::Kind::Track { layer: l, a, b: e, width } => {
-                point(&mut fields, "Start", xy("start", *a));
-                point(&mut fields, "End", xy("end", *e));
-                pts.extend([("start", *a), ("end", *e)]);
-                add(&mut fields, "Width", "width", len(*width));
-                (layer, info) = (Some(*l), vec![("Length", len(a.distance(*e) as Coord))]);
-                "Track"
-            }
-            pcb::Kind::Arc { layer: l, width, arc } => {
-                point(&mut fields, "Center", xy("centre", arc.centre));
-                pts.push(("centre", arc.centre));
-                add(&mut fields, "Radius", "radius", len(arc.radius));
-                add(&mut fields, "Start Angle", "start_angle", deg(arc.start));
-                add(&mut fields, "End Angle", "end_angle", deg((arc.start + arc.sweep).rem_euclid(360.0)));
-                add(&mut fields, "Width", "width", len(*width));
-                layer = Some(*l);
-                "Arc"
-            }
-            pcb::Kind::Via(v) => {
-                point(&mut fields, "Location", xy("at", v.at));
-                pts.push(("at", v.at));
-                add(&mut fields, "Diameter", "diameter", len(v.diameter));
-                add(&mut fields, "Hole Size", "hole", len(v.hole));
-                via = Some((v.from, v.to));
-                "Via"
-            }
-            pcb::Kind::Pad(p) => {
-                add(&mut fields, "Designator", "name", p.name.clone());
-                point(&mut fields, "Location", xy("at", p.at));
-                pts.push(("at", p.at));
-                add(&mut fields, "Rotation", "angle", deg(p.angle));
-                add(&mut fields, "Size X", "size_x", len(p.size.x));
-                add(&mut fields, "Size Y", "size_y", len(p.size.y));
-                pad_shape = Some(p.shape);
-                match &p.hole {
-                    Some(h) => {
-                        add(&mut fields, "Hole Size", "hole", len(h.diameter));
-                        plated = Some(h.plated);
-                    }
-                    None => layer = Some(p.layer),
-                }
-                "Pad"
-            }
-            pcb::Kind::Dimension(_) => return self.pn_dimension_props(ui, board, id),
-            _ => return false,
-        };
-        let pad_size = match &item.kind {
-            pcb::Kind::Pad(p) => Some((p.size.x, p.size.y)),
-            _ => None,
-        };
-        let mut set: Option<Value> = None;
-        ui.strong(title);
-        let cells = &mut self.pn.cells;
-        let copper_combo = |ui: &mut Ui, salt: &str, label: &str, now: pcb::Layer, key: &str, set: &mut Option<Value>| {
-            ui.label(label);
-            egui::ComboBox::from_id_salt(salt).selected_text(layer_name(now)).show_ui(ui, |ui| {
-                for (id, name) in &copper {
-                    if ui.selectable_label(*id == now, *name).clicked()
-                        && *id != now
-                        && let pcb::Layer::Copper(n) = id
-                    {
-                        *set = Some(json!({ key: n }));
-                    }
-                }
-            });
-            ui.end_row();
-        };
-        egui::Grid::new("pn_object").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-            ui.label("Net");
-            if let Some(n) = crate::shell::net_pick::combo(ui, "pn_object_net", now_net.as_deref(), &nets, Some("No Net")) {
-                set = Some(json!({ "net": n }));
-            }
-            ui.end_row();
-            if let Some(l) = layer {
-                copper_combo(ui, "pn_object_layer", "Layer", l, "layer", &mut set);
-            }
-            if let Some((from, to)) = via {
-                copper_combo(ui, "pn_object_from", "Start Layer", from, "from", &mut set);
-                copper_combo(ui, "pn_object_to", "End Layer", to, "to", &mut set);
-            }
-            for (label, key, now) in &fields {
-                ui.label(label);
-                if let Some(t) = cell(ui, cells, format!("obj:{id}:{key}"), now, 150.0) {
-                    set = Some(json!({ key.as_str(): t }));
-                }
-                ui.end_row();
-            }
-            if let Some(now) = pad_shape {
-                ui.label("Shape");
-                if let Some(k) = shape_combo(ui, "pn_object_shape", Some(now), None) {
-                    set = Some(json!({"shape": k}));
-                }
-                ui.end_row();
-            }
-            if let Some(mut p) = plated {
-                ui.label("Plated");
-                if ui.checkbox(&mut p, "").changed() {
-                    set = Some(json!({"plated": p}));
-                }
-                ui.end_row();
-            }
-            for (label, v) in &info {
-                ui.label(*label);
-                ui.label(v);
-                ui.end_row();
-            }
-        });
-        if ui.small_button("Find Similar...").on_hover_text("Shift+F: select every object like this one").clicked() {
-            self.pn_find_similar();
-        }
-        ui.add_space(8.0);
-        let Some(mut p) = set else { return true };
-        let Some(m) = p.as_object_mut() else { return true };
-        // Typed values: a bare length is in the current units, angles in degrees.
-        let keys: Vec<String> = m.keys().cloned().collect();
-        for key in keys {
-            let Some(t) = m[&key].as_str().map(str::to_string) else { continue };
-            if key == "name" || key == "net" {
-                continue;
-            }
-            if key.ends_with("angle") {
-                match t.trim().trim_end_matches('°').parse::<f64>() {
-                    Ok(a) => m[&key] = json!(a),
-                    Err(_) => {
-                        self.messages.push(format!("`{t}` is not an angle (try 45)"));
-                        return true;
-                    }
-                }
-                continue;
-            }
-            match self.pn_parse(&t) {
-                Some(nm) => m[&key] = json!(nm),
-                None => {
-                    self.messages.push(format!("`{t}` is not a length (try 0.3 or \"12mil\")"));
-                    return true;
-                }
-            }
-        }
-        // One half of a point or a pad size: the other half stays as it is.
-        for (k, now) in &pts {
-            let (x, y) = (m.remove(&format!("{k}_x")), m.remove(&format!("{k}_y")));
-            if x.is_some() || y.is_some() {
-                m.insert(k.to_string(), json!([x.unwrap_or(json!(now.x)), y.unwrap_or(json!(now.y))]));
-            }
-        }
-        if let Some((x, y)) = pad_size
-            && (m.contains_key("size_x") || m.contains_key("size_y"))
-        {
-            let x = m.remove("size_x").unwrap_or(json!(x));
-            let y = m.remove("size_y").unwrap_or(json!(y));
-            m.insert("size".into(), json!([x, y]));
-        }
-        p["items"] = json!([{"in": "board", "board": board, "id": id}]);
-        self.engine_start("pcb.items.set", p);
-        true
-    }
-
     /// Menu commands the panels carry out. True when `command` was one.
     pub(in crate::shell) fn pn_command(&mut self, command: &str) -> bool {
         match command {
-            "reports.bill_of_materials" | "reports.simple_bom" => self.pn.bom_open = true,
+            "reports.bill_of_materials" | "reports.simple_bom" => self.bom_open(),
             "pcb.view.single_layer_mode" => {
                 self.pn.show.single = !self.pn.show.single;
                 self.messages.push(format!("Single layer mode {}", if self.pn.show.single { "on (Shift+S again to leave)" } else { "off" }));
@@ -481,10 +272,10 @@ impl Shell {
         if expression && let Some(p) = self.pn_similar_params(false) && let Ok(v) = self.session.run("edit.find_similar", p) {
             let q = v["expression"].as_str().unwrap_or("All").to_string();
             if matches!(self.pn.similar.as_ref().map(|s| s.item), Some(Sel::Sheet { .. })) {
-                self.pn.sch_query = q;
+                self.pn.finds[super::query::SHEET].set(&q, false);
                 self.show_panel("view.panel.sch_filter");
             } else {
-                self.pn.query = q;
+                self.pn.finds[super::query::BOARD].set(&q, false);
                 self.show_panel("view.panel.pcb_filter");
             }
         }
@@ -510,13 +301,16 @@ impl Shell {
             _ => None,
         }).collect();
         if doc.0 == DocKind::Schematic {
-            self.pn.sch_mask = mask.then(|| (doc.1, here.clone()));
+            self.pn.sch_mask = None;
+            if mask {
+                self.pn.mask_sheet(doc.1, here.clone());
+            }
         }
         if zoom {
             let r = match doc {
                 (DocKind::Schematic, i) => self.session.project.sheets.get(i).and_then(|sh| sh.items.iter().filter(|x| here.contains(&x.id.0)).map(|i| view::sheet_item_box(i)).reduce(GRect::union)),
                 (DocKind::Pcb, i) => self.session.project.boards.get(i).and_then(|b| {
-                    here.iter().filter_map(|id| view::board_item_box(b, *id).or_else(|| b.components.iter().find(|c| c.id.0 == *id).map(|c| view::footprint_box(c)))).reduce(GRect::union)
+                    view::owners_box(b, &here.iter().map(|&id| (id, 0)).collect())
                 }),
             };
             if let Some(r) = r {
@@ -584,164 +378,57 @@ impl Shell {
         }
     }
 
-    /// Reports > Bill of Materials: the window, while it is open.
-    pub(in crate::shell) fn bom_window(&mut self, ctx: &egui::Context) {
-        if !self.pn.bom_open {
-            return;
-        }
-        let mut close = false;
-        let shown = Popup { id: "bom_window", title: "Bill of Materials", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
-            Part::Body => self.pn_bom(ui),
-            Part::Buttons => close = button(ui, "Close").clicked(),
-            Part::Status => {}
-        });
-        self.pn.bom_open = !shown.close && !close;
+    /// The pick and place table, from the View list of the BOM tab.
+    pub(in crate::shell) fn pn_pick_place(&mut self) {
+        self.pn.pnp_open = true;
     }
 
-    /// The BOM, or the pick-and-place table, of the open (or first) board for the active variant,
-    /// with its not-fitted parts and CSV and Excel export.
-    fn pn_bom(&mut self, ui: &mut Ui) {
-        let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).or_else(|| (!self.session.project.boards.is_empty()).then_some(0));
-        let Some(board) = board else {
-            ui.weak("The project has no board yet: the BOM lists the parts placed on a board (Design > Update PCB)");
+    /// The pick and place table of the BOM tab's board for the active variant, while it is open.
+    pub(in crate::shell) fn pick_place_window(&mut self, ctx: &egui::Context) {
+        if !self.pn.pnp_open {
             return;
-        };
-        let mut export = false;
-        let mut export_xlsx = false;
-        if self.pn.bom_cols.is_empty() {
-            self.pn.bom_cols = ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"].map(String::from).to_vec();
-            self.pn.bom_group_by = ["Comment", "Footprint", "MPN"].map(String::from).to_vec();
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.pn.bom_pnp, false, "Bill of Materials");
-            ui.selectable_value(&mut self.pn.bom_pnp, true, "Pick and Place");
-            if !self.pn.bom_pnp {
-                let mut group = !self.pn.bom_flat;
-                if ui.checkbox(&mut group, "Group lines (see Columns and grouping)").changed() {
-                    self.pn.bom_flat = !group;
-                }
-            }
-            export = ui.button("Export CSV...").on_hover_text("Write this table to a CSV file (reports.export_csv)").clicked();
-            if !self.pn.bom_pnp {
-                export_xlsx = ui.button("Export Excel...").on_hover_text("Write this table to an .xlsx workbook (reports.export_xlsx)").clicked();
-            }
-        });
-        let variant = self.session.project.active_variant().map_or("[No Variations]: every part fitted".to_string(), |v| format!("Variant {}", v.name));
-        ui.weak(format!("{}, {variant}", self.session.project.boards[board].name));
-        ui.separator();
-        let (cmd, params) = if self.pn.bom_pnp {
-            ("reports.pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }}))
-        } else {
-            ("reports.bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}))
-        };
+        let board = self.bom_board();
+        let params = json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }});
         // Worked out again when the design or the request changes, not on every frame.
-        let key = (self.session.edits, self.session.project_replacement(), format!("{cmd} {params}"));
-        if self.pn.bom_table.as_ref().is_none_or(|(k, _)| *k != key) {
-            let r = self.session.run(cmd, params).map_err(|e| e.to_string());
-            self.pn.bom_table = Some((key, r));
+        let key = (self.session.edits, self.session.project_replacement(), params.to_string());
+        if self.pn.pnp_table.as_ref().is_none_or(|(k, _)| *k != key) {
+            let list = |v: &Value| v.as_array().into_iter().flatten().map(|v| v.as_str().unwrap_or_default().to_string()).collect::<Vec<String>>();
+            let r = self.session.run("reports.pick_place", params.clone()).map_err(|e| e.to_string());
+            let r = r.map(|v| (Rc::new(Bill::plain(list(&v["columns"]), v["rows"].as_array().into_iter().flatten().map(|r| (list(r), vec![])))), list(&v["warnings"])));
+            self.pn.pnp_table = Some((key, r));
         }
-        let v = match &self.pn.bom_table.as_ref().expect("just set").1 {
-            Ok(v) => v.clone(),
-            Err(e) => {
-                ui.weak(e.as_str());
-                return;
+        let table = self.pn.pnp_table.as_ref().expect("just set").1.as_ref();
+        let drawn = &mut self.pn.pnp_drawn;
+        let (mut close, mut export, mut pick) = (false, false, None);
+        let variant = self.session.project.active_variant().map_or("[No Variations]", |v| v.name.as_str());
+        let shown = Popup { id: "pick_place", title: "Pick and Place", subtitle: variant, size: Size::Large }.show(ctx, |ui, part| match (part, table) {
+            (Part::Body, Err(e)) => {
+                ui.label(e);
             }
-        };
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let columns: Vec<String> = v["columns"].as_array().into_iter().flatten().map(text).collect();
-        let rows: Vec<Vec<String>> = v["rows"].as_array().into_iter().flatten().map(|r| r.as_array().into_iter().flatten().map(text).collect()).collect();
-        let warnings: Vec<String> = v["warnings"].as_array().into_iter().flatten().map(text).collect();
-        let dnp: Vec<String> = v["not_fitted"].as_array().into_iter().flatten().map(text).collect();
-        if !dnp.is_empty() {
-            ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Not fitted (DNP) in this variant: {}", dnp.join(", ")));
-        }
-        if !self.pn.bom_pnp {
-            let available: Vec<String> = v["available"].as_array().into_iter().flatten().map(text).collect();
-            egui::CollapsingHeader::new("Columns and grouping").id_salt("bom_cols").show(ui, |ui| {
-                ui.weak("Tick a column to show it, use the arrows to reorder; Group By picks what makes two parts one line");
-                let mut swap: Option<(usize, usize)> = None;
-                let n = self.pn.bom_cols.len();
-                for i in 0..n {
-                    ui.horizontal(|ui| {
-                        ui.label(&self.pn.bom_cols[i]);
-                        if ui.add_enabled(i > 0, egui::Button::new("\u{25B2}").small()).on_hover_text("Move left").clicked() {
-                            swap = Some((i, i - 1));
-                        }
-                        if ui.add_enabled(i + 1 < n, egui::Button::new("\u{25BC}").small()).on_hover_text("Move right").clicked() {
-                            swap = Some((i, i + 1));
-                        }
-                        let name = self.pn.bom_cols[i].clone();
-                        let mut by = self.pn.bom_group_by.contains(&name);
-                        if ui.checkbox(&mut by, "Group By").changed() {
-                            if by { self.pn.bom_group_by.push(name.clone()) } else { self.pn.bom_group_by.retain(|g| g != &name) }
-                        }
-                        if ui.small_button("Hide").clicked() {
-                            self.pn.bom_cols.retain(|c| c != &name);
-                        }
-                    });
+            (Part::Body, Ok((bill, warnings))) => {
+                for w in warnings {
+                    ui.add(egui::Label::new(egui::RichText::new(w).color(solidcraft_theme::Tokens::get().warning)).wrap());
                 }
-                if let Some((a, b)) = swap {
-                    self.pn.bom_cols.swap(a, b);
+                if let Some(i) = drawn.show_in(ui, "rows", bom_table::rest(ui), bill, &Default::default(), &bill.cols(), None).and_then(|h| h.line) {
+                    pick = bill.lines[i].parts.first().cloned();
                 }
-                let hidden: Vec<String> = available.into_iter().filter(|a| !self.pn.bom_cols.contains(a)).collect();
-                if !hidden.is_empty() {
-                    ui.separator();
-                    ui.weak("Hidden columns and parameters");
-                    ui.horizontal_wrapped(|ui| {
-                        for h in hidden {
-                            if ui.small_button(format!("+ {h}")).clicked() {
-                                self.pn.bom_cols.push(h);
-                            }
-                        }
-                    });
-                }
-            });
-        }
-        if export_xlsx
-            && let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Excel", &["xlsx"]).set_file_name(format!("{}-BOM.xlsx", self.session.project.name)).save_file()
-        {
-            self.engine_start("reports.export_xlsx", json!({"path": path, "board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}));
-        }
-        if export {
-            let (report, extra) = if self.pn.bom_pnp { ("pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }})) } else { ("bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by})) };
-            let name = format!("{}-{}.csv", self.session.project.name, if self.pn.bom_pnp { "Pick-Place" } else { "BOM" });
-            self.export_csv(report, &name, extra);
-        }
-        let mut pick: Option<Vec<String>> = None;
-        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            ui.weak(if self.pn.bom_pnp { format!("{} placements, as Output Jobs writes them for assembly", rows.len()) } else { format!("{} lines; click one to select its parts", rows.len()) });
-            egui::Grid::new("pn_bom").striped(true).num_columns(columns.len()).spacing(vec2(14.0, 3.0)).show(ui, |ui| {
-                for c in &columns {
-                    ui.strong(c);
-                }
-                ui.end_row();
-                for r in &rows {
-                    for (i, c) in r.iter().enumerate() {
-                        if columns.get(i).is_some_and(|h| h == "Designator") {
-                            if ui.selectable_label(false, c).on_hover_text("Select on the board").clicked() {
-                                pick = Some(c.split(',').map(|d| d.trim().to_string()).collect());
-                            }
-                        } else if columns.get(i).is_some_and(|h| h.eq_ignore_ascii_case("Verified")) {
-                            let (t, color, tip) = super::project::trust_badge(Some(c));
-                            ui.label(egui::RichText::new(t).color(color)).on_hover_text(tip);
-                        } else {
-                            ui.label(c);
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
-            if !warnings.is_empty() {
-                ui.add_space(6.0);
-                for w in &warnings {
-                    ui.colored_label(solidcraft_theme::Tokens::get().warning, w);
-                }
+            }
+            (Part::Buttons, _) => {
+                close |= button(ui, "Close").clicked();
+                export |= button(ui, "Export CSV...").on_hover_text("Write this table to a CSV file (reports.export_csv)").clicked();
+            }
+            (Part::Status, _) => {
+                let n = table.map_or(0, |t| t.0.lines.len());
+                ui.label(format!("{n} placements, as Output Jobs write them. Click one to select it on the board."));
             }
         });
-        if let Some(ds) = pick
-            && let Some(b) = self.session.project.boards.get(board)
-        {
-            let items: Vec<Sel> = b.components.iter().filter(|c| ds.contains(&c.designator)).map(|c| Sel::Board { board, id: c.id.0 }).collect();
+        self.pn.pnp_open = !shown.close && !close;
+        if export {
+            self.export_csv("pick_place", &format!("{}-Pick-Place.csv", self.session.project.name), params);
+        }
+        if let (Some(d), Some(b)) = (pick, self.session.project.boards.get(board)) {
+            let items: Vec<Sel> = b.components.iter().filter(|c| c.designator == d).map(|c| Sel::Board { board, id: c.id.0 }).collect();
             self.pn_select(items);
         }
     }

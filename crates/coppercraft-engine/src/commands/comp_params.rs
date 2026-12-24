@@ -63,14 +63,19 @@ fn make_explicit(c: &mut sch::Component, drawn: (sch::LabelPlace, Option<sch::La
     if let Some(v) = v {
         list.push(to_param_text(c, "Comment", &v));
     }
-    // Places and sizes set by hand are now in the list; a chosen font stays with the part.
-    for name in [coppercraft_model::part_text::DESIGNATOR_TEXT, coppercraft_model::part_text::COMMENT_TEXT] {
-        let font = coppercraft_model::part_text::get(c, name).font;
-        coppercraft_model::part_text::set(c, name, &coppercraft_model::part_text::PartText { font, ..Default::default() });
-    }
-    // The dragged offsets are now part of the positions.
-    c.params.retain(|p| !p.name.eq_ignore_ascii_case(sch::DESIGNATOR_OFFSET) && !p.name.eq_ignore_ascii_case(sch::COMMENT_OFFSET));
     c.shown = Some(list);
+    placed_by_list(c, "Designator");
+    placed_by_list(c, "Comment");
+}
+
+/// The place and size of built-in text `name` are in the shown list now: drop what was set by
+/// hand, which would win over it, and the dragged offset. A chosen font stays, and so does a lock.
+fn placed_by_list(c: &mut sch::Component, name: &str) {
+    use coppercraft_model::part_text::{self, PartText};
+    let (key, offset) = if name == "Designator" { (part_text::DESIGNATOR_TEXT, sch::DESIGNATOR_OFFSET) } else { (part_text::COMMENT_TEXT, sch::COMMENT_OFFSET) };
+    let PartText { font, locked, .. } = part_text::get(c, key);
+    part_text::set(c, key, &PartText { font, locked, ..Default::default() });
+    c.params.retain(|p| !p.name.eq_ignore_ascii_case(offset));
 }
 
 /// Where a newly shown parameter goes: under the part's lowest text, left aligned, or when that
@@ -191,6 +196,15 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             super::labels::refuse_text_locked(c, &name)?;
         }
         if a.visible.is_some() || places {
+            // A place given here starts from where the text is drawn, wherever that was set.
+            let own = match name.as_str() { "Designator" => Some(drawn.0.clone()), "Comment" => drawn.1.clone(), _ => None };
+            if places && c.shown.is_some() && (name == "Designator" || name == "Comment") {
+                if let Some(l) = own.filter(|l| !l.text.is_empty()) {
+                    let now = to_param_text(c, &name, &l);
+                    c.shown.iter_mut().flatten().filter(|t| t.name.eq_ignore_ascii_case(&name)).for_each(|t| *t = ParamText { show_name: t.show_name, ..now.clone() });
+                }
+                placed_by_list(c, &name);
+            }
             make_explicit(c, drawn);
             let shown_now = c.shown.as_ref().is_some_and(|l| l.iter().any(|t| t.name.eq_ignore_ascii_case(&name)));
             if a.visible == Some(false) {
@@ -603,6 +617,29 @@ mod tests {
         let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
         assert_eq!(r["params_changed"], 1, "{r}");
         assert_eq!(on_pcb(&s).as_deref(), Some("JM"));
+    }
+
+    /// A label placed with sch.label.set goes where it is told here too (#631).
+    #[test]
+    fn a_label_placed_by_hand_still_moves() {
+        use coppercraft_model::{geom::pt, sch::LabelRoom};
+        for which in ["Designator", "Comment"] {
+            let mut s = session();
+            let drawn = |s: &Session| {
+                let (d, c) = LabelRoom::new(&s.project.sheets[0]).labels(part(s));
+                if which == "Designator" { d } else { c.unwrap() }
+            };
+            s.run("sch.component.set_param", json!({"designator": "R1", "name": which, "visible": true})).unwrap();
+            s.run("sch.label.set", json!({"designator": "R1", "which": which.to_lowercase(), "at": ["1300mil", "1200mil"], "rotation": 90, "size": "80mil"})).unwrap();
+            let before = drawn(&s);
+            assert_eq!((before.at, before.angle, before.size), (pt(33_020_000, 30_480_000), 90.0, 2_032_000), "{which}");
+            s.run("sch.component.set_param", json!({"designator": "R1", "name": which, "by": ["100mil", 0]})).unwrap();
+            let by = drawn(&s);
+            assert_eq!((by.at, by.angle, by.size), (pt(35_560_000, 30_480_000), 90.0, 2_032_000), "{which}, moved");
+            s.run("sch.component.set_param", json!({"designator": "R1", "name": which, "at": ["1500mil", "1500mil"], "angle": 0, "size": "50mil"})).unwrap();
+            let at = drawn(&s);
+            assert_eq!((at.at, at.angle, at.size), (pt(38_100_000, 38_100_000), 0.0, 1_270_000), "{which}, placed");
+        }
     }
 
     #[test]

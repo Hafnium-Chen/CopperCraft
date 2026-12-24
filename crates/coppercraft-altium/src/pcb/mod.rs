@@ -295,6 +295,14 @@ impl PcbDoc {
         self.board_records().first()
     }
 
+    /// The layers the board opens without: those its saved 2D view hides.
+    pub fn hidden_layers(&self) -> Vec<Layer> {
+        let all = |k: &str| self.board_records().iter().find_map(|r| r.get(k));
+        let view = all("2DCONFIGURATION");
+        let set = view.as_deref().and_then(|v| v.split('`').find_map(|p| p.strip_prefix("CFG2D.TOGGLELAYERS.SET=")));
+        Layer::hidden(set, all("TOGGLELAYERS").as_deref())
+    }
+
     /// Text of a Texts6 record: the WideStrings6 copy when present, else the narrow string.
     pub fn text_string(&self, t: &Text) -> String {
         let wide = t.wide_index().and_then(|i| self.wide_strings().iter().find(|w| w.index() == i));

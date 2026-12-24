@@ -11,13 +11,14 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_POUR_LIST, &PCB_POUR_REORDER]
 }
 
-/// A pour's layer as the pour commands take it: "top", "bottom" or the copper number.
-fn layer_arg(b: &pcb::Board, l: pcb::Layer) -> Value {
+/// A layer as the commands take it: "top", "bottom", the copper number or the layer's name.
+pub(super) fn layer_arg(b: &pcb::Board, l: pcb::Layer) -> Value {
     let last = b.stack.copper_count().max(2) as u8 - 1;
     match l {
         pcb::Layer::Copper(0) => json!("top"),
         pcb::Layer::Copper(n) if n == last => json!("bottom"),
         pcb::Layer::Copper(n) => json!(n),
+        pcb::Layer::Mechanical(n) => json!(format!("mechanical{n}")),
         l => json!(format!("{l:?}")),
     }
 }

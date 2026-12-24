@@ -55,23 +55,33 @@ pub struct Row {
     pub located: bool,
 }
 
+/// An object a violation names, in words: `R1.2`, `item 17`, `R1 item 5`.
+pub(super) fn item_words(o: &Value) -> Option<String> {
+    let part = |p: &Value| p["designator"].as_str().unwrap_or("?").to_string();
+    if let Some(p) = o.get("pad") {
+        Some(format!("{}.{}", part(p), p["pad"].as_str().unwrap_or("?")))
+    } else if let Some(p) = o.get("part") {
+        Some(format!("{} item {}", part(p), p["id"]))
+    } else {
+        o.get("item").map(|i| format!("item {i}"))
+    }
+}
+
 /// The rows of a `pcb.drc` result, in its order.
 pub fn rows(drc: &Value) -> Vec<Row> {
+    listed(&drc["violations"])
+}
+
+fn listed(violations: &Value) -> Vec<Row> {
     let mut out = vec![];
-    for x in drc["violations"].as_array().into_iter().flatten() {
+    for x in violations.as_array().into_iter().flatten() {
         let (mut words, mut objs) = (vec![], vec![]);
         for o in x["items"].as_array().into_iter().flatten() {
-            if let Some(p) = o.get("pad") {
-                let d = p["designator"].as_str().unwrap_or("?");
-                words.push(format!("{d}.{}", p["pad"].as_str().unwrap_or("?")));
-                objs.push(Obj::Part(d.to_string()));
-            } else if let Some(p) = o.get("part") {
-                let d = p["designator"].as_str().unwrap_or("?");
-                words.push(format!("{d} item {}", p["id"]));
-                objs.push(Obj::Part(d.to_string()));
-            } else if let Some(i) = o.get("item") {
-                words.push(format!("item {i}"));
-                if let Some(id) = i.as_u64() { objs.push(Obj::Item(id)); }
+            words.extend(item_words(o));
+            if let Some(p) = o.get("pad").or_else(|| o.get("part")) {
+                objs.push(Obj::Part(p["designator"].as_str().unwrap_or("?").to_string()));
+            } else if let Some(id) = o["item"].as_u64() {
+                objs.push(Obj::Item(id));
             }
         }
         out.push(Row {
@@ -198,11 +208,19 @@ pub fn html(title: &str, board: &str, date: &str, drc: &Value) -> (String, Vec<(
         }
         h.push_str("</table>\n");
     }
+    let waived = drc["waived"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !waived.is_empty() {
+        h.push_str("<h2>Waived Violations</h2>\n<table>\n<tr><th>Rule</th><th>Message</th><th>Objects</th><th>Reason</th></tr>\n");
+        for (x, w) in listed(&drc["waived"]).iter().zip(waived) {
+            h.push_str(&format!("<tr class=\"warn\"><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n", esc(&x.rule), esc(&x.message), esc(&x.objects), esc(w["reason"].as_str().unwrap_or(""))));
+        }
+        h.push_str("</table>\n");
+    }
     h.push_str("</body></html>\n");
     (h, rules)
 }
 
-cmd!(PCB_DRC_REPORT, "pcb.drc.report", "Design Rule Check Report", "Run the design rule check on board `board` and write the report as an HTML file (the report Tools > Design Rule Check writes): a summary table of rules with their violation counts, then every violation with its message, objects and location. `path` is a .html file or a folder, relative to the project's folder; default `Project Outputs/<project>-DRC.html`. Returns the path and the same count and per-rule counts as pcb.drc.", edits: false, effect: Files,
+cmd!(PCB_DRC_REPORT, "pcb.drc.report", "Design Rule Check Report", "Run the design rule check on board `board` and write the report as an HTML file (the report Tools > Design Rule Check writes): a summary table of rules with their violation counts, then every violation with its message, objects and location, and the waived ones with their reasons. `path` is a .html file or a folder, relative to the project's folder; default `Project Outputs/<project>-DRC.html`. Returns the path and the same count and per-rule counts as pcb.drc.", edits: false, effect: Files,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]

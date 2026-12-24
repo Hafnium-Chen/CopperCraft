@@ -64,17 +64,7 @@ impl Ctx<'_> {
 
     /// The layer seen from the other side of the board (for bottom-side footprints).
     pub(crate) fn flip(&self, l: Layer) -> Layer {
-        let last = self.n() - 1;
-        match l {
-            Layer::Copper(k) => Layer::Copper(last - k.min(last)),
-            Layer::TopOverlay => Layer::BottomOverlay,
-            Layer::BottomOverlay => Layer::TopOverlay,
-            Layer::TopPaste => Layer::BottomPaste,
-            Layer::BottomPaste => Layer::TopPaste,
-            Layer::TopSolder => Layer::BottomSolder,
-            Layer::BottomSolder => Layer::TopSolder,
-            l => l.paired_mechanical(),
-        }
+        l.other_side(self.n().into())
     }
 
     /// The place of copper layer `l` in the stack, as [`coppercraft_model::copper::position`].
@@ -247,6 +237,17 @@ fn ring(v: &[ap::Vertex]) -> Vec<Point> {
         out.pop();
     }
     out
+}
+
+/// A polygon's name: Altium writes it as character codes (`71,78,68` is GND).
+pub(crate) fn polygon_name(stored: &str) -> String {
+    let codes: Option<Vec<u16>> = stored.split(',').map(|c| c.parse().ok().filter(|&c| c >= 32)).collect();
+    codes.and_then(|c| String::from_utf16(&c).ok()).unwrap_or_else(|| stored.into())
+}
+
+/// [`polygon_name`] the other way.
+pub(crate) fn polygon_codes(name: &str) -> String {
+    name.encode_utf16().map(|c| c.to_string()).collect::<Vec<_>>().join(",")
 }
 
 fn region_polygon(r: &ap::Region) -> Polygon {
@@ -448,6 +449,11 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         && (x, y) != (0, 0)
     {
         b.options.get_or_insert_with(Default::default).origin = pt(x, y);
+    }
+    let there = |l: &AL| !(l.is_copper() || matches!(l, AL::Plane(_))) || l.id().is_some_and(|i| cx.copper.contains(&i));
+    let hidden: Vec<Layer> = d.hidden_layers().into_iter().filter(there).map(|l| cx.layer(l)).collect();
+    if !hidden.is_empty() {
+        b.options.get_or_insert_with(Default::default).hidden_layers = hidden;
     }
     if b.outline.is_empty() {
         warnings.push(format!("{file}: the board has no outline"));
@@ -675,7 +681,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let outline = edge_points(&outline_edges(pr));
         let shelved = pr.get_bool("SHELVED") == Some(true);
         let pour = Pour {
-            name: pr.get("NAME").unwrap_or_else(|| format!("Polygon {i}")),
+            name: pr.get("NAME").map(|n| polygon_name(&n)).unwrap_or_else(|| format!("Polygon {i}")),
             layer,
             outline,
             net: netid,
@@ -727,7 +733,7 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
         let placement = model.map(|_| {
             let (rx, ry, rz) = bd.model_rotation().unwrap_or_default();
             let at = pt(len(props.get("MODEL.2D.X")).unwrap_or(0), len(props.get("MODEL.2D.Y")).unwrap_or(0));
-            ModelPlacement { offset: fr.p(at), angle: fr.angle(num(props.get("MODEL.2D.ROTATION"))), rotation: [rx, ry, rz], dz: len(props.get("MODEL.3D.DZ")).unwrap_or(standoff) }
+            ModelPlacement { offset: fr.p(at), angle: fr.angle(num(props.get("MODEL.2D.ROTATION"))), rotation: [rx, ry, rz], dz: len(props.get("MODEL.3D.DZ")).unwrap_or(standoff), ..Default::default() }
         });
         let layer = cx.layer(bd.v7_layer().unwrap_or(bd.layer()));
         let layer = if fr.pl.mirror { cx.flip(layer) } else { layer };
@@ -741,6 +747,7 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
             height: bd.overall_height().map(nm).unwrap_or(0),
             params,
             placement,
+            file: String::new(),
             origin: origin(cx.file, "ComponentBodies6", i),
         });
     }

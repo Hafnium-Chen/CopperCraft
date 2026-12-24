@@ -9,6 +9,7 @@ use coppercraft_model::{Id, Origin, Param, Project, Shared};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+mod erc_levels;
 pub mod impedance;
 mod keepout;
 pub mod library;
@@ -67,6 +68,28 @@ fn ext(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
+/// The project's document `d`, written the Windows way, in `dir`. Windows ignores case, so a name
+/// that differs from the file's only in case is that file on every system.
+pub(crate) fn document(dir: &Path, d: &str) -> PathBuf {
+    let slashed = d.replace('\\', "/");
+    let exact = dir.join(&slashed);
+    if exact.exists() {
+        return exact;
+    }
+    let mut at = dir.to_path_buf();
+    for step in slashed.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        let to = at.join(step);
+        let same = |n: &str| n.to_lowercase() == step.to_lowercase();
+        at = if to.exists() { to } else {
+            match std::fs::read_dir(&at).into_iter().flatten().flatten().find(|e| e.file_name().to_str().is_some_and(same)) {
+                Some(e) => e.path(),
+                None => return exact,
+            }
+        };
+    }
+    at
+}
+
 /// Import a `.PrjPcb` (with every SchDoc and PcbDoc it lists) or a single `.SchDoc`/`.PcbDoc`.
 pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
@@ -83,7 +106,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let dir = path.parent().unwrap_or(Path::new("."));
             let mut docs = vec![];
             for d in prj.documents() {
-                let p = dir.join(d.replace('\\', "/"));
+                let p = document(dir, &d);
                 match ext(&p).as_str() {
                     "schdoc" | "pcbdoc" if p.is_file() => docs.push(p),
                     "schdoc" | "pcbdoc" => out.warnings.push(format!("{} is listed in the project but was not found", file_name(&p))),
@@ -102,6 +125,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
     let mut spent = [std::time::Duration::ZERO; 4];
     let mut special = vec![];
+    let mut symbols = std::collections::HashMap::new();
     for d in docs {
         let name = file_name(&d);
         let read_err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
@@ -112,6 +136,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             spent[0] += m - t;
             let s = sheet(&mut out.project, &doc, &name, &mut out.warnings);
             special.extend(sch::special_types(&doc, &s));
+            symbols.extend(sch::symbol_ids(&doc, &s));
             out.project.sheets.push(s.into());
             spent[1] += m.elapsed();
         } else {
@@ -137,7 +162,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     // Each board part says which schematic part it is, as Update PCB would have it.
     let sheets = out.project.clone();
     let design = coppercraft_connect::channels::parts(&sheets);
-    out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board(&design, b));
+    out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b));
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {
@@ -285,19 +310,62 @@ mod channel_params_tests {
     }
 
     /// Each imported board part is keyed by its schematic part: by Altium's unique id when one
-    /// part has it, else by designator, and not at all when neither says which.
+    /// part has it, else by designator, and not at all when neither says which or the ids differ.
     #[test]
     fn board_parts_are_keyed_by_unique_id_then_designator() {
-        let mut items = [sheet_part("R1", "AAAAAAAA", ""), sheet_part("R7", "BBBBBBBB", "")];
-        (items[0].id, items[1].id) = (Id(11), Id(12));
+        let mut items = [sheet_part("R1", "AAAAAAAA", ""), sheet_part("R7", "", ""), sheet_part("R8", "BBBBBBBB", "")];
+        (items[0].id, items[1].id, items[2].id) = (Id(11), Id(12), Id(13));
         let mut project = coppercraft_model::Project::new("P");
         project.sheets.push(Sheet { items: items.into_iter().map(Into::into).collect(), ..Default::default() }.into());
         let mut board = Board::default();
-        for (d, u) in [("R9", "\\SYM\\AAAAAAAA"), ("R7", "\\UNKNOWN"), ("R8", "")] {
+        for (d, u) in [("R9", "\\SYM\\AAAAAAAA"), ("R7", "\\UNKNOWN"), ("R8", "\\UNKNOWN"), ("R6", "")] {
             board.components.push(board_part(d, u).into());
         }
         coppercraft_connect::channels::key_board(&coppercraft_connect::channels::parts(&project), &mut board);
-        assert_eq!(board.components.iter().map(|c| c.part.as_str()).collect::<Vec<_>>(), ["11", "12", ""]);
+        assert_eq!(board.components.iter().map(|c| c.part.as_str()).collect::<Vec<_>>(), ["11", "12", "", ""]);
+    }
+
+    /// The whole path of Altium ids tells the channels of a repeated sheet apart, whatever the
+    /// board calls their parts, and a variant's parts go by it: a part that took the name of one
+    /// that is gone from the schematic is another part.
+    #[test]
+    fn variants_and_channels_go_by_the_path_of_unique_ids() {
+        use coppercraft_model::sch::SheetSymbol;
+        use coppercraft_model::{PartRef, StoredVariant};
+        let symbol = |id, file: &str| Item { id: Id(id), origin: None, kind: Kind::SheetSymbol(SheetSymbol { name: format!("S{id}"), file: file.into(), ..Default::default() }), style: Default::default() };
+        let part = |id, d: &str, u: &str| Item { id: Id(id), ..sheet_part(d, u, d) };
+        let mut project = coppercraft_model::Project::new("P");
+        let top = vec![symbol(1, "C.SchDoc").into(), symbol(2, "C.SchDoc").into(), part(3, "U1", "NEWPARTT").into()];
+        project.sheets.push(Sheet { file: "T.SchDoc".into(), items: top, ..Default::default() }.into());
+        project.sheets.push(Sheet { file: "C.SchDoc".into(), items: vec![part(4, "R1", "AAAAAAAA").into()], ..Default::default() }.into());
+        let symbols = [(Id(1), "ONE".to_string()), (Id(2), "TWO".to_string())].into();
+        let mut board = Board::default();
+        for (i, (d, u)) in [("R1", "\\ONE\\AAAAAAAA"), ("R1", "\\TWO\\AAAAAAAA"), ("U1", "\\ONE\\GONEPART")].into_iter().enumerate() {
+            board.components.push(Placed { id: Id(20 + i as u64), ..board_part(d, u) }.into());
+        }
+        let drawn = project.clone();
+        coppercraft_connect::channels::key_board_by_path(&drawn, &symbols, &coppercraft_connect::channels::parts(&drawn), &mut board);
+        assert_eq!(board.components.iter().map(|c| c.part.as_str()).collect::<Vec<_>>(), ["1/4", "2/4", ""]);
+        project.boards.push(board.into());
+        project.variants.push(StoredVariant { name: "Lite".into(), not_fitted: ["R1", "U1", "U7"].map(|n| PartRef::Legacy(n.into())).into(), ..Default::default() });
+        let uids = [("R1", "\\TWO\\AAAAAAAA"), ("U1", "\\ONE\\GONEPART"), ("U7", "\\NEWPARTT")].map(|(d, u)| (d.to_string(), u.to_string())).into();
+        assert!(coppercraft_connect::variants::resolve(&mut project, &uids).is_empty());
+        let got = &project.variants[0].not_fitted;
+        assert!(matches!(&got[..], [PartRef::Part { part: r, .. }, PartRef::BoardPart { board_part: Id(22), .. }, PartRef::Part { part: u, .. }] if r == "2/4" && u == "3"), "{got:?}");
+        // The id of a part that is nowhere now: the part that has its name is not it.
+        project.variants[0].not_fitted = vec![PartRef::Legacy("U1".into())];
+        let gone = [("U1".to_string(), "\\ONE\\LONGGONE".to_string())].into();
+        assert_eq!(coppercraft_connect::variants::resolve(&mut project, &gone), [("Lite".to_string(), "U1".to_string())]);
+    }
+
+    #[test]
+    fn documents_are_found_whatever_the_case_of_their_name() {
+        let dir = std::env::temp_dir().join(format!("cc-doc-case-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Sheets")).unwrap();
+        std::fs::write(dir.join("Sheets/Power_Management.SchDoc"), b"x").unwrap();
+        assert!(document(&dir, "sheets\\POWER_Management.schdoc").is_file());
+        assert!(!document(&dir, "sheets\\Other.SchDoc").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

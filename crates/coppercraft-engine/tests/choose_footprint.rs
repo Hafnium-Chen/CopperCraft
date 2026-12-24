@@ -111,9 +111,10 @@ fn the_part_a_footprint_was_chosen_from_stays_with_the_project() {
     run(&mut again, "pcb.update_from_schematic", json!({"board": 0}));
     assert_eq!(pads(&again.project.boards[0].components[0].footprint), pads(&team.footprint));
 
-    // The part is gone: refused by name, not the resistor's own footprint.
+    // The part is gone: named, and the board keeps it rather than take the resistor's own footprint.
     again.library.parts.retain(|p| p.id != "TEAM-0805");
-    let e = again.run("pcb.update_from_schematic", json!({"board": 0})).unwrap_err().to_string();
+    let e = run(&mut again, "pcb.update_from_schematic", json!({"board": 0}))["warnings"].to_string();
+    assert_eq!(pads(&again.project.boards[0].components[0].footprint), pads(&team.footprint));
     assert!(e.contains("R1") && e.contains("TEAM-0805") && e.contains("library.add"), "{e}");
     let _ = std::fs::remove_dir_all(&root);
 }

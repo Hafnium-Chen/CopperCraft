@@ -49,7 +49,10 @@ pub struct Auto {
     /// The running tool's name, so switching straight from one tool to another fires too.
     tool: Option<&'static str>,
     selected: bool,
-    errors: usize,
+    /// The newest error a trigger looks for, for this version of the messages: a check that runs
+    /// again replaces its rows, so their number says little.
+    error: u32,
+    messages: (u32, usize),
 }
 
 impl Shell {
@@ -57,19 +60,25 @@ impl Shell {
     pub(super) fn auto_panels(&mut self) {
         let tool = (self.tool != Tool::Select || self.st.tool.is_some()).then(|| self.mode_name().or_else(|| self.sch_tool_name()).unwrap_or(self.tool.name()));
         let selected = !self.session.selection.is_empty();
+        let messages = self.messages.version();
+        let error = if messages == self.auto.messages { self.auto.error } else {
+            let kinds: Vec<Kind> = rules().into_iter().flat_map(|(w, _)| if let When::Errors { kinds } = w { kinds } else { vec![] }).collect();
+            self.messages.items.iter().rev().find(|m| m.sev == Sev::Error && !m.suppressed && kinds.contains(&m.kind)).map_or(0, |m| m.no)
+        };
         let mut show = vec![];
         for (when, panel) in rules() {
+            // A board checked from its own panel lists what it found there: Messages does not cover it.
+            let listed = || self.messages.items.iter().rev().find(|m| m.no == error).is_some_and(|m| m.kind == Kind::Drc) && self.docking.as_ref().is_some_and(|d| d.fronts_of_all().iter().any(|p| p.0 == "view.panel.pcb_rules_and_violations"));
             let fire = match &when {
                 When::Tool { except } => tool.is_some_and(|t| self.auto.tool != Some(t) && !except.iter().any(|e| e == t)),
                 When::Select => selected && !self.auto.selected && tool.is_none(),
-                When::Errors { kinds } => self.messages.items.iter().filter(|m| m.sev == Sev::Error && !m.suppressed && kinds.contains(&m.kind)).count() > self.auto.errors,
+                When::Errors { .. } => error > self.auto.error && !listed(),
             };
             if fire && !show.contains(&panel) {
                 show.push(panel);
             }
         }
-        let kinds: Vec<Kind> = rules().into_iter().flat_map(|(w, _)| if let When::Errors { kinds } = w { kinds } else { vec![] }).collect();
-        self.auto = Auto { tool, selected, errors: self.messages.items.iter().filter(|m| m.sev == Sev::Error && !m.suppressed && kinds.contains(&m.kind)).count() };
+        self.auto = Auto { tool, selected, error, messages };
         for p in show {
             self.show_panel(&p);
         }

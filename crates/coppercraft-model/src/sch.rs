@@ -535,9 +535,53 @@ impl ParameterSet {
     pub fn is_diff_pair(&self) -> bool {
         diff_pair_name(&self.name)
     }
+
+    /// The type of the parameter called `name`, String unless one is set.
+    pub fn type_of(&self, name: &str) -> ParamType {
+        self.types.iter().find(|t| t.0.eq_ignore_ascii_case(name)).map_or(ParamType::String, |t| *t.1)
+    }
+
+    /// Give the parameter called `name` a type.
+    pub fn set_type(&mut self, name: &str, to: ParamType) {
+        self.types.retain(|n, _| !n.eq_ignore_ascii_case(name));
+        if to != ParamType::String {
+            self.types.insert(name.to_string(), to);
+        }
+    }
+
+    /// Forget what is kept about parameters that are gone.
+    pub fn tidy(&mut self) {
+        let ParameterSet { params, hidden, types, .. } = self;
+        hidden.retain(|h| params.iter().any(|q| &q.name == h));
+        types.retain(|n, _| params.iter().any(|q| q.name.eq_ignore_ascii_case(n)));
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What the value of a parameter is, as Altium has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamType {
+    #[default]
+    String,
+    Boolean,
+    Integer,
+    Float,
+}
+
+impl ParamType {
+    /// Whether `value` can be read as this type.
+    pub fn fits(self, value: &str) -> bool {
+        let value = value.trim();
+        match self {
+            ParamType::String => true,
+            ParamType::Boolean => ["true", "false"].iter().any(|b| value.eq_ignore_ascii_case(b)),
+            ParamType::Integer => value.parse::<i64>().is_ok(),
+            ParamType::Float => value.parse::<f64>().is_ok_and(f64::is_finite),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ParameterSet {
     /// The tip that touches a wire.
     pub at: Point,
@@ -548,6 +592,9 @@ pub struct ParameterSet {
     /// Names of the parameters Altium keeps off the printed page (its Hidden switch).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<String>,
+    /// The parameters that are not a String, by name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub types: std::collections::BTreeMap<String, ParamType>,
 }
 
 impl Shape {
@@ -763,6 +810,12 @@ impl PartType {
         !matches!(self, PartType::Graphical | PartType::NetTie | PartType::StandardNoBom)
     }
 
+    /// Does Update PCB put a part of this type on the board? Not Graphical and Mechanical ones,
+    /// which Altium too adds to neither side; one already on the board stays there.
+    pub fn on_board(self) -> bool {
+        !matches!(self, PartType::Graphical | PartType::Mechanical)
+    }
+
     /// Does the part join the nets on its pads on purpose? The board check then lets the copper
     /// inside its footprint touch across those nets.
     pub fn is_net_tie(self) -> bool {
@@ -824,6 +877,19 @@ pub struct Symbol {
     /// when empty) are drawn in the symbol colours.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub styles: Vec<Style>,
+    /// The pins of Altium's other display modes, kept only when the modes do not agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<DisplayModes>,
+}
+
+/// The pin numbers of a symbol's display modes: 0 is Normal, 1 is Alternate 1 and so on. The pins
+/// of the mode that is shown are the symbol's own.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct DisplayModes {
+    pub shown: u32,
+    /// Each other mode and its pins, in order. Pairs, not a map: a sheet item cannot be read back
+    /// with numbers as keys.
+    pub others: Vec<(u32, Vec<String>)>,
 }
 
 impl Symbol {
@@ -1819,50 +1885,7 @@ pub fn component_labels_in(sheet: &Sheet, c: &Component) -> (LabelPlace, Option<
     LabelRoom::new(sheet).labels(c)
 }
 
-/// Where junction dots go on a sheet without anyone placing them: a point where three or more
-/// connections meet (a wire end on the side of another wire, three wires at a corner, a wire
-/// crossing the end of a pin). Drawn from the geometry, so they appear and vanish as wires are added and
-/// removed. Dots someone placed by hand are separate items.
-pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
-    let mut segs: Vec<(Point, Point)> = vec![];
-    let mut cands: Vec<Point> = vec![];
-    let mut pins: std::collections::HashMap<Point, usize> = Default::default();
-    for item in &sheet.items {
-        match &item.kind {
-            Kind::Wire { points, .. } => {
-                segs.extend(points.windows(2).map(|w| (w[0], w[1])));
-                cands.extend(points.iter().copied());
-            }
-            Kind::Component(c) => {
-                for p in c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part) {
-                    *pins.entry(c.placement.apply(p.hot())).or_default() += 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    cands.extend(pins.keys().copied());
-    cands.sort_by_key(|p| (p.x, p.y));
-    cands.dedup();
-    // Only segments whose box holds a point can end on it or pass through it.
-    let near = coppercraft_geom::RectGrid::from_entries(SHEET_GRID_CELL, segs.iter().enumerate().map(|(i, (a, b))| (i, seg_box(*a, *b))).collect());
-    let mut out = vec![];
-    for q in cands {
-        let mine = || near.candidates_at(q).map(|i| segs[i]);
-        let mut arms = pins.get(&q).copied().unwrap_or(0);
-        for (a, b) in mine() {
-            if a == q || b == q {
-                arms += 1;
-            } else if coppercraft_geom::distance_to_segment(q, a, b) < 1.0 {
-                arms += 2;
-            }
-        }
-        if arms >= 3 {
-            out.push(q);
-        }
-    }
-    out
-}
+pub use crate::contact::junction_points;
 
 /// The designator as drawn: U1 for an ordinary part, U1A and U1B for the units of a multi-unit one.
 pub fn part_designator(c: &Component) -> String {

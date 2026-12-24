@@ -23,9 +23,10 @@ fn parse_ini(text: &str) -> Vec<(String, Section)> {
     out
 }
 
-/// A variant's name, unless it is missing or Altium's "[No Variations]".
+/// The variant a job, group or output says: its name, empty for Altium's "[No Variations]" (the
+/// base design), or none when it does not say.
 fn named(v: Option<&String>) -> Option<String> {
-    v.filter(|v| !v.is_empty() && !v.starts_with('[')).cloned()
+    v.filter(|v| !v.is_empty()).map(|v| if v.starts_with('[') { String::new() } else { v.clone() })
 }
 
 fn norm(s: &str) -> String {
@@ -94,17 +95,14 @@ pub fn import_altium(text: &str) -> (OutJob, Vec<String>) {
             };
             // Altium can build each output for its own variant.
             let own = s.get(&format!("OutputVariantName{n}"));
-            let base = own.is_some_and(|v| v.starts_with('['));
-            let group = named(s.get("VariantName"));
-            o.variant = named(own).or_else(|| group.clone().filter(|_| !base)).filter(|v| job.variant.as_ref() != Some(v));
+            // "[No Variations]" on a group does not say more than a variant named for the whole file.
+            let group = named(s.get("VariantName")).filter(|g| !g.is_empty() || job.variant.as_ref().is_none_or(String::is_empty));
+            o.variant = named(own).or_else(|| group.clone()).filter(|v| job.variant.as_ref() != Some(v));
             // Altium's VariantScope says which of the two wins; its values are not known here, so
             // the output's own is kept and a disagreement is reported.
-            let effective = o.variant.clone().or_else(|| job.variant.clone());
-            let show = |v: &Option<String>| v.as_ref().map_or("the base design".to_string(), |v| format!("variant `{v}`"));
-            if base && effective.is_some() {
-                warnings.push(format!("{gname} / {name}: set to the base design, which cannot be held over the job's variant: it builds {} here, check it", show(&effective)));
-            } else if let Some(g) = group.filter(|g| base || named(own).is_some_and(|v| v != *g)) {
-                warnings.push(format!("{gname} / {name}: the output and its group name different things (group: variant `{g}`): it builds {} here, check it", show(&effective)));
+            let show = |v: &str| if v.is_empty() { "the base design".to_string() } else { format!("variant `{v}`") };
+            if let (Some(mine), Some(over)) = (named(own), group.or_else(|| job.variant.clone())) && mine != over {
+                warnings.push(format!("{gname} / {name}: the output says {} but its group or job says {}: it builds {} here, check it", show(&mine), show(&over), show(&mine)));
             }
             if let Some(p) = s.get(&format!("OutputDocumentPath{n}")).filter(|p| !p.is_empty()) {
                 o.extra.insert("altium_document_path".into(), Value::String(p.clone()));

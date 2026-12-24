@@ -82,6 +82,17 @@ fn bad_query_is_refused_with_its_position() {
     assert!(e.contains("kind"), "{e}");
 }
 
+/// A new minimum clearance is for every pair of objects, as in Altium's simple table.
+#[test]
+fn a_new_gap_replaces_altiums_clearances_per_pair_of_objects() {
+    let mut s = session();
+    let table = "ClearanceObj_Via-ClearanceObj_Via:72835";
+    let r = s.run("rules.set", json!({"name": "Clearance", "values": {"OBJECTCLEARANCES": table}})).unwrap();
+    assert_eq!(r["rule"]["values"]["OBJECTCLEARANCES"], table);
+    let r = s.run("rules.set", json!({"name": "Clearance", "values": {"GAP": "0.5mm"}})).unwrap();
+    assert!(r["rule"]["values"]["OBJECTCLEARANCES"].is_null(), "{r}");
+}
+
 #[test]
 fn a_rule_that_would_check_nothing_is_refused() {
     let mut s = session();
@@ -262,12 +273,15 @@ fn drc_reports_an_unsupported_scope_and_copper_off_the_board() {
 }
 
 #[test]
-fn a_new_gap_says_when_altiums_table_still_decides_some_pairs() {
+fn a_new_gap_says_when_it_replaces_altiums_table() {
     let mut s = session();
     let set = |s: &mut Session, values: Value| s.run("rules.set", json!({"name": "C", "kind": "Clearance", "values": values})).unwrap();
     assert!(set(&mut s, json!({"GAP": "0.2mm"})).get("warnings").is_none());
     set(&mut s, json!({"OBJECTCLEARANCES": "ClearanceObj_Track-ClearanceObj_Track:59055"}));
     let r = set(&mut s, json!({"GAP": "0.5mm"}));
     assert!(r["warnings"][0].as_str().unwrap().contains("OBJECTCLEARANCES"), "{r}");
-    assert!(set(&mut s, json!({"GAP": "0.5mm", "OBJECTCLEARANCES": ""})).get("warnings").is_none());
+    assert!(r["rule"]["values"]["OBJECTCLEARANCES"].is_null(), "{r}");
+    assert!(set(&mut s, json!({"GAP": "0.6mm"})).get("warnings").is_none());
+    let both = set(&mut s, json!({"GAP": "0.5mm", "OBJECTCLEARANCES": "ClearanceObj_Track-ClearanceObj_Track:59055"}));
+    assert!(both.get("warnings").is_none() && both["rule"]["values"]["OBJECTCLEARANCES"].is_string(), "{both}");
 }

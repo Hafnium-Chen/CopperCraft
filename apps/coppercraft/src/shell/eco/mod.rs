@@ -318,17 +318,7 @@ impl Shell {
 
     /// Select a part named in a warning where it is: on the board, or else on its sheet.
     fn eco_show_part(&mut self, designator: String) {
-        let p = &self.session.project;
-        let board = self.eco.board;
-        let placed = p.boards.get(board).is_some_and(|b| b.components.iter().any(|c| c.designator == designator));
-        let sheet = p.sheets.iter().position(|s| s.items.iter().any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == designator)));
-        match sheet {
-            _ if placed => self.pn_open_doc(DocKind::Pcb, board),
-            Some(i) => self.pn_open_doc(DocKind::Schematic, i),
-            None => return,
-        }
-        self.be.jump = designator;
-        self.be_jump();
+        self.show_part(&designator, self.eco.board, false);
     }
 
     /// Report Changes: the list in a file.

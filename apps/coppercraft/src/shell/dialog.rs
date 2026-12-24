@@ -159,6 +159,8 @@ pub enum Size {
     Large,
     /// A page with pictures beside its form, this high: the Footprint Wizard's steps.
     Wide(u16),
+    /// A list beside a page about the chosen row, this high: the stackup picker.
+    Panes(u16),
 }
 
 impl Size {
@@ -169,6 +171,7 @@ impl Size {
             Size::Medium => (640.0, 480.0),
             Size::Large => (1000.0, 680.0),
             Size::Wide(h) => (1180.0, h.into()),
+            Size::Panes(h) => (1280.0, h.into()),
         };
         let r = ctx.content_rect();
         egui::vec2(w.min(r.width() * 0.9), h.min(r.height() * 0.9))
@@ -220,8 +223,21 @@ impl<K, T> Default for Kept<K, T> {
 
 impl<K: PartialEq, T> Kept<K, T> {
     pub fn get(&mut self, key: K, make: impl FnOnce() -> T) -> &T {
+        self.get_with(key, |_| make())
+    }
+
+    /// [`Kept::get`] for a `make` that reads the key.
+    pub fn get_with(&mut self, key: K, make: impl FnOnce(&K) -> T) -> &T {
         let old = self.0.take().filter(|(k, _)| *k == key);
-        &self.0.insert(old.unwrap_or_else(|| (key, make()))).1
+        &self.0.insert(old.unwrap_or_else(|| {
+            let made = make(&key);
+            (key, made)
+        })).1
+    }
+
+    /// What was made last, if anything.
+    pub fn now(&self) -> Option<&T> {
+        self.0.as_ref().map(|k| &k.1)
     }
 }
 
@@ -395,7 +411,7 @@ impl Popup<'_> {
     }
 }
 
-fn frame() -> egui::Frame {
+pub fn frame() -> egui::Frame {
     let t = solidcraft_theme::Tokens::get();
     egui::Frame::NONE.fill(t.dialog_bg).stroke(egui::Stroke::new(1.0, t.dialog_border)).corner_radius(10).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(80) })
 }
@@ -518,12 +534,23 @@ pub fn main_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Respon
 
 /// A one-line text field.
 pub fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response {
+    search(ui, text, "", width)
+}
+
+/// A one-line text field that says in `hint`, while it is empty, what it searches.
+pub fn search(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
     let edge = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
     ui.scope(|ui| {
         ui.visuals_mut().widgets.inactive.bg_stroke = edge;
-        ui.add(egui::TextEdit::singleline(text).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
+        ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
     })
     .inner
+}
+
+/// [`search`] for a filter: true while it is typed in.
+pub fn filter_field(ui: &mut egui::Ui, text: &mut String, width: f32, hint: &str) -> bool {
+    let r = search(ui, text, hint, width);
+    r.has_focus() || r.lost_focus()
 }
 
 /// Keep the cursor in a prompt's field while nothing else has it.

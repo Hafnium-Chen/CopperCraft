@@ -96,6 +96,12 @@ fn headless_position(os: &str) -> [f32; 2] {
     if os == "linux" { [0.0, 0.0] } else { [-20_000.0, -20_000.0] }
 }
 
+/// Where eframe keeps the state of the automated run `pid`. Each run has its own: in one they
+/// shared, what an earlier run had folded open was open in every later run of the same build.
+fn headless_state(pid: u32) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("coppercraft-headless-{pid}")).join("state.ron")
+}
+
 /// Window options: a centred borderless splash, or the editor window straight away; an
 /// automated run gets an invisible, non-activating window ([`headless`]).
 pub fn native_options(splash: bool) -> eframe::NativeOptions {
@@ -116,8 +122,8 @@ pub fn native_options(splash: bool) -> eframe::NativeOptions {
         let event_loop_builder = None;
         // eframe restores window geometry from its storage even with `persist_window` off, and the
         // editor's storage holds the maximised window, which would put the run back on screen at
-        // full size (and make every shot a slow 6000 px PNG). A folder of its own never holds any.
-        let persistence_path = Some(std::env::temp_dir().join("coppercraft-headless").join("state.ron"));
+        // full size (and make every shot a slow 6000 px PNG). A file of its own never holds any.
+        let persistence_path = Some(headless_state(std::process::id()));
         return eframe::NativeOptions { viewport, centered: false, persist_window: false, persistence_path, event_loop_builder, ..Default::default() };
     }
     let viewport = egui::ViewportBuilder::default().with_title("CopperCraft").with_icon(icon());
@@ -464,6 +470,10 @@ impl Boot {
 }
 
 impl eframe::App for Boot {
+    fn persist_egui_memory(&self) -> bool {
+        !headless()
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.apple_events(ctx);
         if let Phase::Growing(since, _) = self.phase {
@@ -540,7 +550,12 @@ impl eframe::App for Boot {
 
 #[cfg(test)]
 mod position_tests {
-    use super::headless_position;
+    use super::{headless_position, headless_state};
+
+    #[test]
+    fn automated_runs_do_not_share_what_is_folded_open() {
+        assert_ne!(headless_state(1), headless_state(2));
+    }
 
     #[test]
     fn automated_runs_stay_off_screen_except_on_linux() {

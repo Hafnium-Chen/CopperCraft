@@ -9,19 +9,11 @@
 
 use crate::{child_sheet, on};
 use coppercraft_model::geom::{Point, pt};
-use coppercraft_model::sch::{HarnessConnector, HarnessEntry, Kind, Side};
+use coppercraft_model::sch::{HarnessConnector, Kind, Side};
 use coppercraft_model::{Id, Project};
 use std::collections::HashMap;
 
-/// The side the entries sit on: opposite the exit.
-pub fn entry_side(c: &HarnessConnector) -> Side {
-    match c.side {
-        Side::Left => Side::Right,
-        Side::Right => Side::Left,
-        Side::Top => Side::Bottom,
-        Side::Bottom => Side::Top,
-    }
-}
+pub use coppercraft_model::contact::{harness_entry_point as entry_point, harness_entry_side as entry_side};
 
 /// Where the signal harness leaves the connector: the middle of its exit edge.
 pub fn exit_point(c: &HarnessConnector) -> Point {
@@ -32,17 +24,6 @@ pub fn exit_point(c: &HarnessConnector) -> Point {
         Side::Right => pt(x + c.size.x, y - down),
         Side::Top => pt(x + across, y),
         Side::Bottom => pt(x + across, y - c.size.y),
-    }
-}
-
-/// Where an entry meets the edge of its connector (`at` is the top left, Y up).
-pub fn entry_point(c: &HarnessConnector, e: &HarnessEntry) -> Point {
-    let (x, y) = (c.at.x, c.at.y);
-    match entry_side(c) {
-        Side::Left => pt(x, y - e.offset),
-        Side::Right => pt(x + c.size.x, y - e.offset),
-        Side::Top => pt(x + e.offset, y),
-        Side::Bottom => pt(x + e.offset, y - c.size.y),
     }
 }
 
@@ -287,7 +268,7 @@ mod tests {
     use super::*;
     use crate::netlist;
     use coppercraft_model::geom::{Placement, mil};
-    use coppercraft_model::sch::{self, PortIo, SheetEntry, SheetSymbol};
+    use coppercraft_model::sch::{self, HarnessEntry, PortIo, SheetEntry, SheetSymbol};
 
     fn push(s: &mut sch::Sheet, kind: Kind) {
         s.items.push(sch::Item { id: Id(s.items.len() as u64 + 1), origin: None, style: Default::default(), kind }.into());

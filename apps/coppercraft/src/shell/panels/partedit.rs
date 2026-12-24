@@ -14,6 +14,7 @@ mod props;
 mod select;
 mod several;
 
+pub(super) use props::kind_name;
 pub(in crate::shell) use preview3d::{footprint_source, one_part_board};
 
 use crate::shell::dialog::{Kept, Part, Popup, Size, button, main_button};
@@ -280,12 +281,14 @@ impl Shell {
         params
     }
 
-    /// Document tabs for the parts open in the editor: symbol and footprint each.
+    /// Document tabs for the parts open in the editor: symbol and footprint each, and one for a
+    /// footprint open on its own.
     pub(in crate::shell) fn pe_docs(&self) -> Vec<(String, DocKind, usize)> {
         self.session.editing.iter().enumerate().flat_map(|(i, p)| {
+            let alone = coppercraft_engine::commands::footprint::is_footprint(&p.id);
             [(DocKind::Schematic, "Symbol"), (DocKind::Pcb, "Footprint")].into_iter()
-                .filter(move |(kind, _)| !self.closed_part_tabs.iter().any(|(id, k)| id == &p.id && k == kind))
-                .map(move |(kind, suffix)| (format!("{} {suffix}", p.id), kind, PART_DOC + i))
+                .filter(move |(kind, _)| (!alone || *kind == DocKind::Pcb) && !self.closed_part_tabs.iter().any(|(id, k)| id == &p.id && k == kind))
+                .map(move |(kind, suffix)| (format!("{} {suffix}", if alone { &p.footprint.name } else { &p.id }), kind, PART_DOC + i))
         }).collect()
     }
 
@@ -721,7 +724,7 @@ impl Shell {
         } else {
             self.fp_wizard(ui.ctx());
         }
-        self.lib_overlay(ui, rect, &whole, symbol);
+        self.lib_overlay(ui, rect, symbol);
         true
     }
 
@@ -882,16 +885,18 @@ impl Shell {
     /// The editor's tool strip across the top of the canvas.
     fn pe_toolbar(&mut self, ui: &mut Ui, canvas: egui::Rect, symbol: bool, part: &coppercraft_parts::Part) {
         let tools: &[PeTool] = if symbol { &PeTool::SYMBOL } else { &PeTool::FOOTPRINT };
-        let (mut chosen, mut switch) = (None, None);
-        // The editor's Active Bar: floating, centred at the top of the canvas, as on a sheet or board.
+        let (mut chosen, mut switch, mut contribute) = (None, None, false);
+        // The editor's Active Bar: floating, centred at the top of the free canvas, as on a sheet or board.
+        let free = crate::shell::docking::bar_area(canvas);
         egui::Area::new(egui::Id::unique("part_tools"))
             .pivot(Align2::CENTER_TOP)
-            .fixed_pos(pos2(canvas.center().x, canvas.top() + 6.0))
+            .fixed_pos(pos2(free.center().x, free.top() + 6.0))
             .order(egui::Order::Foreground)
             .fade_in(false)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.set_max_width(free.width() - 18.0);
+                    ui.horizontal_wrapped(|ui| {
                         for &t in tools {
                             let keys = match t {
                                 PeTool::Pin => " (P, P)",
@@ -950,6 +955,11 @@ impl Shell {
                         if ui.button("Save").on_hover_text("Write the part into its .cclib library; placing the part then uses this version (Ctrl+S)").clicked() {
                             chosen = Some("part.save");
                         }
+                        if !coppercraft_engine::commands::footprint::is_footprint(&part.id)
+                            && ui.button("Contribute...").on_hover_text("Send this part to a shared library, with nothing of this project in it").clicked()
+                        {
+                            contribute = true;
+                        }
                     });
                 });
             });
@@ -959,6 +969,25 @@ impl Shell {
         if let Some(c) = chosen {
             self.pe_command(c);
         }
+        if contribute {
+            self.contribute_open(vec![part.id.clone()]);
+        }
+    }
+
+    /// Open Check the Part on `id`, in its own tab.
+    pub(in crate::shell) fn pe_check_open(&mut self, id: &str) {
+        self.lib_open_part(id, DocKind::Schematic);
+        if self.pe_active().is_some_and(|(p, _)| p.id == id) { self.pn.pe.check = Some(Default::default()) }
+    }
+
+    /// Whether Check the Part is on screen.
+    pub(in crate::shell) fn pe_checking(&self) -> bool {
+        self.pn.pe.check.is_some() && self.pe_active().is_some()
+    }
+
+    /// Add/Remove Library, where a git library is added.
+    pub(in crate::shell) fn pn_add_library(&mut self) {
+        self.pn.libs_open = true;
     }
 }
 

@@ -1,18 +1,14 @@
 //! What a directive (Parameter Set) belongs to when its tip is not exactly on a line: Altium's
-//! sheets hold tips a few mil off the blanket they set, and tips and net labels a rounding error
-//! off their wire.
+//! sheets hold tips a few mil off the blanket they set.
 
-use super::{Segs, entry_point, on, port_ends};
+use super::{entry_point, port_ends};
+use coppercraft_model::contact::CONTACT_REACH;
 use coppercraft_model::geom::{Point, distance_to_segment};
 use coppercraft_model::sch::{Blanket, Kind, Sheet};
 
 /// How far off a blanket's outline a directive still sets the blanket (10 mil). LimeSDR-USB 1v4 has
 /// directives up to 7.7 mil off that Altium applied to its board, and none from there to 15 mil.
 const BLANKET_REACH: f64 = 254_000.0;
-/// How far off a wire a directive, a net label or another wire's end is still on it (0.02 mil, the
-/// rounding of Altium's coordinates). In the same design Altium joins labels 33 nm off and wire
-/// ends 275 nm off, and leaves a directive 2.9 mil off.
-pub const WIRE_REACH: f64 = 508.0;
 
 fn off_line(points: &[Point], at: Point) -> f64 {
     points.windows(2).map(|w| distance_to_segment(at, w[0], w[1])).fold(f64::INFINITY, f64::min)
@@ -25,14 +21,15 @@ fn off_edge(blanket: &Blanket, at: Point) -> f64 {
 
 /// Whether `at` is a point of a net or bus, so a directive there is the net's.
 fn on_net(sheet: &Sheet, at: Point) -> bool {
+    let near = |p: Point| p.distance(at) <= CONTACT_REACH;
     sheet.items.iter().any(|i| match &i.kind {
-        Kind::Wire { points, .. } => off_line(points, at) <= WIRE_REACH,
+        Kind::Wire { points, .. } => off_line(points, at) <= CONTACT_REACH,
         Kind::Bus { points, .. } => off_line(points, at) < 1.0,
-        Kind::NetLabel(l) => l.at == at,
-        Kind::PowerPort(p) => p.at == at,
-        Kind::Port(p) => port_ends(p).contains(&at),
-        Kind::SheetSymbol(s) => s.entries.iter().any(|e| entry_point(s, e) == at),
-        Kind::Component(c) => c.symbol.pins.iter().any(|p| (p.part == 0 || p.part == c.part) && c.placement.apply(p.hot()) == at),
+        Kind::NetLabel(l) => near(l.at),
+        Kind::PowerPort(p) => near(p.at),
+        Kind::Port(p) => port_ends(p).into_iter().any(near),
+        Kind::SheetSymbol(s) => s.entries.iter().any(|e| near(entry_point(s, e))),
+        Kind::Component(c) => c.symbol.pins.iter().any(|p| (p.part == 0 || p.part == c.part) && near(c.placement.apply(p.hot()))),
         _ => false,
     })
 }
@@ -47,24 +44,6 @@ pub fn sets_blanket(sheet: &Sheet, blanket: &Blanket, at: Point) -> bool {
 /// Whether a directive with its tip `at` sets any blanket of `sheet`.
 pub fn sets_a_blanket(sheet: &Sheet, at: Point) -> bool {
     sheet.items.iter().any(|i| matches!(&i.kind, Kind::Blanket(b) if sets_blanket(sheet, b, at)))
-}
-
-/// The nearest wire within rounding of `at`.
-pub(super) fn near_wire(wires: &Segs, at: Point) -> Option<usize> {
-    let near = wires.near(at).into_iter().map(|(n, a, b)| (distance_to_segment(at, a, b), n)).filter(|s| s.0 <= WIRE_REACH);
-    near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1)
-}
-
-/// Join each net label and directive in `tips` (its node and point) that touches nothing to the
-/// nearest wire within rounding of it.
-pub(super) fn join_near_wires(tips: &[(usize, Point)], points: &[(usize, Point)], wires: &Segs, mut join: impl FnMut(usize, usize)) {
-    for &(n, at) in tips {
-        let Some(m) = near_wire(wires, at) else { continue };
-        let touches = wires.near(at).iter().any(|&(_, a, b)| on(at, a, b)) || points.iter().any(|&(k, p)| p == at && !tips.iter().any(|t| t.0 == k));
-        if !touches {
-            join(n, m);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -105,7 +84,7 @@ mod tests {
         let on = |label_dy: i64, dy: i64| {
             let mut s = sheet(vec![wire(0)]);
             let label = coppercraft_model::sch::Label { at: pt(-300 * MIL, label_dy), text: "RF".into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() };
-            let set = ParameterSet { at: pt(-200 * MIL, dy), angle: 0.0, name: String::new(), params: vec![Param { name: "ClassName".into(), value: "RF".into() }], hidden: vec![] };
+            let set = ParameterSet { at: pt(-200 * MIL, dy), angle: 0.0, name: String::new(), params: vec![Param { name: "ClassName".into(), value: "RF".into() }], ..Default::default() };
             // A resistor pin at the wire's end, so the net has a pin.
             let part = coppercraft_parts::Library::default().get("RES-0603").unwrap().clone();
             let mut c = Component { designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: part.symbol, lib_ref: part.id, description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
@@ -125,5 +104,39 @@ mod tests {
         assert_eq!(on(33, 33), (rf(), true, true));
         assert_eq!(on(0, 29 * MIL / 10), (None, true, true), "Altium leaves one 2.9 mil off");
         assert_eq!(on(29 * MIL / 10, 0), (None, false, false), "a label that far off names nothing");
+    }
+
+    /// LimeSDR-USB 1v4 puts its DDR2 data and address nets in classes with a directive on each bus.
+    #[test]
+    fn a_directive_on_a_bus_gives_its_parameters_to_every_net_in_the_bus() {
+        let build = |bus: &str, tip_y: i64| {
+            let mut s = sheet(vec![Kind::Bus { points: vec![pt(0, 0), pt(0, 3000 * MIL), pt(1000 * MIL, 3000 * MIL)], style: Default::default() }]);
+            let mut push = |kind| s.items.push(Item { id: Id(s.items.len() as u64 + 1), origin: None, style: Default::default(), kind }.into());
+            let label = |x, y, text: &str| Kind::NetLabel(coppercraft_model::sch::Label { at: pt(x, y), text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() });
+            // Three resistors on nets D0, D1 and D9; only the first two are in the bus.
+            for (i, net) in ["D0", "D1", "D9"].into_iter().enumerate() {
+                let y = 500 * MIL * (i as i64 + 1);
+                let part = coppercraft_parts::Library::default().get("RES-0603").unwrap().clone();
+                let hot = part.symbol.pins[0].hot();
+                push(Kind::Component(Component { designator: format!("R{}", i + 1), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(600 * MIL - hot.x, y - hot.y), rotation: 0.0, mirror: false }, symbol: part.symbol, lib_ref: part.id, description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() }));
+                push(Kind::Wire { points: vec![pt(100 * MIL, y), pt(600 * MIL, y)], style: Default::default() });
+                push(Kind::BusEntry { a: pt(100 * MIL, y), b: pt(0, y - 100 * MIL) });
+                push(label(200 * MIL, y, net));
+            }
+            // The name is on the far leg of the bus.
+            push(label(500 * MIL, 3000 * MIL, bus));
+            push(Kind::ParameterSet(ParameterSet { at: pt(0, tip_y), angle: 0.0, name: String::new(), params: vec![Param { name: "ClassName".into(), value: "DQ".into() }], ..Default::default() }));
+            let mut p = Project::new("T");
+            p.sheets.push(s.into());
+            crate::netlist(&p)
+        };
+        let in_class = |n: &crate::Netlist| n.params.iter().filter(|(_, p)| coppercraft_model::param(p, "ClassName") == Some("DQ")).map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        let n = build("D[0..2]", 2500 * MIL);
+        assert_eq!((in_class(&n), n.warnings.len()), (vec!["D0".to_string(), "D1".into()], 0), "{:?}", n.warnings);
+        assert_eq!(in_class(&build("D[2..0]", 2500 * MIL)).len(), 2, "written high to low");
+        // A bus with no range names no nets, and a tip off the bus is on nothing.
+        for n in [build("DATA", 2500 * MIL), build("D[0..2]", 3500 * MIL)] {
+            assert_eq!((in_class(&n).len(), n.warnings.len()), (0, 1), "{:?}", n.warnings);
+        }
     }
 }

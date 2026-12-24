@@ -204,7 +204,8 @@ impl Shell {
         } else if let Some(board) = self.board_index() {
             let shown = |l: pcb::Layer| self.can_pick(l);
             let f = super::board_props::filter();
-            self.session.project.boards.get(board).map(|bd| {
+            let own = coppercraft_model::panel::own_text(&self.session.project, board);
+            own.as_ref().or(self.session.project.boards.get(board).map(|b| &**b)).map(|bd| {
                 let ids = board_hits(bd, r, window, f, &shown, self.pn.show.single);
                 let texts = text_hits(bd, r, window, f, &shown, &ids).into_iter().map(|(id, item)| Sel::Part { board, id, item });
                 let arrays = super::panels::arrays::boxed(&self.session.project, board, r, window, f);

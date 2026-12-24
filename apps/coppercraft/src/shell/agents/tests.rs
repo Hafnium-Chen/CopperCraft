@@ -138,6 +138,105 @@ fn files_and_the_persons_own_changes_are_asked_about_even_when_changes_are_allow
 }
 
 #[test]
+fn a_send_to_a_shared_library_is_asked_about_with_every_text_it_sends() {
+    let bench = super::super::contribute::tests::Bench::new("agent", true);
+    let (mut s, ctx) = shell(Setting::Allow);
+    s.session = bench.s.session.clone();
+    let before = bench.log();
+    let ask = |id: &str, digest: &str| format!("tool call_command {}", json!({"id": id, "params": {"parts": ["AMP"], "library": "team", "digest": digest}}));
+    // Without a check of this conversation there is nothing to show, so nobody is asked.
+    send(&mut s, &ctx, &ask("library.contribute", "abc"));
+    finish(&mut s, &ctx);
+    assert!(tools(&s)[0].output.contains("library.contribute.check") && tools(&s)[0].state == ToolState::Failed);
+    let check = |s: &mut Shell| {
+        send(s, &ctx, &ask("library.contribute.check", ""));
+        until(s, &ctx, "question", |s| !s.agents.held.is_empty());
+        assert!(s.agents.held[0].detail.contains("Address: ") && s.agents.held[0].detail.contains("team.git"), "{}", s.agents.held[0].detail);
+    };
+    check(&mut s);
+    s.agents_answer(false, false);
+    finish(&mut s, &ctx);
+    assert!(s.agents.checked.is_empty());
+    check(&mut s);
+    s.agents_answer(true, false);
+    finish(&mut s, &ctx);
+    let digest = s.agents.checked[0]["digest"].as_str().unwrap().to_string();
+    // In a script it would hold up the window.
+    let one = json!({"command": "library.contribute", "params": {"parts": ["AMP"], "library": "team", "digest": digest}});
+    send(&mut s, &ctx, &format!("tool run_script {}", json!({"steps": [one]})));
+    finish(&mut s, &ctx);
+    assert!(tools(&s).last().unwrap().output.contains("by itself"));
+    for yes in [false, true] {
+        send(&mut s, &ctx, &ask("library.contribute", &digest));
+        until(&mut s, &ctx, "question", |s| !s.agents.held.is_empty());
+        let detail = s.agents.held[0].detail.clone();
+        for what in ["Library: team", "team.git", "Branch: main", "From: Test Sender <sender@example.com>", "Message: Add AMP", "Part name: AMP", "Maker's part number: AMP-9", "https://example.com/ds.pdf", "Name of a pad: 1   2"] {
+            assert!(detail.contains(what), "no {what} in {detail}");
+        }
+        assert_eq!(bench.log(), before);
+        // Off the window's thread: the answer comes in a later frame.
+        s.jobs.wait_not_at_all();
+        s.agents_answer(yes, false);
+        assert_eq!(s.job_running(), yes);
+        let start = Instant::now();
+        while s.job_running() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            ctx.clone().run_ui(Default::default(), |ui| s.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        finish(&mut s, &ctx);
+    }
+    assert!(bench.log().contains("Add AMP"));
+}
+
+/// The project names the address. The agent is told of a new one, and the person asked about it,
+/// before anything goes there.
+#[test]
+fn a_check_of_a_new_address_names_it_in_the_question() {
+    let mut bench = super::super::contribute::tests::Bench::new("agentnew", true);
+    let at = bench.move_library();
+    let (mut s, ctx) = shell(Setting::Allow);
+    s.session = bench.s.session.clone();
+    let ask = |more: &str| format!("tool call_command {}", json!({"id": "library.contribute.check", "params": {"parts": ["AMP"], "library": "team", "approve_address": more}}));
+    send(&mut s, &ctx, &ask(""));
+    finish(&mut s, &ctx);
+    let said = tools(&s).last().unwrap().output.clone();
+    assert!(said.contains(&at) && said.contains("approve_address"), "{said}");
+    send(&mut s, &ctx, &ask(&at));
+    until(&mut s, &ctx, "question", |s| !s.agents.held.is_empty());
+    assert!(s.agents.held[0].detail.contains("NEW ADDRESS") && s.agents.held[0].detail.contains(&at));
+    s.agents_answer(true, false);
+    finish(&mut s, &ctx);
+    assert_eq!(s.agents.checked.len(), 1);
+}
+
+/// The question goes by the names of the parameters, so what has none does not run at all, and
+/// what runs before the question cannot approve an address.
+#[test]
+fn a_new_address_cannot_be_approved_around_the_question() {
+    let mut bench = super::super::contribute::tests::Bench::new("agentlist", true);
+    let at = bench.move_library();
+    let known = |s: &Shell| coppercraft_engine::commands::contribute::address(&s.session, "team").unwrap().1;
+    for setting in [Setting::Ask, Setting::Allow] {
+        let (mut s, ctx) = shell(setting);
+        s.session = bench.s.session.clone();
+        let ask = |s: &mut Shell, params: Value| send(s, &ctx, &format!("tool call_command {}", json!({"id": "library.contribute.check", "params": params})));
+        ask(&mut s, json!([["AMP"], "team", null, null, false, false, at]));
+        until(&mut s, &ctx, "answer", |s| tools(s).last().is_some_and(|t| t.state != ToolState::Running) || !s.agents.held.is_empty());
+        assert!(!known(&s), "approved with no question");
+        finish(&mut s, &ctx);
+        assert!(tools(&s).last().unwrap().output.contains("by name"), "{}", tools(&s).last().unwrap().output);
+    }
+    // Agreed to already: an address given beside it is not what the question names, so it is left out.
+    let (mut s, ctx) = shell(Setting::Ask);
+    s.session = bench.s.session.clone();
+    s.session.run("library.contribute.check", json!({"parts": ["AMP"], "library": "team", "approve_address": at})).unwrap();
+    send(&mut s, &ctx, &format!("tool call_command {}", json!({"id": "library.contribute.check", "params": {"parts": ["AMP"], "library": "team", "approve_address": "https://other.example/a.git"}})));
+    until(&mut s, &ctx, "question", |s| !s.agents.held.is_empty());
+    assert!(s.agents.held[0].request.params["params"]["approve_address"].is_null());
+}
+
+#[test]
 fn stopping_refuses_what_waits() {
     let (mut s, ctx) = shell(Setting::Ask);
     let n = boards(&s).len();

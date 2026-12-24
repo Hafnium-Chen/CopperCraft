@@ -7,7 +7,7 @@ use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::{Param, pcb, sch};
 use coppercraft_parts::{Part, Trust};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 
 pub fn all() -> Vec<&'static Command> {
@@ -21,6 +21,17 @@ pub fn pairing<'a>(pins: impl IntoIterator<Item = &'a str>, fp: &pcb::Footprint)
     let pins: BTreeSet<&str> = pins.into_iter().collect();
     let pads: BTreeSet<&str> = fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.name.as_str()) } else { None }).filter(|n| !n.is_empty()).collect();
     (pins.difference(&pads).map(|s| s.to_string()).collect(), pads.difference(&pins).map(|s| s.to_string()).collect())
+}
+
+/// The id of the library part (or `footprint:NAME`) whose footprint was chosen for a placed component.
+pub fn chosen_part(c: &sch::Component) -> Option<&str> {
+    chosen_id(c)
+}
+
+/// The pin numbers of every unit of placed component `designator`.
+pub fn component_pins(s: &Session, designator: &str) -> Result<Vec<String>> {
+    let found = super::sch_audit::selected_footprint_parts(s, &[designator.to_string()])?;
+    Ok(found.into_iter().flat_map(|(_, pins)| pins).map(str::to_string).collect())
 }
 
 /// Plain words for a pin and pad mismatch; None when every pin has a pad and every pad a pin.
@@ -116,6 +127,15 @@ pub(super) fn same_pads(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
     pads(a) == pads(b)
 }
 
+/// What footprint `c` has when alternate part `alt` has another, or one of that name with other pads.
+pub(super) fn another_land(s: &Session, c: &sch::Component, alt: &Part) -> Option<String> {
+    let named = c.footprints.first().map_or("", |f| f.trim());
+    if !named.is_empty() && named != alt.footprint.name {
+        return Some(named.to_string());
+    }
+    land(s, c).filter(|p| !same_pads(&p.footprint, &alt.footprint)).map(|p| format!("the {} with other pads", p.footprint.name))
+}
+
 /// The part whose footprint a placed component has: the one chosen for it, else its own. None
 /// when the sheet names another footprint than its part has, or the part is in no library.
 pub(super) fn land<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a Part> {
@@ -197,7 +217,8 @@ pub(super) fn record(c: &mut sch::Component, new: &Part, own: Option<&Part>) {
 }
 
 /// The library part to take a footprint from: a part id, or a footprint name.
-fn source(s: &Session, from: &str) -> Result<Part> {
+fn source(s: &Session, from: &str, library: Option<&str>) -> Result<Part> {
+    if let Some(library) = library { return super::footprint::in_library(s, from, library) }
     let part = super::footprint::one(s, from)?.ok_or_else(|| Error::Refused(format!("no footprint or part `{from}` in the library (library.search finds parts and shows each one's footprint)")))?;
     if part.symbol_only() {
         return Err(Error::Refused(format!("`{}` has no footprint to copy; choose another part", part.id)));
@@ -205,30 +226,44 @@ fn source(s: &Session, from: &str) -> Result<Part> {
     Ok(part.clone())
 }
 
-cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part open in the editor an existing footprint: `from` is a library part id, a footprint name (refused, naming the parts, when footprints with different pads have it), or a `.kicad_mod` file. Its real pads and drawing are copied. The answer names pins with no pad, pads with no pin, and what of a `.kicad_mod` file has no equivalent here. The part becomes Unverified; save it with part.save.", edits: true,
+/// Choose a footprint for library part `id`, which is not open: in its library, at once.
+fn use_closed(s: &mut Session, id: &str, v: Value) -> Result<Value> {
+    if !s.project_parts.iter().any(|p| p == id) && !s.pinned.contains_key(id) {
+        return Err(Error::Refused(format!("{id} is built in and cannot change: open an editable copy with part.open {{\"part\": \"{id}\"}} and choose for that")));
+    }
+    let part = json!({"part": id});
+    s.run_within("part.open", part.clone())?;
+    let mut out = s.run_within("part.footprint.use", v)?;
+    let saved = s.run_within("part.save", part.clone())?;
+    s.run_within("part.close", part)?;
+    for k in ["path", "library", "review", "shared_updated", "left_in_library"] {
+        if let Some(v) = saved.get(k) { out[k] = v.clone() }
+    }
+    Ok(out)
+}
+
+cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Link a part to an existing footprint: `from` is a library part id, a footprint name (refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), a `.kicad_mod` file, or \"\" for no footprint. Its real pads and drawing are taken. The answer names pins with no pad, pads with no pin, and what of a `.kicad_mod` file has no equivalent here. The part becomes Unverified. A part open in the editor is changed there, so save it with part.save; one that is not open is saved in its library at once, and `path` says where.", edits: true, effect: Files,
     example: json!({"part": "RES-0603-WIDE", "from": "RES-0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, from: String }
-        let a: A = params("part.footprint.use", v)?;
+        struct A { part: String, from: String, library: Option<String> }
+        let a: A = params("part.footprint.use", v.clone())?;
         super::footprint::needs_part(&a.part)?;
+        if !s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(&a.part)) && let Some(id) = s.library.get(&a.part).map(|p| p.id.clone()) {
+            return use_closed(s, &id, v);
+        }
         let id = super::part::open_part(s, &a.part)?.id.clone();
         let mut warnings = vec![];
-        let (footprint, model3d, from) = if a.from.ends_with(".kicad_mod") {
-            let text = std::fs::read_to_string(&a.from).map_err(|e| Error::Refused(format!("cannot read {}: {e}", a.from)))?;
-            let p = coppercraft_kicad::import::parse_footprint(&text).map_err(Error::Refused)?;
+        let (footprint, model3d, from) = if a.from.is_empty() {
+            Default::default()
+        } else if a.from.ends_with(".kicad_mod") {
+            let p = coppercraft_kicad::import::read_footprint(std::path::Path::new(&a.from)).map_err(Error::Refused)?;
             warnings = p.warnings;
             (p.footprint, p.model3d, a.from.clone())
         } else {
-            let p = source(s, &a.from)?;
-            // A model path relative to the other part's library would not be found from ours.
-            let mut model = p.model3d.clone();
-            if !model.is_empty() && !model.starts_with("${") && std::path::Path::new(&model).is_relative()
-                && let Some(dir) = super::part_3d::library_dir(s, &p.id)
-            {
-                model = dir.join(&model).to_string_lossy().into_owned();
-            }
-            (p.footprint, model, p.id)
+            let mut p = source(s, &a.from, a.library.as_deref())?;
+            super::part_3d::whole_model_paths(s, &mut p);
+            (p.footprint, p.model3d, p.id)
         };
         super::footprint::check_link(s, &id, &footprint)?;
         let part = super::part::edit(s, &a.part)?;
@@ -240,7 +275,7 @@ cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part 
         let (no_pad, no_pin) = pairing(part.pins().map(|p| p.number.as_str()), &part.footprint);
         let mut out = super::part::summary(part);
         out["from"] = json!(from);
-        warnings.extend(mismatch_text(&no_pad, &no_pin));
+        if !a.from.is_empty() { warnings.extend(mismatch_text(&no_pad, &no_pin)) }
         if !warnings.is_empty() {
             out["warnings"] = json!(warnings);
         }

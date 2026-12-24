@@ -92,7 +92,7 @@
           "name": "BOM",
           "settings": {
             "columns": [
-              "Comment",
+              "Comment=Value",
               "Designator",
               "Footprint",
               "LCSC Part #=LCSC"

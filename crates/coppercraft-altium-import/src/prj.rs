@@ -1,5 +1,6 @@
 //! PrjPcb: an INI file listing the documents, variants and project parameters.
 
+use coppercraft_connect::{NetScope, SCOPE_PARAM, net_scope};
 use coppercraft_model::{Param, PartRef, Project, StoredVariant};
 use std::collections::BTreeMap;
 
@@ -10,7 +11,7 @@ pub struct Prj {
 impl Prj {
     pub fn parse(text: &str) -> Prj {
         let mut sections: Vec<(String, Vec<(String, String)>)> = vec![];
-        for line in text.lines().map(str::trim) {
+        for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
             if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
                 sections.push((name.to_string(), vec![]));
             } else if let (Some((k, v)), Some(s)) = (line.split_once('='), sections.last_mut()) {
@@ -32,12 +33,16 @@ impl Prj {
         self.sections("Document").filter_map(|kv| get(kv, "DocumentPath")).map(str::to_string).collect()
     }
 
-    /// A warning when the project names a net identifier scope that is not read. Only 0, the
-    /// default (Automatic), is understood: no other value's meaning is known for certain.
+    /// The Net Identifier Scope number the project file sets.
+    fn scope_mode(&self) -> Option<&str> {
+        self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Design")).find_map(|(_, kv)| get(kv, "HierarchyMode"))
+    }
+
+    /// A warning when the project sets a net identifier scope Altium does not document.
     pub fn scope_warning(&self, p: &Project) -> Option<String> {
-        let mode = self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Design")).find_map(|(_, kv)| get(kv, "HierarchyMode"))?;
-        let opens = coppercraft_connect::net_scope(p).name();
-        (mode != "0").then(|| format!("the project sets a Net Identifier Scope (HierarchyMode={mode}) that is not read yet, so it opens as {opens} and nets may join or split differently: check the scope in Altium's Project Options and set the same one with sch.set_net_scope"))
+        let mode = self.scope_mode()?;
+        let opens = net_scope(p).name();
+        scope_of(mode).is_none().then(|| format!("the project sets a Net Identifier Scope (HierarchyMode={mode}) that is not known, so it opens as {opens} and nets may join or split differently: check the scope in Altium's Project Options and set the same one with sch.set_net_scope"))
     }
 
     /// A warning naming the alternate parts the project file gives no order number for.
@@ -73,7 +78,7 @@ impl Prj {
         out
     }
 
-    /// Project parameters and variants.
+    /// Project parameters, the net identifier scope, variants, and the levels of the electrical checks.
     pub fn apply(&self, p: &mut Project) {
         // One [ParameterN] section each, as we export them, or all of them in [Parameters].
         for kv in self.sections("Parameter") {
@@ -88,6 +93,11 @@ impl Prj {
                     p.params.push(Param { name: name.into(), value: value.into() });
                 }
             }
+        }
+        // 0 (Automatic) says nothing: our exports before 0.2 kept another scope as a parameter beside it.
+        if let Some(scope) = self.scope_mode().and_then(scope_of).filter(|s| *s != NetScope::Automatic) {
+            p.params.retain(|q| !q.name.eq_ignore_ascii_case(SCOPE_PARAM));
+            p.params.insert(0, Param { name: SCOPE_PARAM.into(), value: scope.name().into() });
         }
         for kv in self.sections("ProjectVariant") {
             let mut v = StoredVariant { name: get(kv, "Description").unwrap_or_default().to_string(), ..Default::default() };
@@ -120,7 +130,62 @@ impl Prj {
             }
             p.variants.push(v);
         }
+        crate::erc_levels::read(p, |section, key| {
+            let (_, kv) = self.sections.iter().find(|(n, _)| n.eq_ignore_ascii_case(section))?;
+            get(kv, key)
+        });
     }
+}
+
+/// Altium's `HierarchyMode` numbers in order (`TFlattenMode` in its scripting documentation).
+const SCOPES: [NetScope; 5] = [NetScope::Automatic, NetScope::Flat, NetScope::Hierarchical, NetScope::Global, NetScope::StrictHierarchical];
+
+fn scope_of(mode: &str) -> Option<NetScope> {
+    SCOPES.get(mode.parse::<usize>().ok()?).copied()
+}
+
+/// The `HierarchyMode` line for `scope`.
+pub fn scope_line(scope: NetScope) -> String {
+    format!("HierarchyMode={}", SCOPES.iter().position(|s| *s == scope).unwrap_or(0))
+}
+
+/// The project file with its scope set to `scope`: that one line changed or added, every other
+/// byte kept, and nothing changed when it reads as `scope` already.
+pub fn with_scope(file: &[u8], scope: NetScope) -> Vec<u8> {
+    let mut was = Project::new("");
+    Prj::parse(&String::from_utf8_lossy(file)).apply(&mut was);
+    if net_scope(&was) == scope {
+        return file.to_vec();
+    }
+    let line = scope_line(scope);
+    let eol: &[u8] = if file.windows(2).any(|w| w == b"\r\n") { b"\r\n" } else { b"\n" };
+    let (mut out, mut design, mut found, mut after) = (Vec::with_capacity(file.len() + 20), false, false, None);
+    for raw in file.split_inclusive(|c| *c == b'\n') {
+        let text = raw.trim_ascii_end();
+        let is = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text).trim_ascii();
+        if is.starts_with(b"[") {
+            design = is.eq_ignore_ascii_case(b"[Design]");
+        }
+        if design && is.split(|c| *c == b'=').next().is_some_and(|k| k.trim_ascii().eq_ignore_ascii_case(b"HierarchyMode")) {
+            out.extend_from_slice(line.as_bytes());
+            out.extend_from_slice(&raw[text.len()..]);
+            (design, found) = (false, true);
+            continue;
+        }
+        out.extend_from_slice(raw);
+        if design && is.starts_with(b"[") {
+            after = Some(out.len());
+        }
+    }
+    if found {
+        return out;
+    }
+    let new = [line.as_bytes(), eol].concat();
+    match after {
+        Some(at) => drop(out.splice(at..at, new)),
+        None => drop(out.splice(0..0, [b"[Design]", eol, &new, eol].concat())),
+    }
+    out
 }
 
 fn get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -130,6 +195,31 @@ fn get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Altium's five scopes are read, and only the scope's line changes when one is written.
+    #[test]
+    fn the_net_identifier_scope_is_read_and_written_in_place() {
+        let read = |b: &[u8]| {
+            let mut p = Project::new("x");
+            let prj = Prj::parse(&String::from_utf8_lossy(b));
+            prj.apply(&mut p);
+            (net_scope(&p), prj.scope_warning(&p).is_some())
+        };
+        use NetScope::*;
+        let named = |mode: &str| format!("\u{feff}[Design]\r\nVersion=1.0\r\nHierarchyMode={mode}\r\nX=2\r\n\r\n[Other]\r\nHierarchyMode=9\r\n").into_bytes();
+        for (n, scope) in [Automatic, Flat, Hierarchical, Global, StrictHierarchical].into_iter().enumerate() {
+            assert_eq!(read(&named(&n.to_string())), (scope, false));
+            assert_eq!(with_scope(&named("2"), scope), named(&n.to_string()));
+        }
+        assert_eq!(read(&named("7")), (Automatic, true));
+        // A file without the line gets one; a name that is not UTF-8 is kept.
+        assert_eq!(with_scope(b"[Design]\nName=Caf\xe9\n", Flat), b"[Design]\nHierarchyMode=1\nName=Caf\xe9\n");
+        assert_eq!(read(&with_scope(b"[Document1]\nDocumentPath=A.SchDoc\n", Global)).0, Global);
+        // Our own older exports keep the scope as a parameter, which is left as it is.
+        let old = b"[Design]\nHierarchyMode=0\n[Parameter1]\nName=NetIdentifierScope\nValue=Global\n";
+        assert_eq!((read(old).0, with_scope(old, Global)), (Global, old.to_vec()));
+        assert_eq!(read(&with_scope(old, Flat)).0, Flat);
+    }
 
     #[test]
     fn documents_and_variants() {

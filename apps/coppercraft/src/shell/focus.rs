@@ -103,7 +103,7 @@ pub(super) mod tests {
             panic!("no field in Properties");
         }
 
-        fn empty_canvas(&self) -> Pos2 {
+        pub fn empty_canvas(&self) -> Pos2 {
             docking::uncovered().unwrap().center() + vec2(0.0, 200.0)
         }
 

@@ -97,7 +97,8 @@ fn what_is_not_written_back_is_warned_about() {
     }).collect();
     assert_eq!(ids, ["ABCDEFGH"]);
 
-    // From scratch: off-sheet connectors and panels are warned about too.
+    // From scratch: off-sheet connectors, panels and the types of parameters are warned about too.
+    s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [0, 0], "params": {"MaxCurrent": 3}, "types": {"MaxCurrent": "Integer"}})).unwrap();
     let child = s.project.boards[0].name.clone();
     s.run("pcb.board.add", json!({"name": "Panel"})).unwrap();
     let id = s.project.new_id();
@@ -107,6 +108,7 @@ fn what_is_not_written_back_is_warned_about() {
     let w = export(&mut s, &root.join("new"), None).join("\n");
     assert!(w.contains("`source`"), "{w}");
     assert!(w.contains("FAR") && w.contains("panel") && w.contains("Panel"), "{w}");
+    assert!(w.contains("parameter MaxCurrent is written without its type"), "{w}");
 
     // An import from before revisions were recorded is still known to be one.
     s.project.sheets.iter_mut().for_each(|x| x.imported = 0);
@@ -133,4 +135,28 @@ fn importing_closes_the_parts_left_open() {
     assert!(s.editing.is_empty());
     assert!(s.run("part.save", json!({"part": "MINE"})).is_err(), "nothing of the old project is left to save into this one");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn check_levels_go_into_the_project_file_and_come_back() {
+    let root = std::env::temp_dir().join(format!("cc-writeback-levels-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let prj = original(&root.join("in"));
+    let mut s = coppercraft_engine::session();
+    s.run("project.import_altium", json!({"path": prj})).unwrap();
+    assert!(s.project.params.is_empty(), "{:?}", s.project.params);
+    s.run("sch.erc.set_level", json!({"kind": "net_short", "level": "Fatal Error"})).unwrap();
+    s.run("sch.erc.set_matrix", json!({"a": "Passive", "b": "Unconnected", "level": "Error"})).unwrap();
+    assert_eq!(export(&mut s, &root.join("out"), Some(&prj)), Vec::<String>::new());
+    let (was, now) = (std::fs::read_to_string(&prj).unwrap(), std::fs::read_to_string(root.join("out/W.PrjPcb")).unwrap());
+    let changed: Vec<&str> = now.lines().zip(was.lines()).filter(|(a, b)| a != b).map(|(a, _)| a).collect();
+    assert_eq!(changed, ["Type14=3", "L5=NNNNNNNNNNNNNNNNE", "L17=WNNNENNWWNNNWWWWN"]);
+    let mut again = coppercraft_engine::session();
+    again.run("project.import_altium", json!({"path": root.join("out/W.PrjPcb")})).unwrap();
+    assert_eq!(again.project.params, s.project.params);
+    // A check Altium does not have stays with us, and the export says so.
+    s.run("sch.erc.set_level", json!({"kind": "overlapping_text", "level": "Warning"})).unwrap();
+    let w = export(&mut s, &root.join("ours"), Some(&prj));
+    assert!(w.len() == 1 && w[0].contains("overlapping_text") && w[0].contains(".ccprj"), "{w:?}");
+    std::fs::remove_dir_all(&root).ok();
 }

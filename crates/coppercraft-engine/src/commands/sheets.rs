@@ -789,6 +789,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                     if !text.is_empty() {
                         p.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
                     }
+                    p.tidy();
                 }
             },
             sch::Kind::Blanket(bl) => match key.as_str() {
@@ -834,7 +835,7 @@ pub(crate) fn canonical(name: &str) -> String {
 
 // ---- net identifier scope
 
-cmd!(SCH_NET_SCOPE, "sch.set_net_scope", "Net Identifier Scope", "Choose how far net labels and ports reach, stored in the project. Automatic: Global without sheet symbols, Hierarchical with them. Global: labels and ports join by name on every sheet. Flat: labels stay on their sheet, ports join by name everywhere. Hierarchical: labels stay on their sheet and a port joins the sheet entry of the same name above it. Strict Hierarchical: as Hierarchical, and power ports stay on their sheet too. Power ports are global in every other scope. Hidden pins are global in all scopes.", edits: true,
+cmd!(SCH_NET_SCOPE, "sch.set_net_scope", "Net Identifier Scope", "Choose how far net labels and ports reach, stored in the project. Automatic: Hierarchical when a sheet symbol has entries, Flat when the symbols have none but there are ports, otherwise Global. Global: labels and ports join by name on every sheet. Flat: labels stay on their sheet, ports join by name everywhere. Hierarchical: labels stay on their sheet and a port joins the sheet entry of the same name above it. Strict Hierarchical: as Hierarchical, and power ports stay on their sheet too. Power ports are global in every other scope. Hidden pins are global in all scopes.", edits: true,
     example: json!({"scope": "Hierarchical"}),
     run: |s, v| {
         #[derive(Deserialize)]

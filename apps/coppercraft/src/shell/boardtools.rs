@@ -408,11 +408,11 @@ mod rotation_tests {
         assert_ne!(text(&s).0, at);
         // Placed by hand: Autoposition shows off, and turning it on puts the text back upright.
         s.session.run("edit.select", json!({"items": [Sel::Part { board, id, item }]})).unwrap();
-        assert_eq!(s.texts_autoposition(), Some(false));
+        assert_eq!(s.prop("autoposition").as_deref(), Some("false"));
         s.engine("pcb.text.set", json!({"autoposition": true}));
-        assert_eq!((s.texts_autoposition(), text(&s).1), (Some(true), 0.0));
+        assert_eq!((s.prop("autoposition").as_deref(), text(&s).1), (Some("true"), 0.0));
         s.session.run("edit.select", json!({"items": [part]})).unwrap();
-        assert_eq!(s.texts_autoposition(), None);
+        assert_eq!(s.prop("autoposition"), None);
     }
 
     #[test]

@@ -337,12 +337,12 @@ mod tests {
         s.rebuild_docs();
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).expect("the sheet has a tab");
         s.dispatch("sch.tools.erc");
-        let row = s.messages.items.iter().find(|m| m.rule == "Net label on nothing").expect("the waived row is kept");
+        let row = s.messages.items.iter().find(|m| m.rule == "Floating net labels").expect("the waived row is kept");
         assert!(row.suppressed && row.waive.is_none());
         assert!(!s.msg_view.shows(row), "hidden by default");
         s.msg_view.show_suppressed = true;
         assert!(s.msg_view.shows(row));
-        assert!(!s.check_reports[0].rows.iter().any(|r| r.rule == "Net label on nothing"), "the report tab lists live violations only");
+        assert!(!s.check_reports[0].rows.iter().any(|r| r.rule == "Floating net labels"), "the report tab lists live violations only");
     }
 
     #[test]

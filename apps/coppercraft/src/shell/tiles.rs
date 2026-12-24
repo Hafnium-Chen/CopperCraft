@@ -199,6 +199,7 @@ impl Shell {
     /// What a document that is not being worked in shows, in a tile or a window: its sheet or board
     /// as last left, with what is selected on it and the parts and net cross-probed from elsewhere.
     pub(super) fn tile_picture(&mut self, ui: &Ui, rect: Rect, i: usize) {
+        self.ready_variant();
         let marked = self.marked_on(i);
         let committed = self.cross.netlist.as_ref().filter(|_| view::net_colours()).map(|(_, nets)| nets);
         let project = &self.session.project;
@@ -214,13 +215,14 @@ impl Shell {
             DocKind::Schematic if design => {
                 let Some(sheet) = project.sheets.get(index) else { return };
                 sheet_ground(&p, rect, doc, project);
-                pane.sheet.update(Self::sheet_cache_key(self.session.edits, index, sheet, None), project, index, committed);
+                pane.sheet.update(Self::sheet_cache_key(self.session.edits, index, sheet, None), project, index, committed, self.rep.marks.built());
                 view::load_pictures(p.ctx(), &project.images);
                 view::sheet_cached(&p, &xf, &pane.sheet, sheet);
                 let ids: Vec<u64> = marked.iter().filter_map(|s| if let Sel::Sheet { id, .. } = *s { Some(id) } else { None }).collect();
                 view::sheet_glow(&p, &xf, &pane.sheet, sheet, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
                 view::port_xrefs(&p, &xf, project, index);
                 self.cross_draw_sheet(&p, &xf, index);
+                self.sheet_marks_draw(&p, &xf, index, None);
             }
             DocKind::Pcb if design => {
                 let Some(board) = project.boards.get(index) else { return };
@@ -238,15 +240,19 @@ impl Shell {
                     (&mut pane.board, &mut pane.rats, &mut pane.open, &mut pane.layers, &mut pane.layer)
                 };
                 let (shown, show) = (self.pn.board_view(board), &self.pn.show);
-                let key = board_key(self.session.edits, index, board, None, show);
+                let key = board_key(self.flats.mark(self.session.edits), index, board, None, show);
                 let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown) else {
                     return board_open::notice(ui, rect, &board.name);
                 };
-                if rebuilt || layers.is_empty() {
+                let first = layers.is_empty();
+                if rebuilt || first {
                     sync_layers(layers, layer, view::board_layers(board, &cache.used_layers()), board.stack.copper_count());
                 }
+                if let Some(o) = board.options.as_ref().filter(|_| first) {
+                    super::hide_layers(layers, &o.hidden_layers);
+                }
                 let looks = panels::layer_looks(layers, *layer, show);
-                view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.net_hl.filter(|h| h.0 == index).map(|h| h.1));
+                view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(index, self.net_hl.filter(|h| h.0 == index).map(|h| h.1)));
                 if show.rats {
                     viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board));
                 }

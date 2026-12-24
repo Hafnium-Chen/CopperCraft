@@ -74,7 +74,8 @@ fn apply(b: &pcb::Board, cur: &pcb::PourSettings, a: &SettingsArg) -> Result<pcb
         Some("relief45") => o.pads = Some(relief(45.0)),
         Some("direct") => o.pads = Some(pcb::PourConnect::Direct),
         Some("none") => o.pads = Some(pcb::PourConnect::None),
-        Some(x) => return Err(Error::Refused(format!("connect `{x}` is not a style (use \"relief\", \"relief45\", \"direct\" or \"none\")"))),
+        Some("rule") => o.pads = None,
+        Some(x) => return Err(Error::Refused(format!("connect `{x}` is not a style (use \"relief\", \"relief45\", \"direct\", \"none\", or \"rule\" for the board's rule)"))),
     }
     Ok(o)
 }
@@ -217,48 +218,45 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
         Ok(json!({"pours": pours}))
     });
 
-cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`: its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour.", edits: true,
+cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or several with `ids` (all but `points`): its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour.", edits: true,
     example: json!({"board": 0, "id": 50, "net": "GND", "remove_islands": false}),
     run: |s, v| {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct A { #[serde(default)] board: usize, id: u64, name: Option<String>, net: Option<String>, layer: Option<LayerArg>, points: Option<Vec<P>>, order: Option<u32>, remove_islands: Option<bool>, #[serde(default)] settings: SettingsArg }
+        struct A { #[serde(default)] board: usize, id: Option<u64>, #[serde(default)] ids: Vec<u64>, name: Option<String>, net: Option<String>, layer: Option<LayerArg>, points: Option<Vec<P>>, order: Option<u32>, remove_islands: Option<bool>, #[serde(default)] settings: SettingsArg }
         let a: A = params("pcb.pour.set", v)?;
         let refill = s.refill_pours;
         let b = board_mut(s, a.board)?;
-        let islands = a.remove_islands.or(a.settings.remove_islands).unwrap_or(pour_mut(b, a.id)?.remove_islands);
+        let ids = match (a.id, a.ids) {
+            (Some(id), ids) if ids.is_empty() => vec![id],
+            (None, ids) if !ids.is_empty() && a.points.is_none() => ids,
+            _ => return Err(Error::Refused("give `id` for one pour, or `ids` for several (which cannot share `points`)".into())),
+        };
         let layer = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
-        let net = match a.net { Some(n) => Some(pour_net(b, Some(n), islands)?), None => None };
         let outline = a.points.map(outline).transpose()?;
-        let cur = pour_mut(b, a.id)?.settings;
-        let settings = apply(b, &cur, &a.settings)?;
-        let item = b.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no pour {}", a.id)))?;
-        if let Some(n) = net {
-            item.net = n;
+        for id in &ids {
+            let islands = a.remove_islands.or(a.settings.remove_islands).unwrap_or(pour_mut(b, *id)?.remove_islands);
+            let net = match &a.net { Some(n) => Some(pour_net(b, Some(n.clone()), islands)?), None => None };
+            let cur = pour_mut(b, *id)?.settings;
+            let settings = apply(b, &cur, &a.settings)?;
+            let item = b.items.iter_mut().find(|i| i.id == Id(*id)).ok_or_else(|| Error::Refused(format!("no pour {id}")))?;
+            if let Some(n) = net {
+                item.net = n;
+            }
+            let pcb::Kind::Pour(p) = &mut item.kind else { unreachable!() };
+            p.net = net.unwrap_or(p.net);
+            if let Some(name) = &a.name {
+                p.name.clone_from(name);
+            }
+            if let Some(o) = &outline {
+                p.outline.clone_from(o);
+            }
+            (p.layer, p.order) = (layer.unwrap_or(p.layer), a.order.unwrap_or(p.order));
+            (p.remove_islands, p.settings) = (islands, settings);
         }
-        let pcb::Kind::Pour(p) = &mut item.kind else { unreachable!() };
-        if let Some(n) = net {
-            p.net = n;
-        }
-        if let Some(name) = a.name {
-            p.name = name;
-        }
-        if let Some(l) = layer {
-            p.layer = l;
-        }
-        if let Some(o) = outline {
-            p.outline = o;
-        }
-        if let Some(o) = a.order {
-            p.order = o;
-        }
-        if let Some(r) = a.remove_islands.or(a.settings.remove_islands) {
-            p.remove_islands = r;
-        }
-        p.settings = settings;
-        let ids = if refill { vec![Id(a.id)] } else { coppercraft_pour::stale(b) };
-        let stale = touch(b, ids, refill)?.stale;
-        let mut said = summary(b, Id(a.id));
+        let out_of_date = if refill { ids.iter().map(|i| Id(*i)).collect() } else { coppercraft_pour::stale(b) };
+        let stale = touch(b, out_of_date, refill)?.stale;
+        let mut said = if let [id] = ids[..] { summary(b, Id(id)) } else { json!({"pours": ids.iter().map(|i| summary(b, Id(*i))).collect::<Vec<_>>()}) };
         said["stale_pours"] = json!(stale);
         Ok(said)
     });
@@ -353,6 +351,25 @@ mod tests {
         // A No Net pour keeps its copper.
         let r = s.run("pcb.pour.add", json!({"layer": "bottom", "points": area})).unwrap();
         assert!(r["area_mm2"].as_f64().unwrap() > 250.0 && r.get("warning").is_none(), "{r}");
+    }
+
+    #[test]
+    fn several_pours_take_one_change() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        let area = json!([["2mm", "2mm"], ["20mm", "2mm"], ["20mm", "20mm"], ["2mm", "20mm"]]);
+        let ids: Vec<_> = ["top", "bottom"].map(|l| s.run("pcb.pour.add", json!({"layer": l, "points": area})).unwrap()["id"].clone()).into();
+        let r = s.run("pcb.pour.set", json!({"ids": ids, "remove_islands": false, "settings": {"connect": "direct"}})).unwrap();
+        assert_eq!(r["pours"].as_array().unwrap().len(), 2, "{r}");
+        for i in &s.project.boards[0].items {
+            let coppercraft_model::pcb::Kind::Pour(p) = &i.kind else { continue };
+            assert!(!p.remove_islands && p.settings.pads == Some(coppercraft_model::pcb::PourConnect::Direct));
+        }
+        s.run("pcb.pour.set", json!({"ids": ids, "settings": {"connect": "rule"}})).unwrap();
+        assert!(s.project.boards[0].items.iter().all(|i| !matches!(&i.kind, coppercraft_model::pcb::Kind::Pour(p) if p.settings.pads.is_some())));
+        assert!(s.run("pcb.pour.set", json!({"ids": ids, "points": area})).is_err());
+        assert!(s.run("pcb.pour.set", json!({"name": "A"})).is_err());
     }
 
     #[test]

@@ -730,3 +730,18 @@ fn a_scoped_paste_rule_counts_whatever_the_mask_rules_are() {
         assert!(sizes.iter().any(|l| l.contains("0.800000X0.800000")), "{case}: {sizes:?}");
     }
 }
+
+/// `.Designator` typed in a footprint plots as the part's name (#849).
+#[test]
+fn special_strings_in_a_part_plot_as_its_values() {
+    let text = |words: &str| item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: words.into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() }));
+    let plot = |words: &str| {
+        let mut b = board();
+        b.components = vec![comp("R7", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false }, vec![text(words)]).into()];
+        let mut files: Vec<_> = render(&b, &Options::default()).into_iter().filter(|(n, _)| n.ends_with(".gbr")).map(|(n, t)| (n, format!("{:?}", parse(&t).ev))).collect();
+        files.sort();
+        files
+    };
+    assert_eq!(plot(".designator"), plot("R7"));
+    assert_ne!(plot(".designator"), plot("R8"), "the layer is plotted");
+}

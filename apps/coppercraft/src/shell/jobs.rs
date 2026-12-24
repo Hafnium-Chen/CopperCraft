@@ -281,6 +281,11 @@ impl Jobs {
         Self { ctx: ctx.clone(), running: None, patience: if cfg!(test) { Duration::MAX } else { Duration::from_millis(40) } }
     }
 
+    /// The window's context, to start a [`Job`] of one's own with.
+    pub(super) fn ctx(&self) -> &egui::Context {
+        &self.ctx
+    }
+
     /// Leave every task to later frames, as a slow one is outside the tests.
     #[cfg(test)]
     pub(super) fn wait_not_at_all(&mut self) {

@@ -1815,3 +1815,43 @@ fn a_new_via_does_not_take_another_vias_removed_pads() {
     let b = &back.boards[0];
     assert_eq!((b.items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).count(), b.stripped.len()), (2, 1));
 }
+
+/// A part deleted here and put back by Update PCB is in the written file twice, which the report
+/// says; one only deleted is still there (#631).
+#[test]
+fn a_part_deleted_and_added_again_is_reported_as_twice_in_the_file() {
+    let dir = scratch("twice");
+    let src = dir.join("Board.PcbDoc");
+    synthetic_part_texts(&src, &[("TOP", 0.0), ("TOP", 0.0)], 0.0);
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    let mut again = (*p.boards[0].components[0]).clone();
+    (again.id, again.origin) = (coppercraft_model::Id(9_999_999), None);
+    p.boards[0].components.clear();
+    p.boards[0].components.push(again.into());
+    let (_, report) = coppercraft_altium_import::writeback::render(&p, &src).unwrap();
+    let said = |d: &str| report.warnings.iter().filter(|w| w.contains(d)).cloned().collect::<Vec<_>>();
+    assert!(said("R0").iter().any(|w| w.contains("twice") && w.contains("in Altium")), "{:?}", report.warnings);
+    assert!(said("R1").iter().any(|w| w.contains("still in the Altium file") && !w.contains("R0")), "{:?}", report.warnings);
+}
+
+/// A net class changed here is named for what it is when it is not written.
+#[test]
+fn a_changed_net_class_is_reported_as_one() {
+    use coppercraft_altium::ole::Stream;
+    use coppercraft_altium::sch::{Record as R, RecordStream};
+    use coppercraft_model::sch::Kind;
+    let path = scratch("net-class").join("Main.SchDoc");
+    let records = [
+        "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|",
+        "|RECORD=31|FONTIDCOUNT=1|SIZE1=10|FONTNAME1=Arial|",
+        "|RECORD=43|OWNERPARTID=-1|LOCATION.X=50|LOCATION.Y=50|NAME=Net Class|",
+        "|RECORD=41|OWNERINDEX=1|OWNERPARTID=-1|TEXT=Fast|NAME=ClassName|",
+    ].map(|s| R::from_payload(0, format!("{s}\0").into_bytes())).to_vec();
+    Compound { streams: vec![Stream { path: "/FileHeader".into(), data: RecordStream { records, trailing: vec![] }.encode().unwrap() }], ..Compound::default() }.write(&path).unwrap();
+    let mut p = coppercraft_altium_import::import(&path).unwrap().project;
+    let set = p.sheets[0].items.iter_mut().find_map(|i| match &mut i.kind { Kind::ParameterSet(s) => Some(s), _ => None }).unwrap();
+    set.params[0].value = "Faster".into();
+    let (_, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+    let said = report.warnings.join("; ");
+    assert!(said.contains("net class") && !said.contains("changed kind"), "{said}");
+}

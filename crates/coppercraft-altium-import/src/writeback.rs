@@ -16,13 +16,16 @@
 //! reference in the file (see `nets`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
+//! In the .PrjPcb: the net identifier scope, the levels of the electrical checks and the connection
+//! matrix (see `erc_levels`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
 //!
 //! A project that did not come from Altium is written from scratch by [`export_new`].
 
 use crate::pcb::Ctx;
-use crate::{Error, file_name, keepout};
+use crate::{Error, erc_levels, file_name, keepout};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
+use coppercraft_connect::erc_options::{LEVEL_PREFIX, is_option};
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
@@ -114,20 +117,34 @@ pub type Rendered = (Vec<(String, Vec<u8>)>, Report);
 pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let src_dir = folder_of(source).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
-    let mut changed_params = None;
+    let mut changed_params = vec![];
     let mut changed_variants = None;
+    // The .PrjPcb with the net identifier scope and the check levels written into it.
+    let mut project_file = None;
     let mut outside = Vec::new();
     match ext(source).as_str() {
         "prjpcb" => {
             let text = std::fs::read(source).map_err(io(source))?;
             rel.push(PathBuf::from(file_name(source)));
             let prj = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
-            // The project file is copied as it is, so say when its parameters no longer match.
+            // Only the scope and the check levels are written into the project file, so say when its parameters no longer match.
             let mut was = Project::new("");
-            prj.apply(&mut was);
-            if was.params != project.params {
-                changed_params = Some(format!("{}: changed project parameters (the Net Identifier Scope and ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
+            let scope = coppercraft_connect::net_scope(project);
+            let scoped = crate::prj::with_scope(&text, scope);
+            crate::prj::Prj::parse(&String::from_utf8_lossy(&scoped)).apply(&mut was);
+            let plain = |p: &Project| p.params.iter().filter(|x| !is_option(&x.name) && !x.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).cloned().collect::<Vec<_>>();
+            if plain(&was) != plain(project) || coppercraft_connect::net_scope(&was) != scope {
+                changed_params.push(format!("{}: changed project parameters are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
             }
+            let ours = |p: &Project| p.params.iter().filter(|x| is_option(&x.name) && !erc_levels::fits(x)).cloned().collect::<Vec<_>>();
+            if ours(&was) != ours(project) {
+                changed_params.push(format!("{}: levels of checks that only CopperCraft has ({}) are not written to the .PrjPcb, which has no place for them: they stay in the .ccprj", file_name(source), ours(project).iter().map(|x| x.name.trim_start_matches(LEVEL_PREFIX)).collect::<Vec<_>>().join(", ")));
+            }
+            let (patched, left) = erc_levels::patch(&scoped, &project.params);
+            if !left.is_empty() {
+                changed_params.push(format!("{}: the .PrjPcb has its own setting for {}, and this project uses the default, so the file keeps what it had: to change it there, set the level you want with sch.erc.set_level or sch.erc.set_matrix and export again", file_name(source), left.join(", ")));
+            }
+            project_file = Some(patched);
             // Which variant is active is ours alone.
             // By what they apply to now: the file names parts, the project says which.
             let mut read = project.clone();
@@ -152,9 +169,9 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
                     }
                     continue;
                 }
-                let r = PathBuf::from(slashed);
-                if src_dir.join(&r).is_file() {
-                    rel.push(r);
+                let from = crate::document(&src_dir, &slashed);
+                if from.is_file() {
+                    rel.push(from.strip_prefix(&src_dir).map_or_else(|_| PathBuf::from(slashed), Path::to_path_buf));
                 }
             }
         }
@@ -247,6 +264,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
                 }
                 None => bytes,
             },
+            ("prjpcb", _) => project_file.take().unwrap_or(bytes),
             _ => bytes,
         };
         let rel = r.to_string_lossy().replace('\\', "/");
@@ -1029,13 +1047,11 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
                 }
             }
         }
-        if now.name != was.name {
-            if now.name.is_ascii() {
-                rec.set("NAME", &now.name);
-                any = true;
-            } else {
-                warn(report, "has a name with non ASCII letters, which is not written back".into());
-            }
+        // Boards imported before the character codes were read have them as the name.
+        let name = crate::pcb::polygon_name(&now.name);
+        if name != was.name {
+            rec.set("NAME", &crate::pcb::polygon_codes(&name));
+            any = true;
         }
         if now.order != was.order {
             rec.set("POURINDEX", &now.order.to_string());
@@ -1460,6 +1476,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     // component), and so do designator and comment texts, regions and pours.
     let kept: std::collections::BTreeSet<u32> = board.components.iter().filter_map(|c| c.origin.as_ref().filter(|o| o.file == file).map(|o| o.index)).collect();
     let lost: Vec<String> = reference.components.iter().filter(|c| c.origin.as_ref().is_some_and(|o| !kept.contains(&o.index))).map(|c| c.designator.clone()).collect();
+    let (twice, lost): (Vec<String>, Vec<String>) = lost.into_iter().partition(|d| board.components.iter().any(|c| c.origin.is_none() && c.designator == *d));
+    if !twice.is_empty() {
+        warn(report, format!("{} in the file twice, the old part and the new one: delete the old one in Altium before making fabrication files", if twice.len() == 1 { format!("{} is", twice[0]) } else { format!("{} are each", twice.join(", ")) }));
+    }
     if !lost.is_empty() {
         warn(report, format!("deleted components are still in the Altium file ({}); deleting components is not written back yet", lost.join(", ")));
     }
@@ -2021,7 +2041,7 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: 
         ("SHELVED", tf(shelved).into()),
         ("REMOVEISLANDSBYAREA", "TRUE".into()),
         ("ISLANDAREATHRESHOLD", "2500000000".into()),
-        ("NAME", if p.name.is_ascii() { p.name.clone() } else { format!("Polygon {}", doc.polygons().len()) }),
+        ("NAME", crate::pcb::polygon_codes(&p.name)),
         ("POURINDEX", p.order.to_string()),
     ]
     .into_iter()

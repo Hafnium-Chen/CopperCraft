@@ -1,9 +1,8 @@
 //! One thing inside a placed part, picked on its own: a pad, or a line, arc or text of its
-//! footprint. The footprint owns it, so Properties shows it and says where to change it.
+//! footprint. The footprint owns it, so it moves with its part.
 
 use super::{Shell, view};
 use coppercraft_engine::Sel;
-use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb;
 use serde_json::json;
 
@@ -29,66 +28,6 @@ impl Shell {
         if items != self.session.selection {
             let _ = self.session.run("edit.select", json!({"items": items}));
         }
-    }
-
-    /// Properties of one thing inside a part. False when the selection is not that.
-    pub(super) fn part_item_props(&mut self, ui: &mut egui::Ui) -> bool {
-        let [Sel::Part { board, id, item }] = *self.session.selection.as_slice() else { return false };
-        let Some(b) = self.session.project.boards.get(board) else { return false };
-        let Some((c, k)) = view::part_item(b, id, item) else { return false };
-        let len = |v: Coord| super::panels::len_text(v, self.units_mm);
-        let layer = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
-        let deg = |a: f64| format!("{}", (a * 1000.0).round() / 1000.0);
-        let mut rows = vec![("Component", c.designator.clone())];
-        let title = match &k {
-            pcb::Kind::Pad(p) => {
-                rows.extend([
-                    ("Designator", p.name.clone()),
-                    ("Net", p.net.and_then(|n| b.net_name(n)).unwrap_or("No Net").into()),
-                    ("Layer", layer(p.layer)),
-                    ("Location X", len(p.at.x)),
-                    ("Location Y", len(p.at.y)),
-                    ("Rotation", deg(p.angle)),
-                    ("Size X", len(p.size.x)),
-                    ("Size Y", len(p.size.y)),
-                    ("Shape", super::panels::shape_name(p.shape).into()),
-                ]);
-                if let Some(h) = &p.hole {
-                    rows.extend([("Hole Size", len(h.diameter)), ("Plated", if h.plated { "Yes" } else { "No" }.into())]);
-                }
-                "Pad"
-            }
-            pcb::Kind::Track { layer: l, width, a, b } => {
-                rows.extend([("Layer", layer(*l)), ("Width", len(*width)), ("Length", len(a.distance(*b) as Coord))]);
-                "Track"
-            }
-            pcb::Kind::Arc { layer: l, width, arc } => {
-                rows.extend([("Layer", layer(*l)), ("Width", len(*width)), ("Radius", len(arc.radius))]);
-                "Arc"
-            }
-            pcb::Kind::Via(v) => {
-                rows.extend([("Diameter", len(v.diameter)), ("Hole Size", len(v.hole))]);
-                "Via"
-            }
-            k => {
-                rows.push(("Layer", layer(view::layer_of(k))));
-                "Footprint Shape"
-            }
-        };
-        ui.strong(title);
-        egui::Grid::new("part_item").num_columns(2).spacing(egui::vec2(10.0, 3.0)).show(ui, |ui| {
-            for (name, v) in rows {
-                ui.label(name);
-                ui.label(v);
-                ui.end_row();
-            }
-        });
-        let d = c.designator.clone();
-        ui.weak(format!("From the footprint of {d}. Change it in the footprint's library, then update the PCB."));
-        if ui.small_button(format!("Select {d}")).on_hover_text("Select the whole part").clicked() {
-            let _ = self.session.run("edit.select", json!({"items": [Sel::Board { board, id }]}));
-        }
-        true
     }
 }
 
@@ -162,6 +101,17 @@ pub mod tests {
         (board, c.id.0, i.unwrap().id.0)
     }
 
+    /// The selected texts as they lie on the board.
+    fn board_texts(s: &Shell) -> Vec<pcb::Text> {
+        s.session.selection.iter().map(|x| match *x {
+            Sel::Part { board, id, item } => match view::part_item(&s.session.project.boards[board], id, item) {
+                Some((_, pcb::Kind::Text(t))) => t,
+                _ => panic!("not a text"),
+            },
+            _ => panic!("not a part's"),
+        }).collect()
+    }
+
     #[test]
     fn designators_are_picked_boxed_moved_and_set_together() {
         let (mut s, board, _) = board_with_covered_designator();
@@ -190,16 +140,16 @@ pub mod tests {
         assert_eq!(boxed(pt(17_000_000, 5_000_000), pt(35_000_000, 16_000_000)), whole);
         assert_eq!(boxed(pt(17_000_000, 12_500_000), pt(35_000_000, 16_000_000)), [r1, r2]);
         // One drag moves both, in one undo step, and one change of Properties sets both.
-        let at = |s: &Shell| s.board_texts().unwrap().iter().map(|t| t.at).collect::<Vec<_>>();
+        let at = |s: &Shell| board_texts(s).iter().map(|t| t.at).collect::<Vec<_>>();
         let (before, d) = (at(&s), pt(0, 2_000_000));
         s.drag_begin(on(20), 200_000);
         s.drag_end(on(20) + d);
         assert_eq!(at(&s), before.iter().map(|p| *p + d).collect::<Vec<_>>());
         s.dispatch("edit.undo");
         assert_eq!(at(&s), before);
-        s.set_board_texts("height", "1.5mm");
-        s.set_board_texts("rotation", "90");
-        assert!(s.board_texts().unwrap().iter().all(|t| t.height == 1_500_000 && t.angle == 90.0));
+        s.set_prop("height", json!("1.5mm"));
+        s.set_prop("rotation", json!("90"));
+        assert!(board_texts(&s).iter().all(|t| t.height == 1_500_000 && t.angle == 90.0));
         assert_eq!(s.session.project.boards[board].components[1].placement.at, pt(20_000_000, 10_000_000));
     }
 }

@@ -357,10 +357,14 @@ fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
     out
 }
 
-/// The project part `b` was imported before pins kept their Connect To net, or placed from a
-/// library without it: Altium's own copy keeps it, so it is no difference.
-fn without_unread_nets(a: &Component, b: &Component) -> Component {
+/// The project part `b` was imported before pins kept their Connect To net and symbols their other
+/// display modes, or placed from a library without them: Altium's own copy keeps them, so they are
+/// no difference.
+fn without_unread(a: &Component, b: &Component) -> Component {
     let mut a = a.clone();
+    if b.symbol.modes.is_none() {
+        a.symbol.modes = None;
+    }
     for (p, q) in a.symbol.pins.iter_mut().zip(&b.symbol.pins).filter(|(_, q)| q.hidden_net.is_none()) {
         p.hidden_net.clone_from(&q.hidden_net);
     }
@@ -370,7 +374,7 @@ fn without_unread_nets(a: &Component, b: &Component) -> Component {
 /// `b` is `a` with only its placement, designator, parameter values, unique id and CopperCraft's
 /// own parameters (with the footprint list a footprint choice rewrites) changed.
 fn same_part(a: &Component, b: &Component) -> bool {
-    let mut same = without_unread_nets(a, b);
+    let mut same = without_unread(a, b);
     same.placement = b.placement;
     same.designator.clone_from(&b.designator);
     same.unique_id.clone_from(&b.unique_id);
@@ -420,7 +424,7 @@ fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: 
         put_part_type(&mut doc.objects_mut()[i], b.attrs.kind)?;
     }
     let a = &Component { attrs: coppercraft_model::sch::PartAttrs { kind: b.attrs.kind, ..a.attrs.clone() }, ..a.clone() };
-    if without_unread_nets(a, b) == *b {
+    if without_unread(a, b) == *b {
         return Ok(());
     }
     if a.attrs != b.attrs {
@@ -513,9 +517,22 @@ fn font_changed(was: &Kind, now: &Kind) -> bool {
     }
 }
 
+/// What of a sheet Altium's file does not get in full.
+pub(super) fn sheet_warnings(file: &str, sheet: &Sheet) -> Vec<String> {
+    off_sheet_warning(file, sheet).into_iter().chain(typed_parameter_warning(file, sheet)).collect()
+}
+
+/// Parameters go out as text: where a SchDoc keeps their type is not known.
+fn typed_parameter_warning(file: &str, sheet: &Sheet) -> Option<String> {
+    let mut names: Vec<&str> = sheet.items.iter().filter_map(|i| if let Kind::ParameterSet(p) = &i.kind { Some(p.types.keys().map(String::as_str)) } else { None }).flatten().collect();
+    names.sort_unstable();
+    names.dedup();
+    (!names.is_empty()).then(|| format!("{file}: parameter {} is written without its type, so Altium has it as a String: set the type there in the directive's Properties", names.join(", ")))
+}
+
 /// Altium's off sheet connectors are not written: they go out as Unspecified ports, and Unspecified
 /// sheet entries. Names them.
-pub(super) fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
+fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
     let mut names: Vec<&str> = sheet.items.iter().flat_map(|i| match &i.kind {
         Kind::Port(p) if p.io == PortIo::OffSheet => vec![p.name.as_str()],
         Kind::SheetSymbol(s) => s.entries.iter().filter(|e| e.io == PortIo::OffSheet).map(|e| e.name.as_str()).collect(),
@@ -649,6 +666,8 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
         }
         (Kind::Image(_), Kind::Image(_)) => return Err("replaced pictures"),
         (Kind::Shape(_), Kind::Shape(_)) => return Err("sheet graphics"),
+        (Kind::ParameterSet(_), Kind::ParameterSet(_)) => return Err("moved or changed net classes and other net parameters (directives)"),
+        (Kind::Blanket(_), Kind::Blanket(_)) => return Err("blankets"),
         _ => return Err("objects that changed kind"),
     }
     match (was, now) {
@@ -964,7 +983,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     if !settings.is_empty() {
         report.warnings.push(format!("{file}: changes to the {} are not written back to the SchDoc yet: make them in Altium under Document Options", settings.join(", ")));
     }
-    report.warnings.extend(off_sheet_warning(file, sheet));
+    report.warnings.extend(sheet_warnings(file, sheet));
     let mut fonts = 0;
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),
