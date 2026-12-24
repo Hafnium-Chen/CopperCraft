@@ -209,11 +209,13 @@ pub struct Parts<'a> {
     index: &'a Index,
     /// The names of those a board part says it is by key.
     taken: HashSet<&'a str>,
+    /// The parts, by name, that the board only has copies of (`R1_2` when it has `R1_2_1`).
+    copied: HashSet<&'a str>,
 }
 
 impl<'a> Parts<'a> {
     /// `design` is [`channels::parts`] of the project, `index` its index.
-    pub fn new(design: &'a Design, index: &'a Index, board: Option<&Board>) -> Parts<'a> {
+    pub fn new(design: &'a Design, index: &'a Index, board: Option<&'a Board>) -> Parts<'a> {
         let mut by_name = HashMap::new();
         for (_, k) in design.project.sch_components() {
             by_name.entry(k.designator.as_str()).or_insert(k);
@@ -227,7 +229,12 @@ impl<'a> Parts<'a> {
             }
         }
         let taken = board.iter().flat_map(|b| &b.components).filter_map(|c| index.name_of(&c.part)).collect();
-        Parts { by_name, by_key, index, taken }
+        let on_board = || board.iter().flat_map(|b| &b.components).map(|c| c.designator.as_str());
+        let mut copied: HashSet<&str> = on_board().filter_map(panel::base_designator).collect();
+        // `R1_2` is on a panel as a copy of R1; beside R1 itself it is a part of that name.
+        let names: HashSet<&str> = if copied.is_empty() { HashSet::new() } else { on_board().collect() };
+        copied.retain(|d| panel::base_designator(d).is_some_and(|base| !names.contains(base)));
+        Parts { by_name, by_key, index, taken, copied }
     }
 
     /// The schematic part of board part `c`: the one it says it is, whatever that is called now,
@@ -239,7 +246,9 @@ impl<'a> Parts<'a> {
         // One that was a part now gone is not another that took its name.
         let free = |d: &str| c.part.is_empty() || !self.taken.contains(d);
         let get = |d: &str| self.by_name.get(d).copied().filter(|_| free(d));
-        get(&c.designator).or_else(|| get(panel::base_designator(&c.designator)?))
+        let base = || get(panel::base_designator(&c.designator)?);
+        // The part of its very name, unless that is on the panel as `R1_2_1` and this is R1's copy.
+        if self.copied.contains(c.designator.as_str()) { base().or_else(|| get(&c.designator)) } else { get(&c.designator).or_else(base) }
     }
 }
 
