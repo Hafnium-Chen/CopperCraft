@@ -30,6 +30,7 @@ pub(super) fn sheet(project: &Project, si: usize, file: &str, renamed: &BTreeMap
     }
     let bytes = sheet_doc(sheet, &project.images, file, renamed, links, report).map_err(|e| Error::Read { path: file.into(), msg: e.to_string() })?;
     report.warnings.extend(crate::writeback::sch::sheet_warnings(file, sheet));
+    report.warnings.extend(crate::writeback::sch::bar_warning(file, sheet.items.iter().map(|i| &**i)));
     let mut out = vec![(file.to_string(), bytes)];
     if let Some(text) = harness::definitions(project, sheet) {
         out.push((format!("{}.Harness", file.rsplit_once('.').map_or(file, |f| f.0)), text.into_bytes()));
@@ -156,7 +157,7 @@ fn font(from: &SchDoc, n: i64, to: &mut SchDoc) -> Result<i64, String> {
         let s = &d.objects()[0];
         (s.get_i64(&format!("SIZE{n}")), s.get_str(&format!("FONTNAME{n}")).unwrap_or_default(), FLAGS.map(|k| s.get_bool(&format!("{k}{n}")).unwrap_or(false)), s.get_i64(&format!("ROTATION{n}")).unwrap_or(0))
     };
-    let count = to.objects().first().and_then(|s| s.get_i64("FONTIDCOUNT")).ok_or("the sheet has no font table")?;
+    let count = to.objects().first().filter(|s| s.get("FONTIDCOUNT").is_some()).map(|s| s.count("FONTIDCOUNT")).ok_or("the sheet has no font table")?;
     let want = look(from, n);
     if let Some(j) = (1..=count).find(|&j| look(to, j) == want) {
         return Ok(j);

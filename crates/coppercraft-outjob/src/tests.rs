@@ -607,6 +607,36 @@ fn schematic_pdf_carries_component_and_net_hover_notes() {
 }
 
 #[test]
+fn hover_notes_on_a_repeated_sheet_name_the_net_of_every_channel() {
+    use serde_json::json;
+    let mut s = coppercraft_engine::session();
+    for (id, p) in [
+        ("sch.sheet.add", json!({"name": "Main"})),
+        ("sch.sheet.add", json!({"name": "Channel"})),
+        ("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})),
+        ("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["3000mil", "2000mil"], "designator": "R2"})),
+        ("sch.place.wire", json!({"sheet": 1, "points": [["2200mil", "2000mil"], ["2800mil", "2000mil"]]})),
+        ("sch.place.net_label", json!({"sheet": 1, "at": ["2500mil", "2000mil"], "text": "MID"})),
+        ("sch.place.power_port", json!({"sheet": 1, "at": ["3200mil", "2000mil"], "net": "GND"})),
+        ("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Ch, 1, 2)", "file": "Channel", "entries": []})),
+        // Automatic would join the labels of all channels, as the symbol has no entries.
+        ("sch.set_net_scope", json!({"scope": "Hierarchical"})),
+    ] {
+        s.run(id, p).unwrap();
+    }
+    let settings = SchematicPdfSettings { include_hover_notes: true, ..Default::default() };
+    let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&s.project, "2026-12-25", settings).unwrap());
+    let count = |t: &str| pdf.matches(t).count();
+    // The wire, the label and a pin of R1 and of R2, each with one note for both channels.
+    assert_eq!((count("/T (Nets MID.1, MID.2)"), count("/T (Net MID.")), (4, 0));
+    assert!(pdf.contains("MID.1: R1.1-2, R2.1-1") && pdf.contains("MID.2: R1.2-2, R2.2-1"));
+    // A net that all channels share is named once: the pin of R2 and the port.
+    assert_eq!(count("/T (Net GND)"), 2);
+    // Both are among the bookmarks.
+    assert!(pdf.contains("/Title (MID.1)") && pdf.contains("/Title (MID.2)"));
+}
+
+#[test]
 fn legacy_schematic_output_loads_with_hover_notes_disabled() {
     let source = r#"{
         "format": "ccoutjob 1", "name": "Legacy job",

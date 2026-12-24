@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 const LISTED: usize = 10;
 
 type Pin<'a> = (&'a str, &'a str);
+/// The drawn designator of each channel part.
+type Drawn = BTreeMap<String, String>;
 
 /// A pad of a board part, with the nets (by their places in the two lists of names) it is on.
 struct Pad<'a> {
@@ -46,7 +48,7 @@ pub(super) fn compare(s: &Session, p: &Project, b: &pcb::Board, parts: &Project,
     let (net_of, board_names) = board_nets(b, sch_name);
     let pins = choosefp::pin_numbers(parts);
     let mut pads = pads(b, &is, &pins, &net_of, &on_sheet);
-    forget_unconnected(&mut pads, &board_names);
+    forget_unconnected(&mut pads, &board_names, &netlist.drawn_names);
     let pairs = pair_nets(&pads, &board_names, &sheet_names);
     let mut off: HashMap<usize, Vec<&Pad>> = HashMap::new();
     for pad in pads.iter().filter(|x| x.board.and_then(|n| pairs[n]) != x.sheet || x.board.is_some() != x.sheet.is_some()) {
@@ -74,7 +76,7 @@ pub(super) fn compare(s: &Session, p: &Project, b: &pcb::Board, parts: &Project,
             wrong.push(json!(format!("{}: {name} is {} on the board but {} in the schematic", c.designator, show(&old), show(&new))));
         }
     }
-    Found { wrong, names: other_names(&pads, &pairs, &board_names, &sheet_names) }
+    Found { wrong, names: other_names(&pads, &pairs, (&board_names, &sheet_names), &netlist.drawn_names) }
 }
 
 /// The schematic part each board part is: the one it is linked to, else the one with its name if
@@ -143,13 +145,13 @@ fn pads<'a>(b: &'a pcb::Board, is: &[Option<&'a str>], pins: &'a HashMap<String,
 
 /// Altium gives a pin that is on nothing a net of its own (NetR1_2). It joins nothing, so a pad
 /// on it is on no net, like its pin.
-fn forget_unconnected(pads: &mut [Pad], board: &[String]) {
+fn forget_unconnected(pads: &mut [Pad], board: &[String], drawn: &Drawn) {
     let mut pins: Vec<BTreeSet<Pin>> = vec![BTreeSet::new(); board.len()];
     for x in pads.iter() {
         if let Some(n) = x.board { pins[n].insert(x.pin); }
     }
     for x in pads.iter_mut().filter(|x| x.sheet.is_none()) {
-        if x.board.is_some_and(|n| pins[n].len() == 1 && automatic(&board[n], &[x.pin])) { x.board = None }
+        if x.board.is_some_and(|n| pins[n].len() == 1 && automatic(&board[n], &[x.pin], drawn)) { x.board = None }
     }
 }
 
@@ -177,14 +179,14 @@ fn pair_nets(pads: &[Pad], board: &[String], sheet: &[&str]) -> Vec<Option<usize
 
 /// Whether `name` is the one a net without a label gets from one of its pins, by any name the
 /// part has in a channel: NetR1_2, NetR1.1_2, NetR1A_2.
-fn automatic(name: &str, pins: &[Pin]) -> bool {
+fn automatic(name: &str, pins: &[Pin], drawn: &Drawn) -> bool {
     let Some((d, pin)) = name.strip_prefix("Net").and_then(|n| n.rsplit_once('_')) else { return false };
-    pins.iter().any(|(part, number)| same(pin, number) && d.starts_with(channels::without_channel(part)))
+    pins.iter().any(|(part, number)| same(pin, number) && (d.starts_with(part) || drawn.get(*part).is_some_and(|x| d.starts_with(x.as_str()))))
 }
 
 /// The pairs of nets with two names, unless nobody typed either. Those whose name on the sheet is
 /// another net's on the board come first, each on its own line.
-fn other_names(pads: &[Pad], pairs: &[Option<usize>], board: &[String], sheet: &[&str]) -> Vec<Value> {
+fn other_names(pads: &[Pad], pairs: &[Option<usize>], (board, sheet): (&[String], &[&str]), drawn: &Drawn) -> Vec<Value> {
     let mut pins: BTreeMap<usize, Vec<Pin>> = BTreeMap::new();
     for x in pads.iter().filter(|x| x.sheet.is_some()) {
         if let Some(h) = x.board.filter(|h| pairs[*h] == x.sheet) { pins.entry(h).or_default().push(x.pin) }
@@ -193,7 +195,7 @@ fn other_names(pads: &[Pad], pairs: &[Option<usize>], board: &[String], sheet: &
     for (h, pins) in &pins {
         let Some(w) = pairs[*h] else { continue };
         let (old, new) = (board[*h].as_str(), sheet[w]);
-        if same(old, new) || automatic(old, pins) && automatic(new, pins) { continue }
+        if same(old, new) || automatic(old, pins, drawn) && automatic(new, pins, drawn) { continue }
         if board.iter().enumerate().any(|(n, name)| n != *h && same(name, new)) {
             crossed.push(json!(format!("{old} on the board is called {new} in the schematic, and the board has another net called {new}: rules and net classes go by name, so those for {new} now apply to the wrong copper")));
         } else {

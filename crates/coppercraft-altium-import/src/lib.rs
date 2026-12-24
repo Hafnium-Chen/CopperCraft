@@ -38,6 +38,8 @@ pub enum Error {
     Empty(String),
     #[error("sheet {0} was imported by an older CopperCraft, and writing it back would lose pictures and dates from the Altium file; import it again first (nothing was written)")]
     Reimport(String),
+    #[error("{0} was imported by an older CopperCraft, and the Altium project has more than one document called {1}, so which one it came from is not known; import the project again first (nothing was written)")]
+    ReimportNames(String, String),
     #[error("board {0} was imported by an older CopperCraft, and writing it back could move bottom-side courtyards between Mechanical 15 and 16 in the Altium file; import it again first (nothing was written)")]
     ReimportBoard(String),
     #[error("board {0} was imported by an older CopperCraft, which read its slotted holes that run across their pads a quarter turn out, and writing it back would turn those pads in the Altium file; import it again first (nothing was written)")]
@@ -65,6 +67,67 @@ pub(crate) fn origin(file: &str, stream: &str, index: usize) -> Option<Origin> {
 
 pub(crate) fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The file name in `file`, which may have folders before it ([`document_names`]).
+pub(crate) fn base_name(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
+}
+
+/// What each of `docs` is called in the project: its file name, or for a second one of the same
+/// name its path from `dir`, so each keeps to its own file. One in `dir` itself has no other name,
+/// so it is never the second.
+pub(crate) fn document_names(dir: &Path, docs: &[PathBuf]) -> Vec<String> {
+    let beside = |d: &Path| d.parent() == Some(dir);
+    let mut taken: std::collections::BTreeSet<String> = docs.iter().filter(|d| beside(d)).map(|d| file_name(d).to_lowercase()).collect();
+    docs.iter()
+        .map(|d| {
+            let name = file_name(d);
+            if beside(d) || taken.insert(name.to_lowercase()) { name } else { d.strip_prefix(dir).unwrap_or(d).to_string_lossy().replace('\\', "/") }
+        })
+        .collect()
+}
+
+/// Why a sheet imported as revision `was` cannot be compared with `fresh`, an import of the same
+/// files made now, or None when it was read the same. Each revision has its own condition: what
+/// it reads differently in this project from the one before it.
+pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
+    read_otherwise(was, sch::IMPORT_REV, |rev| match rev {
+        sch::NAMES_REV => shared_name(fresh),
+        _ => Some(OTHERWISE.into()),
+    })
+}
+
+/// [`sheet_read_otherwise`] for a board.
+pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
+    read_otherwise(was, pcb::BOARD_REV, |rev| match rev {
+        pcb::NAMES_REV => shared_name(fresh),
+        pcb::PART_NAMES_REV => channel_part(fresh),
+        _ => Some(OTHERWISE.into()),
+    })
+}
+
+const OTHERWISE: &str = "this design was imported by another version of CopperCraft, which read the files differently";
+
+/// The first of the revisions after `was` that changed something, by `change`.
+fn read_otherwise(was: u32, newest: u32, change: impl Fn(u32) -> Option<String>) -> Option<String> {
+    if was > newest { Some(OTHERWISE.into()) } else { (was + 1..=newest).find_map(change) }
+}
+
+/// Documents of one name were not told apart before `NAMES_REV`.
+fn shared_name(fresh: &Project) -> Option<String> {
+    let mut files = fresh.sheets.iter().map(|s| &s.file).chain(fresh.boards.iter().map(|b| &b.file));
+    let name = base_name(files.find(|f| f.contains('/'))?);
+    Some(format!("this design was imported by an older CopperCraft, and the Altium project has more than one document called {name}, so which one a sheet or board here came from is not known; import it again"))
+}
+
+/// A part had its name on the sheet before `PART_NAMES_REV`, which on a repeated sheet is not the
+/// board's name for it.
+fn channel_part(fresh: &Project) -> Option<String> {
+    let drawn: std::collections::HashMap<Id, &str> = fresh.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let coppercraft_model::sch::Kind::Component(c) = &i.kind { Some((i.id, c.designator.as_str())) } else { None }).collect();
+    let on_sheet = |key: &str| drawn.get(&Id(key.rsplit('/').next()?.parse().ok()?)).copied();
+    let (board, sheet) = fresh.boards.iter().flat_map(|b| b.components.iter()).find_map(|c| on_sheet(&c.part).filter(|n| *n != c.designator).map(|n| (&c.designator, n)))?;
+    Some(format!("this design was imported by an older CopperCraft, which gave parts of repeated sheets their name on the sheet ({sheet}) and not the board's ({board}); import it again"))
 }
 
 fn ext(p: &Path) -> String {
@@ -136,8 +199,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let mut spent = [std::time::Duration::ZERO; 4];
     let mut special = vec![];
     let mut symbols = std::collections::HashMap::new();
-    for d in docs {
-        let name = file_name(&d);
+    let names = document_names(path.parent().unwrap_or(Path::new("")), &docs);
+    for (d, name) in docs.into_iter().zip(names) {
         let read_err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
         let t = std::time::Instant::now();
         if ext(&d) == "schdoc" {
@@ -175,6 +238,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&part_of_it.sheets, b)).collect();
     // Each board part says which schematic part it is, as Update PCB would have it.
     out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b));
+    out.warnings.extend(other_channel_names(&design, &out.project.boards));
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {
@@ -186,6 +250,19 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         eprintln!("COPPERCRAFT_TIMING: import SchDoc read {:.0} ms, map {:.0} ms; PcbDoc read {:.0} ms, map {:.0} ms", ms(spent[0]), ms(spent[1]), ms(spent[2]), ms(spent[3]));
     }
     Ok(out)
+}
+
+/// A warning naming the parts of repeated sheets that the board calls something else than the
+/// design does, which Update PCB would rename.
+fn other_channel_names(design: &coppercraft_connect::channels::Design, boards: &[Shared<Board>]) -> Option<String> {
+    use coppercraft_connect::channel_names::{DEFAULT_FORMAT, FORMAT_PARAM};
+    let index = coppercraft_connect::variants::Index::new(design);
+    let mut other: Vec<(&str, &str)> = boards.iter().flat_map(|b| &b.components).filter_map(|c| Some((c.designator.as_str(), index.name_of(&c.part)?))).filter(|(board, name)| board != name && design.drawn.contains_key(*name)).collect();
+    other.sort_by_cached_key(|x| coppercraft_model::designator_key(x.0));
+    let list = other.iter().take(10).map(|(board, name)| format!("{board} is {name}")).collect::<Vec<_>>().join(", ");
+    let more = if other.len() > 10 { format!(" and {} more", other.len() - 10) } else { String::new() };
+    let format = coppercraft_model::param(&design.project.params, FORMAT_PARAM).unwrap_or(DEFAULT_FORMAT);
+    (!other.is_empty()).then(|| format!("parts of repeated sheets have other names on the board than CopperCraft gives them ({list}{more}), so Update PCB will rename them: see `renamed` in its result. The project names them with {format}; formats without a room name, such as $Component$ChannelAlpha or $Component_$ChannelIndex, are followed for a sheet repeated on one level"))
 }
 
 /// A PcbDoc holds only a part's comment and description: its other parameters are on the
@@ -335,6 +412,30 @@ mod channel_params_tests {
         }
         coppercraft_connect::channels::key_board(&coppercraft_connect::channels::parts(&project), &mut board);
         assert_eq!(board.components.iter().map(|c| c.part.as_str()).collect::<Vec<_>>(), ["11", "12", "", ""]);
+    }
+
+    /// Altium puts the channel's number before the id of a Repeat symbol.
+    #[test]
+    fn channels_of_a_repeat_go_by_the_number_in_the_path() {
+        use coppercraft_model::sch::SheetSymbol;
+        let repeat = Item { id: Id(1), origin: None, kind: Kind::SheetSymbol(SheetSymbol { name: "Repeat(CH,1,2)".into(), file: "C.SchDoc".into(), ..Default::default() }), style: Default::default() };
+        let mut p = coppercraft_model::Project::new("P");
+        p.params.push(Param { name: "ChannelDesignatorFormatString".into(), value: "$Component$ChannelAlpha".into() });
+        p.sheets.push(Sheet { file: "T.SchDoc".into(), items: vec![repeat.into()], ..Default::default() }.into());
+        p.sheets.push(Sheet { file: "C.SchDoc".into(), items: vec![Item { id: Id(4), ..sheet_part("R1", "AAAAAAAA", "x") }.into()], ..Default::default() }.into());
+        let mut board = Board::default();
+        for (d, u) in [("R1B", "\\2ONE\\AAAAAAAA"), ("R1A", "\\1ONE\\AAAAAAAA")] {
+            board.components.push(board_part(d, u).into());
+        }
+        let design = coppercraft_connect::channels::parts(&p);
+        let symbols = [(Id(1), "ONE".to_string())].into();
+        coppercraft_connect::channels::key_board_by_path(&p, &symbols, &design, &mut board);
+        assert_eq!(board.components.iter().map(|c| c.part.as_str()).collect::<Vec<_>>(), ["1:2/4", "1:1/4"]);
+        assert_eq!(other_channel_names(&design, &[board.clone().into()]), None);
+        // Names the format does not give are said.
+        board.components[0].designator = "R1_X".into();
+        let said = other_channel_names(&design, &[board.into()]).unwrap();
+        assert!(said.contains("R1_X is R1B") && !said.contains("R1A is"), "{said}");
     }
 
     /// The whole path of Altium ids tells the channels of a repeated sheet apart, whatever the

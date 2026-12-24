@@ -22,13 +22,7 @@ pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
     if let Some(to) = files.iter().map(|(rel, _)| dir.join(rel)).find(|to| to.symlink_metadata().is_ok()) {
         return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() });
     }
-    for (rel, bytes) in files {
-        let to = dir.join(&rel);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(super::io(parent))?;
-        }
-        std::fs::write(&to, bytes).map_err(super::io(&to))?;
-    }
+    super::put_files(&files, dir)?;
     Ok(report)
 }
 
@@ -73,7 +67,8 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     }
     let scope = crate::prj::scope_line(coppercraft_connect::net_scope(project));
     let naming: String = coppercraft_connect::NAMING_PARAMS.iter().map(|n| crate::prj::naming_line(project, n) + "\r\n").collect();
-    let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\n{naming}ChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
+    let format = coppercraft_model::param(&project.params, coppercraft_connect::channel_names::FORMAT_PARAM).map(|f| format!("{}={f}\r\n", coppercraft_connect::channel_names::FORMAT_PARAM)).unwrap_or_default();
+    let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\n{naming}{format}ChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
     for (k, f) in sheet_files.iter().chain(&board_files).chain(&harness_files).enumerate() {
         text.push_str(&crate::prj::document(k + 1, f));
     }
@@ -474,6 +469,12 @@ fn classes(b: &Board, doc: &mut PcbDoc, file: &str) {
     for c in &b.pair_classes {
         doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::PAIR, false, &c.pairs));
     }
+    for c in &b.pad_classes {
+        doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::PAD, false, &c.pads));
+    }
+    for c in &b.polygon_classes {
+        doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::POLYGON, false, &c.polygons));
+    }
 }
 
 /// The solder mask rule to add, after all others, where a pad or open via has no expansion of its
@@ -500,12 +501,12 @@ fn mask_rule(b: &Board) -> Option<Rule> {
 fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
     let mut all = b.rules.clone();
+    let mut unwritten: Vec<(String, String)> = all.iter().filter_map(|r| Some((r.name().into(), super::setup::stale_sizes(r, b)?))).collect();
     if let Some(r) = mask_rule(b) {
         report.warnings.push(format!("{file}: no rule of the board gives some pads or open vias their solder mask expansion, so the rule {} was added with the {} mm our Gerbers use", r.name(), to_mm(MASK_GROWTH)));
         all.push(r);
     }
     crate::impedance::to_altium(&mut all, &b.impedance);
-    let mut unwritten = Vec::new();
     for (i, r) in all.iter().enumerate() {
         let Some(code) = r.kind().rules6_code() else {
             skipped.insert(r.kind().name().to_string());
@@ -1334,16 +1335,16 @@ mod tests {
         let n = doc.objects().len();
         let kids: Vec<Vec<usize>> = (0..n).map(|i| doc.children(i).collect()).collect();
         let at = (0..n).find(|&i| doc.objects()[i].kind() == Some(coppercraft_altium::sch::RecordType::Component)).unwrap();
-        let was = Kind::Component(part());
+        let was = part();
         // Moved, attributes as imported: written.
         let mut moved = part();
         moved.placement = Placement { at: moved.placement.at + pt(2_540_000, 0), ..moved.placement };
-        super::super::sch::write_item(&mut doc, &kids, at, &was, &Kind::Component(moved)).unwrap();
+        assert_eq!(super::super::sch::component(&mut doc, &kids, at, &was, &moved), (vec![], true));
         // Lock changed by the user: refused, naming what could not be written.
         let mut locked = part();
         locked.attrs.locked = true;
-        let e = super::super::sch::write_item(&mut doc, &kids, at, &was, &Kind::Component(locked)).unwrap_err();
-        assert!(e.contains("lock"), "{e}");
+        let (left, there) = super::super::sch::component(&mut doc, &kids, at, &was, &locked);
+        assert!(there && left.len() == 1 && left[0].contains("lock"), "{left:?}");
     }
 
     #[test]

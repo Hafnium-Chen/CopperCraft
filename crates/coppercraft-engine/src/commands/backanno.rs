@@ -6,6 +6,7 @@ use super::eco::{Change, Gate, Kind};
 use super::{board_mut, edit_sch_parts};
 use super::design::pin_ref;
 use crate::{Command, Error, Result, Session, params};
+use coppercraft_connect::channel_names::{is_channel_name, without_channel};
 use coppercraft_model::{pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -154,9 +155,14 @@ pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)
         if let Some(k) = found {
             let from = free.remove(k).designator.clone();
             let left_over = coppercraft_connect::channels::linked_item(&c.unique_id).is_some() && !channels.contains_key(&from);
-            let to = if left_over { super::channels::without_channel(&c.designator) } else { &c.designator };
+            let to = match &c.designator {
+                d if left_over && is_channel_name(&s.project, &from, d) => &from,
+                d if left_over => without_channel(&s.project, d),
+                d => d,
+            };
             if to != from {
-                renames.push((from, to.to_string()));
+                let to = to.to_string();
+                renames.push((from, to));
             }
         }
     }

@@ -6,7 +6,7 @@ use coppercraft_geom::{Coord, Point, Polygon, pt};
 use coppercraft_model::expansion::Expansions;
 use coppercraft_model::outline::oriented_box;
 use coppercraft_model::pcb::*;
-use coppercraft_shapes::{Copper, Corners, Drill, Place, Removed, Shape, corner_radius, covers, font, octagon, rounded_rect, slot_length, span_name};
+use coppercraft_shapes::{Copper, Corners, Drill, Place, Removed, Shape, corner_radius, font, octagon, rounded_rect, slot_length, span_name};
 
 pub struct Collected {
     /// Copper primitives with their X2 attributes (aperture function, net, pad, component).
@@ -389,7 +389,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// The current via or pad has no shape on this inner layer. An internal plane has no pads at
+    /// The current via has no shape on this inner layer. An internal plane has no pads at
     /// all: its fill reaches the hole or keeps clear of it.
     fn unused(&self, pos: usize) -> bool {
         self.copper.side(pos).is_none() && self.bare.contains(&self.copper.0[pos]) || matches!(self.copper.0[pos], Layer::Plane(_))
@@ -405,8 +405,6 @@ impl Ctx<'_> {
             }
             return;
         }
-        // A non-plated hole with no pad bigger than the hole has no copper, only a mask opening.
-        let bare = pad.hole.as_ref().filter(|h| !h.plated && covers(h, pad.size));
         let func = match (&pad.hole, &self.comp) {
             // A panel's fiducial (a free pad called Fiducial).
             (None, None) if pad.name == "Fiducial" => "FiducialPad,Global",
@@ -417,12 +415,13 @@ impl Ctx<'_> {
         };
         let attr = self.attr(func, Some(&pad.name));
         for on in self.copper.pad(pad, xf).filter(|on| on.here) {
-            if bare.is_none() && !self.unused(on.at) {
+            let copper = self.copper.has_pad(pad, &on, self.bare);
+            if copper {
                 self.out.copper[on.at].extend(pad_prims(at, angle, on.shape, on.size, 0).into_iter().map(|q| (q, attr.clone())));
             }
             if let Some(side) = self.copper.side(on.at) {
-                // The opening of a bare slot covers the whole slot.
-                let open = bare.map_or(on.size, |h| pt(on.size.x.max(slot_length(h)), on.size.y.max(h.diameter)));
+                // A hole with no pad has only a mask opening, and a bare slot's covers the whole slot.
+                let open = pad.hole.as_ref().filter(|_| !copper).map_or(on.size, |h| pt(on.size.x.max(slot_length(h)), on.size.y.max(h.diameter)));
                 if !self.tented.on(side, xf.mirror()) {
                     self.out.mask[side].extend(pad_prims(at, angle, on.shape, open, self.mask_exp));
                 }

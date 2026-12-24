@@ -1,5 +1,6 @@
 //! PrjPcb: an INI file listing the documents, variants and project parameters.
 
+use coppercraft_connect::channel_names::{DEFAULT_FORMAT, FORMAT_PARAM};
 use coppercraft_connect::{NAMING_PARAMS, NetScope, SCOPE_PARAM, naming_option, net_scope};
 use coppercraft_model::{Param, PartRef, Project, StoredVariant};
 use std::collections::BTreeMap;
@@ -93,7 +94,7 @@ impl Prj {
         }
         if let Some((_, kv)) = self.sections.iter().find(|(n, _)| n == "Parameters") {
             let n: usize = get(kv, "ParameterCount").and_then(|v| v.parse().ok()).unwrap_or(0);
-            for i in 0..=n {
+            for i in 0..=n.min(kv.len()) {
                 if let (Some(name), Some(value)) = (get(kv, &format!("Name{i}")), get(kv, &format!("Value{i}"))) {
                     p.params.push(Param { name: name.into(), value: value.into() });
                 }
@@ -107,6 +108,10 @@ impl Prj {
         for name in NAMING_PARAMS.into_iter().filter(|n| self.design(n).is_some_and(|v| v == "1")) {
             p.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
             p.params.insert(0, Param { name: name.into(), value: "1".into() });
+        }
+        if let Some(format) = self.design(FORMAT_PARAM).map(str::trim).filter(|f| !f.is_empty() && *f != DEFAULT_FORMAT) {
+            p.params.retain(|q| !q.name.eq_ignore_ascii_case(FORMAT_PARAM));
+            p.params.insert(0, Param { name: FORMAT_PARAM.into(), value: format.into() });
         }
         for kv in self.sections("ProjectVariant") {
             let mut v = StoredVariant { name: get(kv, "Description").unwrap_or_default().to_string(), ..Default::default() };
@@ -169,13 +174,15 @@ pub fn with_scope(file: &[u8], scope: NetScope) -> Vec<u8> {
     set_design(file, &scope_line(scope))
 }
 
-/// The project file with its net naming options set to `project`'s, each only when it reads as the
-/// other way now.
+/// The project file with its net naming options and the format of its channel names set to
+/// `project`'s, each only when it reads as another now.
 pub fn with_naming(file: &[u8], project: &Project) -> Vec<u8> {
     let mut was = Project::new("");
     Prj::parse(&String::from_utf8_lossy(file)).apply(&mut was);
     let changed = NAMING_PARAMS.into_iter().filter(|n| naming_option(&was.params, n) != naming_option(&project.params, n));
-    changed.fold(file.to_vec(), |file, name| set_design(&file, &naming_line(project, name)))
+    let file = changed.fold(file.to_vec(), |file, name| set_design(&file, &naming_line(project, name)));
+    let format = |p: &Project| coppercraft_model::param(&p.params, FORMAT_PARAM).unwrap_or(DEFAULT_FORMAT).trim().to_string();
+    if format(&was) == format(project) { file } else { set_design(&file, &format!("{FORMAT_PARAM}={}", format(project))) }
 }
 
 /// The `[Design]` line for the naming option `name`.
@@ -279,6 +286,32 @@ fn get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_format_of_channel_names_is_read_and_written_back() {
+        let read = |f: &[u8]| {
+            let mut p = Project::new("P");
+            Prj::parse(&String::from_utf8_lossy(f)).apply(&mut p);
+            p
+        };
+        let format = |p: &Project| coppercraft_model::param(&p.params, FORMAT_PARAM).map(str::to_string);
+        let alpha = b"[Design]\r\nChannelDesignatorFormatString=$Component$ChannelAlpha\r\nX=1\r\n";
+        let usual = b"[Design]\r\nChannelDesignatorFormatString=$Component_$RoomName\r\nX=1\r\n";
+        assert_eq!((format(&read(alpha)).as_deref(), format(&read(usual)), format(&read(b"[Design]\r\n"))), (Some("$Component$ChannelAlpha"), None, None));
+        assert_eq!(with_naming(alpha, &read(alpha)), alpha);
+        assert_eq!(with_naming(usual, &read(usual)), usual);
+        assert_eq!(with_naming(usual, &read(alpha)), alpha);
+        assert_eq!(with_naming(alpha, &read(usual)), usual);
+    }
+
+    #[test]
+    fn a_parameter_count_is_not_trusted() {
+        let mut p = Project::new("x");
+        let start = std::time::Instant::now();
+        Prj::parse("[Parameters]\r\nParameterCount=30000000\r\nName0=Rev\r\nValue0=B\r\nName1=By\r\nValue1=Me\r\n").apply(&mut p);
+        assert_eq!(p.params.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), ["Rev", "By"]);
+        assert!(start.elapsed().as_secs() < 2, "looked for parameters that are not there");
+    }
 
     /// Altium's five scopes are read, and only the scope's line changes when one is written.
     #[test]

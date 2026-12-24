@@ -66,7 +66,7 @@ impl<const P: usize> PropRec<P> {
             push_pair(&mut body, k, &bytes);
             let utf = format!("%UTF8%{k}");
             if !fits && !pairs.iter().any(|p| p.0.as_ref() == utf) {
-                push_pair(&mut body, &utf, v.as_bytes());
+                push_pair(&mut body, &utf, &value_bytes(&utf, v).0);
             }
         }
         body.push(0);
@@ -168,7 +168,7 @@ impl<const P: usize> PropRec<P> {
         self.put(key, &bytes);
         let utf = format!("%UTF8%{key}");
         if !fits || self.contains(&utf) {
-            self.put(&utf, value.as_bytes());
+            self.put(&utf, &value_bytes(&utf, value).0);
         }
     }
 
@@ -224,8 +224,10 @@ fn push_pair(out: &mut Vec<u8>, key: &str, value: &[u8]) {
     out.extend_from_slice(value);
 }
 
-/// The bytes of `value` under `key`, and whether they hold every letter of it.
+/// The bytes of `value` under `key`, and whether they hold every letter of it. A `|` would end the
+/// value there and start another, so it is written as `?`.
 fn value_bytes(key: &str, value: &str) -> (Vec<u8>, bool) {
+    let value = &value.replace('|', "?");
     if key.starts_with("%UTF8%") { (value.as_bytes().to_vec(), true) } else { encode_cp1252(value) }
 }
 

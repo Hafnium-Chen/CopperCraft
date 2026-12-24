@@ -91,19 +91,24 @@ impl State {
 }
 
 impl Shell {
-    /// After opening `path` (None: a new project), offer its autosave if one is newer than its files.
+    /// After opening `path` (None: a new project), offer its autosave if it has work the files lack.
     pub(super) fn offer_recovery(&mut self, path: Option<&Path>) {
         if automated() {
             return;
         }
-        self.rec.offer = autosave::pending(&self.session, path).map(|p| (path.map(Path::to_path_buf), p));
+        let found = path.map_or_else(|| autosave::pending(&self.session, None), |p| autosave::on_open(&self.session, p));
+        // It was this window's own while the project was read.
+        if let (Some(path), Some(p)) = (path, &found) {
+            autosave::wait_for(&mut self.session, path, p);
+        }
+        self.rec.offer = found.map(|p| (path.map(Path::to_path_buf), p));
     }
 
     /// The project at `path` was read (`ok`) or could not be: a Reload gives up the autosave only
     /// when it was.
     pub(super) fn reloaded(&mut self, path: &Path, ok: bool) {
         if self.rec.reloading.take().is_some_and(|p| ok && p == path) {
-            autosave::discard(path);
+            autosave::discard(&self.session, path);
         }
     }
 
@@ -349,8 +354,7 @@ impl Shell {
             ask(ctx, "Save changes?", &text, &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
         } else if let Some((path, p)) = &self.rec.offer {
             let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "A project that was never saved".into());
-            let text = format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly{}. Recover it, or discard it and keep the files as they are?", ago(p.saved_at), with_parts(&p.parts));
-            ask(ctx, "Recover unsaved work?", &text, &[("Recover", Choice::Recover), ("Discard", Choice::Discard)])
+            ask(ctx, "Recover unsaved work?", &offer_text(&name, p), &[("Recover", Choice::Recover), ("Discard", Choice::Discard)])
         } else {
             None
         };
@@ -358,7 +362,9 @@ impl Shell {
             Some(Choice::Recover) | Some(Choice::Discard) => {
                 let Some((path, _)) = self.rec.offer.take() else { return };
                 let discard = matches!(choice, Some(Choice::Discard));
-                self.engine("project.recover", json!({"path": path, "discard": discard}));
+                let done = self.engine("project.recover", json!({"path": path, "discard": discard}));
+                // An older one, from before that, is asked about next.
+                self.rec.offer = done.and_then(|d| serde_json::from_value(d["recovery"].clone()).ok()).map(|p| (path, p));
             }
             Some(Choice::Save) => {
                 self.guard_save(ctx);
@@ -461,6 +467,12 @@ fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str, Choice)])
         picked = picked.or_else(|| buttons.iter().position(|b| matches!(b.1, Choice::Cancel)));
     }
     picked.map(|i| buttons[i].1)
+}
+
+/// The question about an autosave of the project called `name`.
+fn offer_text(name: &str, p: &autosave::Pending) -> String {
+    let older = if p.older_than_files { " It is older than the saved files: recovering it replaces the newer work in them at the next save." } else { "" };
+    format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly{}.{older} Recover it, or discard it and keep the files as they are?", ago(p.saved_at), with_parts(&p.parts))
 }
 
 /// The symbols and footprints an autosave holds, for the question about it.
@@ -580,6 +592,65 @@ mod tests {
         s.rec.reloading = Some(file.clone());
         s.job_cancel();
         assert!(s.rec.reloading.is_none(), "a cancelled Reload is over");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two autosaves, one made while the other waited, are asked about one after the other.
+    #[test]
+    fn an_older_autosave_is_asked_about_next() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-two-autosaves-{}", std::process::id()));
+        let file = dir.join("Work.ccprj");
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine("project.save", serde_json::json!({"path": file})).unwrap();
+        for left in [2, 1] {
+            // Work here is lost in a crash, and the project is opened again.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.session.dirty = true;
+            coppercraft_engine::autosave::write(&s.session).unwrap();
+            s.session.dirty = false;
+            s.open_reporting(&file);
+            assert!(s.rec.offer.is_some(), "{left}");
+        }
+        for more in [true, false] {
+            fake::pass(&ctx, vec![], |ui| s.recovery(ui.ctx()));
+            let text = fake::pass(&ctx, vec![], |ui| s.recovery(ui.ctx())).0;
+            let at = text.iter().find(|t| t.0 == "Discard").expect("the button").1.center();
+            for events in fake::click(at) {
+                fake::pass(&ctx, events, |ui| s.recovery(ui.ctx()));
+            }
+            assert_eq!(s.rec.offer.is_some(), more);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1036: work from before the files were last saved is offered, and the question says so.
+    #[test]
+    fn work_older_than_the_files_is_offered_as_such() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-older-autosave-{}", std::process::id()));
+        let file = dir.join("Work.ccprj");
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine("project.save", serde_json::json!({"path": file})).unwrap();
+        s.engine("sch.sheet.add", serde_json::json!({"name": "Lost"})).unwrap();
+        coppercraft_engine::autosave::write(&s.session).unwrap();
+        s.session.dirty = false;
+        let mut asked = || {
+            s.open_reporting(&file);
+            fake::pass(&ctx, vec![], |ui| s.recovery(ui.ctx()));
+            let text = fake::pass(&ctx, vec![], |ui| s.recovery(ui.ctx())).0;
+            text.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        let text = asked();
+        assert!(text.contains("never saved") && !text.contains("older than the saved files"), "{text}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&file, std::fs::read(&file).unwrap()).unwrap();
+        let text = asked();
+        assert!(text.contains("older than the saved files"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

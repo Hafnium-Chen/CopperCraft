@@ -10,6 +10,7 @@ pub use coppercraft_engine_core::*;
 
 use coppercraft_model::Project;
 
+pub mod altium_exports;
 pub mod altium_merge;
 mod altium_rest;
 mod altium_twins;

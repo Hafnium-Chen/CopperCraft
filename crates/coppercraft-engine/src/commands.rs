@@ -331,7 +331,7 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the project's files is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved after that work, by another window or git, and may have newer work. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -339,8 +339,9 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let a: A = params("project.open", v)?;
         let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         let unmatched = coppercraft_connect::variants::load(&mut p);
-        let recovery = crate::autosave::pending(s, Some(&a.path));
+        let recovery = crate::autosave::on_open(s, &a.path);
         let closed = close_parts(s);
+        crate::autosave::let_go(s);
         s.replace(p, Some(a.path.clone()));
         if let (Some(link), Some(store)) = (&s.project.altium, &s.altium_originals) {
             link.used(store);
@@ -398,6 +399,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let mut out = json!({"path": path, "new_repository": repo, "warnings": save_as::not_saved(s, &path)});
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
+            out["next"] = json!(crate::autosave::get_back(s));
         }
         Ok(out)
     });

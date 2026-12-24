@@ -221,6 +221,8 @@ enum BoardLine {
     ComponentClass(pcb::ComponentClass),
     Pair(pcb::DiffPair),
     PairClass(pcb::PairClass),
+    PadClass(pcb::PadClass),
+    PolygonClass(pcb::PolygonClass),
     Options(pcb::BoardOptions),
     Rule(pcb::Rule),
     Component(pcb::Component),
@@ -310,6 +312,12 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     }
     for c in &board.pair_classes {
         doc.line("pair_class", c)?;
+    }
+    for c in &board.pad_classes {
+        doc.line("pad_class", c)?;
+    }
+    for c in &board.polygon_classes {
+        doc.line("polygon_class", c)?;
     }
     if let Some(o) = &board.options {
         doc.line("options", o)?;
@@ -620,6 +628,8 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::ComponentClass(v) => b.component_classes.push(v),
             BoardLine::Pair(v) => b.pairs.push(v),
             BoardLine::PairClass(v) => b.pair_classes.push(v),
+            BoardLine::PadClass(v) => b.pad_classes.push(v),
+            BoardLine::PolygonClass(v) => b.polygon_classes.push(v),
             BoardLine::Options(v) => b.options = Some(v),
             BoardLine::Rule(v) => b.rules.push(v),
             BoardLine::Component(v) => b.components.push(v.into()),
@@ -855,7 +865,7 @@ fn target(project: &Project, path: &Path) -> Result<Target, Error> {
 
 /// Write `bytes` to `path` through a temporary file and a rename. Unchanged files are left
 /// alone, so their modification times stay put.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(());
     }

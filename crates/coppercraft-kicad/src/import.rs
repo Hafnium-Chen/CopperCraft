@@ -198,6 +198,10 @@ fn symbol_pin(n: &Node) -> Pin {
     }
 }
 
+/// The most units a symbol may have. Units that are missing are made too, so one absurd number
+/// would fill the memory.
+const MAX_UNITS: u32 = 1000;
+
 /// `Name_unit_style` of a sub-symbol.
 fn unit_style(name: &str) -> Option<(u32, u32)> {
     let mut it = name.rsplitn(3, '_');
@@ -289,6 +293,9 @@ fn convert_symbol(name: &str, defs: &HashMap<&str, Def>, lib: &str) -> Result<(I
     }
     let common = units.remove(&0).unwrap_or_default();
     let n_units = units.keys().max().copied().unwrap_or(1);
+    if n_units > MAX_UNITS {
+        return Err(format!("it has a unit {n_units}, and a symbol may have {MAX_UNITS}: correct the unit's number in KiCad's symbol editor"));
+    }
     let mut built: Vec<Symbol> = vec![];
     for u in 1..=n_units {
         let mut s = common.clone();
