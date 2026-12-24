@@ -33,7 +33,12 @@ fn time(what: &str, ctx: &egui::Context, s: &mut Shell, selection: Vec<Sel>) {
     let first = draw(ctx, s);
     let mut idle: Vec<f64> = (0..21).map(|_| draw(ctx, s)).collect();
     idle.sort_by(f64::total_cmp);
-    println!("properties: {what}: first {first:.2} ms, idle {:.3} ms", idle[10]);
+    // Without the drawing: the rows of the selection, read from the design.
+    s.pn.props = None;
+    let start = Instant::now();
+    s.prop("");
+    let read = start.elapsed().as_secs_f64() * 1e3;
+    println!("properties: {what}: first {first:.2} ms ({read:.2} to read the selection), idle {:.3} ms", idle[10]);
 }
 
 /// 30,000 tracks and 10,000 vias, more than AFC v3 has.
