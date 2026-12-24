@@ -545,6 +545,32 @@ mod tests {
         assert!(s.project.sheets[0].items.iter().any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R4" && c.params.iter().any(|p| p.value == "ABC"))));
     }
 
+    /// Turned by any angle, a new part's pads and lines come back a nanometre or two off, also
+    /// where they are at 0 in the part.
+    #[test]
+    fn a_new_part_at_any_angle_is_not_doubled() {
+        let b = Bench::new("angles");
+        let mut s = b.open();
+        for k in 0..24 {
+            let (part, angle, bottom) = (["CAP-0805", "HDR-1x02-2.54", "RES-0603"][k % 3], 37.3 + 15.1 * k as f64, k % 2 == 1);
+            let angle = (angle % 360.0 * 10.0).round() / 10.0;
+            s.run("pcb.place.footprint", json!({"board": 0, "part": part, "at": [format!("{}.123456mm", 5 + 2 * k), "35.000001mm"], "designator": format!("N{k}"), "rotation": angle, "bottom": bottom})).unwrap();
+            let c = s.project.boards[0].components.last().unwrap();
+            assert_eq!((c.placement.rotation, c.placement.mirror), (angle, bottom));
+        }
+        let was = s.project.boards[0].components.len();
+        let out = b.root.join("out");
+        s.run("export.altium", json!({"dir": out})).unwrap();
+        for f in std::fs::read_dir(&out).unwrap().flatten() {
+            std::fs::copy(f.path(), b.prj.with_file_name(f.file_name())).unwrap();
+        }
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], &r["both"]), (&json!(true), &json!([])), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((s.project.boards[0].components.len(), at(&s, "R2")), (was, (25, 10)));
+    }
+
     /// A new part of one name on both sides is one object when it is the same part, and is refused
     /// by name when it is not.
     #[test]

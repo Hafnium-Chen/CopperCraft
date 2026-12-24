@@ -104,12 +104,17 @@ pub fn find(ours: &Project, base: &Project, theirs: &Project, ids: &mut HashMap<
 }
 
 /// The same but for what a trip through Altium's files changes: lengths move by a nanometre or two,
-/// and text in the plain stroke font comes back in it with Altium's spacing.
+/// also a coordinate at 0 when its part is turned, where any other small number is a count or a
+/// flag; and text in the plain stroke font comes back in it with Altium's spacing.
 fn near(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => x.keys().chain(y.keys()).all(|k| {
             let (v, w) = (x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null));
-            let same = if matches!(k.as_str(), "id" | "net" | "model") { v == w } else { near(v, w) };
+            let same = match k.as_str() {
+                "id" | "net" | "model" => v == w,
+                "x" | "y" => near(v, w) || v.as_i64().zip(w.as_i64()).is_some_and(|(v, w)| v.abs_diff(w) <= 3),
+                _ => near(v, w),
+            };
             same || k == "font" && [v, w].iter().all(|f| f.is_null() || f["kind"] == "stroke_altium")
         }),
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| near(v, w)),
