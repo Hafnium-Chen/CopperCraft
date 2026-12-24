@@ -282,16 +282,24 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
         if let Some(c) = &a.comment {
             r.set_comment(c);
         }
+        let mut replaced = false;
         for (k, val) in &a.values {
             let key = k.to_ascii_uppercase();
             check_key(r, &kind, &key)?;
             let text = value_text(&kind, &key, val)?;
-            r.set(&key, text);
+            // Altium's table by object type wins over GAP: a new GAP is for every pair, so it goes.
             if kind == RuleKind::Clearance && key == "GAP" {
+                replaced = r.get("OBJECTCLEARANCES").is_some_and(|t| !t.trim().is_empty());
                 r.remove("OBJECTCLEARANCES");
             }
+            r.set(&key, text);
         }
-        Ok(json!({"created": created, "rule": rule_json(&b.rules[i])}))
+        let r = &b.rules[i];
+        let mut out = json!({"created": created, "rule": rule_json(r)});
+        if replaced && r.get("OBJECTCLEARANCES").is_none() {
+            out["warnings"] = json!([format!("rule `{}` had its own clearance for some pairs of object types (OBJECTCLEARANCES). GAP now applies to every pair, as in Altium: edit.undo brings them back, or give OBJECTCLEARANCES together with GAP to keep them", r.name())]);
+        }
+        Ok(out)
     });
 
 cmd!(RULES_DELETE, "rules.delete", "Delete Rule", "Delete a design rule by name. With no rule of a kind left, the checker falls back to its built-in limits.", edits: true,

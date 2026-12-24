@@ -271,3 +271,17 @@ fn drc_reports_an_unsupported_scope_and_copper_off_the_board() {
     assert_eq!(v.len(), 3, "{v:?}");
     assert!(v.iter().all(|v| v["message"].as_str().unwrap().contains("is off the board") && v["severity"] == "error"), "{v:?}");
 }
+
+#[test]
+fn a_new_gap_says_when_it_replaces_altiums_table() {
+    let mut s = session();
+    let set = |s: &mut Session, values: Value| s.run("rules.set", json!({"name": "C", "kind": "Clearance", "values": values})).unwrap();
+    assert!(set(&mut s, json!({"GAP": "0.2mm"})).get("warnings").is_none());
+    set(&mut s, json!({"OBJECTCLEARANCES": "ClearanceObj_Track-ClearanceObj_Track:59055"}));
+    let r = set(&mut s, json!({"GAP": "0.5mm"}));
+    assert!(r["warnings"][0].as_str().unwrap().contains("OBJECTCLEARANCES"), "{r}");
+    assert!(r["rule"]["values"]["OBJECTCLEARANCES"].is_null(), "{r}");
+    assert!(set(&mut s, json!({"GAP": "0.6mm"})).get("warnings").is_none());
+    let both = set(&mut s, json!({"GAP": "0.5mm", "OBJECTCLEARANCES": "ClearanceObj_Track-ClearanceObj_Track:59055"}));
+    assert!(both.get("warnings").is_none() && both["rule"]["values"]["OBJECTCLEARANCES"].is_string(), "{both}");
+}
