@@ -205,7 +205,7 @@ impl Flat<'_> {
                         let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing());
                         let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
                         // Strokes reach half their width past the glyph box.
-                        (pt(x0, 0), pt(x1, t.height), t.stroke as f64 / 2.0)
+                        (pt(x0, -coppercraft_model::stroke_font::depth(&t.text, t.height)), pt(x1, t.height), t.stroke as f64 / 2.0)
                     }
                     TextFont::TrueType { family, bold, italic } => {
                         let drawn = coppercraft_shapes::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);

@@ -189,6 +189,10 @@ impl Shell {
         self.view_header(ui, v, count);
         if let Some(w) = &v.blocked {
             self.blocked_band(ui, w);
+        } else if let [Group { run: Run::Pours(board), items, .. }] = &v.groups[..]
+            && let [Sel::Board { id, .. }] = items[..]
+        {
+            self.poly_band(ui, *board, id);
         }
         let mut out = vec![];
         let cells: &mut Cells = &mut self.pn.cells;
@@ -215,7 +219,7 @@ impl Shell {
         if count == 1 {
             self.view_extra(ui, v);
             if !v.foot.is_empty() {
-                rows::section(ui, |ui| rows::note(ui, &v.foot));
+                rows::section(ui, |ui| v.foot.lines().for_each(|l| rows::note(ui, l)));
             }
             if let Some(kind) = v.soon {
                 coming_soon(ui, kind);

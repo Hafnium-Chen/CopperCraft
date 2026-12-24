@@ -1,4 +1,7 @@
 import json, unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import release_check as rc
 
@@ -43,6 +46,16 @@ class Limits(unittest.TestCase):
     def test_a_step_without_limits_is_an_error(self):
         with self.assertRaises(KeyError):
             rc.table({}, {"no such step": 1.0}, self.limits)
+
+    def test_the_memory_of_a_repour_is_measured_and_judged(self):
+        run = lambda ok: lambda cmd: (ok, 40.0, 2900.0, "") if "pcb.pour.repour" in cmd else self.fail(cmd)
+        build = SimpleNamespace(cli="cli", given=Path("new"))
+        with mock.patch.object(rc.bench, "timed", run(True)):
+            self.assertEqual(rc.repour_memory(build, "large.ccprj"), 2900.0)
+        with mock.patch.object(rc.bench, "timed", run(None)), self.assertRaises(SystemExit):
+            rc.repour_memory(build, "large.ccprj")
+        step = "Peak memory, large board repour"
+        self.assertEqual(rc.table({step: 6900.0}, {step: 8800.0}, self.limits)[1], ["FAIL: bigger"])
 
     def test_table(self):
         text, verdicts = rc.table({"Board: DRC": 1000.0}, {"Board: DRC": 2000.0}, self.limits)
