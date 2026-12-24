@@ -61,6 +61,7 @@ impl Bench {
         let mut out = self.ctx.clone().run_ui(input, |ui| {
             self.s.jobs_frame(ui.ctx());
             self.s.contribute_window(ui.ctx());
+            self.s.libs_window(ui.ctx());
         });
         out.textures_delta.clear();
         out.shapes.iter().filter_map(|x| if let Shape::Text(t) = &x.shape { Some(t.galley.job.text.clone()) } else { None }).collect()
@@ -236,17 +237,12 @@ fn a_new_address_is_asked_about_before_a_library_is_updated() {
     b.s.pn.libs_open = true;
     b.s.libs_run("library.update", json!({"name": "team"}));
     let known = |b: &Bench| address(&b.s.session, "team").unwrap().1;
-    let window = |b: &mut Bench| {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 950.0))), ..Default::default() };
-        let out = b.ctx.clone().run_ui(input, |ui| b.s.libs_window(ui.ctx()));
-        out.shapes.iter().filter_map(|x| if let Shape::Text(t) = &x.shape { Some(t.galley.job.text.clone()) } else { None }).collect::<Vec<_>>()
-    };
-    window(&mut b);
-    let texts = window(&mut b);
+    b.frame(vec![]);
+    let texts = b.frame(vec![]);
     for what in ["Is this address right?", "Use This Address", at.as_str()] { says(&texts, what) }
     assert!(!known(&b) && !texts.iter().any(|t| t.contains("up_to_date")), "{texts:?}");
     b.s.libs_run("library.update", json!({"name": "team", "approve_address": at}));
-    let texts = window(&mut b);
+    let texts = b.frame(vec![]);
     says(&texts, "up_to_date");
     assert!(known(&b) && !texts.iter().any(|t| t == "Is this address right?"), "{texts:?}");
 }
