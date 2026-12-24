@@ -2,7 +2,7 @@
 //! per sheet and one PcbDoc per board. Boards go through the same writer as an edited board
 //! (every object is new), sheets are written record by record here.
 
-use super::{Rendered, Report, altium_id, letters, write_board};
+use super::{Rendered, Report, altium_id, copper::Known, letters, write_board};
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
 use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_to_units};
@@ -177,7 +177,7 @@ fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
     if names.is_empty() {
         return;
     }
-    report.warnings.push(format!("{file}: {} written as signal layers with their copper poured: Altium's internal plane layers cannot hold pours. Repour All in Altium after opening", names.join(", ")));
+    report.warnings.push(format!("{file}: {} written as signal layers with their copper poured: Altium's internal plane layers cannot hold pours", names.join(", ")));
     let to = |l: &mut Layer| {
         if let Some(&(_, new)) = moved.iter().find(|m| m.0 == *l) {
             *l = new;
@@ -243,16 +243,9 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     cutouts(b, &mut doc, report);
     classes(b, &mut doc, file);
     rules(b, &mut doc, file, report);
-    for it in nb.items.iter_mut().chain(&mut nb.shelved) {
-        it.origin = None;
-    }
-    for c in &mut nb.components {
-        c.origin = None;
-        for it in &mut c.footprint.items {
-            it.origin = None;
-        }
-    }
-    write_board(&nb, &[], &mut doc, file, false, report);
+    // Compared before the planes become signal layers, which their pours were not poured on.
+    let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), ..Known::forget(&mut nb) };
+    write_board(&nb, &known, &[], &mut doc, file, false, report);
     // Every part is new, so the records are in the board's order.
     for (rec, c) in doc.components_mut().iter_mut().zip(&nb.components) {
         rec.set("SOURCELIBREFERENCE", lib_refs.get(&c.id).map_or("", String::as_str));

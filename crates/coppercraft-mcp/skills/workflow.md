@@ -448,7 +448,9 @@ A project imported by an older version keeps the pin's own name: import it again
     Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
     `"variant": "Lite"` checks another variant than the active one. `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, one designator per part, schematic sync, placement and keepouts all pass;
     each failing check carries a `fix`. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
-    part that is on the board, run `pcb.update_from_schematic` again. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
+    part that is on the board, run `pcb.update_from_schematic` again. A net with the same pins but another name on the board
+    is only a warning (`net_names`); rules and net classes go by name, so update the board before relying on them.
+    `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
     `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder). With more than one board or panel in the project, each output folder and zip gets the board's name added.
@@ -496,7 +498,7 @@ A project imported by an older version keeps the pin's own name: import it again
     copper layer. Controlled impedance (the panel's Impedance tab): `pcb.impedance.profile {"board": 0, "name": "50R", "target": 50}`
     or `{"name": "90R USB", "target": "90R", "differential": true}` (the pair is solved at a 0.15 mm gap; `"gap": "0.2mm"`
     fixes another, `"gap_ratio": 2` makes it twice the solved width, null goes back to the default) solves the track width, and gap, on every signal layer from the stack's dielectric heights, Dk and copper:
-    microstrip on outer layers (bare copper; `"solder_mask": true` applies IPC-2251's coated-microstrip correction from the stack's mask, 10 um when the stack lists none), stripline between two planes. References default to the nearest copper
+    a field solution of the cross-section, to 1 % in impedance for the values given: microstrip on outer layers (bare copper; `"solder_mask": true` puts them under the stack's mask, 10 um of Dk 3.5 where the stack does not say, which takes 5 to 8 % off the width), stripline between two planes. The fab's own spread in height and Dk is larger, so have it confirm the width. References default to the nearest copper
     above and below; `{"layer": "Bottom Layer", "top_ref": "GND", "bottom_ref": "none"}` changes them and `"off": true` drops a layer.
     `pcb.impedance {"board": 0}` lists every profile with each layer's `width`, `gap` and achieved `z` (nm and ohms), or the
     `error` that stopped it (no Dk, no reference). It follows the stack: change a dielectric and the widths change. Profiles
@@ -629,7 +631,8 @@ A project imported by an older version keeps the pin's own name: import it again
     project, so each board after the first gets its own `<name>_<board>.kicad_pro` with its net classes and rules (open that one to work on it).
     Exporting into a folder that has a KiCad project keeps the libraries its tables list.
     For Altium users, a design made here: `export.altium {"dir": "altium"}` writes a new Altium project. Plane layers are
-    written as signal layers with their pours (Altium's internal planes cannot hold pours); Repour All in Altium.
+    written as signal layers with their pours (Altium's internal planes cannot hold pours). Every pour is written with the copper it has here, so repour
+    first: `warnings` names a pour that is out of date or empty.
     Importing from Altium, each internal plane becomes one pour, and the lines, fills and regions Altium drew on the plane
     become voids in it. `warnings` names text, footprint objects, split planes and regions on another net (voids here, perhaps part of a split):
     check those layers before making fab files.

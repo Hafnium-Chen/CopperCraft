@@ -11,12 +11,14 @@ use std::collections::{HashMap, HashSet};
 /// is different from `old`. `out` is the update's answer.
 pub(in crate::commands) fn settle(old: &Board, b: &mut Board, out: &mut Value, gate: &mut Gate) {
     let followed = followed(out);
+    // The names this update gives: a change's id has the new name, also when the part keeps its old one.
+    let names: HashMap<Id, String> = b.components.iter().map(|c| (c.id, c.designator.clone())).collect();
     if gate.only.is_some() {
         take_back(old, b, gate);
         let place: HashMap<Id, usize> = old.components.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
         b.components.sort_by_key(|c| place.get(&c.id).copied().unwrap_or(usize::MAX));
     }
-    gate.changes = list(old, b, &followed);
+    gate.changes = list(old, b, &followed, &names);
     if gate.only.is_some() {
         correct(out, gate);
     }
@@ -142,7 +144,7 @@ fn few(all: &[String]) -> String {
 }
 
 /// Every change from `old` to `b`, with what each needs.
-fn list(old: &Board, b: &Board, followed: &Followed) -> Vec<Change> {
+fn list(old: &Board, b: &Board, followed: &Followed, names: &HashMap<Id, String>) -> Vec<Change> {
     let some = |t: &str| Some(t.to_string());
     let mut out = vec![];
     let was: HashMap<Id, &pcb::Component> = old.components.iter().map(|c| (c.id, &**c)).collect();
@@ -152,12 +154,12 @@ fn list(old: &Board, b: &Board, followed: &Followed) -> Vec<Change> {
     }
     let mut on_net: HashMap<&str, Vec<String>> = HashMap::new();
     for c in &b.components {
-        let d = &c.designator;
+        let d = &names[&c.id];
         let o = was.get(&c.id).copied();
         let before: HashMap<&str, Option<&str>> = o.map(|o| pads(old, o).into_iter().collect()).unwrap_or_default();
         let mut swapped = false;
         if let Some(o) = o {
-            if o.designator != *d {
+            if o.designator != c.designator {
                 out.push(Change::new(Kind::ChangeDesignator, &o.designator, some(&o.designator), some(d)));
             }
             for (name, from, to) in param_changes(&o.params, &c.params) {

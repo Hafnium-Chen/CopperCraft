@@ -75,7 +75,7 @@ impl Shell {
             }
             ui.weak("ohm");
             let mut mask = p.solder_mask;
-            if ui.checkbox(&mut mask, "Solder mask (approx.)").on_hover_text("Off: bare copper. Real mask lowers Z by a few ohms. On: the IPC-2251 draft's embedded-microstrip factor, Z (1 - mask / 0.1 in), an approximation that takes off less than field solvers do").changed() {
+            if ui.checkbox(&mut mask, "Solder mask").on_hover_text("Off: bare copper. On: outer tracks are under the stack's solder mask, with its thickness and Dk (10 um and 3.5 where the stack does not say). Mask lowers the impedance by a few ohms").changed() {
                 ops.push(set("solder_mask", mask.into()));
             }
             if p.differential {
@@ -177,7 +177,7 @@ impl Shell {
                 }
             });
             ui.add_space(6.0);
-            ui.weak("Surface layers are solved as microstrip, bare copper unless Solder mask is ticked (mask lowers Z by a few ohms), inner layers as stripline between their references. Widths follow the stack as it changes.");
+            ui.weak(format!("Worked out from the electric field of the cross-section, to {} for the heights, Dk and copper of the stack. Those vary more than that at the fab, so ask yours to confirm the width. Outer layers are bare copper unless Solder mask is ticked. Widths follow the stack as it changes.", imp::ACCURACY));
         });
         ui.data_mut(|d| d.insert_temp(sel_id, sel));
         self.engine_each(ops);

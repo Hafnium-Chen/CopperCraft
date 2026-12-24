@@ -877,6 +877,7 @@ dependencies = [
  "coppercraft-outjob",
  "coppercraft-parts",
  "coppercraft-pour",
+ "coppercraft-shapes",
  "flate2",
  "image",
  "serde_json",

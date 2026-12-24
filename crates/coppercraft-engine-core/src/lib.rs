@@ -145,6 +145,8 @@ pub struct Session {
     pub dirty: bool,
     /// Counts every change to the project (commands, undo, redo), for autosave.
     pub edits: u64,
+    /// An editing command is running: one it runs in turn is part of its undo step.
+    editing_now: bool,
     registry: Vec<&'static Command>,
     hooks: Hooks,
     /// Parts to place from: the built-ins plus loaded libraries.
@@ -235,7 +237,7 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), waiting: None };
+        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), waiting: None };
         s.refresh_stamp();
         s
     }
@@ -519,7 +521,8 @@ impl Session {
         (cmd.run)(self, params)
     }
 
-    /// Run one command. On error the project is left as it was.
+    /// Run one command. On error the project is left as it was. An editing command that another
+    /// one runs is part of that one's undo step.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
@@ -535,7 +538,10 @@ impl Session {
             return result.map(said);
         }
         let (before, parts, generation, replacement) = (self.project.clone(), self.editing.clone(), self.project_generation, self.project_replacement);
-        match (cmd.run)(self, params) {
+        let within = std::mem::replace(&mut self.editing_now, true);
+        let ran = (cmd.run)(self, params);
+        self.editing_now = within;
+        match ran {
             Ok(mut v) => {
                 if self.project_replacement == replacement {
                     // A via or pad that copper has come to join gets its pad back, however the copper came.
@@ -544,9 +550,11 @@ impl Session {
                 }
                 if self.project != before || self.editing != parts {
                     self.dirty |= self.project != before || self.part_edited_since(&parts);
-                    self.push_undo((cmd.title.to_string(), before, parts, self.turn.running));
-                    self.redo.clear();
-                    self.edits += 1;
+                    if !within {
+                        self.push_undo((cmd.title.to_string(), before, parts, self.turn.running));
+                        self.redo.clear();
+                        self.edits += 1;
+                    }
                 }
                 Ok(said(v))
             }
