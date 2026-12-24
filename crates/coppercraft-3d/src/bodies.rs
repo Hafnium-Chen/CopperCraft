@@ -68,6 +68,9 @@ pub struct Body3d {
     pub pieces: Vec<(Rgb, Mesh)>,
 }
 
+/// [`Source::Generated`] from the outlines of the bodies the part holds.
+pub(crate) const OUTLINES: &str = "body outline";
+
 pub(crate) const PLASTIC: Rgb = Rgb(38, 38, 42);
 const CERAMIC: Rgb = Rgb(196, 168, 122);
 const RESISTOR: Rgb = Rgb(30, 30, 32);
@@ -142,7 +145,7 @@ pub fn default_height(c: &Component) -> f64 {
 }
 
 /// `"1.2mm"`, `"1.2"` (mm) or `"50mil"` in millimetres.
-fn length_mm(s: &str) -> Option<f64> {
+pub(crate) fn length_mm(s: &str) -> Option<f64> {
     let s = s.trim().to_ascii_lowercase();
     if let Some(v) = s.strip_suffix("mil") {
         return v.trim().parse::<f64>().ok().map(|v| v * 0.0254);
@@ -192,7 +195,7 @@ fn pads(c: &Component) -> Vec<&pcb::Pad> {
     }).collect()
 }
 
-fn pad_box(p: &pcb::Pad) -> Rect {
+pub(crate) fn pad_box(p: &pcb::Pad) -> Rect {
     coppercraft_render::pad_outline(p.at, p.angle, p.shape, p.size).into_iter().collect()
 }
 
@@ -285,7 +288,7 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
             let top = if b.height > 0 { mm(b.height) } else { h };
             l.piece(colour).prism(&geo::union(&cs), mm(b.standoff), top.max(mm(b.standoff) + 0.05));
         }
-        return (l, "body outline");
+        return (l, OUTLINES);
     }
     let smd: Vec<&&pcb::Pad> = ps.iter().filter(|p| p.hole.is_none()).collect();
     let has = |s: &str| name.contains(s);

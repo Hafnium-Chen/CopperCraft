@@ -14,17 +14,53 @@ pub struct BodyShape {
     pub component: usize,
     pub hull: Vec<Point>,
     pub z: (Coord, Coord),
+    pub kind: BodyKind,
 }
 
-/// Body against body and body against the board edge. Pairs and parts `found` already reports
-/// (overlapping courtyards, parts off the board) are not reported again.
-pub fn body_clearance(board: &Board, bodies: &[BodyShape], found: &[Violation]) -> Vec<Violation> {
+/// What a [`BodyShape`] is the shape of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyKind {
+    /// A 3D body the part holds.
+    Body,
+    /// A body made up from the footprint of a part that holds none.
+    MadeUp,
+    /// The box round the footprint of a part that holds none, as high as the part's Height:
+    /// what Altium takes for it. Flat (no height) when the part has none.
+    Box,
+}
+
+/// How close the real shapes of the bodies of two components come seen from above, where they
+/// are within a height of each other: `None` when that is more than a reach. Takes the two
+/// shapes, the reach and the height (nm).
+pub type Closest<'a> = &'a dyn Fn(&BodyShape, &BodyShape, f64, f64) -> Option<f64>;
+
+/// A rule Altium wrote to test 3D bodies: "the exact shape of the contained 3D model is used for
+/// clearance checking without regard to objects on any other layer". Altium's documentation does
+/// not list the values of this key; 3 is what boards checked that way hold.
+fn by_body(rule: &Rule) -> bool {
+    rule.get("COLLISIONCHECKMODE") == Some("3")
+}
+
+/// Adds to `found` where a body meets another body or hangs over the board edge. Pairs and parts
+/// it already holds (overlapping courtyards, parts off the board) are not reported again. Under
+/// a rule that tests bodies, two parts that each hold a body or have a known height are judged by
+/// those alone: what `found` says of their courtyards is dropped. A part with neither a body nor
+/// any height takes no room there: Altium's own check of finished boards accepts such parts (a
+/// fiducial, a net tie) under others. `bodies` only find the pairs that may clash;
+/// `closest` measures them.
+pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, found: &mut Vec<Violation>) {
     let mut rules = effective_rules(board);
     for r in rules.iter_mut().filter(|r| r.get("DRCCHECK") == Some("FALSE")) {
         r.set_enabled(false);
     }
     let mut of = rules.iter().filter(|r| r.kind() == RuleKind::ComponentClearance).peekable();
     let off = of.peek().is_some() && of.all(|r| !r.enabled());
+    let parts: HashMap<&str, &Component> = bodies.iter().filter(|b| b.kind != BodyKind::MadeUp).map(|b| &board.components[b.component]).map(|c| (c.designator.as_str(), &**c)).collect();
+    found.retain(|v| {
+        let [ItemRef::Part { designator: a, .. }, ItemRef::Part { designator: b, .. }] = &v.items[..] else { return true };
+        let (Some(a), Some(b)) = (parts.get(a.as_str()), parts.get(b.as_str())) else { return true };
+        v.kind != Kind::ComponentClearance || !applicable(&rules, &RuleKind::ComponentClearance, &Info::part(board, a), Some(&Info::part(board, b))).is_some_and(by_body)
+    });
     let mut out = vec![];
     let named = |v: &Violation, kind: Kind, d: &str| v.kind == kind && v.items.iter().any(|i| matches!(i, ItemRef::Part { designator, .. } if designator == d));
     let info = |c: &Component| Info::part(board, c);
@@ -65,6 +101,15 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], found: &[Violation]) 
             let (ia, ib) = (info(ca), info(cb));
             let rule = applicable(&rules, &RuleKind::ComponentClearance, &ia, Some(&ib));
             let gap = rule.and_then(|r| r.length("GAP")).map_or(0, |l| l.0);
+            if gap < 0 {
+                continue;
+            }
+            // By their own shapes, else by those the 3D view shows.
+            let own = rule.is_some_and(by_body) && [ca, cb].iter().all(|c| parts.contains_key(c.designator.as_str()));
+            let unused = if own { BodyKind::MadeUp } else { BodyKind::Box };
+            if [a, b].iter().any(|s| s.kind == unused || (s.kind == BodyKind::Box && s.z.0 == s.z.1)) {
+                continue;
+            }
             // No vertical gap means Altium's "Infinite": parts are never apart in height.
             let vgap = rule.and_then(|r| r.length("VERTICALGAP")).map_or(Coord::MAX, |l| l.0);
             // Apart in height (a part under another's overhang, or the other side of the board).
@@ -76,10 +121,12 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], found: &[Violation]) 
                 continue;
             }
             let (d, at) = distance(&geos[i], &geos[j]);
-            if d > TOUCH && d + SLACK >= gap as f64 {
+            let reach = TOUCH.max(gap as f64 - SLACK);
+            if d > reach {
                 continue;
             }
             seen.insert((a.component, b.component));
+            let Some(d) = closest(a, b, reach, (vgap as f64 - SLACK).max(0.0)) else { continue };
             let what = if d <= TOUCH { "touch".to_string() } else { format!("are {:.3} mm apart", to_mm(d.round() as Coord)) };
             let name = rule.map_or_else(|| format!("ComponentClearance {}", mm_str(gap)), |r| label(r, &mm_str(gap)));
             let message = format!("{name}: the 3D bodies of {} and {} {what}: move one of them (pcb.component.place)", ca.designator, cb.designator);
@@ -90,7 +137,7 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], found: &[Violation]) 
     let ring = outline_ring(board);
     if ring.len() >= 3 {
         let mut done: HashSet<usize> = HashSet::new();
-        for b in bodies {
+        for b in bodies.iter().filter(|b| b.kind != BodyKind::Box) {
             let c = &board.components[b.component];
             if at_edge(c) || done.contains(&b.component) || found.iter().any(|v| named(v, Kind::ComponentOffBoard, &c.designator)) {
                 continue;
@@ -101,12 +148,19 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], found: &[Violation]) 
             out.push(Violation { kind: Kind::ComponentOffBoard, message, at: *at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
         }
     }
-    out
+    found.extend(out);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn clashes(b: &Board, bodies: &[BodyShape]) -> Vec<Violation> {
+        let mut found = vec![];
+        // Shapes as simple as their outlines.
+        body_clearance(b, bodies, &|_, _, _, _| Some(0.0), &mut found);
+        found
+    }
 
     fn square(x: Coord, y: Coord, s: Coord) -> Vec<Point> {
         vec![pt(x, y), pt(x + s, y), pt(x + s, y + s), pt(x, y + s)]
@@ -127,33 +181,65 @@ mod tests {
     #[test]
     fn overlapping_bodies_at_the_same_height_clash_but_not_when_one_stands_above_the_other() {
         let b = board(2);
-        let low = BodyShape { component: 0, hull: square(mm(10.0), mm(10.0), mm(5.0)), z: (mm(1.6), mm(3.0)) };
-        let beside = BodyShape { component: 1, hull: square(mm(12.0), mm(12.0), mm(5.0)), z: (mm(1.6), mm(2.0)) };
-        let v = body_clearance(&b, &[low.clone(), beside.clone()], &[]);
+        let low = BodyShape { component: 0, hull: square(mm(10.0), mm(10.0), mm(5.0)), z: (mm(1.6), mm(3.0)), kind: BodyKind::Body };
+        let beside = BodyShape { component: 1, hull: square(mm(12.0), mm(12.0), mm(5.0)), z: (mm(1.6), mm(2.0)), kind: BodyKind::Body };
+        let v = clashes(&b, &[low.clone(), beside.clone()]);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::ComponentClearance]);
         assert!(v[0].message.contains("U1 and U2"), "{}", v[0].message);
         // With no rule the vertical clearance is infinite (Altium's default): a part higher up still clashes.
         let over = BodyShape { z: (mm(3.5), mm(5.0)), ..beside.clone() };
-        assert_eq!(body_clearance(&b, &[low.clone(), over.clone()], &[]).len(), 1);
+        assert_eq!(clashes(&b, &[low.clone(), over.clone()]).len(), 1);
         // A rule with a vertical gap lets a part stand clear above the other.
         let mut with_gap = b.clone();
         let mut rule = Rule::new(RuleKind::ComponentClearance, "ComponentClearance", 1);
         rule.set("GAP", "10mil");
         rule.set("VERTICALGAP", "10mil");
         with_gap.rules.push(rule);
-        assert!(body_clearance(&with_gap, &[low.clone(), over], &[]).is_empty());
+        assert!(clashes(&with_gap, &[low.clone(), over]).is_empty());
         // Apart sideways.
         let far = BodyShape { hull: square(mm(30.0), mm(30.0), mm(5.0)), ..beside };
-        assert!(body_clearance(&b, &[low, far], &[]).is_empty());
+        assert!(clashes(&b, &[low, far]).is_empty());
     }
 
     #[test]
     fn a_body_over_the_board_edge_is_reported_once() {
         let b = board(1);
-        let hang = BodyShape { component: 0, hull: square(mm(48.0), mm(10.0), mm(5.0)), z: (mm(1.6), mm(3.0)) };
+        let hang = BodyShape { component: 0, hull: square(mm(48.0), mm(10.0), mm(5.0)), z: (mm(1.6), mm(3.0)), kind: BodyKind::Body };
         let legs = BodyShape { z: (mm(-1.0), mm(0.0)), ..hang.clone() };
-        let v = body_clearance(&b, &[hang, legs], &[]);
+        let v = clashes(&b, &[hang, legs]);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::ComponentOffBoard]);
         assert!(v[0].message.contains("U1"));
+    }
+
+    /// Which pairs are still reported when `found` holds a courtyard overlap of U1 and U2 and the
+    /// bodies of the two have these kinds, under Altium's rule for 3D bodies or a plain one.
+    fn left(kinds: [BodyKind; 2], by_body: bool, meet: bool) -> Vec<String> {
+        let mut b = board(2);
+        let mut rule = Rule::new(RuleKind::ComponentClearance, "Bodies", 1);
+        rule.set("GAP", "0.01mm");
+        rule.set("VERTICALGAP", "10mil");
+        rule.set("COLLISIONCHECKMODE", if by_body { "3" } else { "FullCheck" });
+        b.rules.push(rule);
+        let shape = |component: usize| BodyShape { component, hull: square(mm(10.0), mm(10.0), mm(2.0)), z: (mm(1.6), mm(2.0)), kind: kinds[component] };
+        let part = |d: &str| ItemRef::Part { designator: d.into(), id: Id(0) };
+        let mut found = vec![Violation { kind: Kind::ComponentClearance, message: "courtyards".into(), at: pt(0, 0), items: vec![part("U1"), part("U2")] }];
+        body_clearance(&b, &[shape(0), shape(1)], &|_, _, _, _| meet.then_some(0.0), &mut found);
+        found.into_iter().map(|v| v.message).collect()
+    }
+
+    #[test]
+    fn bodies_replace_courtyards_only_where_the_rule_and_both_parts_allow_it() {
+        use BodyKind::*;
+        // Their real shapes keep apart: Altium accepts them.
+        assert!(left([Body, Body], true, false).is_empty());
+        assert!(left([Body, Box], true, false).is_empty());
+        // They meet: reported as bodies.
+        for other in [Body, Box] {
+            let v = left([Body, other], true, true);
+            assert!(v.len() == 1 && v[0].contains("3D bodies of U1 and U2 touch"), "{v:?}");
+        }
+        // A rule for courtyards, or a part with no body and no known height, keeps the courtyards.
+        assert_eq!(left([Body, Body], false, false), ["courtyards"]);
+        assert_eq!(left([Body, MadeUp], true, false), ["courtyards"]);
     }
 }

@@ -666,9 +666,18 @@ fn cap(found: &mut Vec<Value>, limit: usize) {
 /// other and the board edge. What the board's waivers accept is set apart.
 pub(crate) fn drc(p: &coppercraft_model::Project, b: &coppercraft_model::pcb::Board) -> super::drc_waive::Found {
     let mut found = coppercraft_drc::check(b);
-    let bodies: Vec<coppercraft_drc::BodyShape> = coppercraft_3d::clearance::slabs(b, &coppercraft_models::StepModels::new(p)).into_iter().map(|x| coppercraft_drc::BodyShape { component: x.component, hull: x.hull, z: x.z }).collect();
-    let more = coppercraft_drc::body_clearance(b, &bodies, &found);
-    found.extend(more);
+    use coppercraft_3d::clearance::{Exact, SlabKind, slabs};
+    use coppercraft_drc::{BodyKind, BodyShape};
+    let models = coppercraft_models::StepModels::new(p);
+    let kind = |k| match k {
+        SlabKind::Body => BodyKind::Body,
+        SlabKind::MadeUp => BodyKind::MadeUp,
+        SlabKind::Box => BodyKind::Box,
+    };
+    let bodies: Vec<BodyShape> = slabs(b, &models).into_iter().map(|x| BodyShape { component: x.component, hull: x.hull, z: x.z, kind: kind(x.kind) }).collect();
+    let exact = Exact::new(b, &models);
+    let which = |s: &BodyShape| (s.component, if s.kind == BodyKind::Box { SlabKind::Box } else { SlabKind::Body });
+    coppercraft_drc::body_clearance(b, &bodies, &|i, j, reach, up| exact.distance(which(i), which(j), reach, up), &mut found);
     super::drc_waive::split(b, found)
 }
 

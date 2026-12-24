@@ -8,6 +8,7 @@ mod connect;
 mod fab;
 mod geom;
 mod hispeed;
+mod length;
 mod material;
 mod mfg;
 pub mod names;
@@ -21,9 +22,10 @@ mod vias;
 mod select;
 pub mod world;
 
-pub use bodies::{BodyShape, body_clearance};
+pub use bodies::{BodyKind, BodyShape, Closest, body_clearance};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
 pub use hispeed::{LengthGroup, length_groups, within_pair};
+pub use length::net_length;
 pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};
 pub use select::query;
@@ -370,6 +372,8 @@ struct Ctx<'a> {
     pad_frames: HashMap<usize, (Point, f64)>,
     /// Owners of pads whose hole is not plated: their layers are not joined.
     unplated: HashSet<usize>,
+    /// Owners that are pads no bigger than their hole on any layer: they have no copper around it.
+    ringless: HashSet<usize>,
     /// Owners that are copper of a net tie part, with that part: inside one net tie, copper of
     /// different nets may touch.
     ties: HashMap<usize, Id>,
@@ -449,7 +453,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
+        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ringless: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -658,6 +662,9 @@ impl<'a> Ctx<'a> {
         if pad.hole.as_ref().is_some_and(|h| !h.plated) {
             self.unplated.insert(owner);
         }
+        if pad.hole.as_ref().is_some_and(|h| self.copper.pad(pad, xf).filter(|on| on.here).all(|on| covers(h, on.size))) {
+            self.ringless.insert(owner);
+        }
         let removed = self.removed.pad(item.id, comp, &pad.name);
         // The narrowest the pad gets on the layers it has copper on.
         let across = pad.size.x.min(pad.size.y);
@@ -774,6 +781,11 @@ impl<'a> Ctx<'a> {
                     }
                     let both = oi.net.is_some() && oj.net.is_some();
                     let (ia, ib) = (&self.infos[oi.info], &self.infos[oj.info]);
+                    // A hole that is not plated joins nothing, but it is still its pad's: Altium lets the
+                    // copper of that net come up to it.
+                    if !both && ia.net.is_some() && ia.net == ib.net {
+                        continue;
+                    }
                     let (kind, message) = if both && d <= TOUCH {
                         let Some(r) = applicable(self.rules, &RuleKind::ShortCircuit, ia, Some(ib)) else { continue };
                         if matches!(r.values(), RuleValues::ShortCircuit(sc) if sc.allowed == Some(true)) {

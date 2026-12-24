@@ -45,7 +45,8 @@ impl Ctx<'_> {
 
     /// Copper of any kind inside a keepout region of its layer (or of the all-layer KeepOut layer).
     /// Copper that only meets the edge is outside it: Altium pours right up to a keepout. A
-    /// keepout on a net (Altium files have them) lets that net's own copper in, and the bare holes of its pads.
+    /// keepout on a net (Altium files have them) lets that net's own copper in. A pad no bigger
+    /// than its hole has no copper to keep out.
     fn keepouts(&mut self, board: &Board) {
         let mut zones: Vec<Zone> = vec![];
         let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
@@ -68,7 +69,7 @@ impl Ctx<'_> {
             for o in self.objs.iter().filter(|o| layers.contains(&o.layer)) {
                 // A footprint's own keepout does not apply to its own copper.
                 let own = matches!((&o.key, part), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
-                if own || net.is_some() && *net == self.infos[o.info].net.as_deref() || !o.geo.bbox.intersects(&geo.bbox) {
+                if own || self.ringless.contains(&o.owner) || net.is_some() && *net == self.infos[o.info].net.as_deref() || !o.geo.bbox.intersects(&geo.bbox) {
                     continue;
                 }
                 let (d, at) = distance(geo, &o.geo);
@@ -92,7 +93,8 @@ impl Ctx<'_> {
     }
 
     /// Courtyards of parts on the same side must not overlap (or come closer than the
-    /// ComponentClearance rule's gap, default 0).
+    /// ComponentClearance rule's gap, default 0). A negative gap switches the check off for the
+    /// parts the rule names, as in Altium.
     fn courtyards(&mut self, board: &Board) {
         let yards: Vec<(usize, Geo, Info)> = board
             .components
@@ -110,6 +112,9 @@ impl Ctx<'_> {
                 }
                 let rule = applicable(self.rules, &RuleKind::ComponentClearance, ia, Some(ib));
                 let gap = rule.and_then(|r| r.length("GAP")).map_or(0, |l| l.0);
+                if gap < 0 {
+                    continue;
+                }
                 if !a.bbox.inflate(gap).intersects(&b.bbox) {
                     continue;
                 }
@@ -268,6 +273,40 @@ mod tests {
         b.items.pop();
         b.items[1].net = None;
         assert_eq!(kinds(&b), vec![Kind::KeepOut]);
+    }
+
+    #[test]
+    fn a_pad_with_no_copper_round_its_hole_may_stand_in_a_keepout() {
+        let mut b = Board::default();
+        let polygon = coppercraft_geom::Polygon { outline: square(pt(0, 0), mm(3.0)), holes: vec![] };
+        b.items.push(Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: Layer::KeepOut, polygon, kind: RegionKind::KeepOut } }.into());
+        let mount = |hole: Coord| {
+            let mut i = pad("1", pt(0, 0));
+            let pcb::Kind::Pad(p) = &mut i.kind else { unreachable!() };
+            p.layer = Layer::MultiLayer;
+            p.hole = Some(pcb::Hole { diameter: hole, slot: None, plated: false });
+            let ring = p.size.x > hole;
+            (i, ring)
+        };
+        let in_keepout = |b: &Board| check(b).iter().any(|v| v.kind == Kind::KeepOut);
+        for hole in [mm(0.3), mm(20.0)] {
+            let (i, ring) = mount(hole);
+            b.components = vec![part("H1", pt(0, 0), vec![i]).into()];
+            assert_eq!(in_keepout(&b), ring, "hole of {hole}");
+        }
+    }
+
+    #[test]
+    fn a_negative_component_clearance_switches_the_check_off_for_its_parts() {
+        let at = |x: f64| pt(mm(x), 0);
+        let mut b = Board { components: ["U1", "U2", "U3"].iter().zip([0.0, 0.5, 1.0]).map(|(d, x)| part(d, at(x), vec![pad("1", pt(0, 0))]).into()).collect(), ..Default::default() };
+        let mut r = Rule::new(RuleKind::ComponentClearance, "Pair", 1);
+        r.set("GAP", "-1mm");
+        r.set("SCOPE1EXPRESSION", "InComponent('U1')");
+        r.set("SCOPE2EXPRESSION", "InComponent('U2')");
+        b.rules.push(r);
+        let pairs: Vec<String> = check(&b).iter().filter(|v| v.kind == Kind::ComponentClearance).map(|v| v.message.clone()).collect();
+        assert!(!pairs.is_empty() && pairs.iter().all(|m| m.contains("U3")), "{pairs:?}");
     }
 
     #[test]

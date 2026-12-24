@@ -381,3 +381,19 @@ fn a_blind_via_in_a_bottom_part_is_checked_on_the_layers_it_joins() {
     };
     assert_eq!([0, 1, 2, 3].map(on), [false, false, true, true]);
 }
+
+#[test]
+fn a_bare_hole_is_still_on_its_pads_net() {
+    let mut b = board();
+    let mut hole = pad(1, "1", n(0), (0.0, 0.0));
+    let pcb::Kind::Pad(p) = &mut hole.kind else { unreachable!() };
+    p.layer = Layer::MultiLayer;
+    p.hole = Some(pcb::Hole { diameter: mm(1.0), slot: None, plated: false });
+    // Copper 0.05 mm from the hole's edge: fine on the hole's own net, too close on another.
+    let near = |net| track(2, n(net), (0.65, -2.0), (0.65, 2.0), 0.2);
+    let clearance = |b: &Board| run(b).iter().filter(|v| v.kind == Kind::Clearance).count();
+    b.items = vec![hole.clone().into(), near(0).into()];
+    assert_eq!(clearance(&b), 0, "{:?}", run(&b));
+    b.items = vec![hole.into(), near(1).into()];
+    assert_eq!(clearance(&b), 1, "{:?}", run(&b));
+}
