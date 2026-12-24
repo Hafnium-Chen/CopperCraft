@@ -563,7 +563,9 @@ A project imported by an older version keeps the pin's own name: import it again
     `<board>-x<copies>`, here `<board>-x6` (`name` to choose) and lays it out as `pcb.panel.auto` does; `"auto": false` gives one copy and no
     outline to arrange by hand. `pcb.panel.auto {"board": <panel>, rows, cols, ...}` lays a panel out (again): one array
     of its board (`child` if it has none), the outline, rails (`rails: {width, sides: "top_bottom" | "left_right" |
-    "all" | "none"}`), 3 fiducials and tooling holes on the rails, and the breakaway: `separation` "mousebite" (default:
+    "all" | "none"}`), 3 fiducials and tooling holes centred across the rails (`fiducials: {size, mask, from_edge, from_end}` sets the dot,
+    its mask opening and where its centre is, `false` leaves them out; `fiducial_advice` in the result says when the fab asks for another distance
+    from the edge, as JLCPCB does for assembly: 3.85 mm), and the breakaway: `separation` "mousebite" (default:
     routed gap, tabs with rows of 0.6 mm holes, slid along each side clear of edge silkscreen), "tab" (plain tabs) or
     "vscore" (score lines on Mechanical 9, no gap; a board that is not a rectangle needs straight stretches on the scored sides, and its notches are routed out; with the JLCPCB preset `vcut_marks` also
     draws them on the outline layer with a "V-CUT" label in the rails, as JLCPCB asks; `vcut_marks: false` leaves that
