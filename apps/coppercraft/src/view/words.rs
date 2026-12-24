@@ -1,9 +1,11 @@
 //! Where the letters of sheet text really are on screen: the box they are clicked and marked by.
 
-use coppercraft_model::geom::{Coord, Rect};
+use super::{SheetCache, Xf};
+use coppercraft_model::geom::{Coord, Point, Rect};
+use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::sch::{self, LabelPlace};
-use egui::{Align, Align2};
+use egui::{Align, Align2, Color32, Stroke};
 
 /// The letter widths of egui's default font (Ubuntu Light), which the canvas draws the default
 /// sheet font in, for ASCII 32..=126 in 1/1000 of the text's size. The PDF uses Arial's.
@@ -44,12 +46,32 @@ pub(super) fn net_label_box(l: &sch::Label) -> Rect {
     r
 }
 
+/// The mark of a selected or pointed-at text: a box round its letters with a light fill, as strong as `color`.
+pub fn text_mark(p: &egui::Painter, xf: &Xf, r: Rect, color: Color32) {
+    let r = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
+    // Room for the tails of letters such as g, which hang below the box.
+    let r = r.expand(2.0 + 0.25 * r.width().min(r.height()));
+    let color = color.to_srgba_unmultiplied();
+    let of = |a: u8| Color32::from_rgba_unmultiplied(color[0], color[1], color[2], a);
+    p.rect(r, 0.0, of(color[3] / 2), Stroke::new(1.5, of(color[3].saturating_mul(2))), egui::StrokeKind::Outside);
+}
+
+/// The box of the designator or comment under `q`, from the places the canvas keeps for them.
+pub fn hovered_label(cache: &SheetCache, sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<Rect> {
+    sheet.items.iter().enumerate().rev().find_map(|(i, item)| {
+        let sch::Kind::Component(c) = &item.kind else { return None };
+        let (d, v) = cache.labels.get(i)?.as_ref()?;
+        let on = |l: &LabelPlace, which| Some(label_box(&part_text::get(c, which).font, l)).filter(|r| !l.text.is_empty() && r.inflate(tol).contains(q));
+        on(d, DESIGNATOR_TEXT).or_else(|| on(v.as_ref()?, COMMENT_TEXT))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::{Xf, align, text_in};
+    use crate::view::{align, text_in};
     use coppercraft_model::geom::pt;
-    use egui::{Color32, Pos2, Shape};
+    use egui::{Pos2, Shape};
 
     /// The letters of the text shapes in `shapes`, as drawn: the box round their ink, turned with them.
     fn ink(shapes: &[Shape]) -> egui::Rect {
@@ -98,5 +120,34 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Selected free text, net labels and power names all get the same box, round their letters.
+    #[test]
+    fn every_selected_text_is_marked_with_a_box() {
+        let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let label = sch::Label { at: pt(0, 0), text: "SPI_CLK".into(), angle: 0.0, size: 0, justify: Default::default(), font: TextFont::Stroke };
+        let words = sch::Text { at: pt(0, 0), text: "Fit for test only".into(), size: 10, angle: 90.0, justify: Default::default(), font: TextFont::Stroke };
+        let power = sch::PowerPort { net: "VCC".into(), show_net: true, angle: 90.0, ..Default::default() };
+        for kind in [sch::Kind::NetLabel(label), sch::Kind::Text(words), sch::Kind::PowerPort(power)] {
+            let sheet = sch::Sheet { items: vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }.into()], ..Default::default() };
+            let draw = |ids: &[u64]| crate::view::tests::scene(|p| crate::view::sheet_glow(p, &xf, &SheetCache::default(), &sheet, ids, Color32::from_rgba_unmultiplied(0, 0xB4, 0xFF, 130), 2.5));
+            let marked = draw(&[1]);
+            let boxes: Vec<_> = marked.iter().filter_map(|s| if let Shape::Rect(r) = s { Some(r) } else { None }).collect();
+            assert_eq!(boxes.len(), 1, "{:?}", sheet.items[0].kind);
+            let (mark, letters) = (boxes[0].rect, ink(&marked));
+            assert!(boxes[0].fill.a() > 0 && mark.contains_rect(letters), "{mark:?} is not round {letters:?}, {:?}", sheet.items[0].kind);
+            assert!(draw(&[]).is_empty());
+        }
+    }
+
+    /// Long free text is picked by any of its letters, not only near the point it is set by.
+    #[test]
+    fn free_text_is_picked_anywhere_along_it() {
+        let t = sch::Text { at: pt(0, 0), text: "Fit for test only".into(), size: 10, angle: 0.0, justify: Default::default(), font: TextFont::Stroke };
+        let r = label_box(&t.font, &t.place());
+        let sheet = sch::Sheet { items: vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: sch::Kind::Text(t) }.into()], ..Default::default() };
+        let pick = |x| crate::view::pick_sheet(&sheet, pt(x, r.centre().y), 0);
+        assert_eq!((pick(r.max.x - 100_000), pick(r.max.x + 500_000)), (Some(1), None));
     }
 }

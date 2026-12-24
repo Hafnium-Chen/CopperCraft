@@ -8,7 +8,7 @@ mod words;
 
 pub use pick::{BoardPickCache, Look, Under, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
-pub use words::label_box;
+pub use words::{hovered_label, label_box, text_mark};
 
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
@@ -260,6 +260,13 @@ fn fill_rgb(hex: u32) -> Color32 {
 /// How many pixels wider strokes are while drawing a highlight.
 fn glow_px() -> f32 {
     GLOW.get().map_or(0.0, |g| g.1)
+}
+
+/// While drawing a highlight, mark the text in the box `of`: bluer letters alone hardly show.
+fn glow_text(p: &egui::Painter, xf: &Xf, of: impl FnOnce() -> coppercraft_model::geom::Rect) {
+    if let Some((c, _)) = GLOW.get() {
+        text_mark(p, xf, of(), c);
+    }
 }
 
 /// A grip on a selected item `id`, at `at`: vertex `index` of a wire, bus or signal harness, or
@@ -660,7 +667,10 @@ fn sheet_items(
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
             sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(762_000), violation.is_some(), 1.5),
-            sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL))),
+            sch::Kind::NetLabel(l) => {
+                glow_text(p, xf, || words::net_label_box(l));
+                net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL)));
+            }
             sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
             sch::Kind::Port(port) => {
                 let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
@@ -684,7 +694,11 @@ fn sheet_items(
                 }
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
-            sch::Kind::Text(t) => text_in(p, xf, &t.font, t.at, &coppercraft_model::params::special(&t.text, &[&sheet.params]), look::text_height(t.size), anchor(t.justify), t.angle, rgb(item.style.color.unwrap_or(DESIGNATOR))),
+            sch::Kind::Text(t) => {
+                let words = coppercraft_model::params::special(&t.text, &[&sheet.params]);
+                glow_text(p, xf, || label_box(&t.font, &sch::LabelPlace { text: words.to_string(), ..t.place() }));
+                text_in(p, xf, &t.font, t.at, &words, look::text_height(t.size), anchor(t.justify), t.angle, rgb(item.style.color.unwrap_or(DESIGNATOR)));
+            }
             sch::Kind::Shape(s) => sheet_shape(p, xf, s),
             sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
@@ -1132,7 +1146,9 @@ fn power_port_in(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort, ink: Color32) 
         // In the stroke font the look places the baseline itself, so take back the descent.
         let on_line = pp.font.face.is_stroke() && l.anchor.1 < 0.25;
         let at = l.label - pt(0, if on_line { coppercraft_gerber::ttf::descent(&pp.font.face, h) } else { 0 });
-        name_in(p, xf, &pp.font.face, sch::LabelPlace { text: pp.net.clone(), at, anchor: l.anchor, size: h, angle: 0.0, flipped: false }, ink);
+        let name = sch::LabelPlace { text: pp.net.clone(), at, anchor: l.anchor, size: h, angle: 0.0, flipped: false };
+        glow_text(p, xf, || label_box(&pp.font.face, &sch::LabelPlace { text: sch::parse_overbar(&pp.net).0, ..name.clone() }));
+        name_in(p, xf, &pp.font.face, name, ink);
     }
 }
 
