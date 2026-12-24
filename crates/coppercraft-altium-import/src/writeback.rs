@@ -1755,7 +1755,8 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
         doc.components_mut().push(rec);
         *report.added.entry("Components6".into()).or_default() += 1;
         let owner = Owner { index: ci as u16, c };
-        for it in &c.footprint.items {
+        let hidden: Vec<Item> = hidden_texts(c).collect();
+        for it in c.footprint.items.iter().chain(&hidden) {
             // Filled shapes go with the part: a pin 1 mark, a thermal pad's paste windows, copper, a pour cutout.
             if let Kind::Region { layer, polygon, kind } = &it.kind
                 && add_region(doc, Some(owner), *layer, polygon, *kind, cv.net(it.net), file)
@@ -1807,7 +1808,8 @@ fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, polygon: &Po
             ("SUBPOLYINDEX", "-1"),
             ("UNIONINDEX", "0"),
             ("ARCRESOLUTION", "0.5mil"),
-            ("ISSHAPEBASED", if shape { "TRUE" } else { "FALSE" }),
+            // The same in both streams: with TRUE in the second, Altium reads two regions.
+            ("ISSHAPEBASED", "FALSE"),
             ("CAVITYHEIGHT", "0mil"),
         ]);
         if kind == RegionKind::KeepOut {
@@ -1867,6 +1869,22 @@ fn text_role(t: &coppercraft_model::pcb::Text, owner: Option<Owner>) -> (String,
         Some(o) if t.text.eq_ignore_ascii_case(".Comment") => (param(o.c, "Comment").unwrap_or_default().to_string(), Some(false)),
         _ => (t.text.clone(), None),
     }
+}
+
+/// Whether the footprint has a text for the component's designator (`true`) or comment to be shown.
+fn shows(c: &coppercraft_model::pcb::Component, designator: bool) -> bool {
+    let of = Owner { index: 0, c };
+    c.footprint.items.iter().any(|it| matches!(&it.kind, Kind::Text(t) if text_role(t, Some(of)).1 == Some(designator)))
+}
+
+/// The designator and comment texts of `c` that its footprint does not show. Altium keeps them
+/// hidden in the part, and takes the part's name and comment from them.
+fn hidden_texts(c: &coppercraft_model::pcb::Component) -> impl Iterator<Item = Item> + '_ {
+    let comment = param(c, "Comment").is_some_and(|v| !v.is_empty());
+    [(true, true, ".Designator"), (false, comment, ".Comment")].into_iter().filter(|&(d, has, _)| has && !shows(c, d)).map(|(_, _, text)| {
+        let text = coppercraft_model::pcb::Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_524_000, stroke: 254_000, angle: 0.0, mirror: false, font: Default::default() };
+        Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: Kind::Text(text) }
+    })
 }
 
 /// Append one primitive. Free tracks, arcs and vias copy a free record of the file when it has
@@ -1969,7 +1987,6 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
 fn component_record(doc: &PcbDoc, c: &coppercraft_model::pcb::Component, file: &str, ci: usize) -> PropRecord {
     let taken = unique_ids(doc);
     let id = (0..).map(|k| letters(&format!("{file}/Components6/{ci}"), k)).find(|id| !taken.contains(id)).unwrap_or_default();
-    let has = |special: bool| c.footprint.items.iter().any(|it| matches!(&it.kind, Kind::Text(t) if text_role(t, Some(Owner { index: 0, c })).1 == Some(special)));
     let tf = |b: bool| if b { "TRUE" } else { "FALSE" };
     let pl = c.placement;
     let source = if c.unique_id.is_empty() { String::new() } else { format!("\\{}", altium_id(&c.unique_id)) };
@@ -1985,8 +2002,8 @@ fn component_record(doc: &PcbDoc, c: &coppercraft_model::pcb::Component, file: &
         ("X", fmt_mil(ap::nm_to_units(pl.at.x))),
         ("Y", fmt_mil(ap::nm_to_units(pl.at.y))),
         ("PATTERN", c.footprint.name.clone()),
-        ("NAMEON", tf(has(true)).into()),
-        ("COMMENTON", tf(has(false)).into()),
+        ("NAMEON", tf(shows(c, true)).into()),
+        ("COMMENTON", tf(shows(c, false)).into()),
         ("GROUPNUM", "0".into()),
         ("COUNT", "0".into()),
         ("ROTATION", fmt_float(norm(pl.rotation), "E")),

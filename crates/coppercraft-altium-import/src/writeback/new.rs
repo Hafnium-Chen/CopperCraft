@@ -317,6 +317,7 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
             put("SUBPOLYINDEX", "-1".into());
             put("UNIONINDEX", "0".into());
             put("ARCRESOLUTION", "0.5mil".into());
+            // The same in both streams: with TRUE in the second, Altium reads two bodies.
             put("ISSHAPEBASED", "FALSE".into());
             put("CAVITYHEIGHT", "0mil".into());
             put("STANDOFFHEIGHT", mil(body.standoff));
@@ -355,10 +356,9 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
                     put("MODEL.EXTRUDED.MAXZ", mil(body.height));
                 }
             }
+            let props = PropRecord::from_pairs(&p);
             for shape in [false, true] {
-                let flag = if shape { "TRUE" } else { "FALSE" };
-                let props: Vec<(String, String)> = p.iter().map(|(k, v)| (k.clone(), if k == "ISSHAPEBASED" { flag.into() } else { v.clone() })).collect();
-                let rec = build::body(layer, ci as u16, &PropRecord::from_pairs(&props), &verts, shape);
+                let rec = build::body(layer, ci as u16, &props, &verts, shape);
                 if shape { doc.shape_bodies_mut() } else { doc.bodies_mut() }.push(rec);
             }
             *report.added.entry("ComponentBodies6".into()).or_default() += 1;
@@ -417,7 +417,7 @@ fn cutouts(b: &Board, doc: &mut PcbDoc, report: &mut Report) {
                 ("SUBPOLYINDEX", "-1"),
                 ("UNIONINDEX", "0"),
                 ("ARCRESOLUTION", "0.5mil"),
-                ("ISSHAPEBASED", if shape { "TRUE" } else { "FALSE" }),
+                ("ISSHAPEBASED", "FALSE"),
                 ("CAVITYHEIGHT", "0mil"),
             ]);
             let reg = build::region(74, &props, &verts, shape);
