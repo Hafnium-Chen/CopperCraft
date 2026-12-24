@@ -16,6 +16,7 @@ mod netdiff;
 mod pcb;
 mod pro;
 mod sch;
+mod slit;
 mod symbols;
 mod util;
 pub mod wks;
