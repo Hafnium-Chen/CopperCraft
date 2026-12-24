@@ -416,16 +416,9 @@ fn letter(face: &coppercraft_gerber::ttf::Face, c: char, family: &str, bold: boo
 
 /// [`text`] in `font`: a TrueType family fills its glyph outlines, `Stroke` is the schematic's
 /// default font. In both, text set by its bottom stands on the bottom of its line ([`sch::text_baseline`]).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
-    let lift = if font.is_stroke() || anchor.y() != egui::Align::Max { 0 } else { coppercraft_gerber::ttf::descent(font, size) };
-    text_on(p, xf, font, at + pt(0, lift).rotated(angle), s, size, anchor, angle, color);
-}
-
-/// [`text_in`] with a TrueType face set by its bottom standing on its baseline, as a sheet's frame places it.
 /// Outlines are tessellated once per text and placement and kept.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn text_on(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
+pub(crate) fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
     let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
         return text(p, xf, at, s, size, anchor, angle, color);
     };
@@ -437,6 +430,8 @@ pub(crate) fn text_on(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb:
         egui::Align::Center => 0.5,
         egui::Align::Max => 1.0,
     };
+    let lift = if anchor.y() == egui::Align::Max { coppercraft_gerber::ttf::descent(font, size) } else { 0 };
+    let at = at + pt(0, lift).rotated(angle);
     // egui's y alignment runs top down; ours is the fraction of the capitals above the baseline.
     let an: (f64, f64) = (frac(anchor.x()), 1.0 - frac(anchor.y()));
     type Key = (String, String, bool, bool, Coord, u64, u64, u64);
@@ -583,7 +578,14 @@ pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
 /// A net label in colour `ink` (its own Color, when it has one).
 fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32) {
     let (angle, anchor) = l.readable();
+    glow_text(p, xf, || words::net_label_box(l));
     name_in(p, xf, &l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, ink);
+}
+
+/// The free text `t` of a sheet, reading `words`.
+fn free_text(p: &egui::Painter, xf: &Xf, t: &sch::Text, words: &str, ink: Color32) {
+    glow_text(p, xf, || label_box(&t.font, &sch::LabelPlace { text: words.to_string(), ..t.place() }));
+    text_in(p, xf, &t.font, t.at, words, look::text_height(t.size), anchor(t.justify), t.angle, ink);
 }
 
 /// The connection points to mark on the canvas: those of net labels that are selected (`ids`) or
@@ -667,10 +669,7 @@ fn sheet_items(
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
             sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(762_000), violation.is_some(), 1.5),
-            sch::Kind::NetLabel(l) => {
-                glow_text(p, xf, || words::net_label_box(l));
-                net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL)));
-            }
+            sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL))),
             sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
             sch::Kind::Port(port) => {
                 let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
@@ -694,11 +693,7 @@ fn sheet_items(
                 }
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
-            sch::Kind::Text(t) => {
-                let words = coppercraft_model::params::special(&t.text, &[&sheet.params]);
-                glow_text(p, xf, || label_box(&t.font, &sch::LabelPlace { text: words.to_string(), ..t.place() }));
-                text_in(p, xf, &t.font, t.at, &words, look::text_height(t.size), anchor(t.justify), t.angle, rgb(item.style.color.unwrap_or(DESIGNATOR)));
-            }
+            sch::Kind::Text(t) => free_text(p, xf, t, &coppercraft_model::params::special(&t.text, &[&sheet.params]), rgb(item.style.color.unwrap_or(DESIGNATOR))),
             sch::Kind::Shape(s) => sheet_shape(p, xf, s),
             sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
