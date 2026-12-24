@@ -195,6 +195,8 @@ pub struct Session {
 /// An autosave left by an earlier session, which a save must not remove.
 #[derive(Debug, Clone)]
 pub struct Waiting {
+    /// The project it is of, which a Save As leaves.
+    pub path: std::path::PathBuf,
     pub dir: std::path::PathBuf,
     /// When it was written: a later one in the same folder is this session's own.
     pub written: std::time::SystemTime,

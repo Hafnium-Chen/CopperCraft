@@ -328,7 +328,9 @@ impl Shell {
             Some(Choice::Recover) | Some(Choice::Discard) => {
                 let Some((path, _)) = self.rec.offer.take() else { return };
                 let discard = matches!(choice, Some(Choice::Discard));
-                self.engine("project.recover", json!({"path": path, "discard": discard}));
+                let done = self.engine("project.recover", json!({"path": path, "discard": discard}));
+                // An older one, from before that, is asked about next.
+                self.rec.offer = done.and_then(|d| serde_json::from_value(d["recovery"].clone()).ok()).map(|p| (path, p));
             }
             Some(Choice::Save) => {
                 self.guard_save(ctx);
