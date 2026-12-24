@@ -22,17 +22,30 @@ fn bom(s: &mut Session) -> String {
 fn a_swapped_part_is_not_ordered_by_the_old_numbers() {
     let mut s = placed();
     let before = serde_json::to_value(&s.project).unwrap();
+    let steps = |s: &mut Session| s.run("edit.history", json!({})).unwrap()["undo"].as_array().unwrap().len();
+    let had = steps(&mut s);
     s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "RES-0805"})).unwrap();
+    assert_eq!(steps(&mut s), had + 1, "one undo step");
     for when in ["after the swap", "after another update"] {
         let rows = bom(&mut s);
         assert!(!rows.contains("C98220") && !rows.contains("RC0603FR-0710KL"), "{when}: {rows}");
         s.run("pcb.update_from_schematic", json!({})).unwrap();
     }
-    // The update changed nothing more, so undoing it and the swap restores the old part.
+    // Two updates and the swap.
     s.undo();
     s.undo();
     s.undo();
     assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+}
+
+/// The board does not show the old value until the next Update PCB.
+#[test]
+fn a_swapped_part_has_its_new_value_on_the_board() {
+    let mut s = placed();
+    s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "CAP-0603"})).unwrap();
+    let on_sheet = s.project.sch_components().next().unwrap().1.params.clone();
+    let value = |p: &[coppercraft_model::Param]| coppercraft_model::param(p, "Value").map(str::to_string);
+    assert_eq!((value(&on_sheet).as_deref(), value(&s.project.boards[0].components[0].params).as_deref()), (Some("100n"), Some("100n")));
 }
 
 fn warnings(r: &Value) -> Vec<String> {

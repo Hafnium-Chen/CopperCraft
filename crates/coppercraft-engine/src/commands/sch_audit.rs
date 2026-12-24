@@ -299,7 +299,7 @@ fn order_as(params: &mut Vec<coppercraft_model::Param>, part: &coppercraft_parts
     }
 }
 
-cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part of components with another that has the same pins: `designators` become library part `part` (same pin numbers, so the wires stay). Position, designator and unit stay; the symbol, description, footprint and part parameters follow the new part, and a board's footprint changes with it. The order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) are the new part's on both; one the new part lacks is left empty. Refuses when the pin numbers differ and lists them.", edits: true,
+cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part of components with another that has the same pins: `designators` become library part `part` (same pin numbers, so the wires stay). Position, designator and unit stay; the symbol, description, footprint and part parameters follow the new part, and a board's footprint changes with it. The value and the order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) are the new part's on both; one the new part lacks is left empty. Refuses when the pin numbers differ and lists them.", edits: true,
     example: json!({"designators": ["R1"], "part": "RES-0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -340,8 +340,11 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
         for bi in 0..s.project.boards.len() {
             for d in swapped.iter().flat_map(|d| coppercraft_connect::channels::names(&s.project, d)).collect::<Vec<_>>() {
                 if s.project.boards[bi].components.iter().any(|c| c.designator == d) {
-                    s.run("pcb.component.set", json!({"board": bi, "designator": d, "footprint": part.id}))?;
+                    s.run_within("pcb.component.set", json!({"board": bi, "designator": d, "footprint": part.id}))?;
                     for c in s.project.boards[bi].components.iter_mut().filter(|c| c.designator == d) {
+                        if let Some(val) = part.param("Value").filter(|v| !v.is_empty()) {
+                            set_param(&mut c.params, "Value", val);
+                        }
                         order_as(&mut c.params, &part);
                     }
                 }
