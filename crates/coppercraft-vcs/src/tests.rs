@@ -4,7 +4,8 @@ fn scratch(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("coppercraft-vcs-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d.canonicalize().unwrap()
+    // Windows adds \\?\ to a full path, which git and the merge driver's command do not take.
+    PathBuf::from(d.canonicalize().unwrap().to_str().unwrap().trim_start_matches(r"\\?\"))
 }
 
 fn status(r: &Repo) -> Vec<(String, FileStatus)> {
