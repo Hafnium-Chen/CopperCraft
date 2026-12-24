@@ -144,6 +144,11 @@ fn usb_led_board_goes_to_altium_and_back() {
     let back: Vec<_> = b.boards[0].rules.iter().map(key).collect();
     assert_eq!(back[..written.len()], written.iter().map(|r| key(r)).collect::<Vec<_>>()[..]);
     for (x, y) in written.iter().zip(&b.boards[0].rules) {
+        // Altium has the table by object type in every clearance rule, empty when there is none.
+        let mut x = (*x).clone();
+        if x.kind() == coppercraft_model::rules::RuleKind::Clearance && x.get("OBJECTCLEARANCES").is_none() {
+            x.set("OBJECTCLEARANCES", "");
+        }
         assert_eq!(x.values(), y.values(), "rule {} values", x.name());
     }
     let left: Vec<String> = a.boards[0].rules.iter().filter(|r| r.kind().rules6_code().is_none()).map(|r| r.kind().name().to_string()).collect();

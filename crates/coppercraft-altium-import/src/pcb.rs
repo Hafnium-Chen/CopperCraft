@@ -484,6 +484,8 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         match c.get_i64("KIND") {
             Some(0) => b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets: members() }),
             Some(1) => b.component_classes.push(ComponentClass { name: c.get("NAME").unwrap_or_default(), components: members() }),
+            Some(3) => b.pad_classes.push(PadClass { name: c.get("NAME").unwrap_or_default(), pads: members() }),
+            Some(7) => b.polygon_classes.push(PolygonClass { name: c.get("NAME").unwrap_or_default(), polygons: members() }),
             Some(6) => b.pair_classes.push(PairClass { name: c.get("NAME").unwrap_or_default(), pairs: members() }),
             _ => {}
         }
@@ -499,6 +501,11 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     let ids: Vec<(String, String)> = profiles.iter().map(|(id, p)| (id.clone(), p.name.clone())).collect();
     b.impedance = profiles.into_iter().map(|(_, p)| p).collect();
     crate::impedance::from_altium_ids(&mut b.rules, &b.impedance, &ids);
+    for r in &mut b.rules {
+        if let Some(basis) = coppercraft_model::impedance::basis_of(r, &b.stack, &b.impedance) {
+            r.set(coppercraft_model::impedance::BASIS, basis);
+        }
+    }
     // Altium checks only the kinds it has rules for. A disabled rule keeps our DRC from filling in
     // a default for the rest, so the imported board passes what it passed in Altium.
     for kind in [RuleKind::MinimumAnnularRing, RuleKind::BoardOutlineClearance, RuleKind::HoleSize, RuleKind::Width, RuleKind::Clearance, RuleKind::ShortCircuit, RuleKind::UnRoutedNet] {
@@ -526,6 +533,8 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         {
             params.push(Param { name: coppercraft_model::pcb::COMPONENT_KIND.into(), value: kind.label().into() });
         }
+        let height = c.get("HEIGHT").filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "0mil".into());
+        params.push(Param { name: coppercraft_model::pcb::COMPONENT_HEIGHT.into(), value: height });
         b.components.push(Component { part: Default::default(),
             id: id(project),
             origin: origin(file, "Components6", i),

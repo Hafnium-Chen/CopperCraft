@@ -167,7 +167,7 @@ pub fn raw(r: &Rule) -> Vec<(String, String)> {
         return vec![];
     }
     let shown = |k: &str| form.iter().any(|f| matches!(f, F::Len(key, _) | F::Choice(key, ..) | F::Bool(key, _) if *key == k));
-    r.props().iter().filter(|(k, _)| !COMMON_KEYS.contains(&k.as_str()) && !shown(k)).cloned().collect()
+    r.props().iter().filter(|(k, _)| !COMMON_KEYS.contains(&k.as_str()) && !shown(k) && k != coppercraft_model::impedance::BASIS).cloned().collect()
 }
 
 /// Whether anything reads rules of `kind`: DRC, or the router, pours, planes and Gerbers. The rest

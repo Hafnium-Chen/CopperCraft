@@ -4,8 +4,10 @@
 use super::board::{LayerArg, layer};
 use super::{Len, board_mut};
 use crate::{Command, Error, Session, params};
-use coppercraft_model::impedance::{self as imp, ImpedanceProfile, ProfileLayer};
+use coppercraft_model::impedance::{self as imp, ImpedanceProfile, ProfileLayer, Source};
 use coppercraft_model::pcb::{self, StackKind};
+use coppercraft_model::rules::Rule;
+use coppercraft_model::{Project, Shared};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -75,6 +77,75 @@ pub(crate) fn report(stack: &pcb::LayerStack, p: &ImpedanceProfile) -> Value {
         })
         .collect();
     json!({"name": p.name, "differential": p.differential, "target": p.target, "gap": p.gap, "gap_ratio": p.gap_ratio, "solder_mask": p.solder_mask, "layers": layers})
+}
+
+/// After an edit, say which rules from Altium no longer ask for the sizes Altium worked out, or do
+/// again: the stack, the profile or the rule changed. A rule from before [`imp::BASIS`] was kept
+/// gets it from the board as it was.
+pub(super) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
+    let mut said = vec![];
+    for b in &mut after.boards {
+        let Some(old) = before.boards.iter().find(|o| o.id == b.id).filter(|o| !Shared::same(o, b)) else { continue };
+        if (&b.stack, &b.impedance, &b.rules) == (&old.stack, &old.impedance, &old.rules) {
+            continue;
+        }
+        // Rules copied in Altium share one unique id, so the name goes first. A renamed rule is the
+        // one of its id whose name is gone.
+        let named = |o: &Rule, r: &Rule| o.kind() == r.kind() && o.unique_id() == r.unique_id() && o.name() == r.name();
+        let renamed = |o: &Rule, r: &Rule| !r.unique_id().is_empty() && o.kind() == r.kind() && o.unique_id() == r.unique_id() && !b.rules.iter().any(|x| named(o, x));
+        let was: Vec<Option<&Rule>> = b.rules.iter().map(|r| {
+            r.get("IMPEDANCEPROFILEDRIVEN")?;
+            old.rules.iter().find(|o| named(o, r)).or_else(|| old.rules.iter().find(|o| renamed(o, r)))
+        }).collect();
+        for (i, o) in was.iter().enumerate().filter_map(|(i, o)| Some((i, (*o)?))) {
+            if b.rules[i].get(imp::BASIS).is_none()
+                && let Some(basis) = o.get(imp::BASIS).map(str::to_string).or_else(|| imp::basis_of(o, &old.stack, &old.impedance))
+            {
+                b.rules[i].set(imp::BASIS, basis);
+            }
+            said.extend(changed_sizes(b, i, o, old));
+        }
+    }
+    if !said.is_empty() && let Some(out) = result.as_object_mut() {
+        let list = out.entry("warnings").or_insert_with(|| json!([]));
+        if let Some(list) = list.as_array_mut() {
+            list.extend(said.into_iter().map(Value::from));
+        }
+    }
+}
+
+/// What to say of rule `i` of `b`, which was `o` on `old`, where its impedance sizes come from
+/// elsewhere now.
+fn changed_sizes(b: &pcb::Board, i: usize, o: &Rule, old: &pcb::Board) -> Vec<String> {
+    let r = &b.rules[i];
+    let bottom = |b: &pcb::Board| b.stack.layers.iter().rev().find(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).and_then(|l| l.layer);
+    let (end, old_end) = (bottom(b), bottom(old));
+    let before = imp::sources(o, &old.stack, &old.impedance);
+    // The bottom layer is the bottom layer however many there are.
+    let then = |l: pcb::Layer| before.iter().find(|(x, _)| if Some(l) == end { Some(*x) == old_end } else { *x == l && Some(*x) != old_end }).map(|x| &x.1);
+    let (mut ours, mut stale, mut back) = (vec![], vec![], vec![]);
+    for (l, now) in imp::sources(r, &b.stack, &b.impedance) {
+        let name = b.stack.layers.iter().find(|x| x.layer == Some(l)).map_or_else(String::new, |x| x.name.clone());
+        match now {
+            ref n if then(l) == Some(n) => {}
+            Source::Altium => back.push(name),
+            Source::Ours(..) => ours.push(name),
+            Source::Stale(why) => stale.push((name, why)),
+        }
+    }
+    let (rule, profile) = (r.name(), r.get("IMPEDANCEPROFILE").unwrap_or(""));
+    let mut out = vec![];
+    if !ours.is_empty() {
+        out.push(format!("rule `{rule}` now asks for the sizes impedance profile {profile} gives on {}, not those Altium worked out: run pcb.drc to find tracks to widen or narrow", ours.join(", ")));
+    }
+    if let Some((_, why)) = stale.first() {
+        let on: Vec<&str> = stale.iter().map(|x| x.0.as_str()).collect();
+        out.push(format!("rule `{rule}` keeps the sizes Altium worked out for an earlier stack or profile on {}, so pcb.drc cannot tell whether tracks there meet {profile}: {why}. Mend the profile with pcb.impedance.profile, or name another in the rule with rules.set", on.join(", ")));
+    }
+    if !back.is_empty() {
+        out.push(format!("rule `{rule}` asks for the sizes Altium worked out again on {}: the stack and profile there are as they were in Altium", back.join(", ")));
+    }
+    out
 }
 
 cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's impedance profiles, each solved on every signal layer: the track `width` (and `gap` for a differential pair) that hits the target, the impedance `z` that width really gives, the structure (microstrip on an outer layer, stripline between two planes), the `references` it is worked out against (the nearest planes, or the layers picked) and the dielectric height and Dk used. A `warning` says when no plane is beside the layer. Widths follow the stack: change a dielectric and the numbers change. `profile` picks one. Lengths are in nm.", edits: false, effect: Reads,
