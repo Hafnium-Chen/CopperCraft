@@ -71,9 +71,12 @@ fn back(d: &PcbDoc, src: &Path) -> Project {
     import(&to).unwrap().project
 }
 
-/// Whether two chains are the same to within Altium's rounding.
+/// Whether two chains are the same to within Altium's rounding. A line shorter than
+/// 10 nm is no edge: moved, it can be nothing in Altium's units.
 fn close(a: &[Edge], b: &[Edge]) -> bool {
     let near = |a: Point, b: Point| a.distance(b) < 200.0;
+    let real = |e: &&Edge| !matches!(e, Edge::Line { a, b } if a.distance(*b) < 10.0);
+    let (a, b): (Vec<&Edge>, Vec<&Edge>) = (a.iter().filter(real).collect(), b.iter().filter(real).collect());
     a.len() == b.len()
         && a.iter().zip(b).all(|(a, b)| match (a, b) {
             (Edge::Line { a, b }, Edge::Line { a: c, b: d }) => near(*a, *c) && near(*b, *d),
