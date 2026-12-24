@@ -256,6 +256,8 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
         }
     }
     // A wire joins every pin end it crosses, so one drawn straight over a two-pin part shorts it.
+    let mut pin_counts: HashMap<&str, usize> = HashMap::new();
+    pins.keys().for_each(|(d, _)| *pin_counts.entry(d.as_str()).or_default() += 1);
     for (si, sheet) in p.sheets.iter().enumerate() {
         // The sheet's pin ends in a grid: each wire tests only the pins near it, in pin order.
         let here: Vec<(&(String, String), &PinInfo)> = pins.iter().filter(|(_, pi)| pi.sheet == si).collect();
@@ -279,7 +281,7 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
                 let d = &here[part[0]].0.0;
                 let over: Vec<_> = part.iter().filter(|&&i| !ends(i) && !waived_pin(here[i].1, "wire_over_pin")).map(|&i| here[i]).collect();
                 let one_name = part.len() > 1 && !here[part[0]].1.name.is_empty() && part.iter().all(|&i| here[i].1.name == here[part[0]].1.name);
-                if over.is_empty() || one_name || pins.keys().filter(|k| k.0 == *d).count() < 3 {
+                if over.is_empty() || one_name || pin_counts[d.as_str()] < 3 {
                     continue;
                 }
                 let names: Vec<String> = over.iter().map(|((_, n), _)| format!("{d}.{n}")).collect();
@@ -292,7 +294,7 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
                 let ((d, a), pa) = here[x];
                 let Some(&y) = near[i + 1..].iter().find(|&&y| here[y].0.0 == *d) else { continue };
                 let ((_, b), pb) = here[y];
-                if (ends(x) && ends(y)) || pins.keys().filter(|k| k.0 == *d).count() != 2 || waived_pin(pa, "wire_through_pin") || waived_pin(pb, "wire_through_pin") {
+                if (ends(x) && ends(y)) || pin_counts[d.as_str()] != 2 || waived_pin(pa, "wire_through_pin") || waived_pin(pb, "wire_through_pin") {
                     continue;
                 }
                 out.push(ErcViolation { kind: "wire_through_pin", message: format!("a wire runs across both ends of {d}, so {d}.{a} and {d}.{b} are joined and the part does nothing"), fix: format!("split the wire at {d}: end one piece on {d}.{a} and start the other on {d}.{b}, or move the wire clear of the part (sch.connect detours on its own)"), at: Some(pa.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }, pref(d, a, pa), pref(d, b, pb)], ..Default::default() });
