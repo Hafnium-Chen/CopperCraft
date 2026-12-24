@@ -1,7 +1,7 @@
 //! Solder mask openings as Altium has them. Hand-made files only.
 
 use coppercraft_altium::ole::Compound;
-use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, build};
+use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, RuleRecord, build};
 use coppercraft_altium_import::{import, writeback};
 use coppercraft_model::Project;
 use coppercraft_model::geom::pt;
@@ -135,5 +135,47 @@ fn via_and_pad_tenting_is_read_and_written_back() {
     let sorted = |p: &Project| { let mut v: Vec<_> = vias(p).iter().map(|v| (v.at.x, v.at.y, format!("{:?}", v.mask))).collect(); v.sort(); v };
     assert_eq!(sorted(&fresh), sorted(&p));
     assert_eq!(pads(&fresh).iter().map(|p| p.expansion.tented).collect::<Vec<_>>(), [BOTTOM, NONE, TOP]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Altium flashes what it last worked out from a rule, and keeps doing so when the rule is
+/// switched off.
+#[test]
+fn a_switched_off_rule_leaves_the_expansion_altium_last_worked_out() {
+    let dir = folder("off");
+    let mut doc = two_layers();
+    let rule = |kind: &str, on: &str| RuleRecord::from_pairs(&[("RULEKIND", kind), ("NAME", kind), ("ENABLED", on), ("PRIORITY", "1"), ("SCOPE1EXPRESSION", "All"), ("SCOPE2EXPRESSION", "All"), ("EXPANSION", "9mil")]);
+    doc.rules_mut().push(rule("SolderMaskExpansion", "FALSE"));
+    doc.rules_mut().push(rule("PasteMaskExpansion", "FALSE"));
+    // From the rules, last 4 mil of mask and -1 mil of paste; its own 2 mil.
+    for (name, mode, value) in [("1", 1, 40_000_i32), ("2", 2, 20_000)] {
+        let mut p = build::pad(name);
+        p.set_layer_id(1);
+        p.set_shapes(1, 1, 1);
+        p.set_top_size_x(800_000); p.set_top_size_y(800_000);
+        p.patch(102, &[mode]);
+        p.patch(90, &value.to_le_bytes());
+        p.patch(86, &(-10_000_i32).to_le_bytes());
+        doc.pads_mut().push(p);
+    }
+    let mut v = build::via();
+    v.set_layers(1, 32);
+    v.set_x(5_000_000); v.set_diameter(200_000); v.set_hole(100_000);
+    v.patch(54, &30_000_i32.to_le_bytes());
+    doc.vias_mut().push(v);
+    let (src, original) = save(&doc, &dir);
+    let got = import(&src).unwrap();
+    let p = &got.project;
+    assert_eq!(pads(p).iter().map(|p| (p.expansion.mask, p.expansion.paste)).collect::<Vec<_>>(), [(Some(101_600), Some(-25_400)), (Some(50_800), Some(-25_400))]);
+    assert_eq!(vias(p)[0].mask.expansion, Some(76_200));
+    let said: Vec<_> = got.warnings.iter().filter(|w| w.contains("switched off")).collect();
+    assert!(said.len() == 1 && said[0].contains("SolderMaskExpansion, PasteMaskExpansion"), "{said:?}");
+    assert!(render(p, &src) == original, "an untouched board changed");
+
+    // A rule that is on is followed, as before.
+    doc.rules_mut().push(rule("SolderMaskExpansion", "TRUE"));
+    let (src, _) = save(&doc, &dir);
+    let p = import(&src).unwrap().project;
+    assert_eq!((pads(&p)[0].expansion.mask, vias(&p)[0].mask.expansion), (None, None));
     std::fs::remove_dir_all(&dir).ok();
 }
