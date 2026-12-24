@@ -714,7 +714,6 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
-    /// The app starts with no project, just Home, and a new sheet starts one.
     /// #586: a run nobody watches leaves the person's Recent list alone. The variables are read
     /// from the environment, so the test runs itself again with each one set.
     #[test]
@@ -738,6 +737,7 @@ mod tests {
         }
     }
 
+    /// The app starts with no project, just Home, and a new sheet starts one.
     #[test]
     fn a_start_with_nothing_open_makes_no_project() {
         let ctx = egui::Context::default();
