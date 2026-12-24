@@ -67,9 +67,9 @@ impl Links {
 
     /// The id path and library reference of the part with key `key` (`12/40:3/17`).
     fn path(&self, key: &str) -> Option<(String, &str)> {
-        let step = |s: &str| self.items.get(&Id(s.split(':').next()?.parse().ok()?));
-        let steps = key.split('/').map(step).collect::<Option<Vec<_>>>()?;
-        Some((steps.iter().map(|(id, _)| format!("\\{id}")).collect(), &steps.last()?.1))
+        let step = |s: &str| channels::id_step(s, |id| self.items.get(&id).map(|i| i.0.as_str()));
+        let part = Id(key.rsplit('/').next()?.parse().ok()?);
+        Some((key.split('/').map(step).collect::<Option<String>>()?, &self.items.get(&part)?.1))
     }
 }
 
@@ -115,7 +115,7 @@ pub(super) fn follow(project: &Project, links: &Links, board: &Board, file: &str
     }
     let same: Vec<String> = uses.into_values().filter(|d| d.len() > 1).flatten().collect();
     if !same.is_empty() {
-        report.warnings.push(format!("{file}: {} written with the id of the same schematic part as another board part, because a Repeat sheet symbol or a repeated key gives them one: check them in Altium under Project > Component Links", are(&same)));
+        report.warnings.push(format!("{file}: {} written with the id of the same schematic part as another board part, because a repeated key gives them one: check them in Altium under Project > Component Links", are(&same)));
     }
     (b, refs)
 }

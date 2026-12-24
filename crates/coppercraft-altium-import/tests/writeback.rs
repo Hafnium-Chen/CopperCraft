@@ -1288,7 +1288,8 @@ fn synthetic_part_texts(path: &Path, parts: &[(&str, f64)], angle: f64) {
     for (c, (side, rotation)) in parts.iter().enumerate() {
         let y = (1000 * (c + 1)).to_string() + "mil";
         doc.components_mut().push(PropRecord::from_pairs(&[("X", "1000mil".into()), ("Y", y), ("ROTATION", rotation.to_string()), ("LAYER", side.to_string()), ("SOURCEDESIGNATOR", format!("R{c}")), ("NAMEON", "FALSE".into())]));
-        for (text, role, a) in [("AB", None, angle), ("R", Some(true), 20.0)] {
+        let name = format!("R{c}");
+        for (text, role, a) in [("AB", None, angle), (name.as_str(), Some(true), 20.0)] {
             let wide = doc.wide_strings().len() as u32;
             doc.wide_strings_mut().push(build::wide_string(wide, text));
             let mut t = build::text(text, wide, role);

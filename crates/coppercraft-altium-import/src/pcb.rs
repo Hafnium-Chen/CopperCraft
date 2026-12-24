@@ -259,8 +259,11 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
-/// 9 reads solder mask openings ([`MASK_REV`]).
-pub(crate) const BOARD_REV: u32 = MASK_REV;
+/// 9 reads solder mask openings ([`MASK_REV`]); 10 takes a part's name from its designator text
+/// ([`names`]).
+pub(crate) const BOARD_REV: u32 = NAMES_REV;
+/// The [`BOARD_REV`] from which a part has the board's name for it, not the sheet's.
+pub(crate) const NAMES_REV: u32 = 10;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -438,7 +441,20 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     board_as(project, d, file, warnings, BOARD_REV)
 }
 
-/// The board as import revision `rev` read it, as far as keepouts go ([`crate::keepout`]).
+/// What the board calls each part: the text of its designator. On a repeated sheet that is the
+/// channel's own name (J15A), and `SOURCEDESIGNATOR` is the one on the sheet (J15).
+pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
+    let mut out = vec![None; d.components().len()];
+    for t in d.texts().iter().filter(|t| t.prim().sub(0).get(41) == Some(&1)) {
+        if let Some(c) = owner(t.component(), out.len()).filter(|&c| out[c].is_none()) {
+            out[c] = Some(d.text_string(t).trim().to_string()).filter(|n| !n.is_empty() && !n.starts_with('.'));
+        }
+    }
+    out
+}
+
+/// The board as import revision `rev` read it, as far as keepouts ([`crate::keepout`]) and the
+/// names of parts go.
 pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
@@ -500,6 +516,8 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
 
     // Components and their frames.
     let comps = d.components();
+    let mut names = if rev < NAMES_REV { vec![] } else { names(d) };
+    names.resize(comps.len(), None);
     let mut frames = vec![];
     for (i, c) in comps.iter().enumerate() {
         let pl = placement(c);
@@ -516,7 +534,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         b.components.push(Component { part: Default::default(),
             id: id(project),
             origin: origin(file, "Components6", i),
-            designator: d.designator(i).unwrap_or_else(|| format!("U?{i}")),
+            designator: names[i].take().or_else(|| d.designator(i)).unwrap_or_else(|| format!("U?{i}")),
             placement: pl,
             footprint: Footprint { name: c.get("PATTERN").unwrap_or_default(), description: c.get("FOOTPRINTDESCRIPTION").unwrap_or_default(), items: vec![], bodies: vec![] },
             params,

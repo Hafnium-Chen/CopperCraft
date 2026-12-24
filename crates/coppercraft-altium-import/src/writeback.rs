@@ -710,8 +710,14 @@ fn put_component_props(doc: &mut PcbDoc, i: usize, c: &coppercraft_model::pcb::C
         (0..doc.texts().len()).filter(|&t| doc.texts()[t].component() == Some(i as u16) && special_text(doc, t) == Some(designator) && doc.text_string(&doc.texts()[t]) == old).collect()
     };
     if c.designator != was.designator {
-        doc.components_mut()[i].set("SOURCEDESIGNATOR", &c.designator);
-        for t in texts(doc, true, &was.designator) {
+        // A part of a repeated sheet has two names: its own on the board and the one on the sheet.
+        let shown = crate::pcb::names(doc).swap_remove(i).unwrap_or_else(|| was.designator.clone());
+        let sheet = doc.designator(i).unwrap_or_else(|| shown.clone());
+        let source = if sheet == shown { Some(c.designator.as_str()) } else { shown.strip_prefix(sheet.as_str()).and_then(|channel| c.designator.strip_suffix(channel)).filter(|d| !d.is_empty()) };
+        if let Some(source) = source.filter(|s| *s != sheet) {
+            doc.components_mut()[i].set("SOURCEDESIGNATOR", source);
+        }
+        for t in texts(doc, true, &shown) {
             set_text_string(doc, t, &c.designator);
             *report.changed.entry("Texts6".into()).or_default() += 1;
         }

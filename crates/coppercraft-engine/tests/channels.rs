@@ -693,6 +693,31 @@ fn an_update_that_would_replace_altium_channel_parts_is_refused() {
     assert_eq!((on_board(&s), at(&s, "R1.1")), (["R1.1", "R1.2", "R10", "R11", "R2.1", "R2.2"].map(String::from).to_vec(), was));
 }
 
+/// With the Altium project's own format for channel names, Update PCB knows R1A and R1B: it
+/// renames, adds and removes nothing, and later changes keep to the format.
+#[test]
+fn an_altium_format_keeps_the_names_of_channel_parts() {
+    let mut s = altium_names();
+    s.project.params.push(coppercraft_model::Param { name: "ChannelDesignatorFormatString".into(), value: "$Component$ChannelAlpha".into() });
+    let names = ["R10", "R11", "R1A", "R1B", "R2A", "R2B"].map(String::from).to_vec();
+    let r = update(&mut s);
+    assert_eq!([&r["added"], &r["removed"], &r["renamed"]], [&json!([]), &json!([]), &Value::Null], "{r}");
+    assert_eq!(on_board(&s), names);
+    assert_eq!(pad_net(&s, "R1B", "2"), "MID.2");
+    // A pin of the drawn part says which parts to name.
+    let e = refusal(&mut s, "pcb.swap_pins", json!({"pins": ["R1.1", "R1.2"]}));
+    assert!(e.contains("R1A") && e.contains("R1B"), "{e}");
+    // A name of another channel is the board's to bring in line, not a new name for the sheet.
+    s.project.boards[0].components.iter_mut().find(|c| c.designator == "R1B").unwrap().designator = "R1C".into();
+    s.run("sch.update_from_pcb", json!({})).unwrap();
+    assert!(s.project.sch_components().any(|(_, c)| c.designator == "R1"));
+    let r = update(&mut s);
+    assert_eq!((&r["added"], &r["removed"], on_board(&s)), (&json!([]), &json!([]), names), "{r}");
+    use_channel(&mut s, "R12", 1000);
+    let r = update(&mut s);
+    assert_eq!((&r["added"], &r["removed"]), (&json!(["R12", "R1C", "R2C"]), &json!([])), "{r}");
+}
+
 #[test]
 fn a_replaced_part_with_another_footprint_is_named() {
     let (mut s, _) = two_nets();
