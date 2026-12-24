@@ -666,7 +666,7 @@ A project imported by an older version keeps the pin's own name: import it again
     and saving keeps the model listed until its file is back.
 13. **Recover after a crash.** The app autosaves to `.coppercraft/autosave/` (ignored by git). When `project.open`
     returns a `recovery` entry, `project.recover {}` restores the unsaved work, or `project.recover {"discard": true}`
-    throws it away. Symbols and footprints that were open with unsaved edits come back too: `parts` lists them, and
+    throws it away. Until you do one of these, `project.save` keeps it and its result has `recovery` too. Symbols and footprints that were open with unsaved edits come back too: `parts` lists them, and
     `part.save` keeps each.
 - To change which library part a placed component is (other pins, other package), use
   `sch.component.replace {"designators": ["R1"], "part": "RES-0805"}`. Read its `warnings`, `pins_off_wire`,
