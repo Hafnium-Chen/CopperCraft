@@ -262,6 +262,13 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         out.signal_of.insert((si, ii), signal.to_string());
         labels.entry(group).or_default().push((si, ii, signal));
     }
+    group_issues(project, &groups, &labels, &mut out.issues);
+    out
+}
+
+/// What is wrong with each harness: `groups` has its connectors and `labels` the net labels that name
+/// a signal of it, both by (sheet, item).
+fn group_issues(project: &Project, groups: &HashMap<usize, Vec<(usize, usize)>>, labels: &HashMap<usize, Vec<(usize, usize, &str)>>, out: &mut Vec<Issue>) {
     let conn = |(si, ii): (usize, usize)| match &project.sheets[si].items[ii].kind {
         Kind::HarnessConnector(c) => c,
         _ => unreachable!(),
@@ -277,7 +284,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                 && let Kind::NetLabel(l) = &project.sheets[si].items[ii].kind
             {
                 let message = format!("net label {} on {} names {signal}, which no {} harness connector on its harness has as an entry", l.text, project.sheets[si].name, conn(first).type_name);
-                out.issues.push(Issue { kind: IssueKind::UnmatchedEntry, sheet: si, id: project.sheets[si].items[ii].id, at: l.at, message });
+                out.push(Issue { kind: IssueKind::UnmatchedEntry, sheet: si, id: project.sheets[si].items[ii].id, at: l.at, message });
             }
         }
         let at_of = |m: (usize, usize)| (project.sheets[m.0].items[m.1].id, conn(m).at);
@@ -286,7 +293,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
             let c = conn(first);
             let touching = project.sheets[first.0].items.iter().any(|i| matches!(&i.kind, Kind::SignalHarness { points, .. } if points.windows(2).any(|w| on(exit_point(c), w[0], w[1]))));
             let msg = if touching { format!("harness connector {} on {} is not joined to another connector; draw the harness to one", c.type_name, project.sheets[first.0].name) } else { format!("harness connector {} on {} has no signal harness at {}; draw one from the {:?} edge", c.type_name, project.sheets[first.0].name, mm(exit_point(c)), c.side) };
-            out.issues.push(Issue { kind: IssueKind::Dangling, sheet: first.0, id, at, message: msg });
+            out.push(Issue { kind: IssueKind::Dangling, sheet: first.0, id, at, message: msg });
             continue;
         }
         let mut types: Vec<&str> = members.iter().map(|&m| conn(m).type_name.as_str()).collect();
@@ -294,7 +301,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         types.dedup();
         if types.len() > 1 {
             let (id, at) = at_of(first);
-            out.issues.push(Issue { kind: IssueKind::TypeMismatch, sheet: first.0, id, at, message: format!("one signal harness joins connectors of different types ({}); give them one harness type", types.join(", ")) });
+            out.push(Issue { kind: IssueKind::TypeMismatch, sheet: first.0, id, at, message: format!("one signal harness joins connectors of different types ({}); give them one harness type", types.join(", ")) });
         }
         for &m in members {
             let c = conn(m);
@@ -305,16 +312,15 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                 if let Some(d) = def
                     && !d.signals.iter().any(|s| same(s, &e.name))
                 {
-                    out.issues.push(Issue { kind: IssueKind::TypeMismatch, sheet: m.0, id, at, message: format!("entry {} on the {} harness connector on {sheet_name} is not a signal of type {} ({}); rename it or add it to the type", e.name, c.type_name, d.name, d.signals.join(", ")) });
+                    out.push(Issue { kind: IssueKind::TypeMismatch, sheet: m.0, id, at, message: format!("entry {} on the {} harness connector on {sheet_name} is not a signal of type {} ({}); rename it or add it to the type", e.name, c.type_name, d.name, d.signals.join(", ")) });
                 }
                 let others = members.iter().filter(|&&o| o != m).filter(|&&o| conn(o).entries.iter().any(|x| same(&x.name, &e.name))).count();
                 if others == 0 && !labels.iter().any(|l| same(l.2, &e.name)) {
-                    out.issues.push(Issue { kind: IssueKind::UnmatchedEntry, sheet: m.0, id, at, message: format!("entry {} on the {} harness connector on {sheet_name} has no matching entry on the other side of the harness", e.name, c.type_name) });
+                    out.push(Issue { kind: IssueKind::UnmatchedEntry, sheet: m.0, id, at, message: format!("entry {} on the {} harness connector on {sheet_name} has no matching entry on the other side of the harness", e.name, c.type_name) });
                 }
             }
         }
     }
-    out
 }
 
 #[cfg(test)]

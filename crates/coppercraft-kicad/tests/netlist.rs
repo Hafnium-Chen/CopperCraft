@@ -651,7 +651,7 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
     vec![
         ("harness", harness(false), vec!["signal harness", "R1.2 to R3.1", "R2.2 to R4.1"]),
         ("harness-labelled", harness(true), vec![]),
-        ("harness-signals", signals(), vec!["signal harness", "R1.2 to R3.1", "R2.2 to R4.1"]),
+        ("harness-signals", signals(), vec!["signal harness", "R3.1 to R1.2", "R4.1 to R2.2"]),
         // Power ports that stay on their sheets are written as net labels, which do too.
         ("strict", scoped(powers(), "Strict Hierarchical"), vec![]),
         ("not-strict", scoped(powers(), "Hierarchical"), vec![]),
