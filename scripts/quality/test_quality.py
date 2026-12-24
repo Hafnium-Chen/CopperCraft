@@ -46,6 +46,14 @@ class Quality(unittest.TestCase):
         self.assertEqual(len(bad), 1)
         self.assertTrue(any("STATE" in w for w in warn) and any("thread" in w for w in warn) and len(warn) == 2, warn)
 
+    def test_a_lock_that_crashes_after_another_crash_fails(self):
+        src = "fn f() {\n    A.lock().unwrap().push(1);\n    B\n        .write()\n        .expect(\"b\");\n    C.lock().unwrap_or_else(|e| e.into_inner());\n    D.read(&mut x).unwrap();\n}\n#[test]\nfn t() { A.lock().unwrap(); }\n"
+        bad, warn = self.check(tree(a__lib=src), tree(a__lib=src))
+        self.assertEqual(warn, [])
+        self.assertEqual(len(bad), 2, bad)
+        self.assertIn("a/src/lib.rs:2`", bad[0])
+        self.assertIn("a/src/lib.rs:4`", bad[1])
+
     def test_new_crate_dependency_fails(self):
         bad, _ = self.check({}, {"crates/coppercraft-geom/Cargo.toml": "[dependencies]\ncoppercraft-engine = { path = \"x\" }\n[dev-dependencies]\ncoppercraft-model.workspace = true\n"})
         self.assertEqual(len(bad), 1)

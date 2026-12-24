@@ -159,7 +159,7 @@ impl Shell {
                 let clip = self.keys.clip.as_ref()?;
                 let (step, col_step) = self.array_steps(clip);
                 let (step, across) = steps_nm(step, col_step)?;
-                Some(("edit.paste_array", json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment, "direction": ARRAY_DIRECTION[self.st.direction.min(2)].1})))
+                Some(("edit.paste_array", json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment, "direction": ARRAY_DIRECTION[self.st.direction.min(2)].1, "keep_designators": !crate::shell::prefs::reset_designators()})))
             }
             _ => None,
         }
@@ -226,7 +226,14 @@ mod tests {
         s.dispatch("edit.paste_array");
         (s.st.count, s.st.cols) = (2, 2);
         assert_eq!(labels(&mut s).iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["D0", "D1", "D2", "D3"]);
-        assert_eq!(s.st.array_ghost.as_ref().unwrap().view.as_ref().unwrap().designators(), ["R?"; 4], "the parts themselves, not boxes");
+        // The parts themselves, not boxes, named as Reset Parts Designators On Paste says.
+        for (reset, want) in [(false, "R1"), (true, "R?")] {
+            crate::shell::prefs::set_reset_designators(reset).unwrap();
+            frame(&mut s);
+            assert_eq!(s.st.array_ghost.as_ref().unwrap().view.as_ref().unwrap().designators(), [want; 4], "reset {reset}");
+            assert_eq!(s.array_command(0, Point::ZERO).unwrap().1["keep_designators"], !reset);
+        }
+        crate::shell::prefs::set_reset_designators(false).unwrap();
         assert_eq!(s.session.project.sheets[0].items.len(), 2, "the preview is not on the sheet");
 
         s.dispatch("edit.smart_paste");

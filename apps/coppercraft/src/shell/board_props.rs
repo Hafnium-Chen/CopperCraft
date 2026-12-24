@@ -101,18 +101,23 @@ impl Snap {
         }
         // Pads, vias and track ends, less the kinds turned off.
         let kind = |i: usize| on(self.kinds, i);
+        let moving: std::collections::HashSet<Id> = moving.iter().copied().collect();
         let still = |id: Id| !moving.contains(&id);
-        let held = if moving.is_empty() { vec![] } else { view::anchors(b, &|id| !still(id), &|_| true) };
+        let reach = tol.max(self.distance);
+        // Asked on every frame of a drag: how far off a thing is comes first, as it leaves out most.
+        let near = |c: Point, half: Coord| raw.distance(c) <= half.max(reach) as f64;
+        let held = std::cell::LazyCell::new(|| if moving.is_empty() { vec![] } else { view::anchors(b, &|id| !still(id), &|_| true) });
         let loose = |p: Point, net| !held.iter().any(|(c, half, n)| *n == net && c.distance(p) <= *half as f64);
-        let mut all = if kind(0) { view::pads(b, &still, seen) } else { vec![] };
-        for i in b.items.iter().filter(|i| still(i.id) && seen(view::layer_of(&i.kind))) {
+        let mut all = if kind(0) { view::pads_near(b, &still, seen, Some((raw, reach))) } else { vec![] };
+        for i in &b.items {
+            let there = || still(i.id) && seen(view::layer_of(&i.kind));
             match &i.kind {
-                pcb::Kind::Via(v) if kind(1) => all.push((v.at, v.diameter / 2, i.net)),
-                pcb::Kind::Track { a, b, width, .. } if kind(2) => all.extend([*a, *b].into_iter().filter(|p| loose(*p, i.net)).map(|p| (p, width / 2, i.net))),
+                pcb::Kind::Via(v) if kind(1) && near(v.at, v.diameter / 2) && there() => all.push((v.at, v.diameter / 2, i.net)),
+                pcb::Kind::Track { a, b, width, .. } if kind(2) => all.extend([*a, *b].into_iter().filter(|p| near(*p, width / 2) && there() && loose(*p, i.net)).map(|p| (p, width / 2, i.net))),
                 _ => {}
             }
         }
-        all.into_iter().filter(|(c, half, _)| raw.distance(*c) <= (*half).max(tol).max(self.distance) as f64).min_by_key(|(c, _, _)| raw.distance(*c) as i64).map(|(c, _, n)| (c, n))
+        all.into_iter().filter(|(c, half, _)| near(*c, *half)).min_by_key(|(c, _, _)| raw.distance(*c) as i64).map(|(c, _, n)| (c, n))
     }
 
     /// Where a point on no object goes: the grid point (Snap To Grids).
