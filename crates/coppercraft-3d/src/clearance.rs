@@ -18,7 +18,22 @@ use crate::geo::Builder;
 use crate::{Models, board, bodies};
 
 type Tri = [Vec3; 3];
-type Pieces = Rc<Vec<Vec<Tri>>>;
+type Bounds = (Vec3, Vec3);
+
+/// One piece of a body: its triangles, each with the box round it, and the box round them all.
+struct Piece {
+    all: Bounds,
+    skin: Vec<(Bounds, Tri)>,
+}
+
+type Pieces = Rc<Vec<Piece>>;
+
+impl Piece {
+    fn new(skin: impl Iterator<Item = Tri>) -> Self {
+        let skin: Vec<_> = skin.map(|t| (bounds(t.iter()), t)).collect();
+        Piece { all: around(skin.iter().map(|(b, _)| b)), skin }
+    }
+}
 
 /// The real shapes of the bodies on a board, each built once when it is first asked for.
 pub struct Exact<'a> {
@@ -39,7 +54,7 @@ impl<'a> Exact<'a> {
             let c = &self.board.components[component];
             let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
             let pieces: Vec<Mesh> = if boxed { stand_in(c, &frame).into_iter().collect() } else { bodies::body(c, &frame, self.models).pieces.into_iter().map(|(_, m)| m).collect() };
-            Rc::new(pieces.iter().map(|m| m.triangles.iter().map(|t| t.map(|i| m.positions[i as usize])).collect()).collect())
+            Rc::new(pieces.iter().map(|m| Piece::new(m.triangles.iter().map(|t| t.map(|i| m.positions[i as usize])))).collect())
         }).clone()
     }
 
@@ -47,27 +62,32 @@ impl<'a> Exact<'a> {
     /// where they are within `up` of each other in height; `None` when that is more than `reach`.
     pub fn distance(&self, a: (usize, SlabKind), b: (usize, SlabKind), reach: f64, up: f64) -> Option<f64> {
         let (a, b) = (self.pieces(a.0, a.1), self.pieces(b.0, b.1));
-        let near = apart(&a.concat(), &b.concat(), reach / 1e6, up / 1e6);
-        let holds = |outer: &[Vec<Tri>], inner: &[Vec<Tri>]| inner.iter().filter_map(|p| p.first()).any(|t| outer.iter().any(|o| inside(t[0], o)));
+        let near = apart(&a, &b, reach / 1e6, up / 1e6);
+        let holds = |outer: &[Piece], inner: &[Piece]| inner.iter().filter_map(|p| p.skin.first()).any(|(_, t)| outer.iter().any(|o| inside(t[0], o)));
         near.or_else(|| (holds(&a, &b) || holds(&b, &a)).then_some(0.0)).map(|d| d * 1e6)
     }
 }
 
 /// The box round some points.
-fn bounds<'t>(points: impl Iterator<Item = &'t Vec3>) -> (Vec3, Vec3) {
+fn bounds<'t>(points: impl Iterator<Item = &'t Vec3>) -> Bounds {
     points.fold((Vec3::new(f64::MAX, f64::MAX, f64::MAX), Vec3::new(f64::MIN, f64::MIN, f64::MIN)), |(l, h), p| {
         (Vec3::new(l.x.min(p.x), l.y.min(p.y), l.z.min(p.z)), Vec3::new(h.x.max(p.x), h.y.max(p.y), h.z.max(p.z)))
     })
 }
 
-/// The least distance seen from above between two sets of triangles, no more than `reach`, where
+/// The box round some boxes.
+fn around<'t>(boxes: impl Iterator<Item = &'t Bounds>) -> Bounds {
+    bounds(boxes.flat_map(|(l, h)| [l, h]))
+}
+
+/// The least distance seen from above between the skins of two bodies, no more than `reach`, where
 /// they are within `up` in height.
-fn apart(a: &[Tri], b: &[Tri], reach: f64, up: f64) -> Option<f64> {
-    let meet = |(al, ah): &(Vec3, Vec3), (bl, bh): &(Vec3, Vec3)| al.x <= bh.x + reach && bl.x <= ah.x + reach && al.y <= bh.y + reach && bl.y <= ah.y + reach && al.z - bh.z <= up && bl.z - ah.z <= up;
+fn apart(a: &[Piece], b: &[Piece], reach: f64, up: f64) -> Option<f64> {
+    let meet = |(al, ah): &Bounds, (bl, bh): &Bounds| al.x <= bh.x + reach && bl.x <= ah.x + reach && al.y <= bh.y + reach && bl.y <= ah.y + reach && al.z - bh.z <= up && bl.z - ah.z <= up;
     // Only triangles that reach the other body's box, left to right.
-    let near = |ts: &[Tri], other: &[Tri]| {
-        let all = bounds(other.iter().flatten());
-        let mut v: Vec<_> = ts.iter().map(|t| (bounds(t.iter()), *t)).filter(|(b, _)| meet(b, &all)).collect();
+    let near = |ps: &[Piece], other: &[Piece]| {
+        let all = around(other.iter().map(|p| &p.all));
+        let mut v: Vec<_> = ps.iter().filter(|p| meet(&p.all, &all)).flat_map(|p| &p.skin).filter(|(b, _)| meet(b, &all)).copied().collect();
         v.sort_by(|p, q| p.0.0.x.total_cmp(&q.0.0.x));
         v
     };
@@ -145,10 +165,13 @@ fn to_origin(mut p: Vec<(f64, f64)>) -> Option<f64> {
 
 /// Whether `p` is in the solid whose skin is `skin`: going straight up, it leaves the solid more
 /// often than it enters it.
-fn inside(p: Vec3, skin: &[Tri]) -> bool {
+fn inside(p: Vec3, Piece { all: (l, h), skin }: &Piece) -> bool {
+    if p.x < l.x || p.x > h.x || p.y < l.y || p.y > h.y || p.z < l.z || p.z > h.z {
+        return false;
+    }
     // A hair aside, so the way up does not run along an edge.
     let (x, y) = (p.x + 1.37e-6, p.y + 2.11e-6);
-    skin.iter().map(|[a, b, c]| {
+    skin.iter().map(|(_, [a, b, c])| {
         let side = |a: &Vec3, b: &Vec3| (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
         let (u, v, w) = (side(b, c), side(c, a), side(a, b));
         let whole = u + v + w;
