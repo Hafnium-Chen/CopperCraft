@@ -1476,6 +1476,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     // component), and so do designator and comment texts, regions and pours.
     let kept: std::collections::BTreeSet<u32> = board.components.iter().filter_map(|c| c.origin.as_ref().filter(|o| o.file == file).map(|o| o.index)).collect();
     let lost: Vec<String> = reference.components.iter().filter(|c| c.origin.as_ref().is_some_and(|o| !kept.contains(&o.index))).map(|c| c.designator.clone()).collect();
+    let (twice, lost): (Vec<String>, Vec<String>) = lost.into_iter().partition(|d| board.components.iter().any(|c| c.origin.is_none() && c.designator == *d));
+    if !twice.is_empty() {
+        warn(report, format!("{} in the file twice, the old part and the new one: delete the old one in Altium before making fabrication files", if twice.len() == 1 { format!("{} is", twice[0]) } else { format!("{} are each", twice.join(", ")) }));
+    }
     if !lost.is_empty() {
         warn(report, format!("deleted components are still in the Altium file ({}); deleting components is not written back yet", lost.join(", ")));
     }

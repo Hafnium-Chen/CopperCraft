@@ -666,6 +666,8 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
         }
         (Kind::Image(_), Kind::Image(_)) => return Err("replaced pictures"),
         (Kind::Shape(_), Kind::Shape(_)) => return Err("sheet graphics"),
+        (Kind::ParameterSet(_), Kind::ParameterSet(_)) => return Err("moved or changed net classes and other net parameters (directives)"),
+        (Kind::Blanket(_), Kind::Blanket(_)) => return Err("blankets"),
         _ => return Err("objects that changed kind"),
     }
     match (was, now) {
