@@ -27,13 +27,16 @@ impl Compound {
         let mut file = cfb::CompoundFile::open(std::io::Cursor::new(bytes))?;
         let entries: Vec<(String, bool)> = file.walk().map(|e| (e.path().to_string_lossy().replace('\\', "/"), e.is_stream())).collect();
         let mut out = Compound::default();
+        // No two streams share bytes in an honest file, so together they are no longer than it.
+        let mut left = bytes.len() as u64;
         for (path, is_stream) in entries {
             if path == "/" {
                 continue;
             }
             if is_stream {
                 let mut data = Vec::new();
-                file.open_stream(&path)?.read_to_end(&mut data)?;
+                file.open_stream(&path)?.take(left + 1).read_to_end(&mut data)?;
+                left = left.checked_sub(data.len() as u64).ok_or_else(|| crate::Error::Format { stream: path.clone(), at: 0, msg: "the file's streams are longer than the file, so it is damaged: save it again in Altium, or get a new copy".into() })?;
                 out.streams.push(Stream { path, data });
             } else {
                 out.storages.push(path);
@@ -74,6 +77,23 @@ impl Compound {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Directory entries that all name the same data would unpack a small file to any size.
+    #[test]
+    fn streams_that_share_their_data_are_refused() {
+        let streams = (0..8u8).map(|i| Stream { path: format!("/S{i}"), data: vec![i; if i == 0 { 400_000 } else { 5_000 }] }).collect();
+        let mut bytes = Compound { streams, ..Default::default() }.to_bytes().unwrap();
+        assert_eq!(Compound::from_bytes(&bytes).unwrap().streams.len(), 8);
+        // An entry is 128 bytes: the name in UTF-16 first, the first sector at 116, the length at 120.
+        let entry = |b: &[u8], i: u8| b.windows(6).position(|w| w == [b'S', 0, b'0' + i, 0, 0, 0]).unwrap() + 116;
+        let from = entry(&bytes, 0);
+        for i in 1..8 {
+            let to = entry(&bytes, i);
+            bytes.copy_within(from..from + 12, to);
+        }
+        let e = Compound::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(e.contains("longer than the file") && e.contains("save it again"), "{e}");
+    }
 
     /// Every corpus file's streams survive a write and re-read unchanged.
     #[test]

@@ -243,10 +243,11 @@ impl Flat<'_> {
         let at = xf.p(pad.at);
         let angle = xf.angle(pad.angle);
         let net = pad.net.or(item_net);
-        // Without a pad on a layer, only the plated barrel (pushed below) is there.
-        let bare = if pad.hole.as_ref().is_some_and(|h| h.plated) { self.removed.pad(id, comp, &pad.name) } else { &[] };
+        // Without a pad on a layer, only its hole (pushed below) is there. A plane's fill passes over
+        // the pads listed on it, but they stay part of its stamp: saved planes are still up to date.
+        let removed = self.removed.pad(id, comp, &pad.name);
         for on in self.copper.pad(pad, xf).filter(|on| on.here) {
-            if bare.contains(&self.copper.0[on.at]) {
+            if !matches!(self.copper.0[on.at], Layer::Plane(_)) && !self.copper.has_pad(pad, &on, removed) {
                 continue;
             }
             if let Some(geo) = pad_geo(at, angle, on.shape, on.size) {

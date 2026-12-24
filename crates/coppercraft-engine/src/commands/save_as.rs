@@ -293,7 +293,7 @@ cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of th
         let copy = save_elsewhere(s, v);
         // The copy's files are new; the original's unsaved work, and its autosave, are as they were.
         if let Some(copy) = s.path.as_deref().filter(|p| copy.is_ok() && Some(*p) != path.as_deref()) {
-            crate::autosave::discard(copy);
+            crate::autosave::discard(s, copy);
         }
         (s.project, s.path, s.dirty, s.on_disk) = (project, path, dirty, on_disk);
         s.load_project_parts();

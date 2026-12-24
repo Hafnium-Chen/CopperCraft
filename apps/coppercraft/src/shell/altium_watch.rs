@@ -5,6 +5,7 @@
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::jobs::{Job, Update, Worker};
 use super::{Shell, msgs, recovery};
+use coppercraft_engine::altium_exports::exports;
 use coppercraft_engine::commands::altium_reload::{OVER_ORIGINALS, altium_now, keep_copy};
 use coppercraft_model::AltiumLink;
 use egui::{Context, Label, RichText, Sense, Ui, vec2};
@@ -73,6 +74,10 @@ fn watch(link: &AltiumLink, store: Option<&Path>, worker: &Worker<News>) {
             // One that is there and cannot be read is held by Altium: try again.
             let held = differs.missing.iter().any(|f| dir.join(f).exists());
             if !held && look() == now {
+                if let Some(store) = store.filter(|_| !differs.is_empty()) {
+                    // An export put in their place is marked as taken, before Altium saves over it.
+                    exports(link, store);
+                }
                 let uncopied = store.filter(|_| differs.is_empty()).and_then(|s| keep_copy(link, s));
                 if !worker.part(News { changed: differs.changed, first, uncopied }) {
                     return;

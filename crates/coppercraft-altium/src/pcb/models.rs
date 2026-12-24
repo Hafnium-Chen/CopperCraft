@@ -4,6 +4,7 @@
 
 use super::props::PropRecord;
 use super::record::Record;
+use crate::MAX_UNPACKED;
 
 /// One `Models/Data` entry.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,12 +42,18 @@ impl Model {
     }
 }
 
-/// Decompress a zlib stream (RFC 1950 wrapper around RFC 1951 deflate). `None` on corrupt data.
+/// Decompress a zlib stream (RFC 1950 wrapper around RFC 1951 deflate). `None` on corrupt data,
+/// and on more than [`MAX_UNPACKED`].
 pub fn zlib_decompress(data: &[u8]) -> Option<Vec<u8>> {
+    zlib_decompress_within(data, MAX_UNPACKED)
+}
+
+/// [`zlib_decompress`], `None` when it comes to more than `max` bytes.
+pub fn zlib_decompress_within(data: &[u8], max: usize) -> Option<Vec<u8>> {
     if data.len() < 6 || data[0] & 0x0F != 8 || (u16::from(data[0]) << 8 | u16::from(data[1])) % 31 != 0 {
         return None;
     }
-    inflate(&data[2..])
+    inflate(&data[2..], max)
 }
 
 struct Bits<'a> {
@@ -126,7 +133,7 @@ const LEN_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 
 const DIST_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
 const DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 
-fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+fn inflate(data: &[u8], max: usize) -> Option<Vec<u8>> {
     let mut b = Bits { d: data, pos: 0, bit: 0, nbits: 0 };
     let mut out: Vec<u8> = Vec::with_capacity(data.len() * 4);
     loop {
@@ -179,6 +186,9 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
                     (Huff::new(&lengths[..nlen]), Huff::new(&lengths[nlen..]))
                 };
                 loop {
+                    if out.len() > max {
+                        return None;
+                    }
                     let sym = lit.decode(&mut b)? as usize;
                     match sym {
                         0..=255 => out.push(sym as u8),
@@ -200,6 +210,9 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
             }
             _ => return None,
         }
+        if out.len() > max {
+            return None;
+        }
         if last == 1 {
             return Some(out);
         }
@@ -219,6 +232,10 @@ mod tests {
         let fixed = [0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x40, 0x90, 0x00, 0x3a, 0x2e, 0x06, 0x7d];
         assert_eq!(zlib_decompress(&fixed).unwrap(), b"hello hello hello");
         assert!(zlib_decompress(b"nope!!").is_none());
+        // No more than asked for, packed or stored.
+        for (z, n) in [(&fixed[..], 17), (&stored[..], 3)] {
+            assert!(zlib_decompress_within(z, n).is_some() && zlib_decompress_within(z, n - 1).is_none());
+        }
     }
 
     #[test]
