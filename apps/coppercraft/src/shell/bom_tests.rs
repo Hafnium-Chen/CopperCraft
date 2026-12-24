@@ -50,7 +50,9 @@ pub(super) fn painted(ctx: &egui::Context, size: egui::Vec2, mut show: impl FnMu
             egui::Shape::Vec(v) => v.iter().for_each(|s| texts(clip, s, out)),
             egui::Shape::Text(t) => {
                 let height = t.galley.job.sections.first().map_or(0.0, |s| s.format.font_id.size);
-                out.push((t.galley.text().to_string(), t.visual_bounding_rect(), clip, (height * 10.0) as u32));
+                // As painted: a text that did not fit ends in "...", and is not the whole text.
+                let text = if t.galley.elided { t.galley.rows.iter().map(|r| r.text()).collect() } else { t.galley.text().to_string() };
+                out.push((text, t.visual_bounding_rect(), clip, (height * 10.0) as u32));
             }
             _ => {}
         }

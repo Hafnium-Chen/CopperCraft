@@ -129,3 +129,17 @@ fn nothing_is_cut_off() {
         whole(&texts, &["Variant Management", "Only Show Varied Components", "Empty means fitted, the same as the base design.", "Lite (current)", "Not Fitted", "INVENTED-ALT", "Component Parameters", "In Lite:", "Alternate Part...", "Parameter Name", "Supplier PN", "None", "Lite: 1 not fitted, 1 alternate, 1 changed.", "Add Variant", "Edit Variant...", "Delete Variant", "Cancel", "OK"]);
     }
 }
+
+#[test]
+fn the_whole_footprint_error_is_shown() {
+    let ctx = fake::context();
+    let mut s = project(&ctx);
+    s.session.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-0805"})).unwrap();
+    s.variants_open(None);
+    s.variants.0.as_mut().unwrap().part = Some("R1".into());
+    let wrong = Model::new(&s.session).wrong[0]["R1"].clone();
+    let texts = painted(&ctx, vec2(1280.0, 800.0), |ui| s.variants_window(ui.ctx()));
+    whole(&texts, &[&wrong, "It Fits", "Change...", "Parameter Name"]);
+    let at = |w: &str| texts.iter().find(|t| t.0 == w).unwrap().1;
+    assert!(at(&wrong).left() < at("Change...").left(), "it has a line of its own, so a long footprint name also has room");
+}
