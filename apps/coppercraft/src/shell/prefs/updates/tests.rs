@@ -1,6 +1,7 @@
 use super::*;
 use crate::shell::{prefs, updates::forced};
 use egui::{Event, PointerButton, Pos2, Rect, Shape, ViewportCommand};
+use std::time::Duration;
 
 /// A frame of the shell's Preferences and its save question: the texts drawn and where, and what the
 /// window was told.

@@ -8,7 +8,7 @@ use super::super::updates::{Kind, UPGRADE, View, amount};
 use super::Prefs;
 use coppercraft_update::{Channel, State};
 use egui::{Align, Label, Layout, RichText, vec2};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 /// The labels' column, on all of the page.
 pub const LABELS: f32 = 116.0;
