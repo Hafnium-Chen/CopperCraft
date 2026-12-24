@@ -187,7 +187,7 @@ A project imported by an older version keeps the pin's own name: import it again
    `Verified` is its own status (`no` when it was checked with another footprint than the board has); `warning` says when it has no
    order number, so give it one with `project.variant.set_param`. `"part": ""` goes back to the part itself. An output job builds one variant for all its outputs or
    one per output, for example a BOM per variant: `outjob.set_variant {"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM",
-   "variant": "Lite"}` (leave out `output` for the whole job; an empty variant goes back to the job's, or the active one; an Altium job that says [No Variations] builds the base design, whichever variant is active). `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to
+   "variant": "Lite"}` (leave out `output` for the whole job; `"[No Variations]"` is the base design whichever variant is active, `"[Current Variant]"` or empty follows the active one, and for an output `"[Job Variant]"` or empty the job's; `builds` says which). Every output that is not the same in all variants follows it: BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check. Two outputs of one container that would write the same file name each get their own: the second has the variant in its name. A variant that was renamed or removed stops the job until it names another, never building the base design in its place. `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to
    CSV (also `pick_place` and `component_cross_reference`). Detailed BOM: `reports.bill_of_materials` takes
    `columns` (default Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN, in every output), `group_by` (column names, default Comment, Footprint, MPN), `sort` (`["Quantity desc", "Comment"]`), `include_not_fitted` (also lists DNP and variant-unfitted parts, with a Fitted column) and returns `available` (every column and parameter name
    you can ask for); the columns Manufacturer, MPN, Supplier and Supplier PN read same-named parameters, or the names other libraries give them
@@ -417,7 +417,7 @@ A project imported by an older version keeps the pin's own name: import it again
     `"flip iso"` for the underside): check that parts are on the side you meant and nothing tall sits where it should not.
     In the app, 3 (View > 3D Layout Mode) shows the same, 2 goes back, 0 looks straight down and V,B flips the board.
     Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
-    `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, one designator per part, schematic sync, placement and keepouts all pass;
+    `"variant": "Lite"` checks another variant than the active one. `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, one designator per part, schematic sync, placement and keepouts all pass;
     each failing check carries a `fix`. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
     part that is on the board, run `pcb.update_from_schematic` again. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).

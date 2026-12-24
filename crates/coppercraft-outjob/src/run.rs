@@ -97,7 +97,7 @@ fn gerber_files(board: &coppercraft_model::pcb::Board, s: &crate::GerberSettings
 
 /// Makes the files of the outputs this crate cannot make itself (the check reports, which need
 /// the engine's checks): `None` for a kind it does not make.
-pub type Made<'a> = dyn Fn(&Kind) -> Option<Vec<(String, Vec<u8>)>> + 'a;
+pub type Made<'a> = dyn Fn(&Kind, Option<&str>) -> Option<Vec<(String, Vec<u8>)>> + 'a;
 
 fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Vec<u8>)>> {
     let bi = board_index.unwrap_or(0);
@@ -126,7 +126,7 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
         Kind::FabDrawingPdf => vec![(ctx.expand("{project}-Fab-Drawing.pdf"), crate::pdfs::fab_drawing(project, bi, &ctx.date).map_err(Error::Pdf)?)],
         Kind::Ipc2581 => vec![(ctx.expand("{project}-IPC-2581C.xml"), crate::ipc2581::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Ipc2581)?.into_bytes())],
         Kind::Step => vec![(ctx.expand("{project}-3D.step"), crate::step::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Step)?.into_bytes())],
-        Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => match made(&out.kind) {
+        Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => match made(&out.kind, variant) {
             Some(files) => files,
             None => return Err(Error::Soon(format!("{} (check reports are made by the outjob.run command)", out.kind.id()))),
         },
@@ -162,7 +162,7 @@ fn on_one_origin<'a>(o: &'a Output, board: &coppercraft_model::pcb::Board, gerbe
     Cow::Owned(Output { kind: Kind::PickAndPlace(crate::PnpSettings { absolute, ..s.clone() }), ..o.clone() })
 }
 
-type Generated<'a> = (&'a Output, Vec<(String, Vec<u8>)>, Vec<String>);
+type Generated<'a> = (&'a Output, Vec<(String, Vec<u8>)>, Option<&'a str>, Vec<String>);
 
 fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
     o.enabled && only.is_none_or(|w| c.name.eq_ignore_ascii_case(w) || o.name.eq_ignore_ascii_case(w))
@@ -171,12 +171,12 @@ fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
 /// The bills this run makes files of: the board and variant of each BOM, pick and place, assembly
 /// drawing and IPC-2581 output, once each.
 pub fn bills(job: &OutJob, project: &Project, board_index: usize, only: Option<&str>) -> Vec<(usize, Option<String>)> {
-    let active = project.active_variant().map(|v| &v.name);
+    let active = project.active_variant().map(|v| v.name.as_str());
     let mut out = vec![];
     for o in job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).filter(|o| matches!(o.kind, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::AssemblyPdf | Kind::Ipc2581)) {
         // A board that is not there stops the run itself.
         let board = o.source.as_deref().filter(|n| !n.is_empty()).map_or(Some(board_index), |n| project.boards.iter().position(|b| b.name == n));
-        let one = board.map(|b| (b, o.variant.as_ref().or(job.variant.as_ref()).or(active).filter(|v| !v.is_empty()).cloned()));
+        let one = board.map(|b| (b, job.builds(Some(o), active).map(str::to_string)));
         out.extend(one.filter(|x| !out.contains(x)));
     }
     out
@@ -186,12 +186,12 @@ pub fn bills(job: &OutJob, project: &Project, board_index: usize, only: Option<&
 /// output of that name. An enabled output that is not implemented yet fails with
 /// [`Error::Soon`] before anything is written for it.
 pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>) -> Result<Report> {
-    run_with(job, project, board_index, out_root, only, &|_| None)
+    run_with(job, project, board_index, out_root, only, &|_, _| None)
 }
 
 /// Refuse a variant that is gone, which is never built as the base design.
-fn variants_exist(job: &OutJob, project: &Project, only: Option<&str>) -> Result<()> {
-    let named = job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).filter_map(|o| o.variant.as_deref());
+pub fn variants_exist(job: &OutJob, project: &Project, only: Option<&str>) -> Result<()> {
+    let named = job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only) && o.kind.follows_variant())).filter_map(|o| o.variant.as_deref());
     job.variant.as_deref().into_iter().chain(named).try_for_each(|v| crate::rows::variant_named(project, Some(v)).map(drop))
 }
 
@@ -232,7 +232,8 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     let project = &flat;
     let board = &project.boards[board_index];
     // A job that names no variant builds the project's active one; an empty name is the base design.
-    let variant = job.variant.as_deref().or(project.active_variant().map(|v| v.name.as_str())).filter(|v| !v.is_empty());
+    let active = project.active_variant().map(|v| v.name.as_str());
+    let variant = job.builds(None, active);
     let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today() };
     let mut report = Report::default();
     let (mut number, total) = (0usize.., job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).count());
@@ -258,10 +259,10 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             coppercraft_model::progress::report(&format!("Making {}", o.name), number.next().unwrap_or(0), total);
             let mut warnings = vec![];
             // An output that names its own variant builds that one instead of the job's.
-            let variant = o.variant.as_deref().or(variant).filter(|v| !v.is_empty());
+            let variant = job.builds(Some(o).filter(|o| o.kind.follows_variant()), active);
             let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), ..ctx };
             if boardless && !matches!(o.kind, Kind::Bom(_) | Kind::Netlist(_) | Kind::SchematicPdf(_) | Kind::ErcReport) {
-                generated.push((o, vec![], vec!["needs a board, and the project has none yet".into()]));
+                generated.push((o, vec![], variant, vec!["needs a board, and the project has none yet".into()]));
                 continue;
             }
             let bi = match o.source.as_deref().filter(|n| o.kind.from_board() && !n.is_empty()) {
@@ -273,7 +274,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             }
             let from = if bi == board_index { project } else { &others[&bi] };
             let files = generate(&on_one_origin(o, &from.boards[bi], &origins(job, whole, board_index, bi), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
-            generated.push((o, files, warnings));
+            generated.push((o, files, variant, warnings));
         }
         let mut zip = None;
         let path = if c.zip {
@@ -292,9 +293,14 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             folder.clone()
         };
         let mut seen = std::collections::BTreeSet::new();
-        for (o, files, mut warnings) in generated {
+        for (o, files, variant, mut warnings) in generated {
             let mut names = vec![];
-            for (name, bytes) in files {
+            for (mut name, bytes) in files {
+                // One output per variant is one file per variant: the second says which it is.
+                if seen.contains(&name) && o.kind.follows_variant() {
+                    let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
+                    name = format!("{stem}-{}.{ext}", clean(variant.unwrap_or("No Variations")));
+                }
                 if !seen.insert(name.clone()) {
                     warnings.push(format!("`{name}` was already written by an earlier output in `{}`", c.name));
                     continue;

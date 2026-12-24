@@ -103,6 +103,50 @@ fn a_job_of_the_base_design_is_not_built_as_the_active_variant() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The variant of an output is the one its files are of, whatever kind it is, and each has its file.
+#[test]
+fn every_output_of_a_job_builds_the_variant_its_row_names() {
+    let mut s = design();
+    lite_without_r2(&mut s);
+    let dir = scratch("each");
+    let kinds = [("bom", "BOM"), ("schematic_pdf", "Schematic"), ("assembly_pdf", "Assembly"), ("step", "STEP"), ("ipc2581", "IPC")];
+    let outputs: Vec<Value> = kinds.iter().flat_map(|(kind, name)| [("Lite", "Lite"), ("", "Base")].map(|(v, tag)| {
+        let mut o = json!({"name": format!("{name} {tag}"), "kind": kind, "variant": v});
+        if *kind == "bom" { o["settings"] = json!({}); }
+        o
+    })).collect();
+    let path = dir.join("j.ccoutjob");
+    std::fs::write(&path, json!({"format": "ccoutjob 1", "name": "J", "containers": [{"name": "C", "folder": "out", "outputs": outputs}]}).to_string()).unwrap();
+    let r = s.run("outjob.run", json!({"job": path, "dir": dir, "export_anyway": true})).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    let file = |o: &Value| dir.join("out").join(o["files"][0].as_str().unwrap_or_else(|| panic!("{} wrote nothing: {r}", o["output"])));
+    for pair in r["outputs"].as_array().unwrap().chunks(2) {
+        let (lite, base) = (file(&pair[0]), file(&pair[1]));
+        assert!(seen.insert(lite.clone()) && seen.insert(base.clone()), "{r}");
+        assert_ne!(std::fs::read(&lite).unwrap(), std::fs::read(&base).unwrap(), "{}", pair[0]["output"]);
+    }
+    assert!(seen.iter().any(|f| f.to_string_lossy().contains("No_Variations")), "the second file of one name says which variant it is: {seen:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_design_check_looks_at_the_variant_it_is_asked_about() {
+    let mut s = design();
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    for (d, v) in [("R1", "A-1"), ("R2", "A-2")] {
+        set(&mut s, d, "MPN", v);
+    }
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-0603"})).unwrap();
+    let mut mpn = |params: Value| {
+        let c = s.run("design.check", params).unwrap();
+        c["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap()["details"].to_string().contains("R1")
+    };
+    assert!(!mpn(json!({})) && !mpn(json!({"variant": ""})), "the base design has its number");
+    assert!(mpn(json!({"variant": "Lite"})), "the alternate Lite fits has none");
+    assert!(s.run("design.check", json!({"variant": "Gone"})).unwrap_err().to_string().contains("Lite"));
+    assert!(s.project.active_variant().is_none(), "a check changes nothing");
+}
+
 #[test]
 fn the_bill_takes_the_schematics_value_and_says_the_board_is_behind() {
     let mut s = design();
@@ -146,7 +190,7 @@ fn a_part_deleted_from_the_schematic_stops_the_export() {
         let r = s.run(id, p).unwrap();
         assert!(r["warnings"].to_string().contains("R2"), "{id}: {r}");
         for f in std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()) {
-            if f.is_dir() { std::fs::remove_dir_all(f).unwrap() } else if !f.extension().is_some_and(|x| x == "ccoutjob") { std::fs::remove_file(f).unwrap() }
+            if f.is_dir() { std::fs::remove_dir_all(f).unwrap() } else if f.extension().is_none_or(|x| x != "ccoutjob") { std::fs::remove_file(f).unwrap() }
         }
     }
     let _ = std::fs::remove_dir_all(&dir);

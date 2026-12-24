@@ -739,14 +739,15 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
                 }
             }
         };
-        // The check reports need the engine's checks: make them first.
         let only = a.only.as_deref();
+        coppercraft_outjob::variants_exist(&job, project, only).map_err(|e| Error::Refused(e.to_string()))?;
+        // The check reports need the engine's checks: make them first.
         let checks_only = if job.stop_on_validation_errors && job.containers.iter().any(|c| {
             c.outputs.iter().any(|o| o.enabled && o.kind.category() != "Validation"
                 && only.is_none_or(|name| c.name.eq_ignore_ascii_case(name) || o.name.eq_ignore_ascii_case(name)))
         }) { None } else { only };
         let (reports, failed) = super::outjob_edit::check_reports(s, &job, a.board, checks_only)?;
-        let made = |k: &coppercraft_outjob::Kind| reports.get(k.id()).cloned();
+        let made = |k: &coppercraft_outjob::Kind, variant: Option<&str>| reports.get(&(k.id(), variant.filter(|_| k.follows_variant()).map(str::to_string))).cloned();
         if job.stop_on_validation_errors && !failed.is_empty() {
             // Write the validation reports so the failures can be read, and nothing else.
             let mut checks = job.clone();

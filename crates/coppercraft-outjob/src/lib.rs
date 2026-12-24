@@ -29,7 +29,7 @@ pub use rows::{Finding, Line, ONLY_ON_BOARD, Parts, Rows, behind, built_params, 
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
     xlsx::workbook(sheet, header, rows, &["Quantity", "Qty", "Item #", "Item"])
 }
-pub use run::{bills, Made, OutputReport, Report, date_from_epoch_days, run, run_with, today};
+pub use run::{bills, variants_exist, Made, OutputReport, Report, date_from_epoch_days, run, run_with, today};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -103,6 +103,14 @@ pub struct OutJob {
     /// Fields this version does not know, kept so a save does not lose them.
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl OutJob {
+    /// The variant `output` builds (with none, the variant of the job itself): its own, else the
+    /// job's, else `active`, the project's current one. `None` is the base design.
+    pub fn builds<'a>(&'a self, output: Option<&'a Output>, active: Option<&'a str>) -> Option<&'a str> {
+        output.and_then(|o| o.variant.as_deref()).or(self.variant.as_deref()).or(active).filter(|v| !v.is_empty())
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -549,6 +557,11 @@ impl Kind {
     /// Whether [`run`] can write this kind; the others fail with [`Error::Soon`].
     pub fn is_made(&self) -> bool {
         !matches!(self, Kind::OdbPlusPlus | Kind::Unsupported { .. })
+    }
+
+    /// Whether the output is not the same in every variant, so it has one to choose.
+    pub fn follows_variant(&self) -> bool {
+        matches!(self, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::SchematicPdf(_) | Kind::AssemblyPdf | Kind::Ipc2581 | Kind::Step | Kind::DesignCheck)
     }
 
     /// Whether the output is made from one board, so it has a board to choose as its data source.

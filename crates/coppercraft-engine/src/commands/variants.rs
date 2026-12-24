@@ -27,6 +27,14 @@ fn find(p: &Project, v: &Value) -> Result<usize> {
     }
 }
 
+/// The project with variant `name` as its active one; empty is the base design.
+pub(super) fn with_active(p: &Project, name: &str) -> Result<Project> {
+    let on = if name.trim().is_empty() { None } else { Some(find(p, &json!(name))?) };
+    let mut p = p.clone();
+    p.variants.iter_mut().enumerate().for_each(|(i, v)| v.active = Some(i) == on);
+    Ok(p)
+}
+
 use coppercraft_model::designator_key;
 
 /// Every designator in the schematic or on a board, sorted.
@@ -575,14 +583,18 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
         Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"], "warnings": list("warnings"), "problems": list("problems")}))
     });
 
-cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Output Job builds, as the Variant choice in the Output Job editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. An empty `variant` goes back to the job's variant (for an output) or the active one (for the job).", edits: false, effect: Files,
+cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Output Job builds, as the Variant choice in the Output Job editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. `variant` \"[No Variations]\" is the base design with every part, whichever variant is active. \"[Current Variant]\" (or empty, for the job) follows the project's active variant, and \"[Job Variant]\" (or empty, for an output) the job's. `builds` says what it builds now. Every output that is not the same in all variants follows it: BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM", "variant": "Lite"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { job: std::path::PathBuf, #[serde(default)] output: Option<String>, variant: String }
         let a: A = params("outjob.set_variant", v)?;
-        let variant = match a.variant.trim() {
+        let said = a.variant.trim();
+        let is = |label: &str| said.eq_ignore_ascii_case(label);
+        let variant = match said {
             "" => None,
+            _ if is("[Current Variant]") || is("[Job Variant]") => None,
+            _ if is("[No Variations]") => Some(String::new()),
             n => Some(s.project.variants[find(&s.project, &json!(n))?].name.clone()),
         };
         let path = match s.path.as_deref() { Some(p) if a.job.is_relative() => super::design::project_dir(p).join(&a.job), _ => a.job.clone() };
@@ -602,6 +614,12 @@ cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant
                 match hits.len() {
                     1 => {
                         let (c, o) = hits.remove(0);
+                        if !o.kind.follows_variant() && variant.is_some() {
+                            return Err(Error::Refused(format!("{c}/{} is the same in every variant, so it has none to choose: the outputs that follow one are BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check", o.name)));
+                        }
+                        if let Some(whole) = job.variant.as_deref().filter(|_| is("[Current Variant]")) {
+                            return Err(Error::Refused(format!("the job builds {}, and an output that names no variant follows the job: set the job to [Current Variant] first (outjob.set_variant without `output`), or name a variant here", if whole.is_empty() { "[No Variations]" } else { whole })));
+                        }
                         o.variant = variant.clone();
                         format!("{c}/{}", o.name)
                     }
@@ -611,7 +629,11 @@ cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant
             }
         };
         std::fs::write(&path, job.to_text()).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
-        Ok(json!({"job": path, "output": set, "variant": variant}))
+        let builds = match (&variant, set.as_str(), &job.variant) {
+            (Some(v), ..) | (None, _, Some(v)) => if v.is_empty() { "[No Variations]" } else { v },
+            _ => "[Current Variant]",
+        };
+        Ok(json!({"job": path, "output": set, "variant": variant, "builds": builds}))
     });
 
 /// Whether the sheets draw the same parts, units and channels in both.
@@ -728,6 +750,23 @@ mod tests {
         assert!(err.contains("Lite"), "{err}");
         let err = s.run("outjob.set_variant", json!({"job": "JLCPCB.ccoutjob", "output": "Nope", "variant": "Lite"})).unwrap_err().to_string();
         assert!(err.contains("Assembly/BOM"), "{err}");
+        // The names the editor shows are choices too: the base design is not the current variant.
+        let mut set = |output: serde_json::Value, variant: &str| s.run("outjob.set_variant", json!({"job": "JLCPCB.ccoutjob", "output": output, "variant": variant}));
+        let read = || coppercraft_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap()).unwrap();
+        let bom = || read().containers.into_iter().flat_map(|c| c.outputs).find(|o| o.name == "BOM").unwrap().variant;
+        set(json!("BOM"), "[No Variations]").unwrap();
+        assert_eq!(bom().as_deref(), Some(""));
+        let err = set(json!("BOM"), "[Current Variant]").unwrap_err().to_string();
+        assert!(err.contains("Lite") && err.contains("without `output`"), "the job names another: {err}");
+        set(json!("BOM"), "[Job Variant]").unwrap();
+        assert_eq!(bom(), None);
+        assert_eq!(set(json!(null), "[No Variations]").unwrap()["builds"], json!("[No Variations]"));
+        assert_eq!(read().variant.as_deref(), Some(""));
+        set(json!(null), "[Current Variant]").unwrap();
+        assert_eq!(read().variant, None);
+        assert_eq!(set(json!("BOM"), "[Current Variant]").unwrap()["builds"], json!("[Current Variant]"));
+        let err = set(json!("Gerber"), "Lite").unwrap_err().to_string();
+        assert!(err.contains("same in every variant"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
