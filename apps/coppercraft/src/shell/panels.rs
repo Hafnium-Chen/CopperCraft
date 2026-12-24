@@ -404,6 +404,8 @@ impl Shell {
             "view.panel.messages" => lines(self.messages.design_len(), 1, 320.0),
             "view.panel.log" => lines(self.messages.len() - self.messages.design_len(), 1, 320.0),
             "view.panel.storage_manager" | "view.panel.differences" => Some(320.0),
+            // Nothing but what it is for, until it is built.
+            "view.panel.todo" => Some(160.0),
             _ => None,
         }
     }
