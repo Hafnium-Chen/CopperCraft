@@ -129,21 +129,29 @@ fn target_for(b: &Board, net: NetId, typed: &str, mode: Mode) -> Result<Target, 
     if mode != Mode::Single && pair.is_none() {
         return Err(format!("{name} is not in a differential pair; Interactive Length Tuning (T,R) tunes a single net"));
     }
-    let group = coppercraft_drc::length_groups(b).into_iter().find(|g| g.nets.iter().any(|n| n.0 == net));
+    let groups = coppercraft_drc::length_groups(b);
+    let group = groups.iter().find_map(|g| Some((g, g.net(net)?)));
+    let known = |g: &coppercraft_drc::LengthGroup, n: &coppercraft_drc::GroupNet| n.target.clone().map_err(|e| format!("MatchedLengths {} matches nets by delay, which is not known on this board: {e}; or type a Target in Properties (Tab)", g.rule));
     let pair_tol = pair.as_ref().and_then(|p| coppercraft_route::pair_rules(b, p, None).tolerance);
     let t = |length, tolerance, source: String| Target { length, tolerance, source, pair: partner.clone() };
     if mode == Mode::Skew
         && let Some((_, other)) = partner.clone()
     {
-        return Ok(t(coppercraft_drc::net_length(b, other), pair_tol, format!("partner {}", b.net_name(other).unwrap_or("?"))));
+        // A rule in delay units says how long this net must be to take as long as its partner.
+        let timed = groups.iter().filter(|g| g.by_delay && g.pair.is_some()).find_map(|g| Some((g, g.net(net)?)));
+        let (length, tol) = match timed {
+            Some((g, n)) => (known(g, n)?, n.tolerance),
+            None => (coppercraft_drc::net_length(b, other), pair_tol),
+        };
+        return Ok(t(length, tol, format!("partner {}", b.net_name(other).unwrap_or("?"))));
     }
     if !typed.trim().is_empty() {
         let t = len(typed).ok_or_else(|| format!("target {typed} is not a length (type 25mm or 1000mil)"))?;
-        let tol = group.and_then(|g| g.tolerance).or(pair_tol);
+        let tol = group.and_then(|(_, n)| n.tolerance).or(pair_tol);
         return Ok(Target { length: t, tolerance: tol, source: "typed".into(), pair: partner });
     }
-    if let Some(g) = group {
-        return Ok(t(g.target(), g.tolerance, format!("MatchedLengths {}", g.rule)));
+    if let Some((g, n)) = group {
+        return Ok(t(known(g, n)?, n.tolerance, format!("MatchedLengths {}", g.rule)));
     }
     match &partner {
         Some((_, other)) if mode == Mode::Single => Ok(t(coppercraft_drc::net_length(b, *other), pair_tol, format!("partner {}", b.net_name(*other).unwrap_or("?")))),

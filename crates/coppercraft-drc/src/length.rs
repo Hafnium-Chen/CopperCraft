@@ -69,14 +69,25 @@ impl Path<'_> {
     }
 }
 
+/// How long a join is, and how wide the copper it runs along.
+type Hop = (f64, f64);
+
+/// A stretch of a net's way from pad to pad.
+struct Step {
+    /// None through the board, in a via or plated pad.
+    layer: Option<usize>,
+    width: f64,
+    len: f64,
+}
+
 #[derive(Default)]
 struct Net<'a> {
     nodes: Vec<Node>,
     paths: Vec<Path<'a>>,
     /// Joins of known length: up a via or plated pad, and across a pad.
-    links: Vec<(usize, usize, f64)>,
+    links: Vec<(usize, usize, Hop)>,
     /// Joins of a pad to copper that only overlaps it.
-    laps: Vec<(usize, usize, f64)>,
+    laps: Vec<(usize, usize, Hop)>,
     /// One node for each pad.
     pads: Vec<usize>,
 }
@@ -92,7 +103,7 @@ impl<'a> Net<'a> {
         let on: Vec<usize> = layers.map(|l| self.node(at, l, reach)).collect();
         for w in on.windows(2) {
             let (a, b) = (self.nodes[w[0]].layer, self.nodes[w[1]].layer);
-            self.links.push((w[0], w[1], (heights[a] - heights[b]).abs()));
+            self.links.push((w[0], w[1], ((heights[a] - heights[b]).abs(), 0.0)));
         }
         on
     }
@@ -144,7 +155,7 @@ impl<'a> Net<'a> {
                 let n = &self.nodes[k];
                 if n.layer == layer && let Some(d) = off(n.at, n.reach.max(MEET)) {
                     let to = if d <= MEET { &mut self.links } else { &mut self.laps };
-                    to.push((m, k, n.at.distance(at)));
+                    to.push((m, k, (n.at.distance(at), n.reach * 2.0)));
                 }
             }
             let short = size.x.min(size.y) as f64 / 2.0;
@@ -158,10 +169,11 @@ impl<'a> Net<'a> {
                     pcb::Kind::Track { a, b, .. } if Rect::new(*a, *b).intersects(&geo.bbox) => Some(distance(&Geo::capsule(*a, *b, 0), &geo)).filter(|(d, _)| *d <= 0.0).map(|(_, q)| q),
                     _ => None,
                 };
+                let wide = p.half * 2.0;
                 let across = p.beside(at).filter(|q| off(*q, MEET).is_some()).or_else(slant);
                 for q in [p.leaves(at, short), across].into_iter().flatten() {
                     let e = self.node(q, layer, 0.0);
-                    self.links.push((m, e, q.distance(at)));
+                    self.links.push((m, e, (q.distance(at), wide)));
                 }
             }
         }
@@ -169,9 +181,9 @@ impl<'a> Net<'a> {
 
     /// What each node is joined to, and how far away that is. Given the `pieces` found so far,
     /// copper that only overlaps joins two of them too.
-    fn joins(&self, by_x: &[usize], pieces: Option<&[usize]>) -> Vec<Vec<(usize, f64)>> {
+    fn joins(&self, by_x: &[usize], pieces: Option<&[usize]>) -> Vec<Vec<(usize, Hop)>> {
         let mut out = vec![vec![]; self.nodes.len()];
-        let mut join = |a: usize, b: usize, d: f64| {
+        let mut join = |a: usize, b: usize, d: Hop| {
             out[a].push((b, d));
             out[b].push((a, d));
         };
@@ -202,24 +214,25 @@ impl<'a> Net<'a> {
             }
             on.sort_by(|a, b| a.0.total_cmp(&b.0));
             for w in on.windows(2) {
-                join(w[0].1, w[1].1, w[1].0 - w[0].0);
+                join(w[0].1, w[1].1, (w[1].0 - w[0].0, p.half * 2.0));
             }
         }
         let widest = self.nodes.iter().map(|n| n.reach).fold(MEET, f64::max);
         for (i, a) in self.nodes.iter().enumerate() {
             for k in within(a.at.x as f64, a.at.x as f64 + widest).filter(|&k| k != i && self.nodes[k].layer == a.layer) {
                 let d = a.at.distance(self.nodes[k].at);
-                if joined(i, k, d, a.reach.max(self.nodes[k].reach)) {
-                    join(i, k, d);
+                let reach = a.reach.max(self.nodes[k].reach);
+                if joined(i, k, d, reach) {
+                    join(i, k, (d, reach * 2.0));
                 }
             }
         }
         out
     }
 
-    /// The length of copper that joins every pad by the shortest way: none when it does not join
-    /// them all, or there are not two of them.
-    fn pad_to_pad(&self) -> Option<f64> {
+    /// The copper that joins every pad by the shortest way: none when it does not join them all,
+    /// or there are not two of them.
+    fn pad_to_pad(&self) -> Option<Vec<Step>> {
         if self.pads.len() < 2 {
             return None;
         }
@@ -233,9 +246,9 @@ impl<'a> Net<'a> {
         // Grow from the first pad: each time, add the way to the nearest pad not reached yet.
         let mut left: HashSet<usize> = self.pads[1..].iter().copied().collect();
         let mut tree = vec![self.pads[0]];
-        let mut total = 0.0;
+        let mut way = vec![];
         while !left.is_empty() {
-            let mut best = vec![(f64::INFINITY, usize::MAX); self.nodes.len()];
+            let mut best = vec![(f64::INFINITY, usize::MAX, 0.0); self.nodes.len()];
             let mut queue = BinaryHeap::new();
             for &t in &tree {
                 best[t].0 = 0.0;
@@ -250,22 +263,29 @@ impl<'a> Net<'a> {
                     found = Some(k);
                     break;
                 }
-                for &(to, step) in &joins[k] {
+                for &(to, (step, width)) in &joins[k] {
                     let far = best[k].0 + step;
                     if far < best[to].0 {
-                        best[to] = (far, k);
+                        best[to] = (far, k, width);
                         queue.push(Reverse((key(far), to)));
                     }
                 }
             }
             let mut k = found?;
-            total += best[k].0;
             while best[k].1 != usize::MAX {
                 tree.push(k);
-                k = best[k].1;
+                let (far, from, width) = best[k];
+                let layer = Some(self.nodes[k].layer).filter(|l| *l == self.nodes[from].layer);
+                way.push(Step { layer, width, len: far - best[from].0 });
+                k = from;
             }
         }
-        Some(total)
+        Some(way)
+    }
+
+    /// What counts as the net's length: every track and arc while they do not join all its pads.
+    fn way(&self) -> Vec<Step> {
+        self.pad_to_pad().unwrap_or_else(|| self.paths.iter().map(|p| Step { layer: Some(self.nodes[p.ends.0].layer), width: p.half * 2.0, len: p.len }).collect())
     }
 }
 
@@ -275,7 +295,7 @@ fn key(d: f64) -> u64 {
 }
 
 /// Which piece each node is in.
-fn pieces(joins: &[Vec<(usize, f64)>]) -> Vec<usize> {
+fn pieces(joins: &[Vec<(usize, Hop)>]) -> Vec<usize> {
     let mut uf = Uf::new(joins.len());
     for (a, to) in joins.iter().enumerate() {
         for &(b, _) in to {
@@ -308,8 +328,45 @@ pub fn net_length(board: &Board, net: NetId) -> Coord {
 }
 
 pub(crate) fn length_of(board: &Board, net: NetId) -> f64 {
-    let n = Net::of(board, net, &Copper::of(board));
-    n.pad_to_pad().unwrap_or_else(|| n.paths.iter().map(|p| p.len).sum())
+    Net::of(board, net, &Copper::of(board)).way().iter().map(|s| s.len).sum()
+}
+
+/// How long a signal takes along a net.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Delay {
+    pub ps: f64,
+    /// The length it takes that time over (nm): the net's, without the height of its vias.
+    pub routed: f64,
+}
+
+impl Delay {
+    /// How far the signal gets in a picosecond, which turns time the net lacks into length.
+    pub fn nm_per_ps(&self) -> f64 {
+        if self.ps > 0.0 { self.routed / self.ps } else { 0.0 }
+    }
+}
+
+/// How long a signal takes along each of `nets`, over the copper [`net_length`] counts, each
+/// stretch at the speed of its layer and width. A via adds no time: Altium's delay has only what
+/// the user types in for one. The error says what the stack lacks.
+pub fn net_delays(board: &Board, nets: impl IntoIterator<Item = NetId>) -> Result<Vec<Delay>, String> {
+    let copper = Copper::of(board);
+    let mut speeds: HashMap<(Layer, Coord), f64> = HashMap::new();
+    let mut delay = |net| {
+        let mut out = Delay { ps: 0.0, routed: 0.0 };
+        for s in Net::of(board, net, &copper).way().iter().filter(|s| s.len > 0.0) {
+            let Some(layer @ Layer::Copper(_)) = s.layer.map(|l| copper.0[l]) else { continue };
+            let width = s.width.round() as Coord;
+            let ps_per_mm = match speeds.get(&(layer, width)) {
+                Some(v) => *v,
+                None => *speeds.entry((layer, width)).or_insert(coppercraft_model::impedance::ps_per_mm(&board.stack, layer, width)?),
+            };
+            out.ps += s.len / 1e6 * ps_per_mm;
+            out.routed += s.len;
+        }
+        Ok(out)
+    };
+    nets.into_iter().map(&mut delay).collect()
 }
 
 #[cfg(test)]
@@ -411,5 +468,24 @@ mod tests {
     fn a_net_not_routed_right_through_counts_all_its_tracks() {
         assert_eq!(length(vec![track(0, (0.0, 0.0), (4.0, 0.0)), track(0, (6.0, 0.0), (10.0, 0.0))]), 8.0);
         assert_eq!(length(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, TOP), track(0, (0.0, 0.0), (4.0, 0.0)), track(0, (6.0, 0.0), (10.0, 0.0))]), 8.0);
+    }
+
+    #[test]
+    fn a_delay_follows_the_same_copper_without_the_height_of_vias() {
+        let mut stack = two_layers();
+        stack.layers[1].dielectric_constant = Some(4.2);
+        let of = |items| {
+            let b = Board { stack: stack.clone(), ..board(items) };
+            (length_of(&b, N), net_delays(&b, [N]).unwrap()[0])
+        };
+        let (len, plain) = of(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, TOP), track(0, (0.0, 0.0), (10.0, 0.0))]);
+        assert!(len == plain.routed && plain.ps > 50.0 && plain.ps < 65.0, "{plain:?}");
+        // A loose end, a track drawn twice and ones that stop short of the middle of the pads.
+        let (_, messy) = of(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, TOP), track(0, (0.3, 0.0), (9.7, 0.0)), track(0, (0.3, 0.0), (9.7, 0.0)), track(0, (5.0, 0.0), (5.0, 3.0))]);
+        assert!((messy.ps - plain.ps).abs() < 1e-6, "{messy:?} {plain:?}");
+        // Half of it on the other side: the length has the via's height, the delay does not.
+        let via = pcb::Kind::Via(Via { at: pt(mm(5.0), 0), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(1), mask: Default::default() });
+        let (len, down) = of(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, Layer::Copper(1)), track(0, (0.0, 0.0), (5.0, 0.0)), via, track(1, (5.0, 0.0), (10.0, 0.0))]);
+        assert!((len - down.routed - 1_535_000.0).abs() < 1.0 && (down.ps - plain.ps).abs() < 1e-3, "{len} {down:?}");
     }
 }
