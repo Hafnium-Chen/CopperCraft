@@ -512,18 +512,31 @@ struct Check {
     blocking: bool,
     count: usize,
     details: Vec<Value>,
+    /// How many of `count` are not in `details`, and how to see them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    more: Option<String>,
     fix: String,
 }
 
-fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> Check {
-    Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
+impl Check {
+    /// Keep the first `limit` details and say how many that leaves out; 0 keeps them all.
+    fn cut(&mut self, limit: usize) {
+        if limit > 0 && self.count > limit {
+            self.details.truncate(limit);
+            self.more = Some(format!("{} more are not listed; add \"limit\": 0 to design.check to list all {}", self.count - limit, self.count));
+        }
+    }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a net has the same pins but another name on the board (`net_names`), a value is not its part number's, an alternate part has another footprint, the BOM uses a field only the board has, or a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none. `variant` checks another variant than the active one, by name (\"\" is the base design).", edits: false, effect: Reads,
+fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> Check {
+    Check { name, ok: details.is_empty(), blocking, count: details.len(), details, more: None, fix: if fix.is_empty() { String::new() } else { fix.into() } }
+}
+
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a net has the same pins but another name on the board (`net_names`), a value is not its part number's, an alternate part has another footprint, the BOM uses a field only the board has, or a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none. `variant` checks another variant than the active one, by name (\"\" is the base design). Each check lists its first `limit` problems (50 when left out, 0 for all): `count` is how many there are, and `more` says when some are not listed.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, variant: Option<String> }
+        struct A { #[serde(default)] board: usize, variant: Option<String>, limit: Option<usize> }
         let a: A = params("design.check", v)?;
         let chosen = a.variant.as_deref().map(|v| super::variants::with_active(&s.project, v)).transpose()?;
         let p = chosen.as_ref().unwrap_or(&s.project);
@@ -714,6 +727,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         if !panel.is_null() {
             checks.push(check("panel", true, panel_fails, "change rows, cols or rails (pcb.panel.auto again), or move the listed copper in from the V-scores"));
         }
+        checks.iter_mut().for_each(|c| c.cut(a.limit.unwrap_or(50)));
         let ready = checks.iter().all(|c| c.ok || !c.blocking);
         let failing: Vec<&str> = checks.iter().filter(|c| !c.ok && c.blocking).map(|c| c.name).collect();
         let size = if b.outline.is_empty() { Value::Null } else {
@@ -1066,6 +1080,29 @@ mod tests {
             assert!(failing.contains(&want), "{want} not in {failing:?}");
         }
         assert!(!failing.contains(&"outline"));
+    }
+
+    #[test]
+    fn design_check_says_how_many_problems_it_left_out_and_lists_them_when_asked() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        for i in 0..60 {
+            s.run("sch.place.part", json!({"sheet": 0, "at": [format!("{}mil", 1000 * (i % 10)), format!("{}mil", 1000 * (i / 10))], "part": "RES-0603", "designator": format!("R{}", i + 1)})).unwrap();
+        }
+        // Every part is missing from the board.
+        let mut look = |params: serde_json::Value| s.run("design.check", params).unwrap()["checks"].as_array().unwrap().iter().find(|c| c["name"] == "board_matches_schematic").unwrap().clone();
+        let listed = |c: &serde_json::Value| c["details"].as_array().unwrap().len();
+        let c = look(json!({}));
+        assert_eq!((c["count"].as_u64(), listed(&c)), (Some(60), 50), "{c}");
+        let more = c["more"].as_str().unwrap();
+        assert!(more.starts_with("10 more") && more.contains("\"limit\": 0") && more.contains("60"), "{more}");
+        let all = look(json!({"limit": 0}));
+        assert_eq!((all["count"].as_u64(), listed(&all)), (Some(60), 60), "{all}");
+        assert!(all.get("more").is_none(), "{all}");
+        assert_eq!(c["details"].as_array().unwrap()[..], all["details"].as_array().unwrap()[..50], "the same order");
+        assert_eq!(listed(&look(json!({"limit": 3}))), 3);
+        assert!(look(json!({"limit": 60})).get("more").is_none());
     }
 
     #[test]

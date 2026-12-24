@@ -331,11 +331,13 @@ impl Shell {
             for d in details.iter().take(10) {
                 let at = d["at"]["x"].as_i64().map(|x| (board, Point { x, y: d["at"]["y"].as_i64().unwrap_or(0) }));
                 let fix = d["fix"].as_str().map(|f| format!("Fix: {}", self.for_people(f))).unwrap_or_default();
-                let m = self.messages.note(sev, Kind::Drc, &name, d["message"].as_str().unwrap_or("").to_string());
+                let m = self.messages.note(sev, Kind::Drc, &name, d["message"].as_str().or(d.as_str()).unwrap_or("").to_string());
                 (m.at, m.detail, m.source) = (at, fix, "Check Design for Fabrication".into());
             }
-            if details.len() > 10 {
-                self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", details.len() - 10)).source = "Check Design for Fabrication".into();
+            // The check lists only the first of many: `count` is all of them.
+            let count = c["count"].as_u64().unwrap_or(0) as usize;
+            if count > 10 {
+                self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", count - 10)).source = "Check Design for Fabrication".into();
             }
         }
         self.messages.set_doc_from(from, &doc);

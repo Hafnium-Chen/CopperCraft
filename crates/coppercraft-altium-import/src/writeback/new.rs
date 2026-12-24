@@ -58,7 +58,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     // Sheet symbols name their child sheet by its file: follow any renaming.
     let renamed: BTreeMap<String, String> = project.sheets.iter().zip(&sheet_files).map(|(s, f)| (s.file.to_ascii_lowercase(), f.clone())).collect();
     // What each schematic part was written as, so board parts link to it.
-    let mut links = Links::default();
+    let mut links = Links::of(project);
     for (sheet, file) in project.sheets.iter().zip(&sheet_files) {
         // Data the Altium sheet format here cannot hold is refused, not dropped.
         if sheet.frame.border_color.is_some() {
@@ -71,6 +71,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         report.warnings.extend(super::sch::sheet_warnings(file, sheet));
         files.push((file.clone(), bytes));
     }
+    report.warnings.extend(links.unit_warning(&prj));
     for (board, file) in project.boards.iter().zip(&board_files) {
         if !board.arrays.is_empty() {
             report.warnings.push(format!("{file}: board {} is a panel, and only its own items are written, not the copies of the boards it embeds: add an Embedded Board Array of that board's .PcbDoc in Altium", board.name));
@@ -80,16 +81,17 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         files.push((file.clone(), bytes));
     }
     let scope = crate::prj::scope_line(coppercraft_connect::net_scope(project));
-    let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
+    let naming: String = coppercraft_connect::NAMING_PARAMS.iter().map(|n| crate::prj::naming_line(project, n) + "\r\n").collect();
+    let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\n{naming}ChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
     for (k, f) in sheet_files.iter().chain(&board_files).enumerate() {
         text.push_str(&format!("\r\n[Document{}]\r\nDocumentPath={f}\r\nAnnotationEnabled=1\r\n", k + 1));
     }
     if !project.variants.is_empty() {
         report.warnings.push(format!("{prj}: the variants ({}) are not written: set them up in Altium under Project > Variants", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
-    // The scope has its own line above and the check levels sections of their own; only what those
+    // The net options have their own lines above and the check levels sections of their own; only what those
     // cannot hold is a parameter. Altium has the parameters first.
-    let params: Vec<_> = project.params.iter().filter(|p| !crate::erc_levels::fits(p) && !p.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).collect();
+    let params: Vec<_> = project.params.iter().filter(|p| !crate::erc_levels::fits(p) && !coppercraft_connect::is_net_option(&p.name)).collect();
     if !params.is_empty() {
         text.push_str("\r\n");
         for (k, p) in params.iter().enumerate() {
@@ -97,9 +99,21 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         }
     }
     text.push_str(&crate::erc_levels::sections(&project.params));
+    // Altium marks a project file with letters outside ASCII as UTF-8.
+    if !text.is_ascii() {
+        text.insert(0, '\u{feff}');
+    }
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
     Ok((files, report))
+}
+
+/// `sheet` as it comes back from a new Altium file: with the fonts and colours Altium spells out,
+/// and lengths as it counts them. None when it cannot be written.
+pub fn there_and_back(project: &Project, sheet: &Sheet) -> Option<Sheet> {
+    let bytes = sheet_doc(sheet, &project.images, &sheet.file, &BTreeMap::new(), &mut Links::default(), &mut Report::default()).ok()?;
+    let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).ok()?).ok()?;
+    Some(crate::sheet(&mut Project::new(""), &doc, &sheet.file, &mut vec![]))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -556,8 +570,9 @@ impl R {
             return self.s(k, v);
         }
         self.0.push((format!("%UTF8%{k}"), v.as_bytes().to_vec()));
-        let plain: String = v.chars().map(|c| if (' '..='~').contains(&c) { c } else { '?' }).collect();
-        self.s(k, plain)
+        let plain = coppercraft_altium::sch::encode_cp1252(&v.replace(char::is_control, "?")).0;
+        self.0.push((k.into(), plain));
+        self
     }
     fn int(self, k: &str, v: i64) -> R {
         if v != 0 { self.s(k, v) } else { self }
@@ -778,7 +793,10 @@ impl W {
         };
         let r = r.s("UNIQUEID", uid);
         self.push(r.done());
-        self.unit(me, &c.symbol, c.part.max(1), &f);
+        self.unit(me, &c.symbol, c.part.max(1), c.part_count > 1, &f);
+        for (u, symbol) in self.links.other_units(c) {
+            self.unit(me, &symbol, u, true, &f);
+        }
         // Designator and parameters: exactly the shown ones visible, as the importer reads them;
         // with no list, Coppercraft's automatic places (designator above, comment below). The
         // comment drawn there is the Comment parameter, else the Value.
@@ -832,7 +850,7 @@ impl W {
         if !c.footprints.is_empty() {
             let list = self.push(R::new(T::ImplementationList).s("OWNERINDEX", me).done()) - 1;
             for (k, fp) in c.footprints.iter().enumerate() {
-                let r = R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).s("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", k == 0);
+                let r = R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).text("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", k == 0);
                 self.push(r.done());
             }
         }

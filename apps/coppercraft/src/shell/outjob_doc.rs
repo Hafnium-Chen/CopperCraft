@@ -245,10 +245,10 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// "J1, R3 and 2 more".
-fn names(list: &[String]) -> String {
+/// "J1, R3 and 2 more", for the first of `count` names.
+fn names(list: &[String], count: usize) -> String {
     let shown: Vec<&str> = list.iter().take(4).map(String::as_str).collect();
-    let more = list.len().saturating_sub(4);
+    let more = count.saturating_sub(4);
     if more > 0 { format!("{} and {more} more", shown.join(", ")) } else { shown.join(", ") }
 }
 
@@ -264,10 +264,12 @@ fn readiness(check: &Value, lcsc: Option<&[String]>) -> Vec<Ready> {
     out.push(Ready { label: if count(&erc) == 0 { "ERC clean".into() } else { plural(count(&erc), "ERC error", "ERC errors") }, ok: count(&erc) == 0, go: Go::Erc });
     let un = by("unrouted");
     out.push(Ready { label: if count(&un) == 0 { "All nets routed".into() } else { format!("{} unrouted", plural(count(&un), "connection", "connections")) }, ok: count(&un) == 0, go: Go::Drc });
-    let mpn: Vec<String> = by("mpn")["details"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-    out.push(Ready { label: if mpn.is_empty() { "Every part has an MPN".into() } else { format!("{} without an MPN: {}", plural(mpn.len(), "part", "parts"), names(&mpn)) }, ok: mpn.is_empty(), go: Go::Check });
+    let mpn = by("mpn");
+    let missing = count(&mpn);
+    let mpn: Vec<String> = mpn["details"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+    out.push(Ready { label: if missing == 0 { "Every part has an MPN".into() } else { format!("{} without an MPN: {}", plural(missing, "part", "parts"), names(&mpn, missing)) }, ok: missing == 0, go: Go::Check });
     if let Some(l) = lcsc {
-        out.push(Ready { label: if l.is_empty() { "Every part has an LCSC number".into() } else { format!("{} without an LCSC number: {}", plural(l.len(), "part", "parts"), names(l)) }, ok: l.is_empty(), go: Go::Check });
+        out.push(Ready { label: if l.is_empty() { "Every part has an LCSC number".into() } else { format!("{} without an LCSC number: {}", plural(l.len(), "part", "parts"), names(l, l.len())) }, ok: l.is_empty(), go: Go::Check });
     }
     out
 }

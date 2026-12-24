@@ -12,7 +12,7 @@
 //! [`MASK_DK`] when the stack does not say.
 
 use crate::field::Section;
-use crate::pcb::{DEFAULT_MASK, Layer, LayerStack, StackKind};
+use crate::pcb::{DEFAULT_MASK, Layer, LayerStack, StackKind, StackLayer};
 use crate::rules::Rule;
 use coppercraft_geom::Coord;
 use serde::{Deserialize, Serialize};
@@ -46,8 +46,7 @@ pub struct ImpedanceProfile {
     /// Surface tracks are covered by the stack's solder mask.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub solder_mask: bool,
-    /// Layers set by hand. Every other signal layer uses its nearest copper layers above and
-    /// below as references.
+    /// Layers set by hand. Every other signal layer uses the references of [`default_refs`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<ProfileLayer>,
 }
@@ -93,6 +92,9 @@ pub struct Solved {
     pub z: f64,
     /// For a pair, each track's own single-ended impedance.
     pub z_single: f64,
+    /// No plane is next to the layer, and nobody picked its references: what the width rests on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// A layer the profile could not be solved on, and why.
@@ -112,11 +114,34 @@ fn is_copper(k: StackKind) -> bool {
     matches!(k, StackKind::Signal | StackKind::Plane)
 }
 
-/// The nearest copper layers above and below stack row `i`.
+/// The copper layer next to stack row `i` on each side, and the nearest plane on each side.
+fn beside(stack: &LayerStack, i: usize) -> [[Option<&StackLayer>; 2]; 2] {
+    let (up, down) = (stack.layers[..i].iter().rev(), stack.layers[i + 1..].iter());
+    let plane = |l: &&StackLayer| l.kind == StackKind::Plane;
+    [[up.clone().find(|l| is_copper(l.kind)), down.clone().find(|l| is_copper(l.kind))], [up.clone().find(plane), down.clone().find(plane)]]
+}
+
+/// The references of stack row `i` when nobody picked them: the nearest plane above and below. With
+/// no plane at all, as on 2 layers, the copper layers next to it.
 pub fn default_refs(stack: &LayerStack, i: usize) -> (Option<Layer>, Option<Layer>) {
-    let up = stack.layers[..i].iter().rev().find(|l| is_copper(l.kind)).and_then(|l| l.layer);
-    let down = stack.layers[i + 1..].iter().find(|l| is_copper(l.kind)).and_then(|l| l.layer);
-    (up, down)
+    let [next, planes] = beside(stack, i);
+    let [up, down] = if planes == [None, None] { next } else { planes };
+    (up.and_then(|l| l.layer), down.and_then(|l| l.layer))
+}
+
+/// What to know about a width that rests on [`default_refs`], when no plane is next to the layer.
+fn no_plane(stack: &LayerStack, i: usize) -> Option<String> {
+    let [next, planes] = beside(stack, i);
+    let names = |v: [Option<&StackLayer>; 2]| v.into_iter().flatten().map(|l| l.name.as_str()).collect::<Vec<_>>().join(" and ");
+    if next.into_iter().flatten().any(|l| l.kind == StackKind::Plane) || next == [None, None] {
+        return None;
+    }
+    let (name, next) = (&stack.layers[i].name, names(next));
+    Some(if planes == [None, None] {
+        format!("no plane beside {name}: this width is right only where ground is poured on {next} along the whole track")
+    } else {
+        format!("no plane beside {name}: this width is for {}, further away. If {next} is poured with ground, make it a plane or pick it as the reference", names(planes))
+    })
 }
 
 /// Height and weighted Dk of everything between stack rows `a` and `b` (exclusive). Copper in
@@ -204,19 +229,22 @@ fn row_of(stack: &LayerStack, l: Layer) -> Option<usize> {
     stack.layers.iter().position(|x| x.layer == Some(l))
 }
 
-/// The solder mask over stack row `si` on its open side (`up` is toward the top), its thickness in
-/// mm and Dk: none when other copper lies between it and the mask, [`DEFAULT_MASK`] when the stack
-/// lists no mask layers.
-fn coating(stack: &LayerStack, si: usize, up: bool) -> Option<(f64, f64)> {
-    let side: Box<dyn Iterator<Item = &crate::pcb::StackLayer>> = if up { Box::new(stack.layers[..si].iter().rev()) } else { Box::new(stack.layers[si + 1..].iter()) };
-    for l in side {
-        match l.kind {
-            k if is_copper(k) => return None,
-            StackKind::SolderMask => return (l.thickness > 0).then(|| (l.thickness as f64 / 1e6, l.dielectric_constant.unwrap_or(MASK_DK))),
-            _ => {}
-        }
+/// What covers stack row `si` on its side without a reference (`up` is toward the top), its
+/// thickness in mm and Dk. For an outer layer that is the solder mask, when `mask` asks for it:
+/// [`DEFAULT_MASK`] when the stack lists no mask layers. For an inner one, the board, with Dk `er` where it has none.
+fn cover(stack: &LayerStack, si: usize, up: bool, mask: bool, er: f64) -> Option<(f64, f64)> {
+    let side = if up { &stack.layers[..si] } else { &stack.layers[si + 1..] };
+    let mm = |l: &StackLayer| l.thickness as f64 / 1e6;
+    if side.iter().any(|l| is_copper(l.kind)) {
+        let board = side.iter().filter(|l| l.kind == StackKind::Dielectric);
+        let (h, sum) = board.map(|l| (mm(l), l.dielectric_constant.unwrap_or(er))).fold((0.0, 0.0), |a, (t, dk)| (a.0 + t, a.1 + t * dk));
+        return (h > 0.0).then(|| (h, sum / h));
     }
-    (!stack.has_masks()).then_some((DEFAULT_MASK as f64 / 1e6, MASK_DK))
+    match side.iter().find(|l| l.kind == StackKind::SolderMask) {
+        _ if !mask => None,
+        Some(l) => (l.thickness > 0).then(|| (mm(l), l.dielectric_constant.unwrap_or(MASK_DK))),
+        None => (!stack.has_masks()).then_some((DEFAULT_MASK as f64 / 1e6, MASK_DK)),
+    }
 }
 
 /// The structure stack row `si` makes with references `top` and `bot`.
@@ -233,7 +261,7 @@ fn geometry(stack: &LayerStack, si: usize, top: Option<Layer>, bot: Option<Layer
     let up = top.map(|r| find(r, true).and_then(|i| between(stack, i, si))).transpose()?;
     let down = bot.map(|r| find(r, false).and_then(|i| between(stack, si, i))).transpose()?;
     let microstrip = |(h, er): (f64, f64), up: bool| {
-        let mask = if mask { coating(stack, si, up) } else { None };
+        let mask = cover(stack, si, up, mask, er);
         Geo { structure: Structure::Microstrip, h1: if up { 0.0 } else { h }, h2: if up { h } else { 0.0 }, er, line: Section { w: 0.0, t, h, er, top: None, mask, gap: None } }
     };
     Ok(match (up, down) {
@@ -303,6 +331,7 @@ pub fn solve(stack: &LayerStack, p: &ImpedanceProfile) -> Vec<Result<Solved, Uns
             gap: gap_nm,
             z: round2(g.z(wmm, gap_nm.map(|x| x as f64 / 1e6))),
             z_single: round2(g.z(wmm, None)),
+            warning: if set.is_none() { no_plane(stack, si) } else { None },
         }));
     }
     out
@@ -352,7 +381,6 @@ pub fn parse_target(s: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pcb::StackLayer;
 
     fn cu(n: u8, kind: StackKind, t: Coord) -> StackLayer {
         StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{}", n + 1), kind, thickness: t, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None }
@@ -484,6 +512,45 @@ mod tests {
         s.layers[1].thickness = 300_000;
         assert!(solve(&s, &profile(50.0, false))[0].as_ref().unwrap().width > r[0].as_ref().unwrap().width);
         assert_eq!(resolve(&four_layer(), &[profile(50.0, false)], "P", Layer::Copper(2)), Some((mid.width, None)));
+    }
+
+    /// Signal, plane, two signals, plane, signal: the inner layers sit between the two planes, not
+    /// between the plane and each other.
+    #[test]
+    fn the_reference_is_the_nearest_plane() {
+        let kinds = [StackKind::Signal, StackKind::Plane, StackKind::Signal, StackKind::Signal, StackKind::Plane, StackKind::Signal];
+        let stack = |kinds: &[StackKind]| LayerStack { layers: kinds.iter().enumerate().flat_map(|(n, k)| [diel(200_000, 4.3), cu(n as u8, *k, OZ)]).skip(1).collect() };
+        let refs = |s: &LayerStack| solve(s, &profile(50.0, false)).into_iter().map(|r| r.unwrap()).map(|r| (r.top_ref, r.bottom_ref, r.warning.is_some())).collect::<Vec<_>>();
+        let l = |n| Some(Layer::Copper(n));
+        let six = stack(&kinds);
+        assert_eq!(refs(&six), [(None, l(1), false), (l(1), l(4), false), (l(1), l(4), false), (l(4), None, false)]);
+        // Taking the signal layer next to it for a plane made the track too narrow.
+        let mut near = profile(50.0, false);
+        near.layers.push(ProfileLayer { layer: Layer::Copper(2), off: false, top_ref: l(1), bottom_ref: l(3) });
+        let (far, near) = (solve(&six, &profile(50.0, false)), solve(&six, &near));
+        assert!(far[1].as_ref().unwrap().width > near[1].as_ref().unwrap().width * 11 / 10);
+        assert_eq!(near[1].as_ref().unwrap().warning, None, "its references were picked");
+
+        // Planes further away, and no plane at all.
+        use StackKind::{Plane, Signal};
+        let far = stack(&[Signal, Signal, Plane, Signal]);
+        assert_eq!(refs(&far), [(None, l(2), true), (None, l(2), false), (l(2), None, false)]);
+        let w = solve(&far, &profile(50.0, false))[0].as_ref().unwrap().warning.clone().unwrap();
+        assert!(w.contains("no plane beside L1") && w.contains("for L3") && w.contains("If L2 is poured"), "{w}");
+        let two = stack(&[Signal, Signal]);
+        assert_eq!(refs(&two), [(None, l(1), true), (l(0), None, true)]);
+        assert!(solve(&two, &profile(50.0, false))[0].as_ref().unwrap().warning.as_ref().unwrap().contains("poured on L2"));
+    }
+
+    /// With a plane on one side only, an inner track has board on the other side, not air.
+    #[test]
+    fn an_inner_layer_with_one_plane_is_inside_the_board() {
+        let s = LayerStack { layers: vec![cu(0, StackKind::Plane, OZ), diel(200_000, 4.3), cu(1, StackKind::Signal, OZ), diel(1_000_000, 4.3), cu(2, StackKind::Signal, OZ)] };
+        let r = solve(&s, &profile(50.0, false));
+        let inner = r[0].as_ref().unwrap();
+        let outside = solve(&four_layer(), &profile(50.0, false))[0].as_ref().unwrap().width;
+        assert_eq!((inner.structure, inner.top_ref, inner.bottom_ref), (Structure::Microstrip, Some(Layer::Copper(0)), None));
+        assert!(inner.width < outside * 9 / 10, "{} vs {outside}", inner.width);
     }
 
     #[test]
