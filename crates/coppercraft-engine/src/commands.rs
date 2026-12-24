@@ -398,6 +398,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let mut out = json!({"path": path, "new_repository": repo, "warnings": save_as::not_saved(s, &path)});
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
+            out["next"] = json!(crate::autosave::get_back(s));
         }
         Ok(out)
     });
