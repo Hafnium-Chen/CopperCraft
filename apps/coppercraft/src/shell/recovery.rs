@@ -96,14 +96,19 @@ impl Shell {
         if automated() {
             return;
         }
-        self.rec.offer = autosave::pending(&self.session, path).map(|p| (path.map(Path::to_path_buf), p));
+        let found = autosave::pending(&self.session, path);
+        // It was this window's own while the project was read.
+        if let (Some(path), Some(p)) = (path, &found) {
+            autosave::wait_for(&mut self.session, path, p);
+        }
+        self.rec.offer = found.map(|p| (path.map(Path::to_path_buf), p));
     }
 
     /// The project at `path` was read (`ok`) or could not be: a Reload gives up the autosave only
     /// when it was.
     pub(super) fn reloaded(&mut self, path: &Path, ok: bool) {
         if self.rec.reloading.take().is_some_and(|p| ok && p == path) {
-            autosave::discard(path);
+            autosave::discard(&self.session, path);
         }
     }
 

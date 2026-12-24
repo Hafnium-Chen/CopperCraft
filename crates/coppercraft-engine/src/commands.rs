@@ -341,6 +341,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let unmatched = coppercraft_connect::variants::load(&mut p);
         let recovery = crate::autosave::pending(s, Some(&a.path));
         let closed = close_parts(s);
+        crate::autosave::let_go(s);
         s.replace(p, Some(a.path.clone()));
         if let (Some(link), Some(store)) = (&s.project.altium, &s.altium_originals) {
             link.used(store);
