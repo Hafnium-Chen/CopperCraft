@@ -15,9 +15,10 @@ use solidcraft_theme::Tokens;
 
 const TEXT: f32 = 13.0;
 const ROW: f32 = 26.0;
-/// The list's width, and that of the text beside the drawing.
+/// The list's width, and that of the text beside the drawing: any wider and the drawing of a
+/// stackup with an assumed Dk has no room left for its thicknesses.
 const LIST: f32 = 436.0;
-const FACTS: f32 = 340.0;
+const FACTS: f32 = 300.0;
 const GAP: f32 = 16.0;
 
 pub(super) fn show(p: &mut Picker, b: &pcb::Board, ctx: &egui::Context) -> Act {
@@ -65,7 +66,11 @@ fn day(iso: &str) -> String {
 fn body(p: &mut Picker, b: &pcb::Board, ui: &mut Ui, act: &mut Act) -> bool {
     let bottom = ui.clip_rect().bottom() - 1.0;
     ui.spacing_mut().item_spacing.y = 12.0;
-    let typing = filters(p, ui);
+    // The row takes its height from the ui it is in, and centres each thing in it on that.
+    let typing = ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 30.0;
+        filters(p, ui)
+    }).inner;
     // A filter changed in this frame shows in this frame.
     p.refresh();
     let area = Rect::from_min_max(ui.cursor().min, pos2(ui.max_rect().right(), bottom));
@@ -92,7 +97,6 @@ fn filters(p: &mut Picker, ui: &mut Ui) -> bool {
     let any = |v: Vec<(Coord, String)>| std::iter::once((None, "Any".to_string())).chain(v.into_iter().map(|(v, s)| (Some(v), s))).collect::<Vec<_>>();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.spacing_mut().interact_size.y = 30.0;
         let name = |ui: &mut Ui, text: &str| drop(ui.add(Label::new(RichText::new(text).color(Tokens::get().text_dim)).selectable(false)));
         name(ui, "Fab");
         let label = |f: &str| if f == ANY { "Any fab".to_string() } else { f.to_string() };
@@ -209,7 +213,7 @@ fn list(p: &mut Picker, ui: &mut Ui, act: &mut Act) {
     put(ui, pos2(head.right() - ohm, y), Align2::RIGHT_CENTER, "50 Ω", t.text_dim, 60.0);
     let names = frame.width() - cols.first().map_or(0.0, |c| c.1) - 9.0 - if cols.len() == 1 { 92.0 } else { 46.0 };
     let mut rows = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(head.left_bottom() + vec2(1.0, 0.0), vec2(frame.width() - 2.0, height))));
-    let mut scroll = egui::ScrollArea::vertical().id_salt("stackups").auto_shrink(false).max_height(height);
+    let mut scroll = egui::ScrollArea::vertical().id_salt("stackups").auto_shrink(false).min_scrolled_height(0.0).max_height(height);
     let at = p.chosen.as_ref().and_then(|c| p.rows.iter().position(|s| s.id == c.stackup.id));
     if let Some(i) = at.filter(|_| std::mem::take(&mut p.reveal)) {
         let now: f32 = ui.data(|d| d.get_temp(ui.scope_id().with("top"))).unwrap_or(0.0);
@@ -344,7 +348,7 @@ fn widths(c: &Chosen, ui: &mut Ui) {
     }
     ui.add_space(4.0);
     let planes: Vec<String> = s.planes().iter().map(|k| format!("L{}", k + 1)).collect();
-    dim(ui, &format!("Pairs with a 0.15 mm gap, no solder mask{}{}.", if planes.is_empty() { "" } else { ", planes on " }, planes.join(", ")));
+    dim(ui, &format!("Pair gap 0.15 mm, no mask{}{}.", if planes.is_empty() { "" } else { ", planes on " }, planes.join(", ")));
 }
 
 /// A portable stackup: how far to trust its impedance, and the fabs' own builds of it.
@@ -392,6 +396,13 @@ fn missing(s: &Stackup) -> (String, Option<f64>) {
     (text, plies.first().filter(|_| plies.len() == 1).map(|x| x.1))
 }
 
+/// A note from the data, which starts small and has no full stop.
+fn sentence(note: &str) -> String {
+    let mut c = note.chars();
+    let first = c.next().map_or(String::new(), |f| f.to_uppercase().to_string());
+    format!("{first}{}{}", c.as_str(), if note.ends_with('.') { "" } else { "." })
+}
+
 /// A fab's stackup: where it was read, and what the page leaves out.
 fn source(s: &Stackup, ui: &mut Ui) {
     let t = Tokens::get();
@@ -405,9 +416,10 @@ fn source(s: &Stackup, ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     link(ui, r, s.source.trim_start_matches("https://").trim_start_matches("www."), s.source);
     dim(ui, &format!("Read {}. The plies add up to {} mm.", day(cat::catalogue().read), short(s.thickness())));
-    if !s.note.is_empty() {
+    // A missing Dk is said in full below.
+    if !s.note.is_empty() && !s.note.starts_with("the page gives no Dk") {
         ui.add_space(6.0);
-        dim(ui, s.note);
+        dim(ui, &sentence(s.note));
     }
     if !s.assumed().is_empty() {
         let (plies, dk) = missing(s);

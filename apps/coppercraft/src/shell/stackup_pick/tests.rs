@@ -113,3 +113,52 @@ fn speed() {
         });
     }
 }
+
+/// Every text the window paints, with where it is and its rows.
+fn drawn(ctx: &egui::Context, p: &mut Picker, b: &pcb::Board) -> Vec<(String, egui::Rect, usize)> {
+    fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect, usize)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push((t.galley.text().into(), egui::Rect::from_min_size(t.pos, t.galley.size()), t.galley.rows.len())),
+            _ => {}
+        }
+    }
+    let mut out = vec![];
+    // The first frame only measures the window.
+    for _ in 0..2 {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
+        let mut full = ctx.run_ui(input, |ui| drop(view::show(p, b, ui.ctx())));
+        full.textures_delta.clear();
+        out.clear();
+        full.shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    }
+    out
+}
+
+/// The drawing shows the thickness and Dk of every stackup there is, however long they are, and
+/// the filters stand on one line.
+#[test]
+fn everything_said_about_a_stackup_fits() {
+    let s = board();
+    let ctx = egui::Context::default();
+    let mut bad = vec![];
+    for x in offered(&Filter::default()) {
+        let mut p = picker(x.fab.unwrap_or(ANY));
+        p.choose(x);
+        p.plan_for(&s.project.boards[0], (s.edits, 0));
+        let texts = drawn(&ctx, &mut p, &s.project.boards[0]);
+        // Copper says its weight; every dielectric with a label says its Dk.
+        let dk = x.dielectrics().filter_map(|r| if let cat::Row::Dielectric { dk, .. } = r { Some(format!("Dk {dk:.2}")) } else { None });
+        let few = x.copper() <= 8;
+        if !texts.iter().any(|t| t.0.contains("oz (") && t.0.ends_with("mm)")) || few && dk.into_iter().any(|dk| !texts.iter().any(|t| t.0.contains(&dk))) {
+            bad.push(x.id);
+        }
+        if x.copper() <= 6 {
+            let gap = texts.iter().find(|t| t.0.starts_with("Pair gap")).unwrap();
+            assert_eq!(gap.2, 1, "{}: {gap:?}", x.id);
+        }
+        let middle = |text: &str| texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text}")).1.center().y;
+        assert!((middle("Fab") - middle("Copper layers")).abs() < 1.0, "{} {}", middle("Fab"), middle("Copper layers"));
+    }
+    assert!(bad.is_empty(), "{} drawings without thicknesses: {bad:?}", bad.len());
+}

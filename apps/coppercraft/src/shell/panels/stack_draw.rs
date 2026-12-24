@@ -275,7 +275,14 @@ fn detail_job(stack: &[StackLayer], i: usize, mm: bool, assumed: &Assumed, font:
 pub fn fit(ui: &egui::Ui, stack: &[StackLayer], spans: &[(u8, u8)], size: Vec2, line: f32, mm: bool, assumed: &Assumed) -> Option<Layout> {
     let font = FontId::proportional(line - 3.0);
     let name_w = stack.iter().map(|l| ui.painter().layout_no_wrap(l.name.clone(), font.clone(), Color32::WHITE).size().x).fold(0.0, f32::max).min(150.0);
-    let detail_w = (0..stack.len()).map(|i| ui.painter().layout_job(detail_job(stack, i, mm, assumed, &font, Color32::WHITE, Color32::WHITE)).size().x).fold(0.0, f32::max);
+    let widest = |stack: &[StackLayer]| (0..stack.len()).map(|i| ui.painter().layout_job(detail_job(stack, i, mm, assumed, &font, Color32::WHITE, Color32::WHITE)).size().x).fold(0.0, f32::max);
+    let mut detail_w = widest(stack);
+    let room = size.x - 2.0 * (PAD + LEADER) - name_w - DIM - DETAILED_BODY;
+    if detail_w > room {
+        // A long glass name is cut short before the thicknesses and Dk values are given up.
+        let bare: Vec<StackLayer> = stack.iter().map(|l| StackLayer { material: String::new(), ..l.clone() }).collect();
+        detail_w = if widest(&bare) <= room { room } else { detail_w };
+    }
     layout(stack, spans, size, line, name_w, detail_w)
 }
 
@@ -378,7 +385,8 @@ fn paint_labels(p: &Painter, o: Vec2, lay: &Layout, stack: &[StackLayer], c: &Co
         let name = galley(p, &stack[i].name, font.clone(), lit(i).unwrap_or(c.ink), lay.names - PAD);
         p.galley(pos2(o.x + lay.names - name.size().x, y - name.size().y / 2.0), name, c.ink);
         p.line(vec![pos2(o.x + lay.names + 3.0, y), pos2(o.x + lay.body.0 - 9.0, y), pos2(o.x + lay.body.0 - 2.0, mid)], leader);
-        let job = detail_job(stack, i, mm, &c.assumed, &font, lit(i).unwrap_or(c.dim), c.amber);
+        let mut job = detail_job(stack, i, mm, &c.assumed, &font, lit(i).unwrap_or(c.dim), c.amber);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(lay.dim - DIM / 2.0 - lay.details + 1.0);
         if lay.detailed && !job.is_empty() {
             let text = p.layout_job(job);
             p.galley(pos2(o.x + lay.details, y - text.size().y / 2.0), text, c.dim);
