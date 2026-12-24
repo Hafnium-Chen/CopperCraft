@@ -168,7 +168,7 @@ mod tests {
             s.tool_click(q, Click::Left, TOL);
             assert_eq!(s.session.selection, [it], "{q:?}");
         }
-        assert_eq!(rings(&s.session.project, board, a.id.0).unwrap().len(), 6);
+        assert_eq!(panel::outlines(&s.session.project, &a).len(), 6);
         // Off the copies is the panel: its rail holes are picked as before, and empty rail is empty.
         let hole = s.session.project.boards[board].items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((i.id.0, p.at)) } else { None }).unwrap();
         assert_eq!(s.picks_at(hole.1, TOL), [Sel::Board { board, id: hole.0 }]);
