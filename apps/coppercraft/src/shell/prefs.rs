@@ -9,6 +9,7 @@
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
 
 mod schematic;
+mod updates;
 pub use schematic::{Show, break_gap, break_show, reset_designators};
 #[cfg(test)]
 pub use schematic::{Cut, set_break_wire, set_reset_designators};
@@ -69,6 +70,8 @@ pub struct Prefs {
     pub device_sheets: Vec<String>,
     /// What the Agents panel's agent may do without asking (a `coppercraft_agent::gate::Setting` id).
     pub agent_setting: String,
+    /// The builds this copy updates to; None follows the channel it was built for.
+    pub update_channel: Option<coppercraft_update::Channel>,
     /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
     pub sch: schematic::SchEdit,
 }
@@ -100,6 +103,7 @@ impl Default for Prefs {
             page: Default::default(),
             device_sheets: vec![],
             agent_setting: "ask".into(),
+            update_channel: None,
             sch: Default::default(),
         }
     }
@@ -334,6 +338,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
         device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         agent_setting: text("agent_setting", d.agent_setting),
+        update_channel: v["update_channel"].as_str().and_then(coppercraft_update::Channel::from_id),
         sch: schematic::read(v),
     }
 }
@@ -343,6 +348,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
     let mut out = json!({
         "units": if p.units_mm { "mm" } else { "mil" },
         "agent_setting": p.agent_setting,
+        "update_channel": p.update_channel.map(coppercraft_update::Channel::id),
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
         "sheet_grid_visible": p.sheet_grid_visible,
@@ -535,11 +541,15 @@ impl Shell {
             self.prefs_ui.map_dirty = false;
         }
         self.units_mm = p.units_mm;
+        let switched = p.update_channel != get().update_channel;
         solidcraft_theme::set_dark(p.dark);
         if let Err(e) = self.session.run("preferences.device_sheets", json!({"folders": p.device_sheets})) {
             self.messages.push(e.to_string());
         }
         self.prefs_ui.error = store(p).err();
+        if switched {
+            self.update_channel_changed();
+        }
     }
 
     pub(super) fn prefs_dialog(&mut self, ctx: &egui::Context) {
@@ -620,7 +630,7 @@ impl Shell {
         match self.prefs_ui.page {
             Page::General => {
                 title(ui, "General", "How CopperCraft looks and which units it starts in.");
-                egui::Grid::new("prefs-general").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                egui::Grid::new("prefs-general").num_columns(2).min_col_width(updates::LABELS).spacing([16.0, 10.0]).show(ui, |ui| {
                     ui.label("Units");
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut p.units_mm, false, "Imperial (mil)");
@@ -640,6 +650,7 @@ impl Shell {
                     ui.label(RichText::new("The panels and menus; sheets stay white paper and boards stay black.").color(t.form_dim).small());
                     ui.end_row();
                 });
+                self.updates_section(ui, p);
             }
             Page::Autosave => {
                 title(ui, "Autosave", "Unsaved work is copied aside so it can be recovered if CopperCraft closes unexpectedly. Your files change only when you save.");
@@ -1051,6 +1062,7 @@ mod tests {
         assert!(load_from(&f) == Prefs::default());
         let p = Prefs {
             agent_setting: "allow".into(),
+            update_channel: Some(coppercraft_update::Channel::Main),
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,
@@ -1095,6 +1107,7 @@ mod tests {
     #[test]
     fn a_new_sheet_starts_with_the_grid_hidden() {
         assert!(!Prefs::default().sheet_grid_visible, "the schematic grid is off by default");
+        assert_eq!(from_json(&json!({"update_channel": "https://example.com/feed.xml"})).update_channel, None, "only the two channels");
         assert!(!from_json(&json!({})).sheet_grid_visible);
         assert!(from_json(&json!({"sheet_grid_visible": true})).sheet_grid_visible, "turning it on is remembered");
     }

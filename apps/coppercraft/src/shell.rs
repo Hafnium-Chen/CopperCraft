@@ -113,6 +113,7 @@ mod libdoc;
 mod viewcmds;
 mod view3d;
 mod planning;
+mod updates;
 
 use crate::view;
 use coppercraft_engine::Session;
@@ -339,6 +340,7 @@ pub struct Shell {
     home: home::State,
     /// The one task the window waits for, and its progress popup.
     jobs: jobs::Jobs,
+    updates: updates::Updates,
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
@@ -423,6 +425,7 @@ impl Shell {
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
+            updates: Default::default(),
             np: Default::default(),
             annotation: None,
             back_annotate: None,
@@ -582,16 +585,18 @@ impl Shell {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
     }
 
-    /// Help > Check for Updates: Sparkle's window in the installed macOS app; it does nothing in a
-    /// development build, so say where updates come from.
+    /// Help > Check for Updates: Sparkle's window in the installed macOS app (nothing in a development
+    /// build), a message on Windows. Linux installs updates itself.
     fn check_for_updates(&mut self) {
         #[cfg(target_os = "macos")]
         {
-            coppercraft_macos_update::check();
+            coppercraft_update::check();
             self.messages.push("checking for updates (the installed app shows the result)".into());
         }
-        #[cfg(not(target_os = "macos"))]
-        self.messages.push("updates are checked from the macOS app only: download the latest release".into());
+        #[cfg(target_os = "windows")]
+        self.ask_for_updates();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        self.messages.push("the system's software updater installs new versions of CopperCraft with its other updates".into());
     }
 
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
@@ -1309,6 +1314,7 @@ impl eframe::App for Shell {
         self.auto_panels();
         self.jobs_frame(&ctx);
         self.windows_frame(&ctx);
+        self.updates_frame(&ctx);
         if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);
         }

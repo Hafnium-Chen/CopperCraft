@@ -43,6 +43,8 @@ pub(super) struct Confirm {
 pub(super) enum After {
     /// Close the window (quit).
     Window,
+    /// Quit, install the update that is ready, and open the new version.
+    Restart,
     /// File > Close: back to an empty project and the Home page.
     Close,
     /// Open this project instead.
@@ -137,7 +139,7 @@ impl Shell {
 
     /// Quitting waits on the unsaved-changes prompt (or has passed it and the window is closing).
     pub(super) fn quitting(&self) -> bool {
-        matches!(self.rec.closing, Some(After::Window)) || self.rec.may_close
+        matches!(self.rec.closing, Some(After::Window | After::Restart)) || self.rec.may_close
     }
 
     fn dirty_parts(&self) -> impl Iterator<Item = &str> {
@@ -203,6 +205,10 @@ impl Shell {
     /// Native Quit can arrive while the window has logic frames only. Close a clean window
     /// immediately and restore a dirty one so its existing confirmation can render.
     pub(crate) fn quit_from_os(&mut self, ctx: &egui::Context) {
+        // Already answered: this is the updater asking, to restart.
+        if self.rec.may_close {
+            return ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         self.guard(After::Window);
         self.finish_guard_if_ready(ctx);
         if self.rec.closing.is_some() {
@@ -261,6 +267,7 @@ impl Shell {
             let name = self.display_name();
             let doing = match after {
                 After::Window => "quitting",
+                After::Restart => "restarting to update",
                 After::Close => "closing it",
                 After::Open(_) => "opening another project",
                 After::Example(_) => "opening the example",
@@ -321,6 +328,10 @@ impl Shell {
             After::Window => {
                 self.rec.may_close = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            After::Restart => {
+                self.rec.may_close = true;
+                self.restart_to_update(ctx);
             }
             After::Close => {
                 self.new_project();

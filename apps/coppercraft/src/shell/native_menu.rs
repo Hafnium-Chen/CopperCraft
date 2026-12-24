@@ -207,6 +207,12 @@ pub struct Native {
 }
 
 impl Shell {
+    /// Whether this app carries an updater, and it runs.
+    #[cfg(target_os = "macos")]
+    pub(super) fn updating(&self) -> bool {
+        self.native.can_update == Some(true)
+    }
+
     pub(super) fn invalidate_native_menu(&mut self) {
         #[cfg(target_os = "macos")]
         {
@@ -233,7 +239,7 @@ impl Shell {
         #[cfg(target_os = "macos")]
         let bar = {
             let mut bar = bar;
-            if self.native.can_update == Some(true) {
+            if self.updating() {
                 bar.app.push(Item::action("app.check_updates", "Check for Updates…", ""));
             }
             bar
@@ -276,7 +282,7 @@ impl Shell {
             if std::env::var_os("COPPERCRAFT_MENU").is_some() || super::recovery::automated() || crate::splash::headless() {
                 return false;
             }
-            self.native.can_update.get_or_insert_with(coppercraft_macos_update::start);
+            self.native.can_update.get_or_insert_with(|| coppercraft_update::channel(super::prefs::get().update_channel).is_some_and(coppercraft_update::start));
             // Resolve the queued keys with the bar that produced them before a tab
             // switch or keymap change replaces its menu table.
             let events = menu_events(ctx);

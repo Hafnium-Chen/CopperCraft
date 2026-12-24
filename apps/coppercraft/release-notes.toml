@@ -12,6 +12,18 @@ title = "A new Design Rules window"
 about = "Rules are in a tree by category as in Altium, with room to read them, and the window can be moved off the main window so that you can work on the board beside it."
 
 [[release.item]]
+title = "CopperCraft updates itself"
+about = "On a Mac and on Windows, new versions download in the background and install when you quit. On Linux they come with your system's updates. Pick Staging or Main in Preferences > General."
+
+[[release.item]]
+title = "Documents in their own windows"
+about = "Drag a tab out of the window to put the schematic on one screen and the board on another."
+
+[[release.item]]
+title = "Faster clicks on large boards"
+about = "Selecting something on a large board takes less than half the time it did."
+
+[[release.item]]
 title = "Choose between things on top of each other"
 about = "Click the same spot again on the board and a list with small pictures shows everything under the pointer."
 
