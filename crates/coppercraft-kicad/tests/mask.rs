@@ -1,4 +1,4 @@
-//! Solder mask and paste openings: KiCad opens the same ones our Gerbers do.
+//! Pad copper, solder mask and paste openings: KiCad plots the same ones our Gerbers do.
 
 mod common;
 use common::*;
@@ -162,16 +162,18 @@ fn openings(gerber: &str) -> Vec<[i64; 4]> {
     out
 }
 
-/// The mask and paste openings of `p`'s board are the same in our Gerbers and in KiCad's, `counts`
-/// of them on the top mask, bottom mask, top paste and bottom paste.
-fn plots_the_same(cli: &std::path::Path, p: &Project, counts: [usize; 4]) {
+const OPENINGS: [&str; 4] = ["F_Mask", "B_Mask", "F_Paste", "B_Paste"];
+
+/// The pads or openings of `p`'s board on `layers` are the same in our Gerbers and in KiCad's,
+/// `counts` of them on each.
+fn plots_the_same(cli: &std::path::Path, p: &Project, layers: [&str; 4], counts: [usize; 4]) {
     let ours = coppercraft_gerber::render(&p.boards[0], &Default::default());
     let dir = temp_dir("mask-plot");
     let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
     let out = dir.join("gerbers");
-    let o = run(cli, &["pcb", "export", "gerbers", "--layers", "F.Mask,B.Mask,F.Paste,B.Paste", "--no-protel-ext", "-o", out.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+    let o = run(cli, &["pcb", "export", "gerbers", "--layers", &layers.join(",").replace('_', "."), "--no-protel-ext", "-o", out.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
     assert!(o.status.success(), "{}", out_text(&o));
-    for (layer, count) in ["F_Mask", "B_Mask", "F_Paste", "B_Paste"].into_iter().zip(counts) {
+    for (layer, count) in layers.into_iter().zip(counts) {
         let end = format!("{layer}.gbr");
         let mine = ours.iter().find(|(n, _)| n.ends_with(&end)).map_or(vec![], |(_, g)| openings(g));
         let file = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(&end)).unwrap();
@@ -187,7 +189,7 @@ fn kicad_plots_the_openings_our_gerbers_have() {
         eprintln!("kicad-cli not found, skipping");
         return;
     };
-    plots_the_same(&cli, &project(), [14, 12, 8, 7]);
+    plots_the_same(&cli, &project(), OPENINGS, [14, 12, 8, 7]);
     // Example boards, with the rules they start with and with none for the mask and paste.
     for (script, counts) in [(include_str!("../../../examples/led-board/design.json"), [8, 2, 6, 0]), (include_str!("../../../examples/usb-4layer/design.json"), [36, 10, 26, 0])] {
         let mut s = coppercraft_engine::session();
@@ -196,9 +198,9 @@ fn kicad_plots_the_openings_our_gerbers_have() {
         steps.truncate(steps.iter().position(|x| x["command"] == "project.save").unwrap_or(steps.len()));
         s.run_script(&steps.into()).unwrap();
         let mut p = s.project.clone();
-        plots_the_same(&cli, &p, counts);
+        plots_the_same(&cli, &p, OPENINGS, counts);
         p.boards[0].rules.retain(|r| !matches!(r.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion));
-        plots_the_same(&cli, &p, counts);
+        plots_the_same(&cli, &p, OPENINGS, counts);
     }
 }
 
@@ -213,4 +215,53 @@ fn a_board_without_rules_gets_the_openings_of_our_gerbers() {
     assert_eq!((ours.mask_expansion, ours.paste_expansion), (mm(0.05), 0));
     assert_eq!((setup("pad_to_mask_clearance").as_deref(), setup("pad_to_paste_clearance").as_deref()), (Some("0.05"), Some("0")));
     assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// Square pads round a 3 mm hole: the size in mm on the top, the inner layers and the bottom, whether
+/// the hole is plated, the inner layers its shape is removed from, and the copper layers KiCad must
+/// be given for it in a part on the top and in one on the bottom.
+type Holed = ([f64; 3], bool, &'static [u8], &'static [&'static str], &'static [&'static str]);
+const HOLED: [Holed; 7] = [
+    ([3.0, 3.0, 3.0], false, &[], &[], &[]),
+    ([3.0, 3.0, 5.0], false, &[], &["B.Cu"], &["F.Cu"]),
+    ([5.0, 3.0, 3.0], false, &[], &["F.Cu"], &["B.Cu"]),
+    ([3.0, 5.0, 3.0], false, &[], &["In1.Cu", "In2.Cu"], &["In1.Cu", "In2.Cu"]),
+    ([5.0, 5.0, 5.0], false, &[1], &["F.Cu", "In2.Cu", "B.Cu"], &["F.Cu", "In2.Cu", "B.Cu"]),
+    ([5.0, 5.0, 5.0], true, &[1, 2], &["*.Cu"], &["*.Cu"]),
+    ([3.0, 4.0, 5.0], true, &[], &["*.Cu"], &["*.Cu"]),
+];
+
+#[test]
+fn a_pad_has_copper_on_the_layers_and_of_the_sizes_our_gerbers_have() {
+    let mut p = project();
+    let b = &mut p.boards[0];
+    b.stack.layers.iter_mut().for_each(|l| l.name.clear());
+    let pads = |y: f64, id: u64| -> Vec<pcb::Item> {
+        let pad = |(k, (sizes, plated, ..)): (usize, &Holed)| {
+            let [top, mid, bottom] = sizes.map(|x| pt(mm(x), mm(x)));
+            let (shape, hole) = (PadShape::Rect, Some(Hole { diameter: mm(3.0), slot: None, plated: *plated }));
+            let kind = Kind::Pad(Pad { name: k.to_string(), at: pt(mm(8.0 * k as f64), mm(y)), angle: 0.0, layer: Layer::MultiLayer, shape, size: top, bottom: Some((shape, bottom)), mid: Some((shape, mid)), expansion: Default::default(), hole, net: None });
+            pcb::Item { id: Id(id + k as u64), ..item(kind) }
+        };
+        HOLED.iter().enumerate().map(pad).collect()
+    };
+    b.components.iter_mut().for_each(|c| c.footprint.items = pads(0.0, 400));
+    b.items = pads(30.0, 500).into_iter().map(Into::into).collect();
+    for (k, (_, _, removed, ..)) in HOLED.iter().enumerate().filter(|(_, h)| !h.2.is_empty()) {
+        let layers: Vec<Layer> = removed.iter().map(|l| Layer::Copper(*l)).collect();
+        let owners = [(Id(1), Some(k.to_string())), (Id(2), Some(k.to_string())), (Id(500 + k as u64), None)];
+        b.stripped.extend(owners.map(|(id, pad)| pcb::Stripped { id, pad, layers: layers.clone() }));
+    }
+    let (board, warnings) = board_node(&p, "pad-copper");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let pads: Vec<_> = board.find_all("footprint").flat_map(|f| f.find_all("pad")).collect();
+    assert_eq!(pads.len(), 3 * HOLED.len());
+    for (i, pad) in pads.iter().enumerate() {
+        let (part, (.., top, under)) = (i / HOLED.len(), HOLED[i % HOLED.len()]);
+        let copper: Vec<_> = words(pad.find("layers").unwrap()).into_iter().filter(|l| l.ends_with(".Cu")).collect();
+        assert_eq!(copper, if part == 1 { under } else { top }, "pad {} of part {part}", i % HOLED.len());
+    }
+    if let Some(cli) = kicad_cli() {
+        plots_the_same(&cli, &p, ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"], [12, 6, 9, 12]);
+    }
 }

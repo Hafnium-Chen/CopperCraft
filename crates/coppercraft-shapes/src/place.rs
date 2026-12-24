@@ -10,6 +10,11 @@ impl<'a> Place<'a> {
     /// For objects placed straight on the board.
     pub const FREE: Place<'static> = Place(None, None);
 
+    /// For the objects of a part placed at `p`.
+    pub fn at(p: Placement) -> Self {
+        Place(Some(p), None)
+    }
+
     pub fn of(comp: &'a Component) -> Self {
         Place(Some(comp.placement.xf()), Some(comp))
     }
