@@ -5,6 +5,7 @@ use crate::symbols::{SymLib, justify_str, power_points_down, shape_nodes, text_n
 use crate::util::*;
 use coppercraft_connect::channels::{Design, LeftOff, Repeat, expand, left_off, port_name, repeat_port, symbol_name};
 use coppercraft_connect::{NetScope, child_sheet, entry_point, hierarchical, net_scope, port_ends, repeat_net};
+use coppercraft_model::contact::{CONTACT_REACH, ROUNDING};
 use coppercraft_model::geom::{Coord, Point, distance_to_segment, mm as to_nm};
 use coppercraft_model::sch::{Component, Kind, PortIo, PowerPort, Shape, Sheet, SheetEntry, SheetSymbol, Side, junction_points, masked};
 use coppercraft_model::{Id, Project, param};
@@ -19,9 +20,24 @@ pub struct Page {
     w: Coord,
 }
 
+/// A point of a page in KiCad's steps of 100 nm.
+pub type Steps = (i64, i64);
+
 impl Page {
     pub fn p(&self, p: Point) -> (f64, f64) {
         (mm(p.x + self.dx), mm(self.h - (p.y + self.dy)))
+    }
+    /// `v` in whole steps of KiCad's, as it reads what [`mm`] writes.
+    pub fn round(v: Coord) -> i64 {
+        (mm(v) * 1e4).round() as i64
+    }
+    /// Where KiCad has `p`, in its steps of 100 nm.
+    pub fn steps(&self, p: Point) -> Steps {
+        (Self::round(p.x + self.dx), Self::round(self.h - (p.y + self.dy)))
+    }
+    /// The point that is written as `s`.
+    pub fn point(&self, s: Steps) -> Point {
+        Point { x: s.0 * 100 - self.dx, y: self.h - self.dy - s.1 * 100 }
     }
     /// A direction vector (no shift): Y flips.
     pub fn d(&self, v: Point) -> (f64, f64) {
@@ -239,13 +255,14 @@ fn junction_node(at_: (f64, f64), seed: &str) -> Node {
 
 /// Whether anything on the sheet connects at `q`, other than the port `me`.
 fn touches(sheet: &Sheet, me: usize, q: Point) -> bool {
+    let on = |p: Point| p.distance(q) <= ROUNDING;
     sheet.items.iter().enumerate().any(|(i, it)| match &it.kind {
-        Kind::Wire { points, .. } | Kind::Bus { points, .. } => points.windows(2).any(|w| distance_to_segment(q, w[0], w[1]) < 1.0),
-        Kind::Component(c) => c.symbol.pins.iter().any(|p| (p.part == 0 || p.part == c.part) && c.placement.apply(p.hot()) == q),
-        Kind::NetLabel(l) => l.at == q,
-        Kind::PowerPort(p) => p.at == q,
-        Kind::Port(p) => i != me && port_ends(p).contains(&q),
-        Kind::SheetSymbol(ss) => ss.entries.iter().any(|e| entry_point(ss, e) == q),
+        Kind::Wire { points, .. } | Kind::Bus { points, .. } => points.windows(2).any(|w| distance_to_segment(q, w[0], w[1]) <= ROUNDING),
+        Kind::Component(c) => c.symbol.pins.iter().any(|p| (p.part == 0 || p.part == c.part) && on(c.placement.apply(p.hot()))),
+        Kind::NetLabel(l) => on(l.at),
+        Kind::PowerPort(p) => on(p.at),
+        Kind::Port(p) => i != me && port_ends(p).into_iter().any(on),
+        Kind::SheetSymbol(ss) => ss.entries.iter().any(|e| on(entry_point(ss, e))),
         _ => false,
     })
 }
@@ -273,13 +290,16 @@ pub fn unwritten(plan: &Plan, project: &Project) -> Vec<String> {
 }
 
 /// Where KiCad needs junctions: our T joints, which need no item, and power symbols on the middle
-/// of a wire. Points with a junction item already are left out.
+/// of a wire. Points with a junction item already are left out. Both ends of a wire shorter than
+/// our reach touch what one of them is on, so the end that is there is looked for.
 fn junctions_needed(sheet: &Sheet) -> Vec<Point> {
     let mut at = junction_points(sheet);
     let inside = |q: Point| {
-        sheet.items.iter().any(|i| matches!(&i.kind, Kind::Wire { points, .. } if points.windows(2).any(|w| q != w[0] && q != w[1] && distance_to_segment(q, w[0], w[1]) < 1.0)))
+        sheet.items.iter().any(|i| matches!(&i.kind, Kind::Wire { points, .. } if points.windows(2).any(|w| w.iter().all(|p| p.distance(q) > ROUNDING) && distance_to_segment(q, w[0], w[1]) <= ROUNDING)))
     };
     at.extend(sheet.items.iter().filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(p.at).filter(|&q| inside(q)) } else { None }));
+    let short = |p: &[Point]| p.len() == 2 && p[0].distance(p[1]) <= CONTACT_REACH + 2.0 * ROUNDING;
+    at.extend(sheet.items.iter().filter_map(|i| if let Kind::Wire { points, .. } = &i.kind { Some(points).filter(|p| short(p)) } else { None }).flatten().copied().filter(|&q| inside(q)));
     let mut seen: HashSet<Point> = sheet.items.iter().filter_map(|i| if let Kind::Junction { at } = i.kind { Some(at) } else { None }).collect();
     at.retain(|&p| seen.insert(p));
     at
@@ -743,6 +763,8 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
     let sheet = &d.project.sheets[uses[0].compiled];
     let (slots, corners) = channel_slots(sheet, drawn);
     let pg = page_for(drawn, &corners);
+    let exact = crate::exact::exact(sheet, &pg);
+    let sheet = &*exact.sheet;
     let is_root = plan.root_sheet == Some(si);
     let file_uuid = if is_root { plan.root_uuid.clone() } else { uuid(&format!("file/{si}")) };
     let pt = |p: Point| pg.p(p);
@@ -802,7 +824,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
             Kind::SheetSymbol(_) if ii > 0 && sheet.items[ii - 1].id == it.id => {}
             Kind::SheetSymbol(_) => body = body.children(symbol_nodes(ctx, &mut w, it.id, local_labels)),
             Kind::NoErc { at: p, violation: None } => {
-                let (x, y) = pt(*p);
+                let (x, y) = pt(exact.snap(*p));
                 body = body.child(node("no_connect").child(at(x, y)).child(node("uuid").str(&uuid(&seed))));
             }
             // KiCad's no-connect marker cannot encode a waiver for one CopperCraft rule.
@@ -830,7 +852,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
         }
     }
     for p in junctions_needed(sheet) {
-        body = body.child(junction_node(pt(p), &format!("sch/{si}/junction/{},{}", p.x, p.y)));
+        body = body.child(junction_node(pt(exact.snap(p)), &format!("sch/{si}/junction/{},{}", p.x, p.y)));
     }
     let _ = justify_str;
     let head = header(&file_uuid, &pg).child(crate::wks::title_block(&coppercraft_model::frame::Fields::of(ctx.project, si)));

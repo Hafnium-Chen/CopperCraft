@@ -1,18 +1,14 @@
 //! What a directive (Parameter Set) belongs to when its tip is not exactly on a line: Altium's
-//! sheets hold tips a few mil off the blanket they set, and tips and net labels a rounding error
-//! off their wire.
+//! sheets hold tips a few mil off the blanket they set.
 
-use super::{Segs, entry_point, on, port_ends};
+use super::{entry_point, port_ends};
+use coppercraft_model::contact::CONTACT_REACH;
 use coppercraft_model::geom::{Point, distance_to_segment};
 use coppercraft_model::sch::{Blanket, Kind, Sheet};
 
 /// How far off a blanket's outline a directive still sets the blanket (10 mil). LimeSDR-USB 1v4 has
 /// directives up to 7.7 mil off that Altium applied to its board, and none from there to 15 mil.
 const BLANKET_REACH: f64 = 254_000.0;
-/// How far off a wire a directive, a net label or another wire's end is still on it (0.02 mil, the
-/// rounding of Altium's coordinates). In the same design Altium joins labels 33 nm off and wire
-/// ends 275 nm off, and leaves a directive 2.9 mil off.
-pub const WIRE_REACH: f64 = 508.0;
 
 fn off_line(points: &[Point], at: Point) -> f64 {
     points.windows(2).map(|w| distance_to_segment(at, w[0], w[1])).fold(f64::INFINITY, f64::min)
@@ -25,14 +21,15 @@ fn off_edge(blanket: &Blanket, at: Point) -> f64 {
 
 /// Whether `at` is a point of a net or bus, so a directive there is the net's.
 fn on_net(sheet: &Sheet, at: Point) -> bool {
+    let near = |p: Point| p.distance(at) <= CONTACT_REACH;
     sheet.items.iter().any(|i| match &i.kind {
-        Kind::Wire { points, .. } => off_line(points, at) <= WIRE_REACH,
+        Kind::Wire { points, .. } => off_line(points, at) <= CONTACT_REACH,
         Kind::Bus { points, .. } => off_line(points, at) < 1.0,
-        Kind::NetLabel(l) => l.at == at,
-        Kind::PowerPort(p) => p.at == at,
-        Kind::Port(p) => port_ends(p).contains(&at),
-        Kind::SheetSymbol(s) => s.entries.iter().any(|e| entry_point(s, e) == at),
-        Kind::Component(c) => c.symbol.pins.iter().any(|p| (p.part == 0 || p.part == c.part) && c.placement.apply(p.hot()) == at),
+        Kind::NetLabel(l) => near(l.at),
+        Kind::PowerPort(p) => near(p.at),
+        Kind::Port(p) => port_ends(p).into_iter().any(near),
+        Kind::SheetSymbol(s) => s.entries.iter().any(|e| near(entry_point(s, e))),
+        Kind::Component(c) => c.symbol.pins.iter().any(|p| (p.part == 0 || p.part == c.part) && near(c.placement.apply(p.hot()))),
         _ => false,
     })
 }
@@ -47,24 +44,6 @@ pub fn sets_blanket(sheet: &Sheet, blanket: &Blanket, at: Point) -> bool {
 /// Whether a directive with its tip `at` sets any blanket of `sheet`.
 pub fn sets_a_blanket(sheet: &Sheet, at: Point) -> bool {
     sheet.items.iter().any(|i| matches!(&i.kind, Kind::Blanket(b) if sets_blanket(sheet, b, at)))
-}
-
-/// The nearest wire within rounding of `at`.
-pub(super) fn near_wire(wires: &Segs, at: Point) -> Option<usize> {
-    let near = wires.near(at).into_iter().map(|(n, a, b)| (distance_to_segment(at, a, b), n)).filter(|s| s.0 <= WIRE_REACH);
-    near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1)
-}
-
-/// Join each net label and directive in `tips` (its node and point) that touches nothing to the
-/// nearest wire within rounding of it.
-pub(super) fn join_near_wires(tips: &[(usize, Point)], points: &[(usize, Point)], wires: &Segs, mut join: impl FnMut(usize, usize)) {
-    for &(n, at) in tips {
-        let Some(m) = near_wire(wires, at) else { continue };
-        let touches = wires.near(at).iter().any(|&(_, a, b)| on(at, a, b)) || points.iter().any(|&(k, p)| p == at && !tips.iter().any(|t| t.0 == k));
-        if !touches {
-            join(n, m);
-        }
-    }
 }
 
 #[cfg(test)]

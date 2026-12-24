@@ -56,7 +56,7 @@ pub(super) fn names<'a>(c: &'a Ctx) -> BTreeMap<&'a str, usize> {
 /// Whether anything connects at `at`: a wire, bus or signal harness, a net label or power port, or
 /// a pin end, port end or sheet entry of another object than `own`.
 fn touched(v: &View, own: &sch::Item, at: Point) -> bool {
-    v.wires.hit(at) || v.buses.hit(at) || v.harnesses.hit(at) || super::harness::touches(v, own, at)
+    v.wires.near(at, None) || v.buses.near(at, None) || v.harnesses.hit(at) || super::harness::touches(v, own, at)
         || v.sheet.items.iter().any(|i| match &i.kind {
             sch::Kind::NetLabel(l) => l.at == at,
             sch::Kind::PowerPort(x) => x.at == at,

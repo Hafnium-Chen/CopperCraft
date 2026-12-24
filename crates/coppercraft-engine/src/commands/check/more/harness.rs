@@ -66,14 +66,14 @@ fn connector(c: &Ctx, v: &View, item: &sch::Item, hc: &sch::HarnessConnector, ou
         report(out, "harness_unknown_type", spot, format!("harness connector {} {on} has a type the project does not define", hc.type_name), format!("define it with sch.harness.type {{\"name\": \"{}\", \"signals\": [...]}}, or {set_type}", hc.type_name));
     }
     let exit = coppercraft_connect::harness::exit_point(hc);
-    if v.wires.hit(exit) {
+    if v.wires.near(exit, None) {
         report(out, "harness_invalid_connection", v.spot(item, exit), format!("a wire is on the harness exit of connector {} on {} at {}; the exit carries every signal, so a wire there connects nothing", hc.type_name, v.sheet.name, loc(exit)), "draw a signal harness from the exit (sch.place.signal_harness), and wire single signals to the entries on the opposite edge");
     }
     for e in &hc.entries {
         let at = coppercraft_connect::harness::entry_point(hc, e);
         // Another object at the same point (a port, a pin end, a label) connects as a wire does.
         let others = v.sheet.items.iter().any(|i| matches!(&i.kind, sch::Kind::NetLabel(l) if l.at == at) || matches!(&i.kind, sch::Kind::PowerPort(x) if x.at == at));
-        if !v.wires.hit(at) && !others && !touches(v, item, at) {
+        if !v.wires.near(at, None) && !others && !touches(v, item, at) {
             report(out, "harness_unconnected_entry", v.spot(item, at), format!("entry {} of harness connector {} on {} at {} is connected to nothing", e.name, hc.type_name, v.sheet.name, loc(at)), format!("wire {} at the entry or put a net label on it (sch.place.net_label), or mark it unused with sch.place.no_erc {{\"sheet\": {}, \"at\": [{}, {}], \"violation\": \"harness_unconnected_entry\"}}", e.name, v.si, at.x, at.y));
         }
     }

@@ -9,6 +9,7 @@ pub mod import;
 pub mod sexpr;
 
 mod dru;
+mod exact;
 mod layers;
 pub mod models;
 mod netdiff;

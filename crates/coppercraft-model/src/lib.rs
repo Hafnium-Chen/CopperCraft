@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod contact;
 pub mod copper;
 pub mod date;
 pub mod dimension;
