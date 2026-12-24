@@ -5,7 +5,7 @@
 //! in `parts.json`. Saving the project clears its copy, saving a part takes it out of
 //! `parts.json`; opening a project whose autosave is newer than its own files, or has parts,
 //! offers it back (`project.recover`). While that offer waits, the session's own work goes to a
-//! folder beside it (`<project>~2`, and so on), so neither is lost.
+//! folder of its own (`.coppercraft/autosave~2/<project>/`, and so on), so neither is lost.
 
 use crate::Session;
 use coppercraft_engine_core::Waiting;
@@ -29,21 +29,35 @@ pub fn dir_for(path: &Path) -> PathBuf {
     file.parent().unwrap_or(Path::new(".")).join(".coppercraft").join("autosave").join(stem)
 }
 
-/// The autosave folders for the project at `path`, the oldest work first: [`dir_for`], and those
-/// that are there because it was waiting.
-fn dirs(path: &Path) -> impl Iterator<Item = PathBuf> {
+/// The `n`th autosave folder for the project at `path`, from 1. The number is on the folder above
+/// the project's name: beside it, `Board~2` would also be that of a project called `Board~2`.
+fn nth(path: &Path, n: usize) -> PathBuf {
     let first = dir_for(path);
-    let more = first.clone();
-    std::iter::once(first).chain((2..).map(move |n| beside(&more, n)).take_while(|d| d.exists()))
+    match (first.parent(), first.file_name()) {
+        (Some(all), Some(name)) if n > 1 => all.with_file_name(format!("autosave~{n}")).join(name),
+        _ => first,
+    }
 }
 
-fn beside(first: &Path, n: usize) -> PathBuf {
-    first.with_file_name(format!("{}~{n}", first.file_name().unwrap_or_default().to_string_lossy()))
+/// The autosave folders for the project at `path` with their numbers, the oldest work first:
+/// [`dir_for`], and those that are there because it was waiting. One in between may be gone.
+fn numbered(path: &Path) -> Vec<(usize, PathBuf)> {
+    let first = dir_for(path);
+    let beside = first.ancestors().nth(2).and_then(|top| std::fs::read_dir(top).ok()).into_iter().flatten().flatten();
+    let mut all: Vec<usize> = beside.filter_map(|e| e.file_name().to_str()?.strip_prefix("autosave~")?.parse().ok()).filter(|n| *n > 1 && nth(path, *n).exists()).collect();
+    all.sort_unstable();
+    std::iter::once(1).chain(all).map(|n| (n, nth(path, n))).collect()
 }
 
-/// Where the session autosaves the project at `path`: after the one that waits there.
+fn dirs(path: &Path) -> impl Iterator<Item = PathBuf> {
+    numbered(path).into_iter().map(|(_, d)| d)
+}
+
+/// Where the session autosaves the project at `path`: after the one that waits there, also when
+/// another window has since removed that, since an older one may be left.
 fn own_dir(s: &Session, path: &Path) -> PathBuf {
-    dirs(path).position(|d| waiting(s, &d).is_some()).map_or_else(|| dir_for(path), |n| beside(&dir_for(path), n + 2))
+    let waits = s.waiting.as_ref().filter(|w| real(&dir_for(&w.path)) == real(&dir_for(path)));
+    nth(path, waits.map_or(1, |w| w.number + 1))
 }
 
 /// The session's autosave folder: its project's, or its own while the project has no file.
@@ -179,6 +193,10 @@ pub fn write(s: &Session) -> Result<PathBuf, String> {
 fn remove(dir: &Path) {
     locks().retain(|(d, _)| d != dir);
     let _ = std::fs::remove_dir_all(dir);
+    // The numbered folder it was in goes with the last project in it.
+    if let Some(all) = dir.parent().filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("autosave~"))) {
+        let _ = std::fs::remove_dir(all);
+    }
 }
 
 /// Remove the session's autosave: the user chose to drop its unsaved work.
@@ -197,10 +215,14 @@ pub fn throw_away(s: &mut Session, path: &Path, dir: &Path) -> Option<Pending> {
     let (own, held, next) = (own_dir(s, path), waiting(s, dir).is_some(), older(path, dir));
     remove(dir);
     if held {
-        let _ = std::fs::rename(own, dir);
         s.waiting = None;
         if let Some(next) = &next {
             wait_for(s, path, next);
+        }
+        let to = own_dir(s, path);
+        if own.exists() && own != to {
+            remove(&to);
+            let _ = std::fs::rename(&own, to);
         }
     }
     next
@@ -214,10 +236,13 @@ pub fn recovered(s: &mut Session, path: &Path, dir: &Path, own: Option<&Path>) -
     if let Some(next) = &next {
         wait_for(s, path, next);
     }
-    if let Some(own) = own.filter(|d| d.exists()) {
+    // After a gap in the numbers, the session's place is not where the work was.
+    let moved = Some(dir).filter(|d| real(d) != real(&own_dir(s, path)));
+    let old: Vec<&Path> = own.into_iter().chain(moved).filter(|d| d.exists()).collect();
+    if !old.is_empty() {
         // Parts that were open stay open.
         write(s)?;
-        remove(own);
+        old.into_iter().for_each(remove);
     }
     Ok(next)
 }
@@ -232,7 +257,8 @@ fn older(path: &Path, dir: &Path) -> Option<Pending> {
 pub fn wait_for(s: &mut Session, path: &Path, found: &Pending) {
     let project = found.autosave.ends_with(PROJECT);
     let dir = if project { found.autosave.with_file_name("") } else { found.autosave.clone() };
-    s.waiting = written(&dir).map(|written| Waiting { path: path.to_path_buf(), project, dir, written });
+    let number = numbered(path).iter().find(|(_, d)| real(d) == real(&dir)).map_or(1, |(n, _)| *n);
+    s.waiting = written(&dir).map(|written| Waiting { path: path.to_path_buf(), project, dir, number, written });
 }
 
 /// The autosave in `dir` when it is the one project.open told of and still there, untouched.
