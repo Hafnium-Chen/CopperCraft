@@ -83,15 +83,8 @@ fn files(dir: &Path) -> Result<Vec<File>, String> {
             if p.is_dir() {
                 walk(&p, root, out)?;
             } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
-                let mut z = zip::ZipArchive::new(std::fs::File::open(&p).map_err(|_| "cannot open ZIP archive")?).map_err(|_| "cannot read ZIP archive")?;
-                for i in 0..z.len() {
-                    let mut e = z.by_index(i).map_err(|_| "cannot read ZIP entry")?;
-                    if e.is_file() {
-                        let mut bytes = vec![];
-                        std::io::Read::read_to_end(&mut e, &mut bytes).map_err(|_| "cannot read ZIP entry contents")?;
-                        out.push(File { rel: format!("{rel}/{}", e.name().unwrap_or_default()), bytes });
-                    }
-                }
+                let unzipped = coppercraft_gerber::read::unzip(&p, |_| true).map_err(|e| format!("cannot read a ZIP archive: {e}"))?;
+                out.extend(unzipped.into_iter().map(|(name, bytes)| File { rel: format!("{rel}/{name}"), bytes }));
             } else {
                 out.push(File { rel, bytes: std::fs::read(&p).map_err(|_| "cannot read file")? });
             }

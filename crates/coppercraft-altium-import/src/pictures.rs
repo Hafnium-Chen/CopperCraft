@@ -3,8 +3,13 @@
 
 use std::io::{Cursor, Read};
 
-/// `(file name, raw image bytes)` for every picture in a SchDoc's `Storage` stream.
+/// `(file name, raw image bytes)` for every picture in a SchDoc's `Storage` stream. One that is
+/// damaged, or takes them all past [`coppercraft_altium::pcb::MAX_INFLATED`], is left out.
 pub fn storage(stream: &[u8]) -> Vec<(String, Vec<u8>)> {
+    storage_within(stream, coppercraft_altium::pcb::MAX_INFLATED)
+}
+
+fn storage_within(stream: &[u8], mut left: usize) -> Vec<(String, Vec<u8>)> {
     let le = |b: &[u8], at: usize| b.get(at..at + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
     let mut out = vec![];
     // The first block is the text header (`|HEADER=Icon storage|WEIGHT=n`); the images follow.
@@ -23,7 +28,8 @@ pub fn storage(stream: &[u8]) -> Vec<(String, Vec<u8>)> {
         let rest = &block[2 + nlen..];
         let data = if le(rest, 0).is_some_and(|c| c as usize == rest.len() - 4) { &rest[4..] } else { rest.get(4..).unwrap_or_default() };
         let mut raw = vec![];
-        if flate2::read::ZlibDecoder::new(data).read_to_end(&mut raw).is_ok() && !raw.is_empty() {
+        if flate2::read::ZlibDecoder::new(data).take(left as u64 + 1).read_to_end(&mut raw).is_ok() && !raw.is_empty() && raw.len() <= left {
+            left -= raw.len();
             out.push((String::from_utf8_lossy(name).into_owned(), raw));
         }
     }
@@ -49,4 +55,25 @@ fn base(name: &str) -> String {
 /// another folder).
 pub fn find<'a>(pictures: &'a [(String, Vec<u8>)], name: &str) -> Option<&'a [u8]> {
     pictures.iter().find(|(n, _)| n == name).or_else(|| pictures.iter().find(|(n, _)| base(n) == base(name))).map(|(_, b)| b.as_slice())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_that_unpack_to_too_much_are_left_out() {
+        let block = |kind: &[u8]| [&(kind.len() as u32).to_le_bytes()[..], kind].concat();
+        let picture = |name: &str, size: usize| {
+            let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::best());
+            std::io::Write::write_all(&mut z, &vec![7u8; size]).unwrap();
+            let z = z.finish().unwrap();
+            block(&[&[0xD0, name.len() as u8][..], name.as_bytes(), &(z.len() as u32).to_le_bytes(), &z].concat())
+        };
+        let stream = [block(b"|HEADER=Icon storage|WEIGHT=3\0"), picture("a", 1000), picture("bomb", 1 << 20), picture("b", 1000)].concat();
+        let names = |max: usize| storage_within(&stream, max).into_iter().map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!(names(2 << 20), ["a", "bomb", "b"]);
+        assert_eq!(names(2000), ["a", "b"]);
+        assert_eq!(names(1999), ["a"], "the limit is for all of them together");
+    }
 }

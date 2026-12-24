@@ -707,15 +707,16 @@ pub fn params<T: DeserializeOwned>(command: &str, v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| Error::Params { command: command.into(), msg: e.to_string() })
 }
 
-/// Every .cclib file under `dir` (not inside `.git`), in path order.
+/// Every .cclib file under `dir` (not inside `.git`), in path order. A link to a folder is not
+/// followed: in a library from someone else it could lead out of the library, or round in a loop.
 pub fn cclib_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = vec![];
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let p = e.path();
-            if p.is_dir() && e.file_name() != ".git" {
-                stack.push(p);
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if e.file_name() != ".git" { stack.push(p) }
             } else if p.extension().is_some_and(|x| x == coppercraft_parts::cclib::EXT) {
                 out.push(p);
             }
@@ -723,4 +724,23 @@ pub fn cclib_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     out.sort();
     out
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn a_link_to_a_folder_in_a_library_is_not_followed() {
+        let d = std::env::temp_dir().join(format!("coppercraft-lib-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (lib, other) = (d.join("lib"), d.join("other"));
+        std::fs::create_dir_all(lib.join("passives")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        for f in [lib.join("passives/r.cclib"), other.join("private.cclib")] {
+            std::fs::write(f, "").unwrap();
+        }
+        std::os::unix::fs::symlink(&lib, lib.join("passives/round")).unwrap();
+        std::os::unix::fs::symlink(&other, lib.join("out")).unwrap();
+        assert_eq!(super::cclib_files(&lib), [lib.join("passives/r.cclib")]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

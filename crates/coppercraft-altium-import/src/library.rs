@@ -248,8 +248,11 @@ impl Found {
 
     fn intlib(&mut self, c: &coppercraft_altium::ole::Compound, file: &str) {
         let mut n = 0;
+        let mut left = coppercraft_altium::pcb::MAX_INFLATED;
         for s in &c.streams {
-            let Some(inner) = coppercraft_altium::pcb::zlib_decompress(&s.data).and_then(|b| coppercraft_altium::ole::Compound::from_bytes(&b).ok()) else { continue };
+            let Some(b) = coppercraft_altium::pcb::zlib_decompress_within(&s.data, left) else { continue };
+            left -= b.len();
+            let Ok(inner) = coppercraft_altium::ole::Compound::from_bytes(&b) else { continue };
             let head = inner.stream("/FileHeader").map(|h| String::from_utf8_lossy(h).to_ascii_lowercase()).unwrap_or_default();
             if head.contains("schematic library") {
                 if let Ok(l) = coppercraft_altium::sch::SchLib::from_compound(inner) {

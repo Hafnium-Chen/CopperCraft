@@ -200,6 +200,39 @@ fn read_text_inner(name: &str, text: &str, x2: Option<&mut X2>) -> Layer {
     Layer { name: name.to_string(), function, kind, side, copper, objs, negative, skipped }
 }
 
+/// The most a zip may unpack to, all its files together, and the most files in it. A large board's
+/// files are some 50 MB; a hostile zip of 3 MB can hold 3 GB.
+const MAX_UNZIPPED: u64 = 1 << 30;
+const MAX_ZIPPED_FILES: usize = 10_000;
+
+/// The files of the zip at `path` whose path in it `keep` accepts, with those paths. The reason
+/// for a refusal names no file.
+pub fn unzip(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<(String, Vec<u8>)>, String> {
+    unzip_within(path, keep, MAX_UNZIPPED)
+}
+
+fn unzip_within(path: &Path, keep: impl Fn(&str) -> bool, max: u64) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let f = std::fs::File::open(path).map_err(|e| format!("it cannot be opened: {e}"))?;
+    let mut z = zip::ZipArchive::new(f).map_err(|e| format!("it is not a zip file: {e}"))?;
+    if z.len() > MAX_ZIPPED_FILES {
+        return Err(format!("it holds {} files, more than the {MAX_ZIPPED_FILES} a zip of fabrication files may have: unzip the ones you need into a folder and give that", z.len()));
+    }
+    let (mut out, mut left) = (vec![], max);
+    for i in 0..z.len() {
+        let e = z.by_index(i).map_err(|e| format!("a file in it cannot be read: {e}"))?;
+        let name = e.name().map(|n| n.to_string()).unwrap_or_default();
+        if !e.is_file() || !keep(&name) {
+            continue;
+        }
+        // What the zip says of its sizes is not trusted: count what comes out.
+        let mut bytes = vec![];
+        std::io::Read::read_to_end(&mut std::io::Read::take(e, left + 1), &mut bytes).map_err(|e| format!("a file in it cannot be read: {e}"))?;
+        left = left.checked_sub(bytes.len() as u64).ok_or_else(|| format!("it unpacks to more than {} MB, so it may be damaged or made to fill the memory: if you trust it, unzip it into a folder and give that", max >> 20))?;
+        out.push((name, bytes));
+    }
+    Ok(out)
+}
+
 /// Read a zip of fabrication files, a folder of them, or one file. Files that are not Gerber or
 /// drill files (the BOM, the job file, readme) are left out.
 pub fn read_path(path: &Path) -> Result<Vec<Layer>, String> {
@@ -215,17 +248,9 @@ pub fn read_path(path: &Path) -> Result<Vec<Layer>, String> {
             }
         }
     } else if is_zip {
-        let f = std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        let mut z = zip::ZipArchive::new(f).map_err(|e| format!("{} is not a zip file: {e}", path.display()))?;
-        for i in 0..z.len() {
-            let mut e = z.by_index(i).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            let name = e.name().map(|n| n.rsplit('/').next().unwrap_or("").to_string()).unwrap_or_default();
-            if e.is_file() && is_fab_file(&name) {
-                let mut bytes = Vec::new();
-                std::io::Read::read_to_end(&mut e, &mut bytes).map_err(|e| format!("cannot read {name}: {e}"))?;
-                files.push((name, String::from_utf8_lossy(&bytes).into_owned()));
-            }
-        }
+        let base = |n: &str| n.rsplit('/').next().unwrap_or("").to_string();
+        let unzipped = unzip(path, |n| is_fab_file(&base(n))).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        files.extend(unzipped.into_iter().map(|(n, b)| (base(&n), String::from_utf8_lossy(&b).into_owned())));
     } else {
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         files.push((name, String::from_utf8_lossy(&std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?).into_owned()));
@@ -973,6 +998,31 @@ mod tests {
 
     fn layer<'a>(v: &'a [Layer], suffix: &str) -> &'a Layer {
         v.iter().find(|l| l.name.ends_with(suffix)).unwrap_or_else(|| panic!("no {suffix} in {:?}", v.iter().map(|l| &l.name).collect::<Vec<_>>()))
+    }
+
+    /// A small zip can unpack to more than the memory holds, or hold a million files.
+    #[test]
+    fn a_zip_that_unpacks_to_too_much_is_refused() {
+        let write = |name: &str, files: usize, size: usize| {
+            let p = std::env::temp_dir().join(format!("coppercraft-{name}-{}.zip", std::process::id()));
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+            for i in 0..files {
+                z.start_file(format!("out/l{i}.gbr"), zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut z, &vec![b'\n'; size]).unwrap();
+            }
+            z.finish().unwrap();
+            p
+        };
+        // The limit is for all the files together.
+        let p = write("bomb", 2, 2 << 20);
+        assert_eq!(unzip_within(&p, |_| true, 4 << 20).unwrap().len(), 2);
+        let e = unzip_within(&p, |_| true, 3 << 20).unwrap_err();
+        assert!(e.contains("more than 3 MB") && e.contains("unzip it into a folder"), "{e}");
+        assert_eq!(unzip_within(&p, |n| n.ends_with("l0.gbr"), 3 << 20).unwrap().len(), 1, "a file that is not read does not count");
+        let many = write("many", MAX_ZIPPED_FILES + 1, 0);
+        let e = read_path(&many).unwrap_err();
+        assert!(e.contains("10001 files") && e.contains("into a folder"), "{e}");
+        [p, many].iter().for_each(|p| std::fs::remove_file(p).unwrap());
     }
 
     #[test]
