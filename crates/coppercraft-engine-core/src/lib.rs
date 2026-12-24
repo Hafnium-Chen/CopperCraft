@@ -133,6 +133,8 @@ pub struct Session {
     project_generation: u64,
     project_replacement: u64,
     pub path: Option<std::path::PathBuf>,
+    /// What the project's files held when they were read or last saved here.
+    pub on_disk: coppercraft_model::file::Seen,
     pub selection: Vec<Sel>,
     pub undo: VecDeque<Step>,
     pub redo: Vec<Step>,
@@ -222,13 +224,23 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()) };
+        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()) };
         s.refresh_stamp();
         s
     }
 
     /// Fill in what title blocks show by themselves: the revision from version control and the
     /// date of the last save or commit. Opening, saving and committing call it.
+    /// Take the project's files as they are now for the ones this session read or wrote.
+    pub fn see_disk(&mut self) {
+        self.on_disk = self.path.as_deref().map(coppercraft_model::file::Seen::now).unwrap_or_default();
+    }
+
+    /// The names of the project's files that something else changed since: a save would undo that.
+    pub fn changed_on_disk(&self) -> Vec<String> {
+        self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
+    }
+
     pub fn refresh_stamp(&mut self) {
         let mut stamp = (self.hooks.stamp)(self.path.as_deref(), self.dirty);
         stamp.files = coppercraft_model::file::doc_names(&self.project, self.path.as_deref()).sheets;
@@ -242,6 +254,7 @@ impl Session {
         self.project_replacement = self.project_replacement.wrapping_add(1);
         self.project_generation = self.project_generation.wrapping_add(1);
         self.path = path;
+        self.see_disk();
         self.altium_source = None;
         // The old project's parts must not be carried into this one.
         self.project_parts.clear();

@@ -223,3 +223,36 @@ fn a_failed_save_as_leaves_the_open_project_alone() {
         std::fs::remove_dir_all(d).ok();
     }
 }
+
+/// Two sessions on one project: the second to save is told, and only `overwrite` replaces the
+/// other's work.
+#[test]
+fn a_save_never_undoes_what_something_else_saved_since() {
+    let dir = temp("save-both");
+    let file = dir.join("p.ccprj");
+    let mut a = led();
+    a.run("project.save", json!({"path": file})).unwrap();
+    let mut b = coppercraft_engine::session();
+    b.run("project.open", json!({"path": file})).unwrap();
+    let sheet = |s: &Session| s.project.sheets[0].name.clone();
+    let edit = |s: &mut Session, r: &str| s.run("sch.place.part", json!({"part": "RES-0603", "at": ["200mm", "100mm"], "designator": r})).unwrap();
+    edit(&mut b, "R71");
+    b.run("project.save", json!({})).unwrap();
+    b.run("project.save", json!({})).unwrap();
+    edit(&mut a, "R72");
+    let on_disk = || std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().is_file()).map(|e| (e.file_name(), std::fs::read(e.path()).unwrap())).collect::<std::collections::BTreeMap<_, _>>();
+    let before = on_disk();
+    for save in [json!({}), json!({"path": file})] {
+        let e = a.run("project.save", save).unwrap_err().to_string();
+        assert!(e.contains(&format!("{}.ccsch", sheet(&a))) && e.contains("project.open") && e.contains("overwrite"), "{e}");
+    }
+    assert!(a.run("project.save_as", json!({"path": file})).unwrap_err().to_string().contains("changed on disk"));
+    assert_eq!(on_disk(), before, "a refused save writes nothing");
+    // A copy elsewhere is no danger to it, and does not make the original's files known.
+    a.run("project.save_copy", json!({"path": temp("save-both-copy").join("c.ccprj")})).unwrap();
+    assert!(a.run("project.save", json!({})).is_err());
+    a.run("project.save", json!({"overwrite": true})).unwrap();
+    a.run("project.save", json!({})).unwrap();
+    b.run("project.open", json!({"path": file})).unwrap();
+    b.run("project.save", json!({})).unwrap();
+}

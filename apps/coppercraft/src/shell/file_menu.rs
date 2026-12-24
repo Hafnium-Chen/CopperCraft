@@ -103,6 +103,11 @@ impl Shell {
         };
         let Some(path) = path else { return false };
         let picked = self.session.path.as_ref() != Some(&path);
+        let changed = if picked { vec![] } else { self.session.changed_on_disk() };
+        if !changed.is_empty() {
+            self.ask_changed_on_disk(&path, &changed);
+            return false;
+        }
         if self.engine("project.save", json!({"path": path, "overwrite": picked && confirmed(&path)})).is_none() {
             return false;
         }

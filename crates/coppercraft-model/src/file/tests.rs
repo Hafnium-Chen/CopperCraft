@@ -334,6 +334,39 @@ fn doc_names_match_what_save_writes() {
     }
 }
 
+/// A new sheet never takes the name of a file the project does not list, on this save or a later one.
+#[test]
+fn a_new_document_leaves_a_file_of_its_name_alone() {
+    let mut p = Project::new("LED Board");
+    p.sheets.push(sch::Sheet { id: Id(1), name: "Main".into(), ..Default::default() }.into());
+    let dir = scratch("theirs");
+    let header = save(&p, &dir).unwrap();
+    std::fs::write(dir.join("Power.ccsch"), "someone else's").unwrap();
+    p.sheets.push(sch::Sheet { id: Id(2), name: "Power".into(), ..Default::default() }.into());
+    assert_eq!(doc_names(&p, Some(&header)).sheets, ["Main.ccsch", "Power-2.ccsch"]);
+    for _ in 0..2 {
+        save(&p, &header).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("Power.ccsch")).unwrap(), "someone else's");
+        assert_eq!(open(&header).unwrap().sheets.len(), 2);
+        assert_eq!(doc_names(&p, Some(&header)).sheets, ["Main.ccsch", "Power-2.ccsch"]);
+    }
+}
+
+#[test]
+fn seen_names_only_the_files_that_changed() {
+    let mut p = Project::new("LED Board");
+    p.sheets.push(sch::Sheet { id: Id(1), name: "Main".into(), ..Default::default() }.into());
+    let header = save(&p, &scratch("seen")).unwrap();
+    let seen = Seen::now(&header);
+    save(&p, &header).unwrap();
+    assert!(seen.changed().is_empty(), "saving the same project changes nothing");
+    let sheet = header.with_file_name("Main.ccsch");
+    std::fs::write(&sheet, "changed").unwrap();
+    assert_eq!(seen.changed(), std::slice::from_ref(&sheet));
+    std::fs::remove_file(&sheet).unwrap();
+    assert!(seen.changed().is_empty(), "a file that is gone has nothing to lose");
+}
+
 #[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();

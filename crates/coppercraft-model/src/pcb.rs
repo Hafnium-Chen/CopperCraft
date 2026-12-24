@@ -641,6 +641,10 @@ pub struct Board {
 /// layers, like the part's other copper. Before, it had the board's.
 pub const VIA_REV: u32 = 7;
 
+/// The [`Board::imported`] revision from which keepouts on copper layers are read as keepouts.
+/// Before, they were copper.
+pub const KEEPOUT_REV: u32 = 8;
+
 /// A table on a fab drawing layer that fills itself from the board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FabTable {

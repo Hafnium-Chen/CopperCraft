@@ -28,6 +28,10 @@ title = "Panels of boards that are not rectangles"
 about = "A card with notches or a connector tongue can be V-scored: the notches are routed out. Tabs go where the board's edge is, and a panel can hold a single board with rails."
 
 [[release.item]]
+title = "Saving never undoes someone else's work"
+about = "If git or another program changed the project's files while it was open, saving asks whether to reload them or save over them. A new sheet or board no longer takes the name of a file that is already in the folder."
+
+[[release.item]]
 title = "Starts where you left off"
 about = "CopperCraft opens at Home with the project you had open last time behind it. It no longer makes an empty project at every start."
 

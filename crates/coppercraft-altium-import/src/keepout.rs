@@ -7,8 +7,7 @@ use coppercraft_model::geom::{Arc, Coord, Point, Polygon};
 use coppercraft_model::outline::fill_ring;
 use coppercraft_model::pcb::{Kind, Layer, RegionKind};
 
-/// The import revision from which they are read as keepouts. Before, they were copper.
-pub(crate) const KEEPOUT_REV: u32 = 8;
+pub(crate) use coppercraft_model::pcb::KEEPOUT_REV;
 
 /// Every kind of object a keepout can keep out: via, track, copper, SMD pad, through-hole pad.
 const ALL: i64 = 0b11111;
