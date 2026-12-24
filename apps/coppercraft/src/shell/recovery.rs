@@ -137,10 +137,12 @@ impl Shell {
     /// save was for (closing, opening another) is dropped: it can be asked for again after.
     pub(super) fn ask_changed_on_disk(&mut self, path: &Path, changed: &[String]) {
         self.rec.closing = None;
+        let removed = self.session.removed_by_save();
+        let also = if removed.is_empty() { String::new() } else { format!(", and removes {}, which the project on disk has and the design open here does not", removed.join(", ")) };
         let (files, were, them) = if let [one] = changed { (one.clone(), "was", "it") } else { (changed.join(", "), "were", "them") };
         self.confirm(Confirm {
             title: "Files Changed on Disk",
-            text: format!("{files} {were} changed by another program or git since this project was opened. Save Over replaces {them} with what is open here. Reload opens the project again as it is on disk, and loses edits you have not saved."),
+            text: format!("{files} {were} changed by another program or git since this project was opened. Save Over replaces {them} with what is open here{also}. Reload opens the project again as it is on disk, and loses edits you have not saved."),
             yes: "Save Over",
             run: ("project.save", json!({"path": path, "overwrite": true})),
             reload: Some(path.to_path_buf()),
@@ -569,6 +571,7 @@ mod tests {
             s.guard(super::After::Window);
             assert!(!s.save_all() && !s.quitting(), "the quit waits to be asked for again");
             assert_eq!(s.asking(), Some("Files Changed on Disk"));
+            assert!(!s.rec.confirm.as_ref().unwrap().text.contains("removes"));
             frame(&mut s, vec![]);
             let text = frame(&mut s, vec![]);
             let at = text.iter().find(|t| t.0 == button).expect("the button").1.center();
@@ -580,6 +583,15 @@ mod tests {
             assert_eq!(s.session.changed_on_disk().is_empty(), button != "Cancel", "{button}");
         }
         assert!(s.save_design(false), "nothing left to ask about");
+        // Sheets that something else added are named, as Save Over removes them.
+        let mut other = coppercraft_engine::session();
+        other.run("project.open", serde_json::json!({"path": file})).unwrap();
+        other.run("sch.sheet.add", serde_json::json!({"name": "Theirs"})).unwrap();
+        other.run("project.save", serde_json::json!({})).unwrap();
+        assert!(!s.save_design(false));
+        assert!(s.rec.confirm.take().unwrap().text.contains("removes Theirs.ccsch"));
+        s.engine("project.save", serde_json::json!({"overwrite": true})).unwrap();
+        assert!(!dir.join("Theirs.ccsch").exists());
         // A Reload keeps the autosave until the files have opened.
         let (autosaved, good) = (coppercraft_engine::autosave::dir_for(&file), std::fs::read_to_string(&sheet).unwrap());
         for (text, kept) in [("<<<<<<< ours\n", true), (good.as_str(), false)] {
