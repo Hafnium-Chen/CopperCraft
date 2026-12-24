@@ -178,7 +178,8 @@ impl Shell {
     /// neither is there.
     pub(in crate::shell) fn turn_part_text(&mut self, by: f64) -> bool {
         let Some(label) = self.opts.drag_text.clone().filter(|_| self.drag.is_some()) else {
-            return self.turn_texts(&self.picked_labels().to_vec(), by);
+            let picked = self.picked_labels().to_vec();
+            return self.turn_texts(&picked, by);
         };
         let Some(sheet) = self.sheet_index() else { return false };
         if let Some((id, name)) = label.strip_prefix("P:").and_then(|l| l.split_once('|')) {

@@ -148,10 +148,11 @@ cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's d
         #[derive(Deserialize)]
         struct A { designator: Option<String>, unit: Option<u32>, which: Option<String>, #[serde(default)] texts: Vec<One>, at: Option<P>, rotation: Option<f64>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, size: Option<Len>, autoposition: Option<bool>, locked: Option<bool> }
         let a: A = params("sch.label.set", v)?;
-        if a.autoposition == Some(true) && (a.at.is_some() || a.rotation.is_some()) {
+        let turns: Vec<f64> = a.texts.iter().map(|t| t.rotation).chain([a.rotation]).flatten().collect();
+        if a.autoposition == Some(true) && (a.at.is_some() || a.texts.iter().any(|t| t.at.is_some()) || !turns.is_empty()) {
             return Err(Error::Refused("Autoposition chooses the place and rotation: leave out `autoposition`, or `at` and `rotation`".into()));
         }
-        if let Some(r) = a.rotation.filter(|r| ![0.0, 90.0, 180.0, 270.0].contains(&r.rem_euclid(360.0))) {
+        if let Some(r) = turns.iter().find(|r| ![0.0, 90.0, 180.0, 270.0].contains(&r.rem_euclid(360.0))) {
             return Err(Error::Refused(format!("rotation is 0, 90, 180 or 270, not {r}")));
         }
         if a.size.is_some_and(|l| l.0 <= 0) {
@@ -464,6 +465,8 @@ mod tests {
             let e = s.run("sch.label.set", p).unwrap_err().to_string();
             assert!(e.contains("`texts`") || e.contains("dx"), "{e}");
         }
+        s.run("sch.label.set", json!({"texts": [{"designator": "R1", "rotation": 45}]})).unwrap_err();
+        s.run("sch.label.set", json!({"texts": [{"designator": "R1", "at": [0, 0]}], "autoposition": true})).unwrap_err();
     }
 
     #[test]
