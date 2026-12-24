@@ -1,8 +1,8 @@
 //! The settings of a sheet itself, Altium's Document Options: paper size, border, title block,
 //! zones, paper colour and the sheet's parameters.
 
-use super::sch::{e5, put_text, set_coord, set_flag, set_int};
-use super::{letters, older};
+use super::sch::{e5, new_id, put_text, set_coord, set_flag, set_int};
+use super::older;
 use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
 use coppercraft_model::sch::Sheet;
 use std::collections::BTreeSet;
@@ -140,8 +140,7 @@ fn params(doc: &mut SchDoc, was: &Sheet, sheet: &Sheet, ids: &mut BTreeSet<Strin
 
 /// A hidden parameter of the sheet, as Altium keeps them. One without an owner is the sheet's.
 fn blank(ids: &mut BTreeSet<String>, seed: &str) -> Record {
-    let id = (0..).map(|k| letters(seed, k)).find(|id| !ids.contains(id)).unwrap_or_default();
-    ids.insert(id.clone());
+    let id = new_id(ids, seed);
     let fields = [("RECORD", "41"), ("OWNERPARTID", "-1"), ("COLOR", "8388608"), ("FONTID", "1"), ("ISHIDDEN", "T"), ("TEXT", ""), ("NAME", ""), ("UNIQUEID", id.as_str())];
     Record::new_text(fields.map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).into())
 }

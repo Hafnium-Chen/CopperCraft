@@ -766,10 +766,15 @@ fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
 fn fresh(r: &mut Record, ids: &mut BTreeSet<String>, seed: &str) {
     r.remove("INDEXINSHEET");
     if r.get("UNIQUEID").is_some() {
-        let id = (0..).map(|k| letters(seed, k)).find(|id| !ids.contains(id)).unwrap_or_default();
-        ids.insert(id.clone());
-        r.set("UNIQUEID", id);
+        r.set("UNIQUEID", new_id(ids, seed));
     }
+}
+
+/// A unique id that is not in `ids` yet.
+pub(super) fn new_id(ids: &mut BTreeSet<String>, seed: &str) -> String {
+    let id = (0..).map(|k| letters(seed, k)).find(|id| !ids.contains(id)).unwrap_or_default();
+    ids.insert(id.clone());
+    id
 }
 
 /// Drop every point field of a record, before writing the new object's own.
