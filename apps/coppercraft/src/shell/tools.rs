@@ -977,7 +977,7 @@ impl Shell {
                     if !(convex.0 && convex.1) {
                         p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
                     }
-                    p.add(Shape::closed_line(pts, stroke));
+                    p.add(view::closed_line(pts, stroke));
                 }
                 continue;
             }

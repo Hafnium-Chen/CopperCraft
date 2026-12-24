@@ -1307,6 +1307,37 @@ pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
     }
 }
 
+/// The closed line through `pts` (screen points), its corners kept to the line. egui joins two
+/// edges in a point as long as they are sharp, so where a line turns back on itself the join runs
+/// right across the window. Points too close to tell apart are dropped, the last against the
+/// first too, and at a corner sharper than about 30 degrees the line ends and starts again.
+pub fn closed_line(pts: impl IntoIterator<Item = Pos2>, stroke: Stroke) -> Shape {
+    const APART: f32 = 0.25;
+    let mut ring: Vec<Pos2> = vec![];
+    for q in pts {
+        if ring.last().is_none_or(|l| l.distance(q) >= APART) {
+            ring.push(q);
+        }
+    }
+    while ring.len() > 1 && ring[0].distance(ring[ring.len() - 1]) < APART {
+        ring.pop();
+    }
+    let n = ring.len();
+    if n < 2 {
+        return Shape::Noop;
+    }
+    let sharp = |i: usize| (ring[i] - ring[(i + n - 1) % n]).normalized().dot((ring[(i + 1) % n] - ring[i]).normalized()) < -0.87;
+    let ends: Vec<usize> = (0..n).filter(|&i| sharp(i)).collect();
+    if ends.is_empty() {
+        return Shape::closed_line(ring, stroke);
+    }
+    let run = |k: usize| {
+        let (from, to) = (ends[k], ends.get(k + 1).copied().unwrap_or(ends[0] + n));
+        Shape::line((from..=to).map(|i| ring[i % n]).collect(), stroke)
+    };
+    Shape::Vec((0..ends.len()).map(run).collect())
+}
+
 pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
     let mut pts = vec![];
     for e in &b.outline {
@@ -1659,7 +1690,7 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
         // The board shape, dark against the darker workspace, as Altium draws it. Its cutouts
         // are open: the workspace shows through them.
         p.add(cache.shape.mesh(xf, rgb(0x000000)));
-        p.extend(cache.edges.iter().map(|e| Shape::closed_line(e.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, rgb(0x5A5A5A)))));
+        p.extend(cache.edges.iter().map(|e| closed_line(e.iter().map(|q| xf.p(*q)), Stroke::new(1.0, rgb(0x5A5A5A)))));
     }
     let clip = p.clip_rect();
     let mut sink = Sink::new(p);
@@ -1705,7 +1736,7 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
             for body in c.footprint.bodies.iter().filter(|x| x.outline.len() > 2) {
                 let l = if pl.mirror { coppercraft_render::swap_side(body.layer, copper) } else { body.layer };
                 if visible(l) {
-                    p.add(Shape::closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))).collect(), Stroke::new(1.0, color(l))));
+                    p.add(closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))), Stroke::new(1.0, color(l))));
                 }
             }
         }
@@ -1989,7 +2020,7 @@ fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color32, f
         // No copper here: the edge and a light hatch, so copper, pads and names under it show.
         pcb::Kind::Region { polygon, .. } => {
             for ring in std::iter::once(&polygon.outline).chain(&polygon.holes) {
-                p.add(Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c)));
+                p.add(closed_line(ring.iter().map(|q| xf.p(*q)), Stroke::new(1.0, c)));
             }
             // Zoomed far out the lines would run together into a fill: the edge is enough.
             if xf.len(coppercraft_render::hatch_pitch(polygon)) >= 4.0 {
@@ -3151,6 +3182,46 @@ mod tests {
             assert_eq!(black(&b, open), (false, 3), "{open:?} is an opening");
         }
         assert_eq!(black(&b, pt(mm(12), mm(4))), (true, 3));
+    }
+
+    /// A large imported board with cut corners, seen from far off. Its edges meet to within a hair
+    /// (each runs `over` nm past the start of the next), so on screen the line turns back on itself
+    /// for a fraction of a pixel. No join may shoot out of the outline.
+    #[test]
+    fn a_zoomed_out_outline_stays_inside_its_own_bounds() {
+        let mm = |v: f64| (v * 1e6) as i64;
+        let (w, h, c) = (400.0, 300.0, 5.0);
+        // Far from the origin, as an imported board often is.
+        let (ox, oy) = (700.0, 500.0);
+        let ring = [(c, 0.0), (w - c, 0.0), (w, c), (w, h - c), (w - c, h), (c, h), (0.0, h - c), (0.0, c)].map(|(x, y)| pt(mm(ox + x), mm(oy + y)));
+        let ctx = egui::Context::default();
+        let (mut worst, mut lost) = ((0.0_f32, 0.0_f32, 0), 0);
+        for over in [0, 10, 100, 200, 1_000, 10_000] {
+            let outline = (0..8).map(|i| {
+                let (a, b) = (ring[i], ring[(i + 1) % 8]);
+                pcb::Edge::Line { a, b: b + pt((b.x - a.x).signum() * over, (b.y - a.y).signum() * over) }
+            }).collect();
+            let b = pcb::Board { outline, ..Default::default() };
+            let mut cache = BoardCache::default();
+            cache.update(0, &b);
+            for step in 0..400 {
+                let zoom = 0.004 * 1.01_f32.powi(step);
+                let xf = Xf { screen: Pos2::new(733.0, 411.0), centre: Pos2::new(mm(ox + w / 2.0) as f32 / NM_PER_MIL, mm(oy + h / 2.0) as f32 / NM_PER_MIL), zoom };
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1466.0, 822.0))), ..Default::default() }, |ui| {
+                    board_cached(ui.painter(), &xf, &mut cache, &b, &[], pcb::Layer::Copper(0), None);
+                });
+                out.textures_delta.clear();
+                let bounds = egui::Rect::from_two_pos(xf.p(pt(mm(ox), mm(oy))), xf.p(pt(mm(ox + w), mm(oy + h))));
+                for q in ctx.tessellate(out.shapes, 1.0).iter().filter_map(|c| if let egui::epaint::Primitive::Mesh(m) = &c.primitive { Some(m) } else { None }).flat_map(|m| &m.vertices) {
+                    let d = bounds.distance_to_pos(q.pos);
+                    lost += usize::from(!d.is_finite());
+                    if d.is_finite() && d > worst.0 {
+                        worst = (d, zoom, over);
+                    }
+                }
+            }
+        }
+        assert!(worst.0 < 4.0 && lost == 0, "the outline reaches {} px outside itself at zoom {}, {} nm over; {lost} corners are nowhere", worst.0, worst.1, worst.2);
     }
 
     #[test]
