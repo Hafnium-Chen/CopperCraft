@@ -584,6 +584,7 @@ impl Session {
     pub fn undo(&mut self) -> Option<String> {
         let (title, mut before, parts, own) = self.undo.pop_back()?;
         (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        coppercraft_model::change_order::carry(&self.project.change_orders, &mut before.change_orders);
         let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {
@@ -598,6 +599,7 @@ impl Session {
     pub fn redo(&mut self) -> Option<String> {
         let (title, mut after, parts, own) = self.redo.pop()?;
         (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        coppercraft_model::change_order::carry(&self.project.change_orders, &mut after.change_orders);
         let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {

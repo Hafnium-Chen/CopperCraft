@@ -18,7 +18,7 @@ To work in the user's open CopperCraft window instead, use `coppercraft-cli mcp 
 every command runs in the app, so the user watches it land and can undo it there, and `screenshot` shows the
 window's design. The app listens on 127.0.0.1 (port 27879, or the next free one) with a token file in its data
 folder; `--port <port>` picks another. Without `--attach` the server works headless on its own copy.
-In the window, `project.new`, `project.open`, `project.import_altium`, `project.recover` and `vcs.discard` are refused while the
+In the window, `project.new`, `project.open`, `project.import_altium`, `project.recover`, `vcs.open` and `vcs.discard` are refused while the
 project or an open part has unsaved changes: save them (`project.save`, `part.save`), or, when the user says they can go, add
 `"discard_unsaved": true`.
 
@@ -589,8 +589,9 @@ A project imported by an older version keeps the pin's own name: import it again
     Smart Paste: `edit.smart_paste {sheet, at, text | clipboard, as?, step?, direction?, io?}` turns a list of names (pasted text split on lines, tabs and commas, or the names in a clipboard from `edit.copy`: labels, ports, power ports, text and a part's named pins) into `net_labels` (default), `ports`, `power_ports` or `text`, one under the other. A clipboard of net labels pastes as ports. `rows` and `columns` (with optional `row_step`, `column_step`, `increment`, `increment_direction`) repeat the whole list as an array, counting trailing numbers up from copy to copy. Paste Array: `edit.paste_array {clipboard, at, count, step?, columns?, column_step?, increment?, direction?}` (`direction`: `vertical_first`, the default, counts names down each column first; `horizontal_first` counts along each row; `none` keeps every name) pastes `count` copies `step` apart (default 100 mil down), repeats that column `columns` times `column_step` apart (default 100 mil right), and counts trailing numbers down each column first, up to 500 total copies (`D0`, `D1`...); give a part a step bigger than its body and labels (about 400 mil for a resistor) or the copies overlap; parts come out `R?` (annotate after). One undo takes the whole paste away. On a board, give `center` for a circular array (vias round a mounting hole, LEDs in a ring): copy k goes round it by k times `angle` (default 360 / count) and turns with it unless `rotate: false`. The clipboard's `at` is its reference point (the middle of what was copied); set it to paste by another point, such as a pad centre. Paste Special: `edit.paste_special {clipboard, at, keep_nets?, keep_designators?, layer?}` pastes with copper on no net (`keep_nets: false`), the copied designators kept (`keep_designators: true`, duplicates to fix) or every single-layer object moved to `layer`.
 12. **Keep revisions.** The first save makes the folder a git repository. `vcs.commit {"message": "what changed"}`
     saves and records a revision of the project's folder only (`vcs.status {}` lists what would go in; the rest of a
-    larger repository, and submodules, are left alone); `vcs.diff {}` lists what changed since then object by object ("R1 moved 2.0 mm");
+    larger repository, and submodules, are left alone); `vcs.diff {}` lists what changed since then object by object ("R1 moved 2.0 mm", and in `details` what it was and is now);
     `vcs.log`, `vcs.tag {"name": "sent-to-fab"}` and `vcs.discard` (back to the last revision) do the rest.
+    `vcs.open {"rev": "HEAD~1"}` opens an old revision as a new, unsaved project and leaves the files alone.
     Branches merge object by object: `coppercraft-cli merge-driver` is registered for .ccprj/.ccsch/.ccpcb, so
     edits to different objects merge cleanly and only the same object changed twice conflicts.
     Nets are matched by name, and sheets, boards, parts and copper added on both sides are all kept (one side's
@@ -614,6 +615,10 @@ A project imported by an older version keeps the pin's own name: import it again
     .ccoutjob, `job`, or the default set) into `Project Outputs/v1.0/`, commits those files (later revisions keep
     them) and tags the revision `release/v1.0`. `vcs.releases {}` lists them with their folders. In the app:
     Project > Version Control > Release, or Storage Manager > Releases.
+    Every `pcb.update_from_schematic` and `sch.update_from_pcb` that changes something is kept as a change order:
+    `project.change_orders {}` lists them newest first (date, who, direction, how many changes, `undone` when it was
+    taken back) and `{"number": 4}` gives every change of ECO 4. They are saved in `<project>.cceco` beside the
+    project, one line each, so commit that file too (`vcs.commit` does). In the app: Storage Manager > Change orders.
     `project.save_as {"path": "copy/Copy.ccprj"}` saves the project to a new place with its own files only (sheets,
     boards, 3D models, .cclib libraries and their models, Output Job and rules files, sheet templates) and starts a fresh repository
     there; the session then works on the copy. Notes, datasheets, outputs and git history stay in the old folder:

@@ -300,6 +300,11 @@ pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
     if ours == theirs {
         return Merged { text: ours.to_string(), conflicts: vec![] };
     }
+    // The first change orders on two branches: every one has its own id, so both are kept.
+    let orders = |t: &str| t.starts_with("{\"format\":\"cceco ");
+    if base.trim().is_empty() && orders(ours) && orders(theirs) {
+        return merge_lines("", ours, theirs, prefer, "");
+    }
     if base.trim().is_empty() {
         return Merged { text: ours.to_string(), conflicts: vec!["both sides added a file of this name with different contents: on one branch rename its file (`git mv`) and the path to it in the .ccprj, commit that, then merge again".into()] };
     }

@@ -170,7 +170,7 @@ mod stitch;
 mod stack_layer;
 mod board_edit;
 pub mod pad_array;
-mod vcs;
+pub mod vcs;
 
 /// The box the selection fills (each object's extent, as Align uses), for View > Selected Objects;
 /// None when nothing is selected.
@@ -266,6 +266,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(panelize::all());
     v.extend(pour::all());
     v.extend(pour_manage::all());
+    v.push(eco::command());
     v.extend(vcs::all());
     v.extend(recover::all());
     v.extend(history::all());
@@ -320,6 +321,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let closed = close_parts(s);
         s.replace(p, Some(a.path));
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
+            .chain(s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| coppercraft_model::change_order::load(&f).err().map(|e| format!("cannot read the change orders: {e}. The design is open without them: mend {} or move it elsewhere", coppercraft_model::change_order::path_of(&f).display()))))
             .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
             .collect();
         let mut out = json!({"recovery": recovery, "warnings": warnings});

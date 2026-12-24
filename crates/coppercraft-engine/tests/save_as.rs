@@ -108,7 +108,7 @@ fn save_as_copies_only_the_projects_files_and_lists_what_it_left() {
         let mut got = vec![];
         tree(&copy, &copy, &mut got);
         let sheets: Vec<String> = s.project.sheets.iter().map(|x| format!("{}.ccsch", x.name)).collect();
-        let mut want: Vec<String> = [".gitattributes", ".gitignore", "Blinky.cclib", "Blinky.ccprj", "JLCPCB 2-layer.ccrules", "JLCPCB.ccoutjob", "LED Board.ccpcb", "fab.OutJob", "libs/team.cclib", "spare.cclib", "templates/Ours.ccsheet"].iter().map(|x| x.to_string()).chain(sheets).collect();
+        let mut want: Vec<String> = [".gitattributes", ".gitignore", "Blinky.cceco", "Blinky.cclib", "Blinky.ccprj", "JLCPCB 2-layer.ccrules", "JLCPCB.ccoutjob", "LED Board.ccpcb", "fab.OutJob", "libs/team.cclib", "spare.cclib", "templates/Ours.ccsheet"].iter().map(|x| x.to_string()).chain(sheets).collect();
         want.sort();
         assert_eq!(got, want, "{command}: {out}");
         assert_eq!(out["left_behind"], json!(["Stale.ccsch", "libs/datasheet.pdf", "notes/", "tax return.pdf", "templates/readme.txt"]), "{command}: {out}");

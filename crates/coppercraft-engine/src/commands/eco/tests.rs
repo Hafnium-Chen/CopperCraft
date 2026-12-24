@@ -277,3 +277,68 @@ fn board_changes_can_be_left_out_on_the_way_back() {
     let (_, r2) = s.project.sch_components().find(|(_, c)| c.designator == "R2").unwrap();
     assert_eq!(r2.footprints[0], s.library.get("RES-0805").unwrap().footprint.name);
 }
+
+fn orders(s: &mut Session, p: Value) -> Value {
+    run(s, "project.change_orders", p)["change_orders"].clone()
+}
+
+/// #781: what an order did is kept: both ways, with what was left out, and what Undo took back.
+#[test]
+fn every_change_order_is_kept_and_undo_leaves_a_truthful_history() {
+    let mut s = placed();
+    let first = orders(&mut s, json!({}));
+    assert_eq!((first[0]["number"].clone(), first[0]["direction"].clone(), first[0]["title"].clone()), (json!(1), json!("to_board"), json!("Schematic to Main")));
+    assert_eq!(first[0]["kinds"]["add_component"], json!(3));
+    let r = run(&mut s, FORWARD, json!({}));
+    assert!(r.get("change_order").is_none(), "nothing changed, so there is no order: {r}");
+    run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
+    run(&mut s, "sch.set_param", json!({"designator": "R2", "name": "Value", "value": "22k"}));
+    preview(&mut s, FORWARD);
+    assert_eq!(s.project.change_orders.len(), 1, "a preview is no order");
+    let r = run(&mut s, FORWARD, json!({"leave_out": ["change_comment:R2.Value"]}));
+    assert_eq!(r["change_order"]["number"], json!(2));
+    let two = orders(&mut s, json!({"number": 2}));
+    assert_eq!((two[0]["changes"].clone(), two[0]["left_out"].clone()), (json!([{"kind": "change_comment", "object": "R1", "from": "10k", "to": "47k"}]), json!(["change_comment:R2.Value"])));
+    // Undone, it stays and says so; Redo makes it again; an order after an undone one gets the next number.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(orders(&mut s, json!({}))[0]["undone"], json!(true));
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(orders(&mut s, json!({}))[0]["undone"], json!(false));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(run(&mut s, FORWARD, json!({}))["change_order"]["number"], json!(3));
+    let undone: Vec<Value> = orders(&mut s, json!({})).as_array().unwrap().iter().map(|o| o["undone"].clone()).collect();
+    assert_eq!(undone, [json!(false), json!(true), json!(false)]);
+    // The other way.
+    run(&mut s, "pcb.component.set", json!({"designator": "R1", "rename": "R7"}));
+    run(&mut s, BACK, json!({}));
+    let back = orders(&mut s, json!({"number": 4}));
+    assert_eq!((back[0]["title"].clone(), back[0]["changes"][0]["object"].clone()), (json!("Main to schematic"), json!("R1")));
+    let e = s.run("project.change_orders", json!({"number": 9})).unwrap_err().to_string();
+    assert!(e.contains("the newest is 4"), "{e}");
+}
+
+#[test]
+fn change_orders_are_saved_and_opened_with_the_project() {
+    let mut s = placed();
+    let dir = std::env::temp_dir().join(format!("coppercraft-eco-record-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("Demo.ccprj");
+    run(&mut s, "project.save", json!({"path": file}));
+    let kept = s.project.change_orders.clone();
+    let mut o = crate::session();
+    let out = run(&mut o, "project.open", json!({"path": file}));
+    assert_eq!((out["warnings"].clone(), &o.project.change_orders), (json!([]), &kept));
+    run(&mut o, "vcs.commit", json!({"message": "First"}));
+    run(&mut o, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
+    run(&mut o, FORWARD, json!({}));
+    let after = o.project.change_orders[1].after.clone();
+    assert_eq!(json!(after), run(&mut o, "vcs.log", json!({}))["commits"][0]["short"]);
+    // A copy under another name has them too, and the old file is no news.
+    let copy = run(&mut o, "project.save_as", json!({"path": dir.join("copy/Copy.ccprj")}));
+    assert!(dir.join("copy/Copy.cceco").is_file() && !copy["left_behind"].to_string().contains("cceco"), "{copy}");
+    // One that cannot be read: the design opens and the warning says what to do.
+    std::fs::write(file.with_extension("cceco"), "<<<<<<< ours").unwrap();
+    let out = run(&mut o, "project.open", json!({"path": file}));
+    assert!(out["warnings"][0].as_str().unwrap().contains("cannot read the change orders"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
