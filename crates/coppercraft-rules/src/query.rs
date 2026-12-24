@@ -96,6 +96,14 @@ pub trait ObjectInfo {
     fn is_keepout(&self) -> bool {
         false
     }
+    /// The polygon classes of a polygon pour.
+    fn polygon_classes(&self) -> &[String] {
+        &[]
+    }
+    /// Whether a via goes from the top copper layer to the bottom one, not blind or buried.
+    fn is_through(&self) -> bool {
+        false
+    }
     /// A numeric property for comparisons (`HoleDiameter > 10mil`), lengths in nanometres.
     fn number(&self, _property: &str) -> Option<f64> {
         None
@@ -137,6 +145,8 @@ pub enum Func {
     IsComponentBody,
     IsSmdPad,
     IsThruPad,
+    IsComponentPad,
+    IsThruVia,
     IsKeepout,
     InPolygon,
     InNamedPolygon,
@@ -145,6 +155,7 @@ pub enum Func {
     InDifferentialPairClass,
     InAnyDifferentialPair,
     InPadClass,
+    InPolygonClass,
     InRoom,
     InAnyNet,
     InAnyComponent,
@@ -177,6 +188,8 @@ impl Func {
             "iscomponentbody" => Func::IsComponentBody,
             "issmdpad" | "issmtpad" | "issmtpin" => Func::IsSmdPad,
             "isthrupad" | "isthrupin" | "isthroughpad" | "isthruholepad" => Func::IsThruPad,
+            "iscomponentpad" => Func::IsComponentPad,
+            "isthruvia" => Func::IsThruVia,
             "iskeepout" => Func::IsKeepout,
             "inpolygon" | "inpoly" | "inanypolygon" => Func::InPolygon,
             "innamedpolygon" | "polygonname" => Func::InNamedPolygon,
@@ -185,6 +198,7 @@ impl Func {
             "indifferentialpairclass" | "differentialpairclass" => Func::InDifferentialPairClass,
             "inanydifferentialpair" => Func::InAnyDifferentialPair,
             "inpadclass" | "padclass" => Func::InPadClass,
+            "inpolygonclass" => Func::InPolygonClass,
             "inroom" | "room" => Func::InRoom,
             "inanynet" => Func::InAnyNet,
             "inanycomponent" => Func::InAnyComponent,
@@ -216,6 +230,7 @@ impl Func {
                 | Func::InDifferentialPair
                 | Func::InDifferentialPairClass
                 | Func::InPadClass
+                | Func::InPolygonClass
                 | Func::InRoom
                 | Func::InPolygon
         )
@@ -744,6 +759,8 @@ fn call(f: Func, arg: Option<&str>, o: &dyn ObjectInfo) -> bool {
         Func::IsComponentBody => k == ObjectKind::ComponentBody,
         Func::IsSmdPad => k == ObjectKind::Pad && !o.has_hole(),
         Func::IsThruPad => k == ObjectKind::Pad && o.has_hole(),
+        Func::IsComponentPad => k == ObjectKind::Pad && o.component().is_some(),
+        Func::IsThruVia => k == ObjectKind::Via && o.is_through(),
         Func::IsKeepout => o.is_keepout(),
         Func::InPolygon => match arg {
             None => o.polygon().is_some(),
@@ -758,6 +775,7 @@ fn call(f: Func, arg: Option<&str>, o: &dyn ObjectInfo) -> bool {
         Func::InDifferentialPairClass => any_ci(o.diff_pair_classes(), a),
         Func::InAnyDifferentialPair => o.diff_pair().is_some(),
         Func::InPadClass => any_ci(o.pad_classes(), a),
+        Func::InPolygonClass => any_ci(o.polygon_classes(), a),
         Func::InRoom => any_ci(o.rooms(), a),
         Func::InAnyNet => o.net().is_some(),
         Func::InAnyComponent => o.component().is_some(),
@@ -857,7 +875,11 @@ fn compare(prop: &str, op: CmpOp, lit: &Literal, o: &dyn ObjectInfo) -> bool {
         "polygon" | "polygonname" => o.polygon().is_some_and(cmp_str),
         "differentialpair" => o.diff_pair().is_some_and(cmp_str),
         "padclass" => list(o.pad_classes()),
-        "name" => o.name().is_some_and(cmp_str),
+        // Altium calls pad 1 of U1 `U1-1` here; plain `1` is taken too.
+        "name" => o.name().is_some_and(|n| match o.component().filter(|_| o.kind() == ObjectKind::Pad) {
+            Some(c) if s.get(..c.len()).is_some_and(|p| eq_ci(p, c)) && s[c.len()..].starts_with('-') => cmp_str(&format!("{c}-{n}")),
+            _ => cmp_str(n),
+        }),
         // A property added above goes in [`TEXT_PROPERTIES`] too.
         _ => o.text(prop).is_some_and(|v| cmp_str(&v)),
     }
@@ -887,6 +909,27 @@ mod tests {
         let mut seen = vec![];
         Query::parse("not (IsVia and Foo) or Net = 'A'").unwrap().expr.each(&mut |e| seen.push(matches!(e, Expr::Unsupported(_) | Expr::Cmp(..))));
         assert_eq!(seen.iter().filter(|s| **s).count(), 2);
+    }
+
+    #[test]
+    fn pads_of_parts_and_their_part_and_pad_names() {
+        struct Pad(Option<&'static str>);
+        impl ObjectInfo for Pad {
+            fn kind(&self) -> ObjectKind {
+                ObjectKind::Pad
+            }
+            fn component(&self) -> Option<&str> {
+                self.0
+            }
+            fn name(&self) -> Option<&str> {
+                Some("H14")
+            }
+        }
+        let is = |q: &str, o: &Pad| Query::parse(q).unwrap().matches(o);
+        let (of_part, free) = (Pad(Some("IC8")), Pad(None));
+        assert!(is("IsComponentPad", &of_part) && !is("IsComponentPad", &free));
+        assert!(is("Name = 'IC8-H14'", &of_part) && is("Name = 'H14'", &of_part) && is("Name = 'H14'", &free));
+        assert!(!is("Name = 'IC8-H1'", &of_part) && !is("Name = 'IC80-H14'", &of_part) && !is("Name = 'IC8-H14'", &free));
     }
 
     #[test]

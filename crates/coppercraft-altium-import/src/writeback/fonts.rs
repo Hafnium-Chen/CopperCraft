@@ -35,17 +35,19 @@ fn entry(doc: &mut SchDoc, like: i64, height: Option<i64>, face: &TextFont) -> R
     if let Some(j) = (1..=count).find(|&j| same(j)) {
         return Ok(j);
     }
+    let styled = [("BOLD", bold), ("ITALIC", italic)].into_iter().filter(|(_, on)| *on).map(|(k, _)| (k, "T".to_string()));
+    Ok(add(doc, count, CELL.into_iter().zip(cell).chain([("FONTNAME", name)]).chain(styled)))
+}
+
+/// Add an entry with these `fields` to the sheet's table of `count`. Gives its number.
+pub(super) fn add(doc: &mut SchDoc, count: i64, fields: impl IntoIterator<Item = (&'static str, String)>) -> i64 {
     let j = count + 1;
     let sheet = &mut doc.objects_mut()[0];
-    for (k, v) in CELL.iter().zip(cell).filter(|(_, v)| !v.is_empty()) {
+    for (k, v) in fields.into_iter().filter(|(_, v)| !v.is_empty()) {
         sheet.set(&format!("{k}{j}"), v);
     }
-    sheet.set(&format!("FONTNAME{j}"), name);
-    for (k, _) in [("BOLD", bold), ("ITALIC", italic)].iter().filter(|(_, on)| *on) {
-        sheet.set(&format!("{k}{j}"), "T");
-    }
     sheet.set("FONTIDCOUNT", j.to_string());
-    Ok(j)
+    j
 }
 
 /// Point object `i` (a net label, label or text frame) at the table's entry for `face`, at the

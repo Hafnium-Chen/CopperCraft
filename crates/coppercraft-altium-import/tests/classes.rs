@@ -3,7 +3,7 @@
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{PcbDoc, PropRecord};
 use coppercraft_model::Project;
-use coppercraft_model::pcb::{ComponentClass, PairClass};
+use coppercraft_model::pcb::{ComponentClass, PadClass, PairClass, PolygonClass};
 use std::path::{Path, PathBuf};
 
 fn class(name: &str, parts: &[&str]) -> ComponentClass {
@@ -200,5 +200,41 @@ fn differential_pair_classes_come_in_and_go_back() {
     let report = coppercraft_altium_import::writeback::export_new(&p, &fresh).unwrap();
     let pcb = report.files.iter().find(|f| f.to_ascii_lowercase().ends_with(".pcbdoc")).unwrap();
     assert_eq!(coppercraft_altium_import::import(&fresh.join(pcb)).unwrap().project.boards[0].pair_classes, want);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn pad_and_polygon_classes_come_in_and_go_back() {
+    let dir = scratch("pads");
+    let (src, mut doc) = hand_made(&dir);
+    doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "Hot"), ("KIND", "3"), ("SUPERCLASS", "FALSE"), ("M0", "U1-3"), ("M1", "U2-1")]));
+    doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "All Polygons"), ("KIND", "7"), ("SUPERCLASS", "TRUE")]));
+    // A name twice, as Altium writes it when two polygons share one.
+    doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "ToEdge"), ("KIND", "7"), ("SUPERCLASS", "FALSE"), ("M0", "edge_1"), ("M1", "edge_1")]));
+    doc.to_compound().write(&src).unwrap();
+    let original = std::fs::read(&src).unwrap();
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    let pads = [PadClass { name: "Hot".into(), pads: vec!["U1-3".into(), "U2-1".into()] }];
+    let polygons = [PolygonClass { name: "ToEdge".into(), polygons: vec!["edge_1".into(), "edge_1".into()] }];
+    assert_eq!((&p.boards[0].pad_classes[..], &p.boards[0].polygon_classes[..]), (&pads[..], &polygons[..]));
+    assert!(render(&p, &src) == original, "an untouched board changed");
+    // A board imported before these were read holds none, and the file keeps its own.
+    let mut old = p.clone();
+    (old.boards[0].pad_classes, old.boards[0].polygon_classes) = (vec![], vec![]);
+    assert!(render(&old, &src) == original, "the file's classes were deleted");
+    // Members that followed a rename go out.
+    let mut q = p.clone();
+    q.boards[0].pad_classes[0].pads[0] = "U7-3".into();
+    q.boards[0].polygon_classes[0].polygons = vec!["rim".into()];
+    let out = dir.join("out.PcbDoc");
+    std::fs::write(&out, render(&q, &src)).unwrap();
+    let back = coppercraft_altium_import::import(&out).unwrap().project;
+    assert_eq!((&back.boards[0].pad_classes, &back.boards[0].polygon_classes), (&q.boards[0].pad_classes, &q.boards[0].polygon_classes));
+    // And into a file made from nothing.
+    let fresh = dir.join("fresh");
+    let report = coppercraft_altium_import::writeback::export_new(&p, &fresh).unwrap();
+    let pcb = report.files.iter().find(|f| f.to_ascii_lowercase().ends_with(".pcbdoc")).unwrap();
+    let new = coppercraft_altium_import::import(&fresh.join(pcb)).unwrap().project;
+    assert_eq!((&new.boards[0].pad_classes[..], &new.boards[0].polygon_classes[..]), (&pads[..], &polygons[..]));
     std::fs::remove_dir_all(&dir).ok();
 }

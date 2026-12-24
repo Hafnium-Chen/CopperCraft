@@ -1371,6 +1371,39 @@ fn part_texts_plot_at_the_records_angle_on_both_sides() {
     }
 }
 
+/// Altium's part height is read, kept as it is written, and only a changed one goes back.
+#[test]
+fn a_part_height_is_read_and_a_changed_one_is_written_back() {
+    use coppercraft_model::pcb::COMPONENT_HEIGHT;
+    let dir = scratch("part-heights");
+    let src = dir.join("in").join("Board.PcbDoc");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    synthetic_part_texts(&src, &[("TOP", 0.0), ("BOTTOM", 0.0), ("TOP", 0.0)], 0.0);
+    let mut doc = PcbDoc::read(&src).unwrap();
+    for (c, h) in [(0, "68.8976mil"), (1, "40mil")] {
+        doc.components_mut()[c].set("HEIGHT", h);
+    }
+    doc.to_compound().write(&src).unwrap();
+    let heights = |path: &Path| -> Vec<String> { coppercraft_altium_import::import(path).unwrap().project.boards[0].components.iter().map(|c| coppercraft_model::param(&c.params, COMPONENT_HEIGHT).unwrap().to_string()).collect() };
+    assert_eq!(heights(&src), ["68.8976mil", "40mil", "0mil"], "no height is Altium's 0");
+
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    let r = coppercraft_altium_import::writeback::export(&p, &src, &dir.join("same")).unwrap();
+    assert!(r.changed.is_empty() && r.warnings.is_empty(), "{:?} {:?}", r.changed, r.warnings);
+    // Imported before heights were read, from a design whose library has a `ComponentHeight` of its own.
+    let mut old = p.clone();
+    old.boards[0].components[1].params = vec![coppercraft_model::Param { name: "ComponentHeight".into(), value: "1.1mm".into() }];
+    let r = coppercraft_altium_import::writeback::export(&old, &src, &dir.join("old")).unwrap();
+    assert!(r.changed.is_empty(), "{:?}", r.changed);
+    assert_eq!(heights(&dir.join("old/Board.PcbDoc")), ["68.8976mil", "40mil", "0mil"]);
+    p.boards[0].components[1].params.iter_mut().find(|p| p.name == COMPONENT_HEIGHT).unwrap().value = "55mil".into();
+    let r = coppercraft_altium_import::writeback::export(&p, &src, &dir.join("edit")).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(heights(&dir.join("edit/Board.PcbDoc")), ["68.8976mil", "55mil", "0mil"]);
+    let doc = PcbDoc::read(&dir.join("edit/Board.PcbDoc")).unwrap();
+    assert_eq!(doc.components()[2].get("HEIGHT"), None, "a part without one is left as it was");
+}
+
 /// Parts R1 to R`n` with `kind` in their component record, and an ordinary C1.
 fn typed_parts(path: &Path, n: usize, kind: &str) {
     use coppercraft_altium::ole::Stream;

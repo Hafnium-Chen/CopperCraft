@@ -72,7 +72,7 @@ fn object(field: &str) -> Option<&'static str> {
         "stack" => "stack",
         "outline" => "outline",
         "cutouts" => "cutout",
-        "classes" | "component_classes" | "pair_classes" => "class",
+        "classes" | "component_classes" | "pair_classes" | "pad_classes" | "polygon_classes" => "class",
         "rules" => "rule",
         _ => return None,
     })
@@ -237,6 +237,8 @@ mod tests {
             component_classes: one(json!({"name": "N", "components": []})),
             pairs: one(json!({"name": "N", "positive": "P", "negative": "N"})),
             pair_classes: one(json!({"name": "N", "pairs": []})),
+            pad_classes: one(json!({"name": "N", "pads": []})),
+            polygon_classes: one(json!({"name": "N", "polygons": []})),
             schematic_constraints: pcb::SchematicConstraints { pairs: one(json!({"name": "N", "positive": "P", "negative": "N"})), members: vec![] },
             options: Some(pcb::BoardOptions { origin: pt(1, 1), ..Default::default() }),
             rules: vec![pcb::Rule::new(pcb::RuleKind::Clearance, "Clearance", 1)],
