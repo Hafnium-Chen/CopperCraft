@@ -80,7 +80,15 @@ struct Held {
     by: PathBuf,
     dir: PathBuf,
     /// Its lock file.
-    _lock: std::fs::File,
+    lock: std::fs::File,
+}
+
+/// Closing the file is not enough: a program being started has it open too until it runs, and the
+/// lock would last as long.
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
 }
 
 /// The folders this program's sessions hold. The system lets go of them when the program ends,
@@ -98,7 +106,13 @@ fn mine(s: &Session, dir: &Path) -> bool {
 /// Whether a running session holds `dir`, here or in another window.
 fn live(dir: &Path) -> bool {
     let at = real(dir);
-    locks().iter().any(|h| h.dir == at) || std::fs::File::open(dir.join(LOCK)).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    locks().iter().any(|h| h.dir == at) || std::fs::File::open(dir.join(LOCK)).is_ok_and(|f| {
+            let taken = matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+            if !taken {
+                let _ = f.unlock();
+            }
+            taken
+        })
 }
 
 /// Hold `dir` for the session; false when another one does.
@@ -115,7 +129,7 @@ fn hold(s: &Session, dir: &Path) -> Result<bool, String> {
     let dir = real(dir);
     let mut all = locks();
     all.retain(|h| h.dir != dir);
-    all.push(Held { by: s.unsaved_autosave.clone(), dir, _lock: lock });
+    all.push(Held { by: s.unsaved_autosave.clone(), dir, lock });
     Ok(true)
 }
 

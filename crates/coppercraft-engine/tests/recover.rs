@@ -593,3 +593,34 @@ fn work_older_than_another_windows_save_is_offered_as_such() {
     assert_eq!(d.project.sheets, b.project.sheets);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A folder let go of is free at once, also while the program is starting another one (git, curl),
+/// which for a moment has the lock file open too.
+#[test]
+fn a_folder_let_go_of_is_offered_while_other_programs_start() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = scratch("starting");
+    let (mut s, file) = saved_project(&dir);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|t| {
+        for _ in 0..4 {
+            t.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("git").arg("--version").output();
+                }
+            });
+        }
+        s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Lost"})).unwrap();
+        let other = coppercraft_engine::session();
+        let missed = (0..500)
+            .filter(|_| {
+                autosave::write(&s).unwrap();
+                autosave::let_go(&s);
+                autosave::pending(&other, Some(&file)).is_none() || autosave::pending(&other, Some(&file)).is_none()
+            })
+            .count();
+        done.store(true, Ordering::Relaxed);
+        assert_eq!(missed, 0, "of 500");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
