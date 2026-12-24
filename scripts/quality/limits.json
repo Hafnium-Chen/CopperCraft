@@ -86,6 +86,7 @@
     "coppercraft-altium-import -> coppercraft-model",
     "coppercraft-altium-import -> coppercraft-parts",
     "coppercraft-altium-import -> coppercraft-pour",
+    "coppercraft-altium-import -> coppercraft-shapes",
     "coppercraft-cli -> coppercraft-connect",
     "coppercraft-cli -> coppercraft-engine",
     "coppercraft-cli -> coppercraft-mcp",
