@@ -1,4 +1,4 @@
-use crate::Place;
+use crate::{Place, covers};
 use coppercraft_geom::Point;
 use coppercraft_model::Id;
 use coppercraft_model::copper;
@@ -91,6 +91,15 @@ impl Copper {
             let (shape, size) = if p + 1 == n && n > 1 { bottom } else if p > 0 { mid } else { top };
             PadOn { at: if mirror { n - 1 - p } else { p }, shape, size, here: on.contains(&p) }
         })
+    }
+
+    /// Whether `pad` has copper of its own at `on`, besides the barrel of a plated hole. It has
+    /// none on an internal plane, on an inner layer its shape is `removed` from, or where a
+    /// non-plated hole takes all of it.
+    pub fn has_pad(&self, pad: &Pad, on: &PadOn, removed: &[Layer]) -> bool {
+        let layer = self.0[on.at];
+        let gone = matches!(layer, Layer::Plane(_)) || self.side(on.at).is_none() && removed.contains(&layer);
+        on.here && !gone && !pad.hole.as_ref().is_some_and(|h| !h.plated && covers(h, on.size))
     }
 }
 

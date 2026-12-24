@@ -583,6 +583,8 @@ impl Shell {
 
     fn replace_project_session(&mut self, mut session: Session) {
         session.track_document_saves();
+        // The project on screen is left: what is autosaved of it is no longer open in a window.
+        coppercraft_engine::autosave::let_go(&self.session);
         self.session = session;
         self.v3_reset();
         self.windows = Default::default();

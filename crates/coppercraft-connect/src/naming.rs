@@ -20,9 +20,10 @@ pub fn naming_option(params: &[Param], name: &str) -> bool {
     coppercraft_model::param(params, name).is_some_and(|v| ["1", "true", "yes", "on"].iter().any(|y| v.trim().eq_ignore_ascii_case(y)))
 }
 
-/// Whether a project parameter is the net scope or one of these options, not one of the user's own.
+/// Whether a project parameter is the net scope, one of these options or the format of channel
+/// names, not one of the user's own.
 pub fn is_net_option(name: &str) -> bool {
-    NAMING_PARAMS.iter().chain([&crate::SCOPE_PARAM]).any(|p| p.eq_ignore_ascii_case(name))
+    NAMING_PARAMS.iter().chain([&crate::SCOPE_PARAM, &crate::channel_names::FORMAT_PARAM]).any(|p| p.eq_ignore_ascii_case(name))
 }
 
 /// `name` with its sheet's number: before `_P` or `_N`, and after `+` or `-`, as on Altium's boards.

@@ -266,9 +266,54 @@ fn settings<T: Serialize + DeserializeOwned>(base: &T, ours: &T, theirs: T) -> T
 /// same way, is in `theirs` as it is here, and a document that is new on both has an empty one to
 /// start from. With the ids of the new objects that both have and that are not the same.
 pub fn settle(s: &Sides) -> (Project, Project, Vec<Id>) {
-    let (mut base, mut theirs, mut differ) = (s.base.clone(), s.theirs.clone(), vec![]);
+    let (mut base, theirs, differ) = settled(&s.base, &s.ours, &s.theirs);
+    // What Altium removed was not changed here when only the trip changed it.
+    for b in &mut base.sheets {
+        let Some(q) = s.quiet.sheets.iter().find(|q| q.id == b.id) else { continue };
+        match theirs.sheets.iter().find(|t| t.id == b.id) {
+            None => *b = q.clone(),
+            Some(t) if s.ours.sheets.iter().any(|o| o == b) || t == b => {}
+            Some(t) => removed(&mut b.items, &q.items, &t.items, |i| i.id),
+        }
+    }
+    for b in &mut base.boards {
+        let Some(q) = s.quiet.boards.iter().find(|q| q.id == b.id) else { continue };
+        match theirs.boards.iter().find(|t| t.id == b.id) {
+            None => *b = q.clone(),
+            Some(t) if s.ours.boards.iter().any(|o| o == b) || t == b => {}
+            Some(t) => {
+                removed(&mut b.items, &q.items, &t.items, |i| i.id);
+                removed(&mut b.shelved, &q.shelved, &t.shelved, |i| i.id);
+                removed(&mut b.components, &q.components, &t.components, |c| c.id);
+            }
+        }
+    }
+    (base, theirs, differ)
+}
+
+/// Those of `base` that `theirs` does not have are as in `quiet`.
+fn removed<T: Clone>(base: &mut [Shared<T>], quiet: &[Shared<T>], theirs: &[Shared<T>], id: impl Fn(&T) -> Id) {
+    let there: HashSet<Id> = theirs.iter().map(|x| id(x)).collect();
+    let quiet: HashMap<Id, &Shared<T>> = quiet.iter().map(|x| (id(x), x)).collect();
+    for b in base.iter_mut().filter(|b| !there.contains(&id(b))) {
+        if let Some(q) = quiet.get(&id(b)) {
+            *b = (*q).clone();
+        }
+    }
+}
+
+/// `base`, from Altium's files, with what `ours` has where the two are the same but for the trip.
+pub fn quiet(base: &Project, ours: &Project) -> Project {
+    // Beside empty documents everything is new on both sides.
+    let sheets = base.sheets.iter().map(|s| Sheet { id: s.id, ..Default::default() }.into()).collect();
+    let boards = base.boards.iter().map(|b| Board { id: b.id, ..Default::default() }.into()).collect();
+    settled(&Project { sheets, boards, ..Default::default() }, ours, base).1
+}
+
+fn settled(base: &Project, ours: &Project, theirs: &Project) -> (Project, Project, Vec<Id>) {
+    let (mut base, mut theirs, mut differ) = (base.clone(), theirs.clone(), vec![]);
     for t in &mut theirs.sheets {
-        let Some(o) = s.ours.sheets.iter().find(|o| o.id == t.id && *o != t) else { continue };
+        let Some(o) = ours.sheets.iter().find(|o| o.id == t.id && *o != t) else { continue };
         let k = base.sheets.iter().position(|b| b.id == t.id).unwrap_or_else(|| {
             base.sheets.push(Sheet { items: vec![], ..(**t).clone() }.into());
             base.sheets.len() - 1
@@ -281,14 +326,14 @@ pub fn settle(s: &Sides) -> (Project, Project, Vec<Id>) {
         let mut items = t.items.clone();
         let plain = |i: &sch::Item| json(&sch::Item { origin: None, ..i.clone() });
         let written = std::cell::OnceCell::new();
-        let written = || &written.get_or_init(|| there_and_back(&s.ours, o).map_or(vec![], |s| s.items))[..];
+        let written = || &written.get_or_init(|| there_and_back(ours, o).map_or(vec![], |s| s.items))[..];
         let mut was = b.items.clone();
         objects(&mut was, &o.items, &mut items, |i| i.id, |x, y| near(&plain(x), &plain(y)), |o, t| same_item(o, t, written()), &mut differ);
         *t = Sheet { items, ..settings(&head(b), &head(o), head(t)) }.into();
         base.sheets[k] = Sheet { items: was, ..(**b).clone() }.into();
     }
     for t in &mut theirs.boards {
-        let Some(o) = s.ours.boards.iter().find(|o| o.id == t.id && *o != t) else { continue };
+        let Some(o) = ours.boards.iter().find(|o| o.id == t.id && *o != t) else { continue };
         let k = base.boards.iter().position(|b| b.id == t.id).unwrap_or_else(|| {
             base.boards.push(Board { items: vec![], shelved: vec![], components: vec![], ..(**t).clone() }.into());
             base.boards.len() - 1

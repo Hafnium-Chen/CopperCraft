@@ -41,6 +41,7 @@ mod missing_buttons;
 mod models_3d;
 mod no_footprint;
 mod npth_connect;
+mod npth_copper;
 mod part_create_warnings;
 mod part_items;
 mod part_keys;
