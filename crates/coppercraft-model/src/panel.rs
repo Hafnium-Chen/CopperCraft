@@ -91,9 +91,9 @@ pub fn own_text(project: &Project, bi: usize) -> Option<Board> {
     Some(b)
 }
 
-/// Text `id` of board `bi` with its values filled in; none when it shows none.
-pub fn own_words(project: &Project, bi: usize, id: u64) -> Option<Kind> {
-    let mut i = (**project.boards.get(bi)?.items.iter().find(|i| i.id.0 == id).filter(|i| has_values(i))?).clone();
+/// `item` of board `bi` with the values in its text filled in; none when it shows none.
+pub fn own_words(project: &Project, bi: usize, item: &Item) -> Option<Kind> {
+    let mut i = Some(item).filter(|i| has_values(i))?.clone();
     fill_item(&mut i, &Fields::of_board(project, bi));
     Some(i.kind)
 }

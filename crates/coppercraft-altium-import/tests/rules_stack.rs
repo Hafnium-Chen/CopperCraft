@@ -125,6 +125,23 @@ fn seen(imp: &Imported) -> Seen {
 }
 
 #[test]
+fn copper_layers_keep_altiums_numbers_and_an_import_without_them_still_exports_unchanged() {
+    let d = Dir::new("numbers");
+    for keys in [both(), current(), older()] {
+        write(&d.source(), &keys);
+        let mut imp = import(&d.source()).unwrap();
+        let ids: Vec<u8> = stack(&mut imp).iter().filter_map(|l| l.altium).collect();
+        assert_eq!(ids, [1, 2, 32]);
+        // A project imported before the numbers were kept: that they are missing is no edit.
+        let (_, now, _) = d.out(&imp, "now");
+        stack(&mut imp).iter_mut().for_each(|l| l.altium = None);
+        let (r, before, _) = d.out(&imp, "before");
+        assert!(r.warnings.is_empty() && r.changed.is_empty(), "{r:?}");
+        assert_eq!(before, now);
+    }
+}
+
+#[test]
 fn the_stack_comes_from_the_current_keys() {
     let d = Dir::new("read");
     // Without the older keys too: some files have only these.

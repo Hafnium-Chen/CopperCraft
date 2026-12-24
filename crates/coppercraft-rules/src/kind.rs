@@ -122,7 +122,7 @@ kinds! {
     AssemblyTestPointUsage = "AssemblyTestPointUsage", Testpoint, false, Some(58), "Assembly testpoint usage.";
     // Manufacturing
     MinimumAnnularRing = "MinimumAnnularRing", Manufacturing, false, Some(19), "Minimum annular ring.";
-    AcuteAngle = "AcuteAngle", Manufacturing, false, None, "Minimum track angle.";
+    AcuteAngle = "AcuteAngle", Manufacturing, false, Some(21), "Minimum track angle.";
     HoleSize = "HoleSize", Manufacturing, false, Some(42), "Hole size limits.";
     LayerPairs = "LayerPairs", Manufacturing, false, Some(48), "Enforce drill layer pairs.";
     HoleToHoleClearance = "HoleToHoleClearance", Manufacturing, true, Some(52), "Hole to hole clearance.";
@@ -134,10 +134,10 @@ kinds! {
     BoardOutlineClearance = "BoardOutlineClearance", Manufacturing, false, Some(63), "Board outline clearance.";
     // High speed
     ParallelSegment = "ParallelSegment", HighSpeed, true, None, "Parallel segment limits.";
-    Length = "Length", HighSpeed, false, None, "Net length limits.";
+    Length = "Length", HighSpeed, false, Some(3), "Net length limits.";
     MatchedLengths = "MatchedLengths", HighSpeed, false, Some(4), "Matched net lengths.";
     DaisyChainStubLength = "DaisyChainStubLength", HighSpeed, false, None, "Daisy chain stub length.";
-    ViasUnderSmd = "ViasUnderSMD", HighSpeed, false, None, "Vias under SMD pads.";
+    ViasUnderSmd = "ViasUnderSMD", HighSpeed, false, Some(17), "Vias under SMD pads.";
     MaximumViaCount = "MaximumViaCount", HighSpeed, false, None, "Maximum via count.";
     MaxViaStubLength = "MaxViaStubLength", HighSpeed, false, None, "Maximum via stub length (back drilling).";
     ReturnPath = "ReturnPath", HighSpeed, false, None, "Return path reference plane.";

@@ -536,7 +536,7 @@ impl SheetCache {
         use std::hash::{Hash, Hasher};
         let sheet = &project.sheets[index];
         let (auto, over_on) = (SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed), NET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed));
-        let over = if over_on { NET_COLOR_MAP.lock().unwrap().clone() } else { Default::default() };
+        let over = if over_on { NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Default::default() };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (key, auto, over_on, &over, built.is_some()).hash(&mut h);
         let key = h.finish();
@@ -1430,8 +1430,9 @@ fn text_corners(t: &pcb::Text) -> [Point; 4] {
     let len = wide * if t.mirror { -1.0 } else { 1.0 };
     let (s, c) = t.angle.to_radians().sin_cos();
     let along = coppercraft_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
-    let up = coppercraft_model::geom::pt((-(t.height as f64) * s).round() as i64, (t.height as f64 * c).round() as i64);
-    [t.at, t.at + along, t.at + up, t.at + along + up]
+    let above = |h: i64| coppercraft_model::geom::pt((-(h as f64) * s).round() as i64, (h as f64 * c).round() as i64);
+    let (up, low) = (above(t.height), above(if t.font.is_stroke() { -coppercraft_model::stroke_font::depth(&t.text, t.height) } else { 0 }));
+    [t.at + low, t.at + along + low, t.at + up, t.at + along + up]
 }
 
 type Prim = (pcb::Layer, pcb::Kind, Option<pcb::NetId>);
@@ -2237,23 +2238,44 @@ use coppercraft_model::geom::pt;
 pub const VARIANT: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x20);
 pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0xB4, 0xFF);
 
-/// The outline `line` of `sel`, an object of board `index` or one inside a part of it: around its
-/// shape, filled as strong as `fill`, else around its box.
-pub fn board_selected(p: &egui::Painter, xf: &Xf, index: usize, project: &coppercraft_model::Project, sel: &Sel, line: Stroke, fill: u8) {
+/// The outline `line` of each of `sels`, objects of board `index` or ones inside a part of it:
+/// around its shape, filled as strong as `fill`, else around its box. The board is gone through once
+/// however many there are.
+pub fn board_selected<'a>(p: &egui::Painter, xf: &Xf, index: usize, project: &coppercraft_model::Project, sels: impl IntoIterator<Item = &'a Sel>, line: Stroke, fill: u8) {
     let Some(b) = project.boards.get(index) else { return };
+    let sels: Vec<&Sel> = sels.into_iter().filter(|s| matches!(s, Sel::Board { board, .. } | Sel::Part { board, .. } if *board == index)).collect();
+    if sels.is_empty() {
+        return;
+    }
+    let ids: std::collections::HashSet<u64> = sels.iter().filter_map(|s| if let Sel::Board { id, .. } | Sel::Part { id, .. } = s { Some(*id) } else { None }).collect();
+    let items: std::collections::HashMap<u64, &pcb::Item> = b.items.iter().filter(|i| ids.contains(&i.id.0)).map(|i| (i.id.0, &**i)).collect();
+    let parts: std::collections::HashMap<u64, &pcb::Component> = b.components.iter().filter(|c| ids.contains(&c.id.0)).map(|c| (c.id.0, &**c)).collect();
     let min_r = (2.0 / xf.zoom * NM_PER_MIL) as Coord;
-    let (id, rings) = match *sel {
-        Sel::Board { board, id } if board == index => {
-            let copies = || b.arrays.iter().find(|a| a.id.0 == id).map(|a| coppercraft_model::panel::outlines(project, a));
-            let words = || coppercraft_model::panel::own_words(project, index, id).and_then(|k| kind_outline(&k, min_r));
-            (id, words().or_else(|| board_item_outline(b, id, min_r)).or_else(copies))
-        }
-        Sel::Part { board, id, item } if board == index => {
-            let Some(rings) = part_item(b, id, item).and_then(|i| kind_outline(&i.1, min_r)) else { return };
-            (id, Some(rings))
-        }
-        _ => return,
-    };
+    for sel in sels {
+        let (rings, bounds) = match *sel {
+            Sel::Board { id, .. } => match (parts.get(&id), items.get(&id)) {
+                (Some(c), _) => (Some(shape::component_rings(c, min_r)).filter(|r| !r.is_empty()), Some(footprint_box(c))),
+                (None, Some(i)) => {
+                    let words = coppercraft_model::panel::own_words(project, index, i);
+                    let kind = words.as_ref().unwrap_or(&i.kind);
+                    let rings = kind_outline(kind, min_r);
+                    let bounds = rings.is_none().then(|| kind_box(kind));
+                    (rings, bounds)
+                }
+                (None, None) => (b.arrays.iter().find(|a| a.id.0 == id).map(|a| coppercraft_model::panel::outlines(project, a)), None),
+            },
+            Sel::Part { id, item, .. } => {
+                let Some(rings) = parts.get(&id).and_then(|c| part_item_of(b, c, item)).and_then(|k| kind_outline(&k, min_r)) else { continue };
+                (Some(rings), None)
+            }
+            _ => continue,
+        };
+        selected_outline(p, xf, rings, bounds, line, fill);
+    }
+}
+
+/// One selected object: along its `rings`, else round its box.
+fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, bounds: Option<coppercraft_model::geom::Rect>, line: Stroke, fill: u8) {
     if let Some(rings) = rings {
         for r in rings {
             let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
@@ -2268,24 +2290,14 @@ pub fn board_selected(p: &egui::Painter, xf: &Xf, index: usize, project: &copper
             }
             p.add(closed_line(pts, line));
         }
-    } else if let Some(r) = board_item_box(b, id).filter(|r| !r.is_empty()) {
+    } else if let Some(r) = bounds.filter(|r| !r.is_empty()) {
         let r = r.inflate((3.0 / xf.zoom * NM_PER_MIL) as Coord);
         p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 2.0, line, egui::StrokeKind::Outside);
     }
 }
 
-/// The rings a selected board object is outlined with: its own shape, in nm. A part is the outlines
-/// of its pads, silk and body turned with it; text is its turned box. `min_r` is the least
-/// half-width to draw, so thin tracks stay visible.
-pub fn board_item_outline(b: &pcb::Board, id: u64, min_r: Coord) -> Option<Vec<Vec<Point>>> {
-    if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
-        let rings = shape::component_rings(c, min_r);
-        return (!rings.is_empty()).then_some(rings);
-    }
-    kind_outline(&b.items.iter().find(|i| i.id.0 == id)?.kind, min_r)
-}
-
-/// [`board_item_outline`] for one primitive, as placed on the board.
+/// The rings a selected primitive `k`, as placed on the board, is outlined with: its own shape, in
+/// nm; text is its turned box. `min_r` is the least half-width to draw, so thin tracks stay visible.
 pub fn kind_outline(k: &pcb::Kind, min_r: Coord) -> Option<Vec<Vec<Point>>> {
     match k {
         pcb::Kind::Text(t) => Some(vec![text_ring(t)]),
@@ -2416,17 +2428,27 @@ fn wire_joints(sheet: &sch::Sheet) -> std::collections::HashSet<Point> {
 /// Every pad on a board, of the items and parts `of` lets through and on a layer `on` does: centre,
 /// half its larger side, and net.
 pub fn pads(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+    pads_near(b, of, on, None)
+}
+
+/// [`pads`], or only those with their centre within a distance of a point, or within their own
+/// half size of it. The rest are passed over without being placed.
+pub fn pads_near(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) -> bool, near: Option<(Point, Coord)>) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
     let half = |pad: &pcb::Pad| pad.size.x.max(pad.size.y) / 2;
+    // `slack` is for the rounding of a point brought into a part's own frame.
+    let close = move |at: Point, q: Option<Point>, half: Coord, slack: Coord| near.zip(q).is_none_or(|((_, d), q)| q.distance(at) <= (half.max(d) + slack) as f64);
     let copper = b.stack.copper_count();
-    let free = b.items.iter().filter(|i| of(i.id)).filter_map(|i| match &i.kind {
-        pcb::Kind::Pad(pad) if on(pad.layer) => Some((pad.at, half(pad), i.net)),
+    let q = near.map(|n| n.0);
+    let free = b.items.iter().filter_map(|i| match &i.kind {
+        pcb::Kind::Pad(pad) if close(pad.at, q, half(pad), 0) && of(i.id) && on(pad.layer) => Some((pad.at, half(pad), i.net)),
         _ => None,
     });
     let placed = b.components.iter().filter(|c| of(c.id)).flat_map(|c| {
         let xf = c.placement.xf();
+        let q = q.map(|q| xf.unapply(q));
         let side = move |l: pcb::Layer| if xf.mirror { l.other_side(copper) } else { l };
         c.footprint.items.iter().filter_map(move |i| match &i.kind {
-            pcb::Kind::Pad(pad) if on(side(pad.layer)) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
+            pcb::Kind::Pad(pad) if close(pad.at, q, half(pad), 10) && on(side(pad.layer)) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
             _ => None,
         })
     });
@@ -2468,24 +2490,6 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
     })
 }
 
-/// The copper under `q` (pads, vias, tracks, arcs): `Some(net)` when there is any, with `net`
-/// None for copper on no net. What `rank` gives no number is not there, and the least comes first.
-pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord, rank: &dyn Fn(pcb::Layer) -> Option<u8>) -> Option<Option<pcb::NetId>> {
-    let tol = tol as f64;
-    primitives(b, show_special()).into_iter().rev().filter(|(_, k, _)| match k {
-        pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= *width as f64 / 2.0 + tol,
-        pcb::Kind::Arc { arc, width, .. } => arc.flatten(25_400).windows(2).any(|w| seg_dist(q, w[0], w[1]) <= *width as f64 / 2.0 + tol),
-        pcb::Kind::Via(v) => q.distance(v.at) <= v.diameter as f64 / 2.0 + tol,
-        pcb::Kind::Pad(pad) => {
-            // Into the pad's own frame, where it is an upright box.
-            let (d, r) = (q - pad.at, -pad.angle.to_radians());
-            let (x, y) = (d.x as f64 * r.cos() - d.y as f64 * r.sin(), d.x as f64 * r.sin() + d.y as f64 * r.cos());
-            x.abs() <= pad.size.x as f64 / 2.0 + tol && y.abs() <= pad.size.y as f64 / 2.0 + tol
-        }
-        _ => false,
-    }).filter_map(|x| Some((rank(x.0)?, x.2))).min_by_key(|x| x.0).map(|x| x.1)
-}
-
 /// A footprint's pads and lines on the board.
 pub fn footprint_box(c: &pcb::Component) -> coppercraft_model::geom::Rect {
     let mut r = coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at);
@@ -2524,7 +2528,8 @@ pub fn owners_box(b: &pcb::Board, ids: &std::collections::HashSet<Owner>) -> Opt
     b.items.iter().filter(|i| ids.contains(&(i.id.0, 0))).map(|i| kind_box(&i.kind)).chain(parts).reduce(|a, b| a.union(b))
 }
 
-fn kind_box(k: &pcb::Kind) -> coppercraft_model::geom::Rect {
+/// The box round `k`.
+pub fn kind_box(k: &pcb::Kind) -> coppercraft_model::geom::Rect {
     match k {
         pcb::Kind::Track { a, b, width, .. } => coppercraft_model::geom::Rect::new(*a, *b).inflate(width / 2),
         pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
@@ -2625,6 +2630,15 @@ impl BoardGhost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The outline of the part or object `id`.
+    fn board_item_outline(b: &pcb::Board, id: u64, min_r: Coord) -> Option<Vec<Vec<Point>>> {
+        if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
+            let rings = shape::component_rings(c, min_r);
+            return (!rings.is_empty()).then_some(rings);
+        }
+        kind_outline(&b.items.iter().find(|i| i.id.0 == id)?.kind, min_r)
+    }
     use coppercraft_model::geom::pt;
 
     /// Two windows drawn in turn, as the sheet and the board on two screens: each keeps its text.
@@ -3235,7 +3249,7 @@ mod tests {
     #[test]
     fn layer_tabs_follow_the_stack_and_the_mechanical_layers_in_use() {
         use pcb::Layer::*;
-        let sl = |l: pcb::Layer, name: &str| pcb::StackLayer { layer: Some(l), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |l: pcb::Layer, name: &str| pcb::StackLayer { layer: Some(l), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let mut b = pcb::Board::default();
         b.stack.layers = vec![sl(Copper(0), ""), sl(Copper(1), ""), sl(Copper(2), "GND"), sl(Copper(3), "")];
         let tabs = board_layers(&b, &[Mechanical(13), Copper(0), Mechanical(2), DrillDrawing]);
@@ -3459,9 +3473,11 @@ mod tests {
         let via = pcb::Kind::Via(pcb::Via { at: pt(0, 5_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() });
         b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: vin, kind: track }.into());
         b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: via }.into());
-        assert_eq!(copper_at(&b, pt(5_000_000, 100_000), 0, &|_| Some(0)), Some(vin));
-        assert_eq!(copper_at(&b, pt(0, 5_200_000), 0, &|_| Some(0)), Some(None));
-        assert_eq!(copper_at(&b, pt(5_000_000, 2_000_000), 0, &|_| Some(0)), None);
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, &b);
+        assert_eq!(cache.copper_at(&b, pt(5_000_000, 100_000), 0, &|_| Some(0)), Some(vin));
+        assert_eq!(cache.copper_at(&b, pt(0, 5_200_000), 0, &|_| Some(0)), Some(None));
+        assert_eq!(cache.copper_at(&b, pt(5_000_000, 2_000_000), 0, &|_| Some(0)), None);
         // Track ends and the via are places a route may start, each with its net.
         let a = anchors(&b, &|_| true, &|_| true);
         assert!(a.contains(&(pt(10_000_000, 0), 125_000, vin)) && a.contains(&(pt(0, 5_000_000), 300_000, None)));

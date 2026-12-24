@@ -57,7 +57,7 @@ pub mod altium_reload;
 mod dimension_more;
 mod fab_table;
 mod impedance;
-mod areas;
+pub(crate) mod areas;
 pub(crate) mod align;
 mod trackedit;
 mod selmore;
@@ -82,7 +82,7 @@ mod paste_special;
 mod backanno;
 pub mod eco;
 mod back_annotate;
-mod board;
+pub(crate) mod board;
 mod channels;
 mod bom_checks;
 mod check;
@@ -183,6 +183,7 @@ pub mod stackup_apply;
 mod stitch;
 mod stack_layer;
 mod board_edit;
+pub mod polygon_vertex;
 pub mod pad_array;
 mod vcs;
 
@@ -305,6 +306,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(stackup_apply::all());
     v.extend(stack_layer::all());
     v.extend(board_edit::all());
+    v.extend(polygon_vertex::all());
     v.extend(pad_array::all());
     v
 }
@@ -935,8 +937,8 @@ cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board,
         struct A { name: String }
         let a: A = params("pcb.board.add", v)?;
         let id = s.project.new_id();
-        let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None };
-        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5), ply: None };
+        let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None };
+        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5), ply: None, altium: None };
         s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() }.into());
         Ok(json!({"board": s.project.boards.len() - 1}))
     });

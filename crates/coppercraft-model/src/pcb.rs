@@ -107,6 +107,11 @@ pub struct StackLayer {
     /// Core or prepreg, for a dielectric that says which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ply: Option<Ply>,
+    /// Altium's own number for a copper layer of an imported board (1 top, 2 to 31 the signal
+    /// layers inside, 32 bottom, 39 on the planes). Its rules name layers by it, and it need not
+    /// follow the order of the stack: see [`crate::copper::rule_layers`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altium: Option<u8>,
 }
 
 /// What a dielectric is made as: a cured core, or prepreg that bonds the layers in the press.
@@ -142,6 +147,17 @@ impl LayerStack {
     /// Finished thickness: every layer, plus [`DEFAULT_MASK`] a side when none is solder mask.
     pub fn thickness(&self) -> Coord {
         self.layers.iter().map(|l| l.thickness).sum::<Coord>() + if self.has_masks() || self.layers.is_empty() { 0 } else { 2 * DEFAULT_MASK }
+    }
+
+    /// Take Altium's layer numbers over from `old`, the stack this one replaces: the outer layers
+    /// keep theirs, and so does an inner one that is still in its place.
+    pub fn keep_altium(&mut self, old: &LayerStack) {
+        let copper = |l: &&StackLayer| matches!(l.kind, StackKind::Signal | StackKind::Plane);
+        let was: Vec<Option<u8>> = old.layers.iter().filter(copper).map(|l| l.altium).collect();
+        let last = self.copper_count().saturating_sub(1);
+        for (i, l) in self.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate() {
+            l.altium = if i == last { was.last() } else { was.get(i).filter(|_| i + 1 < was.len()) }.copied().flatten();
+        }
     }
 
     pub fn copper_count(&self) -> usize {
@@ -719,6 +735,47 @@ pub struct Footprint {
 }
 
 impl Footprint {
+    /// The names of its pads. Unnamed pads are mechanical and are left out.
+    pub fn pad_names(&self) -> BTreeSet<&str> {
+        self.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some(p.name.as_str()) } else { None }).filter(|n| !n.is_empty()).collect()
+    }
+
+    /// The pin each pad is for, by pad name, where `pins` are all the pin numbers of the part. The
+    /// same name first; a pin and a pad that are left over and differ only in capitals (a5 and A5)
+    /// go together when no other pin or pad left over could be meant.
+    pub fn pins_of_pads<'a>(&'a self, pins: impl IntoIterator<Item = &'a str>) -> BTreeMap<&'a str, &'a str> {
+        let (pins, pads): (BTreeSet<&str>, _) = (pins.into_iter().collect(), self.pad_names());
+        let mut out: BTreeMap<&str, &str> = pads.intersection(&pins).map(|n| (*n, *n)).collect();
+        let mut left: BTreeMap<String, (Vec<&str>, Vec<&str>)> = BTreeMap::new();
+        for pad in pads.difference(&pins) { left.entry(pad.to_lowercase()).or_default().0.push(pad) }
+        for pin in pins.difference(&pads) { left.entry(pin.to_lowercase()).or_default().1.push(pin) }
+        out.extend(left.values().filter_map(|(pads, pins)| match (&pads[..], &pins[..]) { ([pad], [pin]) => Some((*pad, *pin)), _ => None }));
+        out
+    }
+
+    /// Whether every pin has a pad and every named pad a pin.
+    pub fn fits(&self, pins: &BTreeSet<&str>) -> bool {
+        let pads = self.pad_names();
+        pads == *pins || pads.len() == pins.len() && self.pins_of_pads(pins.iter().copied()).len() == pads.len()
+    }
+
+    /// The pins of a library part that have no pad. An unnamed pad does for a pin with no number.
+    pub fn pins_without_pad<'a>(&'a self, pins: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+        let mut missing = self.unpaired(pins).0;
+        if self.items.iter().any(|i| matches!(&i.kind, Kind::Pad(p) if p.name.is_empty())) {
+            missing.retain(|n| !n.is_empty());
+        }
+        missing
+    }
+
+    /// Pin numbers with no pad, and named pads with no pin, by [`Footprint::pins_of_pads`].
+    pub fn unpaired<'a>(&'a self, pins: impl IntoIterator<Item = &'a str>) -> (Vec<&'a str>, Vec<&'a str>) {
+        let pins: BTreeSet<&str> = pins.into_iter().collect();
+        let of = self.pins_of_pads(pins.iter().copied());
+        let paired: BTreeSet<&str> = of.values().copied().collect();
+        (pins.difference(&paired).copied().collect(), self.pad_names().into_iter().filter(|p| !of.contains_key(p)).collect())
+    }
+
     /// The body that carries the part's own model: the one with a model placement (an imported
     /// body keeps it without the model), else the first, else one added with `outline`. A body
     /// that names a file has a further model.

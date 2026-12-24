@@ -16,6 +16,7 @@ mod altium_twins;
 pub mod autosave;
 pub mod commands;
 pub mod line_up;
+pub mod reshape;
 pub mod pcb_snap;
 pub mod sch_snap;
 pub mod stackups;

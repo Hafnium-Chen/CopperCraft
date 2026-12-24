@@ -79,7 +79,7 @@ fn footprint() -> Footprint {
 }
 
 fn board() -> Board {
-    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None };
+    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let comp = |id, d: &str, at: Point, rot, bottom| pcb::Component { part: Default::default(),
         id: Id(id),
         origin: None,
@@ -174,6 +174,22 @@ fn internal_parameters_stay_out_of_the_schematic() {
     std::fs::remove_dir_all(&dir).ok();
     assert!(text.contains("\"Tolerance\""), "ordinary parameters are written");
     assert!(!text.contains("_FootprintName"), "internal ones are not");
+}
+
+#[test]
+fn hidden_directive_parameters_stay_out_of_the_schematic() {
+    let param = |name: &str, value: &str| coppercraft_model::Param { name: name.into(), value: value.into() };
+    let set = sch::ParameterSet { at: pt(mm(100.0), mm(100.0)), params: vec![param("ClassName", "Fast"), param("DifferentialPair", "True")], hidden: vec!["DifferentialPair".into()], ..Default::default() };
+    let all_hidden = sch::ParameterSet { at: pt(mm(50.0), mm(50.0)), params: vec![param("Rule", "Wide")], hidden: vec!["Rule".into()], ..Default::default() };
+    let mut p = Project::new("demo");
+    p.sheets = vec![Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![item(1, sch::Kind::ParameterSet(set)).into(), item(2, sch::Kind::ParameterSet(all_hidden)).into()], ..Default::default() }.into()];
+    let dir = temp_dir("hidden-params");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let text: String = files.schematics.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(text.contains("ClassName=Fast"), "shown parameters are written");
+    assert!(!text.contains("DifferentialPair") && !text.contains("Rule=Wide"), "hidden ones are not");
+    assert!(!text.contains("(text \"\""), "a directive with nothing to show leaves no empty text");
 }
 
 #[test]
