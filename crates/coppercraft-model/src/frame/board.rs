@@ -143,8 +143,8 @@ impl Fields {
     /// parameters.
     pub fn board_names(project: &Project) -> Vec<&str> {
         let mut out: Vec<&str> = BOARD_VALUES.iter().flat_map(|g| g.1).copied().collect();
-        // Options of the schematic checks are kept as parameters too.
-        let option = |n: &str| n.starts_with("ErcLevel.") || n == "ErcMatrix" || n == "NetIdentifierScope";
+        // Options of the schematic checks and of net names are kept as parameters too.
+        let option = |n: &str| n.starts_with("ErcLevel.") || ["ErcMatrix", "NetIdentifierScope", "AppendSheetNumberToLocalNets", "PowerPortNamesTakePriority", "NameNetsHierarchically"].contains(&n);
         for p in project.params.iter().filter(|p| p.name.starts_with(char::is_alphabetic) && !option(&p.name)) {
             if !out.iter().any(|n| super::key(n) == super::key(&p.name)) {
                 out.push(&p.name);

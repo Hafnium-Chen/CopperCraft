@@ -12,7 +12,7 @@ use crate::{child_sheet, on};
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::sch::{HarnessConnector, Kind, Side};
 use coppercraft_model::{Id, Project};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub use coppercraft_model::contact::{harness_entry_point as entry_point, harness_entry_side as entry_side};
 
@@ -52,6 +52,8 @@ pub struct Harnesses {
     /// Harness group of each connector, by (sheet, index in the sheet's items).
     pub group_of: HashMap<(usize, usize), usize>,
     pub issues: Vec<Issue>,
+    /// The (sheet, group) of each harness that a port takes off its sheet.
+    pub(crate) leaving: HashSet<(usize, usize)>,
 }
 
 struct U(Vec<usize>);
@@ -210,6 +212,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         }
     }
 
+    out.leaving = keys.iter().filter_map(|(k, n)| Some((k.strip_prefix("P/")?.split_once('/')?.0.parse().ok()?, u.find(*n)))).collect();
     // Hierarchy: a port below a sheet entry is on the same harness as the entry (keys already
     // match by name). Group the connectors.
     let mut groups: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
