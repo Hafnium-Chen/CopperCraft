@@ -122,6 +122,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         "schdoc" | "pcbdoc" => vec![path.to_path_buf()],
         _ => return Err(Error::NotAltium(file_name(path))),
     };
+    out.project.altium = Some(coppercraft_model::AltiumLink::now(path, &docs));
     // COPPERCRAFT_TIMING: how long reading and mapping each kind of document took, in total.
     let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
     let mut spent = [std::time::Duration::ZERO; 4];
