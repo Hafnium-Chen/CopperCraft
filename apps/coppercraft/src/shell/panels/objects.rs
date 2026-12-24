@@ -481,10 +481,10 @@ impl Shell {
         if expression && let Some(p) = self.pn_similar_params(false) && let Ok(v) = self.session.run("edit.find_similar", p) {
             let q = v["expression"].as_str().unwrap_or("All").to_string();
             if matches!(self.pn.similar.as_ref().map(|s| s.item), Some(Sel::Sheet { .. })) {
-                self.pn.sch_query = q;
+                self.pn.finds[super::query::SHEET].set(&q, false);
                 self.show_panel("view.panel.sch_filter");
             } else {
-                self.pn.query = q;
+                self.pn.finds[super::query::BOARD].set(&q, false);
                 self.show_panel("view.panel.pcb_filter");
             }
         }
@@ -510,13 +510,16 @@ impl Shell {
             _ => None,
         }).collect();
         if doc.0 == DocKind::Schematic {
-            self.pn.sch_mask = mask.then(|| (doc.1, here.clone()));
+            self.pn.sch_mask = None;
+            if mask {
+                self.pn.mask_sheet(doc.1, here.clone());
+            }
         }
         if zoom {
             let r = match doc {
                 (DocKind::Schematic, i) => self.session.project.sheets.get(i).and_then(|sh| sh.items.iter().filter(|x| here.contains(&x.id.0)).map(|i| view::sheet_item_box(i)).reduce(GRect::union)),
                 (DocKind::Pcb, i) => self.session.project.boards.get(i).and_then(|b| {
-                    here.iter().filter_map(|id| view::board_item_box(b, *id).or_else(|| b.components.iter().find(|c| c.id.0 == *id).map(|c| view::footprint_box(c)))).reduce(GRect::union)
+                    view::owners_box(b, &here.iter().map(|&id| (id, 0)).collect())
                 }),
             };
             if let Some(r) = r {

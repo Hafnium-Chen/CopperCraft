@@ -17,6 +17,8 @@ const PICTURE: f32 = 16.0;
 const RIGHT: f32 = 7.0;
 const CHECK: f32 = 15.0;
 const GIT: f32 = 16.0;
+/// Where a row's second column starts, from the start of its name.
+const VALUE: f32 = 60.0;
 
 /// The small drawings of the rows and the toolbar, on a 16 x 16 grid.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +37,7 @@ pub enum Glyph {
     Plus,
     Tick,
     Folds,
+    Search,
 }
 
 type Line = &'static [(f32, f32)];
@@ -71,6 +74,7 @@ impl Glyph {
             Glyph::Plus => &[&[(8., 3.5), (8., 12.5)], &[(3.5, 8.), (12.5, 8.)]],
             Glyph::Tick => &[&[(3., 8.5), (6.2, 11.5), (13., 4.5)]],
             Glyph::Folds => &[&[(4., 6.), (8., 3.), (12., 6.)], &[(4., 10.), (8., 13.), (12., 10.)]],
+            Glyph::Search => &[&[(7., 2.5), (10.2, 3.8), (11.5, 7.), (10.2, 10.2), (7., 11.5), (3.8, 10.2), (2.5, 7.), (3.8, 3.8), (7., 2.5)], &[(10.2, 10.2), (14., 14.)]],
         }
     }
 
@@ -81,7 +85,7 @@ impl Glyph {
             Glyph::Board | Glyph::Panel => t.sketch_ink,
             Glyph::Library | Glyph::Part => t.form_tab_ink,
             Glyph::Folder | Glyph::Net | Glyph::Job | Glyph::Variant => t.form_dim,
-            Glyph::Save | Glyph::Plus | Glyph::Tick | Glyph::Folds => t.form_ink,
+            Glyph::Save | Glyph::Plus | Glyph::Tick | Glyph::Folds | Glyph::Search => t.form_ink,
         }
     }
 
@@ -138,6 +142,8 @@ pub struct Row<'a> {
     pub strong: bool,
     /// Has changes that are not saved: a star after its name.
     pub dirty: bool,
+    /// A dim second column after the name, at the same place in every row this deep.
+    pub value: &'a str,
     pub note: &'a str,
     /// The note is something to fix.
     pub warn: bool,
@@ -150,7 +156,7 @@ type Marks = Option<(Rect, Rect)>;
 
 impl<'a> Row<'a> {
     pub fn new(glyph: impl Into<Option<Glyph>>, label: &'a str) -> Self {
-        Row { glyph: glyph.into(), label, depth: 0, fold: Fold::Leaf, selected: false, strong: false, dirty: false, note: "", warn: false, check: Check::default(), git: None }
+        Row { glyph: glyph.into(), label, depth: 0, fold: Fold::Leaf, selected: false, strong: false, dirty: false, value: "", note: "", warn: false, check: Check::default(), git: None }
     }
 
     /// Where rows this deep start their picture, from the left of the panel.
@@ -193,7 +199,7 @@ impl<'a> Row<'a> {
     fn said(&self) -> String {
         let mut said = self.label.to_string();
         let check = self.check.mark().map(|_| self.check.words()).unwrap_or_default();
-        for more in [self.note, if self.dirty { "not saved" } else { "" }, &check, &self.git_words()] {
+        for more in [self.value, self.note, if self.dirty { "not saved" } else { "" }, &check, &self.git_words()] {
             if !more.is_empty() {
                 said = format!("{said}, {more}");
             }
@@ -264,6 +270,10 @@ impl<'a> Row<'a> {
             name -= line_text(ui, Rect::from_min_max(pos2(from, r.top()), pos2(right, r.bottom())), Align::Max, self.note, FontId::proportional(TEXT), ink) + 8.0;
         }
         let end = left + line_text(ui, Rect::from_min_max(pos2(left, r.top()), pos2(name - star, r.bottom())), Align::Min, self.label, font, t.form_ink);
+        let from = (left + VALUE).max(end + 8.0);
+        if !self.value.is_empty() && name - from > 12.0 {
+            line_text(ui, Rect::from_min_max(pos2(from, r.top()), pos2(name, r.bottom())), Align::Min, self.value, FontId::proportional(TEXT), if self.selected { t.form_ink } else { t.form_dim });
+        }
         if self.dirty {
             line_text(ui, Rect::from_min_max(pos2(end + 3.0, r.top()), pos2(end + 12.0, r.bottom())), Align::Min, "*", FontId::proportional(TEXT), t.form_ink);
         }

@@ -473,7 +473,7 @@
 - Zoom Precision
 - Display Options
 # Sections
-- Document Structure
++ Document Structure
 + Nets and Pins
 + Components and Pins
 - Hierarchy Context
@@ -500,20 +500,20 @@
 # View
 + View Type Selector
 + Net Classes View
-- Components Class View
++ Components Class View
 - From-To Editor
 # Net Filtering
 + Nets
 - Highlight Net Class
 + Select Net
-- Mask Mode
-- Dim Level
++ Mask Mode
++ Dim Level
 # Display
-- Normal Mode
-- Dim Mode
-- Mask Mode
++ Normal Mode
++ Dim Mode
++ Mask Mode
 + Zoom On Selection
-- Clear Existing
++ Clear Existing
 # Net Details
 - Net Information
 + Pad Count
@@ -523,7 +523,7 @@
 [panel.pcb_filter]
 # Find Items Matching
 + Filter Text Box
-- Saved Filters
++ Saved Filters
 # Objects
 - Objects To Match
 - Include Net Class
@@ -531,7 +531,7 @@
 + Apply Selection
 + Select Objects
 + Zoom Objects
-- Mask Mode
++ Mask Mode
 + Clear Filter
 
 [panel.sch_filter]
@@ -543,8 +543,8 @@
 + Filter Text Box
 + Examples
 + History
-- Helper
-- Favorites
++ Helper
++ Favorites
 # Objects Passing The Filter
 + Select
 + Zoom
@@ -554,7 +554,7 @@
 # Apply
 + Apply
 + Clear Filter
-- Clear Existing
++ Clear Existing
 
 [panel.layer_stack_manager]
 # Stackup

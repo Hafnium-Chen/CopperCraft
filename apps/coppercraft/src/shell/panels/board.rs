@@ -1,85 +1,26 @@
-//! Navigator, PCB, View Configuration and Layers, Layer Stack Manager, Net Classes, and PCB Rules
+//! View Configuration and Layers, Layer Stack Manager, Net Classes, and PCB Rules
 //! and Violations.
 
 use crate::shell::dialog::{Part, Popup, Size, button, take_enter};
-use super::{Found, PcbMode};
-use crate::shell::panel_parts::{Col, chip, fold, list, section, table};
-use crate::shell::panel_rows::{Glyph, Row};
-use crate::shell::{DocKind, Shell};
+use super::Found;
+use crate::shell::panel_parts::section;
+use crate::shell::Shell;
 use crate::view;
-use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point, Rect as GRect};
 use coppercraft_model::pcb;
 use egui::{Ui, vec2};
 use serde_json::{Value, json};
 
-/// A click handled after the panel releases its borrows.
-type Act = Box<dyn FnOnce(&mut Shell)>;
-
-/// The nets of a board as they were at (edits, board).
-pub type NetsAt = ((u64, usize), std::rc::Rc<Vec<NetRow>>);
-
-/// A board net: its id, name, pad count and routed length (nm).
-pub struct NetRow {
-    pub id: pcb::NetId,
-    pub name: String,
-    pub nodes: usize,
-    pub length: f64,
-}
-
-pub fn net_rows(b: &pcb::Board) -> Vec<NetRow> {
-    let mut rows: Vec<NetRow> = b.nets.iter().enumerate().map(|(i, n)| NetRow { id: pcb::NetId(i as u32), name: n.name.clone(), nodes: 0, length: 0.0 }).collect();
-    let pads = b.components.iter().flat_map(|c| c.footprint.items.iter()).chain(b.items.iter().map(|i| &**i));
-    for i in pads {
-        if let pcb::Kind::Pad(p) = &i.kind
-            && let Some(n) = p.net.or(i.net)
-            && let Some(r) = rows.get_mut(n.0 as usize)
-        {
-            r.nodes += 1;
-        }
-    }
-    for i in &b.items {
-        let Some(r) = i.net.and_then(|n| rows.get_mut(n.0 as usize)) else { continue };
-        match &i.kind {
-            pcb::Kind::Track { a, b, .. } => r.length += a.distance(*b),
-            pcb::Kind::Arc { arc, .. } => r.length += arc.radius as f64 * arc.sweep.to_radians().abs(),
-            _ => {}
-        }
-    }
-    rows
-}
-
-/// The routing of a net and the components with a pad on it.
-fn net_objects(b: &pcb::Board, board: usize, net: pcb::NetId) -> (Vec<Sel>, GRect) {
-    let mut sel = vec![];
-    let mut r: Option<GRect> = None;
-    let mut add = |x: GRect| r = Some(r.map_or(x, |r| r.union(x)));
-    for i in b.items.iter().filter(|i| i.net == Some(net)) {
-        sel.push(Sel::Board { board, id: i.id.0 });
-        if let Some(x) = view::board_item_box(b, i.id.0) {
-            add(x);
-        }
-    }
-    for c in &b.components {
-        if c.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net))) {
-            add(view::footprint_box(c));
-        }
-    }
-    (sel, r.unwrap_or(GRect::new(Point::default(), Point::default())))
-}
-
-/// Net classes and their nets; clicking a net selects, zooms to and highlights its routing. With
-/// `edit`, classes can be renamed and deleted and nets added and removed (as engine commands in
-/// the list it fills).
-fn class_list(ui: &mut Ui, b: &pcb::Board, bi: usize, lit: Option<(usize, pcb::NetId)>, act: &mut Option<(Vec<Sel>, GRect)>, hl: &mut Option<pcb::NetId>, mut edit: Option<(&mut std::collections::HashMap<String, String>, &mut Vec<(&'static str, Value)>)>) {
+/// Net classes and their nets; clicking a net highlights it. Classes can be renamed and deleted
+/// and nets added and removed, as engine commands in `ops`.
+fn class_list(ui: &mut Ui, b: &pcb::Board, bi: usize, lit: Option<(usize, pcb::NetId)>, picked: &mut Option<pcb::NetId>, cells: &mut std::collections::HashMap<String, String>, ops: &mut Vec<(&'static str, Value)>) {
     let mut net = |ui: &mut Ui, name: &str| {
         let Some(id) = b.net(name) else {
             ui.weak(format!("{name} (not on the board)"));
             return false;
         };
         if ui.selectable_label(lit == Some((bi, id)), name).on_hover_text("Select, zoom to and highlight this net").clicked() {
-            *act = Some(net_objects(b, bi, id));
-            *hl = Some(id);
+            *picked = Some(id);
         }
         true
     };
@@ -89,41 +30,37 @@ fn class_list(ui: &mut Ui, b: &pcb::Board, bi: usize, lit: Option<(usize, pcb::N
         }
     });
     if b.classes.is_empty() {
-        ui.weak(if edit.is_some() { "No net classes yet: name one above, then add its nets. Rules use them with InNetClass('Power')." } else { "No net classes on this board" });
+        ui.weak("No net classes yet: name one above, then add its nets. Rules use them with InNetClass('Power').");
     }
     for c in &b.classes {
         egui::CollapsingHeader::new(format!("{} ({})", c.name, c.nets.len())).id_salt(("class", &c.name)).default_open(true).show(ui, |ui| {
-            if let Some((cells, ops)) = edit.as_mut() {
-                ui.horizontal(|ui| {
-                    ui.weak("Name");
-                    if let Some(t) = super::cell(ui, cells, format!("class:{}", c.name), &c.name, 110.0) {
-                        ops.push(("pcb.class.set", json!({"board": bi, "name": c.name, "rename": t})));
-                    }
-                    let mut pick = None;
-                    egui::ComboBox::from_id_salt(("class_add", &c.name)).selected_text("Add net").width(110.0).show_ui(ui, |ui| {
-                        for n in b.nets.iter().filter(|n| !c.nets.contains(&n.name)) {
-                            if ui.selectable_label(false, &n.name).clicked() {
-                                pick = Some(n.name.clone());
-                            }
+            ui.horizontal(|ui| {
+                ui.weak("Name");
+                if let Some(t) = super::cell(ui, cells, format!("class:{}", c.name), &c.name, 110.0) {
+                    ops.push(("pcb.class.set", json!({"board": bi, "name": c.name, "rename": t})));
+                }
+                let mut pick = None;
+                egui::ComboBox::from_id_salt(("class_add", &c.name)).selected_text("Add net").width(110.0).show_ui(ui, |ui| {
+                    for n in b.nets.iter().filter(|n| !c.nets.contains(&n.name)) {
+                        if ui.selectable_label(false, &n.name).clicked() {
+                            pick = Some(n.name.clone());
                         }
-                    });
-                    if let Some(n) = crate::shell::net_pick::button(ui, ("class_add", c.name.as_str())).filter(|n| !c.nets.contains(n)) {
-                        pick = Some(n);
-                    }
-                    if let Some(n) = pick {
-                        ops.push(("pcb.class.set", json!({"board": bi, "name": c.name, "add": [n]})));
-                    }
-                    if ui.small_button("Delete").on_hover_text("Delete this class; its nets stay").clicked() {
-                        ops.push(("pcb.class.delete", json!({"board": bi, "name": c.name})));
                     }
                 });
-            }
+                if let Some(n) = crate::shell::net_pick::button(ui, ("class_add", c.name.as_str())).filter(|n| !c.nets.contains(n)) {
+                    pick = Some(n);
+                }
+                if let Some(n) = pick {
+                    ops.push(("pcb.class.set", json!({"board": bi, "name": c.name, "add": [n]})));
+                }
+                if ui.small_button("Delete").on_hover_text("Delete this class; its nets stay").clicked() {
+                    ops.push(("pcb.class.delete", json!({"board": bi, "name": c.name})));
+                }
+            });
             for n in &c.nets {
                 ui.horizontal(|ui| {
                     net(ui, n);
-                    if let Some((_, ops)) = edit.as_mut()
-                        && ui.small_button("x").on_hover_text("Take this net out of the class").clicked()
-                    {
+                    if ui.small_button("x").on_hover_text("Take this net out of the class").clicked() {
                         ops.push(("pcb.class.set", json!({"board": bi, "name": c.name, "remove": [n]})));
                     }
                 });
@@ -133,130 +70,6 @@ fn class_list(ui: &mut Ui, b: &pcb::Board, bi: usize, lit: Option<(usize, pcb::N
 }
 
 impl Shell {
-    pub(super) fn pn_navigator(&mut self, ui: &mut Ui) {
-        if self.pn_board().is_none() && self.pn_sheet().is_some() {
-            return self.pn_nav_sch(ui);
-        }
-        let mut act: Option<Act> = None;
-        let nets = self.pn_board().map(|bi| self.pn_net_rows(bi)).unwrap_or_default();
-        section(ui, "Documents", Some(self.docs.len()), None);
-        list(ui, self.docs.len(), |ui, i| {
-            let d = &self.docs[i];
-            let glyph = if d.kind == DocKind::Pcb { Glyph::Board } else { Glyph::Sheet };
-            if (Row { selected: i == self.active, ..Row::new(glyph, &d.name) }).show(ui, ui.scope_id().with(("nav_doc", i)), || d.name.clone()).clicked() {
-                act = Some(Box::new(move |s: &mut Shell| s.active = i));
-            }
-        });
-        if let Some(bi) = self.pn_board()
-            && let Some(b) = self.session.project.boards.get(bi)
-        {
-            ui.add_space(4.0);
-            fold(ui, "nav_components", "Components", Some(b.components.len()), true, |_| {}, |ui| {
-                list(ui, b.components.len(), |ui, i| {
-                    let c = &b.components[i];
-                    let id = c.id.0;
-                    let selected = self.session.selection.contains(&Sel::Board { board: bi, id });
-                    if (Row { selected, note: &c.footprint.name, ..Row::new(Glyph::Part, &c.designator) }).show(ui, ui.scope_id().with(("nav_part", id)), || "Select and zoom to this part".into()).clicked() {
-                        let r = view::footprint_box(c);
-                        act = Some(Box::new(move |s: &mut Shell| s.pn_go(bi, Some((vec![Sel::Board { board: bi, id }], r)), None)));
-                    }
-                });
-            });
-            fold(ui, "nav_nets", "Nets", Some(nets.len()), true, |_| {}, |ui| {
-                list(ui, nets.len(), |ui, i| {
-                    let n = &nets[i];
-                    if (Row { note: &format!("{} nodes", n.nodes), ..Row::new(Glyph::Net, &n.name) }).show(ui, ui.scope_id().with(("nav_net", i)), || "Select and zoom to this net's routing".into()).clicked() {
-                        let found = net_objects(b, bi, n.id);
-                        act = Some(Box::new(move |s: &mut Shell| s.pn_go(bi, Some(found), None)));
-                    }
-                });
-            });
-        }
-        if let Some(f) = act {
-            f(self);
-        }
-    }
-
-    /// The board's nets with what is on them, worked out again only when the design changes.
-    fn pn_net_rows(&mut self, bi: usize) -> std::rc::Rc<Vec<NetRow>> {
-        let key = (self.session.edits, bi);
-        if let Some((k, rows)) = &self.pn.nets_cache
-            && *k == key
-        {
-            return rows.clone();
-        }
-        let rows = std::rc::Rc::new(self.session.project.boards.get(bi).map(|b| net_rows(b)).unwrap_or_default());
-        self.pn.nets_cache = Some((key, rows.clone()));
-        rows
-    }
-
-    pub(super) fn pn_pcb(&mut self, ui: &mut Ui) {
-        let Some(bi) = self.pn_board() else {
-            ui.weak("Open a PCB document");
-            return;
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            let Some(b) = self.session.project.boards.get(bi) else { return };
-            for (m, label, n) in [(PcbMode::Nets, "Nets", b.nets.len()), (PcbMode::Components, "Components", b.components.len()), (PcbMode::NetClasses, "Net Classes", b.classes.len())] {
-                if chip(ui, label, Some(n), "", self.pn.pcb_mode == m) {
-                    self.pn.pcb_mode = m;
-                }
-            }
-        });
-        ui.add(egui::TextEdit::singleline(&mut self.pn.filter).hint_text("Filter").desired_width(f32::INFINITY));
-        let nets = self.pn_net_rows(bi);
-        let Some(b) = self.session.project.boards.get(bi) else { return };
-        let filter = self.pn.filter.to_lowercase();
-        let hit = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
-        let mut act: Option<(Vec<Sel>, GRect)> = None;
-        let mut hl: Option<pcb::NetId> = None;
-        let col = |title, width, right| Col { title, width, right };
-        match self.pn.pcb_mode {
-            PcbMode::Nets => {
-                let shown: Vec<&NetRow> = nets.iter().filter(|n| hit(&n.name)).collect();
-                let cols = [col("Net", 0.0, false), col("Nodes", 44.0, true), col("Routed", 80.0, true)];
-                let picked = table(ui, "pcb_nets", &cols, shown.len(), |i| self.net_hl == Some((bi, shown[i].id)), "Select, zoom to and highlight this net", |i, c| match c {
-                    0 => shown[i].name.clone(),
-                    1 => shown[i].nodes.to_string(),
-                    _ => self.pn_len(shown[i].length as i64),
-                });
-                if let Some(i) = picked {
-                    act = Some(net_objects(b, bi, shown[i].id));
-                    hl = Some(shown[i].id);
-                }
-            }
-            PcbMode::Components => {
-                let shown: Vec<&pcb::Component> = b.components.iter().map(|c| &**c).filter(|c| hit(&c.designator) || hit(&c.footprint.name)).collect();
-                let sel = |i: usize| Sel::Board { board: bi, id: shown[i].id.0 };
-                let cols = [col("Designator", 72.0, false), col("Footprint", 0.0, false), col("Layer", 48.0, false)];
-                let picked = table(ui, "pcb_comps", &cols, shown.len(), |i| self.session.selection.contains(&sel(i)), "Select and zoom to this part", |i, c| match c {
-                    0 => shown[i].designator.clone(),
-                    1 => shown[i].footprint.name.clone(),
-                    _ => if shown[i].bottom() { "Bottom".into() } else { "Top".into() },
-                });
-                if let Some(i) = picked {
-                    act = Some((vec![sel(i)], view::footprint_box(shown[i])));
-                }
-            }
-            PcbMode::NetClasses => class_list(ui, b, bi, self.net_hl, &mut act, &mut hl, None),
-        }
-        self.pn_go(bi, act, hl);
-    }
-
-    /// Select and zoom to what a panel row picked, and highlight its net.
-    fn pn_go(&mut self, bi: usize, act: Option<(Vec<Sel>, GRect)>, hl: Option<pcb::NetId>) {
-        if let Some(n) = hl {
-            self.net_hl = Some((bi, n));
-        }
-        if let Some((sel, r)) = act {
-            self.pn_select(sel);
-            if !r.is_empty() {
-                self.pn_zoom_to(r);
-            }
-        }
-    }
-
     /// Design > Classes: the Object Class Explorer window, while it is open.
     pub(in crate::shell) fn class_window(&mut self, ctx: &egui::Context) {
         if !self.pn.classes_open {
@@ -318,7 +131,7 @@ impl Shell {
             return;
         };
         let Some(b) = self.session.project.boards.get(bi) else { return };
-        let (mut act, mut hl) = (None, None);
+        let mut picked = None;
         let mut ops: Vec<(&'static str, Value)> = vec![];
         ui.horizontal(|ui| {
             section(ui, "Net Classes", Some(b.classes.len()), None);
@@ -331,62 +144,11 @@ impl Shell {
         });
         let hl_now = self.net_hl;
         let cells = &mut self.pn.cells;
-        egui::ScrollArea::vertical().show(ui, |ui| class_list(ui, b, bi, hl_now, &mut act, &mut hl, Some((cells, &mut ops))));
+        egui::ScrollArea::vertical().show(ui, |ui| class_list(ui, b, bi, hl_now, &mut picked, cells, &mut ops));
         self.engine_each(ops);
-        self.pn_go(bi, act, hl);
-    }
-
-    /// PCB Filter: select board objects with a rule query and zoom to them.
-    pub(super) fn pn_filter(&mut self, ui: &mut Ui) {
-        let Some(bi) = self.pn_board() else {
-            ui.weak("Open a PCB document");
-            return;
-        };
-        let examples = ["IsVia", "InNet('GND')", "InNetClass('Power')", "IsComponent and OnLayer('Bottom Layer')", "IsTrack and OnLayer('Top Layer')", "IsPolygon"];
-        let act = super::query::query_box(ui, &mut self.pn.query, "Select objects with the query language design rules use for their scope.", "InNet('GND') and IsVia", &examples, |_| {}, |ui, q| {
-            // A net from the picker joins the query as InNet('..'); Apply runs it.
-            if let Some(n) = crate::shell::net_pick::button(ui, "pn_filter_net") {
-                crate::shell::net_pick::add_in_net(q, &n);
-            }
-            false
-        });
-        let apply = std::mem::take(&mut self.pn.query_go) || act == super::query::Act::Apply;
-        if act == super::query::Act::Clear {
-            self.pn.query_out = None;
-            self.pn_select(vec![]);
+        if let Some(net) = picked {
+            self.pcb_pick_net(bi, net);
         }
-        if apply {
-            self.pn.query_out = Some(self.session.run("pcb.select.query", json!({"board": bi, "query": self.pn.query})).map_err(|e| e.to_string()));
-            if let (Some(Ok(_)), Some(b)) = (&self.pn.query_out, self.session.project.boards.get(bi)) {
-                let mut r: Option<GRect> = None;
-                for s in &self.session.selection {
-                    if let Sel::Board { id, .. } = s {
-                        let x = view::board_item_box(b, *id).or_else(|| b.components.iter().find(|c| c.id.0 == *id).map(|c| view::footprint_box(c)));
-                        if let Some(x) = x {
-                            r = Some(r.map_or(x, |r| r.union(x)));
-                        }
-                    }
-                }
-                if let Some(r) = r {
-                    self.pn_zoom_to(r);
-                }
-            }
-        }
-        super::query::query_result(ui, &self.pn.query_out, |ui, v| {
-            let n = v["selected"].as_u64().unwrap_or(0);
-            let pads: Vec<&str> = v["pads"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-            ui.label(format!("{n} object{} selected", if n == 1 { "" } else { "s" }));
-            if !pads.is_empty() {
-                ui.label(format!("{} component pad{} match:", pads.len(), if pads.len() == 1 { "" } else { "s" }));
-                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for p in &pads {
-                            ui.monospace(*p);
-                        }
-                    });
-                });
-            }
-        });
     }
 
     pub(super) fn pn_run_drc(&mut self, board: usize) {
@@ -576,12 +338,13 @@ pub(in crate::shell) fn layer_looks(layers: &[crate::shell::Layer], active: usiz
 
 #[cfg(test)]
 mod tests {
+    use crate::shell::DocKind;
     use super::super::Show;
     use coppercraft_model::pcb::Layer::*;
 
     #[test]
     fn a_check_made_before_an_edit_or_in_another_project_is_not_shown_as_the_boards() {
-        use crate::shell::{DocKind, Shell};
+        use crate::shell::Shell;
         use serde_json::json;
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
@@ -670,7 +433,7 @@ mod tests {
     /// Design > Layer Stack Manager opens a document tab tied to its board, and the stack is no longer a dockable panel.
     #[test]
     fn layer_stack_manager_is_a_document_tab_not_a_panel() {
-        use crate::shell::{DocKind, Shell};
+        use crate::shell::Shell;
         let mut s = Shell::new(&egui::Context::default(), None);
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
         let before = s.docs.len();
