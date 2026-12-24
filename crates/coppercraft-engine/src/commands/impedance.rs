@@ -72,15 +72,6 @@ pub(crate) fn report(stack: &pcb::LayerStack, p: &ImpedanceProfile) -> Value {
     json!({"name": p.name, "differential": p.differential, "target": p.target, "gap": p.gap, "gap_ratio": p.gap_ratio, "solder_mask": p.solder_mask, "layers": layers})
 }
 
-/// Rules on the widths Altium solved follow our solution once the stack or profile no longer
-/// gives those widths; `out` says which.
-pub(super) fn follow_changed(b: &mut pcb::Board, before: &[imp::Sizes], out: &mut Value) {
-    let rules = imp::follow_changed(b, before);
-    if !rules.is_empty() {
-        out["warnings"] = json!([format!("the impedance widths changed, so {} no longer {} the widths Altium worked out: run pcb.drc to find tracks to widen or narrow", rules.join(", "), if rules.len() == 1 { "uses" } else { "use" })]);
-    }
-}
-
 cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's impedance profiles, each solved on every signal layer: the track `width` (and `gap` for a differential pair) that hits the target, the impedance `z` that width really gives, the structure (microstrip on an outer layer, stripline between two planes), the reference layers and the dielectric height and Dk used. Widths follow the stack: change a dielectric and the numbers change. `profile` picks one. Lengths are in nm.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
@@ -208,14 +199,12 @@ cmd!(PCB_IMPEDANCE_PROFILE, "pcb.impedance.profile", "Impedance Profile", "Make 
             }
             None => {}
         }
-        let mut out = report(&b.stack, &p);
+        let out = report(&b.stack, &p);
         let b = board_mut(s, a.board)?;
-        let sizes = imp::sizes(b);
         match at {
             Some(i) => b.impedance[i] = p,
             None => b.impedance.push(p),
         }
-        follow_changed(b, &sizes, &mut out);
         Ok(out)
     });
 

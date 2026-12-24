@@ -522,6 +522,9 @@ mod tests {
             s.open_reporting(&file);
             assert_eq!(autosaved.exists(), kept, "{text}");
         }
+        s.rec.reloading = Some(file.clone());
+        s.job_cancel();
+        assert!(s.rec.reloading.is_none(), "a cancelled Reload is over");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

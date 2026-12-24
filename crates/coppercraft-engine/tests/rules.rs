@@ -261,37 +261,6 @@ fn drc_reports_an_unsupported_scope_and_copper_off_the_board() {
     assert!(v.iter().all(|v| v["message"].as_str().unwrap().contains("is off the board") && v["severity"] == "error"), "{v:?}");
 }
 
-/// Widths Altium solved stand until the stack or the profile gives others, and the command that
-/// changes them says so.
-#[test]
-fn altiums_impedance_widths_go_when_the_stack_changes_them() {
-    let mut s = session();
-    s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
-    s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
-    s.run("rules.set", json!({"name": "Z", "kind": "Width", "scope1": "All", "values": {"MINLIMIT": "0.1mm", "MAXLIMIT": "0.1mm", "PREFEREDWIDTH": "0.1mm"}})).unwrap();
-    let r = s.project.boards[0].rules.iter_mut().find(|r| r.name() == "Z").unwrap();
-    for (k, v) in [("IMPEDANCEPROFILE", "50R"), ("IMPEDANCEPROFILEDRIVEN", "TRUE"), ("IMPEDANCEPROFILEID", "{BDEF7C71-D2E7-4D47-A912-49F6A8C457FD}"), ("IMPEDANCEPROFILEVALUE", "50.000000")] {
-        r.set(k, v);
-    }
-    let follows = |s: &Session| {
-        let b = &s.project.boards[0];
-        coppercraft_model::impedance::followed(b.rules.iter().find(|r| r.name() == "Z").unwrap(), &b.impedance).is_some()
-    };
-    let start = s.project.clone();
-    for (command, params, moves) in [
-        ("pcb.stackup", json!({"board": 0, "mask": "blue"}), false),
-        ("pcb.stackup.layer", json!({"board": 0, "layer": 0, "name": "Front"}), false),
-        ("pcb.stackup.layer", json!({"board": 0, "layer": 1, "thickness": "0.5mm"}), true),
-        ("pcb.stackup", json!({"board": 0, "preset": "JLC04161H-3313"}), true),
-        ("pcb.impedance.profile", json!({"board": 0, "name": "50R", "bottom_ref": "none", "layer": 0}), true),
-    ] {
-        s.project = start.clone();
-        assert!(!follows(&s));
-        let r = s.run(command, params.clone()).unwrap();
-        assert_eq!((follows(&s), r["warnings"][0].as_str().is_some_and(|w| w.contains("so Z no longer uses"))), (moves, moves), "{command} {params}: {r}");
-    }
-}
-
 #[test]
 fn a_new_gap_says_when_altiums_table_still_decides_some_pairs() {
     let mut s = session();

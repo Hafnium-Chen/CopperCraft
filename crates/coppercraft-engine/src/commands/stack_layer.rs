@@ -51,7 +51,6 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
         }
         .ok_or_else(|| Error::Refused(format!("no stack layer {which}: give a name ({}) or a row number from 0", names())))?;
         let copper = matches!(b.stack.layers[i].kind, StackKind::Signal | StackKind::Plane);
-        let sizes = coppercraft_model::impedance::sizes(b);
         let l = &mut b.stack.layers[i];
         if let Some(t) = &a.thickness {
             let t = weight(t).ok_or_else(|| Error::Refused(format!("thickness `{t}`: write it like \"0.2mm\", \"8mil\" or, on copper, \"1oz\"")))?;
@@ -93,9 +92,7 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
         if t > 3_200_000 {
             return Err(Error::Refused(format!("the board would be {:.2} mm thick; fabs build up to 3.2 mm, so make a layer thinner", to_mm(t))));
         }
-        let mut out = json!({"layer": out, "thickness_mm": to_mm(t)});
-        super::impedance::follow_changed(b, &sizes, &mut out);
-        Ok(out)
+        Ok(json!({"layer": out, "thickness_mm": to_mm(t)}))
     });
 
 #[cfg(test)]
