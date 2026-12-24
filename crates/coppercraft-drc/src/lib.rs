@@ -373,8 +373,6 @@ struct Ctx<'a> {
     /// Owners that are copper of a net tie part, with that part: inside one net tie, copper of
     /// different nets may touch.
     ties: HashMap<usize, Id>,
-    /// The nets of each net tie's pads, which it joins.
-    tie_nets: HashMap<Id, HashSet<NetId>>,
     removed: Removed<'a>,
 }
 
@@ -451,7 +449,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), tie_nets: HashMap::new(), removed: Removed::of(board) }
+        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -488,11 +486,6 @@ impl<'a> Ctx<'a> {
         self.infos.push(info);
         if let Some(c) = comp.filter(|c| c.is_net_tie()) {
             self.ties.insert(owner, c.id);
-            if let pcb::Kind::Pad(p) = &item.kind
-                && let Some(net) = p.net.or(item.net)
-            {
-                self.tie_nets.entry(c.id).or_default().insert(net);
-            }
         }
         let designator = comp.map(|c| c.designator.as_str());
         let key = match (&item.kind, designator) {
@@ -740,9 +733,40 @@ impl<'a> Ctx<'a> {
         out
     }
 
-    /// Whether `copper` is a net tie's own, on no net, and `other` is on a net that tie joins.
-    fn tie_joins(&self, copper: &Obj, other: &Obj) -> bool {
-        copper.net.is_none() && other.net.is_some_and(|n| self.ties.get(&copper.owner).and_then(|t| self.tie_nets.get(t)).is_some_and(|nets| nets.contains(&n)))
+    /// The nets that each piece of net tie copper on no net joins: those of the tie's pads that it
+    /// touches, itself or through other copper of the tie. A pad is no such piece.
+    fn tie_nets(&self) -> HashMap<usize, HashSet<NetId>> {
+        let mut parts: HashMap<(Id, usize), Vec<usize>> = HashMap::new();
+        for (i, o) in self.objs.iter().enumerate() {
+            if let Some(&tie) = self.ties.get(&o.owner) {
+                parts.entry((tie, o.layer)).or_default().push(i);
+            }
+        }
+        if parts.is_empty() {
+            return HashMap::new();
+        }
+        let (mut uf, mut at_pads) = (self.copper_islands(), vec![]);
+        for part in parts.values() {
+            for (n, &i) in part.iter().enumerate() {
+                for &j in &part[n + 1..] {
+                    let (a, b) = (&self.objs[i], &self.objs[j]);
+                    if a.is_pad && b.is_pad || distance_within(&a.geo, &b.geo, TOUCH + 1.0).is_none_or(|(d, _)| d > TOUCH) {
+                        continue;
+                    }
+                    match (a.is_pad, b.is_pad) {
+                        (true, _) => at_pads.push((j, a.net)),
+                        (_, true) => at_pads.push((i, b.net)),
+                        _ => uf.union(i, j),
+                    }
+                }
+            }
+        }
+        let mut nets: HashMap<usize, HashSet<NetId>> = HashMap::new();
+        for (i, net) in at_pads {
+            nets.entry(uf.find(i)).or_default().extend(net);
+        }
+        let bare = parts.into_values().flatten().filter(|&i| !self.objs[i].is_pad && self.objs[i].net.is_none());
+        bare.filter_map(|i| Some((i, nets.get(&uf.find(i))?.clone()))).collect()
     }
 
     /// Clearance, shorts and connectivity, from one sweep over each layer.
@@ -750,6 +774,8 @@ impl<'a> Ctx<'a> {
         let clearances = Clearances::of(self.rules);
         let margin = clearances.reach();
         let mut uf = self.copper_islands();
+        let tie_nets = self.tie_nets();
+        let tie_joins = |copper: usize, net: Option<NetId>| net.is_some_and(|n| tie_nets.get(&copper).is_some_and(|nets| nets.contains(&n)));
         // One violation per pair of items, at their closest pieces (a pour is many pieces).
         let mut seen: HashMap<(Kind, ItemRef, ItemRef), (usize, f64)> = HashMap::new();
         let mut found = vec![];
@@ -773,7 +799,7 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     // A net tie joins its nets on purpose.
-                    if !same && (self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) || self.tie_joins(oi, oj) || self.tie_joins(oj, oi)) {
+                    if !same && (self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) || tie_joins(i, oj.net) || tie_joins(j, oi.net)) {
                         continue;
                     }
                     // Nothing at `margin` or beyond can short or break a clearance.
