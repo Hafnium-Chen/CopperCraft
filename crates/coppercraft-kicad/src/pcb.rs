@@ -2,6 +2,7 @@
 
 use crate::layers::{FIXED_LAYERS, LayerMap};
 use crate::sexpr::{Node, node};
+use crate::slit::bridged;
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
 use crate::models::Written;
@@ -417,30 +418,6 @@ pub fn unwritten(b: &Board) -> Vec<String> {
         }
     }
     KINDS.iter().zip(named).filter(|(_, n)| !n.is_empty()).map(|(what, n)| format!("{}: {what}", n.join(", "))).collect()
-}
-
-/// One KiCad filled polygon from a fill piece: holes are joined to the outline by a zero-width
-/// slit (the form KiCad itself stores), through the nearest pair of vertices.
-fn bridged(poly: &coppercraft_model::geom::Polygon) -> Vec<Point> {
-    let mut ring = poly.outline.clone();
-    for hole in poly.holes.iter().filter(|h| h.len() >= 3) {
-        let mut best = (i128::MAX, 0, 0);
-        for (i, o) in ring.iter().enumerate() {
-            for (j, h) in hole.iter().enumerate() {
-                let (dx, dy) = ((o.x - h.x) as i128, (o.y - h.y) as i128);
-                if dx * dx + dy * dy < best.0 {
-                    best = (dx * dx + dy * dy, i, j);
-                }
-            }
-        }
-        let (_, i, j) = best;
-        let mut next: Vec<Point> = ring[..=i].to_vec();
-        next.extend((0..=hole.len()).map(|k| hole[(j + k) % hole.len()]));
-        next.push(ring[i]);
-        next.extend_from_slice(&ring[i + 1..]);
-        ring = next;
-    }
-    ring
 }
 
 fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, ps: &coppercraft_pour::Settings, seed: &str) -> Node {
