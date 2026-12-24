@@ -398,7 +398,8 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
             let id = |l: Layer| if pl.is_some() { cv.cx.place(l).map(|k| f64::from(cv.cx.copper[k])) } else { cv.layer(l) };
             let l = |l: Layer| id(l).ok_or_else(|| format!("layer {l:?} has no Altium layer in this file"));
             let v = if pl.is_some_and(|pl| pl.mirror) { v.flipped(|l| cv.cx.flip_via(l)) } else { v.clone() };
-            vec![net, u(p.x), u(p.y), u(v.diameter), u(v.hole), l(v.from)?, l(v.to)?]
+            let tented = |open: bool| f64::from(u8::from(!open));
+            vec![net, u(p.x), u(p.y), u(v.diameter), u(v.hole), l(v.from)?, l(v.to)?, tented(v.mask.open.top), tented(v.mask.open.bottom), v.mask.expansion.map_or(UNSET, u)]
         }
         Kind::Pad(p) => {
             let q = at(pl, p.at);
@@ -407,6 +408,7 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
             let ((ts, tz), (bs, bz)) = if pl.is_some_and(|pl| pl.mirror) { (fp_bottom, fp_top) } else { (fp_top, fp_bottom) };
             let (ms, mz) = p.mid.unwrap_or(fp_top);
             let hole = p.hole.as_ref();
+            let tented = if pl.is_some_and(|pl| pl.mirror) { p.expansion.tented.swapped() } else { p.expansion.tented };
             vec![
                 u(q.x),
                 u(q.y),
@@ -427,6 +429,8 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
                 u(mz.x),
                 u(mz.y),
                 shape_code(ms),
+                f64::from(u8::from(tented.top)),
+                f64::from(u8::from(tented.bottom)),
             ]
         }
         Kind::Text(t) => {
@@ -525,10 +529,13 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                     let to = t.to_layer_id();
                     t.set_layers(v as u8, to);
                 }
-                _ => {
+                6 => {
                     let from = t.from_layer_id();
                     t.set_layers(from, v as u8);
                 }
+                7 => t.set_tented(v != 0.0, t.tented().1),
+                8 => t.set_tented(t.tented().0, v != 0.0),
+                _ => t.set_mask_expansion((v != UNSET).then_some(iv)),
             }
         }
         "Pads6" => {
@@ -582,10 +589,12 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                 // The inner layers: the top's size and shape unless the pad has its own.
                 16 => t.set_mid_size_x(iv),
                 17 => t.set_mid_size_y(iv),
-                _ => {
+                18 => {
                     t.set_shapes(t.top_shape(), main(v), t.bottom_shape());
                     t.patch_size_shape(533, &[v as u8; 30]);
                 }
+                19 => t.set_tented(v != 0.0, t.tented().1),
+                _ => t.set_tented(t.tented().0, v != 0.0),
             }
         }
         "Texts6" => {
@@ -1374,6 +1383,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         if matches!(was.kind, Kind::Region { .. }) && it.kind == was.kind && it.net == was.net {
             continue;
         }
+        if stream == crate::mask::OPENINGS {
+            warn(report, format!("the solder mask or paste opening Altium makes over {} was changed here, which is not written back: change its Solder Mask or Paste Mask Expansion in Altium", crate::mask::opens(doc, key.1 as usize).map_or_else(String::new, |(s, k)| format!("{s} record {k}"))));
+            continue;
+        }
         if let Kind::Region { layer, polygon, kind } = &was.kind
             && stream != "Regions6"
         {
@@ -1490,7 +1503,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         let i = *i as usize;
         let owner = owner_of(doc, stream, i);
         let ok = STREAMS.contains(&stream.as_str()) && !owner.is_some_and(|c| lost.contains(&c)) && !(stream == "Texts6" && owner.is_some());
-        if ok {
+        if stream == crate::mask::OPENINGS && !owner.is_some_and(|c| lost.contains(&c)) {
+            crate::mask::close(doc, i);
+            *report.deleted.entry(stream.clone()).or_default() += 1;
+        } else if ok {
             gone.entry(stream.as_str()).or_default().push(i);
         } else if !owner.is_some_and(|c| lost.contains(&c)) {
             *stuck.entry(stream.as_str()).or_default() += 1;
@@ -1538,12 +1554,13 @@ fn owner_of(doc: &PcbDoc, stream: &str, i: usize) -> Option<u16> {
         "Fills6" => doc.fills().get(i)?.component(),
         "Texts6" => doc.texts().get(i)?.component(),
         "Regions6" => doc.regions().get(i)?.component(),
+        crate::mask::OPENINGS => crate::mask::opens(doc, i).and_then(|(s, k)| owner_of(doc, s, k)),
         _ => None,
     }
 }
 
 /// `PRIMITIVEOBJECTID` of a primitive stream in the per-primitive information streams.
-fn object_id(stream: &str) -> &'static str {
+pub(crate) fn object_id(stream: &str) -> &'static str {
     match stream {
         "Tracks6" => "Track",
         "Arcs6" => "Arc",
@@ -1718,6 +1735,10 @@ fn sync_pairs(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) 
     *doc.diff_pairs_mut() = out;
 }
 
+fn is_opening(l: Layer) -> bool {
+    matches!(l, Layer::TopSolder | Layer::BottomSolder | Layer::TopPaste | Layer::BottomPaste)
+}
+
 /// Append everything that has no Altium origin: free primitives and pours, and new components
 /// with every primitive of their footprint, each with a fresh unique id.
 /// Returns the new vias whose records could not hold their removed pads.
@@ -1727,7 +1748,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => add_pour(doc, cv, p, it.net, false, file, report),
-            Kind::Region { layer, polygon, kind: RegionKind::KeepOut } if add_region(doc, None, *layer, polygon, RegionKind::KeepOut, None, file) => *report.added.entry("Regions6".into()).or_default() += 1,
+            Kind::Region { layer, polygon, kind } if (*kind == RegionKind::KeepOut || is_opening(*layer)) && add_region(doc, None, *layer, polygon, *kind, None, file) => *report.added.entry("Regions6".into()).or_default() += 1,
             Kind::Region { .. } => regions += 1,
             _ => {
                 match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file) {
@@ -1972,7 +1993,8 @@ fn component_record(doc: &PcbDoc, c: &coppercraft_model::pcb::Component, file: &
     let has = |special: bool| c.footprint.items.iter().any(|it| matches!(&it.kind, Kind::Text(t) if text_role(t, Some(Owner { index: 0, c })).1 == Some(special)));
     let tf = |b: bool| if b { "TRUE" } else { "FALSE" };
     let pl = c.placement;
-    let source = if c.unique_id.is_empty() { String::new() } else { format!("\\{}", altium_id(&c.unique_id)) };
+    // One with a backslash already is Altium's path to the part.
+    let source = if c.unique_id.is_empty() || c.unique_id.starts_with('\\') { c.unique_id.clone() } else { format!("\\{}", altium_id(&c.unique_id)) };
     let mut kv: Vec<(&str, String)> = vec![
         ("SELECTION", "FALSE".into()),
         ("LAYER", if pl.mirror { "BOTTOM" } else { "TOP" }.into()),

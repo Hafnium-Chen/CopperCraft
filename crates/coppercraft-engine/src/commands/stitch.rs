@@ -85,7 +85,7 @@ fn add_vias(s: &mut Session, board: usize, n: pcb::NetId, v: ViaSpec, pts: Vec<c
     let b = board_mut(s, board)?;
     let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
     for (p, id) in pts.iter().zip(&ids) {
-        b.items.push(pcb::Item { id: *id, origin: None, net: Some(n), kind: pcb::Kind::Via(pcb::Via { at: *p, diameter: v.diameter, hole: v.hole, from: pcb::Layer::Copper(0), to: bottom }) }.into());
+        b.items.push(pcb::Item { id: *id, origin: None, net: Some(n), kind: pcb::Kind::Via(pcb::Via { at: *p, diameter: v.diameter, hole: v.hole, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
     }
     let mut kept = ids;
     let (dropped, pours) = settle(b, &mut kept, refill)?;

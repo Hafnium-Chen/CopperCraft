@@ -10,7 +10,7 @@ coppercraft-model = { path = "../coppercraft-model" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-gix = { version = "0.91", default-features = false, features = ["sha1", "revision", "index", "excludes"] }
+gix = { version = "0.91", default-features = false, features = ["sha1", "revision", "index", "excludes", "attributes"] }
 
 [lints]
 workspace = true
