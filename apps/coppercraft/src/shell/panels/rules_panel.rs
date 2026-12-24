@@ -334,8 +334,9 @@ impl Shell {
             });
         };
         let picked = self.pn.rules.picked;
-        // Room for the hint, or for the reason and what the list leaves out.
-        let height = (bottom - ui.cursor().top() - 2.0 * CONTROL - 14.0).max(3.0 * ROW).min((shown.len() + 1) as f32 * ROW);
+        // Room for the hint (two lines in a narrow panel) or the reason, and for what the list leaves out.
+        let under = if wide { CONTROL + 10.0 } else { 2.0 * CONTROL + 14.0 } + if checked.total() > checked.found.len() - checked.waived { CONTROL } else { 0.0 };
+        let height = (bottom - ui.cursor().top() - under).max(3.0 * ROW).min((shown.len() + 1) as f32 * ROW);
         let table = Table { id: "rule_violations", cols: &cols, rows: shown.len(), tip: "", selected: |i: usize| picked == Some(shown[i]), cell };
         let done = table.show_more(ui, height, None, More { ink: Some(&ink), row: Some(&mut row), ..Default::default() });
         if let Some((i, _)) = done.picked {
