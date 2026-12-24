@@ -108,6 +108,12 @@ fn frame(s: &mut Session, at: (i64, i64)) {
     s.run("sch.place.part", json!({"sheet": 0, "at": [at.0 * MIL, at.1 * MIL], "part": "RES-0603", "designator": "R1"})).unwrap();
 }
 
+/// R1 with pins 1 and 2 shown, and Alternate 1 drawn with `pins`.
+fn second_mode(s: &mut Session, pins: &[&str]) {
+    part(s, 0, 2000, "RES-0603", "R1");
+    edit(s, "R1", |c| c.symbol.modes = Some(sch::DisplayModes { shown: 0, others: [(1, pins.iter().map(|p| p.to_string()).collect())].into() }));
+}
+
 /// A sheet symbol with one entry, and its sheet below where the port of that name is another type.
 fn bus_below(s: &mut Session, name: &str, entry: &str, port: &str) {
     let sym = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "Sub", "file": "Sub.SchDoc", "entries": [{"name": name, "side": "left", "offset": "200mil", "io": entry}]})).unwrap();
@@ -138,6 +144,8 @@ pub(super) fn waivable() -> Vec<(&'static str, Fixture)> {
             s.run("sch.place.power_port", json!({"sheet": 0, "at": [at.x, at.y], "net": "VDD"})).unwrap();
         }),
         ("diff_pair_unconnected_pin", half_a_pair),
+        ("extra_mode_pin", |s| second_mode(s, &["1", "2", "3"])),
+        ("missing_mode_pin", |s| second_mode(s, &["1"])),
         ("bus_type_mismatch", |s| bus_below(s, "D[0..7]", "output", "input")),
         ("bus_mixed_labels", |s| {
             s.run("sch.place.bus", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["3000mil", "1000mil"]]})).unwrap();
@@ -388,4 +396,21 @@ fn a_bus_has_one_type_at_its_entry_and_its_port() {
     for (name, entry, port) in [("D[0..7]", "input", "input"), ("D[0..7]", "unspecified", "input"), ("D[0..7]", "output", "unspecified"), ("CLK", "output", "input")] {
         assert_eq!(found(name, entry, port).len(), 0, "{name} {entry} {port}");
     }
+}
+
+#[test]
+fn display_modes_are_compared_with_normal_whichever_is_shown() {
+    let found = |s: &mut Session| ["extra_mode_pin", "missing_mode_pin"].map(|k| violations(s, k).first().map(|v| v["message"].as_str().unwrap().split(" of ").nth(1).unwrap().split_once(' ').unwrap().1.to_string()));
+    let mut s = top();
+    second_mode(&mut s, &["1", "3", "4"]);
+    assert_eq!(found(&mut s), [Some("has 2 extra pins against Normal: 3, 4".to_string()), Some("has 1 missing pin against Normal: 2".to_string())]);
+    // The same two drawings with the alternate one shown.
+    edit(&mut s, "R1", |c| c.symbol.modes = Some(sch::DisplayModes { shown: 1, others: [(0, vec!["1".into()])].into() }));
+    assert_eq!(found(&mut s), [Some("has 1 extra pin against Normal: 2".to_string()), None]);
+    // The pins agree, or the part has one mode only.
+    let mut s = top();
+    second_mode(&mut s, &["2", "1"]);
+    assert_eq!(found(&mut s), [None, None]);
+    edit(&mut s, "R1", |c| c.symbol.modes = None);
+    assert_eq!(found(&mut s), [None, None]);
 }

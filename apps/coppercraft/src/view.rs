@@ -2571,7 +2571,7 @@ mod tests {
                 line(pt(50, 0), pt(100, 50)),
                 line(pt(110, 0), pt(150, 0)),
             ],
-            styles: vec![],
+            ..Default::default()
         };
         assert_eq!(symbol_stroke_joins(&symbol), vec![(pt(50, 0), 10)]);
     }

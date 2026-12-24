@@ -824,6 +824,17 @@ pub struct Symbol {
     /// when empty) are drawn in the symbol colours.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub styles: Vec<Style>,
+    /// The pins of Altium's other display modes, kept only when the modes do not agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<DisplayModes>,
+}
+
+/// The pin numbers of a symbol's display modes: 0 is Normal, 1 is Alternate 1 and so on. The pins
+/// of the mode that is shown are the symbol's own.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct DisplayModes {
+    pub shown: u32,
+    pub others: std::collections::BTreeMap<u32, Vec<String>>,
 }
 
 impl Symbol {

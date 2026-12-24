@@ -194,6 +194,7 @@ pub(super) fn run(c: &Ctx) -> Vec<ErcViolation> {
         harness::check(c, &v, &mut out);
         hierarchy::symbols(c, &v, &mut out);
         symbols::pins(&v, &mut out);
+        symbols::modes(&v, &mut out);
         grid::check(&v, &mut out);
     }
     floating::parameters(c, &mut out);

@@ -78,6 +78,8 @@ pub const KINDS: &[Check] = &[
     check("Components", "no_footprint", "Missing Component Models", "A part with no footprint", Some(Warning), 43, true),
     check("Components", "invalid_pin_mapping", "Component Implementations with invalid pin mappings", "A pin with no pad on the footprint", Some(Error), 50, true),
     check("Components", "component_duplicate_pins", "Components with duplicate pins", "A symbol with a pin number twice", Some(Warning), 35, true),
+    check("Components", "extra_mode_pin", "Extra pin found in component display mode", "Another drawing of the part has a pin its normal one lacks", Some(Warning), 54, true),
+    check("Components", "missing_mode_pin", "Missing pin found in component display mode", "Another drawing of the part lacks a pin its normal one has", Some(Warning), 55, true),
     check("Components", "pin_visibility_mismatch", "Mismatched pin visibility", "A pin hidden on one unit only", Some(Error), 40, true),
     check("Components", "hidden_pin_mismatch", "Mismatched hidden pin connections", "A hidden pin on different nets on two units", Some(Error), 39, true),
     check("Components", "sheet_symbol_duplicate_entry", "Sheet Symbol with duplicate entries", "A sheet entry repeated", Some(Error), 36, true),

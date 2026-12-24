@@ -357,10 +357,14 @@ fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
     out
 }
 
-/// The project part `b` was imported before pins kept their Connect To net, or placed from a
-/// library without it: Altium's own copy keeps it, so it is no difference.
-fn without_unread_nets(a: &Component, b: &Component) -> Component {
+/// The project part `b` was imported before pins kept their Connect To net and symbols their other
+/// display modes, or placed from a library without them: Altium's own copy keeps them, so they are
+/// no difference.
+fn without_unread(a: &Component, b: &Component) -> Component {
     let mut a = a.clone();
+    if b.symbol.modes.is_none() {
+        a.symbol.modes = None;
+    }
     for (p, q) in a.symbol.pins.iter_mut().zip(&b.symbol.pins).filter(|(_, q)| q.hidden_net.is_none()) {
         p.hidden_net.clone_from(&q.hidden_net);
     }
@@ -370,7 +374,7 @@ fn without_unread_nets(a: &Component, b: &Component) -> Component {
 /// `b` is `a` with only its placement, designator, parameter values, unique id and CopperCraft's
 /// own parameters (with the footprint list a footprint choice rewrites) changed.
 fn same_part(a: &Component, b: &Component) -> bool {
-    let mut same = without_unread_nets(a, b);
+    let mut same = without_unread(a, b);
     same.placement = b.placement;
     same.designator.clone_from(&b.designator);
     same.unique_id.clone_from(&b.unique_id);
@@ -420,7 +424,7 @@ fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: 
         put_part_type(&mut doc.objects_mut()[i], b.attrs.kind)?;
     }
     let a = &Component { attrs: coppercraft_model::sch::PartAttrs { kind: b.attrs.kind, ..a.attrs.clone() }, ..a.clone() };
-    if without_unread_nets(a, b) == *b {
+    if without_unread(a, b) == *b {
         return Ok(());
     }
     if a.attrs != b.attrs {
