@@ -496,6 +496,8 @@ impl Shell {
         self.v3_reset();
         self.windows = Default::default();
         self.param_manager = None;
+        // Its OK would write the old project's rules into this one.
+        self.rules_ed = Default::default();
         // The last project's import and export notice (its Messages rows go with the clear below).
         self.notice.clear();
         // Compare and its chooser are about the old project's documents.
@@ -542,6 +544,7 @@ impl Shell {
         if self.session.project_replacement() != previous_replacement {
             self.v3_reset();
             self.param_manager = None;
+            self.rules_ed = Default::default();
             // Compare and its chooser are about the old project's documents.
             self.cmp = Default::default();
             self.forget_variant_part();
@@ -1481,6 +1484,9 @@ mod sheet_cache_tests {
             assert_eq!(shell.session.edits, 0);
             check(&mut shell, des, net, not);
             shell.show_param_manager();
+            // OK in a Rules window left open would write the old project's rules into the new one.
+            assert!(!shell.rules_ed.open);
+            shell.open_rules_editor(0);
         }
         // The same session with another project in it, as restoring a revision does.
         let (generation, replacement) = (shell.session.project_generation(), shell.session.project_replacement());
@@ -1490,6 +1496,7 @@ mod sheet_cache_tests {
         check(&mut shell, "R1", "NETA", "C7");
         // Values typed for the old project's parts are not kept for the new one's.
         assert!(shell.param_manager.is_none());
+        assert!(!shell.rules_ed.open);
     }
 
     #[test]

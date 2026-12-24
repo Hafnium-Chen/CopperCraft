@@ -101,6 +101,7 @@ fn board() -> Board {
     Board {
         schematic_constraints: Default::default(),
         component_classes: vec![],
+        pair_classes: vec![],
         imported: 0,
         id: Id(50),
         name: "Main".into(),

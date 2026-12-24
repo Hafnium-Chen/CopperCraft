@@ -64,8 +64,8 @@ title = "Pours keep the gap your rules ask for"
 about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Pours can be shelved and brought back as often as you like."
 
 [[release.item]]
-title = "Altium keepouts come in as keepouts"
-about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Import your Altium projects again to correct boards you already have."
+title = "Altium keepouts and pair classes"
+about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Differential pair classes come in too, so the rules that name them are checked. Import your Altium projects again to correct boards you already have."
 
 [[release.item]]
 title = "Drag your way"

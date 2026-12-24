@@ -80,6 +80,9 @@ impl ObjectInfo for InPair<'_> {
     fn layer(&self) -> Option<&str> {
         self.info.layer()
     }
+    fn diff_pair_classes(&self) -> &[String] {
+        self.info.diff_pair_classes()
+    }
     fn diff_pair(&self) -> Option<&str> {
         self.pair
     }

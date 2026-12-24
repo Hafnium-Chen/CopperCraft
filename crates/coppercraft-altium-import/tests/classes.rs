@@ -3,7 +3,7 @@
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{PcbDoc, PropRecord};
 use coppercraft_model::Project;
-use coppercraft_model::pcb::ComponentClass;
+use coppercraft_model::pcb::{ComponentClass, PairClass};
 use std::path::{Path, PathBuf};
 
 fn class(name: &str, parts: &[&str]) -> ComponentClass {
@@ -164,5 +164,26 @@ fn a_new_file_gets_the_boards_component_classes() {
     let pcb = if pcb.is_absolute() { pcb } else { fresh.join(pcb) };
     let back = coppercraft_altium_import::import(&pcb).unwrap().project;
     assert_eq!(back.boards[0].component_classes, q.boards[0].component_classes);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Differential pair classes come in with their pairs' names, stay in the file as they were, and
+/// go into a new file.
+#[test]
+fn differential_pair_classes_come_in_and_go_back() {
+    let dir = scratch("pairs");
+    let (src, mut doc) = hand_made(&dir);
+    doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "All Differential Pairs"), ("KIND", "6"), ("SUPERCLASS", "TRUE")]));
+    doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "MGT"), ("KIND", "6"), ("SUPERCLASS", "FALSE"), ("M0", "RX0"), ("M1", "TX0")]));
+    doc.to_compound().write(&src).unwrap();
+    let original = std::fs::read(&src).unwrap();
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    let want = [PairClass { name: "MGT".into(), pairs: vec!["RX0".into(), "TX0".into()] }];
+    assert_eq!(p.boards[0].pair_classes, want);
+    assert!(render(&p, &src) == original, "an untouched board changed");
+    let fresh = dir.join("fresh");
+    let report = coppercraft_altium_import::writeback::export_new(&p, &fresh).unwrap();
+    let pcb = report.files.iter().find(|f| f.to_ascii_lowercase().ends_with(".pcbdoc")).unwrap();
+    assert_eq!(coppercraft_altium_import::import(&fresh.join(pcb)).unwrap().project.boards[0].pair_classes, want);
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -160,6 +160,14 @@ pub struct DiffPair {
     pub negative: String,
 }
 
+/// A differential pair class: pairs by name, for rule scopes such as
+/// `InDifferentialPairClass('USB')`. Read from an Altium board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PairClass {
+    pub name: String,
+    pub pairs: Vec<String>,
+}
+
 /// PCB constraints added by the previous schematic update. Existing PCB entries stay
 /// PCB-owned even when a schematic directive also requests them.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -598,6 +606,8 @@ pub struct Board {
     /// Pairs defined in the Differential Pairs Editor; nets named like a pair (_P/_N) count too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<DiffPair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pair_classes: Vec<PairClass>,
     #[serde(default, skip_serializing_if = "SchematicConstraints::is_empty")]
     pub schematic_constraints: SchematicConstraints,
     #[serde(default, skip_serializing_if = "Option::is_none")]

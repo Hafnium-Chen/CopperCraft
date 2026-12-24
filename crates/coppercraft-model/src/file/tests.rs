@@ -577,6 +577,19 @@ fn component_classes_are_one_stable_line_each() {
     assert_eq!(edited.replace(r#","U2"]"#, "]"), text);
 }
 
+/// Differential pair classes are a line each, and only when a board has some.
+#[test]
+fn pair_classes_are_one_stable_line_each() {
+    let mut board = pcb::Board::default();
+    assert!(!board_text(&board).unwrap().contains("pair_class"));
+    board.pair_classes = vec![pcb::PairClass { name: "USB".into(), pairs: vec!["D".into(), "SS".into()] }];
+    let text = board_text(&board).unwrap();
+    assert!(text.lines().any(|l| l == r#"{"pair_class":{"name":"USB","pairs":["D","SS"]}}"#), "{text}");
+    let back = parse_board(&text, "board.ccpcb").unwrap();
+    assert_eq!(back.pair_classes, board.pair_classes);
+    assert_eq!(board_text(&back).unwrap(), text);
+}
+
 /// A board part with nothing but its id and designator.
 fn part(id: u64, d: &str) -> crate::Shared<pcb::Component> { pcb::Component { part: Default::default(), id: Id(id), origin: None, designator: d.into(), placement: Default::default(), footprint: pcb::Footprint { name: "X".into(), description: String::new(), items: vec![], bodies: vec![] }, params: vec![], unique_id: String::new(), locked: false }.into() }
 
