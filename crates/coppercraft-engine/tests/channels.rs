@@ -1255,3 +1255,24 @@ fn a_channel_left_off_is_not_said_to_be_missing_from_the_bill() {
     assert_eq!((bom, pnp), (vec!["R2".to_string(), "R10".into()], vec!["R2".to_string(), "R10".into()]));
     assert!(warnings.contains("not on the board: R2.2, R11."), "{warnings}");
 }
+
+#[test]
+fn the_altium_project_leaves_every_channel_off_before_the_board_has_them() {
+    let mut s = left_off_then_repeated(false);
+    s.project.variants[0].not_fitted = vec![coppercraft_model::PartRef::Legacy("R1".into())];
+    s.project.boards[0].components.iter_mut().for_each(|c| c.part.clear());
+    coppercraft_connect::variants::load(&mut s.project);
+    let off = |s: &mut Session, name: &str| -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("cc-channels-{}-{name}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        s.run("export.altium", json!({"dir": dir, "new_files": true})).unwrap();
+        let prj = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "PrjPcb")).unwrap();
+        let text = std::fs::read_to_string(prj).unwrap();
+        _ = std::fs::remove_dir_all(&dir);
+        text.lines().filter(|l| l.contains("|Kind=1|")).map(|l| l.split(['=', '|']).nth(2).unwrap().to_string()).collect()
+    };
+    // The board in the export has R1 still.
+    assert_eq!(off(&mut s, "before"), ["R1", "R1.2"]);
+    update(&mut s);
+    assert_eq!(off(&mut s, "after"), ["R1.1", "R1.2"]);
+}
