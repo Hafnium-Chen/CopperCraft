@@ -70,7 +70,7 @@ pub(super) fn check(c: &Ctx, out: &mut Vec<ErcViolation>) {
             out.push(ErcViolation {
                 kind: "no_driving_source",
                 message: format!("net {}: nothing sets the level of input {}; it reaches only {}", net.name, listed(&inputs), pins.iter().filter(|(_, pi)| pi.kind != PinType::Input).map(|(r, _)| r.designator.as_str()).collect::<Vec<_>>().join(", ")),
-                fix: format!("wire {} to the output, connector or supply that drives it (sch.connect), or give it a pull-up or pull-down resistor; if the pin needs only what is there, correct its electrical type in the symbol, or mark a wire of the net with sch.place.no_erc and \"violation\": \"no_driving_source\"", net.name),
+                fix: format!("wire {} to the output, connector or supply that drives it (sch.connect), or give it a pull-up or pull-down resistor; if the pin needs only what is there, correct its electrical type in the symbol, or mark a wire of the net with sch.place.no_erc {{\"violation\": \"no_driving_source\"}}", net.name),
                 at: Some(first.at),
                 net: Some(net.name.clone()),
                 items: inputs.iter().map(|(r, pi)| item(r, pi)).collect(),

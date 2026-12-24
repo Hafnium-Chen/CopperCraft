@@ -243,7 +243,7 @@ impl Mark {
                 let (a, b) = wave(xf, r, *upright);
                 Rect::from_two_pos(a, b).expand(4.0 * k)
             }
-            Shape::Wire(points, _) => Rect::from_points(&points.iter().map(|q| xf.p(*q)).collect::<Vec<_>>()).expand(9.0 * k),
+            Shape::Wire(points, _) => Rect::from_points(&points.iter().map(|q| xf.p(*q)).collect::<Vec<_>>()).expand(12.0 * k),
         }
     }
 
@@ -271,8 +271,9 @@ impl Mark {
                 let line_of = |s: Stroke| p.line(points.iter().map(|q| xf.p(*q)).collect(), s);
                 line_of(Stroke::new(9.0 * k, colour.gamma_multiply(0.3)));
                 line_of(line);
+                // Round the junction dot, which is drawn where wires join.
                 for at in rings {
-                    p.circle_stroke(xf.p(*at), 8.0 * k, line);
+                    p.circle_stroke(xf.p(*at), 11.0 * k, line);
                 }
             }
         }

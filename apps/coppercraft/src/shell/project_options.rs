@@ -302,7 +302,7 @@ fn group_row(ui: &mut Ui, title: &str, count: usize, open: bool) -> bool {
 fn level_pick(ui: &mut Ui, rect: Rect, k: &Check, now: Option<Level>) -> Option<Option<Level>> {
     let mut picked = None;
     // Room for the square, which is painted over the text's left end.
-    let text = |l: Option<Level>| format!("      {}", level_name(l));
+    let text = |l: Option<Level>| format!("          {}", level_name(l));
     let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("erc_level", k.id)).max_rect(rect));
     let t = solidcraft_theme::Tokens::get();
     ui.visuals_mut().widgets.inactive.weak_bg_fill = t.field;
@@ -328,6 +328,8 @@ fn level_pick(ui: &mut Ui, rect: Rect, k: &Check, now: Option<Level>) -> Option<
 fn error_reporting(ui: &mut Ui, d: &mut Draft) {
     let t = solidcraft_theme::Tokens::get();
     ui.horizontal(|ui| {
+        // As high as the chips beside it.
+        ui.set_min_height(34.0);
         let hint = format!("Search {} checks", KINDS.len());
         let r = field(ui, &mut d.search, 242.0);
         take_enter(ui, &r);

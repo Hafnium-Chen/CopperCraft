@@ -74,11 +74,12 @@ fn warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
             let found = match issue {
                 NetIssue::Names => {
                     v.kind = "net_short";
-                    v.fix = "keep one name: rename the others to match (sch.set_property) or delete them; if the two are different nets, find the wire that joins them and split it. When it is meant, put sch.place.no_erc with \"violation\": \"net_short\" on a wire of the net".into();
+                    let (rename, meant) = ("keep one name: rename the others to match (sch.set_property) or delete them", "When it is meant, put sch.place.no_erc {\"violation\": \"net_short\"} on a wire of the net");
+                    v.fix = format!("{rename}; if the two are different nets, find the wire that joins them and split it. {meant}");
                     let mut found = places.names(net);
                     if let Some((at, wire)) = joining_wire(c, net, &found) {
                         v.message += &format!("; the wire at {} on {} joins them", loc(at), c.p.sheets[wire.sheet].name);
-                        v.fix = format!("if they are two nets, delete that wire or end it on one of them; if they are one, {}", v.fix);
+                        v.fix = format!("if they are two nets, delete that wire or end it on one of them; if they are one, {rename}. {meant}");
                         found.push((at, wire));
                     }
                     found

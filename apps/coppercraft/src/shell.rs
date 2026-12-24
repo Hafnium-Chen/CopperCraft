@@ -1057,7 +1057,7 @@ impl Shell {
             let si = self.docs.get(self.active).map_or(0, |d| d.index);
             view::port_xrefs(&p, &xf, &self.session.project, si);
             self.cross_draw_sheet(&p, &xf, si);
-            let pointer = resp.hover_pos().filter(|_| !over_panel && self.tool == tools::Tool::Select && !self.opts.paused);
+            let pointer = self.dev.cursor.map(|q| xf.p(q)).or_else(|| resp.hover_pos()).filter(|_| !over_panel && self.tool == tools::Tool::Select && !self.opts.paused);
             self.sheet_marks_draw(&p, &xf, si, Some(pointer));
         }
         if let Some(d) = self.docs.get(self.active) {
