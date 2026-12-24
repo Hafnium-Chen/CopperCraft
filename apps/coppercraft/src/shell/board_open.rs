@@ -41,10 +41,20 @@ fn weight(b: &pcb::Board) -> usize {
     b.items.iter().map(|i| corners(&i.kind)).sum::<usize>() + b.components.iter().flat_map(|c| &c.footprint.items).map(|i| corners(&i.kind)).sum::<usize>()
 }
 
+/// The main window's frame number: every window is drawn in its frames.
+fn frame(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)
+}
+
 impl BoardOpen {
     /// Whether a board is being opened in the background (timing and screenshot runs wait for it).
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    /// The board drawn last, by id.
+    pub(super) fn last(&self) -> Option<u64> {
+        self.drawn.map(|d| d.0)
     }
 
     /// Make `cache` the one for `key`: `Some(rebuilt)` once it is, `None` while a heavy board is
@@ -54,7 +64,7 @@ impl BoardOpen {
         let ready = self.prepare(cache, rats, ctx, key, board, shown);
         if ready.is_some() {
             self.job = None;
-            self.drawn = Some((board.id.0, ctx.cumulative_frame_nr()));
+            self.drawn = Some((board.id.0, frame(ctx)));
         }
         ready
     }
@@ -77,7 +87,7 @@ impl BoardOpen {
             });
         }
         // An edit to the board on screen is drawn in its own frame, never blanked.
-        let on_screen = self.drawn.is_some_and(|(id, frame)| id == board.id.0 && frame + 1 >= ctx.cumulative_frame_nr());
+        let on_screen = self.drawn.is_some_and(|(id, at)| id == board.id.0 && at + 1 >= frame(ctx));
         if on_screen || weight(shown) < self.heavy {
             return Some(cache.update(key, shown));
         }

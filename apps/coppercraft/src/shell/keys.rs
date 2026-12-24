@@ -286,21 +286,22 @@ impl Shell {
     /// An editor-owned Tab still goes through the keymap and egui's repeat detection. Give it
     /// the synthetic command-only modifier so egui does not treat it as widget focus navigation.
     /// Native key events always accompany `command` with the physical Ctrl or Cmd flag.
-    pub(super) fn pcb_tab_raw_input(&self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    pub(super) fn pcb_tab_events(&self, ctx: &egui::Context, events: &mut [egui::Event]) -> bool {
         let tab = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if !modifiers.any());
-        if !raw.events.iter().any(tab) || self.home.active || self.annotation.is_some()
+        if !events.iter().any(tab) || self.home.active || self.annotation.is_some()
             || ctx.egui_wants_keyboard_input() || self.prefs_capturing() || !self.keys.typed.is_empty()
             || !(self.pick_list_live() || self.pcb_tab_seed().is_some() || self.tab_is_the_drawings() || self.can_pause() || self.opts.paused)
             || !self.pick_list_live() && !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), self.context(), false),
                 Outcome::Command(command) if command == "edit.properties")
         {
-            return;
+            return false;
         }
-        for event in raw.events.iter_mut().filter(|e| tab(e)) {
+        for event in events.iter_mut().filter(|e| tab(e)) {
             if let egui::Event::Key { modifiers, .. } = event {
                 *modifiers = egui::Modifiers::COMMAND;
             }
         }
+        true
     }
 
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -954,7 +955,7 @@ mod tests {
                     }).collect(),
                     ..Default::default()
                 };
-                shell.pcb_tab_raw_input(&ctx, &mut input);
+                shell.pcb_tab_events(&ctx, &mut input.events);
                 let mut output = ctx.run_ui(input, |ui| {
                     shell.handle_keys(ui.ctx());
                     ui.text_edit_singleline(&mut panel_field);

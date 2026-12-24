@@ -245,7 +245,7 @@ impl Shell {
         let mut keys = vec![];
         ctx.input_mut(|i| i.events.retain(|e| {
             let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
-            // `pcb_tab_raw_input` marks a plain Tab that is the board's.
+            // `pcb_tab_events` marks a plain Tab that is the board's.
             let plain = !modifiers.any() || (*key == egui::Key::Tab && *modifiers == egui::Modifiers::COMMAND);
             let name = match key {
                 egui::Key::ArrowUp => "Up",

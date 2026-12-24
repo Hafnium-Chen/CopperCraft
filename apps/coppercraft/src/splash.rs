@@ -470,6 +470,7 @@ impl eframe::App for Boot {
         }
         if let Some(shell) = &mut self.shell {
             shell.dev_logic(ctx);
+            shell.background(ctx);
         } else if headless() {
             // Still loading: keep a hidden headless window's ui running so the splash finishes.
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);

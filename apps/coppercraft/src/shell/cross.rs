@@ -80,7 +80,7 @@ impl Shell {
         self.on_doc(self.active, s)
     }
 
-    fn on_doc(&self, doc: usize, s: &Sel) -> bool {
+    pub(super) fn on_doc(&self, doc: usize, s: &Sel) -> bool {
         match (self.docs.get(doc), s) {
             (Some(d), Sel::Sheet { sheet, .. }) => d.kind == DocKind::Schematic && d.index == *sheet,
             (Some(d), Sel::Board { board, .. } | Sel::Part { board, .. }) => d.kind == DocKind::Pcb && d.index == *board,

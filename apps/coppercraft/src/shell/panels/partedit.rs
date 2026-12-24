@@ -17,7 +17,7 @@ mod several;
 pub(in crate::shell) use preview3d::{footprint_source, one_part_board};
 
 use super::super::boxsel::BoxSel;
-use super::super::{Doc, DocKind, Shell, grid};
+use super::super::{DocKind, Shell, grid};
 use super::library::{footprint_extent, symbol_extent};
 use super::with_unit;
 use pick::{hit, mark, sym_text};
@@ -625,28 +625,14 @@ impl Shell {
             let off = (free.center() - rect.center()) / doc.zoom;
             doc.centre = pos2(mil(ext.centre().x) - off.x, mil(ext.centre().y) + off.y);
         }
+        doc.navigate(&resp, !wheel_over_panel);
         let panning = resp.dragged_by(egui::PointerButton::Secondary);
-        if panning {
-            doc.centre -= vec2(resp.drag_delta().x, -resp.drag_delta().y) / doc.zoom;
-        }
         super::super::pointer::show(&resp, wheel_over_panel, if panning { super::super::pointer::Action::Panning } else { super::super::pointer::Action::Idle });
-        let xf = view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom };
-        if !wheel_over_panel && let Some(hover) = resp.hover_pos() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                let before = xf.world(hover);
-                doc.zoom = (doc.zoom * (1.0 + scroll * 0.002)).clamp(0.005, 50.0);
-                let after = view::Xf { zoom: doc.zoom, ..xf }.world(hover);
-                doc.centre += vec2((before.x - after.x) as f32, (before.y - after.y) as f32) / view::NM_PER_MIL;
-            }
-        }
-        let xf = view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom };
-        let doc: &Doc = &self.docs[self.active];
-        let to_screen = |d: &Doc, w: Pos2| rect.center() + vec2(w.x - d.centre.x, d.centre.y - w.y) * d.zoom;
+        let xf = doc.xf(rect);
         let p = ui.painter_at(rect);
         let (bg, line) = if symbol { (Color32::from_rgb(0xFF, 0xFC, 0xF8), Color32::from_gray(0xE4)) } else { (Color32::from_gray(0x1C), Color32::from_gray(0x30)) };
         p.rect_filled(rect, 0.0, bg);
-        grid(&p, rect, doc, if symbol { 100.0 } else { 1000.0 / 25.4 }, line, &to_screen);
+        grid(&p, rect, doc, if symbol { 100.0 } else { 1000.0 / 25.4 }, line);
         // The origin, which becomes the part's handle when it is placed.
         let o = xf.p(Point::default());
         let oc = if symbol { Color32::from_rgb(0x80, 0x00, 0x00) } else { Color32::WHITE };

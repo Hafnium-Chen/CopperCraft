@@ -309,7 +309,9 @@ fn leave_main(ctx: &egui::Context, id: egui::Id, handle: egui::Id, rect: egui::R
 /// that. egui by itself opens it where it last was, also in an earlier session or on a larger
 /// screen, so a dialog once left in a corner kept opening there.
 fn centred<'a>(ctx: &egui::Context, id: egui::Id, window: egui::Window<'a>) -> egui::Window<'a> {
-    if ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id))) {
+    let open = ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id)));
+    popout::in_main(ctx, !open);
+    if open {
         return window;
     }
     // A window that only its title bar moves would ignore the position it is given here.

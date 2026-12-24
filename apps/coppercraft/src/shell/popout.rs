@@ -1,4 +1,5 @@
-//! Things that can leave the main window for a window of their own: dialogs (shell/dialog.rs).
+//! Things that can leave the main window for a window of their own: dialogs (shell/dialog.rs) and
+//! documents (shell/doc_windows.rs).
 //! Dragged past the edge of the main window, a thing opens in its own window where it is let go; a
 //! button does the same and puts it back. egui keeps drawing it in the main window's pass, so the
 //! code that draws it need not know. Where there can be only one window
@@ -115,6 +116,24 @@ pub fn kept(ctx: &Context, id: Id) -> Option<Out> {
     out
 }
 
+/// A dialog is drawn in the main window this pass. One `opening` there while a document's window is
+/// worked in brings the main window forward, or it could open unseen behind that one.
+pub fn in_main(ctx: &Context, opening: bool) {
+    if ctx.viewport_id() != ViewportId::ROOT {
+        return;
+    }
+    let pass = pass(ctx);
+    ctx.data_mut(|d| d.insert_temp(Id::unique("popout_in_main"), pass));
+    if opening && ctx.input(|i| i.raw.viewports.iter().any(|(id, v)| *id != ViewportId::ROOT && v.focused == Some(true))) {
+        super::doc_windows::bring_up(ctx, ViewportId::ROOT);
+    }
+}
+
+/// Whether the main window had a dialog in the last pass.
+pub fn dialog_in_main(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(Id::unique("popout_in_main"))).is_some_and(|at| at + 1 >= pass(ctx))
+}
+
 /// Move the dialog `id` out to a window of its own, or back.
 pub fn keep(ctx: &Context, id: Id, out: Option<Out>) {
     let pass = pass(ctx);
@@ -135,8 +154,9 @@ pub mod fake {
     pub struct Seen {
         pub title: String,
         pub rect: Option<Rect>,
-        /// The text it painted.
+        /// The text it painted, and how many shapes in all.
         pub text: Vec<(String, Rect)>,
+        pub shapes: usize,
     }
 
     thread_local! {
@@ -173,9 +193,15 @@ pub mod fake {
             let mut out = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
             out.textures_delta.clear();
             let rect = viewport.builder.position.map(|p| Rect::from_min_size(p, size));
-            SEEN.with_borrow_mut(|s| s.push(Seen { title: viewport.builder.title.clone().unwrap_or_default(), rect, text: text(&out.shapes) }));
+            SEEN.with_borrow_mut(|s| s.push(Seen { title: viewport.builder.title.clone().unwrap_or_default(), rect, text: text(&out.shapes), shapes: out.shapes.len() }));
         });
         ctx
+    }
+
+    /// The input of one pass of the main window, which is asked to close with `close`.
+    pub fn main(events: Vec<Event>, close: bool) -> RawInput {
+        let info = ViewportInfo { inner_rect: Some(MAIN.translate(vec2(100.0, 50.0))), events: if close { vec![ViewportEvent::Close] } else { vec![] }, ..Default::default() };
+        RawInput { viewports: [(ViewportId::ROOT, info)].into_iter().collect(), screen_rect: Some(MAIN), events, ..Default::default() }
     }
 
     /// What the next own window drawn is sent.
@@ -186,9 +212,7 @@ pub mod fake {
     /// One pass of the main window: its text, and the other windows drawn in it.
     pub fn pass(ctx: &Context, events: Vec<Event>, draw: impl FnMut(&mut egui::Ui)) -> (Vec<(String, Rect)>, Vec<Seen>) {
         SEEN.take();
-        let info = ViewportInfo { inner_rect: Some(MAIN.translate(vec2(100.0, 50.0))), ..Default::default() };
-        let input = RawInput { viewports: [(ViewportId::ROOT, info)].into_iter().collect(), screen_rect: Some(MAIN), events, ..Default::default() };
-        let mut out = ctx.run_ui(input, draw);
+        let mut out = ctx.run_ui(main(events, false), draw);
         out.textures_delta.clear();
         (text(&out.shapes), SEEN.take())
     }
@@ -341,7 +365,7 @@ mod tests {
             shell.rebuild_docs();
             shell.active = shell.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
             shell.open_rules_editor(0);
-            let mut frame = |shell: &mut Shell, events| {
+            let frame = |shell: &mut Shell, events| {
                 fake::pass(&ctx, events, |ui| {
                     shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked));
                     shell.rules_editor(ui.ctx());
