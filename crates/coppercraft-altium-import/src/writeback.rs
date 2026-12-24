@@ -1972,7 +1972,8 @@ fn component_record(doc: &PcbDoc, c: &coppercraft_model::pcb::Component, file: &
     let has = |special: bool| c.footprint.items.iter().any(|it| matches!(&it.kind, Kind::Text(t) if text_role(t, Some(Owner { index: 0, c })).1 == Some(special)));
     let tf = |b: bool| if b { "TRUE" } else { "FALSE" };
     let pl = c.placement;
-    let source = if c.unique_id.is_empty() { String::new() } else { format!("\\{}", altium_id(&c.unique_id)) };
+    // One with a backslash already is Altium's path to the part.
+    let source = if c.unique_id.is_empty() || c.unique_id.starts_with('\\') { c.unique_id.clone() } else { format!("\\{}", altium_id(&c.unique_id)) };
     let mut kv: Vec<(&str, String)> = vec![
         ("SELECTION", "FALSE".into()),
         ("LAYER", if pl.mirror { "BOTTOM" } else { "TOP" }.into()),
