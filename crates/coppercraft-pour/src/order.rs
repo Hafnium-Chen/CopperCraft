@@ -54,22 +54,27 @@ fn areas(board: &Board) -> Vec<Area<'_>> {
 }
 
 /// Pours that can never fill where they are in the order, in pour order. Looks at outlines, and at
-/// fills only to leave out a pour that has copper in a gap of the one around it. Internal planes
+/// fills only to leave out a pour that has copper in a gap of the one around it, and only at fills
+/// that are not out of date: an older one says nothing of the order as it is now. Internal planes
 /// are left out: there the smaller pour takes its area whatever the order.
 pub fn blocked(board: &Board) -> Vec<Blocked> {
     let layers = Copper::of(board);
     let all = areas(board);
     let copper = std::cell::OnceCell::new();
-    let copper = || copper.get_or_init(|| flat::flatten(board, Settings::from_board(board).tolerance.max(100))).as_slice();
+    let s = Settings::from_board(board);
+    let copper = || copper.get_or_init(|| flat::flatten(board, s.tolerance.max(100))).as_slice();
+    let old = std::cell::OnceCell::new();
+    let current = |a: &Area| !old.get_or_init(|| stale_among(board, &s, copper())).contains(&a.id);
     all.iter().enumerate().filter(|(_, a)| !matches!(layers.0[a.layer], Layer::Plane(_)) && !a.shape.is_empty()).filter_map(|(i, a)| {
         // One poured and still empty takes no copper from anyone.
-        let above: Vec<&Area> = all[..i].iter().filter(|b| b.layer == a.layer && b.bounds.meets(&a.bounds) && !(b.pour.poured != 0 && b.pour.fill.is_empty())).collect();
+        let above: Vec<&Area> = all[..i].iter().filter(|b| b.layer == a.layer && b.bounds.meets(&a.bounds) && !(b.pour.poured != 0 && b.pour.fill.is_empty() && current(b))).collect();
         // A corner none of them reaches says no at once, before any cutting.
         if !a.pour.outline.iter().all(|q| above.iter().any(|b| coppercraft_model::outline::near(&b.pour.outline, *q, 20_000))) {
             return None;
         }
         let by = covering(a, &above)?;
-        (!in_a_gap(board, a, &by, copper)).then(|| Blocked { id: a.id, by: by.iter().map(|b| b.id).collect() })
+        let gap = in_a_gap(board, a, &by, copper) && current(a) && by.iter().all(|b| current(b));
+        (!gap).then(|| Blocked { id: a.id, by: by.iter().map(|b| b.id).collect() })
     }).collect()
 }
 
@@ -133,18 +138,33 @@ pub fn place(board: &mut Board, id: Id) {
             after = Some(q.id);
         }
     }
-    let mut ids: Vec<Id> = pour_ids(board).into_iter().filter(|i| *i != id).collect();
-    let at = after.and_then(|a| ids.iter().position(|i| *i == a)).map_or(0, |i| i + 1);
+    let ids: Vec<Id> = pour_ids(board).into_iter().filter(|i| *i != id).collect();
     let was = numbers(board);
     let old = |i: Id| was.get(&i).copied().unwrap_or(0);
-    let n = match at.checked_sub(1).map(|i| old(ids[i])) {
-        Some(above) => above.saturating_add(1),
+    let n = match after {
+        Some(above) => old(above).saturating_add(1),
         None => ids.first().map_or(0, |i| old(*i).saturating_sub(1)),
     };
-    ids.insert(at, id);
+    let at = after.and_then(|a| ids.iter().position(|i| *i == a)).map_or(0, |i| i + 1);
+    insert(board, id, n, &ids[at..]);
+}
+
+/// Put the new pour `id` at `n` in the order: before the pour that has that number, which moves
+/// down with those after it as far as they are in the way.
+pub fn place_at(board: &mut Board, id: Id, n: u32) {
+    let was = numbers(board);
+    let below: Vec<Id> = pour_ids(board).into_iter().filter(|i| *i != id && was.get(i).is_some_and(|o| *o >= n)).collect();
+    insert(board, id, n, &below);
+}
+
+/// Give the new pour `id` the order number `n`, and those of `below`, the pours after it, that are
+/// in the way the next ones.
+fn insert(board: &mut Board, id: Id, n: u32, below: &[Id]) {
+    let was = numbers(board);
+    let old = |i: Id| was.get(&i).copied().unwrap_or(0);
     let mut new = vec![(id, n)];
     let mut last = n;
-    for i in &ids[at + 1..] {
+    for i in below {
         if old(*i) > last {
             break;
         }

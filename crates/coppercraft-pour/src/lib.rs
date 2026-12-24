@@ -10,7 +10,7 @@ mod flat;
 mod geo;
 mod order;
 mod plane;
-pub use order::{Blocked, arrange, blocked, place, set_orders, smallest_first, unblock};
+pub use order::{Blocked, arrange, blocked, place, place_at, set_orders, smallest_first, unblock};
 pub use plane::plane_relief;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
@@ -391,11 +391,15 @@ pub fn stale(board: &Board) -> Vec<Id> {
         return vec![];
     }
     let s = Settings::from_board(board);
-    let cu = flat::flatten(board, s.tolerance.max(100));
+    stale_among(board, &s, &flat::flatten(board, s.tolerance.max(100)))
+}
+
+/// [`stale`], with the board's copper `cu` flattened already.
+fn stale_among(board: &Board, s: &Settings, cu: &[Cu]) -> Vec<Id> {
     let book = Book::of(board);
     board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
         Kind::Pour(p) if p.fill.is_empty() && on_one_line(&p.outline) => None,
-        Kind::Pour(p) if stamp(&book, i, &p.fill, &s, &cu).is_some_and(|h| h != p.poured) => Some(it.id),
+        Kind::Pour(p) if stamp(&book, i, &p.fill, s, cu).is_some_and(|h| h != p.poured) => Some(it.id),
         _ => None,
     }).collect()
 }

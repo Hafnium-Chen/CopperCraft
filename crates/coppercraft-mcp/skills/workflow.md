@@ -353,7 +353,8 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours (in the app a click on "Pours out of date: N" in the status bar runs it); `shelve_selected` / `shelve_all_polygons` put pours aside
    (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back, refilled and selected.
    `pcb.pour.list {"board": 0}` gives the pours in pour order with `id`, `net`, `layer` and `state` ("poured", "out of date", "empty",
-   "shelved"); where pours overlap the earlier one takes the copper. A new pour goes first, or just below the pours it is drawn round.
+   "shelved"); where pours overlap the earlier one takes the copper. A new pour goes first, or just below the pours it is drawn round;
+   `"order": 0` in `pcb.pour.add` names its place, the lowest pouring first, and the pours from there on move down.
    `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour once, first poured first) changes who wins, and
    `pcb.pour.smallest_first {"board": 0}` puts the small pours of each layer before the big ones round them. A pour with `blocked_by` can never
    fill, because the pours of other nets listed there cover all of it: `pcb.pour.unblock {"board": 0, "id": 50}` moves it above them.

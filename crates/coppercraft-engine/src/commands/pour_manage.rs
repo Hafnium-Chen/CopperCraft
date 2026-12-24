@@ -345,6 +345,42 @@ mod tests {
         assert!(e.contains("no pour above Polygon 2 covers all of it"), "{e}");
     }
 
+    /// The fills are from the old order, where each had its own copper.
+    #[test]
+    fn a_pour_an_order_change_covers_is_blocked_before_any_repour() {
+        let mut s = bare();
+        let g = pour(&mut s, "GND", "top", [2, 1], 38, 28);
+        let v = pour(&mut s, "VCC", "top", [20, 10], 10, 10);
+        all_fill(&mut s);
+        s.run("pcb.pour.reorder", json!({"board": 0, "ids": [g, v]})).unwrap();
+        assert_eq!(list(&mut s)[1]["blocked_by"], json!([g]));
+        let r = s.run("pcb.pour.unblock", json!({"board": 0, "id": v})).unwrap();
+        assert_eq!((&r["order"], &r["moved_above"]), (&json!([v, g]), &json!([g])));
+        all_fill(&mut s);
+    }
+
+    /// Empty because it was covered, which says nothing of what it takes once it is on top.
+    #[test]
+    fn an_empty_pour_moved_to_the_top_blocks_what_it_covers() {
+        let mut s = bare();
+        let small = pour(&mut s, "VCC", "top", [20, 10], 10, 10);
+        let under = pour(&mut s, "VIN", "top", [15, 5], 20, 20);
+        let g = pour(&mut s, "GND", "top", [2, 1], 38, 28);
+        s.run("pcb.pour.reorder", json!({"board": 0, "ids": [g, under, small]})).unwrap();
+        repour(&mut s);
+        assert_eq!(area(&list(&mut s), "VIN"), 0.0);
+        s.run("pcb.pour.reorder", json!({"board": 0, "ids": [under, small, g]})).unwrap();
+        assert_eq!(list(&mut s)[1]["blocked_by"], json!([under]));
+    }
+
+    #[test]
+    fn a_new_pour_takes_the_place_its_order_names() {
+        let mut s = bare();
+        let mut add = |order: u32, x: u32| s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "top", "order": order, "points": [[format!("{x}mm"), "1mm"], [format!("{}mm", x + 4), "1mm"], [format!("{x}mm"), "9mm"]], "settings": {"remove_islands": false}})).unwrap()["id"].as_u64().unwrap();
+        let (a, b, c, d) = (add(0, 1), add(0, 10), add(1, 20), add(9, 30));
+        assert_eq!(list(&mut s).iter().map(|p| (p["id"].as_u64().unwrap(), p["order"].as_u64().unwrap())).collect::<Vec<_>>(), [(b, 0), (c, 1), (a, 2), (d, 9)]);
+    }
+
     /// It keeps a dot of copper over each via and pad of its own net, which is not pouring.
     #[test]
     fn a_covered_pour_with_vias_of_its_own_net_is_blocked_after_a_repour() {
