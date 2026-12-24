@@ -61,11 +61,11 @@ about = "Edits no longer repour the board. The status bar says how many pours ar
 
 [[release.item]]
 title = "Pours keep the gap your rules ask for"
-about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Pours can be shelved and brought back as often as you like."
+about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Imported boards with such rules ask for one repour. Pours can be shelved and brought back as often as you like."
 
 [[release.item]]
 title = "Altium keepouts and pair classes"
-about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Differential pair classes come in too, so the rules that name them are checked. Import your Altium projects again to correct boards you already have."
+about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Differential pair classes come in too, so the rules that name them are checked. Impedance rules keep the widths Altium worked out. Import your Altium projects again to correct boards you already have."
 
 [[release.item]]
 title = "Drag your way"
