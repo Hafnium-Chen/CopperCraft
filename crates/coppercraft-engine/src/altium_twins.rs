@@ -155,7 +155,7 @@ fn same_footprint(a: &pcb::Component, b: &pcb::Component) -> bool {
             i.each_net(|n| *n = None);
             (pcb_object(&i.kind), json(&i))
         };
-        let mut v: Vec<_> = c.footprint.items.iter().map(|i| one(i)).collect();
+        let mut v: Vec<_> = c.footprint.items.iter().map(one).collect();
         v.sort_by_key(|(kind, _)| *kind);
         json(&v)
     };
