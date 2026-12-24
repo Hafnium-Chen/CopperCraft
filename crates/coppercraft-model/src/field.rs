@@ -29,6 +29,9 @@ pub(crate) struct Section {
     pub gap: Option<f64>,
 }
 
+/// What each cross-section came to, by its numbers: the impedance and the effective Dk.
+type Known = HashMap<[u64; 9], (f64, f64)>;
+
 /// How finely it is cut: pieces over half a track's width, and over its thickness.
 #[derive(Clone, Copy)]
 struct Mesh(usize, usize);
@@ -212,7 +215,7 @@ impl Section {
     /// [`Self::solved`]. The window and the checks ask for the same few again and again, so they
     /// are remembered.
     fn line(&self) -> (f64, f64) {
-        static KNOWN: LazyLock<Mutex<HashMap<[u64; 9], (f64, f64)>>> = LazyLock::new(Mutex::default);
+        static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
         let (t, m) = (self.top.unwrap_or_default(), self.mask.unwrap_or_default());
         let key = [self.w, self.t, self.h, self.er, t.0, t.1, m.0, m.1, self.gap.unwrap_or(-1.0)].map(f64::to_bits);
         let known = || KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
