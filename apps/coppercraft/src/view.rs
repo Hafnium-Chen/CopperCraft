@@ -338,10 +338,10 @@ type GalleyKey = (String, u32, u32, Color32);
 thread_local! {
     /// Keep bucketed glyph layouts and at most one precise size per cached label.
     static GALLEYS: std::cell::RefCell<std::collections::HashMap<GalleyKey, CachedGalley>> = Default::default();
-    /// A small label laid out once per pass. egui drops its own galleys whenever it rebuilds
+    /// A small label laid out once per pass, by window: each has its own layouts in egui. egui drops its own galleys whenever it rebuilds
     /// the glyph atlas (atlas full, new fonts, new text options), so a probe that comes back as a
     /// different galley means the kept ones point into a stale atlas too.
-    static PROBE: std::cell::RefCell<(u64, Option<std::sync::Arc<egui::Galley>>)> = const { std::cell::RefCell::new((u64::MAX, None)) };
+    static PROBES: std::cell::RefCell<std::collections::HashMap<egui::ViewportId, (u64, std::sync::Arc<egui::Galley>)>> = Default::default();
 }
 
 fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
@@ -350,16 +350,14 @@ fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::A
         // A galley points into egui's glyph atlas, and egui rebuilds the atlas when it fills up
         // or the fonts change: a kept galley would then draw whatever glyphs took its old spots.
         // A fresh start now and then also bounds the memory; the next frames refill what is on screen.
-        let pass = p.ctx().cumulative_pass_nr();
-        let stale = PROBE.with(|probe| {
-            let mut probe = probe.borrow_mut();
-            if probe.0 == pass {
+        let (window, pass) = (p.ctx().viewport_id(), p.ctx().cumulative_pass_nr());
+        let stale = PROBES.with_borrow_mut(|probes| {
+            if probes.get(&window).is_some_and(|probe| probe.0 == pass) {
                 return false;
             }
             let now = p.layout_no_wrap("Ag".into(), FontId::proportional(13.0), Color32::WHITE);
-            let stale = !probe.1.as_ref().is_some_and(|old| std::sync::Arc::ptr_eq(old, &now));
-            *probe = (pass, Some(now));
-            stale
+            let old = probes.insert(window, (pass, now.clone()));
+            !old.is_some_and(|(_, old)| std::sync::Arc::ptr_eq(&old, &now))
         });
         if stale || g.len() > 50_000 {
             g.clear();
@@ -2489,6 +2487,26 @@ impl BoardGhost {
 mod tests {
     use super::*;
     use coppercraft_model::geom::pt;
+
+    /// Two windows drawn in turn, as the sheet and the board on two screens: each keeps its text.
+    #[test]
+    fn text_is_laid_out_once_with_two_windows() {
+        let ctx = egui::Context::default();
+        let draw = |window: egui::ViewportId, scale: f32| {
+            let info = egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() };
+            let input = egui::RawInput { viewport_id: window, viewports: [(window, info)].into_iter().collect(), ..Default::default() };
+            let mut kept = None;
+            let mut out = ctx.run_ui(input, |ui| kept = Some(laid_out(ui.painter(), "R1", 20.0, Color32::WHITE)));
+            out.textures_delta.clear();
+            kept.unwrap()
+        };
+        for scale in [1.0, 2.0] {
+            let both = || [draw(egui::ViewportId::ROOT, 1.0), draw(egui::ViewportId::from_hash_of("board"), scale)];
+            let _ = both();
+            let (before, after) = (both(), both());
+            assert!(before.iter().zip(&after).all(|(a, b)| std::sync::Arc::ptr_eq(a, b)), "scale {scale}: laid out again");
+        }
+    }
 
     /// What the first click at `q` finds with every layer shown and none active.
     fn picked(b: &pcb::Board, q: Point, tol: Coord) -> Option<(u64, Option<u64>)> {

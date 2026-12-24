@@ -575,7 +575,7 @@ impl Shell {
             }
         }
         self.docs = docs;
-        self.active = active.unwrap_or(self.active.min(self.docs.len().saturating_sub(1)));
+        self.active = active.unwrap_or_else(|| self.after_close(self.active.min(self.docs.len().saturating_sub(1))));
     }
 
     fn kind(&self) -> DocKind {

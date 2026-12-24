@@ -116,6 +116,24 @@ pub fn kept(ctx: &Context, id: Id) -> Option<Out> {
     out
 }
 
+/// A dialog is drawn in the main window this pass. One `opening` there while a document's window is
+/// worked in brings the main window forward, or it could open unseen behind that one.
+pub fn in_main(ctx: &Context, opening: bool) {
+    if ctx.viewport_id() != ViewportId::ROOT {
+        return;
+    }
+    let pass = pass(ctx);
+    ctx.data_mut(|d| d.insert_temp(Id::unique("popout_in_main"), pass));
+    if opening && ctx.input(|i| i.raw.viewports.iter().any(|(id, v)| *id != ViewportId::ROOT && v.focused == Some(true))) {
+        super::doc_windows::bring_up(ctx, ViewportId::ROOT);
+    }
+}
+
+/// Whether the main window had a dialog in the last pass.
+pub fn dialog_in_main(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(Id::unique("popout_in_main"))).is_some_and(|at| at + 1 >= pass(ctx))
+}
+
 /// Move the dialog `id` out to a window of its own, or back.
 pub fn keep(ctx: &Context, id: Id, out: Option<Out>) {
     let pass = pass(ctx);
