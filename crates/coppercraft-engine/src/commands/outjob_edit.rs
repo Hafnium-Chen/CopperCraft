@@ -528,7 +528,7 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
                 (format!("{name}-ERC.html"), page("Electrical Rules Check Report", [&name, &board_name, &date], errors == 0, &verdict, &["No.", "Severity", "Message", "How to fix"], &rows))
             }
             _ => {
-                let check = s.run("design.check", json!({"board": board, "variant": variant.as_deref().unwrap_or("")}))?;
+                let check = s.run("design.check", json!({"board": board, "variant": variant.as_deref().unwrap_or(""), "limit": 0}))?;
                 let ready = check["ready"].as_bool().unwrap_or(false);
                 if !ready {
                     let names: Vec<&str> = check["failing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
