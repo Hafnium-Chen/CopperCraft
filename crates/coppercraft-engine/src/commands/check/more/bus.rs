@@ -14,6 +14,8 @@ pub(super) enum Bus<'a> {
     Range { prefix: &'a str, first: i64, last: i64, suffix: &'a str },
     /// An index is negative: `A[-1..3]`.
     Negative,
+    /// More nets than are listed ([`coppercraft_connect::MAX_BUS`]).
+    Wide,
     /// An end of the range is a name, as in `A[0..n]`: a bus of any width.
     Generic(&'a str),
     /// Anything else with brackets: `A[0.1]`, `A[..1]`, `A[0,1]`.
@@ -29,6 +31,7 @@ pub(super) fn bus(name: &str) -> Bus<'_> {
     }
     match (a.trim().parse::<i64>(), b.trim().parse::<i64>()) {
         (Ok(x), Ok(y)) if x < 0 || y < 0 => Bus::Negative,
+        (Ok(first), Ok(last)) if first.abs_diff(last) >= coppercraft_connect::MAX_BUS => Bus::Wide,
         (Ok(first), Ok(last)) => Bus::Range { prefix, first, last, suffix },
         _ if [a, b].iter().all(|x| !x.trim().is_empty() && x.trim().chars().all(|c| c.is_ascii_alphanumeric())) => Bus::Generic(prefix),
         _ => Bus::Syntax,
@@ -82,6 +85,7 @@ pub(super) fn check(v: &View, out: &mut Vec<ErcViolation>) {
             }
             Bus::Generic(prefix) => generic.push((prefix, name, on, spot)),
             Bus::Negative => report(out, "bus_illegal_range", spot, format!("{on} has a negative bus index"), "bus indices are zero or more: rename it so neither end of the range is negative (sch.set_property)"),
+            Bus::Wide => report(out, "bus_illegal_range", spot, format!("{on} has more than {} nets, the most a bus may have, so its nets do not join through a sheet entry", coppercraft_connect::MAX_BUS), "correct the ends of the range (sch.set_property), or split the bus"),
             Bus::Range { prefix, first, last, suffix } => ranges.push(Range { name, prefix, suffix, first, last, spot }),
         }
     }
