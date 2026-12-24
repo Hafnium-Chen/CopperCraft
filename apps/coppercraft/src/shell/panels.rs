@@ -440,11 +440,6 @@ impl Shell {
         self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index)
     }
 
-    /// A length in the current units.
-    fn pn_len(&self, c: Coord) -> String {
-        len_text(c, self.units_mm)
-    }
-
     /// A typed length: a bare number is in the current units.
     pub(super) fn pn_parse(&self, s: &str) -> Option<Coord> {
         let s = s.trim();

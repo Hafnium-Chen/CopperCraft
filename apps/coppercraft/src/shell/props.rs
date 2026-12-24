@@ -10,11 +10,13 @@ mod sheet;
 pub mod view;
 
 use super::panels::{cell_lines, eye, len_number, trust_badge, with_unit};
+use super::panel_parts::{Col, Table};
+use super::panel_rows::ROW;
 use super::prop_rows::{self as rows, Shown};
 use super::{Shell, font_pick, net_pick, panel_fields, soon};
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb::TextFont;
-use egui::{Color32, Id, RichText, Ui, vec2};
+use egui::{Color32, Id, Ui};
 use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 
@@ -434,21 +436,12 @@ pub fn coming_soon(ui: &mut Ui, kind: &str) {
     }
 }
 
-/// A table of two columns.
-pub fn table<'a>(ui: &mut Ui, id: &str, heads: &[&str], rows: impl Iterator<Item = &'a [String; 2]>) {
-    let width = (ui.available_width() - 10.0 * heads.len() as f32) / heads.len() as f32;
-    egui::Grid::new(id).num_columns(heads.len()).spacing(vec2(10.0, 6.0)).min_col_width(width.min(60.0)).show(ui, |ui| {
-        for h in heads {
-            ui.label(RichText::new(*h).size(13.0).color(dim()));
-        }
-        ui.end_row();
-        for r in rows {
-            for v in r {
-                ui.label(RichText::new(v).size(14.0));
-            }
-            ui.end_row();
-        }
-    });
+/// A table of two columns that is only read, as high as its rows.
+pub fn table(ui: &mut Ui, id: &str, heads: [&str; 2], rows: &[[String; 2]]) {
+    let [first, second] = heads;
+    let cols = [Col { title: first, width: ui.available_width() * 0.3, right: false }, Col { title: second, width: 0.0, right: false }];
+    let cell = |row: usize, col: usize| rows[row][col].clone();
+    Table { id, cols: &cols, rows: rows.len(), tip: "", selected: |_| false, cell }.show_in(ui, (rows.len() + 1) as f32 * ROW, None);
 }
 
 impl Shell {

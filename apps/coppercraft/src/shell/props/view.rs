@@ -277,7 +277,7 @@ impl Shell {
                 let more = format!("Show all {}", pads.len());
                 if !pads.is_empty() {
                     fold(ui, ("pads", "Pads"), (&pads.len().to_string(), dim()), true, None, |ui| {
-                        table(ui, "prop-pads", &["Pad", "Net"], pads.iter().take(if every { usize::MAX } else { 3 }));
+                        table(ui, "prop-pads", ["Pad", "Net"], if every { pads } else { &pads[..pads.len().min(3)] });
                         if pads.len() > 3 && rows::link(ui, if every { "Show fewer" } else { &more }) {
                             ui.data_mut(|d| d.insert_temp(all, !every));
                         }
@@ -285,7 +285,7 @@ impl Shell {
                 }
                 if !params.is_empty() {
                     fold(ui, ("params", "Parameters"), (&params.len().to_string(), dim()), false, None, |ui| {
-                        table(ui, "prop-params", &["Name", "Value"], params.iter());
+                        table(ui, "prop-params", ["Name", "Value"], params);
                         rows::note(ui, "From the schematic part. Change them there, then update the PCB.");
                     });
                 }
