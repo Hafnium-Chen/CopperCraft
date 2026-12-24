@@ -320,6 +320,14 @@ pub fn ring_area(ring: &[Point]) -> f64 {
     (0..n).map(|i| ring[i].cross(ring[(i + 1) % n]) as f64).sum::<f64>() / 2.0
 }
 
+/// Whether no ring through `points` can enclose anything: there are none, or all lie on one line.
+/// Unlike a [`ring_area`] of 0, this is not so for a figure of eight.
+pub fn on_one_line(points: &[Point]) -> bool {
+    let Some((&a, rest)) = points.split_first() else { return true };
+    let Some(&b) = rest.iter().find(|&&p| p != a) else { return true };
+    rest.iter().all(|&p| (b - a).cross(p - a) == 0)
+}
+
 /// Even-odd point in ring test; points on an edge count as inside.
 pub fn ring_contains(ring: &[Point], p: Point) -> bool {
     let n = ring.len();

@@ -5,7 +5,7 @@ use super::bus::{Bus, bus};
 use super::ports::word;
 use super::{Ctx, Spot, View, loc, report};
 use crate::commands::check::{ErcViolation, SchRef};
-use coppercraft_connect::channels::port_name;
+use coppercraft_connect::{channels::port_name, top};
 use coppercraft_model::sch::{self, PortIo};
 use std::collections::{BTreeMap, HashSet};
 
@@ -182,13 +182,16 @@ fn unlinked_ports(c: &Ctx, parents: &BTreeMap<usize, Vec<Parent>>, out: &mut Vec
 /// More than one sheet with a circuit on it that no sheet symbol refers to, in a design that has
 /// a hierarchy: only one can be the top.
 fn top_sheets(c: &Ctx, parents: &BTreeMap<usize, Vec<Parent>>, out: &mut Vec<ErcViolation>) {
-    let p = c.drawing;
-    let circuit = |s: &sch::Sheet| s.items.iter().any(|i| matches!(i.kind, sch::Kind::Component(_) | sch::Kind::Port(_) | sch::Kind::SheetSymbol(_)));
-    let tops: Vec<usize> = (0..p.sheets.len()).filter(|i| !parents.contains_key(i) && circuit(&p.sheets[*i])).collect();
+    let p = c.whole;
+    let tops = top::candidates(p);
     if parents.is_empty() || tops.len() < 2 {
         return;
     }
     let names: Vec<&str> = tops.iter().map(|&i| p.sheets[i].name.as_str()).collect();
     let items = tops.iter().filter_map(|&i| p.sheets[i].items.first().map(|it| SchRef { sheet: i, id: it.id.0, pin: None })).collect();
-    out.push(ErcViolation { kind: "multiple_top_level", message: format!("{} sheets have no sheet symbol above them: {}. Only one can be the top of the design, and the ports of the others join nothing", tops.len(), names.join(", ")), fix: "place a sheet symbol for each of the others on the sheet above it (sch.place.sheet_symbol {\"child_sheet\": ...}), or remove a sheet that is not part of the design (sch.sheet.remove)".into(), at: None, items, ..Default::default() });
+    let (what, choose) = match top::top_sheet(p) {
+        Some(t) => (format!("{} is used as the top, and what is not under it is in no netlist, BOM or board: {}", p.sheets[t].name, top::left_out_names(p).join(", ")), "; to use another sheet as the top, sch.set_top_sheet"),
+        None => ("Only one can be the top of the design, and the ports of the others join nothing".to_string(), ", or name the top to leave the others out (sch.set_top_sheet {\"sheet\": ...})"),
+    };
+    out.push(ErcViolation { kind: "multiple_top_level", message: format!("{} sheets have no sheet symbol above them: {}. {what}", tops.len(), names.join(", ")), fix: format!("place a sheet symbol for each of the others on the sheet above it (sch.place.sheet_symbol {{\"child_sheet\": ...}}), or remove a sheet that is not part of the design (sch.sheet.remove){choose}"), at: None, items, ..Default::default() });
 }

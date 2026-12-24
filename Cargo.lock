@@ -861,6 +861,7 @@ name = "coppercraft-altium"
 version = "0.1.2"
 dependencies = [
  "cfb",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

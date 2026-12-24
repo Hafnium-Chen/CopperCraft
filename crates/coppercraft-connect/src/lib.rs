@@ -13,6 +13,7 @@ pub mod erc_kinds;
 pub mod erc_options;
 pub mod harness;
 mod ties;
+pub mod top;
 pub mod variants;
 pub mod xref;
 
@@ -269,8 +270,14 @@ pub fn hierarchical(project: &Project) -> bool {
     effective_scope(project) != NetScope::Global
 }
 
-/// The project as the compiler sees it: objects wholly inside a compile mask left out.
+/// The project as the compiler sees it: objects wholly inside a compile mask left out, and the
+/// sheets that are not under the top sheet (see [`top`]).
 pub fn compiled(project: &Project) -> std::borrow::Cow<'_, Project> {
+    top::only(masked(project))
+}
+
+/// The project without what its compile masks cover.
+fn masked(project: &Project) -> std::borrow::Cow<'_, Project> {
     if !project.sheets.iter().any(|s| s.items.iter().any(|i| matches!(i.kind, Kind::CompileMask { .. }))) {
         return std::borrow::Cow::Borrowed(project);
     }

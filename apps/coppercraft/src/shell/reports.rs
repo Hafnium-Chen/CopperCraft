@@ -169,14 +169,14 @@ impl Shell {
     }
 
     /// Where a measuring point goes for a raw cursor point, and what it snapped to: an object
-    /// (Snap To Objects), else the grid and axes as the placement tools have them.
+    /// (Snap To Objects), else the grid as the placement tools have it.
     pub(super) fn measure_snap(&self, raw: Point, tol: Coord) -> (Point, Option<String>) {
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (raw, None) };
         let o = super::board_props::snap();
         let seen = |l| self.can_pick(l);
         match super::measure_snap::find(b, raw, tol, &o, &seen) {
             Some(hit) => (hit.at, Some(hit.what)),
-            None => (o.free(Some(b), raw, super::prefs::board_grid(), &seen), None),
+            None => (o.free(raw, super::prefs::board_grid()), None),
         }
     }
 
