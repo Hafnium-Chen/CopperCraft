@@ -120,10 +120,15 @@ fn bin(ui: &mut Ui, tip: &str) -> bool {
 
 /// An edged button as high as the row's other controls (32 with small text).
 pub fn button(ui: &mut Ui, text: &str, size: f32) -> Response {
+    button_in(ui, text, size, if size < 14.0 { 32.0 } else { CONTROL })
+}
+
+/// A [`button`] of a set height.
+pub fn button_in(ui: &mut Ui, text: &str, size: f32, height: f32) -> Response {
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = vec2(if size < 14.0 { 10.0 } else { 12.0 }, 0.0);
         let edge = Stroke::new(1.0, Tokens::get().control_border);
-        ui.add(egui::Button::new(RichText::new(text).size(size)).fill(Color32::TRANSPARENT).stroke(edge).corner_radius(6).min_size(vec2(0.0, if size < 14.0 { 32.0 } else { CONTROL })))
+        ui.add(egui::Button::new(RichText::new(text).size(size)).fill(Color32::TRANSPARENT).stroke(edge).corner_radius(6).min_size(vec2(0.0, height)))
     })
     .inner
 }
@@ -240,9 +245,9 @@ pub fn entry(ui: &mut Ui, size: egui::Vec2, text: &mut String, hint: &str, wrong
     ui.add_sized(size, text_box(text, hint, focused, wrong).font(font).id(id).min_size(size).desired_width(size.x - 20.0))
 }
 
-/// The text size of a control this high.
+/// The text size of a control this high. The side panels' own are the low ones.
 fn font_of(height: f32) -> f32 {
-    if height < CONTROL { 13.0 } else { 14.0 }
+    if height < 28.0 { 12.0 } else if height < CONTROL { 13.0 } else { 14.0 }
 }
 
 /// What a [`field`] shows: its value, the grey hint of an empty one, and the unit at its right.
@@ -372,26 +377,33 @@ pub fn segmented_in<T: PartialEq + Copy>(ui: &mut Ui, size: egui::Vec2, now: T, 
 /// A switch across the row. The whole row takes the click, and it returns the new state. With
 /// None it says Mixed and sits in the middle, and a click turns it on.
 pub fn toggle(ui: &mut Ui, label: &str, tip: &str, on: impl Into<Option<bool>>) -> Option<bool> {
+    toggle_in(ui, 30.0, label, tip, on)
+}
+
+/// A [`toggle`] of a set height. Its switch is two thirds of that.
+pub fn toggle_in(ui: &mut Ui, height: f32, label: &str, tip: &str, on: impl Into<Option<bool>>) -> Option<bool> {
     let t = Tokens::get();
+    let (font, high) = (if height < 28.0 { 12.0 } else { 14.0 }, height / 1.5);
+    let wide = high * 1.8;
     let state = on.into();
     let on = state == Some(true);
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     r.widget_info(|| WidgetInfo::selected(WidgetType::CheckBox, true, on, label));
     let mixed = if state.is_none() { "Mixed" } else { "" };
-    let mixed = elided(ui, mixed, 13.0, t.text_dim, 60.0);
-    write(ui, rect, rect.left(), label, 14.0, t.text, rect.width() - 46.0 - mixed.size().x);
-    ui.painter().galley(pos2(rect.right() - 46.0 - mixed.size().x, rect.center().y - mixed.size().y / 2.0), mixed, t.text_dim);
-    let track = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(36.0, 20.0));
-    ui.painter().rect_filled(track, 10.0, if on { t.accent } else { t.text_dim.gamma_multiply(0.5) });
+    let mixed = elided(ui, mixed, font - if font > 13.0 { 1.0 } else { 0.0 }, t.text_dim, 60.0);
+    write(ui, rect, rect.left(), label, font, t.text, rect.width() - wide - 10.0 - mixed.size().x);
+    ui.painter().galley(pos2(rect.right() - wide - 10.0 - mixed.size().x, rect.center().y - mixed.size().y / 2.0), mixed, t.text_dim);
+    let track = Rect::from_center_size(pos2(rect.right() - wide / 2.0, rect.center().y), vec2(wide, high));
+    ui.painter().rect_filled(track, high / 2.0, if on { t.accent } else { t.text_dim.gamma_multiply(0.5) });
     if r.has_focus() || r.hovered() {
-        ui.painter().rect_stroke(track, 10.0, Stroke::new(1.0, t.accent), StrokeKind::Outside);
+        ui.painter().rect_stroke(track, high / 2.0, Stroke::new(1.0, t.accent), StrokeKind::Outside);
     }
     let x = match state {
-        Some(true) => track.right() - 10.0,
-        Some(false) => track.left() + 10.0,
+        Some(true) => track.right() - high / 2.0,
+        Some(false) => track.left() + high / 2.0,
         None => track.center().x,
     };
-    ui.painter().circle_filled(pos2(x, track.center().y), 8.0, Color32::WHITE);
+    ui.painter().circle_filled(pos2(x, track.center().y), high * 0.4, Color32::WHITE);
     r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked().then_some(!on)
 }
 

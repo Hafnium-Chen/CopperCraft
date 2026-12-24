@@ -2,17 +2,22 @@
 //! and Violations.
 
 use crate::shell::dialog::{Part, Popup, Size, button, take_enter};
-use super::{Found, PcbMode, heading};
+use super::{Found, PcbMode};
+use crate::shell::panel_parts::{Col, chip, fold, list, section, table};
+use crate::shell::panel_rows::{Glyph, Row};
 use crate::shell::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point, Rect as GRect};
-use coppercraft_model::{pcb, sch};
-use egui::{RichText, Sense, Ui, vec2};
+use coppercraft_model::pcb;
+use egui::{Ui, vec2};
 use serde_json::{Value, json};
 
 /// A click handled after the panel releases its borrows.
 type Act = Box<dyn FnOnce(&mut Shell)>;
+
+/// The nets of a board as they were at (edits, board).
+pub type NetsAt = ((u64, usize), std::rc::Rc<Vec<NetRow>>);
 
 /// A board net: its id, name, pad count and routed length (nm).
 pub struct NetRow {
@@ -133,85 +138,56 @@ impl Shell {
             return self.pn_nav_sch(ui);
         }
         let mut act: Option<Act> = None;
-        // Nets come from the connectivity of the whole design, compiled once per edit (not per frame).
-        let sch_nets: Vec<(String, usize)> = if self.pn_sheet().is_none() { vec![] } else { self.sheet_netlist().nets.iter().map(|n| (n.name.clone(), n.pins.len())).collect() };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            heading(ui, "Documents", Some(self.docs.len()));
-            for (i, d) in self.docs.iter().enumerate() {
-                if ui.selectable_label(i == self.active, &d.name).clicked() {
-                    act = Some(Box::new(move |s: &mut Shell| s.active = i));
-                }
-            }
-            ui.separator();
-            let p = &self.session.project;
-            if let Some(bi) = self.pn_board()
-                && let Some(b) = p.boards.get(bi)
-            {
-                egui::CollapsingHeader::new(format!("Components ({})", b.components.len())).default_open(true).show(ui, |ui| {
-                    for c in &b.components {
-                        let sel = self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 });
-                        if ui.selectable_label(sel, format!("{}   {}", c.designator, c.footprint.name)).clicked() {
-                            let (id, r) = (c.id.0, view::footprint_box(c));
-                            act = Some(Box::new(move |s: &mut Shell| {
-                                s.pn_select(vec![Sel::Board { board: bi, id }]);
-                                s.pn_zoom_to(r);
-                            }));
-                        }
-                    }
-                });
-                let nets = net_rows(b);
-                egui::CollapsingHeader::new(format!("Nets ({})", nets.len())).default_open(true).show(ui, |ui| {
-                    for n in nets {
-                        if ui.selectable_label(false, format!("{}   {} nodes", n.name, n.nodes)).clicked() {
-                            let (sel, r) = net_objects(b, bi, n.id);
-                            act = Some(Box::new(move |s: &mut Shell| {
-                                s.pn_select(sel);
-                                if !r.is_empty() {
-                                    s.pn_zoom_to(r);
-                                }
-                            }));
-                        }
-                    }
-                });
-            } else if let Some(si) = self.pn_sheet()
-                && let Some(sheet) = p.sheets.get(si)
-            {
-                let parts: Vec<(&sch::Item, &sch::Component)> = sheet.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some((&**i, c)) } else { None }).collect();
-                egui::CollapsingHeader::new(format!("Components ({})", parts.len())).default_open(true).show(ui, |ui| {
-                    for (i, c) in parts {
-                        let value = coppercraft_model::param(&c.params, "Value").unwrap_or(&c.lib_ref);
-                        let sel = self.session.selection.contains(&Sel::Sheet { sheet: si, id: i.id.0 });
-                        if ui.selectable_label(sel, format!("{}   {}", c.designator, value)).clicked() {
-                            let (id, r) = (i.id.0, view::sheet_item_box(i));
-                            act = Some(Box::new(move |s: &mut Shell| {
-                                s.pn_select(vec![Sel::Sheet { sheet: si, id }]);
-                                s.pn_zoom_to(r);
-                            }));
-                        }
-                    }
-                });
-                // A click on a net selects the labels and power ports that name it on this sheet.
-                let nets = sch_nets;
-                egui::CollapsingHeader::new(format!("Nets ({})", nets.len())).default_open(true).show(ui, |ui| {
-                    for (name, pins) in nets {
-                        if ui.selectable_label(false, format!("{name}   {pins} pins")).clicked() {
-                            let hits: Vec<&sch::Item> = sheet.items.iter().filter(|i| matches!(&i.kind, sch::Kind::NetLabel(l) if l.text == name) || matches!(&i.kind, sch::Kind::PowerPort(pp) if pp.net == name)).map(|i| &**i).collect();
-                            let sel: Vec<Sel> = hits.iter().map(|i| Sel::Sheet { sheet: si, id: i.id.0 }).collect();
-                            let r = hits.iter().map(|i| view::sheet_item_box(i)).reduce(|a, b| a.union(b));
-                            act = Some(Box::new(move |s: &mut Shell| {
-                                s.pn_select(sel);
-                                if let Some(r) = r {
-                                    s.pn_zoom_to(r);
-                                }
-                            }));
-                        }
-                    }
-                });
+        let nets = self.pn_board().map(|bi| self.pn_net_rows(bi)).unwrap_or_default();
+        section(ui, "Documents", Some(self.docs.len()), None);
+        list(ui, self.docs.len(), |ui, i| {
+            let d = &self.docs[i];
+            let glyph = if d.kind == DocKind::Pcb { Glyph::Board } else { Glyph::Sheet };
+            if (Row { selected: i == self.active, ..Row::new(glyph, &d.name) }).show(ui, ui.scope_id().with(("nav_doc", i)), || d.name.clone()).clicked() {
+                act = Some(Box::new(move |s: &mut Shell| s.active = i));
             }
         });
+        if let Some(bi) = self.pn_board()
+            && let Some(b) = self.session.project.boards.get(bi)
+        {
+            ui.add_space(4.0);
+            fold(ui, "nav_components", "Components", Some(b.components.len()), true, |_| {}, |ui| {
+                list(ui, b.components.len(), |ui, i| {
+                    let c = &b.components[i];
+                    let id = c.id.0;
+                    let selected = self.session.selection.contains(&Sel::Board { board: bi, id });
+                    if (Row { selected, note: &c.footprint.name, ..Row::new(Glyph::Part, &c.designator) }).show(ui, ui.scope_id().with(("nav_part", id)), || "Select and zoom to this part".into()).clicked() {
+                        let r = view::footprint_box(c);
+                        act = Some(Box::new(move |s: &mut Shell| s.pn_go(bi, Some((vec![Sel::Board { board: bi, id }], r)), None)));
+                    }
+                });
+            });
+            fold(ui, "nav_nets", "Nets", Some(nets.len()), true, |_| {}, |ui| {
+                list(ui, nets.len(), |ui, i| {
+                    let n = &nets[i];
+                    if (Row { note: &format!("{} nodes", n.nodes), ..Row::new(Glyph::Net, &n.name) }).show(ui, ui.scope_id().with(("nav_net", i)), || "Select and zoom to this net's routing".into()).clicked() {
+                        let found = net_objects(b, bi, n.id);
+                        act = Some(Box::new(move |s: &mut Shell| s.pn_go(bi, Some(found), None)));
+                    }
+                });
+            });
+        }
         if let Some(f) = act {
             f(self);
         }
+    }
+
+    /// The board's nets with what is on them, worked out again only when the design changes.
+    fn pn_net_rows(&mut self, bi: usize) -> std::rc::Rc<Vec<NetRow>> {
+        let key = (self.session.edits, bi);
+        if let Some((k, rows)) = &self.pn.nets_cache
+            && *k == key
+        {
+            return rows.clone();
+        }
+        let rows = std::rc::Rc::new(self.session.project.boards.get(bi).map(|b| net_rows(b)).unwrap_or_default());
+        self.pn.nets_cache = Some((key, rows.clone()));
+        rows
     }
 
     pub(super) fn pn_pcb(&mut self, ui: &mut Ui) {
@@ -219,58 +195,52 @@ impl Shell {
             ui.weak("Open a PCB document");
             return;
         };
-        ui.horizontal(|ui| {
-            for (m, label) in [(PcbMode::Nets, "Nets"), (PcbMode::Components, "Components"), (PcbMode::NetClasses, "Net Classes")] {
-                if ui.selectable_label(self.pn.pcb_mode == m, label).clicked() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            let Some(b) = self.session.project.boards.get(bi) else { return };
+            for (m, label, n) in [(PcbMode::Nets, "Nets", b.nets.len()), (PcbMode::Components, "Components", b.components.len()), (PcbMode::NetClasses, "Net Classes", b.classes.len())] {
+                if chip(ui, label, Some(n), "", self.pn.pcb_mode == m) {
                     self.pn.pcb_mode = m;
                 }
             }
         });
         ui.add(egui::TextEdit::singleline(&mut self.pn.filter).hint_text("Filter").desired_width(f32::INFINITY));
-        ui.separator();
+        let nets = self.pn_net_rows(bi);
         let Some(b) = self.session.project.boards.get(bi) else { return };
         let filter = self.pn.filter.to_lowercase();
         let hit = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
         let mut act: Option<(Vec<Sel>, GRect)> = None;
         let mut hl: Option<pcb::NetId> = None;
-        egui::ScrollArea::vertical().show(ui, |ui| match self.pn.pcb_mode {
+        let col = |title, width, right| Col { title, width, right };
+        match self.pn.pcb_mode {
             PcbMode::Nets => {
-                egui::Grid::new("pcb_nets").striped(true).num_columns(3).show(ui, |ui| {
-                    ui.strong("Net");
-                    ui.strong("Nodes");
-                    ui.strong("Routed");
-                    ui.end_row();
-                    for n in net_rows(b).into_iter().filter(|n| hit(&n.name)) {
-                        let lit = self.net_hl == Some((bi, n.id));
-                        if ui.selectable_label(lit, &n.name).on_hover_text("Select, zoom to and highlight this net").clicked() {
-                            act = Some(net_objects(b, bi, n.id));
-                            hl = Some(n.id);
-                        }
-                        ui.label(n.nodes.to_string());
-                        ui.label(self.pn_len(n.length as i64));
-                        ui.end_row();
-                    }
+                let shown: Vec<&NetRow> = nets.iter().filter(|n| hit(&n.name)).collect();
+                let cols = [col("Net", 0.0, false), col("Nodes", 44.0, true), col("Routed", 80.0, true)];
+                let picked = table(ui, "pcb_nets", &cols, shown.len(), |i| self.net_hl == Some((bi, shown[i].id)), "Select, zoom to and highlight this net", |i, c| match c {
+                    0 => shown[i].name.clone(),
+                    1 => shown[i].nodes.to_string(),
+                    _ => self.pn_len(shown[i].length as i64),
                 });
+                if let Some(i) = picked {
+                    act = Some(net_objects(b, bi, shown[i].id));
+                    hl = Some(shown[i].id);
+                }
             }
             PcbMode::Components => {
-                egui::Grid::new("pcb_comps").striped(true).num_columns(3).show(ui, |ui| {
-                    ui.strong("Designator");
-                    ui.strong("Footprint");
-                    ui.strong("Layer");
-                    ui.end_row();
-                    for c in b.components.iter().filter(|c| hit(&c.designator) || hit(&c.footprint.name)) {
-                        let sel = self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 });
-                        if ui.selectable_label(sel, &c.designator).clicked() {
-                            act = Some((vec![Sel::Board { board: bi, id: c.id.0 }], view::footprint_box(c)));
-                        }
-                        ui.label(&c.footprint.name);
-                        ui.label(if c.bottom() { "Bottom" } else { "Top" });
-                        ui.end_row();
-                    }
+                let shown: Vec<&pcb::Component> = b.components.iter().map(|c| &**c).filter(|c| hit(&c.designator) || hit(&c.footprint.name)).collect();
+                let sel = |i: usize| Sel::Board { board: bi, id: shown[i].id.0 };
+                let cols = [col("Designator", 72.0, false), col("Footprint", 0.0, false), col("Layer", 48.0, false)];
+                let picked = table(ui, "pcb_comps", &cols, shown.len(), |i| self.session.selection.contains(&sel(i)), "Select and zoom to this part", |i, c| match c {
+                    0 => shown[i].designator.clone(),
+                    1 => shown[i].footprint.name.clone(),
+                    _ => if shown[i].bottom() { "Bottom".into() } else { "Top".into() },
                 });
+                if let Some(i) = picked {
+                    act = Some((vec![sel(i)], view::footprint_box(shown[i])));
+                }
             }
             PcbMode::NetClasses => class_list(ui, b, bi, self.net_hl, &mut act, &mut hl, None),
-        });
+        }
         self.pn_go(bi, act, hl);
     }
 
@@ -332,7 +302,7 @@ impl Shell {
             return;
         };
         let Some(b) = self.session.project.boards.get(bi) else { return };
-        heading(ui, "Differential Pair Classes", Some(b.pairs.len()));
+        section(ui, "Differential Pair Classes", Some(b.pairs.len()), None);
         if b.pairs.is_empty() {
             ui.weak("No differential pairs yet. Define them in Design > Differential Pairs Editor.");
         }
@@ -351,7 +321,7 @@ impl Shell {
         let (mut act, mut hl) = (None, None);
         let mut ops: Vec<(&'static str, Value)> = vec![];
         ui.horizontal(|ui| {
-            heading(ui, "Net Classes", Some(b.classes.len()));
+            section(ui, "Net Classes", Some(b.classes.len()), None);
             let r = ui.add(egui::TextEdit::singleline(&mut self.pn.class_new).hint_text("New class name").desired_width(120.0));
             let enter = take_enter(ui, &r);
             if (ui.button("Add Class").clicked() || enter) && !self.pn.class_new.trim().is_empty() {
@@ -365,183 +335,6 @@ impl Shell {
         self.engine_each(ops);
         self.pn_go(bi, act, hl);
     }
-
-    /// View Configuration as in Altium: a Layers & Colors tab (layer sets, layers by group with an
-    /// eye and a colour each, system colours) and a View Options tab (single layer mode, object
-    /// visibility and transparency, net names). The Layers panel is the first tab alone.
-    pub(super) fn pn_view_config(&mut self, ui: &mut Ui, objects: bool) {
-        if self.kind() != DocKind::Pcb {
-            // The Layers panel (`objects` off) is a board thing; View Configuration also serves sheets.
-            if objects {
-                self.vc_sheet(ui);
-            } else {
-                ui.weak("Open a PCB document");
-            }
-            return;
-        }
-        if objects {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.pn.show.tab, 0, "Layers & Colors");
-                ui.selectable_value(&mut self.pn.show.tab, 1, "View Options");
-            });
-            ui.separator();
-        }
-        let options = objects && self.pn.show.tab == 1;
-        egui::ScrollArea::vertical().id_salt(("view_config", objects, options)).show(ui, |ui| if options { self.vc_options(ui) } else { self.vc_layers(ui) });
-    }
-
-    /// View Configuration on a schematic: show or hide what is on the sheet.
-    fn vc_sheet(&mut self, ui: &mut Ui) {
-        use crate::view::{SHOW_COMPILE_MASKS, SHOW_DIFF_PAIRS, SHOW_DIRECTIVES, SHOW_HIDDEN_FIELDS, SHOW_HIDDEN_PINS, SHOW_NET_COLORS, SHOW_NO_ERC, SHOW_PARAMETERS, SHOW_PIN_NAMES, SHOW_PIN_NUMBERS};
-        use std::sync::atomic::Ordering::Relaxed;
-        ui.strong("View Options");
-        let mut grid = crate::shell::prefs::sheet_grid_visible();
-        if ui.checkbox(&mut grid, "Visible Grid").changed()
-            && let Err(e) = crate::shell::prefs::set_sheet_grid_visible(grid)
-        {
-            self.messages.push(e);
-        }
-        for (label, flag, tip) in [
-            ("Pin Numbers", &SHOW_PIN_NUMBERS, "The number beside each pin"),
-            ("Pin Names", &SHOW_PIN_NAMES, "The name inside the part body"),
-            ("Hidden Pins", &SHOW_HIDDEN_PINS, "Pins a part normally does not draw, such as some power pins"),
-            ("Parameters", &SHOW_PARAMETERS, "The parameters written beside parts and directives (designators and comments stay)"),
-            ("Hidden Parameters", &SHOW_HIDDEN_FIELDS, "Every parameter of each part, under it"),
-            ("No ERC Markers", &SHOW_NO_ERC, "The crosses that silence the electrical rules check"),
-            ("Directives", &SHOW_DIRECTIVES, "Parameter sets, blankets and compile masks"),
-            ("Compile Masks", &SHOW_COMPILE_MASKS, "The boxes that keep part of a sheet out of the netlist, with Directives on"),
-            ("Differential Pairs", &SHOW_DIFF_PAIRS, "The marks that make two nets a differential pair, with Directives on"),
-            ("Net Colors", &SHOW_NET_COLORS, "Colour each net's wires"),
-        ] {
-            let mut on = flag.load(Relaxed);
-            if ui.checkbox(&mut on, label).on_hover_text(tip).changed() {
-                flag.store(on, Relaxed);
-            }
-        }
-        ui.weak("This changes the screen only, not exports or checks.");
-    }
-
-    fn vc_layers(&mut self, ui: &mut Ui) {
-        let used = self.board_cache.used_layers();
-        let current = (0..LAYER_SETS.len()).find(|&i| self.layers.iter().all(|l| l.visible == in_set(i, l.id)));
-        let mut pick = None;
-        ui.horizontal(|ui| {
-            ui.label("Layer Sets");
-            egui::ComboBox::from_id_salt("vc_layer_set").selected_text(current.map_or("Custom", |i| LAYER_SETS[i])).show_ui(ui, |ui| {
-                for (i, name) in LAYER_SETS.iter().enumerate() {
-                    if ui.selectable_label(current == Some(i), *name).clicked() {
-                        pick = Some(i);
-                    }
-                }
-            });
-        });
-        if let Some(i) = pick {
-            self.layers.iter_mut().for_each(|l| l.visible = in_set(i, l.id));
-        }
-        ui.checkbox(&mut self.pn.show.used_only, "Used layers only").on_hover_text("List only the layers that have objects on them, and the current layer");
-        let (used_only, active) = (self.pn.show.used_only, self.active_layer);
-        let mut make_current = None;
-        for (g, title) in LAYER_GROUPS.iter().enumerate() {
-            let rows: Vec<usize> = (0..self.layers.len())
-                .filter(|&i| layer_group(self.layers[i].id) == g && (!used_only || i == active || self.layers[i].id == pcb::Layer::MultiLayer || used.contains(&self.layers[i].id)))
-                .collect();
-            if rows.is_empty() {
-                continue;
-            }
-            let all_on = rows.iter().all(|&i| self.layers[i].visible);
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id(("vc_group", g)), true)
-                .show_header(ui, |ui| {
-                    if super::params::eye(ui, all_on, "Show or hide every layer in the group") {
-                        rows.iter().for_each(|&i| self.layers[i].visible = !all_on);
-                    }
-                    ui.strong(*title);
-                })
-                .body(|ui| {
-                    for &i in &rows {
-                        let l = &mut self.layers[i];
-                        ui.horizontal(|ui| {
-                            if super::params::eye(ui, l.visible, "Show or hide the layer") {
-                                l.visible = !l.visible;
-                            }
-                            egui::color_picker::color_edit_button_srgba(ui, &mut l.color, egui::color_picker::Alpha::Opaque);
-                            let name = if i == active { RichText::new(l.name).strong() } else { RichText::new(l.name) };
-                            if ui.add(egui::Label::new(name).sense(Sense::click())).on_hover_text("Make current").clicked() {
-                                make_current = Some(i);
-                            }
-                        });
-                    }
-                });
-        }
-        if let Some(i) = make_current {
-            self.active_layer = i;
-        }
-        crate::shell::soon::section(ui, "System Colors");
-        for name in ["Connection Lines", "Selections", "Default Grid Color", "Board Line Color", "Board Area Color", "Workspace Color"] {
-            crate::shell::soon::field_row(ui, name);
-        }
-    }
-
-    fn vc_options(&mut self, ui: &mut Ui) {
-        use std::sync::atomic::Ordering::Relaxed;
-        let s = &mut self.pn.show;
-        crate::shell::soon::section(ui, "General Settings");
-        let modes = ["Off", "Hide Other Layers", "Gray Scale Other Layers", "Monochrome Other Layers"];
-        let styles = [super::SingleStyle::Hide, super::SingleStyle::GrayScale, super::SingleStyle::Monochrome];
-        let now = if s.single { 1 + styles.iter().position(|x| *x == s.single_style).unwrap_or(0) } else { 0 };
-        ui.horizontal(|ui| {
-            ui.label("Single Layer Mode");
-            egui::ComboBox::from_id_salt("vc_single").selected_text(modes[now]).show_ui(ui, |ui| {
-                for (i, name) in modes.iter().enumerate() {
-                    if ui.selectable_label(now == i, *name).clicked() {
-                        s.single = i > 0;
-                        s.single_style = styles[i.max(1) - 1];
-                    }
-                }
-            });
-        })
-        .response
-        .on_hover_text("Shift+S turns it on and off");
-        ui.checkbox(&mut s.dim, format!("Dim inactive layers ({:.0}%)", super::DIM * 100.0)).on_hover_text("Draw every other copper, mask and paste layer faintly so the current one stands out");
-        crate::shell::soon::section(ui, "Object Visibility");
-        // Eye, name, then the transparency slider over the rest of the panel's width.
-        let row = |ui: &mut Ui, on: &mut bool, name: &str, slot: Option<usize>| {
-            ui.horizontal(|ui| {
-                if super::params::eye(ui, *on, "Show or hide them") {
-                    *on = !*on;
-                }
-                let r = ui.label(name);
-                ui.add_space((84.0 - r.rect.width()).max(4.0));
-                if let Some(i) = slot {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(40.0);
-                    let mut v = view::OPACITY[i].load(Relaxed);
-                    if ui.add(egui::Slider::new(&mut v, 0..=100).suffix("%")).on_hover_text("Transparency: how strongly they are drawn").changed() {
-                        view::OPACITY[i].store(v, Relaxed);
-                    }
-                }
-            });
-        };
-        for (i, name) in view::OBJECT_KINDS.iter().enumerate() {
-            row(ui, &mut s.kinds[i], name, Some(i));
-        }
-        row(ui, &mut s.rats, "Connection Lines", None);
-        let mut bodies = view::SHOW_BODIES.load(Relaxed);
-        row(ui, &mut bodies, "3D Bodies", None);
-        view::SHOW_BODIES.store(bodies, Relaxed);
-        for name in ["Rooms", "Coordinates", "Points"] {
-            crate::shell::soon::field_row(ui, name);
-        }
-        crate::shell::soon::section(ui, "Additional Options");
-        for (flag, label) in [(&view::SHOW_PAD_NETS, "Show Pad Nets"), (&view::SHOW_PAD_NUMBERS, "Show Pad Numbers"), (&view::SHOW_VIA_NETS, "Show Via Nets"), (&view::SHOW_TRACK_NETS, "Net Names on Tracks"), (&view::SHOW_SPECIAL, "Special Strings")] {
-            let mut on = flag.load(Relaxed);
-            if ui.checkbox(&mut on, label).changed() {
-                flag.store(on, Relaxed);
-            }
-        }
-        for name in ["Test Point Markers", "Status Info"] {
-            crate::shell::soon::field_row(ui, name);
-        }
-    }
-
 
     /// PCB Filter: select board objects with a rule query and zoom to them.
     pub(super) fn pn_filter(&mut self, ui: &mut Ui) {
@@ -640,7 +433,7 @@ impl Shell {
         let edits = self.session.edits;
         let cells = &mut self.pn.cells;
         egui::ScrollArea::vertical().show(ui, |ui| {
-            heading(ui, "Rules", Some(b.rules.len()));
+            section(ui, "Rules", Some(b.rules.len()), None);
             if b.rules.is_empty() {
                 ui.weak("No rules on this board: the checker uses its defaults");
             }
@@ -692,9 +485,12 @@ impl Shell {
                     ui.end_row();
                 }
             });
-            ui.separator();
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                heading(ui, "Violations", self.pn.drc.as_ref().filter(|(of, ..)| *of == (bi, edits)).map(|(_, _, n)| *n));
+                ui.strong("Violations");
+                if let Some((_, _, n)) = self.pn.drc.as_ref().filter(|(of, ..)| *of == (bi, edits)) {
+                    ui.weak(n.to_string());
+                }
                 if ui.button("Run DRC").clicked() {
                     run = true;
                 }
@@ -750,38 +546,6 @@ fn rule_length(v: &str) -> Option<Coord> {
 /// The rule's own values (everything but the keys every rule has).
 fn own_values(r: &pcb::Rule) -> impl Iterator<Item = (&str, &str)> {
     r.props().iter().filter(|(k, _)| !coppercraft_model::rules::rule::COMMON_KEYS.contains(&k.as_str())).map(|(k, v)| (k.as_str(), v.as_str()))
-}
-
-/// View Configuration's layer groups, in Altium's order.
-const LAYER_GROUPS: [&str; 6] = ["Signal Layers", "Plane Layers", "Mechanical Layers", "Overlay Layers", "Mask and Paste Layers", "Other Layers"];
-
-/// The slot of layer `l` in [`LAYER_GROUPS`].
-fn layer_group(l: pcb::Layer) -> usize {
-    use pcb::Layer::*;
-    match l {
-        Copper(_) => 0,
-        Plane(_) => 1,
-        Mechanical(_) => 2,
-        TopOverlay | BottomOverlay => 3,
-        TopPaste | BottomPaste | TopSolder | BottomSolder => 4,
-        KeepOut | DrillGuide | DrillDrawing | MultiLayer => 5,
-    }
-}
-
-/// Altium's built-in layer sets.
-const LAYER_SETS: [&str; 5] = ["All Layers", "Signal Layers", "Plane Layers", "Non-Signal Layers", "Mechanical Layers"];
-
-/// Whether layer set `set` (by [`LAYER_SETS`]) shows layer `l`. Copper sets keep the
-/// multi-layer pads and vias.
-fn in_set(set: usize, l: pcb::Layer) -> bool {
-    use pcb::Layer::*;
-    match set {
-        0 => true,
-        1 => matches!(l, Copper(_) | MultiLayer),
-        2 => matches!(l, Plane(_) | MultiLayer),
-        3 => !matches!(l, Copper(_) | Plane(_)),
-        _ => matches!(l, Mechanical(_)),
-    }
 }
 
 /// The colour and visibility of each layer as the board is drawn: the current layer as set;
@@ -887,24 +651,6 @@ mod tests {
         let looks = super::layer_looks(&layers, top, &show);
         assert_eq!(get(&looks, bottom).0, get(&looks, TopOverlay).0);
         assert_eq!(get(&looks, Copper(0)), (colour(Copper(0)), true));
-    }
-
-    /// Every layer sits in one of View Configuration's groups, and the layer sets pick the
-    /// layers Altium's do.
-    #[test]
-    fn layers_group_and_sets_choose_like_altium() {
-        use super::{LAYER_GROUPS, in_set, layer_group};
-        let layers = crate::shell::default_layers();
-        assert!(layers.iter().all(|l| layer_group(l.id) < LAYER_GROUPS.len()));
-        assert_eq!(LAYER_GROUPS[layer_group(Copper(1))], "Signal Layers");
-        assert_eq!(LAYER_GROUPS[layer_group(Plane(1))], "Plane Layers");
-        assert_eq!(LAYER_GROUPS[layer_group(BottomOverlay)], "Overlay Layers");
-        assert_eq!(LAYER_GROUPS[layer_group(TopSolder)], "Mask and Paste Layers");
-        assert_eq!(LAYER_GROUPS[layer_group(KeepOut)], "Other Layers");
-        assert!(layers.iter().all(|l| in_set(0, l.id)));
-        assert!(in_set(1, Copper(0)) && in_set(1, MultiLayer) && !in_set(1, TopOverlay));
-        assert!(in_set(3, TopOverlay) && !in_set(3, Copper(1)));
-        assert!(in_set(4, Mechanical(1)) && !in_set(4, KeepOut));
     }
 
     /// Object visibility hides a kind from the drawn board.

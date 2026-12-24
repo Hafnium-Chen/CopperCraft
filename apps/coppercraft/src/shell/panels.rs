@@ -29,16 +29,16 @@ pub(super) use partedit::{PART_DOC, PeTool, footprint_source};
 mod project;
 mod project_find;
 mod project_libs;
-mod project_marks;
+pub(in crate::shell) mod project_marks;
 pub(super) use project_marks::Seen;
 mod project_nodes;
-mod project_rows;
 mod project_tree;
 mod supplier;
 pub(super) use supplier::SupplierJob;
 mod tables;
+mod view_config;
 
-use super::{DocKind, Shell, soon};
+use super::{DocKind, Shell, panel_parts, soon};
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point, Rect as GRect};
@@ -109,6 +109,8 @@ pub struct State {
     nav_zoom: bool,
     /// Compiled once per edit: the Navigator's rows for (edit count, view), and Interactive Navigation's net for (edit count, sheet, item).
     nav_cache: Option<((u64, usize), Result<serde_json::Value, String>)>,
+    /// The board's nets for (edit count, board).
+    nets_cache: Option<board::NetsAt>,
     net_cache: Option<((u64, usize, u64), Result<serde_json::Value, String>)>,
     filter: String,
     pub show: Show,
@@ -227,7 +229,7 @@ type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_m
 impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
-        (self.nav_cache, self.net_cache, self.bom_table, self.drc) = (None, None, None, None);
+        (self.nav_cache, self.net_cache, self.bom_table, self.drc, self.nets_cache) = (None, None, None, None, None);
         (self.found, self.sheet_tree) = (None, None);
         self.find.clear();
     }
@@ -273,23 +275,14 @@ impl Shell {
             "view.panel.pcb" => self.pn_pcb(ui),
             "view.panel.pcb_list" => self.pn_pcb_list(ui),
             "view.panel.sch_list" => self.pn_sch_list(ui),
-            "view.panel.view_configuration" => self.pn_view_config(ui, true),
+            "view.panel.view_configuration" => self.pn_view_config(ui),
             "view.panel.pcb_filter" => self.pn_filter(ui),
             "view.panel.sch_filter" => self.pn_sch_filter(ui),
             "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),
             "view.panel.explorer" => self.pn_explorer(ui),
             "view.panel.storage_manager" => self.pn_storage(ui),
             "view.panel.differences" => self.compare_panel(ui),
-            _ => {
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.strong(label);
-                    let (r, _) = ui.allocate_exact_size(vec2(44.0, 18.0), Sense::hover());
-                    soon::pill(ui, r.right(), r.center().y);
-                });
-                ui.add_space(4.0);
-                ui.weak(about(id));
-            }
+            _ => panel_parts::unbuilt(ui, label, about(id)),
         }
     }
 
@@ -486,16 +479,6 @@ fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now
 fn swatch(ui: &mut Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
     ui.painter().rect_filled(r, 1.0, color);
-}
-
-/// A panel heading with a dim count.
-fn heading(ui: &mut Ui, title: &str, count: Option<usize>) {
-    ui.horizontal(|ui| {
-        ui.strong(title);
-        if let Some(n) = count {
-            ui.weak(format!("({n})"));
-        }
-    });
 }
 
 /// A length as a plain number in mm or mil, rounded to the grid's precision (1 um, 0.01 mil) with

@@ -114,7 +114,7 @@ impl Shell {
         let zoom = self.pn.nav_zoom;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let docs = nav["documents"].as_array().cloned().unwrap_or_default();
-            super::heading(ui, "Documents", Some(docs.len()));
+            crate::shell::panel_parts::section(ui, "Documents", Some(docs.len()), None);
             for d in &docs {
                 let sheet = d["sheet"].as_u64().unwrap_or(0) as usize;
                 ui.horizontal(|ui| {

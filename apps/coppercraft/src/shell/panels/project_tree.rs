@@ -6,7 +6,7 @@ use super::PART_DOC;
 use super::project_find::Hit;
 use super::project_libs::{self, Lib, LibDo, Made};
 use super::project_nodes::{At, Facts, Folds, Line, Node, What, flatten, fold_all, tree};
-use super::project_rows::{Fold, Glyph, ROW, Row, TEXT, heading, tool};
+use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, TEXT, heading, tool};
 use crate::shell::{DocKind, Shell, outjob_doc, panel_fields, soon};
 use egui::{Align2, FontId, Id, Response, Stroke, Ui, vec2};
 use serde_json::json;

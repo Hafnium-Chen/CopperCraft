@@ -140,11 +140,14 @@ impl Shell {
         let selection = self.session.selection.clone();
         let rows: Vec<Row> = if self.pn.list_selected { rows.into_iter().filter(|r| selection.contains(&r.sel)).collect() } else { rows };
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.label("Show");
-            ui.selectable_value(&mut self.pn.list_selected, false, format!("All ({all})"));
-            ui.selectable_value(&mut self.pn.list_selected, true, format!("Selected ({})", selection.len()));
+            for (selected, name, count) in [(false, "All", all), (true, "Selected", selection.len())] {
+                if crate::shell::panel_parts::chip(ui, name, Some(count), "", self.pn.list_selected == selected) {
+                    self.pn.list_selected = selected;
+                }
+            }
         });
-        ui.separator();
         // Board Planning Mode leaves the board's objects alone.
         let read_only = !sch && self.plan_on();
         let mut changes = vec![];
