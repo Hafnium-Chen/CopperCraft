@@ -61,7 +61,7 @@ about = "Edits no longer repour the board. The status bar says how many pours ar
 
 [[release.item]]
 title = "Pours keep the gap your rules ask for"
-about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Pours can be shelved and brought back as often as you like."
+about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Imported boards with such rules ask for one repour. Pours can be shelved and brought back as often as you like."
 
 [[release.item]]
 title = "Altium keepouts and pair classes"
