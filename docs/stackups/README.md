@@ -77,7 +77,7 @@ Most fabs publish no tolerance for each ply, so "match" means our limit: each pl
 - 4-layer for USB and Ethernet: AISLER and Multi-CB make the same build with a 17 % thicker prepreg (2 x 1080).
 - 8-layer: only two European fabs match, and the plies add up to 1.67 mm. PCBWay and Bittele differ by up to 35 %.
 - 2 oz: only PCBWay publishes the plies, so this is **not yet proven portable**.
-- Check: Multi-CB publishes 245 um for 50 ohm on its 4-layer build; CopperCraft gives 272 um for bare copper, 11 % more. Solder mask may explain part of that; it is not proven.
+- Check: Multi-CB publishes 245 um for 50 ohm on its 4-layer build (0.14 mm, Dk 4.0, 35 um copper) and CopperCraft gives 272 um. CopperCraft computes the Hammerstad-Jensen formula correctly: a second program gives 272 um too. A finite-difference field solution of the same cross-section gives about 260 um for bare copper, as Wheeler's 1977 formula does, and about 245 um under 20 to 25 um of solder mask, which Multi-CB's drawing shows. So about half of the 11 % is the mask, and about half is Hammerstad-Jensen's correction for copper that is thick next to a thin prepreg. The IPC-2251 mask correction (`solder_mask`) takes off only 1 to 2 %, too little. Their stripline widths (6L-01, L3: 255 and 320 um) are within 4 % of ours (246 and 333).
 
 Give each signal layer a ground plane on the next layer, and keep the pair of outer layers and their planes close together.
 

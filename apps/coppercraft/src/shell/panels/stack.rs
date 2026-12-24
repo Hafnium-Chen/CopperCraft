@@ -53,7 +53,7 @@ fn stack_bar(ui: &mut Ui, b: &pcb::Board, bi: usize, mm: bool, cells: &mut HashM
         }
         // A fab's published stackup, ply by ply (pcb.stackup.presets).
         ui.menu_button("Preset", |ui| {
-            for (name, note) in coppercraft_engine::commands::stackup::presets() {
+            for (name, note) in (coppercraft_engine::stackups::Filter { fab: Some("any".into()), ..Default::default() }).list().into_iter().map(|s| (s.name, s.purpose)) {
                 if ui.button(name).on_hover_text(note).clicked() {
                     ops.push(("pcb.stackup", json!({"board": bi, "preset": name})));
                     ui.close();

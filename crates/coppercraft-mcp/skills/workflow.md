@@ -443,9 +443,16 @@ A project imported by an older version keeps the pin's own name: import it again
     More copper layers: `pcb.stackup {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}`
     (or `"layers": 4`) rebuilds the stack top to bottom with FR-4 between (0.2 mm prepreg, Dk 4.4, outside the cores, Dk 4.6),
     keeping the finished thickness; tracks and vias on the old bottom move to the new bottom layer (number 3 on 4 layers).
-    For the fab's real stackup use a preset: `pcb.stackup {"board": 0, "preset": "JLC04161H-7628"}` (also JLC04161H-3313,
-    JLC06161H-2116, "JLC 2-layer 1.6mm", "Generic 4-layer 1.6mm"; `pcb.stackup.presets` lists each one's plies, Dk and
-    source page). It sets the copper count, weights and every dielectric ply, keeping layer names and plane kinds. Pour the inner planes with `pcb.pour.add {"layer": 1, ...}`
+    For a real stackup, pick a published one. `pcb.stackup.presets {}` lists portable ones that several fabs come close to
+    ("Everyday 4-layer", "4-layer for USB and Ethernet"...); `{"fab": "JLCPCB", "layers": 4}` lists a fab's own, its default
+    first (also `thickness`, `outer_copper`, `search`, `limit`). Each has its plies, 50 ohm width, source page and the day it
+    was read; `dk_assumed` marks a Dk the fab does not publish. `pcb.stackup.preview {"board": 0, "stackup": "JLC04161H-7628"}`
+    says what would change, and `pcb.stackup.apply` with the same params does it, in one undo step: copper count, weights and
+    every dielectric, with layer names, planes and polygons kept, and each impedance width before and after. Tracks keep
+    their width: set new widths or run `pcb.drc`. If a smaller stackup is refused, `blocked` in the preview lists the objects
+    on the layers that would go; delete or move them, or keep the layers. For controlled impedance use the fab's own stackup
+    and check assumed Dk values with the fab; portable ones are for a first layout. `pcb.stackup {"preset": "JLC04161H-7628"}`
+    does the same as apply. Pour the inner planes with `pcb.pour.add {"layer": 1, ...}`
     and drop pads to them with vias (`pcb.fanout {"net": "GND"}`). `examples/usb-4layer/design.json` is a complete 4-layer
     USB-C board: Sig/GND/PWR/Sig, the USB pair routed with `pcb.route.diff_pair` and tuned, ready for design.check.
     One layer at a time (Design > Layer Stack Manager): `pcb.stackup.layer {"board": 0}` lists the rows, then
