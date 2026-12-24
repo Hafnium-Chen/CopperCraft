@@ -1,8 +1,9 @@
 //! Explorer (the project's folder), Storage Manager (revisions through the `vcs.*` commands) and
 //! the Output Job runner (the default job, run per container through `outjob.run`).
 
-use crate::shell::panel_parts::section;
-use crate::shell::Shell;
+use crate::shell::panel_parts::{list, section};
+use crate::shell::panel_rows::Row;
+use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc};
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 pub struct Entry {
     depth: usize,
     name: String,
+    path: PathBuf,
     dir: bool,
 }
 
@@ -53,7 +55,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Entry>) {
     let mut items: Vec<(bool, String, PathBuf)> = rd.flatten().map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned(), e.path())).filter(|(_, n, _)| !n.starts_with('.') && n != "target").collect();
     items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
     for (d, name, path) in items {
-        out.push(Entry { depth, name, dir: d });
+        out.push(Entry { depth, name, path: path.clone(), dir: d });
         if d {
             walk(&path, depth + 1, out);
         }
@@ -82,21 +84,43 @@ impl Shell {
         }
         ui.separator();
         let Some((_, entries)) = &self.pn.explorer else { return };
-        let open: Vec<&str> = self.docs.iter().map(|d| d.name.as_str()).collect();
+        // Documents open in the project are marked.
+        let open: Vec<PathBuf> = self.docs.iter().map(|d| dir.join(&d.name)).collect();
+        let mut clicked = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for e in entries {
-                ui.horizontal(|ui| {
-                    ui.add_space(e.depth as f32 * 14.0);
-                    let text = if e.dir { RichText::new(format!("{}/", e.name)).strong() } else { RichText::new(&e.name) };
-                    // Documents open in the project are marked.
-                    let text = if open.contains(&e.name.as_str()) { text.color(solidcraft_theme::Tokens::get().accent) } else { text };
-                    ui.label(text);
-                });
-            }
+            list(ui, entries.len(), |ui, i| {
+                let e = &entries[i];
+                let row = Row { depth: e.depth, strong: e.dir, note: if open.contains(&e.path) { "open" } else { "" }, ..Row::new(None, &e.name) };
+                let tip = || if e.dir { e.path.display().to_string() } else { format!("{}\nClick to open it. A file this app cannot open is shown in its folder", e.path.display()) };
+                if row.show(ui, ui.id().with(&e.path), tip).clicked() && !e.dir {
+                    clicked = Some(e.path.clone());
+                }
+            });
             if entries.is_empty() {
                 ui.weak("Empty folder");
             }
         });
+        if let Some(path) = clicked {
+            self.pn_open_file(&dir, path);
+        }
+    }
+
+    /// Open a file of the project's folder in its tab. One this app has no tab for is shown in its
+    /// folder, not started: a project from someone else can hold a program.
+    fn pn_open_file(&mut self, dir: &Path, path: PathBuf) {
+        let names = self.pn_names();
+        let at = |names: &[String]| names.iter().position(|n| dir.join(n) == path);
+        if let Some(i) = at(&names.sheets) {
+            self.pn_open_doc(DocKind::Schematic, i);
+        } else if let Some(i) = at(&names.boards) {
+            self.pn_open_doc(DocKind::Pcb, i);
+        } else if outjob_doc::list(Some(dir)).contains(&path) {
+            self.open_outjob(path);
+        } else if gerber_doc::is_fab(&path) {
+            self.gv_open(path);
+        } else {
+            outjob_doc::reveal(&path);
+        }
     }
 
     /// Read status and history through vcs.status and vcs.log (not logged in Messages).
@@ -251,5 +275,54 @@ impl Shell {
         if let Some(sel) = pick {
             self.pn_select(vec![sel]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::{dialog, home, new_project};
+    use egui::{Event, Rect, vec2};
+
+    fn frame(ctx: &egui::Context, s: &mut Shell, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 700.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, focused: true, ..Default::default() }, |ui| s.pn_explorer(ui));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_click_in_explorer_opens_the_file() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-explorer-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("notes")).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        let example = home::EXAMPLES.iter().find(|e| e.path.contains("led-board")).unwrap();
+        s.session = new_project::session_from(&new_project::script(example.source)).unwrap();
+        s.engine("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
+        for name in ["run-me.command", "Fab.ccoutjob", "notes/copy.ccpcb"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let names = s.pn_names();
+        s.pn_close_all();
+        let mut click = |s: &mut Shell, name: &str| {
+            let at = frame(&ctx, s, vec![]).iter().find(|t| t.0 == name).unwrap_or_else(|| panic!("no row {name}")).1.center();
+            frame(&ctx, s, vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                frame(&ctx, s, vec![Event::PointerButton { pos: at, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE }]);
+            }
+            s.docs[s.active].name.clone()
+        };
+        assert_eq!(click(&mut s, &names.boards[0]), names.boards[0]);
+        assert_eq!(click(&mut s, &names.sheets[0]), names.sheets[0]);
+        assert_eq!(click(&mut s, "Fab.ccoutjob"), "Fab");
+        dialog::take_log();
+        // Neither a program nor a board the project does not list opens: both are shown in their folder.
+        for (name, path) in [("run-me.command", "run-me.command"), ("copy.ccpcb", "notes/copy.ccpcb")] {
+            assert_eq!(click(&mut s, name), "Fab");
+            assert_eq!(dialog::take_log(), [format!("would show {}", dir.join(path).display())]);
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -496,10 +496,9 @@ fn open_path(p: &Path) {
 }
 
 /// Show a file in Finder (Explorer, or its folder elsewhere).
-fn reveal(p: &Path) {
+pub(super) fn reveal(p: &Path) {
     if super::dialog::automated() {
-        let _ = super::dialog::launch(p);
-        return;
+        return super::dialog::note(format!("would show {}", p.display()));
     }
     let _ = if cfg!(target_os = "macos") {
         std::process::Command::new("open").arg("-R").arg(p).spawn()
