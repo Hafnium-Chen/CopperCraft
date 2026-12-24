@@ -266,9 +266,9 @@ impl Shell {
         });
     }
 
-    /// The name of the document that shows board `board`.
+    /// The board's name, as the Projects panel shows it.
     fn board_doc(&self, board: usize) -> String {
-        self.docs.iter().find(|d| d.kind == DocKind::Pcb && d.index == board).map(|d| d.name.clone()).unwrap_or_default()
+        self.session.project.boards.get(board).map(|b| b.name.clone()).unwrap_or_default()
     }
 
     /// Fix text from the engine with command ids turned into menu paths (or titles).

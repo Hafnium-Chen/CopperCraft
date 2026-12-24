@@ -95,7 +95,7 @@ fn a_wide_panel_is_altiums_table_and_a_narrow_one_a_list() {
     for width in [WIDE, 1080.0] {
         let table = shown(&mut shell, width);
         for want in COLS.into_iter().chain(["A.ccpcb", "Clearance", "Track too close to pad", &day]) {
-            assert!(table.iter().any(|t| t.trim_end_matches(" ↑") == want), "{want} should show {width} wide: {table:?}");
+            assert!(table.iter().any(|t| t == want), "{want} should show {width} wide: {table:?}");
         }
     }
     let list = shown(&mut shell, 320.0);

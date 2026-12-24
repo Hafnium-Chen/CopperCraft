@@ -488,6 +488,7 @@ pub fn rule_class(kind: &str) -> String {
     match kind {
         "unrouted" => "Un-Routed Net Constraint".into(),
         "short_circuit" | "short" => "Short-Circuit Constraint".into(),
+        "net_antenna" => "Net Antennae".into(),
         k => format!("{} Constraint", super::keys::humanize(k)),
     }
 }

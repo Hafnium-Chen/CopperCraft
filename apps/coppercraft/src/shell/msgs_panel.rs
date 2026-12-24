@@ -157,7 +157,7 @@ impl View {
         }
         let mut go = r.double_clicked();
         r.context_menu(|ui| {
-            let mut item = |ui: &mut Ui, on: bool, text: &str, tip: &str| {
+            let item = |ui: &mut Ui, on: bool, text: &str, tip: &str| {
                 let b = ui.add_enabled(on, egui::Button::new(text));
                 let hit = if tip.is_empty() { b } else { b.on_hover_text(tip) }.clicked();
                 if hit {
@@ -361,7 +361,7 @@ impl Shell {
         let cell = |row: usize, col: usize| {
             let m = &items[order[row]];
             match col {
-                0 => format!("      {}", m.level()),
+                0 => format!("       {}", m.level()),
                 1 => m.doc.clone(),
                 2 => m.from(),
                 3 => m.text.clone(),

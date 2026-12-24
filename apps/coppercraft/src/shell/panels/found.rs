@@ -249,6 +249,11 @@ fn read(b: &pcb::Board, v: &Value) -> Vec<Found> {
         };
         let problem = match names.as_slice() {
             [Some(a), Some(b)] if text("kind") == "short" => format!("{} is touching {}", on(a), on(b)),
+            [Some(a), Some(b)] if text("kind") == "unrouted" && tail.contains(" is not connected to ") => {
+                let bare = |n: &(String, Option<&str>, _)| n.0.strip_prefix("pad ").unwrap_or(&n.0).to_string();
+                format!("{} is not finished: {} is not joined to {}", a.1.or(b.1).unwrap_or("The net"), bare(b), bare(a))
+            }
+            [Some(a)] if text("kind") == "net_antenna" => format!("{} ends without joining anything", on(a)),
             [Some(a), Some(b)] if pair.is_some() => format!("{} and {}", on(a), on(b)),
             [Some(a)] if is.is_some() && !should.is_empty() => on(a),
             // The check names an object with its place and layer: what it is and its net will do.
@@ -263,7 +268,8 @@ fn read(b: &pcb::Board, v: &Value) -> Vec<Found> {
         Found {
             class,
             rule,
-            problem: capital(&problem),
+            // How to fix it stays in the full message, which the row shows on hover.
+            problem: capital(problem.split("; ").next().unwrap_or(&problem)),
             pair,
             is,
             should: should.into(),
@@ -336,9 +342,9 @@ mod tests {
         let short = of("Short-Circuit");
         assert!(short.problem.starts_with("Track on ") && short.problem.contains(" is touching track on "), "{}", short.problem);
         let open = of("Un-Routed Net");
-        assert!(open.problem.contains("OPEN") && !open.problem.contains("UnRoutedNet"), "{}", open.problem);
+        assert!(open.problem.starts_with("OPEN is not finished: ") && open.problem.contains(" is not joined to "), "{}", open.problem);
         let stub = of("Net Antennae");
-        assert!(stub.problem.starts_with("Track on ") && stub.problem.contains(" ends at ") && stub.is.is_none(), "{}", stub.problem);
+        assert!(stub.problem.starts_with("Track on ") && stub.problem.ends_with(" ends without joining anything") && stub.is.is_none(), "{}", stub.problem);
     }
 
     #[test]

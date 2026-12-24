@@ -128,7 +128,7 @@ impl Shell {
         let clicked = ui.horizontal_wrapped(|ui| {
             let clicked = run(ui);
             if wide {
-                ui.add_space((ui.available_width() - 410.0).max(0.0));
+                ui.add_space((ui.available_size_before_wrap().x - 420.0).max(0.0));
                 pick_chips(ui, picks);
                 picks.others.choose(ui, 192.0);
             }

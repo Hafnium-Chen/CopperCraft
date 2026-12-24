@@ -420,7 +420,7 @@ impl Shell {
         match shown.as_deref()? {
             "view.panel.messages" => lines(self.messages.design_len(), 1, 320.0),
             // The class list, or it is not worth docking at the bottom.
-            "view.panel.pcb_rules_and_violations" => Some(400.0),
+            "view.panel.pcb_rules_and_violations" => Some(300.0),
             "view.panel.log" => lines(self.messages.len() - self.messages.design_len(), 1, 320.0),
             "view.panel.storage_manager" | "view.panel.differences" => Some(320.0),
             // Nothing but what it is for, until it is built.

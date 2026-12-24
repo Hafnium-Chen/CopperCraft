@@ -318,8 +318,14 @@ impl<S: Fn(usize) -> bool, C: Fn(usize, usize) -> String> Table<'_, S, C> {
         let mut titles = ui.new_child(egui::UiBuilder::new().max_rect(head));
         titles.shrink_clip_rect(head);
         let line = Rect::from_min_size(head.min - vec2(out.state.clamped_offset().x, 0.0), vec2(all, ROW));
-        let arrow = |i| more.sort.filter(|s| s.0 == i).map_or("", |s| if s.1 { " \u{2191}" } else { " \u{2193}" });
-        self.line(&titles, line, &wide, |_| Tokens::get().form_dim, |i| format!("{}{}", self.cols[i].title, arrow(i)));
+        self.line(&titles, line, &wide, |_| Tokens::get().form_dim, |i| self.cols[i].title.to_string());
+        if let Some((i, up)) = more.sort.filter(|s| s.0 < self.cols.len()) {
+            // The arrow is painted: the font has no arrow glyph.
+            let (at, c, ink) = (Self::at(line, &wide, i), &self.cols[i], Tokens::get().form_dim);
+            let title = titles.painter().layout_no_wrap(c.title.into(), FontId::proportional(TEXT), ink).size().x + 9.0;
+            let (mid, tip) = (pos2(if c.right { at.right() - title } else { at.left() + title }, at.center().y), if up { -2.5 } else { 2.5 });
+            titles.painter().add(egui::Shape::convex_polygon(vec![mid + vec2(0.0, tip), mid + vec2(3.5, -tip), mid + vec2(-3.5, -tip)], ink, Stroke::NONE));
+        }
         let mut done = out.inner;
         if more.sort.is_some() {
             self.headings(&mut titles, line, &wide, &mut done);
