@@ -9,7 +9,7 @@
 use super::prim::{Primitive, f64_field, i32_field, prim_type};
 use super::record::{rd_f64, rd_i32};
 
-prim_type!(Pad, super::prim::kind::PAD, 4);
+prim_type!(Pad, super::prim::kind::PAD, 4, Some(114));
 
 /// Pad shapes as stored (the `top_shape`/`mid_shape`/`bottom_shape` bytes).
 pub mod shape {

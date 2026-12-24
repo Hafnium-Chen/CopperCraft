@@ -7,7 +7,7 @@ use super::layer::Layer;
 use super::prim::{Primitive, i32_field, prim_type};
 use super::record::rd_i32;
 
-prim_type!(Via, super::prim::kind::VIA, 0);
+prim_type!(Via, super::prim::kind::VIA, 0, Some(203));
 
 impl Via {
     i32_field!(x, set_x, 13);

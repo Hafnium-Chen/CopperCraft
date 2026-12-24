@@ -6,7 +6,7 @@
 use super::prim::{Primitive, f64_field, i32_field, prim_type};
 use super::record::rd_u16;
 
-prim_type!(Text, super::prim::kind::TEXT, 0);
+prim_type!(Text, super::prim::kind::TEXT, 0, Some(226));
 
 impl Text {
     i32_field!(x, set_x, 13);
