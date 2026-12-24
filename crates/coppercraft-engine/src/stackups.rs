@@ -298,7 +298,7 @@ impl Stackup {
             Row::Copper { thickness, .. } => {
                 let (name, kind) = copper(cu);
                 cu += 1;
-                StackLayer { layer: Some(Layer::Copper(cu as u8 - 1)), name, kind, thickness, material: "Copper".into(), dielectric_constant: None, ply: None }
+                StackLayer { layer: Some(Layer::Copper(cu as u8 - 1)), name, kind, thickness, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None }
             }
             Row::Dielectric { ply, thickness, dk, glass, sub, .. } => {
                 let n = if ply == Ply::Core { &mut cores } else { &mut prepregs };
@@ -309,7 +309,7 @@ impl Stackup {
                     Ply::Core => (format!("Core {n}"), "FR-4 core".to_string()),
                     Ply::Prepreg => (format!("Prepreg {n}{letter}"), format!("{} prepreg", if glass.is_empty() { "FR-4".into() } else { glass.replace('x', " x ").replace('+', " + ") })),
                 };
-                StackLayer { layer: None, name, kind: StackKind::Dielectric, thickness, material, dielectric_constant: Some(dk), ply: Some(ply) }
+                StackLayer { layer: None, name, kind: StackKind::Dielectric, thickness, material, dielectric_constant: Some(dk), ply: Some(ply), altium: None }
             }
         });
         LayerStack { layers: layers.collect() }

@@ -96,7 +96,9 @@ A project imported by an older version keeps the pin's own name: import it again
    `rules.set {"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}`.
    Give every length a unit (`"0.3mm"`, `"12mil"`; a bare JSON number is nanometres). A new rule must be given its
    limit (Clearance `GAP`, Width `MINLIMIT` or `MAXLIMIT`), and a key the kind does not have is refused with the
-   list of those it has.
+   list of those it has. A Width rule's `MINLIMIT`, `PREFEREDWIDTH` and `MAXLIMIT` are for every layer; give
+   `TOPLAYER_MINWIDTH` (`_PREFWIDTH`, `_MAXWIDTH`; also `BOTTOMLAYER`, `MIDLAYER1`) after or with them for one layer.
+   A differential pair's track widths are checked by its DiffPairsRouting rule, not by a Width rule.
    `rules.import` / `rules.export` read and write Altium `.RUL` and native `.ccrules` files. DRC messages name
    the rule that failed, e.g. `Clearance (Power) 0.3mm: ...`. Pours keep the same gaps: to hold a ground pour off
    controlled impedance traces, run `rules.set {"name": "PourOffPairs", "kind": "Clearance", "scope1": "InPolygon", "scope2": "InAnyDifferentialPair and (IsTrack or IsArc)", "values": {"GAP": "0.5mm"}}`

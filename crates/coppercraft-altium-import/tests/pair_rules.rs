@@ -103,7 +103,7 @@ fn widths_per_layer_stay_with_their_layer() {
     let layers = &mut imp.project.boards[0].stack.layers;
     let at = layers.iter().position(|l| l.name == "Quick").unwrap();
     let mut more = layers[at].clone();
-    more.name = "More".into();
+    (more.name, more.altium) = ("More".into(), None);
     layers.iter_mut().find(|l| l.name == "Quick").unwrap().name = "Fast".into();
     layers.insert(at, more);
     let ids = stack(&fresh(&d, &imp).0);
@@ -114,7 +114,7 @@ fn widths_per_layer_stay_with_their_layer() {
 fn a_board_drawn_here_numbers_its_mid_layers_in_order() {
     let (d, mut imp) = board("own", &[(1, "Top"), (39, "Ground"), (5, "A"), (2, "B"), (32, "Bottom")], &[], 0);
     let b = &mut imp.project.boards[0];
-    b.altium_mids.clear();
+    b.stack.layers.iter_mut().for_each(|l| l.altium = None);
     assert_eq!(b.stack.layers.iter().filter(|l| l.kind == StackKind::Plane).count(), 1);
     assert_eq!(stack(&fresh(&d, &imp).0), text(&[(1, "Top"), (4, "Ground"), (2, "A"), (3, "B"), (32, "Bottom")]));
 }

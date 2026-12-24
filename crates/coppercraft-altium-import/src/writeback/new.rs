@@ -115,20 +115,14 @@ fn colour(c: Option<u32>, usual: i64) -> i64 {
 /// take the first free ones, planes last: they were no signal layer, so no rule speaks of them.
 fn mid_ids(was: &Board, inner: &[usize]) -> Result<BTreeMap<usize, u8>, String> {
     let ls = &was.stack.layers;
-    let (planes, mut signals): (Vec<usize>, Vec<usize>) = inner.iter().partition(|&&i| ls[i].kind == StackKind::Plane);
-    let mut given = was.altium_mids.clone();
     let mut ids = BTreeMap::new();
-    signals.retain(|&i| {
-        let k = given.iter().position(|g| g.0 == ls[i].name);
-        ids.extend(k.map(|k| (i, given.remove(k).1)));
-        k.is_none()
+    let (planes, mut rest): (Vec<usize>, Vec<usize>) = inner.iter().partition(|&&i| ls[i].kind == StackKind::Plane);
+    rest.retain(|&i| {
+        let own = ls[i].altium.filter(|id| (2..=31).contains(id) && !ids.values().any(|v| v == id));
+        own.map(|id| ids.insert(i, id)).is_none()
     });
-    // As many left on both sides: those layers were renamed.
-    if given.len() == signals.len() {
-        ids.extend(signals.drain(..).zip(given.drain(..).map(|g| g.1)));
-    }
-    for i in signals.into_iter().chain(planes) {
-        let free = (2..=31).find(|n| !ids.values().any(|v| v == n)).ok_or("the stack has more signal layers than Altium allows")?;
+    for i in rest.into_iter().chain(planes) {
+        let free = (2..=31).find(|n| !ids.values().any(|v| v == n)).ok_or("the stack has more copper layers than Altium allows")?;
         ids.insert(i, free);
     }
     Ok(ids)
@@ -1100,7 +1094,7 @@ mod tests {
     #[test]
     fn an_imported_internal_plane_is_written_as_a_signal_layer() {
         use coppercraft_model::pcb::{LayerStack, RegionKind};
-        let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let region = coppercraft_model::pcb::Item { id: Default::default(), origin: None, net: None, kind: PcbKind::Region { layer: Layer::Plane(0), polygon: Default::default(), kind: RegionKind::Copper } };
         let stack = LayerStack { layers: vec![layer(Layer::Copper(0), StackKind::Signal), layer(Layer::Plane(0), StackKind::Plane), layer(Layer::Copper(2), StackKind::Signal)] };
         let mut b = Board { stack, items: vec![region.into()], ..Default::default() };

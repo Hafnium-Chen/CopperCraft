@@ -335,7 +335,7 @@ fn doubled_or_overlapping_edges_do_not_confuse_what_is_off_the_board() {
 #[test]
 fn the_annular_ring_is_the_smallest_on_any_layer_of_the_pad() {
     use coppercraft_model::pcb::{Hole, LayerStack, StackKind, StackLayer, Stripped};
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: String::new(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: String::new(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let rings = |inner: Option<Layer>, mid: f64, bottom: f64, strip: Option<Layer>| {
         let mut b = board();
         let layers = std::iter::once(Layer::Copper(0)).chain(inner).chain([Layer::Copper(9)]);
@@ -367,7 +367,7 @@ fn the_annular_ring_is_the_smallest_on_any_layer_of_the_pad() {
 fn a_blind_via_in_a_bottom_part_is_checked_on_the_layers_it_joins() {
     let on = |layer: u8| {
         let mut b = board();
-        b.stack.layers = (0..4).map(|i| pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None }).collect();
+        b.stack.layers = (0..4).map(|i| pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None }).collect();
         let via = pcb::Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) };
         let placement = coppercraft_geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: true };
         let items = vec![Item { id: Id(5), origin: None, net: n(1), kind: pcb::Kind::Via(via) }];

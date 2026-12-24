@@ -283,8 +283,10 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
             r.set_comment(c);
         }
         let mut replaced = false;
-        for (k, val) in &a.values {
-            let key = k.to_ascii_uppercase();
+        // The limits for every layer first, so a width given for one layer stays.
+        let mut values: Vec<(String, &Value)> = a.values.iter().map(|(k, val)| (k.to_ascii_uppercase(), val)).collect();
+        values.sort_by_key(|(key, _)| layer_width(key).is_some());
+        for (key, val) in values {
             check_key(r, &kind, &key)?;
             let text = value_text(&kind, &key, val)?;
             // Altium's table by object type wins over GAP: a new GAP is for every pair, so it goes.
@@ -292,7 +294,7 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
                 replaced = r.get("OBJECTCLEARANCES").is_some_and(|t| !t.trim().is_empty());
                 r.remove("OBJECTCLEARANCES");
             }
-            r.set(&key, text);
+            r.set_everywhere(&key, &text);
         }
         let r = &b.rules[i];
         let mut out = json!({"created": created, "rule": rule_json(r)});

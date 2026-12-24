@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn a_route_started_on_an_internal_plane_goes_to_the_nearest_signal_layer() {
         use pcb::{Layer, LayerStack, StackKind, StackLayer};
-        let sl = |layer| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if matches!(layer, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |layer| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if matches!(layer, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let copper = [Layer::Copper(0), Layer::Plane(0), Layer::Plane(1), Layer::Copper(3), Layer::Plane(2), Layer::Copper(5)];
         // Plane 3 has a signal layer on each side: the upper one, as from the top down.
         for (plane, to) in [(0, 0), (1, 3), (2, 3)] {

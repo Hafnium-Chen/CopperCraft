@@ -94,7 +94,7 @@ fn a_plane_keeps_its_copper_number() {
 #[test]
 fn a_blind_via_in_a_bottom_part_starts_at_the_bottom() {
     let via = |from, to| Kind::Via(Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from, to });
-    let four = |l: &Layer| StackLayer { name: String::new(), kind: StackKind::Signal, layer: Some(*l), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None };
+    let four = |l: &Layer| StackLayer { name: String::new(), kind: StackKind::Signal, layer: Some(*l), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None, altium: None };
     let board = Board {
         stack: LayerStack { layers: FOUR.iter().map(four).collect() },
         items: vec![item(1, via(FOUR[0], FOUR[1])).into()],

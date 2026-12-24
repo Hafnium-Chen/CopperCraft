@@ -136,6 +136,23 @@ impl Rule {
         self.compiled = OnceLock::new();
     }
 
+    /// Set `key`. One of a Width rule's overall limits is for every layer, so the rule's own
+    /// widths for single layers take it too.
+    pub fn set_everywhere(&mut self, key: &str, value: &str) {
+        self.set(key, value);
+        let end = match key {
+            "MINLIMIT" => "_MINWIDTH",
+            "PREFEREDWIDTH" => "_PREFWIDTH",
+            "MAXLIMIT" => "_MAXWIDTH",
+            _ => return,
+        };
+        if self.kind() == RuleKind::Width {
+            for (_, v) in self.props.iter_mut().filter(|(k, _)| k.ends_with(end)) {
+                *v = value.to_string();
+            }
+        }
+    }
+
     pub fn remove(&mut self, key: &str) {
         self.props.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
         self.compiled = OnceLock::new();

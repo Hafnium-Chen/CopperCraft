@@ -409,7 +409,7 @@ mod tests {
         let b = &mut s.project.boards[0];
         b.stack.layers = (0..4).map(|n| StackLayer {
             layer: Some(Layer::Copper(n)), kind: StackKind::Signal, name: format!("Copper {n}"),
-            thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None,
+            thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None,
         }).collect();
         let v = s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
         let via = v["id"].as_u64().unwrap();

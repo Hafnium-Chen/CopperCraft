@@ -79,7 +79,7 @@ fn footprint() -> Footprint {
 }
 
 fn board() -> Board {
-    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None };
+    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let comp = |id, d: &str, at: Point, rot, bottom| pcb::Component { part: Default::default(),
         id: Id(id),
         origin: None,
@@ -103,7 +103,6 @@ fn board() -> Board {
         component_classes: vec![],
         pair_classes: vec![],
         imported: 0,
-        altium_mids: vec![],
         id: Id(50),
         name: "Main".into(),
         file: "Main.PcbDoc".into(),
