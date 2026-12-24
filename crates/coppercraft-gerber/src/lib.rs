@@ -14,7 +14,7 @@ use coppercraft_model::pcb::Board;
 use gbr::Gerber;
 /// The flattened board the writers work from, for other exporters (IPC-2581).
 pub use collect::{Collected, collect};
-pub use collect::{blind_warning, check_vias, via_span};
+pub use collect::{blind_warning, fab_warnings, check_vias, via_span};
 /// Board text, fab drawing tables and drills live in coppercraft-shapes, shared with the views and checks.
 pub use coppercraft_shapes::{Drill, drills, font, span_name, table, ttf};
 pub use gbr::{Ap, Attr, Prim};

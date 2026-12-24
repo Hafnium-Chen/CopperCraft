@@ -470,6 +470,20 @@ impl Shell {
         self.rebuild_docs();
     }
 
+    /// No project: only the Home page, until one is opened or made. A sheet or board added now starts one.
+    fn no_project(&mut self) {
+        let mut s = coppercraft_engine::session();
+        s.project.name = "Untitled".into();
+        self.replace_project_session(s);
+        self.rebuild_docs();
+    }
+
+    /// Nothing is open: no file, no sheet, no board, and no part in the editor.
+    fn nothing_open(&self) -> bool {
+        let (s, p) = (&self.session, &self.session.project);
+        s.path.is_none() && !s.dirty && p.sheets.is_empty() && p.boards.is_empty() && s.editing.is_empty()
+    }
+
     fn sheet_cache_key(
         edits: u64, index: usize, sheet: &coppercraft_model::sch::Sheet,
         preview: Option<(coppercraft_model::geom::Point, bool)>,
@@ -486,6 +500,8 @@ impl Shell {
         self.v3_reset();
         self.windows = Default::default();
         self.param_manager = None;
+        // Its OK would write the old project's rules into this one.
+        self.rules_ed = Default::default();
         // The last project's import and export notice (its Messages rows go with the clear below).
         self.notice.clear();
         // Compare and its chooser are about the old project's documents.
@@ -532,6 +548,7 @@ impl Shell {
         if self.session.project_replacement() != previous_replacement {
             self.v3_reset();
             self.param_manager = None;
+            self.rules_ed = Default::default();
             // Compare and its chooser are about the old project's documents.
             self.cmp = Default::default();
             self.forget_variant_part();
@@ -1448,6 +1465,12 @@ impl eframe::App for Shell {
 }
 
 /// The line under the name on the Home page.
+/// Whether a start with no file shows only Home. Scripted runs get an empty project to draw in,
+/// unless they ask for Home.
+pub(crate) fn starts_at_home() -> bool {
+    home::at_start(false) && (!recovery::automated() || std::env::var_os("COPPERCRAFT_HOME").is_some())
+}
+
 pub(crate) fn home_version_line() -> String {
     format!("Schematic capture and PCB design  ·  Version {}", crate::version_label())
 }
@@ -1507,6 +1530,9 @@ mod sheet_cache_tests {
             assert_eq!(shell.session.edits, 0);
             check(&mut shell, des, net, not);
             shell.show_param_manager();
+            // OK in a Rules window left open would write the old project's rules into the new one.
+            assert!(!shell.rules_ed.open);
+            shell.open_rules_editor(0);
         }
         // The same session with another project in it, as restoring a revision does.
         let (generation, replacement) = (shell.session.project_generation(), shell.session.project_replacement());
@@ -1516,6 +1542,7 @@ mod sheet_cache_tests {
         check(&mut shell, "R1", "NETA", "C7");
         // Values typed for the old project's parts are not kept for the new one's.
         assert!(shell.param_manager.is_none());
+        assert!(!shell.rules_ed.open);
     }
 
     #[test]

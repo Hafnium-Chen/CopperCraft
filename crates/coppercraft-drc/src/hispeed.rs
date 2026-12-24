@@ -80,6 +80,9 @@ impl ObjectInfo for InPair<'_> {
     fn layer(&self) -> Option<&str> {
         self.info.layer()
     }
+    fn diff_pair_classes(&self) -> &[String] {
+        self.info.diff_pair_classes()
+    }
     fn diff_pair(&self) -> Option<&str> {
         self.pair
     }
@@ -269,9 +272,8 @@ impl<'a> Ctx<'a> {
         let tag = label(rule, "");
         let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
         // A rule that names an impedance profile asks for the width and gap that profile solves
-        // to on each layer (Altium's impedance-driven rule), not its own numbers.
-        let solutions: Vec<_> = rule.get("IMPEDANCEPROFILE")
-            .and_then(|name| board.impedance.iter().find(|profile| profile.name.eq_ignore_ascii_case(name)))
+        // to on each layer, not its own numbers, unless Altium solved those from the profile.
+        let solutions: Vec<_> = coppercraft_model::impedance::followed(rule, &board.impedance)
             .map(|profile| coppercraft_model::impedance::solve(&board.stack, profile).into_iter().flatten().collect())
             .unwrap_or_default();
         let profile = |layer: Layer| solutions.iter().find(|solution| solution.layer == layer);
@@ -515,6 +517,16 @@ mod tests {
         let pcb::Kind::Track { width, .. } = &mut wide.items[0].kind else { unreachable!() };
         *width = mm(0.5);
         assert!(check(&wide).iter().any(|v| v.kind == Kind::DiffPair && v.message.contains("impedance profile 90R")), "{:?}", check(&wide));
+        // A rule from Altium keeps the numbers Altium solved, until the profile's target changes.
+        let mut altiums = wide.clone();
+        altiums.items.truncate(1);
+        for (k, v) in [("IMPEDANCEPROFILEDRIVEN", "TRUE"), ("IMPEDANCEPROFILEID", "{BDEF7C71-D2E7-4D47-A912-49F6A8C457FD}"), ("IMPEDANCEPROFILEVALUE", "90.000000")] {
+            altiums.rules[0].set(k, v);
+        }
+        let named = |b: &Board| check(b).iter().any(|v| v.message.contains("impedance profile 90R"));
+        assert!(!named(&altiums), "{:?}", check(&altiums));
+        altiums.impedance[0].target = 85.0;
+        assert!(named(&altiums), "{:?}", check(&altiums));
         // 0.15 mm apart passes the rule's 0.1 mm but not the profile's 0.2 mm.
         let mut close = b.clone();
         let pcb::Kind::Track { a, b: e, .. } = &mut close.items[1].kind else { unreachable!() };

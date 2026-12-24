@@ -548,7 +548,7 @@ A project imported by an older version keeps the pin's own name: import it again
     of its board (`child` if it has none), the outline, rails (`rails: {width, sides: "top_bottom" | "left_right" |
     "all" | "none"}`), 3 fiducials and tooling holes on the rails, and the breakaway: `separation` "mousebite" (default:
     routed gap, tabs with rows of 0.6 mm holes, slid along each side clear of edge silkscreen), "tab" (plain tabs) or
-    "vscore" (score lines on Mechanical 9, no gap, rectangular boards only; with the JLCPCB preset `vcut_marks` also
+    "vscore" (score lines on Mechanical 9, no gap; a board that is not a rectangle needs straight stretches on the scored sides, and its notches are routed out; with the JLCPCB preset `vcut_marks` also
     draws them on the outline layer with a "V-CUT" label in the rails, as JLCPCB asks; `vcut_marks: false` leaves that
     out). Running it again replaces the arrays, outline and what it made before; objects you added stay. It also takes
     the board's layer stack again: a panel must have as many copper layers as its board, so after changing the board's
