@@ -8,8 +8,9 @@ use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
 use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_to_units};
 use coppercraft_altium::sch::{Record, RecordType as T};
 use coppercraft_model::{Param, Project};
-use coppercraft_model::geom::{Placement, Point};
-use coppercraft_model::pcb::{Board, Edge, Kind as PcbKind, Layer, StackKind, StackLayer};
+use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
+use coppercraft_model::geom::{Placement, Point, to_mm};
+use coppercraft_model::pcb::{Board, Component as PcbComponent, Edge, Item, Kind as PcbKind, Layer, Rule, RuleKind, StackKind, StackLayer};
 use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -461,11 +462,34 @@ fn classes(b: &Board, doc: &mut PcbDoc, file: &str) {
     }
 }
 
+/// The solder mask rule to add, after all others, where a pad or open via has no expansion of its
+/// own and no rule gives it one: such a pad says in Altium's file that it follows the rules.
+fn mask_rule(b: &Board) -> Option<Rule> {
+    let rules = Expansions::of(b);
+    let bare = |i: &Item, part: Option<&PcbComponent>| match &i.kind {
+        PcbKind::Pad(p) => matches!(p.layer, Layer::Copper(_) | Layer::MultiLayer) && rules.of_item(i, part).mask.is_none(),
+        PcbKind::Via(v) => !v.mask.open.is_none() && rules.of_item(i, part).mask.is_none(),
+        _ => false,
+    };
+    let found = b.items.iter().any(|i| bare(i, None)) || b.components.iter().any(|c| c.footprint.items.iter().any(|i| bare(i, Some(c))));
+    found.then(|| {
+        let name = (0..).map(|n| if n == 0 { "SolderMaskDefault".to_string() } else { format!("SolderMaskDefault_{n}") }).find(|n| b.rules.iter().all(|r| r.name() != n)).unwrap_or_default();
+        let last = b.rules.iter().filter(|r| r.kind() == RuleKind::SolderMaskExpansion).map(Rule::priority).max().unwrap_or(0);
+        let mut r = Rule::new(RuleKind::SolderMaskExpansion, &name, last + 1);
+        r.set("EXPANSION", format!("{}mm", to_mm(MASK_GROWTH)));
+        r
+    })
+}
+
 /// Rules6: every rule as its own ordered properties after its 2 byte kind. Kinds with no known
 /// Altium number (signal integrity, ours) are left out and named in a warning.
 fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
     let mut all = b.rules.clone();
+    if let Some(r) = mask_rule(b) {
+        report.warnings.push(format!("{file}: no rule of the board gives some pads or open vias their solder mask expansion, so the rule {} was added with the {} mm our Gerbers use", r.name(), to_mm(MASK_GROWTH)));
+        all.push(r);
+    }
     crate::impedance::to_altium(&mut all, &b.impedance);
     let mut unwritten = Vec::new();
     for (i, r) in all.iter().enumerate() {
