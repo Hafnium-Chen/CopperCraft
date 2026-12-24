@@ -76,11 +76,7 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
                 }
             }
         }
-        let names: Vec<String> = if board {
-            clip.components.iter().map(|c| c.designator.clone()).collect()
-        } else {
-            clip.sheet_items.iter().filter_map(|i| match &i.kind { sch::Kind::Component(c) => Some(c.designator.clone()), _ => None }).collect()
-        };
+        let names = designators(&clip);
         let delta = a.at.pt() - clip.at;
         let (new, warning) = insert(s, clip, delta, target)?;
         if a.keep_designators {
@@ -90,8 +86,17 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
         Ok(pasted(json!({"pasted": new.len(), "items": new}), warning))
     });
 
+/// The designators of the copied parts, in the order they are pasted.
+pub(super) fn designators(clip: &Clip) -> Vec<String> {
+    if clip.kind == "board" {
+        clip.components.iter().map(|c| c.designator.clone()).collect()
+    } else {
+        clip.sheet_items.iter().filter_map(|i| match &i.kind { sch::Kind::Component(c) => Some(c.designator.clone()), _ => None }).collect()
+    }
+}
+
 /// Put the copied designators back on the pasted parts, in the order they were pasted.
-fn restore_designators(s: &mut Session, new: &[Sel], names: &[String]) {
+pub(super) fn restore_designators(s: &mut Session, new: &[Sel], names: &[String]) {
     let mut names = names.iter();
     for sel in new {
         match *sel {
@@ -219,6 +224,24 @@ mod tests {
         // Choosing a layer moves it there instead.
         s.run("edit.paste_special", json!({"clipboard": clip, "at": ["20mm", "20mm"], "board": 0, "layer": "bottom"})).unwrap();
         assert!(matches!(s.project.boards[0].items.last().unwrap().kind, pcb::Kind::Track { layer: pcb::Layer::Copper(1), .. }));
+    }
+
+    #[test]
+    fn a_paste_array_keeps_designators_only_when_asked() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let id = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R7"})).unwrap()["id"].clone();
+        let clip = s.run("edit.copy", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}]})).unwrap()["clipboard"].clone();
+        for (extra, want) in [(json!(null), "R?"), (json!(false), "R?"), (json!(true), "R7")] {
+            let mut p = json!({"clipboard": clip, "at": ["2000mil", 0], "count": 3, "step": [0, "-400mil"], "sheet": 0});
+            if !extra.is_null() {
+                p["keep_designators"] = extra;
+            }
+            s.run("edit.paste_array", p).unwrap();
+            let names: Vec<_> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
+            assert_eq!(names, ["R7", want, want, want]);
+            s.run("edit.undo", json!({})).unwrap();
+        }
     }
 
     #[test]
