@@ -83,6 +83,9 @@ impl Shell {
         if self.opts.boxsel.is_some() || self.opts.carry == 1 {
             return Action::Aiming;
         }
+        if let Some(grip) = self.poly_action(raw, tol) {
+            return grip;
+        }
         if self.drag.is_some() {
             return if self.opts.drag_refused.is_some() { Action::Refused } else { self.wire_handle(self.opts.drag_text.as_deref()).unwrap_or(Action::Moving) };
         }

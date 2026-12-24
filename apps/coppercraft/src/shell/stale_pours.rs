@@ -3,7 +3,7 @@
 
 use super::Shell;
 use super::jobs::Job;
-use coppercraft_model::{Shared, pcb};
+use coppercraft_model::{Id, Shared, pcb};
 use egui::{Color32, RichText};
 
 /// The boards last counted and being counted. Comparing a pour with the copper around it takes a
@@ -11,29 +11,42 @@ use egui::{Color32, RichText};
 /// and one at a time; the last count stands until the next is ready.
 #[derive(Default)]
 pub(super) struct StalePours {
-    counted: Option<(Shared<pcb::Board>, usize)>,
-    job: Option<(Shared<pcb::Board>, Job<usize>)>,
+    counted: Option<(Shared<pcb::Board>, Vec<Id>)>,
+    job: Option<(Shared<pcb::Board>, Job<Vec<Id>>)>,
 }
 
 impl StalePours {
-    /// How many pours of `b` are out of date, as far as is known now. Never waits.
-    fn count(&mut self, b: &Shared<pcb::Board>, ctx: &egui::Context) -> usize {
+    /// The pours of `b` that are out of date, as far as is known now. Never waits.
+    fn count(&mut self, b: &Shared<pcb::Board>, ctx: &egui::Context) -> &[Id] {
         if let Some(done) = self.job.as_mut().and_then(|j| j.1.poll_done()) {
             // A count that failed is not tried again on the same board.
-            self.counted = self.job.take().map(|(board, _)| (board, done.unwrap_or(0)));
+            self.counted = self.job.take().map(|(board, _)| (board, done.unwrap_or_default()));
         }
         if self.job.is_none() && self.counted.as_ref().is_none_or(|c| !Shared::same(&c.0, b)) {
             let board = b.clone();
-            self.job = Some((b.clone(), Job::start("Checking pours", ctx, move |_| coppercraft_pour::stale(&board).len())));
+            self.job = Some((b.clone(), Job::start("Checking pours", ctx, move |_| coppercraft_pour::stale(&board))));
         }
-        self.counted.as_ref().filter(|c| c.0.id == b.id).map_or(0, |c| c.1)
+        self.counted.as_ref().filter(|c| c.0.id == b.id).map_or(&[], |c| &c.1)
+    }
+
+    /// Whether pour `id` of `b` was out of date when last counted.
+    pub(super) fn has(&self, b: &pcb::Board, id: u64) -> bool {
+        self.counted.as_ref().is_some_and(|c| c.0.id == b.id && c.1.contains(&Id(id)))
+    }
+
+    /// The pours of `b` that are out of date, when that is known of the board as it is.
+    pub(super) fn now(&self, b: &Shared<pcb::Board>) -> Option<&[Id]> {
+        self.counted.as_ref().filter(|c| Shared::same(&c.0, b)).map(|c| &c.1[..])
     }
 }
 
 impl Shell {
     pub(super) fn stale_pours_label(&mut self, ui: &mut egui::Ui) {
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return };
-        let n = self.stale_pours.count(b, ui.ctx());
+        let n = self.stale_pours.count(b, ui.ctx()).len();
+        if let Some(old) = self.stale_pours.now(b) {
+            self.poly.poured(old);
+        }
         if n == 0 {
             return;
         }
