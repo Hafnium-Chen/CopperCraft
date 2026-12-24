@@ -16,6 +16,8 @@
 //! reference in the file (see `nets`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
+//! Sheets and boards that the project did not have become new files, listed in the .PrjPcb (see
+//! `new::added`).
 //! In the .PrjPcb: the net identifier scope, the levels of the electrical checks and the connection
 //! matrix (see `erc_levels`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
@@ -233,6 +235,9 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     report.warnings.append(&mut outside);
     report.warnings.extend(documents_left_out(project, source, &rel));
     let mut files = vec![];
+    let whole = ext(source) == "prjpcb";
+    let has: Vec<String> = if whole { rel.iter().map(|r| file_name(r)).collect() } else { project.sheets.iter().map(|s| s.file.clone()).chain(project.boards.iter().map(|b| b.file.clone())).collect() };
+    let mut added = new::added::Added::new(project, &has);
     // The sheets as the import read them, for the part parameters it gave each board.
     let mut sheets = vec![];
     if rel.iter().any(|r| ext(r) == "pcbdoc") {
@@ -243,13 +248,22 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             sheets.push(crate::sheet(&mut scratch, &doc, &file_name(&from), &mut vec![]).into());
         }
     }
-    for r in rel {
+    // Boards after the sheets, whose parts theirs link to.
+    let (boards, others): (Vec<_>, Vec<_>) = rel.iter().cloned().partition(|r| ext(r) == "pcbdoc");
+    let first_board = others.len();
+    let mut new = vec![];
+    for (k, r) in others.into_iter().chain(boards).enumerate() {
+        if k == first_board {
+            new = added.sheets(&mut report)?;
+        }
         let from = src_dir.join(&r);
         let bytes = std::fs::read(&from).map_err(io(&from))?;
         let name = file_name(&from);
         let out = match (ext(&from).as_str(), project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))) {
             ("pcbdoc", Some(board)) => {
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+                let linked = added.linked(board);
+                let board = linked.as_ref().unwrap_or(board);
                 write_board(board, &copper::Known::of(board), &sheets, &mut doc, &name, true, &mut report);
                 coppercraft_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
@@ -257,7 +271,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
                 Some(sheet) => {
                     let err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
                     let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).map_err(err)?).map_err(err)?;
-                    let storage = sch::write_sheet(project, &imported, sheet, &mut doc, &mut report);
+                    let storage = sch::write_sheet(project, &imported, sheet, &mut doc, &mut added, &mut report);
                     let patched = coppercraft_altium::patch::sch_doc(&doc, &bytes).map_err(err)?;
                     match storage {
                         Some(s) => coppercraft_altium::patch::patch_streams(&patched, &[("/Storage", &s)]).map_err(err)?,
@@ -269,25 +283,35 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             ("prjpcb", _) => project_file.take().unwrap_or(bytes),
             _ => bytes,
         };
-        let rel = r.to_string_lossy().replace('\\', "/");
-        report.files.push(rel.clone());
-        files.push((rel, out));
+        files.push((r.to_string_lossy().replace('\\', "/"), out));
     }
+    if files.len() == first_board {
+        new = added.sheets(&mut report)?;
+    }
+    new.extend(added.boards(&mut report)?);
+    if let Some((_, prj)) = files.first_mut().filter(|_| whole) {
+        *prj = crate::prj::with_documents(prj, &new.iter().map(|f| f.0.clone()).collect::<Vec<_>>());
+    }
+    files.extend(new);
+    // In the order the project lists them, the new ones last.
+    let place = |f: &str| rel.iter().position(|r| r.to_string_lossy().replace('\\', "/") == f).unwrap_or(rel.len());
+    files.sort_by_key(|f| place(&f.0));
+    report.files = files.iter().map(|f| f.0.clone()).collect();
     Ok((files, report))
 }
 
-/// Only the documents of `source` are written: name the sheets and boards it does not have, and
-/// its documents the design no longer has. A lone document as `source` speaks for its own kind.
+/// With a lone document as `source`, name the sheets or boards that it is not (a project gets them
+/// as new files). And name the documents of `source` that the design no longer has.
 fn documents_left_out(project: &Project, source: &Path, rel: &[PathBuf]) -> Vec<String> {
     let lone = ext(source);
     let sheets = project.sheets.iter().map(|s| ("schdoc", "sheet", &s.file, &s.name));
     let boards = project.boards.iter().map(|b| ("pcbdoc", "board", &b.file, &b.name));
-    let design: Vec<_> = sheets.chain(boards).filter(|d| lone == "prjpcb" || lone == d.0).collect();
+    let design: Vec<_> = sheets.chain(boards).filter(|d| lone == d.0).collect();
     let mut out: Vec<String> = design.iter()
         .filter(|(_, _, file, _)| !rel.iter().any(|r| file_name(r).eq_ignore_ascii_case(file)))
         .map(|(_, kind, file, name)| {
             let doc = if file.is_empty() { name } else { file };
-            format!("{doc}: {kind} {name} is not in the Altium original, so it was not written: export.altium writes only the documents `source` has (add it in Altium, or export the whole design as new files with no `source`)")
+            format!("{doc}: {kind} {name} is not in the Altium original, so it was not written: export.altium writes only the document that `source` names (give the .PrjPcb as `source`, or export the whole design as new files with no `source`)")
         })
         .collect();
     let listed = if lone == "prjpcb" { " and the .PrjPcb still lists it" } else { "" };

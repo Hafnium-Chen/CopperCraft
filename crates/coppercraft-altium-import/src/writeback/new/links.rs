@@ -18,6 +18,8 @@ pub(super) struct Links {
     /// The harness types the ports and sheet entries of the sheet being written carry, by item and
     /// entry.
     pub carried: BTreeMap<(usize, usize), String>,
+    /// Unique ids that are in use on the sheet being written.
+    pub ids: BTreeSet<String>,
     /// The drawing of each unit on the sheets, by [`unit_key`] and unit. Altium keeps every unit's
     /// pins under each placed one.
     units: BTreeMap<(UnitKey, u32), Symbol>,
@@ -35,16 +37,21 @@ fn unit_key(c: &Part, designator: &str) -> UnitKey {
 impl Links {
     pub fn of(project: &Project) -> Links {
         let mut links = Links::default();
+        links.draw_units(project);
+        links
+    }
+
+    /// Learn the drawing of every unit on the sheets.
+    pub fn draw_units(&mut self, project: &Project) {
         for it in project.sheets.iter().flat_map(|s| &s.items) {
             let Kind::Component(c) = &it.kind else { continue };
             if c.part_count > 1 {
-                links.units.entry((unit_key(c, &c.designator), c.part.max(1))).or_insert_with(|| c.symbol.clone());
+                self.units.entry((unit_key(c, &c.designator), c.part.max(1))).or_insert_with(|| c.symbol.clone());
                 if !c.lib_ref.is_empty() {
-                    links.units.entry((unit_key(c, ""), c.part.max(1))).or_insert_with(|| c.symbol.clone());
+                    self.units.entry((unit_key(c, ""), c.part.max(1))).or_insert_with(|| c.symbol.clone());
                 }
             }
         }
-        links
     }
 
     /// The units of `c` besides the placed one, as drawn elsewhere in the design: by the same part,

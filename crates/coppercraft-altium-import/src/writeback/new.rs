@@ -59,39 +59,21 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     let renamed: BTreeMap<String, String> = project.sheets.iter().zip(&sheet_files).map(|(s, f)| (s.file.to_ascii_lowercase(), f.clone())).collect();
     // What each schematic part was written as, so board parts link to it.
     let mut links = Links::of(project);
-    let flow = coppercraft_connect::harness::analyse(project, coppercraft_connect::hierarchical(project));
+    let flow = added::harnesses(project);
     let mut harness_files = vec![];
-    for (si, (sheet, file)) in project.sheets.iter().zip(&sheet_files).enumerate() {
-        links.carried = flow.carried.iter().filter(|(k, _)| k.0 == si).map(|(k, t)| ((k.1, k.2), t.clone())).collect();
-        // Data the Altium sheet format here cannot hold is refused, not dropped.
-        if sheet.frame.border_color.is_some() {
-            return Err(Error::Read { path: file.clone(), msg: format!("sheet {} has a border colour, which Altium export cannot write yet (clear it with sch.sheet.set border_color \"\" or export to a KiCad project)", sheet.name) });
-        }
-        if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if c.attrs.locked || crate::part_type::field(c.attrs.kind).is_err() => Some(c), _ => None }) {
-            return Err(Error::Read { path: file.clone(), msg: format!("part {} is locked or has the Type Jumper, which Altium export cannot write yet (unlock it, or set another Type, with sch.set_property)", c.designator) });
-        }
-        let bytes = sheet_doc(sheet, &project.images, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
-        report.warnings.extend(super::sch::sheet_warnings(file, sheet));
-        files.push((file.clone(), bytes));
-        if let Some(text) = harness::definitions(project, sheet) {
-            let name = format!("{}.Harness", file.rsplit_once('.').map_or(file.as_str(), |f| f.0));
-            files.push((name.clone(), text.into_bytes()));
-            harness_files.push(name);
-        }
+    for (si, file) in sheet_files.iter().enumerate() {
+        let new = added::sheet(project, si, file, &renamed, &flow, &mut links, &mut report)?;
+        harness_files.extend(new.iter().skip(1).map(|f| f.0.clone()));
+        files.extend(new);
     }
     report.warnings.extend(links.unit_warning(&prj));
     for (board, file) in project.boards.iter().zip(&board_files) {
-        if !board.arrays.is_empty() {
-            report.warnings.push(format!("{file}: board {} is a panel, and only its own items are written, not the copies of the boards it embeds: add an Embedded Board Array of that board's .PcbDoc in Altium", board.name));
-        }
-        let (linked, refs) = links::follow(project, &links, board, file, &mut report);
-        let bytes = board_doc(&linked, &project.models, file, &refs, &mut report).map_err(|msg| Error::Read { path: file.clone(), msg })?;
-        files.push((file.clone(), bytes));
+        files.push((file.clone(), added::board(project, board, file, &links, &mut report)?));
     }
     let scope = crate::prj::scope_line(coppercraft_connect::net_scope(project));
     let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
     for (k, f) in sheet_files.iter().chain(&board_files).chain(&harness_files).enumerate() {
-        text.push_str(&format!("\r\n[Document{}]\r\nDocumentPath={f}\r\nAnnotationEnabled=1\r\n", k + 1));
+        text.push_str(&crate::prj::document(k + 1, f));
     }
     if !project.variants.is_empty() {
         report.warnings.push(format!("{prj}: the variants ({}) are not written: set them up in Altium under Project > Variants", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")));
@@ -878,7 +860,7 @@ fn io_type(io: PortIo) -> i64 {
 }
 
 fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, renamed: &BTreeMap<String, String>, links: &mut Links, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new() };
+    let mut w = W { recs: vec![], fonts: vec![], ids: std::mem::take(&mut links.ids), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new() };
     // Font 1 is the system font, which pins and everything without a font of its own use.
     w.font(sheet.system_font.height());
     // The header record, then the sheet record (object 0), filled in once the fonts are known.
@@ -1042,6 +1024,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
     w.recs[1] = sh.done();
     w.recs[0] = R(vec![("HEADER".into(), HEADER.to_vec())]).s("WEIGHT", w.recs.len() - 1).done();
     let extra = harness::stream(&mut w, sheet, file);
+    w.links.ids = w.ids;
     *links = w.links;
     let header = coppercraft_altium::sch::RecordStream { records: w.recs, trailing: vec![] };
     let storage = storage_stream(None, &w.pictures)?;
@@ -1059,6 +1042,7 @@ pub(super) fn mask_record(a: Point, b: Point) -> Record {
     R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", LINE).s("AREACOLOR", BODY).done()
 }
 
+pub(super) mod added;
 mod harness;
 mod libs;
 mod links;
@@ -1464,7 +1448,7 @@ mod tests {
         let Kind::Port(q) = &mut edited.items[0].kind else { panic!("a port") };
         q.text_color = Some(0x33_2211);
         let mut report = Report::default();
-        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut report);
+        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut added::Added::new(&p, &[]), &mut report);
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         let again = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
         assert_eq!((&again.items[0].kind, again.items[0].style.color, again.items[0].style.fill), (&edited.items[0].kind, Some(0x00_00FF), None));
@@ -1510,7 +1494,7 @@ mod tests {
         (f.color, f.style.align) = (Some(0x11_22_33), coppercraft_model::sch::FrameAlign::Right);
         let want = f.clone();
         let mut report = Report::default();
-        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut report);
+        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut added::Added::new(&p, &[]), &mut report);
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
         assert_eq!(back.items[0].kind, Kind::TextFrame(want));
@@ -1527,7 +1511,7 @@ mod tests {
         let Kind::TextFrame(f) = &mut edited.items[0].kind else { panic!("a frame") };
         (f.style.border_color, f.style.fill_color, f.style.no_wrap) = (Some(0xFF_0000), Some(0x00_FF00), true);
         let mut report = Report::default();
-        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut report);
+        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut added::Added::new(&p, &[]), &mut report);
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         let frame = doc.objects().iter().find(|r| r.location().is_some() && r.get("CORNER.X").is_some()).expect("the frame record");
         assert_eq!((frame.get_i64("COLOR"), frame.get_i64("AREACOLOR"), frame.get_bool("WORDWRAP").unwrap_or(false)), (Some(0x0000FF), Some(0x00FF00), false));
@@ -1535,7 +1519,7 @@ mod tests {
         edited.items[0].style.color = Some(0x12_3456);
         let before = doc.header.records.clone();
         let mut report = Report::default();
-        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut report);
+        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut added::Added::new(&p, &[]), &mut report);
         assert_eq!(doc.header.records, before);
         assert!(report.warnings.len() == 1 && report.warnings[0].contains("colour, fill and line style"), "{:?}", report.warnings);
     }
@@ -1554,7 +1538,7 @@ mod tests {
         for name in ["Board", "Renamed"] {
             p.name = name.into();
             let mut report = Report::default();
-            crate::writeback::sch::write_sheet(&p, &imported, &sheet, &mut doc, &mut report);
+            crate::writeback::sch::write_sheet(&p, &imported, &sheet, &mut doc, &mut added::Added::new(&p, &[]), &mut report);
             assert_eq!(doc.header.records, before, "{name}");
             assert!(report.changed.is_empty() && report.warnings.is_empty(), "{name}: {:?}", report.warnings);
         }
@@ -1603,7 +1587,7 @@ mod tests {
             }
         }
         let mut report = Report::default();
-        super::super::sch::write_sheet(&p, &p, &edited, &mut doc, &mut report);
+        super::super::sch::write_sheet(&p, &p, &edited, &mut doc, &mut added::Added::new(&p, &[]), &mut report);
         assert_eq!(doc.header.records, before, "nothing was written for the refused port");
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
         assert!(report.warnings[0].contains("port CLK") && report.warnings[0].contains("not written back"), "{:?}", report.warnings);

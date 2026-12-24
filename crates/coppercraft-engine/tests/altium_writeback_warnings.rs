@@ -57,10 +57,8 @@ fn what_is_not_written_back_is_warned_about() {
     let spare = s.project.sheets.iter().position(|x| x.name == "Spare").unwrap();
     s.project.sheets.remove(spare);
     let w = export(&mut s, &root.join("docs"), Some(&prj));
-    assert_eq!(w.len(), 3, "{w:?}");
-    for name in ["Extra.SchDoc", "Daughter.PcbDoc", "Spare.SchDoc"] {
-        assert!(w.iter().any(|w| w.contains(name)), "{name}: {w:?}");
-    }
+    assert!(w.len() == 1 && w[0].contains("Spare.SchDoc"), "{w:?}");
+    assert!(root.join("docs/Extra.SchDoc").is_file() && root.join("docs/Daughter.PcbDoc").is_file());
     // A lone sheet as the source says nothing about boards.
     let w = export(&mut s, &root.join("lone"), Some(&prj.with_file_name("Main.SchDoc")));
     assert!(w.iter().any(|w| w.contains("Extra.SchDoc")) && !w.iter().any(|w| w.contains("PcbDoc")), "{w:?}");

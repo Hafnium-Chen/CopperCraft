@@ -1,0 +1,152 @@
+//! Sheets and boards added here go into the Altium project they came from (#621), and so does an
+//! object unlike any that is on its sheet. Hand-made projects, and public ones when
+//! `COPPERCRAFT_CORPUS` names their folder.
+
+use coppercraft_altium::ole::Compound;
+use coppercraft_altium::pcb::PcbDoc;
+use coppercraft_altium::sch::SchDoc;
+use coppercraft_altium_import::import;
+use coppercraft_altium_import::writeback::{export, export_new};
+use coppercraft_model::geom::{BoardPlacement, Point, pt};
+use coppercraft_model::pcb::{Board, Component as Placed, Footprint};
+use coppercraft_model::sch::{Component, Item, Kind, Label, Sheet, SheetEntry, SheetSymbol, Side};
+use coppercraft_model::{Id, Param, Project};
+use std::path::{Path, PathBuf};
+
+const MM: i64 = 1_000_000;
+
+fn item(id: u64, kind: Kind) -> Item {
+    Item { id: Id(id), origin: None, style: Default::default(), kind }
+}
+
+fn wire(id: u64, y: i64) -> Item {
+    item(id, Kind::Wire { points: vec![pt(25_400_000, y), pt(50_800_000, y)], style: Default::default() })
+}
+
+fn part(id: u64, designator: &str) -> Item {
+    let c = Component { designator: designator.into(), part: 1, part_count: 1, placement: Default::default(), symbol: Default::default(), lib_ref: "Res".into(), description: "A resistor".into(), params: vec![Param { name: "Value".into(), value: "10k".into() }], footprints: vec!["R0402".into()], unique_id: String::new(), shown: None, attrs: Default::default() };
+    item(id, Kind::Component(c))
+}
+
+fn sheet(id: u64, name: &str, items: Vec<Item>) -> Sheet {
+    Sheet { id: Id(id), name: name.into(), file: format!("{name}.SchDoc"), size: Point { x: 279_400_000, y: 215_900_000 }, items: items.into_iter().map(Into::into).collect(), ..Default::default() }
+}
+
+/// An empty folder for the test `name`.
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("cc-new-sheets-{}-{name}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// A project of one sheet with a wire, and a board, as read from new Altium files.
+fn original(dir: &Path) -> (Project, PathBuf) {
+    let mut p = Project::new("P");
+    p.sheets.push(sheet(1, "Top", vec![wire(2, 25_400_000)]).into());
+    p.boards.push(Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() }.into());
+    export_new(&p, dir).unwrap();
+    let src = dir.join("P.PrjPcb");
+    (import(&src).unwrap().project, src)
+}
+
+/// `p` with a sheet `Child` of a wire and part R1, reached by a sheet symbol on the top sheet.
+fn with_child(p: &mut Project) {
+    let id = p.sheets.iter().flat_map(|s| &s.items).map(|i| i.id.0).max().unwrap_or(0) + 1000;
+    p.sheets.push(sheet(id, "Child", vec![wire(id + 1, 50_800_000), part(id + 2, "R901")]).into());
+    let entry = SheetEntry { name: "OUT".into(), offset: 2_540_000, side: Side::Right, ..Default::default() };
+    let symbol = SheetSymbol { name: "The child".into(), file: "Child.SchDoc".into(), at: pt(100 * 254_000, 500 * 254_000), size: pt(100 * 254_000, 50 * 254_000), entries: vec![entry], ..Default::default() };
+    p.sheets[0].items.push(item(id + 3, Kind::SheetSymbol(symbol)).into());
+}
+
+#[test]
+fn a_new_sheet_is_written_and_listed_and_reached() {
+    let dir = folder("sheet");
+    let (mut p, src) = original(&dir.join("in"));
+    with_child(&mut p);
+    let to = dir.join("out");
+    let r = export(&p, &src, &to).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(r.files, ["P.PrjPcb", "Top.SchDoc", "B.PcbDoc", "Child.SchDoc"]);
+    // The project file has its own lines still, and one document more.
+    let (was, now) = (std::fs::read_to_string(&src).unwrap(), std::fs::read_to_string(to.join("P.PrjPcb")).unwrap());
+    let kept: Vec<&str> = now.lines().filter(|l| !l.contains("Document3") && !l.contains("Child.SchDoc")).filter(|l| !l.is_empty()).collect();
+    assert_eq!(kept.len(), was.lines().filter(|l| !l.is_empty()).count() + 1, "{now}");
+    assert!(now.contains("[Document3]\r\nDocumentPath=Child.SchDoc\r\n"), "{now}");
+    let back = import(&to.join("P.PrjPcb")).unwrap().project;
+    assert_eq!(back.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Top", "Child"]);
+    let symbol = back.sheets[0].items.iter().find_map(|i| if let Kind::SheetSymbol(s) = &i.kind { Some(s) } else { None }).unwrap();
+    assert_eq!((symbol.name.as_str(), symbol.file.as_str(), symbol.entries.len(), symbol.entries[0].side), ("The child", "Child.SchDoc", 1, Side::Right));
+    assert!(back.sheets[1].items.iter().any(|i| matches!(&i.kind, Kind::Component(c) if c.designator == "R901")));
+    // Exported over those files, nothing is new any more.
+    let again = export(&back, &to.join("P.PrjPcb"), &dir.join("again")).unwrap();
+    assert!(again.added.is_empty() && again.changed.is_empty(), "{:?} {:?}", again.added, again.changed);
+}
+
+#[test]
+fn a_part_on_a_new_sheet_is_linked_to_its_board_part() {
+    let dir = folder("linked");
+    let (mut p, src) = original(&dir.join("in"));
+    with_child(&mut p);
+    p.boards[0].components.push(Placed { id: Id(1 << 30), origin: None, designator: "R901".into(), placement: BoardPlacement { at: pt(10 * MM, 10 * MM), rotation: 0.0, mirror: false }, footprint: Footprint { name: "R0402".into(), ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into());
+    let to = dir.join("out");
+    export(&p, &src, &to).unwrap();
+    let read = |f: &str| SchDoc::from_compound(Compound::from_bytes(&std::fs::read(to.join(f)).unwrap()).unwrap()).unwrap();
+    let id = |d: &SchDoc, key: &str| d.objects().iter().find(|r| r.get(key).is_some()).and_then(|r| r.get_str("UNIQUEID")).unwrap();
+    let path = format!("\\{}\\{}", id(&read("Top.SchDoc"), "XSIZE"), id(&read("Child.SchDoc"), "LIBREFERENCE"));
+    assert_eq!(PcbDoc::read(&to.join("B.PcbDoc")).unwrap().components()[0].get("SOURCEUNIQUEID"), Some(path));
+}
+
+#[test]
+fn a_new_board_is_written_and_listed() {
+    let dir = folder("board");
+    let (mut p, src) = original(&dir.join("in"));
+    p.boards.push(Board { name: "Second".into(), ..Default::default() }.into());
+    let to = dir.join("out");
+    let r = export(&p, &src, &to).unwrap();
+    assert!(r.files.contains(&"Second.PcbDoc".to_string()), "{:?} {:?}", r.files, r.warnings);
+    assert_eq!(import(&to.join("P.PrjPcb")).unwrap().project.boards.len(), 2);
+}
+
+#[test]
+fn an_object_unlike_all_on_its_sheet_is_written() {
+    let dir = folder("unlike");
+    let (mut p, src) = original(&dir.join("in"));
+    p.sheets[0].items.push(part(500, "R7").into());
+    let label = Label { at: pt(25_400_000, 25_400_000), text: "OUT".into(), angle: 0.0, size: 0, font: Default::default(), justify: Default::default() };
+    p.sheets[0].items.push(item(501, Kind::NetLabel(label)).into());
+    let to = dir.join("out");
+    let r = export(&p, &src, &to).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let back = import(&to.join("P.PrjPcb")).unwrap().project;
+    let items = &back.sheets[0].items;
+    let c = items.iter().find_map(|i| if let Kind::Component(c) = &i.kind { Some(c) } else { None }).unwrap();
+    assert_eq!((c.designator.as_str(), c.lib_ref.as_str(), c.footprints.as_slice()), ("R7", "Res", ["R0402".to_string()].as_slice()));
+    assert!(c.params.iter().any(|p| p.name == "Value" && p.value == "10k"));
+    assert!(items.iter().any(|i| matches!(&i.kind, Kind::NetLabel(l) if l.text == "OUT")));
+}
+
+/// Each public project with a new sheet: its other files change only by the new sheet symbol.
+/// Only counts are printed.
+#[test]
+fn corpus_projects_take_a_new_sheet() {
+    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+        let dir = folder("corpus");
+        let mut p = import(&prj).unwrap().project;
+        let n = p.sheets.len();
+        if n == 0 {
+            continue;
+        }
+        let plain = export(&p, &prj, &dir.join("plain")).unwrap();
+        with_child(&mut p);
+        let to = dir.join("out");
+        let r = export(&p, &prj, &to).unwrap();
+        let top = &p.sheets[0].file;
+        for f in plain.files.iter().filter(|f| !f.to_ascii_lowercase().ends_with(".prjpcb") && !f.ends_with(top.as_str())) {
+            assert!(std::fs::read(dir.join("plain").join(f)).unwrap() == std::fs::read(to.join(f)).unwrap(), "another {:?} changed", Path::new(f).extension());
+        }
+        let back = import(&to.join(prj.file_name().unwrap())).unwrap().project;
+        assert_eq!((back.sheets.len(), back.sheets[0].items.len()), (n + 1, p.sheets[0].items.len()));
+        println!("{n} sheets and a new one, {} records added, {} warnings and {} without it", r.added.values().sum::<usize>(), r.warnings.len(), plain.warnings.len());
+        _ = std::fs::remove_dir_all(&dir);
+    }
+}
