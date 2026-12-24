@@ -4,7 +4,7 @@
 use super::{Ui, len_number, view};
 use crate::shell::Shell;
 use crate::shell::dialog::Kept;
-use crate::shell::panel_parts::{CONTROL, Col, Editing, Table, button, empty, height_left};
+use crate::shell::panel_parts::{CONTROL, Col, Editing, Table, button, SOON, empty, height_left};
 use crate::shell::panel_rows::TEXT;
 use crate::shell::prop_rows;
 use coppercraft_engine::Sel;
@@ -427,7 +427,7 @@ impl Shell {
         }
         let can = |row: usize, col: usize| on.editable(rows[row], fields[col].0);
         let table = Table { id: ["pcb_list", "sch_list"][side], cols: &cols, rows: rows.len(), tip: "", selected: |i: usize| selection.contains(&rows[i].sel), cell: |row: usize, col: usize| on.cell(rows[row], fields[col].0, mm) };
-        let done = table.show_in(ui, height_left(ui, 160.0), edit.then_some((&mut list.editing, &can)));
+        let done = table.show_in(ui, height_left(ui, 160.0) + SOON, edit.then_some((&mut list.editing, &can)));
         if rows.is_empty() {
             crate::shell::panel_parts::dim(ui, if list.selected { "Nothing that is selected is of this kind" } else { "Nothing here matches" });
         }

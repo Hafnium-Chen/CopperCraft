@@ -1108,25 +1108,26 @@ pub(super) fn set_uncovered(area: Option<egui::Rect>) -> Option<egui::Rect> {
     FREE.replace(area)
 }
 
-/// The biggest rectangle of `area` left after cutting each panel off at the side that keeps the
-/// most room.
+/// The biggest rectangle of `area` that none of `panels` is in.
 fn free_area(area: egui::Rect, panels: impl Iterator<Item = egui::Rect>) -> egui::Rect {
-    let mut r = area;
-    for p in panels {
-        if !p.intersects(r) {
-            continue;
-        }
-        let cuts = [
-            egui::Rect::from_min_max(egui::pos2(p.max.x, r.min.y), r.max),
-            egui::Rect::from_min_max(r.min, egui::pos2(p.min.x, r.max.y)),
-            egui::Rect::from_min_max(egui::pos2(r.min.x, p.max.y), r.max),
-            egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, p.min.y)),
-        ];
-        if let Some(best) = cuts.into_iter().filter(|c| c.is_positive()).max_by(|a, b| a.area().total_cmp(&b.area())) {
-            r = best;
+    let mut panels: Vec<egui::Rect> = panels.map(|p| p.intersect(area)).filter(|p| p.is_positive()).collect();
+    panels.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let edges = |side: fn(&egui::Rect) -> f32, end: f32| panels.iter().map(side).chain([end]).collect::<Vec<_>>();
+    let (lefts, rights) = (edges(egui::Rect::right, area.left()), edges(egui::Rect::left, area.right()));
+    let mut best = egui::Rect::NOTHING;
+    for (&left, &right) in lefts.iter().flat_map(|l| rights.iter().map(move |r| (l, r))).filter(|(l, r)| l < r) {
+        // Down this strip, the gap above each panel in it and the one under the last.
+        let mut top = area.top();
+        let within = panels.iter().filter(|p| p.left() < right && p.right() > left).map(|p| (p.top(), p.bottom()));
+        for (above, below) in within.chain([(area.bottom(), area.bottom())]) {
+            let gap = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, above));
+            if gap.is_positive() && (!best.is_positive() || gap.area() > best.area()) {
+                best = gap;
+            }
+            top = top.max(below);
         }
     }
-    r
+    if best.is_positive() { best } else { area }
 }
 
 #[cfg(test)]
@@ -1139,6 +1140,10 @@ mod tests {
         let free = super::free_area(area, [r(10.0, 10.0, 200.0, 600.0), r(800.0, 40.0, 990.0, 500.0), r(10.0, 650.0, 990.0, 790.0)].into_iter());
         assert_eq!(free, r(200.0, 0.0, 800.0, 650.0));
         assert_eq!(super::free_area(area, std::iter::empty()), area);
+        // A list along the bottom of a small window leaves the side panels short.
+        let area = r(0.0, 0.0, 1100.0, 590.0);
+        let panels = [r(7.0, 7.0, 327.0, 317.0), r(773.0, 7.0, 1093.0, 160.0), r(773.0, 167.0, 1093.0, 317.0), r(7.0, 324.0, 1093.0, 583.0)];
+        assert_eq!(super::free_area(area, panels.into_iter()), r(327.0, 0.0, 773.0, 324.0));
     }
 
     use super::*;
@@ -1371,10 +1376,13 @@ mod tests {
     }
 
     /// Every card on screen, and where the Active Bar is, in a window `size` big.
-    fn cards_and_bar(kind: DocKind, size: egui::Vec2) -> (Vec<egui::Rect>, egui::Rect) {
+    fn cards_and_bar(kind: DocKind, size: egui::Vec2, list: bool) -> (Vec<egui::Rect>, egui::Rect) {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
         shell.active = shell.docs.iter().position(|d| d.kind == kind).unwrap();
+        if list {
+            shell.dock_show(if kind == DocKind::Pcb { "view.panel.pcb_list" } else { "view.panel.sch_list" });
+        }
         for _ in 0..4 {
             let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
             ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked))).textures_delta.clear();
@@ -1388,12 +1396,14 @@ mod tests {
     fn the_active_bar_never_covers_a_panel() {
         for kind in [DocKind::Schematic, DocKind::Pcb] {
             for width in [900.0, 1000.0, 1100.0, 1300.0, 1600.0] {
-                let (cards, bar) = cards_and_bar(kind, egui::vec2(width, 750.0));
-                assert_eq!(cards.len(), 3);
-                assert!(cards.iter().all(|c| !c.intersects(bar)), "{width}: {bar:?} is over one of {cards:?}");
+                for list in [false, true] {
+                    let (cards, bar) = cards_and_bar(kind, egui::vec2(width, 700.0), list);
+                    assert_eq!(cards.len(), 3 + usize::from(list));
+                    assert!(cards.iter().all(|c| !c.intersects(bar)), "{width}, list {list}: {bar:?} is over one of {cards:?}");
+                }
             }
             // With room for it, one row.
-            assert!(cards_and_bar(kind, egui::vec2(1600.0, 750.0)).1.height() < 40.0);
+            assert!(cards_and_bar(kind, egui::vec2(1600.0, 750.0), false).1.height() < 40.0);
         }
     }
 

@@ -1038,7 +1038,12 @@ impl Shell {
                         sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
                     }
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
-                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, self.pn.lit(doc.index, net_pick::hover_net(doc.index, board).or(self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1))));
+                    // A net under the pointer while one is being picked only dims the others, so they can still be found.
+                    let lit = match net_pick::hover_net(doc.index, board) {
+                        Some(net) => Some(net).into(),
+                        None => self.pn.lit(doc.index, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)),
+                    };
+                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
                     if self.pn.show.rats {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
                     }

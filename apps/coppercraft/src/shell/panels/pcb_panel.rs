@@ -19,7 +19,7 @@ use std::rc::Rc;
 /// The most rows the classes and the primitives take, and the least the list between them gets.
 const CLASSES: usize = 5;
 const PRIMITIVES: usize = 6;
-const LEAST: f32 = 7.0 * ROW;
+const LEAST: f32 = 6.0 * ROW;
 
 /// A board net: its id, name, pad count and routed length (nm).
 struct NetRow {
