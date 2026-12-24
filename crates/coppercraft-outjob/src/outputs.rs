@@ -3,7 +3,7 @@
 use crate::{BomFormat, BomSettings, NetlistSettings, PnpSettings, Result, Units};
 use coppercraft_geom::{to_mil, to_mm};
 use coppercraft_model::pcb::Board;
-use crate::rows::{Line, Rows};
+use crate::rows::{Finding, Line, Rows};
 use coppercraft_model::order::custom_order_number;
 use coppercraft_model::{Param, Project, param};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,7 +65,8 @@ fn cell(l: &[&Line], column: &str) -> String {
         "value" | "comment" => each(&|x| value_or_comment(&x.params, column).to_string()),
         "footprint" | "package" => first.footprint.clone(),
         "mpn" | "mfg part #" | "manufacturer part number" | "part number" => p("MPN"),
-        "quantity" | "qty" => l.len().to_string(),
+        // How many to buy: none of a part left off.
+        "quantity" | "qty" => l.iter().filter(|x| x.fitted).count().to_string(),
         "description" => if first.description.is_empty() { p("Description") } else { first.description.clone() },
         "manufacturer" => p("Manufacturer"),
         // The supplier and its part number; an LCSC number stands in when none is named.
@@ -89,23 +90,54 @@ fn value_or_comment<'a>(params: &'a [Param], column: &str) -> &'a str {
 }
 
 pub(crate) fn bom(project: &Project, board: Option<&Board>, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
-    let (columns, rows) = Rows::build(project, board, variant)?.bom(s, warnings);
-    if s.format == BomFormat::Xlsx {
-        return crate::xlsx::workbook("Bill of Materials", &columns, &rows, &["Quantity", "Qty", "Item #", "Item"]);
+    let table = Rows::build(project, board, variant)?.bom(s, warnings);
+    bom_file(project, variant, table, s.format)
+}
+
+/// A BOM table as the bytes of a file of that format.
+pub fn bom_file(project: &Project, variant: Option<&str>, (columns, rows): Table, format: BomFormat) -> Result<Vec<u8>> {
+    match format {
+        BomFormat::Xlsx => crate::xlsx::workbook("Bill of Materials", &columns, &rows, &["Quantity", "Qty", "Item #", "Item"]),
+        BomFormat::Pdf => Ok(crate::pdfs::bom(project, variant, &columns, &rows, &coppercraft_model::date::today())),
+        _ => Ok(bom_text(columns, rows, format)),
     }
-    Ok(bom_text(columns, rows, s.format))
 }
 
 /// A table: its columns, then its rows.
 pub type Table = (Vec<String>, Vec<Vec<String>>);
+
+/// What a row of a [`Bill`] is of.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct BillLine {
+    /// Its number in the whole bill, the lines left off counted too.
+    pub number: usize,
+    pub parts: Vec<String>,
+    pub fitted: bool,
+    /// The columns the variant changes, by their place in the row.
+    pub changed: Vec<usize>,
+}
+
+/// The bill of materials as a table, with what each row is of and what the rows lack.
+pub struct Bill {
+    pub table: Table,
+    /// One for each row.
+    pub lines: Vec<BillLine>,
+    /// What the buyer would miss: no part number, or more than one on a line.
+    pub findings: Vec<Finding>,
+}
 
 impl Rows {
     /// The bill of materials: the settings' columns, then one row per line (grouped by value and
     /// footprint when `s.group`). What does not agree and what is missing, such as an MPN, goes to
     /// `warnings`.
     pub fn bom(&self, s: &BomSettings, warnings: &mut Vec<String>) -> Table {
+        self.bill(s, warnings).table
+    }
+
+    /// [`Rows::bom`] with what each row is of.
+    pub fn bill(&self, s: &BomSettings, warnings: &mut Vec<String>) -> Bill {
         self.say(true, warnings);
-        bom_table_from_lines(self.lines.iter().filter(|l| l.fitted || s.include_not_fitted).collect(), s, warnings)
+        bill_from_lines(self.lines.iter().collect(), s, warnings)
     }
 
     /// The pick and place table of `board`, the one these rows are of.
@@ -115,7 +147,7 @@ impl Rows {
     }
 }
 
-/// A BOM table as tab-separated text, an HTML table or CSV (the other formats are binary: use `bom_xlsx`).
+/// A BOM table as tab-separated text, an HTML table or CSV (the other formats are binary: use [`bom_file`]).
 pub fn bom_text(columns: Vec<String>, rows: Vec<Vec<String>>, format: BomFormat) -> Vec<u8> {
     match format {
         BomFormat::Tsv => std::iter::once(columns).chain(rows).map(|r| r.iter().map(|f| f.replace(['\t', '\n', '\r'], " ")).collect::<Vec<_>>().join("\t") + "\n").collect::<String>().into_bytes(),
@@ -143,8 +175,8 @@ pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &Bo
     Ok(Rows::build(project, Some(board), variant)?.bom(s, warnings))
 }
 
-fn bom_table_from_lines(mut all: Vec<&Line>, s: &BomSettings, warnings: &mut Vec<String>) -> Table {
-    all.retain(|l| l.in_bom);
+/// The parts of each line of the bill, in its order.
+fn grouped<'a>(all: Vec<&'a Line>, s: &BomSettings) -> Vec<Vec<&'a Line>> {
     let mut groups: Vec<Vec<&Line>> = vec![];
     if s.group {
         let by = if s.group_by.is_empty() { BomSettings::default_group_by() } else { s.group_by.clone() };
@@ -193,37 +225,71 @@ fn bom_table_from_lines(mut all: Vec<&Line>, s: &BomSettings, warnings: &mut Vec
             std::cmp::Ordering::Equal
         });
     }
-    // Not-fitted parts are listed with a Fitted column so they cannot be mistaken for the build.
+    groups
+}
+
+/// The columns of the table: not-fitted parts are listed with a Fitted column so they cannot be
+/// mistaken for the build.
+fn listed_columns(s: &BomSettings) -> Vec<String> {
     let mut columns = s.columns.clone();
     if s.include_not_fitted && !columns.iter().any(|c| split_column(c).1.eq_ignore_ascii_case("fitted")) {
         columns.push("Fitted".into());
     }
-    let s = &BomSettings { columns, ..s.clone() };
-    let mut rows = vec![];
+    columns
+}
+
+/// The buyer's to put right: only a bill of materials says it.
+pub(crate) const NO_SUPPLIER: &str = "No supplier part number";
+
+/// Whether a line of these parts shows something else in `column` than the base design has.
+fn varied(g: &[&Line], column: &str) -> bool {
+    g.iter().any(|l| l.base.as_ref().is_some_and(|b| cell(&[l], column) != cell(&[b], column)))
+}
+
+fn bill_from_lines(mut all: Vec<&Line>, s: &BomSettings, warnings: &mut Vec<String>) -> Bill {
+    all.retain(|l| l.in_bom);
+    let columns = listed_columns(s);
+    let has = |names: &[&str]| columns.iter().any(|c| names.iter().any(|n| split_column(c).1.eq_ignore_ascii_case(n)));
+    let supplied = has(&["Supplier PN", "Supplier Part Number", "Supplier Part Number 1", "Supplier Part #"]);
+    let lcsc = columns.iter().any(|c| split_column(c).1.to_ascii_lowercase().starts_with("lcsc"));
+    let (mut lines, mut rows) = (vec![], vec![]);
     let (mut no_lcsc, mut no_value) = (vec![], vec![]);
-    for g in &groups {
+    let (mut no_number, mut no_supplier, mut several, mut mixed) = (vec![], vec![], vec![], vec![]);
+    for (i, g) in grouped(all, s).iter().enumerate() {
+        let parts = || g.iter().map(|l| l.designator.clone());
         // A part that is not fitted has nothing to warn about.
         if g[0].fitted {
             if cell(g, "Value").trim().is_empty() {
                 no_value.push(cell(g, "Designator"));
             }
-            let mpns: std::collections::BTreeSet<&str> = g.iter().map(|l| param(&l.params, "MPN").unwrap_or("")).collect();
-            if g.iter().any(|l| param(&l.params, "MPN").unwrap_or("").is_empty()) {
-                let ds: Vec<&str> = g.iter().filter(|l| param(&l.params, "MPN").unwrap_or("").is_empty()).map(|l| l.designator.as_str()).collect();
-                warnings.push(format!("no MPN: {}", ds.join(", ")));
+            let mpn = |l: &Line| param(&l.params, "MPN").unwrap_or("").to_string();
+            let mpns: BTreeSet<String> = g.iter().map(|l| mpn(l)).filter(|m| !m.is_empty()).collect();
+            let none: Vec<String> = g.iter().filter(|l| mpn(l).is_empty()).map(|l| l.designator.clone()).collect();
+            if !none.is_empty() {
+                warnings.push(format!("no MPN: {}", none.join(", ")));
+                no_number.extend(none);
             }
-            if mpns.len() > 1 && !mpns.contains("") || mpns.len() > 2 {
+            if mpns.len() > 1 {
                 warnings.push(format!("{} share a value and footprint but have different MPNs", cell(g, "Designator")));
+                several.extend(parts());
+                mixed.push(format!("{}: {}", cell(g, "Designator"), mpns.into_iter().collect::<Vec<_>>().join(", ")));
             }
-            if s.columns.iter().any(|c| split_column(c).1.to_ascii_lowercase().starts_with("lcsc")) && cell(g, "LCSC").is_empty() {
+            if supplied {
+                no_supplier.extend(g.iter().filter(|l| cell(&[l], "Supplier PN").trim().is_empty()).map(|l| l.designator.clone()));
+            }
+            if lcsc && cell(g, "LCSC").is_empty() {
                 no_lcsc.push(cell(g, "Designator"));
             }
+        } else if !s.include_not_fitted {
+            continue;
         }
         let n = rows.len() + 1;
-        rows.push(s.columns.iter().map(|c| match split_column(c).1.to_ascii_lowercase().as_str() {
+        rows.push(columns.iter().map(|c| match split_column(c).1.to_ascii_lowercase().as_str() {
             "item #" | "item" | "line #" | "line#" | "#" => n.to_string(),
             f => cell(g, f),
         }).collect());
+        let changed = (0..columns.len()).filter(|c| varied(g, split_column(&columns[*c]).1)).collect();
+        lines.push(BillLine { number: i + 1, parts: parts().collect(), fitted: g[0].fitted, changed });
     }
     if !no_lcsc.is_empty() {
         warnings.push(format!(
@@ -237,7 +303,15 @@ fn bom_table_from_lines(mut all: Vec<&Line>, s: &BomSettings, warnings: &mut Vec
             no_value.join("; ")
         ));
     }
-    (s.columns.iter().map(|c| split_column(c).0.to_string()).collect(), rows)
+    let finding = |kind, title: &str, parts: Vec<String>, details, fix: &str| (!parts.is_empty()).then(|| Finding { kind, severity: "warning", title: title.into(), parts, details, fix: fix.into() });
+    let no_supplier = finding("no_supplier_number", NO_SUPPLIER, no_supplier, vec![], "Set Supplier PN, or LCSC, on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)");
+    warnings.extend(no_supplier.iter().map(Finding::text));
+    let findings = [
+        finding("no_part_number", "No part number, so the buyer has to choose the part", no_number, vec![], "Set MPN on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)"),
+        no_supplier,
+        finding("several_part_numbers", "One line has two part numbers or more", several, mixed, "Give the parts of the line the same MPN, or add MPN to the columns the lines are grouped by (`group_by`)"),
+    ].into_iter().flatten().collect();
+    Bill { table: (columns.iter().map(|c| split_column(c).0.to_string()).collect(), rows), lines, findings }
 }
 
 pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &PnpSettings, warnings: &mut Vec<String>) -> Result<String> {
@@ -428,12 +502,12 @@ mod order_number_tests {
     fn part(designator: &str, number: Option<(&str, &str)>) -> Line {
         let mut params = vec![Param { name: "Value".into(), value: "100n".into() }, Param { name: "MPN".into(), value: "X".into() }];
         params.extend(number.map(|(name, value)| Param { name: name.into(), value: value.into() }));
-        Line { designator: designator.into(), params, footprint: "C_0603".into(), description: String::new(), fitted: true, in_bom: true, index: 0 }
+        Line { designator: designator.into(), params, footprint: "C_0603".into(), description: String::new(), fitted: true, in_bom: true, index: 0, base: None }
     }
 
     fn designators(a: Option<(&str, &str)>, b: Option<(&str, &str)>) -> Vec<String> {
         let s = BomSettings { columns: vec!["Designator".into()], group_by: vec!["Comment".into()], group: true, ..Default::default() };
-        bom_table_from_lines(vec![&part("C1", a), &part("C2", b)], &s, &mut vec![]).1.into_iter().map(|mut r| r.remove(0)).collect()
+        bill_from_lines(vec![&part("C1", a), &part("C2", b)], &s, &mut vec![]).table.1.into_iter().map(|mut r| r.remove(0)).collect()
     }
 
     #[test]
@@ -450,7 +524,7 @@ mod order_number_tests {
     fn an_order_number_in_your_own_column_splits_lines_only_when_listed() {
         let bom = |columns: &[&str], a: Option<(&str, &str)>, b: Option<(&str, &str)>| {
             let s = BomSettings { columns: columns.iter().map(|c| c.to_string()).collect(), group_by: vec!["Comment".into()], group: true, ..Default::default() };
-            bom_table_from_lines(vec![&part("C1", a), &part("C2", b)], &s, &mut vec![]).1
+            bill_from_lines(vec![&part("C1", a), &part("C2", b)], &s, &mut vec![]).table.1
         };
         for name in ["Digikey PN", "DigikeyPN", "Mouser P/N", "Vendor Part Number", "RS Part #", "Farnell SKU", "Farnell order code", "Order Number", "StockCode"] {
             assert_eq!(bom(&["Designator", name], Some((name, "A")), Some((name, "B"))), [["C1", "A"], ["C2", "B"]], "{name}");
@@ -466,7 +540,7 @@ mod order_number_tests {
         let row = |a: Option<&str>, b: Option<&str>| {
             let s = BomSettings { columns: vec!["Designator".into(), "Note".into()], group_by: vec!["Comment".into()], group: true, ..Default::default() };
             let parts = vec![part("C1", a.map(|v| ("Note", v))), part("C2", b.map(|v| ("Note", v)))];
-            bom_table_from_lines(parts.iter().collect(), &s, &mut vec![]).1.remove(0).remove(1)
+            bill_from_lines(parts.iter().collect(), &s, &mut vec![]).table.1.remove(0).remove(1)
         };
         assert_eq!(row(Some("X7R"), Some("C0G")), "X7R; C0G");
         assert_eq!(row(None, Some("C0G")), "-; C0G");

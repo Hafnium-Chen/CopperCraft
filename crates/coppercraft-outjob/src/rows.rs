@@ -37,6 +37,8 @@ pub struct Line {
     pub in_bom: bool,
     /// This part's place in `board.components` (0 on a schematic-only line): designators can repeat.
     pub index: usize,
+    /// The part as the base design has it, when the variant changes its parameters.
+    pub base: Option<Box<Line>>,
 }
 
 /// Something about the bill that would build the wrong board. An error stops an export until it is
@@ -283,34 +285,46 @@ impl Rows {
         Ok(rows)
     }
 
+    /// Add the line `make` gives for the variant, with the base design's when the variant changes it.
+    fn push(&mut self, designator: &str, make: &dyn Fn(Option<&Variant>) -> Line) {
+        let mut line = make(self.variant.as_ref());
+        if self.variant.iter().any(|v| v.overrides.iter().any(|(d, _)| d == designator)) {
+            line.base = Some(Box::new(make(None)));
+        }
+        self.lines.push(line);
+    }
+
     /// A project without a board takes its bill from the schematic, one line per part.
     fn of_sheets(&mut self, project: &Project) {
-        let var = self.variant.as_ref();
-        let off: HashSet<&str> = var.iter().flat_map(|v| &v.not_fitted).map(String::as_str).collect();
+        let left_off = self.variant.as_ref().map(|v| v.not_fitted.clone()).unwrap_or_default();
+        let off: HashSet<&str> = left_off.iter().map(String::as_str).collect();
         let mut seen = HashSet::new();
         for (_, k) in project.sch_components() {
             if !seen.insert(k.designator.as_str()) {
                 continue;
             }
-            let mut params = built_params(&k.designator, &k.params, Some(k), var);
-            if param(&params, "Value").is_none() {
-                params.push(Param { name: "Value".into(), value: k.lib_ref.clone() });
-            }
-            self.lines.push(Line {
-                designator: k.designator.clone(),
-                fitted: !off.contains(k.designator.as_str()) && !is_dnp(&params),
-                params,
-                footprint: k.footprints.first().cloned().unwrap_or_default(),
-                description: var.map_or(k.description.as_str(), |v| v.description(&k.designator, &k.description)).to_string(),
-                in_bom: k.attrs.kind.in_bom(),
-                index: 0,
+            self.push(&k.designator, &|var| {
+                let mut params = built_params(&k.designator, &k.params, Some(k), var);
+                if param(&params, "Value").is_none() {
+                    params.push(Param { name: "Value".into(), value: k.lib_ref.clone() });
+                }
+                Line {
+                    designator: k.designator.clone(),
+                    fitted: !off.contains(k.designator.as_str()) && !is_dnp(&params),
+                    params,
+                    footprint: k.footprints.first().cloned().unwrap_or_default(),
+                    description: var.map_or(k.description.as_str(), |v| v.description(&k.designator, &k.description)).to_string(),
+                    in_bom: k.attrs.kind.in_bom(),
+                    index: 0,
+                    base: None,
+                }
             });
         }
     }
 
     fn of_board(&mut self, project: &Project, board: &Board, parts: &Parts) {
-        let var = self.variant.as_ref();
-        let off: HashSet<&str> = var.iter().flat_map(|v| &v.not_fitted).map(String::as_str).collect();
+        let left_off = self.variant.as_ref().map(|v| v.not_fitted.clone()).unwrap_or_default();
+        let off: HashSet<&str> = left_off.iter().map(String::as_str).collect();
         let (mut differs, mut gone, mut never, mut only) = (Found::default(), Found::default(), Found::default(), Found::default());
         // The schematic parts that are placed, on this board or another.
         let mut placed: HashSet<&str> = project.boards.iter().flat_map(|b| &b.components).flat_map(|c| [Some(c.designator.as_str()), panel::base_designator(&c.designator)]).flatten().collect();
@@ -342,15 +356,18 @@ impl Rows {
                 None if c.part.is_empty() => never.add(d, d.to_string()),
                 None => gone.add(d, d.to_string()),
             }
-            let params = built_params(d, &c.params, sch, var);
-            self.lines.push(Line {
-                designator: d.to_string(),
-                fitted: !off.contains(d) && !is_dnp(&params),
-                params,
-                footprint: c.footprint.name.clone(),
-                description: { let own = sch.map_or("", |k| &k.description); var.map_or(own, |v| v.description(d, own)).to_string() },
-                in_bom: sch.is_none_or(|k| k.attrs.kind.in_bom()),
-                index,
+            self.push(d, &|var| {
+                let params = built_params(d, &c.params, sch, var);
+                Line {
+                    designator: d.to_string(),
+                    fitted: !off.contains(d) && !is_dnp(&params),
+                    params,
+                    footprint: c.footprint.name.clone(),
+                    description: { let own = sch.map_or("", |k| &k.description); var.map_or(own, |v| v.description(d, own)).to_string() },
+                    in_bom: sch.is_none_or(|k| k.attrs.kind.in_bom()),
+                    index,
+                    base: None,
+                }
             });
         }
         const UPDATE: &str = "run Update PCB (pcb.update_from_schematic)";

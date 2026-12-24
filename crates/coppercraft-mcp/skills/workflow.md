@@ -162,11 +162,11 @@ A project imported by an older version keeps the pin's own name: import it again
    `expression` is the same test as a filter query for sch.select.query or pcb.select.query), so `pcb.items.set` with no `items` then edits them all; on a sheet
    pass the returned selection to `sch.set_property {items, props}` for one undo step across sheets.
    Read the parts list with `reports.bill_of_materials {"board": 0, "group": true}` and the placement file with
-   `reports.pick_place {"board": 0, "units": "mm"}`; both return `{columns, rows, warnings, problems, errors}` as data
+   `reports.pick_place {"board": 0, "units": "mm"}`; both return `{columns, rows, warnings, problems, errors}` as data, and the parts list `lines`, which says of each row its `status` (ok, warning, error, not_fitted), `parts`, `problems` and the columns the variant `changed`
    (on a panel, for every copy). Every output reads the same rows: values and order numbers come from the schematic, also when the
    board is behind it, and `problems` names each part that does not agree (`kind`, `severity`, `title`, `parts`, `details`, `fix`): a value the board
    does not have yet, a part only on the schematic or only on the board, a part number of another value (`value_part_number`), an alternate
-   with another footprint (`alternate_footprint`). When `errors` is not 0, `outjob.run`, `reports.export_csv` and `reports.export_xlsx`
+   with another footprint (`alternate_footprint`), no part number (`no_part_number`), no supplier's (`no_supplier_number`), a line of several (`several_part_numbers`). When `errors` is not 0, `outjob.run`, `reports.export_csv`, `reports.export_xlsx` and `export.pdf.bom`
    write nothing and say what to fix; `"export_anyway": true` writes the files with those errors in them, so pass it only when a person has agreed. An output for a variant that
    is not in the project always stops.
    Variants (builds with some parts left off): `project.variant.add {"name": "Lite", "active": true}`, then
@@ -193,7 +193,7 @@ A project imported by an older version keeps the pin's own name: import it again
    you can ask for); the columns Manufacturer, MPN, Supplier and Supplier PN read same-named parameters, or the names other libraries give them
    (`Manufacturer Part Number`, `Mfr Part #`, `Supplier Part Number 1`; Supplier falls back to LCSC when an LCSC parameter exists). Comment and Value each show their own text, and the other's when they have none. Any other column reads the parameter of its name; where the parts on a line differ, the cell lists every value (`X7R; C0G`, `-` for none). A column whose name ends in PN, P/N, Part Number, Part #, SKU, Order Code, Order Number or Stock Code (`Digikey PN`) is an order number: when it is listed, parts that differ in it get separate lines, as they do for LCSC and Supplier PN. A part with no Value shows its Comment there, in pick and place and in IPC-2581. A part with a `DNP` parameter of yes/true/1 is left off. So is one whose Type is Standard (No BOM), Net Tie or Graphical (`sch.set_property {sheet, id, "name": "type", "value": "Standard (No BOM)"}`), but it stays in pick and place. `reports.export_xlsx
    {"path": "bom.xlsx"}` writes the same table as an Excel file (same params as the BOM); an output job BOM with
-   `"format": "xlsx"` does too. `reports.component_cross_reference {}` lists every part
+   `"format": "xlsx"` does too. `export.pdf.bom {}` writes it as a PDF with a title block, as an output job BOM with `"format": "pdf"` does. `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`
    returns the sheet tree; `reports.measure_distance {"a": [0, 0], "b": ["10mm", "5mm"]}` gives mm and mil.
    `reports.board_information`, `reports.routing_status` (percent routed, nets still to route), `reports.net_status_list`

@@ -1,4 +1,4 @@
-//! Bill of Materials export to an Excel workbook; the table itself is `reports.bill_of_materials`.
+//! Bill of Materials export to an Excel workbook or, by its extension, another file; the table itself is `reports.bill_of_materials`.
 
 use coppercraft_engine_core::{Command, Error, params};
 use serde::Deserialize;
@@ -8,7 +8,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&EXPORT_XLSX]
 }
 
-cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "Write the bill of materials of board `board` to an Excel workbook (.xlsx) that Excel, Numbers and LibreOffice open, or by the extension of `path` to tab-separated text (.tsv or .txt) or an HTML table (.html): the same table as reports.bill_of_materials, with the same `variant`, `columns`, `group` and `group_by` params. A relative `path` is taken from the project's folder (or the working folder when unsaved). PDF and XML BOM outputs are not built. Returns the path, the row count and the table's `warnings` and `problems`. A table with errors in `problems` is refused; `export_anyway: true` writes it as it is.", edits: false, effect: Files,
+cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "Write the bill of materials of board `board` to an Excel workbook (.xlsx) that Excel, Numbers and LibreOffice open, or by the extension of `path` to tab-separated text (.tsv or .txt), an HTML table (.html) or a PDF (.pdf, as export.pdf.bom does): the same table as reports.bill_of_materials, with the same `variant`, `columns`, `group` and `group_by` params. A relative `path` is taken from the project's folder (or the working folder when unsaved). Returns the path, the row count and the table's `warnings` and `problems`. A table with errors in `problems` is refused; `export_anyway: true` writes it as it is.", edits: false, effect: Files,
     example: json!({"path": "bom.xlsx", "board": 0, "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -19,7 +19,8 @@ cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "W
             "xlsx" => coppercraft_outjob::BomFormat::Xlsx,
             "tsv" | "txt" => coppercraft_outjob::BomFormat::Tsv,
             "html" | "htm" => coppercraft_outjob::BomFormat::Html,
-            _ => return Err(Error::Refused(format!("`path` {} should end in .xlsx, .tsv or .html (use reports.export_csv for a CSV file)", a.path.display()))),
+            "pdf" => return s.run("export.pdf.bom", v),
+            _ => return Err(Error::Refused(format!("`path` {} should end in .xlsx, .pdf, .tsv or .html (use reports.export_csv for a CSV file)", a.path.display()))),
         };
         let mut sub = v;
         if let Some(o) = sub.as_object_mut() {
@@ -39,7 +40,7 @@ cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "W
             (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.path),
             _ => a.path.clone(),
         };
-        std::fs::write(&path, bytes).map_err(|e| Error::Refused(format!("could not write {}: {e} (pick a folder you can write to)", path.display())))?;
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, bytes)).map_err(|e| Error::Refused(format!("could not write {}: {e} (pick a folder you can write to)", path.display())))?;
         Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"], "warnings": t["warnings"], "problems": t["problems"]}))
     });
 

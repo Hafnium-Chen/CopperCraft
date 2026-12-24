@@ -406,3 +406,105 @@ fn every_output_has_the_same_rows() {
     assert_eq!(cells(&pnp, "R1")[0], "22k", "{pnp}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The same parts on a sheet that is used twice.
+fn repeated() -> Session {
+    let mut s = coppercraft_engine::session();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
+    for (d, part, value, y) in [("R1", "RES-0603", "10k", "1000mil"), ("R2", "RES-0603", "10k", "2000mil"), ("C1", "CAP-0603", "100n", "3000mil")] {
+        s.run("sch.place.part", json!({"sheet": 1, "part": part, "at": ["1000mil", y], "designator": d, "value": value})).unwrap();
+    }
+    for y in ["5000mil", "3000mil"] {
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", y], "child_sheet": "Channel"})).unwrap();
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+    update(&mut s);
+    s
+}
+
+#[test]
+fn every_file_has_the_rows_of_the_table_flat_repeated_and_on_a_panel() {
+    for (name, mut s, r1, r2, c1, panel) in [("flat", design(), "R1", "R2", "C1", false), ("repeated", repeated(), "R1.1", "R2.2", "C1.1", false), ("panel", design(), "R1", "R2", "C1", true)] {
+        s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+        s.run("project.variant.fit", json!({"variant": "Lite", "designators": [r2], "fitted": false})).unwrap();
+        s.run("project.variant.set_param", json!({"variant": "Lite", "designator": c1, "name": "Value", "value": "220n"})).unwrap();
+        for (n, v) in [("MPN", "INVENTED-220N"), ("LCSC", "C1")] {
+            s.run("project.variant.set_param", json!({"variant": "Lite", "designator": c1, "name": n, "value": v})).unwrap();
+        }
+        s.run("project.variant.alternate", json!({"variant": "Lite", "designator": r1, "part": "RES-0603"})).unwrap();
+        s.run("project.variant.set_param", json!({"variant": "Lite", "designator": r1, "name": "MPN", "value": "INVENTED-ALT"})).unwrap();
+        let board = if panel { s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].as_u64().unwrap() } else { 0 };
+        let dir = scratch(&format!("files-{name}"));
+        let t = s.run("reports.bill_of_materials", json!({"board": board})).unwrap();
+        let text = |r: &Value| r.as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let rows: Vec<Vec<String>> = t["rows"].as_array().unwrap().iter().map(text).collect();
+        let bought: usize = rows.iter().map(|r| r[4].parse::<usize>().unwrap()).sum();
+        assert_eq!(bought, match name { "flat" => 2, "repeated" => 5, _ => 4 }, "{name}: {t}");
+        let find = |mpn: &str| rows.iter().find(|r| r[6] == mpn).unwrap_or_else(|| panic!("{name}: no {mpn} in {t}"));
+        assert_eq!(find("INVENTED-220N")[1], "220n", "{name}");
+        assert_eq!(find("INVENTED-ALT")[4], if panel { "2" } else { "1" }, "{name}");
+        // Text files hold exactly the table.
+        let tsv: String = std::iter::once(&t["columns"]).chain(t["rows"].as_array().unwrap()).map(|r| text(r).join("\t") + "\n").collect();
+        let read = |f: &str| std::fs::read(dir.join(f)).unwrap();
+        for (id, f) in [("reports.export_xlsx", "b.tsv"), ("reports.export_xlsx", "b.xlsx"), ("reports.export_csv", "b.csv"), ("export.pdf.bom", "b.pdf"), ("reports.export_xlsx", "c.pdf")] {
+            let r = s.run(id, json!({"board": board, "path": dir.join(f)})).unwrap();
+            assert_eq!((&r["rows"], &r["variant"], &r["warnings"], &r["problems"]), (&json!(rows.len()), &json!("Lite"), &t["warnings"], &t["problems"]), "{name}: {f}");
+        }
+        assert_eq!(String::from_utf8(read("b.tsv")).unwrap(), tsv, "{name}");
+        let job = |format: &str| json!({"name": format, "kind": "bom", "settings": {"file": format!("bom.{format}"), "format": format}});
+        let outputs = ["csv", "xlsx", "tsv", "pdf"].map(job);
+        std::fs::write(dir.join("j.ccoutjob"), json!({"format": "ccoutjob 1", "name": "J", "containers": [{"name": "A", "folder": "out{board}", "outputs": outputs}]}).to_string()).unwrap();
+        let ran = s.run("outjob.run", json!({"board": board, "job": dir.join("j.ccoutjob"), "dir": dir})).unwrap();
+        let out = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.is_dir()).unwrap_or_else(|| panic!("{ran}"));
+        for f in ["csv", "xlsx", "tsv"] {
+            assert!(std::fs::read(out.join(format!("bom.{f}"))).unwrap() == read(&format!("b.{f}")), "{name}: the job's {f} is not the exported one");
+        }
+        for pdf in [read("b.pdf"), read("c.pdf"), std::fs::read(out.join("bom.pdf")).unwrap()] {
+            let pdf = coppercraft_render::pdf::text(&pdf);
+            assert!(pdf.contains("(Bill of Materials: Lite) Tj"), "{name}: the title block names the variant");
+            for c in rows.iter().flatten().flat_map(|c| c.split(' ')).filter(|c| !c.is_empty()) {
+                let c = c.replace('(', "\\(").replace(')', "\\)");
+                assert!(pdf.contains(&c), "{name}: {c} is not in the PDF");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn every_line_has_a_status_and_says_what_the_variant_changed() {
+    let mut s = design();
+    for (d, n, v) in [("R1", "MPN", "INVENTED-1"), ("R1", "Supplier PN", "S-1"), ("R2", "MPN", "INVENTED-2"), ("R2", "Supplier PN", "S-2"), ("C1", "MPN", "INVENTED-3")] {
+        set(&mut s, d, n, v);
+    }
+    set(&mut s, "C1", "LCSC", "");
+    update(&mut s);
+    lite_without_r2(&mut s);
+    s.run("project.variant.set_param", json!({"variant": "Lite", "designator": "R1", "name": "MPN", "value": "INVENTED-4"})).unwrap();
+    let t = s.run("reports.bill_of_materials", json!({"include_not_fitted": true})).unwrap();
+    assert_eq!(t["lines"], json!([
+        {"number": 1, "parts": ["C1"], "fitted": true, "status": "warning", "problems": ["no_supplier_number"], "changed": []},
+        {"number": 2, "parts": ["R1"], "fitted": true, "status": "ok", "problems": [], "changed": ["MPN"]},
+        {"number": 3, "parts": ["R2"], "fitted": false, "status": "not_fitted", "problems": [], "changed": []},
+    ]), "{t}");
+    assert_eq!(t["rows"][2][4], "0", "none of a part left off is bought: {t}");
+    // The number of a line stays when the ones left off are not listed.
+    s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["R2"], "fitted": true})).unwrap();
+    s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["R1"], "fitted": false})).unwrap();
+    let t = s.run("reports.bill_of_materials", json!({})).unwrap();
+    assert_eq!(t["lines"].as_array().unwrap().iter().map(|l| l["number"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 3], "{t}");
+    // A value that is not the part number's is an error on its line, and one line of two numbers a warning.
+    s.run("project.variant.set_active", json!({"variant": null})).unwrap();
+    set(&mut s, "R1", "MPN", "RC0603FR-0710KL");
+    set(&mut s, "R1", "Supplier PN", "S-2");
+    set(&mut s, "R1", "Value", "4.7k");
+    set(&mut s, "R2", "Value", "4.7k");
+    let t = s.run("reports.bill_of_materials", json!({"group_by": ["Comment"], "columns": ["Designator", "MPN"]})).unwrap();
+    let line = t["lines"].as_array().unwrap().iter().find(|l| l["parts"] == json!(["R1", "R2"])).unwrap_or_else(|| panic!("{t}"));
+    assert_eq!(line["status"], "error", "{t}");
+    assert!(line["problems"].to_string().contains("several_part_numbers") && line["problems"].to_string().contains("value_part_number"), "{line}");
+    assert_eq!(problem(&t, "several_part_numbers")["details"], json!(["R1, R2: INVENTED-2, RC0603FR-0710KL"]), "{t}");
+    assert!(!t["problems"].to_string().contains("no_supplier_number"), "a bill without the column does not ask for it: {t}");
+}

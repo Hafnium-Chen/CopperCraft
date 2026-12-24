@@ -349,7 +349,7 @@ fn fields(settings: &Value) -> Vec<(String, Field, Value)> {
     settings.as_object().into_iter().flatten().map(|(k, v)| {
         let f = match (k.as_str(), v) {
             ("units", Value::String(s)) => Field::Choice(s.clone(), &["mm", "mil"]),
-            ("format", Value::String(s)) => Field::Choice(s.clone(), &["csv", "xlsx", "tsv", "html"]),
+            ("format", Value::String(s)) => Field::Choice(s.clone(), &["csv", "xlsx", "pdf", "tsv", "html"]),
             (_, Value::Bool(b)) => Field::Bool(*b),
             (_, Value::Number(n)) => Field::Num(n.as_f64().unwrap_or(0.0)),
             ("mechanical", Value::Null) => Field::Nums(String::new()),

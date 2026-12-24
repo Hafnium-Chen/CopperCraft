@@ -578,7 +578,7 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
             (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.path),
             _ => a.path.clone(),
         };
-        std::fs::write(&path, csv).map_err(|e| Error::Refused(format!("could not write {}: {e} (pick a folder you can write to)", path.display())))?;
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, csv)).map_err(|e| Error::Refused(format!("could not write {}: {e} (pick a folder you can write to)", path.display())))?;
         let list = |n: &str| if t[n].is_null() { json!([]) } else { t[n].clone() };
         Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"], "warnings": list("warnings"), "problems": list("problems")}))
     });

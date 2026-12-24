@@ -729,14 +729,9 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
         let job = match &a.job {
             None => coppercraft_outjob::OutJob::default_fab(&project.name),
             Some(p) => {
-                let text = std::fs::read_to_string(rel(p)).map_err(|e| Error::Refused(format!("{}: {e}", p.display())))?;
-                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("outjob")) {
-                    let (j, w) = coppercraft_outjob::import_altium(&text);
-                    warnings = w;
-                    j
-                } else {
-                    coppercraft_outjob::OutJob::parse(&text).map_err(|e| Error::Refused(e.to_string()))?
-                }
+                let (job, w) = coppercraft_outjob::OutJob::read(&rel(p)).map_err(Error::Refused)?;
+                warnings = w;
+                job
             }
         };
         let only = a.only.as_deref();

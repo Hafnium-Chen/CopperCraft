@@ -4,19 +4,20 @@
 //! naming the project, the document, the page, the revision and the date.
 
 use crate::BomSettings;
+use crate::pdf_table::{Table, fit, table_pages, wrap};
 use coppercraft_geom::{Coord, Point, Rect, to_mm};
 use coppercraft_model::pcb::{self, Board, Layer, StackKind};
 use coppercraft_model::{Project, param};
-use coppercraft_render::pdf::{A4_LANDSCAPE, Bookmark, Dest, Doc, PT_PER_MM, Page, text_width};
+use coppercraft_render::pdf::{A4_LANDSCAPE, Bookmark, Dest, Doc, PT_PER_MM, Page};
 use coppercraft_render::{Canvas, View};
 use std::collections::BTreeMap;
 
 const MARGIN: f32 = 10.0 * PT_PER_MM;
 const BLOCK_W: f32 = 110.0 * PT_PER_MM;
 const BLOCK_H: f32 = 20.0 * PT_PER_MM;
-const INK: u32 = 0x000000;
+pub(crate) const INK: u32 = 0x000000;
 const GREY: u32 = 0x707070;
-const RULE: u32 = 0xB0B0B0;
+pub(crate) const RULE: u32 = 0xB0B0B0;
 
 /// What every title block says.
 pub struct Info<'a> {
@@ -41,7 +42,7 @@ fn fmt_mm(c: Coord) -> String {
 
 /// A page with its border and title block; returns the page and the drawing area left above
 /// the block, as `(x, y, w, h)` from the bottom left.
-fn frame(info: &Info, document: &str, sheet: &str, n: usize, of: usize) -> (Page, (f32, f32, f32, f32)) {
+pub(crate) fn frame(info: &Info, document: &str, sheet: &str, n: usize, of: usize) -> (Page, (f32, f32, f32, f32)) {
     let mut p = Page::new(A4_LANDSCAPE);
     let (w, h) = (p.width, p.height);
     p.rect((MARGIN, MARGIN), (w - 2.0 * MARGIN, h - 2.0 * MARGIN), Some(0xFFFFFF), Some((0.8, INK)));
@@ -55,7 +56,8 @@ fn frame(info: &Info, document: &str, sheet: &str, n: usize, of: usize) -> (Page
     p.line((bx + col, by), (bx + col, by + 2.0 * row), 0.4, INK);
     let cell = |p: &mut Page, x: f32, y: f32, label: &str, value: &str, bold: bool| {
         p.text((x + 3.0, y + row - 7.0), 5.0, label, GREY, false, 0.0);
-        p.text((x + 3.0, y + 3.0), if bold { 9.0 } else { 8.0 }, value, INK, bold, 0.0);
+        let (size, w) = if bold { (9.0, BLOCK_W) } else if x > bx { (8.0, BLOCK_W - col) } else { (8.0, col) };
+        p.text((x + 3.0, y + 3.0), size, &fit(value, size, w - 6.0, bold), INK, bold, 0.0);
     };
     cell(&mut p, bx, by + 2.0 * row, "Project", info.project, true);
     cell(&mut p, bx, by + row, "Document", &if sheet.is_empty() { document.to_string() } else { format!("{document}: {sheet}") }, false);
@@ -65,104 +67,6 @@ fn frame(info: &Info, document: &str, sheet: &str, n: usize, of: usize) -> (Page
     p.text((MARGIN + 3.0, MARGIN + 3.0), 5.0, "CopperCraft", RULE, false, 0.0);
     let area = (MARGIN + 6.0, MARGIN + BLOCK_H + 6.0, w - 2.0 * MARGIN - 12.0, h - 2.0 * MARGIN - BLOCK_H - 12.0);
     (p, area)
-}
-
-/// `s` cut to fit `w` points, with an ellipsis when cut.
-fn fit(s: &str, size: f32, w: f32, bold: bool) -> String {
-    if text_width(s, size, bold) <= w {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().collect();
-    while !out.is_empty() && text_width(&format!("{out}..."), size, bold) > w {
-        out.pop();
-    }
-    format!("{out}...")
-}
-
-/// `s` broken into lines no wider than `w`, at spaces (a designator list breaks after commas).
-fn wrap(s: &str, size: f32, w: f32) -> Vec<String> {
-    let mut lines: Vec<String> = vec![];
-    let mut cur = String::new();
-    for word in s.split(' ') {
-        let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-        if text_width(&next, size, false) > w && !cur.is_empty() {
-            lines.push(std::mem::take(&mut cur));
-            cur = word.to_string();
-        } else {
-            cur = next;
-        }
-    }
-    lines.push(cur);
-    lines.into_iter().map(|l| fit(&l, size, w, false)).collect()
-}
-
-/// A table with a bold header row: column widths fit the text, shrunk to `max_w` if they must
-/// be. Rows go down from `top`; returns the rows that did not fit above `bottom`.
-#[allow(clippy::too_many_arguments)]
-fn table(p: &mut Page, x: f32, top: f32, bottom: f32, max_w: f32, size: f32, header: &[String], rows: &[Vec<String>], right: &[bool]) -> usize {
-    let pad = 3.0;
-    let mut widths: Vec<f32> = header.iter().map(|h| text_width(h, size, true) + 2.0 * pad).collect();
-    for r in rows {
-        for (i, c) in r.iter().enumerate().take(widths.len()) {
-            widths[i] = widths[i].max(text_width(c, size, false) + 2.0 * pad).min(max_w * 0.5);
-        }
-    }
-    let total: f32 = widths.iter().sum();
-    if total > max_w {
-        widths.iter_mut().for_each(|w| *w *= max_w / total);
-    }
-    let total: f32 = widths.iter().sum();
-    let line = size * 1.3;
-    let mut y = top;
-    p.rect((x, y - line - 2.0), (total, line + 2.0), Some(0xE8E8E8), None);
-    let mut cx = x;
-    for (i, h) in header.iter().enumerate() {
-        p.text((cx + pad, y - line + 1.5), size, &fit(h, size, widths[i] - 2.0 * pad, true), INK, true, 0.0);
-        cx += widths[i];
-    }
-    y -= line + 2.0;
-    p.line((x, y), (x + total, y), 0.6, INK);
-    for (n, r) in rows.iter().enumerate() {
-        let cells: Vec<Vec<String>> = r.iter().enumerate().map(|(i, c)| wrap(c, size, widths.get(i).copied().unwrap_or(0.0) - 2.0 * pad)).collect();
-        let lines = cells.iter().map(Vec::len).max().unwrap_or(1);
-        let h = line * lines as f32 + 2.0;
-        if y - h < bottom {
-            return rows.len() - n;
-        }
-        let mut cx = x;
-        for (i, c) in cells.iter().enumerate().take(widths.len()) {
-            for (k, l) in c.iter().enumerate() {
-                let ty = y - line * (k + 1) as f32 + 1.5;
-                if right.get(i).copied().unwrap_or(false) {
-                    p.text((cx + widths[i] - pad, ty), size, l, INK, false, 1.0);
-                } else {
-                    p.text((cx + pad, ty), size, l, INK, false, 0.0);
-                }
-            }
-            cx += widths[i];
-        }
-        y -= h;
-        p.line((x, y), (x + total, y), 0.3, RULE);
-    }
-    0
-}
-
-/// Pages of a table under a heading, continued on as many pages as it takes.
-fn table_pages(info: &Info, document: &str, heading: &str, header: &[String], rows: &[Vec<String>], right: &[bool]) -> Vec<(Page, String)> {
-    let mut out = vec![];
-    let mut rest = rows;
-    loop {
-        let (mut p, (x, y, w, h)) = frame(info, document, heading, 0, 0);
-        let title = if out.is_empty() { heading.to_string() } else { format!("{heading} (continued)") };
-        p.text((x, y + h - 12.0), 12.0, &title, INK, true, 0.0);
-        let left = table(&mut p, x, y + h - 24.0, y, w, 8.0, header, rest, right);
-        out.push((p, heading.to_string()));
-        if left == 0 || left == rest.len() {
-            break;
-        }
-        rest = &rest[rest.len() - left..];
-    }
-    out
 }
 
 // ---- schematic
@@ -752,13 +656,21 @@ pub fn assembly(project: &Project, board_index: usize, variant: Option<&str>, da
         pages.push((p, name.into()));
     }
     let (header, rows) = rows.bom(&BomSettings::default(), warnings);
-    let right: Vec<bool> = header.iter().map(|h| h == "Quantity").collect();
-    pages.extend(table_pages(&info, "Assembly", "Bill of materials", &header, &rows, &right));
+    warnings.retain(|w| !w.starts_with(crate::outputs::NO_SUPPLIER));
+    pages.extend(table_pages(&info, "Assembly", "Bill of materials", "Bill of materials", &header, &rows));
     Ok(numbered(&info, "Assembly", pages).to_bytes())
 }
 
+/// A bill of materials on its own: the table, on as many pages as it takes.
+pub fn bom(project: &Project, variant: Option<&str>, header: &[String], rows: &[Vec<String>], date: &str) -> Vec<u8> {
+    let info = Info::of(project, date);
+    let variant = variant.unwrap_or_default();
+    let heading = if variant.is_empty() { "Bill of Materials".to_string() } else { format!("Bill of Materials, variant {variant}") };
+    numbered(&info, "Bill of Materials", table_pages(&info, "Bill of Materials", variant, &heading, header, rows)).to_bytes()
+}
+
 /// The finished pages, with "n of m" in each title block.
-fn numbered(info: &Info, document: &str, pages: Vec<(Page, String)>) -> Doc {
+pub(crate) fn numbered(info: &Info, document: &str, pages: Vec<(Page, String)>) -> Doc {
     let n = pages.len();
     let pages: Vec<(Page, String)> = pages
         .into_iter()
@@ -954,7 +866,7 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         .chain(std::iter::once(vec!["Total".into(), String::new(), String::new(), tools.values().map(Vec::len).sum::<usize>().to_string()]))
         .collect();
     let line = 8.0 * 1.3;
-    table(&mut p, px, top, y, panel, 7.5, &header, &rows, &[false, true, false, true]);
+    Table::new(&header, &rows, &[false, true, false, true], 7.5, panel).draw(&mut p, (px, top), y, (0, 0));
     for i in 0..tools.len() {
         let cy = top - line - 2.0 - (i as f32 + 0.5) * (7.5 * 1.3 + 2.0);
         drill_symbol(&mut p, i, (px + 12.0, cy), 3.0);
@@ -980,13 +892,13 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         .map(|l| vec![l.name.clone(), kind(l.kind).into(), l.material.clone(), if l.thickness > 0 { fmt_mm(l.thickness) } else { String::new() }, l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default()])
         .chain(std::iter::once(vec!["Finished".into(), String::new(), String::new(), fmt_mm(b.thickness()), String::new()]))
         .collect();
-    table(&mut p, px, top, y, panel, 7.5, &header, &rows, &[false, false, false, true, true]);
+    Table::new(&header, &rows, &[false, false, false, true, true], 7.5, panel).draw(&mut p, (px, top), y, (0, 0));
     top -= (rows.len() as f32 + 1.0) * (7.5 * 1.3 + 2.0) + 14.0;
 
     p.text((px, top - 8.0), 10.0, "Notes", INK, true, 0.0);
     top -= 18.0;
     for (i, n) in notes(b).iter().enumerate() {
-        let lines = wrap(n, 7.5, panel - 14.0);
+        let lines = wrap(n, |s| coppercraft_render::pdf::text_width(s, 7.5, false) > panel - 14.0);
         p.text((px, top), 7.5, &format!("{}.", i + 1), INK, false, 0.0);
         for l in lines {
             if top < y + 4.0 {
@@ -1094,12 +1006,6 @@ mod tests {
             })
         }));
         assert!(marks(project, 0, &netlist, false, &pin_nets, &Default::default()).net_notes.is_empty());
-    }
-
-    #[test]
-    fn wrap_and_fit() {
-        assert_eq!(wrap("R1, R2, R3, R4", 8.0, 30.0).len(), 2);
-        assert!(fit("a very long footprint name indeed", 8.0, 40.0, false).ends_with("..."));
     }
 
     /// Mechanical 1 (dimensions, notes) appears on the fab drawing, even outside the outline.

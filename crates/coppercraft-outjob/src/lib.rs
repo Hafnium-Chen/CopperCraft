@@ -11,6 +11,7 @@ pub mod ipc2581;
 pub mod step;
 mod outputs;
 mod rows;
+mod pdf_table;
 pub mod pdfs;
 mod run;
 mod xlsx;
@@ -22,7 +23,8 @@ mod preview_tests;
 mod step_tests;
 
 pub use altium::import_altium;
-pub use outputs::{Table, bom_table, bom_text, bom_xlsx, csv_field, pnp_table, xml_escape};
+pub use outputs::{Bill, BillLine, Table, bom_file, bom_table, bom_text, bom_xlsx, csv_field, pnp_table, xml_escape};
+pub use pdf_table::{share, wrap};
 pub use rows::{Finding, Line, ONLY_ON_BOARD, Parts, Rows, behind, built_params, is_dnp, only_on_board};
 
 /// A one-sheet Excel workbook of a table (header row in bold, Quantity and Item # as numbers).
@@ -162,6 +164,8 @@ pub enum BomFormat {
     /// Tab-separated text, one line per BOM row (opens in any spreadsheet).
     Tsv,
     Html,
+    /// Pages with a title block, as the drawings have.
+    Pdf,
 }
 
 impl BomFormat {
@@ -171,6 +175,7 @@ impl BomFormat {
             BomFormat::Xlsx => "xlsx",
             BomFormat::Tsv => "tsv",
             BomFormat::Html => "html",
+            BomFormat::Pdf => "pdf",
         }
     }
 }
@@ -695,6 +700,15 @@ impl OutJob {
         let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
         s.push('\n');
         s
+    }
+
+    /// The job in `path`, a .ccoutjob or an Altium .OutJob, with what the import left out.
+    pub fn read(path: &std::path::Path) -> std::result::Result<(OutJob, Vec<String>), String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("outjob")) {
+            return Ok(import_altium(&text));
+        }
+        OutJob::parse(&text).map(|j| (j, vec![])).map_err(|e| e.to_string())
     }
 
     pub fn parse(text: &str) -> Result<OutJob> {

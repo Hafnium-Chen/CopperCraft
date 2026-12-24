@@ -182,6 +182,72 @@ pub fn bills(job: &OutJob, project: &Project, board_index: usize, only: Option<&
     out
 }
 
+/// A container's folder, or zip without its extension, told apart by board where its name does not.
+fn folder_of(c: &Container, ctx: &Ctx, board: Option<String>) -> PathBuf {
+    let mut rel = safe_rel(&ctx.expand(&c.folder));
+    if !c.folder.contains("{board}") && let Some(board) = board {
+        match rel.file_name() {
+            Some(last) => {
+                let mut name = last.to_os_string();
+                name.push(format!("-{board}"));
+                rel.set_file_name(name);
+            }
+            None => rel.push(board),
+        }
+    }
+    rel
+}
+
+/// Write what a container's outputs made to its folder or zip.
+fn write_container(c: &Container, folder: &Path, generated: Vec<Generated>) -> Result<Vec<OutputReport>> {
+    let mut out = vec![];
+    let mut zip = None;
+    let path = if c.zip {
+        let mut p = folder.as_os_str().to_os_string();
+        p.push(".zip");
+        let p = PathBuf::from(p);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        zip = Some(zip::ZipWriter::new(std::fs::File::create(&p)?));
+        p
+    } else {
+        if generated.iter().any(|g| !g.1.is_empty()) {
+            std::fs::create_dir_all(folder)?;
+        }
+        folder.to_path_buf()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for (o, files, variant, mut warnings) in generated {
+        let mut names = vec![];
+        for (mut name, bytes) in files {
+            // One output per variant is one file per variant: the second says which it is.
+            if seen.contains(&name) && o.kind.follows_variant() {
+                let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
+                name = format!("{stem}-{}.{ext}", clean(variant.unwrap_or("No Variations")));
+            }
+            if !seen.insert(name.clone()) {
+                warnings.push(format!("`{name}` was already written by an earlier output in `{}`", c.name));
+                continue;
+            }
+            match zip.as_mut() {
+                Some(z) => {
+                    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+                    z.start_file(name.as_str(), opts)?;
+                    z.write_all(&bytes)?;
+                }
+                None => std::fs::write(folder.join(&name), &bytes)?,
+            }
+            names.push(name);
+        }
+        out.push(OutputReport { container: c.name.clone(), output: o.name.clone(), path: path.clone(), files: names, warnings });
+    }
+    if let Some(z) = zip {
+        z.finish()?;
+    }
+    Ok(out)
+}
+
 /// Run the job's enabled outputs for one board. `only` limits the run to the container or
 /// output of that name. An enabled output that is not implemented yet fails with
 /// [`Error::Soon`] before anything is written for it.
@@ -242,18 +308,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
         if chosen.is_empty() {
             continue;
         }
-        let mut rel = safe_rel(&ctx.expand(&c.folder));
-        if !c.folder.contains("{board}") && let Some(board) = board_suffix(whole, board_index) {
-            match rel.file_name() {
-                Some(last) => {
-                    let mut name = last.to_os_string();
-                    name.push(format!("-{board}"));
-                    rel.set_file_name(name);
-                }
-                None => rel.push(board),
-            }
-        }
-        let folder = out_root.join(rel);
+        let folder = out_root.join(folder_of(c, &ctx, board_suffix(whole, board_index)));
         let mut generated: Vec<Generated> = vec![];
         for o in chosen {
             coppercraft_model::progress::report(&format!("Making {}", o.name), number.next().unwrap_or(0), total);
@@ -276,50 +331,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             let files = generate(&on_one_origin(o, &from.boards[bi], &origins(job, whole, board_index, bi), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, variant, warnings));
         }
-        let mut zip = None;
-        let path = if c.zip {
-            let mut p = folder.clone().into_os_string();
-            p.push(".zip");
-            let p = PathBuf::from(p);
-            if let Some(parent) = p.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            zip = Some(zip::ZipWriter::new(std::fs::File::create(&p)?));
-            p
-        } else {
-            if generated.iter().any(|g| !g.1.is_empty()) {
-                std::fs::create_dir_all(&folder)?;
-            }
-            folder.clone()
-        };
-        let mut seen = std::collections::BTreeSet::new();
-        for (o, files, variant, mut warnings) in generated {
-            let mut names = vec![];
-            for (mut name, bytes) in files {
-                // One output per variant is one file per variant: the second says which it is.
-                if seen.contains(&name) && o.kind.follows_variant() {
-                    let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
-                    name = format!("{stem}-{}.{ext}", clean(variant.unwrap_or("No Variations")));
-                }
-                if !seen.insert(name.clone()) {
-                    warnings.push(format!("`{name}` was already written by an earlier output in `{}`", c.name));
-                    continue;
-                }
-                match zip.as_mut() {
-                    Some(z) => {
-                        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-                        z.start_file(name.as_str(), opts)?;
-                        z.write_all(&bytes)?;
-                    }
-                    None => std::fs::write(folder.join(&name), &bytes)?,
-                }
-                names.push(name);
-            }
-            report.outputs.push(OutputReport { container: c.name.clone(), output: o.name.clone(), path: path.clone(), files: names, warnings });
-        }
-        if let Some(z) = zip {
-            z.finish()?;
-        }
+        report.outputs.extend(write_container(c, &folder, generated)?);
     }
     Ok(report)
 }
