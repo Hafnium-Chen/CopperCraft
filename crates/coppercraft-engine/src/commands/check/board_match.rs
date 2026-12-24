@@ -45,7 +45,8 @@ pub(super) fn compare(s: &Session, p: &Project, b: &pcb::Board, parts: &Project,
     let sheet_names: Vec<&str> = netlist.nets.iter().map(|n| n.name.as_str()).collect();
     let (net_of, board_names) = board_nets(b, sch_name);
     let pins = choosefp::pin_numbers(parts);
-    let pads = pads(b, &is, &pins, &net_of, &on_sheet);
+    let mut pads = pads(b, &is, &pins, &net_of, &on_sheet);
+    forget_unconnected(&mut pads, &board_names);
     let pairs = pair_nets(&pads, &board_names, &sheet_names);
     let mut off: HashMap<usize, Vec<&Pad>> = HashMap::new();
     for pad in pads.iter().filter(|x| x.board.and_then(|n| pairs[n]) != x.sheet || x.board.is_some() != x.sheet.is_some()) {
@@ -140,9 +141,21 @@ fn pads<'a>(b: &'a pcb::Board, is: &[Option<&'a str>], pins: &'a HashMap<String,
     out
 }
 
+/// Altium gives a pin that is on nothing a net of its own (NetR1_2). It joins nothing, so a pad
+/// on it is on no net, like its pin.
+fn forget_unconnected(pads: &mut [Pad], board: &[String]) {
+    let mut pins: Vec<BTreeSet<Pin>> = vec![BTreeSet::new(); board.len()];
+    for x in pads.iter() {
+        if let Some(n) = x.board { pins[n].insert(x.pin); }
+    }
+    for x in pads.iter_mut().filter(|x| x.sheet.is_none()) {
+        if x.board.is_some_and(|n| pins[n].len() == 1 && automatic(&board[n], &[x.pin])) { x.board = None }
+    }
+}
+
 /// The schematic net each board net is, no two the same: the one with exactly its pins, else the
-/// one with its name, else the one it shares most pins with. A pad whose two nets are not such a
-/// pair is on the wrong net, so when none is, both sides join the same pins.
+/// one with its name, else the one it shares most pins with, at least half of each. A pad whose
+/// two nets are not such a pair is on the wrong net, so when none is, both sides join the same pins.
 fn pair_nets(pads: &[Pad], board: &[String], sheet: &[&str]) -> Vec<Option<usize>> {
     let mut have: Vec<BTreeSet<Pin>> = vec![BTreeSet::new(); board.len()];
     let mut want: Vec<BTreeSet<Pin>> = vec![BTreeSet::new(); sheet.len()];
@@ -152,7 +165,8 @@ fn pair_nets(pads: &[Pad], board: &[String], sheet: &[&str]) -> Vec<Option<usize
         if let Some(n) = x.sheet { want[n].insert(x.pin); }
         if let (Some(h), Some(w)) = (x.board, x.sheet) { both.entry((h, w)).or_default().insert(x.pin); }
     }
-    let mut order: Vec<(usize, usize)> = both.keys().copied().collect();
+    let half = |h: usize, w: usize| 2 * both[&(h, w)].len() >= have[h].len().max(want[w].len());
+    let mut order: Vec<(usize, usize)> = both.keys().copied().filter(|&(h, w)| same(&board[h], sheet[w]) || half(h, w)).collect();
     order.sort_by_cached_key(|&(h, w)| (Reverse(have[h] == want[w]), Reverse(same(&board[h], sheet[w])), Reverse(both[&(h, w)].len()), h, w));
     let (mut pairs, mut taken) = (vec![None; board.len()], vec![false; sheet.len()]);
     for (h, w) in order {

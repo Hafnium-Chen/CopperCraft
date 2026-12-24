@@ -214,3 +214,50 @@ fn many_other_names_are_one_line() {
     assert_eq!(wrong, Vec::<String>::new());
     assert!(names.len() == 1 && names[0].starts_with("15 nets have another name on the board than in the schematic") && names[0].ends_with("and 5 more"), "{names:?}");
 }
+
+#[test]
+fn a_net_of_one_pin_that_altium_named_is_no_net() {
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
+    res(&mut s, 0, "R1", 2000, 2000);
+    run(&mut s, "pcb.board.add", json!({"name": "PCB1"}));
+    run(&mut s, "pcb.update_from_schematic", json!({}));
+    put(&mut s, "R1", "1", "NetR1_1");
+    assert_eq!(said(&mut s).0, Vec::<String>::new());
+    // On a net somebody named, or with another pin on it, it is a difference.
+    put(&mut s, "R1", "1", "VCC");
+    assert_eq!(said(&mut s).0, ["R1.1 is on VCC on the board but no net in the schematic"]);
+    put(&mut s, "R1", "1", "NetR1_1");
+    put(&mut s, "R1", "2", "NetR1_1");
+    assert_eq!(said(&mut s).0.len(), 2);
+}
+
+#[test]
+fn a_part_a_variant_fits_in_place_of_another_is_that_part() {
+    let mut s = row();
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R4").unwrap();
+    (c.part, c.unique_id) = (String::new(), "\\ABCDEFGH@Lite".into());
+    for i in &mut s.project.sheets[0].items {
+        if let sch::Kind::Component(c) = &mut i.kind && c.designator == "R4" { c.unique_id = "ABCDEFGH".into() }
+    }
+    put(&mut s, "R4", "2", "IN");
+    assert_eq!(said(&mut s).0, ["R4.2 is on IN on the board but OUT in the schematic"]);
+}
+
+#[test]
+fn nets_that_share_few_pins_are_not_one_net_with_two_names() {
+    // Two nets of four pins, and on the board every pin is on a net of its own.
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
+    for k in 0..8 {
+        let y = 2000 + 500 * k;
+        res(&mut s, 0, &format!("R{}", k + 1), 2000, y);
+        wire(&mut s, 0, [2200, 2800], y);
+        run(&mut s, "sch.place.net_label", json!({"sheet": 0, "at": ["2300mil", mil(y)], "text": if k < 4 { "BUS" } else { "REST" }}));
+    }
+    run(&mut s, "pcb.board.add", json!({"name": "PCB1"}));
+    run(&mut s, "pcb.update_from_schematic", json!({}));
+    for k in 1..=8 { put(&mut s, &format!("R{k}"), "2", ["OTHER", "X2", "X3", "X4", "X5", "X6", "X7", "X8"][k - 1]) }
+    let (wrong, names) = said(&mut s);
+    assert_eq!((wrong.len(), names), (8, vec![]), "{wrong:?}");
+}

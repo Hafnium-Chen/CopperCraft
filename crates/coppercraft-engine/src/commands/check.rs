@@ -629,7 +629,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         // value, order fields and DNP the outputs take from the board not left over from before an edit.
         let found = board_match::compare(s, p, b, &parts, &sch_name);
         checks.push(check("board_matches_schematic", true, found.wrong, "pcb.update_from_schematic {}"));
-        checks.push(check("net_names", false, found.names, "Design > Update PCB (pcb.update_from_schematic {}) gives the board's nets the schematic's names; the wiring is the same"));
+        checks.push(check("net_names", false, found.names, "Design > Update PCB (pcb.update_from_schematic {}) gives the board's nets the schematic's names"));
         checks.push(check("parts_on_board", true, off_board(b).into_iter().map(|d| json!(format!("{d} has pads outside the board outline"))).collect(), "pcb.component.place each listed part inside the outline"));
         checks.push(check("courtyards_on_board", false, overhang.iter().map(|x| json!(x.message)).collect(), "move each listed part onto the board (pcb.component.place), or grow the outline; a connector meant to overhang the edge can stay"));
         checks.push(check("keepouts", true, keepouts.iter().map(|x| json!(x.message)).collect(), "move the copper out of the keepout, or delete the keepout"));
