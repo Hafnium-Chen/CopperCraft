@@ -356,11 +356,13 @@ impl Shell {
         let key = (self.session.edits, self.session.project_generation());
         let list = self.rep.template_list.get(key, || self.session.run("sch.sheet.template.list", json!({})).unwrap_or_default());
         let current = si.and_then(|i| self.session.project.sheets.get(i)).map(|s| if s.template.is_empty() { coppercraft_model::frame::DEFAULT.to_string() } else { s.template.clone() });
-        let shown = Popup { id: "sheet_templates", title: "Sheet Templates", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+        let shown = Popup { id: "sheet_templates", title: "Sheet Templates", subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
             Part::Body => {
                 ui.weak("The border and title block a sheet is drawn with. A project's own templates/*.ccsheet come first.");
                 ui.separator();
-                egui::Grid::new("sheet-templates").striped(true).num_columns(4).show(ui, |ui| {
+                // Long descriptions wrap: the name and the two buttons take the rest of the row.
+                let wide = (ui.available_width() - 260.0).max(120.0);
+                egui::Grid::new("sheet-templates").striped(true).num_columns(4).max_col_width(wide).show(ui, |ui| {
                     for tp in list["templates"].as_array().into_iter().flatten() {
                         let name = text(&tp["name"]);
                         if current.as_deref() == Some(name.as_str()) { ui.strong(&name) } else { ui.label(&name) };
