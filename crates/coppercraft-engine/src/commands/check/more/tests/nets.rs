@@ -335,3 +335,31 @@ fn a_sheet_entry_is_compared_with_what_shares_its_net() {
     assert!(both.contains("input port FEED") && both.contains("input sheet entry IN of sheet symbol Sub"), "{both}");
     assert!(v[0]["items"].as_array().unwrap().iter().any(|i| i["id"] == id));
 }
+
+#[test]
+fn an_unwired_supply_pin_warns_unless_the_project_says_otherwise() {
+    let mut s = top();
+    chain(&mut s, &[("RES-0603", "U1"), ("RES-0603", "U2")]);
+    kind_of(&mut s, "U1", "1", PinType::Power);
+    let v = violations(&mut s, "unconnected_pin");
+    assert_eq!(v.len(), 1, "the supply pin, and not the passive one: {v:?}");
+    assert_eq!((v[0]["severity"].as_str(), v[0]["items"][0]["pin"].as_str()), (Some("warning"), Some("U1.1")));
+    // A saved matrix keeps what it says.
+    s.run("sch.erc.set_matrix", json!({"a": "Power", "b": "Unconnected", "level": "No Report"})).unwrap();
+    assert!(s.project.params.iter().any(|p| p.name == "ErcMatrix"));
+    assert_eq!(violations(&mut s, "unconnected_pin").len(), 0);
+    s.run("sch.erc.set_matrix", json!({"a": "Power", "b": "Unconnected", "level": "Warning"})).unwrap();
+    // Wired to a supply, or hidden and joined to one by name, it is not open; nor is a supply's own output.
+    let at = placed(&s)[&("U1".to_string(), "1".to_string())].at;
+    s.run("sch.place.power_port", json!({"sheet": 0, "at": [at.x, at.y], "net": "VDD"})).unwrap();
+    assert_eq!(violations(&mut s, "unconnected_pin").len(), 0);
+    kind_of(&mut s, "U2", "2", PinType::PowerOutput);
+    assert_eq!(violations(&mut s, "unconnected_pin").len(), 0);
+    kind_of(&mut s, "U2", "2", PinType::Power);
+    assert_eq!(violations(&mut s, "unconnected_pin").len(), 1);
+    edit(&mut s, "U2", |c| {
+        let p = c.symbol.pins.iter_mut().find(|p| p.number == "2").unwrap();
+        (p.hidden, p.hidden_net) = (true, Some("VDD".into()));
+    });
+    assert_eq!(violations(&mut s, "unconnected_pin").len(), 0);
+}

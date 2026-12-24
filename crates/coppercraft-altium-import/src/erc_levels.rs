@@ -1,7 +1,7 @@
 //! The check levels and the connection matrix of a .PrjPcb: `TypeN=` under
 //! `[Electrical Rules Check]` and `L1=` to `L17=` under `[ERC Connection Matrix]`.
 
-use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level, MATRIX_PARAM, is_option};
+use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level, MATRIX_PARAM, altium_default_rows, is_option};
 use coppercraft_model::{Param, Project, param};
 use std::collections::BTreeMap;
 
@@ -63,7 +63,8 @@ pub fn sections(params: &[Param]) -> String {
 
 /// The project file `bytes` with the levels and matrix set in `params` written into their lines.
 /// Every other byte is kept. What the project leaves at its default is not written over a file that
-/// says otherwise: the names of those kinds come back, to warn about.
+/// says otherwise: the names of those kinds come back, to warn about. A matrix row still at Altium's
+/// default is nobody's choice, so it is not one of them.
 pub fn patch(bytes: &[u8], params: &[Param]) -> (Vec<u8>, Vec<&'static str>) {
     let o = ErcOptions::from_params(params);
     let mut left = vec![];
@@ -75,6 +76,7 @@ pub fn patch(bytes: &[u8], params: &[Param]) -> (Vec<u8>, Vec<&'static str>) {
     }
     let matrix_set = param(params, MATRIX_PARAM).is_some();
     let mut rows: BTreeMap<u16, String> = (1..).zip(o.altium_rows()).collect();
+    let stock = altium_default_rows();
 
     let mut section = String::new();
     // Where each section's last line of its kind ends in `out`, to add what the file lacks.
@@ -89,7 +91,7 @@ pub fn patch(bytes: &[u8], params: &[Param]) -> (Vec<u8>, Vec<&'static str>) {
         let (at, prefix) = if section.eq_ignore_ascii_case(LEVELS) { (0, "Type") } else if section.eq_ignore_ascii_case(MATRIX) { (1, "L") } else { (2, "") };
         let entry = line.split_once('=').filter(|_| at < 2).and_then(|(k, v)| Some((k, v.trim(), numbered(k, prefix)?)));
         let new = entry.and_then(|(k, was, n)| {
-            let set = if at == 0 { levels.remove(&n) } else { rows.remove(&n).filter(|r| matrix_set || same_row(r, was) || { left.push("the connection matrix"); false }) };
+            let set = if at == 0 { levels.remove(&n) } else { rows.remove(&n).filter(|r| matrix_set || same_row(r, was) || !same_row(&stock[usize::from(n) - 1], was) && { left.push("the connection matrix"); false }) };
             if set.is_none() && at == 0 && let Some(kind) = KINDS.iter().find(|x| x.altium == n) && level(was).is_some_and(|l| l != kind.level.unwrap_or(Level::Error)) {
                 left.push(kind.name);
             }
@@ -142,7 +144,8 @@ fn same_row(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
     use crate::prj::Prj;
-    use coppercraft_connect::erc_options::DEFAULT_MATRIX;
+    use coppercraft_connect::erc_options::UNCONNECTED;
+    use coppercraft_model::sch::PinType;
 
     fn params(o: &ErcOptions) -> Vec<Param> {
         let mut p = vec![];
@@ -159,7 +162,7 @@ mod tests {
     /// A project file with a byte-order mark, a Latin-1 name, a level of a check CopperCraft does
     /// not have (Type9), and its last line without an end.
     fn file(eol: &str, types: &str, first_row: &str) -> Vec<u8> {
-        let rows: String = DEFAULT_MATRIX[..17].iter().enumerate().map(|(i, r)| format!("L{}={}\n", i + 1, if i == 0 { first_row } else { &r[..17] })).collect();
+        let rows: String = altium_default_rows().iter().enumerate().map(|(i, r)| format!("L{}={}\n", i + 1, if i == 0 { first_row } else { r })).collect();
         let text = format!("[Design]\nVersion=1.0\nOutputPath=Caf@\n\n[Electrical Rules Check]\n{types}\n[ERC Connection Matrix]\n{rows}\n[Annotate]\nSortOrder=3").replace('\n', eol);
         let mut b = b"\xef\xbb\xbf".to_vec();
         b.extend(text.bytes().map(|c| if c == b'@' { 0xe9 } else { c }));
@@ -173,9 +176,16 @@ mod tests {
         // Floating net labels are at our default already, and nobody knows a level 7.
         assert_eq!(set, [("connection_problem", Level::NoReport), ("duplicate_nets", Level::Fatal), ("net_short", Level::NoReport), ("unannotated", Level::Error)]);
         assert_eq!((o.matrix[0][0], o.matrix[0][16], o.matrix[1][2]), (Level::Warning, Level::Fatal, Level::Warning));
-        // A file with neither section gets the defaults, and Altium's own defaults store nothing.
+        // A file with neither section gets the defaults. Altium's own levels store nothing, and its
+        // matrix is kept: it says nothing of an open supply pin, where ours warns.
         assert_eq!(opened(b"[Design]\nVersion=1.0\n"), ErcOptions::default());
-        assert_eq!(opened(&file("\n", "Type1=1\nType12=2\nType14=1\nType59=0\n", "NNNNNNNNNNNWNNNWW")), ErcOptions::default());
+        let mut stock = ErcOptions::default();
+        stock.set_slots(7, UNCONNECTED, Level::NoReport);
+        let was = file("\n", "Type1=1\nType12=2\nType14=1\nType59=0\n", "NNNNNNNNNNNWNNNWW");
+        assert_eq!(opened(&was), stock);
+        assert_eq!(opened(&was).pins(PinType::Power, PinType::Power), Level::NoReport);
+        // A project imported before that cell differed stores no matrix: the file's stays, unremarked.
+        assert_eq!(patch(&was, &[]), (was.clone(), vec![]));
     }
 
     #[test]

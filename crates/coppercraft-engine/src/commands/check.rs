@@ -386,7 +386,7 @@ fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
     json!({"count": v.len(), "errors": errors, "warnings": v.len() - errors, "violations": list})
 }
 
-cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, input pins connected to nothing, inputs and power pins nobody drives, outputs fighting, a net with two names or two nets with one, parts with no footprint; net labels, power ports, wire ends and directives on nothing; bus names, sheet symbols, ports and harnesses that do not add up; differential pairs with a side missing. The levels are the project's (sch.erc.options), Altium's to begin with, so some checks are off: to hear of every open pin give `unconnected_pin` a level with sch.erc.set_level, and `overlapping_text` and `overlapping_objects` to find things drawn on top of each other. Each violation has its `kind`, that kind in words (`title`), the items, where it is (`at`) and how to fix it. `show_suppressed: true` adds `suppressed`: what No ERC markers waive, so a waiver that hides a real mistake can be found.", edits: false, effect: Reads,
+cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, input pins connected to nothing, inputs and power pins nobody drives, outputs fighting, a net with two names or two nets with one, parts with no footprint; net labels, power ports, wire ends and directives on nothing; bus names, sheet symbols, ports and harnesses that do not add up; differential pairs with a side missing. The levels are the project's (sch.erc.options), Altium's to begin with (but an unwired supply pin warns), so some checks are off: to hear of every open pin give `unconnected_pin` a level with sch.erc.set_level, and `overlapping_text` and `overlapping_objects` to find things drawn on top of each other. Each violation has its `kind`, that kind in words (`title`), the items, where it is (`at`) and how to fix it. `show_suppressed: true` adds `suppressed`: what No ERC markers waive, so a waiver that hides a real mistake can be found.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, v| {
         let mut j = erc_json(&s.project, &erc_with_library(s));
@@ -976,7 +976,7 @@ mod tests {
         s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Power", "level": "No Report"})).unwrap();
         let m = s.run("sch.erc.options", json!({})).unwrap();
         assert_eq!(m["matrix"][2], "NWEENEENEENEWNEEWN");
-        assert_eq!(m["matrix"][7].as_str(), Some("NWNENEENNEEENNEENN"), "{m}");
+        assert_eq!(m["matrix"][7].as_str(), Some("NWNENEENNEEENNEENW"), "{m}");
         assert_eq!(m["levels"]["unannotated"], "No Report");
         assert!(s.run("sch.erc.set_matrix", json!({"a": "Nope", "b": "Power", "level": "Error"})).is_err());
     }

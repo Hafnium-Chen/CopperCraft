@@ -2,7 +2,8 @@
 //! reported at (Project Options, Error Reporting and Connection Matrix tabs).
 //!
 //! The matrix is stored in the project as the parameter `ErcMatrix` (17 rows joined by `|`) and
-//! each level as `ErcLevel.<kind>`; a project with neither has Altium's defaults.
+//! each level as `ErcLevel.<kind>`; a project with neither has the defaults, which are Altium's but
+//! for an unwired supply pin ([`DEFAULT_MATRIX`]).
 
 use coppercraft_model::sch::PinType;
 use coppercraft_model::{Param, param};
@@ -67,13 +68,16 @@ const ALTIUM_SLOTS: usize = 17;
 /// Altium's matrix plus CopperCraft's Power Output pin, which is the last row and column.
 pub const SLOTS: usize = ALTIUM_SLOTS + 1;
 
-/// Altium's default connection matrix, as its documentation draws it (the "Connection Matrix"
+/// The default connection matrix: Altium's, as its documentation draws it (the "Connection Matrix"
 /// tab of Project Options, <https://www.altium.com/documentation/altium-designer/project-options-connection-matrix>,
 /// where the colours are the default levels: green No Report, yellow Warning, orange Error).
 /// Rows and columns, in the documentation's order: Input Pin, IO Pin, Output Pin, Open Collector
 /// Pin, Passive Pin, HiZ Pin, Open Emitter Pin, Power Pin, Input Port, Output Port, Bidirectional
 /// Port, Unspecified Port, Input Sheet Entry, Output Sheet Entry, Bidirectional Sheet Entry,
 /// Unspecified Sheet Entry, Unconnected.
+///
+/// One cell differs on purpose: Altium says nothing of a Power pin wired to nothing, and we warn,
+/// because a part with an open supply pin does not work. [`altium_default_rows`] has Altium's own.
 ///
 /// The last row and column, Power Output, are CopperCraft's: an output that may feed Power pins,
 /// and clashes with another Output or Power Output. A supply leaves a sheet through an Unspecified
@@ -86,7 +90,7 @@ pub const DEFAULT_MATRIX: [&str; SLOTS] = [
     "NNNNNNNNNNNNNNNNNN",
     "NNENNNNEENNWNENWNE",
     "NNEWNNWEENNWNENWNE",
-    "NWEENEENEEENNEENNN",
+    "NWEENEENEEENNEENWN",
     "NWEENEEEENEWNEEWWE",
     "NWNNNNNENNEWNNEWNN",
     "NNENNNNEEENWNENWNE",
@@ -95,9 +99,15 @@ pub const DEFAULT_MATRIX: [&str; SLOTS] = [
     "NWEENEEEENEWNEEWWE",
     "NNENNNNEEENWNENWWE",
     "WWWWNWWNWWWNWWWNWN",
-    "WNNNNNNNWNNNWWWWNN",
+    "WNNNNNNWWNNNWWWWNN",
     "NWEENEENENENNEENNE",
 ];
+
+/// The 17 rows a .PrjPcb nobody has changed holds.
+pub fn altium_default_rows() -> [String; ALTIUM_SLOTS] {
+    let power = slot(PinType::Power);
+    std::array::from_fn(|i| DEFAULT_MATRIX[i].char_indices().take(ALTIUM_SLOTS).map(|(j, c)| if (i, j) == (power, UNCONNECTED) || (j, i) == (power, UNCONNECTED) { 'N' } else { c }).collect())
+}
 
 /// The matrix slot of a pin type.
 pub fn slot(t: PinType) -> usize {
@@ -271,7 +281,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_matrix_is_symmetric_and_altiums() {
+    fn the_default_matrix_is_symmetric_and_altiums_but_for_open_supply_pins() {
         let o = ErcOptions::default();
         for i in 0..SLOTS {
             for j in 0..SLOTS {
@@ -286,6 +296,12 @@ mod tests {
         assert_eq!(o.pins(PinType::Output, PinType::Io), Level::Warning);
         assert_eq!(o.pins(PinType::Input, PinType::Output), Level::NoReport);
         assert_eq!(o.pins(PinType::Passive, PinType::Output), Level::NoReport);
+        let open = |t| o.matrix[slot(t)][UNCONNECTED];
+        assert_eq!((open(PinType::Power), open(PinType::Input)), (Level::Warning, Level::Warning));
+        assert_eq!([PinType::PowerOutput, PinType::Passive, PinType::Output, PinType::Io].map(open), [Level::NoReport; 4]);
+        let altium = altium_default_rows();
+        assert_eq!((altium[7].as_str(), altium[16].as_str()), ("NWEENEENEEENNEENN", "WNNNNNNNWNNNWWWWN"));
+        assert_eq!((0..ALTIUM_SLOTS).filter(|i| altium[*i] != DEFAULT_MATRIX[*i][..ALTIUM_SLOTS]).collect::<Vec<_>>(), [7, 16]);
     }
 
     #[test]

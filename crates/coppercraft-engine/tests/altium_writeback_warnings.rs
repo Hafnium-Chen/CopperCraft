@@ -148,7 +148,7 @@ fn check_levels_go_into_the_project_file_and_come_back() {
     assert_eq!(export(&mut s, &root.join("out"), Some(&prj)), Vec::<String>::new());
     let (was, now) = (std::fs::read_to_string(&prj).unwrap(), std::fs::read_to_string(root.join("out/W.PrjPcb")).unwrap());
     let changed: Vec<&str> = now.lines().zip(was.lines()).filter(|(a, b)| a != b).map(|(a, _)| a).collect();
-    assert_eq!(changed, ["Type14=3", "L5=NNNNNNNNNNNNNNNNE", "L17=WNNNENNNWNNNWWWWN"]);
+    assert_eq!(changed, ["Type14=3", "L5=NNNNNNNNNNNNNNNNE", "L17=WNNNENNWWNNNWWWWN"]);
     let mut again = coppercraft_engine::session();
     again.run("project.import_altium", json!({"path": root.join("out/W.PrjPcb")})).unwrap();
     assert_eq!(again.project.params, s.project.params);
