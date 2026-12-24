@@ -189,13 +189,15 @@ pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path,
     run_with(job, project, board_index, out_root, only, &|_| None)
 }
 
+/// Refuse a variant that is gone, which is never built as the base design.
+fn variants_exist(job: &OutJob, project: &Project, only: Option<&str>) -> Result<()> {
+    let named = job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).filter_map(|o| o.variant.as_deref());
+    job.variant.as_deref().into_iter().chain(named).try_for_each(|v| crate::rows::variant_named(project, Some(v)).map(drop))
+}
+
 /// [`run`], with `made` making the check reports.
 pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made) -> Result<Report> {
-    // Nor is a variant that is gone built as the base design.
-    let named = job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).filter_map(|o| o.variant.as_deref());
-    for v in job.variant.as_deref().into_iter().chain(named) {
-        crate::rows::variant_named(project, Some(v))?;
-    }
+    variants_exist(job, project, only)?;
     // A project with no board yet still makes its schematic outputs (BOM, netlist, PDF, ERC) on a
     // blank board.
     let blank;
