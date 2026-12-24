@@ -14,8 +14,15 @@ pub struct Platform {
 }
 
 impl Shell {
+    /// The card tells what the system has. It reads its lists by itself, so asking apt once will do.
+    pub(super) fn platform_start(&mut self, ctx: &egui::Context) {
+        if apt::packaged() {
+            self.look_for_updates(ctx);
+        }
+    }
+
     /// Once a frame.
-    pub(in super::super) fn updates_frame(&mut self, _ctx: &egui::Context) {
+    pub(super) fn platform_frame(&mut self, _ctx: &egui::Context) {
         let u = &mut self.updates.platform;
         if let Some(done) = u.job.as_mut().and_then(Job::poll_done) {
             u.job = None;
@@ -46,6 +53,9 @@ impl Shell {
 
     /// Read again what apt knows; the state tells what came of it.
     pub(in super::super) fn look_for_updates(&mut self, ctx: &egui::Context) {
+        if super::quiet() {
+            return;
+        }
         self.updates.platform.job.get_or_insert_with(|| Job::start("Checking for updates", ctx, |_| apt::look()));
     }
 

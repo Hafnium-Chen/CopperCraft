@@ -24,6 +24,11 @@ impl Package {
         data.len() == self.length && signed(data, &self.signature, key)
     }
 
+    /// Its version alone: "CopperCraft Beta 2026.12.24.3410" is 2026.12.24.3410.
+    pub fn version(&self) -> &str {
+        self.title.rsplit(' ').next().unwrap_or(&self.title)
+    }
+
     pub fn number(&self) -> String {
         let [a, b, c] = self.build;
         format!("{a}.{b}.{c}")
@@ -125,6 +130,8 @@ mod tests {
     fn a_newer_build_is_offered_and_only_its_own_file_is_genuine() {
         let p = newer(FEED.as_bytes(), KEY, "windows", "1.33.70").unwrap().unwrap();
         assert_eq!((p.number().as_str(), p.title.as_str(), p.length), ("1.34.10", "CopperCraft 0.1.2", 13));
+        assert_eq!(p.version(), "0.1.2");
+        assert_eq!(Package { title: "CopperCraft Beta 2026.12.24.3410".into(), ..p.clone() }.version(), "2026.12.24.3410");
         assert_eq!(p.url, format!("{PACKAGES}v0.1.2/CopperCraft-0.1.2-windows-x64-Setup.exe"));
         assert!(p.is_genuine(b"an installer\n", KEY));
         for (data, key) in [("an_installer\n", KEY), ("an installer", KEY), ("an installer\n\n", KEY), ("an installer\n", OTHER)] {
