@@ -1,5 +1,6 @@
 //! What changed in the Altium files behind an imported design, and taking it in.
 
+use crate::altium_exports::exports;
 use crate::altium_merge::{Both, Sides, line_up, rows, together};
 use crate::{Command, Error, Session, params};
 use coppercraft_altium_import::{Imported, import};
@@ -11,6 +12,9 @@ use std::path::Path;
 pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_ALTIUM_CHANGES, &PROJECT_RELOAD_ALTIUM]
 }
+
+/// What to do when Altium's files do not say whether an object there is one made here.
+const FROM_EXPORT: &str = "Was the last export.altium put in place of Altium's files before they were edited there? Then project.reload_altium {\"keep\": true, \"from_export\": true} takes those objects as moved or removed in Altium; if not, {\"keep\": true, \"from_export\": false} keeps them beside Altium's. Or delete the ones here that Altium's files have elsewhere";
 
 /// The most rows of one list; the rest are counted.
 const ROWS: usize = 50;
@@ -36,15 +40,15 @@ pub struct Look {
 }
 
 impl Look {
-    fn at(p: &Project, link: &AltiumLink, store: Option<&Path>) -> crate::Result<Look> {
+    fn at(p: &Project, link: &AltiumLink, store: Option<&Path>, from_export: Option<bool>) -> crate::Result<Look> {
         let refused = |e: coppercraft_altium_import::Error| Error::Refused(format!("could not read the Altium files at {}: {e}. If Altium is still saving, try again in a moment", link.path.display()));
         let now = import(&link.path).map_err(refused)?;
         let base = match store.and_then(|s| link.kept(s)) {
             Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map(|i| i.project).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")),
             None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
         };
-        let sides = base.and_then(|base| line_up(p, base, now.project.clone())).and_then(|s| {
-            let ((there, theirs), (mine, here)) = (rows(&s.base, &s.theirs), rows(&s.base, &s.ours));
+        let sides = base.and_then(|base| line_up(p, base, now.project.clone(), &store.map(|s| exports(link, s)).unwrap_or_default(), from_export)).and_then(|s| {
+            let ((there, theirs), (mine, here)) = (rows(&s.base, &s.theirs), rows(&s.quiet, &s.ours));
             let both = together(&s, &mine, &there)?;
             Ok((s, both, theirs, here))
         });
@@ -56,6 +60,11 @@ impl Look {
 
     fn clashes(&self) -> &[String] {
         self.sides.as_ref().map_or(&[], |(_, b)| &b.clashes)
+    }
+
+    /// It must be told whether objects were moved in Altium.
+    fn asks(&self) -> bool {
+        self.sides.as_ref().is_some_and(|(s, _)| !s.asks.is_empty())
     }
 
     fn can_keep(&self) -> bool {
@@ -87,7 +96,7 @@ fn changed(p: &Project) -> crate::Result<(AltiumLink, Vec<String>)> {
 /// The Altium files as they are now, in the ids of `p` where that can be worked out: what a
 /// comparison with `p` starts from.
 pub fn altium_now(p: &Project, store: Option<&Path>) -> crate::Result<Project> {
-    let look = Look::at(p, &changed(p)?.0, store)?;
+    let look = Look::at(p, &changed(p)?.0, store, None)?;
     Ok(look.sides.map_or(look.now.project, |(s, _)| s.theirs))
 }
 
@@ -107,7 +116,7 @@ pub fn keep_originals(s: &Session) -> Option<String> {
 /// about saving go by this too.
 pub const OVER_ORIGINALS: bool = false;
 
-cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. Changes nothing.", edits: false, effect: Reads,
+cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. For this a copy of the imported files is kept on this computer: those of the last 10 imports, up to 500 MB together, and of any used in the last hour. Changes nothing.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| {
         let Some(link) = &s.project.altium else {
@@ -121,23 +130,24 @@ cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "Wha
             Ok(c) => c,
             Err(e) => return Ok(json!({"state": "missing", "path": path, "why": e.to_string()})),
         };
-        let look = Look::at(&s.project, &link, s.altium_originals.as_deref())?;
+        let look = Look::at(&s.project, &link, s.altium_originals.as_deref(), None)?;
         let next = match &look.here {
             Some(h) if h.is_empty() => "project.reload_altium {} loads Altium's version; nothing was changed here",
             _ if look.can_keep() => "project.reload_altium {\"keep\": true} loads Altium's version and keeps the changes here; {\"keep\": false} drops them",
+            _ if look.asks() => FROM_EXPORT,
             _ => "project.reload_altium {\"keep\": false} loads Altium's version and drops the changes here; or leave it, and nothing changes",
         };
         Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "why": look.why, "next": next}))
     });
 
-cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium", "Load the Altium files this design was imported from again, after they were changed in Altium. `keep`: true keeps the changes made here since the import and adds Altium's to them; it is refused, naming each one, when something was changed in both. `keep`: false drops the changes made here. It can be left out when nothing was changed here. project.altium_changes lists all of it first. One undo takes the load back. The Altium files are only read. Run design.check afterwards: two sets of changes that do not touch the same object can still break a rule together.", edits: true, effect: Edits,
+cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium", "Load the Altium files this design was imported from again, after they were changed in Altium. `keep`: true keeps the changes made here since the import and adds Altium's to them; it is refused, naming each one, when something was changed in both. `keep`: false drops the changes made here. It can be left out when nothing was changed here. `from_export` is only needed when this command asks for it: whether Altium's files come from the last export.altium, so that a via made here and found elsewhere there was moved and is not a second one. project.altium_changes lists all of it first. One undo takes the load back. The Altium files are only read. Run design.check afterwards: two sets of changes that do not touch the same object can still break a rule together.", edits: true, effect: Edits,
     example: json!({"keep": true}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] keep: Option<bool> }
+        struct A { #[serde(default)] keep: Option<bool>, #[serde(default)] from_export: Option<bool> }
         let a: A = params("project.reload_altium", v)?;
         let (link, files) = changed(&s.project)?;
-        let look = Look::at(&s.project, &link, s.altium_originals.as_deref())?;
+        let look = Look::at(&s.project, &link, s.altium_originals.as_deref(), a.from_export)?;
         let untouched = look.here.as_ref().is_some_and(Vec::is_empty);
         match a.keep {
             None if !untouched => {
@@ -147,11 +157,16 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
             }
             Some(true) if !look.can_keep() => {
                 let what = look.why.clone().unwrap_or_else(|| format!("changed both here and in Altium: {}", listed(look.clashes().to_vec()).join("; ")));
+                if look.asks() {
+                    return Err(Error::Refused(format!("nothing was loaded: {what}. {FROM_EXPORT}")));
+                }
                 return Err(Error::Refused(format!("nothing was loaded, as the changes here cannot be kept: {what}. Pass \"keep\": false to load Altium's version and drop the changes here, or undo the ones named here and try again")));
             }
             _ => {}
         }
-        let kept = a.keep == Some(true);
+        // With nothing changed here, what is here is kept all the same: Altium's files hold it a
+        // hair off, and not the fill of a new pour.
+        let kept = a.keep == Some(true) || a.keep.is_none() && look.can_keep();
         let (theirs, here) = (listed(look.theirs), look.here.map(listed));
         let project = match look.sides {
             Some((_, both)) if kept => both.project,
@@ -172,6 +187,8 @@ mod tests {
     use coppercraft_model::pcb::Kind;
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
+
+    mod again;
 
     /// A design in Altium files under a folder of its own, and a session that keeps copies there.
     struct Bench {
@@ -218,6 +235,16 @@ mod tests {
             let mut s = self.session();
             s.run("project.open", json!({"path": file})).unwrap();
             s
+        }
+
+        /// Write the design as Altium files and put them where Altium's are.
+        fn to_altium(&self, s: &mut Session, new_files: bool) {
+            let out = self.root.join("out");
+            s.run("export.altium", json!({"dir": out, "new_files": new_files})).unwrap();
+            for f in std::fs::read_dir(&out).unwrap().flatten() {
+                std::fs::copy(f.path(), self.prj.with_file_name(f.file_name())).unwrap();
+            }
+            std::fs::remove_dir_all(out).unwrap();
         }
 
         /// Change the files as Altium would.

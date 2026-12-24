@@ -855,7 +855,7 @@ fn target(project: &Project, path: &Path) -> Result<Target, Error> {
 
 /// Write `bytes` to `path` through a temporary file and a rename. Unchanged files are left
 /// alone, so their modification times stay put.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(());
     }
