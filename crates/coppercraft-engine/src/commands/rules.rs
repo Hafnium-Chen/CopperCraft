@@ -3,7 +3,7 @@
 use super::board_mut;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::pcb::{Rule, RuleKind};
-use coppercraft_model::rules::{Query, RuleSet, RuleValues, RulFile, format_length, parse_length};
+use coppercraft_model::rules::{Query, RuleSet, RuleValues, RulFile, format_length, parse_length, values::Field as _};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -144,7 +144,7 @@ fn required_keys(kind: &RuleKind) -> &'static [&'static [&'static str]] {
         K::PlaneConnect => &[&["PLANECONNECTSTYLE", "RELIEFEXPANSION", "RELIEFENTRIES", "RELIEFCONDUCTORWIDTH", "RELIEFAIRGAP"]],
         K::PolygonConnect => &[&["CONNECTSTYLE", "RELIEFENTRIES", "RELIEFCONDUCTORWIDTH", "AIRGAPWIDTH"]],
         K::Length => &[&["MINLIMIT", "MAXLIMIT"]],
-        K::MatchedLengths => &[&["TOLERANCE"]],
+        K::MatchedLengths => &[&["TOLERANCE", "DELAYTOLERANCE"]],
         K::DaisyChainStubLength | K::MaximumViaCount => &[&["LIMIT"]],
         K::ParallelSegment => &[&["PARALLELGAP", "GAP"], &["PARALLELLIMIT", "LIMIT"]],
         K::Height => &[&["MINHEIGHT", "MAXHEIGHT"]],
@@ -163,6 +163,21 @@ const SMALLEST_NM: i64 = 10_000;
 /// as TRUE/FALSE.
 fn value_text(kind: &RuleKind, key: &str, v: &Value) -> Result<String> {
     let length = is_length_key(kind, key);
+    if key == "DELAYTOLERANCE" {
+        let ps = match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(t) => {
+                let t = t.trim().to_ascii_lowercase();
+                match t.strip_suffix("ns") {
+                    Some(ns) => ns.trim().parse::<f64>().ok().map(|x| x * 1000.0),
+                    None => t.strip_suffix("ps").unwrap_or(&t).trim().parse().ok(),
+                }
+            }
+            _ => None,
+        };
+        let ps = ps.filter(|x| x.is_finite() && *x >= 0.0).ok_or_else(|| Error::Refused(format!("{key}: {v} is not a time in picoseconds (write it like 5 or \"5ps\")")))?;
+        return Ok(ps.emit());
+    }
     Ok(match v {
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
         Value::Number(n) if length => {
@@ -309,6 +324,14 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
             if !lost.is_empty() {
                 let more = if lost.len() > 3 { format!(" and {} more", lost.len() - 3) } else { String::new() };
                 warnings.push(format!("rule `{}` had other widths of its own for single layers ({}{more}). {key} now applies to every layer: edit.undo brings them back, or give them together with {key} to keep them", a.name, lost[..lost.len().min(3)].join(", ")));
+            }
+        }
+        // A MatchedLengths rule is held to one of its two tolerances: the one just given.
+        let gave = |key: &str| a.values.keys().any(|k| k.eq_ignore_ascii_case(key));
+        if kind == RuleKind::MatchedLengths && !gave("USEDELAYUNITS") && gave("TOLERANCE") != gave("DELAYTOLERANCE") {
+            let delay = gave("DELAYTOLERANCE");
+            if delay || r.get("USEDELAYUNITS").is_some() {
+                r.set("USEDELAYUNITS", if delay { "TRUE" } else { "FALSE" });
             }
         }
         let r = &b.rules[i];

@@ -323,7 +323,9 @@ A project imported by an older version keeps the pin's own name: import it again
    `rules.set {"name": "Pair skew", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.15mm", "CHECKNETSINDIFFPAIR": "true"}}`
    and design.check blocks (`matched_lengths`, message "pair USB: ...") when a pair's two nets are further apart than
    that: one such rule checks each pair on its own. Without `CHECKNETSINDIFFPAIR` a MatchedLengths rule is a group (on a net
-   class or a bus): every net under it must be within the tolerance of the longest. A net can fall under both a skew
+   class or a bus): every net under it must be within the tolerance of the longest. To match by time instead, give
+   `"DELAYTOLERANCE": "5ps"` in place of `TOLERANCE`: each track counts at the speed of its layer and width, worked out from
+   the layer stack (every dielectric needs a Dk, `pcb.stackup.layer`), and vias are not counted. Altium rules in delay units come in this way. A net can fall under both a skew
    rule and a group rule; both are checked; `diff_pairs` in its result
    lists every routed pair. It also warns (`diff_pair_geometry`, not blocking) when a pair's tracks are off the
    DiffPairsRouting width, its side-by-side runs off the rule's gap (both set the impedance; runs wider than the gap,
@@ -423,7 +425,8 @@ A project imported by an older version keeps the pin's own name: import it again
     `diff_pair` (a differential pair's track off the DiffPairsRouting width for its layer, its two nets closer than
     the minimum gap, or a net running apart from its partner for longer than the maximum uncoupled length: route it
     with `pcb.route.diff_pair`), `matched_length` (a net shorter than the longest under its MatchedLengths rule by
-    more than the tolerance) and
+    more than the tolerance; for a rule with DELAYTOLERANCE, a net whose signal arrives too long before the slowest one's. A stack without a Dk gives
+    an `unchecked_scope` warning instead) and
     `component_off_board` (a warning, not an error: a courtyard or 3D body outside or overhanging the outline; edge connectors
     whose footprint marks the board edge with a Mechanical 14 line, like the starter USB-C, are not reported;
     design.check lists the rest under the non-blocking `courtyards_on_board`). pcb.drc does not report acute corners;

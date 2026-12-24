@@ -23,8 +23,8 @@ fn the_usb_4layer_pair_tuned_track_by_track_is_drc_clean() {
 
     let b = &s.project.boards[0];
     let group = coppercraft_drc::length_groups(b).into_iter().next().expect("the pair is under the USB lengths rule");
-    let target = group.target();
-    let (short, _) = *group.nets.iter().min_by_key(|n| n.1).unwrap();
+    let net = group.nets.iter().min_by_key(|n| n.length).unwrap();
+    let (short, target) = (net.net, net.target.clone().unwrap());
     let name = b.net_name(short).unwrap().to_string();
 
     // A refusal names the fix: a track of another net is not one to tune.
@@ -130,7 +130,7 @@ fn four_pairs_tune_up_to_the_longest_net_in_the_group() {
     for pair in 1..=4 {
         // A prior meander can move the longest measured net by a few nanometres.
         let group = coppercraft_drc::length_groups(&s.project.boards[0]).into_iter().find(|group| group.rule == "DN ports").unwrap();
-        let measured_target = group.target();
+        let measured_target = group.nets[0].target.clone().unwrap();
         assert!((measured_target - target).abs() <= 1000, "unexpected drift in group target");
         let report = s.run("pcb.route.tune_length", json!({"pair": format!("DN{pair}_D"), "amplitude": "2mm", "style": "trombone"})).unwrap();
         let tuned = report["tuned"].as_array().unwrap();
@@ -146,4 +146,55 @@ fn four_pairs_tune_up_to_the_longest_net_in_the_group() {
         assert!((coppercraft_route::net_length(board, pcb::NetId(net as u32)) - target).abs() <= 1000);
     }
     assert_eq!(matched(&s), 0);
+}
+
+/// A pair with D+ on the faster top layer and D- of the same length on an inner layer, 4 layers.
+fn pair_on_two_layers() -> Session {
+    use coppercraft_model::geom::{mm, pt};
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "Delay"})).unwrap();
+    s.run("pcb.stackup.apply", json!({"stackup": "JLC04161H-7628"})).unwrap();
+    let corners = [pt(0, 0), pt(mm(60.0), 0), pt(mm(60.0), mm(30.0)), pt(0, mm(30.0))];
+    s.project.boards[0].outline = (0..4).map(|i| pcb::Edge::Line { a: corners[i], b: corners[(i + 1) % 4] }).collect();
+    for (i, (name, layer)) in [("D+", 0), ("D-", 1)].into_iter().enumerate() {
+        let id = s.project.new_id();
+        let board = &mut s.project.boards[0];
+        board.nets.push(pcb::Net { name: name.into() });
+        let y = mm(10.0 + i as f64 * 10.0);
+        let kind = pcb::Kind::Track { layer: pcb::Layer::Copper(layer), a: pt(mm(5.0), y), b: pt(mm(35.0), y), width: mm(0.2) };
+        board.items.push(pcb::Item { id, origin: None, net: Some(pcb::NetId(i as u32)), kind }.into());
+    }
+    s
+}
+
+#[test]
+fn a_rule_given_in_picoseconds_tunes_by_delay() {
+    let mut s = pair_on_two_layers();
+    let set = |s: &mut Session, values: Value| s.run("rules.set", json!({"name": "Skew", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": values}));
+    set(&mut s, json!({"TOLERANCE": "0.1mm", "CHECKNETSINDIFFPAIR": "true"})).unwrap();
+    assert_eq!(matched(&s), 0, "the two are the same length");
+    let e = set(&mut s, json!({"DELAYTOLERANCE": "2mm"})).unwrap_err().to_string();
+    assert!(e.contains("is not a time in picoseconds"), "{e}");
+    // Giving the delay tolerance is enough to switch the rule to it.
+    let r = set(&mut s, json!({"DELAYTOLERANCE": "0.002ns"})).unwrap();
+    assert_eq!((&r["rule"]["values"]["USEDELAYUNITS"], &r["rule"]["values"]["DELAYTOLERANCE"]), (&json!("TRUE"), &json!("2")), "{r}");
+    assert_eq!(matched(&s), 1, "D+ arrives first");
+    let r = s.run("pcb.route.tune_length", json!({"pair": "D"})).unwrap();
+    assert_eq!((r["tuned"].as_array().unwrap().len(), &r["pair"]["matched"], &r["pair"]["tolerance_ps"]), (1, &json!(true), &json!(2.0)), "{r}");
+    assert!(r["pair"]["mismatch"].as_i64().unwrap() > 1_000_000, "the lengths now differ on purpose: {r}");
+    assert_eq!(matched(&s), 0);
+    // A length tolerance switches it back.
+    set(&mut s, json!({"TOLERANCE": "0.1mm"})).unwrap();
+    assert_eq!(matched(&s), 1);
+}
+
+#[test]
+fn tuning_by_delay_needs_a_dk() {
+    let mut s = pair_on_two_layers();
+    s.run("rules.set", json!({"name": "Skew", "kind": "MatchedLengths", "values": {"DELAYTOLERANCE": 2}})).unwrap();
+    for l in &mut s.project.boards[0].stack.layers {
+        l.dielectric_constant = None;
+    }
+    let e = s.run("pcb.route.tune_length", json!({"net": "D+"})).unwrap_err().to_string();
+    assert!(e.contains("has no Dk") && e.contains("pcb.stackup.layer"), "{e}");
 }
