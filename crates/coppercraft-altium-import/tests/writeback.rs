@@ -1390,6 +1390,12 @@ fn a_part_height_is_read_and_a_changed_one_is_written_back() {
     let mut p = coppercraft_altium_import::import(&src).unwrap().project;
     let r = coppercraft_altium_import::writeback::export(&p, &src, &dir.join("same")).unwrap();
     assert!(r.changed.is_empty() && r.warnings.is_empty(), "{:?} {:?}", r.changed, r.warnings);
+    // Imported before heights were read, from a design whose library has a `ComponentHeight` of its own.
+    let mut old = p.clone();
+    old.boards[0].components[1].params = vec![coppercraft_model::Param { name: "ComponentHeight".into(), value: "1.1mm".into() }];
+    let r = coppercraft_altium_import::writeback::export(&old, &src, &dir.join("old")).unwrap();
+    assert!(r.changed.is_empty(), "{:?}", r.changed);
+    assert_eq!(heights(&dir.join("old/Board.PcbDoc")), ["68.8976mil", "40mil", "0mil"]);
     p.boards[0].components[1].params.iter_mut().find(|p| p.name == COMPONENT_HEIGHT).unwrap().value = "55mil".into();
     let r = coppercraft_altium_import::writeback::export(&p, &src, &dir.join("edit")).unwrap();
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
