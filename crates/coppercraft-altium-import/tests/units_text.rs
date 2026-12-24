@@ -33,6 +33,13 @@ fn folder(name: &str) -> PathBuf {
     dir
 }
 
+/// The file named `file` in `dir` or a folder under it.
+fn found(dir: &std::path::Path, file: &str) -> Option<PathBuf> {
+    let (dirs, files): (Vec<_>, Vec<_>) = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).partition(|p| p.is_dir());
+    let same = |p: &PathBuf| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(file.rsplit(['/', '\\']).next().unwrap_or(file)));
+    files.into_iter().find(same).or_else(|| dirs.iter().find_map(|d| found(d, file)))
+}
+
 /// The pins under each part of a sheet with more than one unit, as (unit, number).
 fn pins(doc: &SchDoc) -> Vec<Vec<(i64, String)>> {
     let objs = doc.objects();
@@ -113,7 +120,7 @@ fn corpus_units_keep_their_pins() {
         let Ok((files, report)) = render_new(&p) else { panic!("project {n} is not written") };
         let (mut parts, mut was, mut now, mut missing, mut extra, mut shared) = (0, 0, 0, 0, 0, 0);
         for (s, (_, bytes)) in p.sheets.iter().zip(&files[1..]) {
-            let Ok(old) = SchDoc::read(&prj.with_file_name(s.file.replace('\\', "/"))) else { continue };
+            let old = SchDoc::read(&found(prj.parent().unwrap(), &s.file).unwrap_or_else(|| panic!("project {n}: a sheet file is not found"))).unwrap();
             let new = SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(bytes).unwrap()).unwrap();
             for (a, b) in pins(&old).iter().zip(&pins(&new)) {
                 parts += 1;
