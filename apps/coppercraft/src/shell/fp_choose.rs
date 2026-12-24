@@ -17,6 +17,8 @@ pub enum Target {
     Part(String),
     /// A placed component, by designator.
     Component(String),
+    /// A part on this board, by designator.
+    Placed(usize, String),
 }
 
 struct Row {
@@ -81,6 +83,10 @@ impl Shell {
         self.align.footprint = Some(Chooser { target, search: String::new(), sel: None, rows, ok: false });
     }
 
+    fn placed(&self, board: usize, d: &str) -> Option<&pcb::Component> {
+        self.session.project.boards.get(board)?.components.iter().map(|c| &**c).find(|c| c.designator == d)
+    }
+
     /// The pin numbers the chosen footprint has to serve.
     fn chooser_pins(&self, target: &Target) -> Vec<String> {
         match target {
@@ -89,6 +95,7 @@ impl Shell {
                 Some(p) => p.pins().map(|p| p.number.clone()).collect(),
                 None => c.symbol.pins.iter().map(|p| p.number.clone()).collect(),
             }),
+            Target::Placed(board, d) => self.placed(*board, d).map(|c| pads(&c.footprint).map(|p| p.name.clone()).collect()),
         }
         .unwrap_or_default()
     }
@@ -98,7 +105,7 @@ impl Shell {
         let pins = self.chooser_pins(&c.target);
         let title = match &c.target {
             Target::Part(id) => format!("Choose Footprint: {id}"),
-            Target::Component(d) => format!("Choose Footprint: {d}"),
+            Target::Component(d) | Target::Placed(_, d) => format!("Choose Footprint: {d}"),
         };
         let (mut ok, mut cancel, mut file) = (std::mem::take(&mut c.ok), false, None);
         // A part being made may be unfinished; a placed component must match to stay wired.
@@ -160,6 +167,7 @@ impl Shell {
             let done = match &c.target {
                 Target::Part(id) => self.engine("part.footprint.use", json!({"part": id, "from": from})),
                 Target::Component(d) => self.engine("sch.tools.footprint_manager.set", json!({"designators": [d], "footprint": from})),
+                Target::Placed(board, d) => self.engine("pcb.component.set", json!({"board": board, "designator": d, "footprint": from})),
             };
             if let Some(out) = done {
                 for w in out["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {

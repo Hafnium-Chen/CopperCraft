@@ -860,7 +860,19 @@ impl Shell {
             self.sheet_panel(ui);
             return;
         }
-        ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
+        let schematic = doc.kind == DocKind::Schematic;
+        // Change stays in hand while what it picked is edited.
+        let changing = self.st.tool.is_some() && self.change_picked();
+        if self.tool == tools::Tool::Select && (self.st.tool.is_none() || changing) {
+            if changing {
+                self.sch_tool_props(ui);
+            }
+            if !self.selection_props(ui) && schematic {
+                self.sheet_panel(ui);
+            }
+            return;
+        }
+        ui.label(if schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
             ui.label("Units");
             ui.label(if self.units_mm { "mm" } else { "mils" });
@@ -883,11 +895,7 @@ impl Shell {
             }
         });
         ui.add_space(8.0);
-        if !self.tool_active() && self.st.tool.is_none() && (self.pn_sheet_entry_props(ui) || self.pn_part_text_props(ui)) {
-            return;
-        }
-        if !self.sch_tool_props(ui) && !self.pn_object_props(ui) {
-            self.pn_component_props(ui);
+        if !self.sch_tool_props(ui) && !self.pn_place_props(ui) {
             self.tool_properties(ui);
         }
     }

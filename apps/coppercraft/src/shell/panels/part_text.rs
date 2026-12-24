@@ -1,12 +1,15 @@
 //! A part's designator or comment text selected on its own, and its Properties, as in Altium.
 //! Every change is one `sch.label.set`.
 
-use super::{cell, len_text, with_unit};
+use super::schprops::ROTATIONS;
+use super::{len_text, with_unit};
 use crate::shell::Shell;
+use crate::shell::prop_rows as rows;
+use crate::shell::props::{Ed, Field, Lists, Look, Set};
 use coppercraft_model::geom::{Coord, Point, Rect};
 use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT, PartText};
 use coppercraft_model::sch;
-use egui::{Ui, vec2};
+use egui::Ui;
 use serde_json::{Value, json};
 
 /// The selected text: its sheet, its `D:U1` / `C:U1#2` name, and the edit it was picked at.
@@ -119,47 +122,25 @@ impl Shell {
     pub(in crate::shell) fn pn_part_text_props(&mut self, ui: &mut Ui) -> bool {
         let Some(t) = self.picked_text() else { return false };
         let mm = self.units_mm;
-        let key = format!("part_text:{}:{}", t.comment, t.designator);
-        let mut change: Option<(&str, Value)> = None;
-        ui.strong(if t.comment { "Comment Text" } else { "Designator Text" });
-        ui.label(format!("{}: {}", t.designator, t.drawn.text));
-        let cells = &mut self.pn.cells;
-        egui::Grid::new(&key).num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-            for (label, now, axis) in [("X", t.drawn.at.x, 0), ("Y", t.drawn.at.y, 1)] {
-                ui.label(label);
-                if let Some(v) = cell(ui, cells, format!("{key}:{label}"), &len_text(now, mm), 170.0) {
-                    let mut at = [json!(t.drawn.at.x), json!(t.drawn.at.y)];
-                    at[axis] = json!(with_unit(&v, mm));
-                    change = Some(("at", json!(at)));
-                }
-                ui.end_row();
-            }
-            ui.label("Rotation");
-            egui::ComboBox::from_id_salt(format!("{key}:rotation")).selected_text(format!("{} degrees", t.rotation)).show_ui(ui, |ui| {
-                for r in [0.0, 90.0, 180.0, 270.0] {
-                    if ui.selectable_label(r == t.rotation, format!("{r} degrees")).clicked() && r != t.rotation {
-                        change = Some(("rotation", json!(r)));
-                    }
-                }
-            });
-            ui.end_row();
-            ui.label("Size");
-            if let Some(v) = cell(ui, cells, format!("{key}:size"), &len_text(t.drawn.size, mm), 170.0) {
-                change = Some(("size", json!(with_unit(&v, mm))));
-            }
-            ui.end_row();
-            ui.label("Autoposition");
-            let mut auto = t.style.at.is_none();
-            if ui.checkbox(&mut auto, "").changed() {
-                change = Some(("autoposition", json!(auto)));
-            }
-            ui.end_row();
-        });
-        // Below the grid, so Bold and Italic have their own line.
-        if let Some(f) = crate::shell::font_pick::picker_as(ui, &format!("{key}:font"), &t.style.font, "Default", "The sheet's own font") {
-            change = Some(("", Value::Object(crate::shell::font_pick::params(&f, ""))));
-        }
-        if let Some(change) = change {
+        rows::header(ui, if t.comment { "Comment Text" } else { "Designator Text" }, &format!("{}: {}", t.designator, t.drawn.text), None);
+        let row = |section, label: &str, prop: &str, ed, now| Field { section, label: label.into(), prop: prop.into(), ed, now };
+        let fields = [
+            row("General", "Size", "size", Ed::Len, len_text(t.drawn.size, mm)),
+            row("General", "Font", "", Ed::Font("Default"), json!(t.style.font).to_string()),
+            row("Location", "X", "x", Ed::Len, len_text(t.drawn.at.x, mm)),
+            row("Location", "Y", "y", Ed::Len, len_text(t.drawn.at.y, mm)),
+            row("Location", "Rotation", "rotation", Ed::Seg(ROTATIONS), t.rotation.to_string()),
+            row("Location", "Autoposition", "autoposition", Ed::Check, t.style.at.is_none().to_string()),
+        ];
+        let id = format!("part_text:{}:{}", t.comment, t.designator);
+        let sets = Look { group: 0, id: &id, lists: &Lists::default(), mm, note: None }.sections(ui, &mut self.pn.cells, fields.iter());
+        for Set { prop, value, .. } in sets {
+            let value = if matches!(&*prop, "x" | "y" | "size") { json!(with_unit(value.as_str().unwrap_or_default(), mm)) } else { value };
+            let change = match &*prop {
+                "x" => ("at", json!([value, t.drawn.at.y])),
+                "y" => ("at", json!([t.drawn.at.x, value])),
+                prop => (prop, value),
+            };
             self.set_part_text(&t, change);
         }
         true

@@ -4,8 +4,7 @@
 
 pub(super) mod arrays;
 mod board;
-mod board_text;
-mod dimprops;
+pub(super) mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
 mod fp_wizard;
@@ -21,8 +20,9 @@ pub(in crate::shell) mod part_text;
 mod query;
 mod schfilter;
 mod schprops;
-pub(super) use objects::shape_name;
-pub(super) use schprops::justify_pick;
+pub(super) use params::eye;
+pub(super) use project::trust_badge;
+pub(super) use schprops::{fields as sch_fields, justify_pick};
 mod stack;
 mod stack_draw;
 mod partedit;
@@ -100,6 +100,8 @@ pub struct Found {
 
 #[derive(Default)]
 pub struct State {
+    /// What Properties shows of the selection, kept while nothing changes.
+    pub(super) props: Option<Box<super::props::view::View>>,
     popup: bool,
     pcb_mode: PcbMode,
     /// List panels show only the selection.
@@ -120,7 +122,7 @@ pub struct State {
     explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
-    cells: HashMap<String, String>,
+    pub(super) cells: HashMap<String, String>,
     /// Sheets and boards (by Id) whose tabs the user closed.
     closed: std::collections::HashSet<u64>,
     /// The document being renamed in the Projects tree, and the name typed so far.
@@ -474,7 +476,7 @@ fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &
 }
 
 /// [`cell`] for text of several lines: Enter starts a new line, and clicking away commits.
-fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
+pub(super) fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
     cell_as(ui, cells, key, now, |buf| egui::TextEdit::multiline(buf).desired_rows(3).desired_width(width))
 }
 

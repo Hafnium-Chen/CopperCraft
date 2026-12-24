@@ -14,6 +14,7 @@ mod props;
 mod select;
 mod several;
 
+pub(super) use props::kind_name;
 pub(in crate::shell) use preview3d::{footprint_source, one_part_board};
 
 use crate::shell::dialog::{Kept, Part, Popup, Size, button, main_button};

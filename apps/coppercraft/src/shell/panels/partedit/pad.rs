@@ -2,9 +2,8 @@
 //! expansion, slot and plating, and its own size inside the board and on the bottom.
 
 use super::super::objects::{shape_choices, shape_name};
-use super::super::schprops::{Ed, Field};
+use super::super::super::props::{Ed, Field, pair, text, unit_of};
 use super::super::with_unit;
-use super::props::{pair, text, unit_of};
 use super::mm_num;
 use crate::shell::Shell;
 use crate::shell::prop_rows as rows;

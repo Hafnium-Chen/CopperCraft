@@ -1,13 +1,13 @@
-//! Properties of one track, arc, via or pad; the Bill of Materials panel with its pick-and-place
+//! The Bill of Materials panel with its pick-and-place
 //! tab; and the Find Similar Objects window (Shift+F). Every edit runs pcb.items.set,
 //! sch.set_param or edit.find_similar.
 
 use crate::shell::dialog::{Part, Popup, Size, button, main_button, take_enter};
-use super::{cell, len_text};
-use crate::shell::{DocKind, Shell, tools};
+use super::len_text;
+use crate::shell::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::Sel;
-use coppercraft_model::geom::{Coord, Rect as GRect};
+use coppercraft_model::geom::Rect as GRect;
 use coppercraft_model::pcb;
 use egui::{Ui, vec2};
 use serde_json::{Map, Value, json};
@@ -77,19 +77,12 @@ fn sch_prop(key: &str) -> Option<&'static str> {
 const SHAPES: [(pcb::PadShape, &str, &str); 4] = [(pcb::PadShape::Round, "round", "Round"), (pcb::PadShape::Rect, "rect", "Rectangular"), (pcb::PadShape::Octagon, "octagon", "Octagonal"), (pcb::PadShape::RoundRect(25), "roundrect", "Rounded Rectangle")];
 
 /// A pad shape's name on screen.
-pub(in crate::shell) fn shape_name(now: pcb::PadShape) -> &'static str {
+pub(super) fn shape_name(now: pcb::PadShape) -> &'static str {
     SHAPES.iter().find(|(s, ..)| std::mem::discriminant(s) == std::mem::discriminant(&now)).map_or("", |s| s.2)
 }
 
-
-/// A pad shape drop-down. Gives the picked shape's command name, or "" for `none`, the entry
-/// that means the pad has no shape of its own here.
-pub(super) fn shape_combo(ui: &mut Ui, salt: &str, now: Option<pcb::PadShape>, none: Option<&str>) -> Option<&'static str> {
-    let shown = now.map_or(none.unwrap_or_default(), |s| shape_name(s));
-    egui::ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| shape_choices(ui, now, none)).inner.flatten()
-}
-
-/// The entries of [`shape_combo`]'s list.
+/// The entries of a pad shape list. Gives the picked shape's command name, or "" for `none`, the
+/// entry that means the pad has no shape of its own here.
 pub(super) fn shape_choices(ui: &mut Ui, now: Option<pcb::PadShape>, none: Option<&str>) -> Option<&'static str> {
     let is = |s: pcb::PadShape| now.is_some_and(|n| std::mem::discriminant(&s) == std::mem::discriminant(&n));
     let mut picked = None;
@@ -108,210 +101,6 @@ pub(super) fn shape_choices(ui: &mut Ui, now: Option<pcb::PadShape>, none: Optio
 }
 
 impl Shell {
-    /// Properties of one free track, arc, via or pad, editable. False when the selection is not one.
-    pub(in crate::shell) fn pn_object_props(&mut self, ui: &mut Ui) -> bool {
-        if self.pn_place_props(ui) {
-            return true;
-        }
-        if self.tool != tools::Tool::Select {
-            return false;
-        }
-        if self.pn_board_text_props(ui) {
-            return true;
-        }
-        let [Sel::Board { board, id }] = self.session.selection.as_slice() else { return false };
-        let (board, id) = (*board, *id);
-        let Some(b) = self.session.project.boards.get(board) else { return false };
-        let Some(item) = b.items.iter().find(|i| i.id.0 == id) else { return false };
-        let mm = self.units_mm;
-        let len = |c: Coord| len_text(c, mm);
-        let net = match &item.kind {
-            pcb::Kind::Pad(p) => p.net.or(item.net),
-            _ => item.net,
-        };
-        let now_net = net.and_then(|n| b.net_name(n)).map(str::to_string);
-        let nets: Vec<String> = b.nets.iter().map(|n| n.name.clone()).collect();
-        let copper: Vec<(pcb::Layer, &str)> = self.layers.iter().filter(|l| matches!(l.id, pcb::Layer::Copper(_))).map(|l| (l.id, l.name)).collect();
-        let layer_name = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
-        let deg = |a: f64| format!("{}", (a * 1000.0).round() / 1000.0);
-        let xy = |k: &'static str, p: coppercraft_model::geom::Point| [(k, "x", len(p.x)), (k, "y", len(p.y))];
-        // Editable rows: (label, key, now). Keys ending _x/_y are halves of a point; `name` is text; the
-        // angle keys are degrees; the rest are lengths.
-        let mut fields: Vec<(String, String, String)> = vec![];
-        type Fields = Vec<(String, String, String)>;
-        fn add(f: &mut Fields, label: &str, key: &str, now: String) {
-            f.push((label.into(), key.into(), now));
-        }
-        fn point(f: &mut Fields, label: &str, rows: [(&str, &str, String); 2]) {
-            for (k, axis, now) in rows {
-                f.push((format!("{label} {}", axis.to_uppercase()), format!("{k}_{axis}"), now));
-            }
-        }
-        let mut pts: Vec<(&str, coppercraft_model::geom::Point)> = vec![];
-        // (the copper layer when it can change, via layers, pad shape and plating, read-only rows)
-        let mut layer = None;
-        let mut via = None;
-        let mut pad_shape = None;
-        let mut plated = None;
-        let mut info: Vec<(&str, String)> = vec![];
-        let title = match &item.kind {
-            pcb::Kind::Track { layer: l, a, b: e, width } => {
-                point(&mut fields, "Start", xy("start", *a));
-                point(&mut fields, "End", xy("end", *e));
-                pts.extend([("start", *a), ("end", *e)]);
-                add(&mut fields, "Width", "width", len(*width));
-                (layer, info) = (Some(*l), vec![("Length", len(a.distance(*e) as Coord))]);
-                "Track"
-            }
-            pcb::Kind::Arc { layer: l, width, arc } => {
-                point(&mut fields, "Center", xy("centre", arc.centre));
-                pts.push(("centre", arc.centre));
-                add(&mut fields, "Radius", "radius", len(arc.radius));
-                add(&mut fields, "Start Angle", "start_angle", deg(arc.start));
-                add(&mut fields, "End Angle", "end_angle", deg((arc.start + arc.sweep).rem_euclid(360.0)));
-                add(&mut fields, "Width", "width", len(*width));
-                layer = Some(*l);
-                "Arc"
-            }
-            pcb::Kind::Via(v) => {
-                point(&mut fields, "Location", xy("at", v.at));
-                pts.push(("at", v.at));
-                add(&mut fields, "Diameter", "diameter", len(v.diameter));
-                add(&mut fields, "Hole Size", "hole", len(v.hole));
-                via = Some((v.from, v.to));
-                "Via"
-            }
-            pcb::Kind::Pad(p) => {
-                add(&mut fields, "Designator", "name", p.name.clone());
-                point(&mut fields, "Location", xy("at", p.at));
-                pts.push(("at", p.at));
-                add(&mut fields, "Rotation", "angle", deg(p.angle));
-                add(&mut fields, "Size X", "size_x", len(p.size.x));
-                add(&mut fields, "Size Y", "size_y", len(p.size.y));
-                pad_shape = Some(p.shape);
-                match &p.hole {
-                    Some(h) => {
-                        add(&mut fields, "Hole Size", "hole", len(h.diameter));
-                        plated = Some(h.plated);
-                    }
-                    None => layer = Some(p.layer),
-                }
-                "Pad"
-            }
-            pcb::Kind::Dimension(_) => return self.pn_dimension_props(ui, board, id),
-            _ => return false,
-        };
-        let pad_size = match &item.kind {
-            pcb::Kind::Pad(p) => Some((p.size.x, p.size.y)),
-            _ => None,
-        };
-        let mut set: Option<Value> = None;
-        ui.strong(title);
-        let cells = &mut self.pn.cells;
-        let copper_combo = |ui: &mut Ui, salt: &str, label: &str, now: pcb::Layer, key: &str, set: &mut Option<Value>| {
-            ui.label(label);
-            egui::ComboBox::from_id_salt(salt).selected_text(layer_name(now)).show_ui(ui, |ui| {
-                for (id, name) in &copper {
-                    if ui.selectable_label(*id == now, *name).clicked()
-                        && *id != now
-                        && let pcb::Layer::Copper(n) = id
-                    {
-                        *set = Some(json!({ key: n }));
-                    }
-                }
-            });
-            ui.end_row();
-        };
-        egui::Grid::new("pn_object").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-            ui.label("Net");
-            if let Some(n) = crate::shell::net_pick::combo(ui, "pn_object_net", now_net.as_deref(), &nets, Some("No Net")) {
-                set = Some(json!({ "net": n }));
-            }
-            ui.end_row();
-            if let Some(l) = layer {
-                copper_combo(ui, "pn_object_layer", "Layer", l, "layer", &mut set);
-            }
-            if let Some((from, to)) = via {
-                copper_combo(ui, "pn_object_from", "Start Layer", from, "from", &mut set);
-                copper_combo(ui, "pn_object_to", "End Layer", to, "to", &mut set);
-            }
-            for (label, key, now) in &fields {
-                ui.label(label);
-                if let Some(t) = cell(ui, cells, format!("obj:{id}:{key}"), now, 150.0) {
-                    set = Some(json!({ key.as_str(): t }));
-                }
-                ui.end_row();
-            }
-            if let Some(now) = pad_shape {
-                ui.label("Shape");
-                if let Some(k) = shape_combo(ui, "pn_object_shape", Some(now), None) {
-                    set = Some(json!({"shape": k}));
-                }
-                ui.end_row();
-            }
-            if let Some(mut p) = plated {
-                ui.label("Plated");
-                if ui.checkbox(&mut p, "").changed() {
-                    set = Some(json!({"plated": p}));
-                }
-                ui.end_row();
-            }
-            for (label, v) in &info {
-                ui.label(*label);
-                ui.label(v);
-                ui.end_row();
-            }
-        });
-        if ui.small_button("Find Similar...").on_hover_text("Shift+F: select every object like this one").clicked() {
-            self.pn_find_similar();
-        }
-        ui.add_space(8.0);
-        let Some(mut p) = set else { return true };
-        let Some(m) = p.as_object_mut() else { return true };
-        // Typed values: a bare length is in the current units, angles in degrees.
-        let keys: Vec<String> = m.keys().cloned().collect();
-        for key in keys {
-            let Some(t) = m[&key].as_str().map(str::to_string) else { continue };
-            if key == "name" || key == "net" {
-                continue;
-            }
-            if key.ends_with("angle") {
-                match t.trim().trim_end_matches('°').parse::<f64>() {
-                    Ok(a) => m[&key] = json!(a),
-                    Err(_) => {
-                        self.messages.push(format!("`{t}` is not an angle (try 45)"));
-                        return true;
-                    }
-                }
-                continue;
-            }
-            match self.pn_parse(&t) {
-                Some(nm) => m[&key] = json!(nm),
-                None => {
-                    self.messages.push(format!("`{t}` is not a length (try 0.3 or \"12mil\")"));
-                    return true;
-                }
-            }
-        }
-        // One half of a point or a pad size: the other half stays as it is.
-        for (k, now) in &pts {
-            let (x, y) = (m.remove(&format!("{k}_x")), m.remove(&format!("{k}_y")));
-            if x.is_some() || y.is_some() {
-                m.insert(k.to_string(), json!([x.unwrap_or(json!(now.x)), y.unwrap_or(json!(now.y))]));
-            }
-        }
-        if let Some((x, y)) = pad_size
-            && (m.contains_key("size_x") || m.contains_key("size_y"))
-        {
-            let x = m.remove("size_x").unwrap_or(json!(x));
-            let y = m.remove("size_y").unwrap_or(json!(y));
-            m.insert("size".into(), json!([x, y]));
-        }
-        p["items"] = json!([{"in": "board", "board": board, "id": id}]);
-        self.engine_start("pcb.items.set", p);
-        true
-    }
-
     /// Menu commands the panels carry out. True when `command` was one.
     pub(in crate::shell) fn pn_command(&mut self, command: &str) -> bool {
         match command {

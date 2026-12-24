@@ -2222,12 +2222,17 @@ pub fn kind_outline(k: &pcb::Kind, min_r: Coord) -> Option<Vec<Vec<Point>>> {
 /// Part `id` and one primitive of its footprint, as it lies on the board with its words filled in.
 pub fn part_item(b: &pcb::Board, id: u64, item: u64) -> Option<(&pcb::Component, pcb::Kind)> {
     let c = b.components.iter().find(|c| c.id.0 == id)?;
+    Some((c, part_item_of(b, c, item)?))
+}
+
+/// One primitive of the part `c`, as [`part_item`] gives it.
+pub fn part_item_of(b: &pcb::Board, c: &pcb::Component, item: u64) -> Option<pcb::Kind> {
     let i = c.footprint.items.iter().find(|i| i.id.0 == item)?;
     let mut k = placed_kind(c, &i.kind, b.stack.copper_count(), true);
     if let pcb::Kind::Pad(p) = &mut k {
         p.net = p.net.or(i.net);
     }
-    Some((c, k))
+    Some(k)
 }
 
 /// A text's box turned with it, not the axis-aligned box of the turned glyphs.
