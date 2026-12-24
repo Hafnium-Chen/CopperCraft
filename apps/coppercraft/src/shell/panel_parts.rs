@@ -5,7 +5,7 @@
 use super::eco::view::bold;
 use super::panel_rows::{ROW, TEXT, line_text};
 use super::{prop_rows, soon};
-use egui::{Align, Align2, CursorIcon, FontId, Id, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align, Align2, Color32, CursorIcon, FontId, Id, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
 /// The height of a section's heading and of a box, button or row of choices in a panel.
@@ -187,6 +187,23 @@ pub struct Table<'a, S, C> {
 pub struct Done {
     pub picked: Option<(usize, usize)>,
     pub changed: Option<(usize, usize, String)>,
+    /// With [`More::sort`]: the heading that was clicked, and the column made wider by dragging its edge.
+    pub head: Option<usize>,
+    pub drag: Option<(usize, f32)>,
+}
+
+/// What a [`Table`] can do besides showing text.
+#[derive(Default)]
+pub struct More<'m> {
+    /// A cell's colour where it is not the usual one.
+    pub ink: Option<&'m dyn Fn(usize, usize) -> Option<Color32>>,
+    /// Gets each row in view with its response: for an icon, a double click, a menu or a tip.
+    pub row: Option<&'m mut dyn FnMut(&mut Ui, usize, &Response)>,
+    /// The column the rows are sorted by and whether it goes up. The headings can then be clicked
+    /// and their edges dragged.
+    pub sort: Option<(usize, bool)>,
+    /// Scroll to this row.
+    pub reveal: Option<usize>,
 }
 
 const GAP: f32 = 8.0;
@@ -207,18 +224,18 @@ impl<S: Fn(usize) -> bool, C: Fn(usize, usize) -> String> Table<'_, S, C> {
         Rect::from_x_y_ranges(left..=left + wide[col], r.y_range())
     }
 
-    fn line(&self, ui: &Ui, r: Rect, wide: &[f32], ink: egui::Color32, text: impl Fn(usize) -> String) {
+    fn line(&self, ui: &Ui, r: Rect, wide: &[f32], ink: impl Fn(usize) -> Color32, text: impl Fn(usize) -> String) {
         for (i, c) in self.cols.iter().enumerate() {
             let at = Self::at(r, wide, i);
             // A wide list scrolls sideways: the columns out of view cost nothing.
             if ui.clip_rect().x_range().intersects(at.x_range()) {
-                line_text(ui, at, if c.right { Align::Max } else { Align::Min }, &text(i), FontId::proportional(TEXT), ink);
+                line_text(ui, at, if c.right { Align::Max } else { Align::Min }, &text(i), FontId::proportional(TEXT), ink(i));
             }
         }
         ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, Tokens::get().dialog_rule));
     }
 
-    fn body(&self, ui: &mut Ui, wide: &[f32], edit: Edit) -> Done {
+    fn body(&self, ui: &mut Ui, wide: &[f32], edit: Edit, more: &mut More) -> Done {
         let t = Tokens::get();
         let mut done = Done::default();
         let (mut none, mut can): (Option<Editing>, &dyn Fn(usize, usize) -> bool) = (None, &|_, _| false);
@@ -230,6 +247,10 @@ impl<S: Fn(usize) -> bool, C: Fn(usize, usize) -> String> Table<'_, S, C> {
             None => &mut none,
         };
         let mut drawn = false;
+        if let Some(row) = more.reveal {
+            let top = ui.cursor().top() + row as f32 * ROW;
+            ui.scroll_to_rect(Rect::from_x_y_ranges(ui.clip_rect().x_range(), top..=top + ROW), Some(Align::Center));
+        }
         list(ui, self.rows, |ui, row| {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
             let resp = ui.interact(r, Id::unique(("panel table", self.id, row)), Sense::click());
@@ -239,7 +260,7 @@ impl<S: Fn(usize) -> bool, C: Fn(usize, usize) -> String> Table<'_, S, C> {
                 ui.painter().rect_filled(r, 0.0, if on { t.accent_soft } else { t.hover });
             }
             let typed = editing.as_ref().filter(|e| e.row == row).map(|e| e.col);
-            self.line(ui, r, wide, t.form_ink, |i| if typed == Some(i) { String::new() } else { (self.cell)(row, i) });
+            self.line(ui, r, wide, |i| more.ink.and_then(|f| f(row, i)).unwrap_or(t.form_ink), |i| if typed == Some(i) { String::new() } else { (self.cell)(row, i) });
             if let (Some(col), Some(e)) = (typed, editing.as_mut()) {
                 drawn = true;
                 if let Some(new) = type_in(ui, Self::at(r, wide, col).expand2(vec2(3.0, 0.0)), Id::unique(("panel cell", self.id)), e, self.cols[col].right) {
@@ -250,6 +271,9 @@ impl<S: Fn(usize) -> bool, C: Fn(usize, usize) -> String> Table<'_, S, C> {
             if resp.clicked() {
                 let x = resp.interact_pointer_pos().map_or(r.left(), |p| p.x);
                 done.picked = Some((row, (0..wide.len()).rfind(|&c| x >= Self::at(r, wide, c).left() - GAP / 2.0).unwrap_or(0)));
+            }
+            if let Some(f) = &mut more.row {
+                f(ui, row, &resp);
             }
             if !self.tip.is_empty() {
                 resp.on_hover_text(self.tip);
@@ -278,18 +302,56 @@ impl<S: Fn(usize) -> bool, C: Fn(usize, usize) -> String> Table<'_, S, C> {
     /// sideways. With `edit`, a click on a cell it allows types in that cell: Enter or a click
     /// elsewhere keeps the text and Esc does not.
     pub fn show_in(&self, ui: &mut Ui, height: f32, edit: Edit) -> Done {
+        self.show_more(ui, height, edit, More::default())
+    }
+
+    /// [`Self::show_in`] with [`More`].
+    pub fn show_more(&self, ui: &mut Ui, height: f32, edit: Edit, mut more: More) -> Done {
         let wide = self.widths(ui.available_width());
         let head = self.head(ui);
         let all = wide.iter().map(|w| w + GAP).sum::<f32>().max(head.width());
         let area = egui::ScrollArea::both().id_salt(("panel table", self.id)).auto_shrink([false, true]).max_height((height - ROW).max(ROW));
         let out = area.show(ui, |ui| {
             ui.set_min_width(all);
-            self.body(ui, &wide, edit)
+            self.body(ui, &wide, edit, &mut more)
         });
         let mut titles = ui.new_child(egui::UiBuilder::new().max_rect(head));
         titles.shrink_clip_rect(head);
-        self.line(&titles, Rect::from_min_size(head.min - vec2(out.state.clamped_offset().x, 0.0), vec2(all, ROW)), &wide, Tokens::get().form_dim, |i| self.cols[i].title.into());
-        out.inner
+        let line = Rect::from_min_size(head.min - vec2(out.state.clamped_offset().x, 0.0), vec2(all, ROW));
+        self.line(&titles, line, &wide, |_| Tokens::get().form_dim, |i| self.cols[i].title.to_string());
+        if let Some((i, up)) = more.sort.filter(|s| s.0 < self.cols.len()) {
+            // The arrow is painted: the font has no arrow glyph.
+            let (at, c, ink) = (Self::at(line, &wide, i), &self.cols[i], Tokens::get().form_dim);
+            let title = titles.painter().layout_no_wrap(c.title.into(), FontId::proportional(TEXT), ink).size().x + 9.0;
+            let (mid, tip) = (pos2(if c.right { at.right() - title } else { at.left() + title }, at.center().y), if up { -2.5 } else { 2.5 });
+            titles.painter().add(egui::Shape::convex_polygon(vec![mid + vec2(0.0, tip), mid + vec2(3.5, -tip), mid + vec2(-3.5, -tip)], ink, Stroke::NONE));
+        }
+        let mut done = out.inner;
+        if more.sort.is_some() {
+            self.headings(&mut titles, line, &wide, &mut done);
+        }
+        done
+    }
+
+    /// Clicks on the headings and drags of their edges. A column before the one that shares what is
+    /// left has its edge at the right, one after it at the left.
+    fn headings(&self, ui: &mut Ui, line: Rect, wide: &[f32], done: &mut Done) {
+        let share = self.cols.iter().position(|c| c.width == 0.0).unwrap_or(self.cols.len());
+        for (i, c) in self.cols.iter().enumerate().filter(|(_, c)| !c.title.is_empty()) {
+            let (at, id) = (Self::at(line, wide, i), Id::unique(("panel heading", self.id, i)));
+            let r = ui.interact(at, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Sort by this");
+            r.widget_info(|| WidgetInfo::labeled(Role::Button, true, c.title));
+            if r.clicked() {
+                done.head = Some(i);
+            }
+            if i != share {
+                let (x, way) = if i < share { (at.right() + GAP / 2.0, 1.0) } else { (at.left() - GAP / 2.0, -1.0) };
+                let grip = ui.interact(Rect::from_x_y_ranges(x - 3.0..=x + 3.0, at.y_range()), id.with("edge"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                if grip.dragged() {
+                    done.drag = Some((i, way * grip.drag_delta().x));
+                }
+            }
+        }
     }
 }
 

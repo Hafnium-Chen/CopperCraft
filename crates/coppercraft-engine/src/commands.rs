@@ -93,6 +93,7 @@ mod comp_params;
 mod design;
 pub use design::{next_unit, schematic_part_params};
 pub mod drc_report;
+mod drc_waive;
 mod templates;
 mod outjob_edit;
 mod designators;
@@ -268,6 +269,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(stitch::all());
     v.extend(pdf::all());
     v.extend(drc_report::all());
+    v.extend(drc_waive::all());
     v.extend(ipc2581::all());
     v.extend(step::all());
     v.extend(panelize::all());

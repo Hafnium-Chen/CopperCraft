@@ -125,6 +125,20 @@ fn high(rows: usize, most: usize) -> f32 {
     (rows.clamp(1, most) + 1) as f32 * ROW
 }
 
+/// What picking a row does, as chips.
+pub(super) fn pick_chips(ui: &mut Ui, picks: &mut query::Picks) {
+    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+    for (on, name, tip) in [
+        (&mut picks.select, "Select", "Picking a row selects it on the board"),
+        (&mut picks.zoom, "Zoom", "Picking a row zooms to it"),
+        (&mut picks.clear, "Clear existing", "Let go of what was picked before; off adds to it"),
+    ] {
+        if chip(ui, name, None, tip, *on) {
+            *on = !*on;
+        }
+    }
+}
+
 impl Shell {
     pub(super) fn pn_pcb(&mut self, ui: &mut Ui) {
         let Some(bi) = self.pn_board() else {
@@ -209,18 +223,7 @@ impl Shell {
             }
         });
         let picks = &mut self.pn.picks.0[query::BOARD];
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-            for (on, name, tip) in [
-                (&mut picks.select, "Select", "Picking a row selects it on the board"),
-                (&mut picks.zoom, "Zoom", "Picking a row zooms to it"),
-                (&mut picks.clear, "Clear existing", "Let go of what was picked before; off adds to it"),
-            ] {
-                if chip(ui, name, None, tip, *on) {
-                    *on = !*on;
-                }
-            }
-        });
+        ui.horizontal_wrapped(|ui| pick_chips(ui, picks));
         field(ui, "Others", "How everything that was not picked is drawn", |ui, width| picks.others.choose(ui, width));
         ui.add_space(4.0);
     }
@@ -332,7 +335,7 @@ impl Shell {
     }
 
     /// Select `items` and zoom to `ids`, as ticked.
-    fn pcb_go(&mut self, bi: usize, items: Vec<Sel>, ids: &HashSet<Owner>) {
+    pub(super) fn pcb_go(&mut self, bi: usize, items: Vec<Sel>, ids: &HashSet<Owner>) {
         let picks = self.pn.picks.0[query::BOARD];
         if picks.select {
             self.pn_pick(items, picks.clear);

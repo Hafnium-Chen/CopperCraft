@@ -270,6 +270,22 @@ pub struct BoardOptions {
     /// Layers not shown when the board is opened (an Altium board brings its own list).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_layers: Vec<Layer>,
+    /// Design rule violations accepted with a reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waivers: Vec<DrcWaiver>,
+}
+
+/// One accepted design rule violation, exactly as DRC reported it: a change in its objects or its
+/// measured value no longer matches.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrcWaiver {
+    /// The kind of violation, such as `clearance`.
+    pub kind: String,
+    /// Its objects in words, sorted: `R1.2`, `item 17`.
+    #[serde(default)]
+    pub items: Vec<String>,
+    pub message: String,
+    pub reason: String,
 }
 
 pub const DEFAULT_MAX_VIOLATIONS: usize = 500;

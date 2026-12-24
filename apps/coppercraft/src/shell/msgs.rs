@@ -1,9 +1,9 @@
-//! The Messages panel as Altium shows it: a table of structured messages (class, document,
-//! source, text, time, number) that can be filtered, sorted, copied and cross probed.
+//! What the app has to say: the messages, which of them the Messages panel (msgs_panel.rs) shows
+//! and in what order, and the Log panel.
 
 use super::Shell;
 use coppercraft_model::geom::Point;
-use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
+use egui::{Align2, Color32, FontId, Sense, Stroke, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sev {
@@ -75,17 +75,34 @@ impl Msg {
         route(self.kind)
     }
 
-    /// The Class column: the rule class in brackets for checks, else Error, Warning or Info.
-    pub fn class(&self) -> String {
-        if !self.rule.is_empty() && matches!(self.kind, Kind::Drc | Kind::Erc) {
-            return format!("[{}]", self.rule);
-        }
+    /// The Class column: Error, Warning or Info.
+    pub fn level(&self) -> &'static str {
         match self.sev {
             Sev::Error => "Error",
             Sev::Warning => "Warning",
             Sev::Info => "Info",
         }
-        .into()
+    }
+
+    /// The Source column: the rule a check found broken, such as "Clearance", else what said it.
+    pub fn from(&self) -> String {
+        match self.rule.as_str() {
+            "" => self.source.clone(),
+            rule => rule.trim_end_matches(" Constraint").into(),
+        }
+    }
+
+    /// Whether filter chip `chip` (see [`CHIPS`]) stands for it.
+    pub fn in_chip(&self, chip: usize) -> bool {
+        match chip {
+            0 => self.sev == Sev::Error,
+            1 => self.sev == Sev::Warning,
+            2 => self.sev == Sev::Info,
+            // Only the violations count; the summary rows that say what ran are Info.
+            3 => self.kind == Kind::Drc && self.sev != Sev::Info,
+            4 => self.kind == Kind::Erc && self.sev != Sev::Info,
+            _ => false,
+        }
     }
 }
 
@@ -152,6 +169,17 @@ impl Msgs {
         self.items.last_mut().unwrap()
     }
 
+    /// A check ran again: drop what `source` said before, of document `doc` only when one is given.
+    pub fn check_again(&mut self, source: &str, doc: Option<&str>) {
+        self.items.retain(|m| m.source != source || doc.is_some_and(|d| m.doc != d));
+    }
+
+    /// Changes whenever a message comes or goes, for what is worked out from the list. A message is
+    /// only filled in by what made it, before the next frame.
+    pub fn version(&self) -> (u32, usize) {
+        (self.next, self.items.len())
+    }
+
     /// Clear one panel's messages and leave the other's.
     pub fn clear(&mut self, dest: Dest) {
         self.items.retain(|m| m.dest() != dest);
@@ -180,11 +208,11 @@ impl Msgs {
 
     /// Drop the messages of one filter chip (see `CHIPS`); false when `chip` is not one.
     pub fn clear_chip(&mut self, chip: usize) {
-        self.items.retain(|m| m.dest() != Dest::Messages || !in_chip(m, chip));
+        self.items.retain(|m| m.dest() != Dest::Messages || !m.in_chip(chip));
     }
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -212,28 +240,24 @@ pub fn clock(secs: u64, offset: i64) -> String {
     format!("{:02}:{:02}:{:02}", t / 3600, t % 3600 / 60, t % 60)
 }
 
-fn date(secs: u64, offset: i64) -> String {
+pub(super) fn date(secs: u64, offset: i64) -> String {
     coppercraft_outjob::date_from_epoch_days((secs as i64 + offset).div_euclid(86_400))
+}
+
+/// When a check ran: "Checked today at 7:53".
+pub(super) fn checked_at(secs: u64) -> String {
+    let off = utc_offset();
+    let time = clock(secs, off);
+    let day = date(secs, off);
+    let day = if day == date(now(), off) { "today".to_string() } else { day };
+    format!("Checked {day} at {}", time[..5].strip_prefix('0').unwrap_or(&time[..5]))
 }
 
 /// The filter chips, in order.
 pub const CHIPS: [&str; 5] = ["Errors", "Warnings", "Info", "DRC", "ERC"];
 
-fn in_chip(m: &Msg, chip: usize) -> bool {
-    match chip {
-        0 => m.sev == Sev::Error,
-        1 => m.sev == Sev::Warning,
-        2 => m.sev == Sev::Info,
-        // Only the violations count; the summary rows that say what ran are Info.
-        3 => m.kind == Kind::Drc && m.sev != Sev::Info,
-        4 => m.kind == Kind::Erc && m.sev != Sev::Info,
-        _ => false,
-    }
-}
-
 /// The columns, in order.
-const COLS: [&str; 7] = ["Class", "Document", "Source", "Message", "Time", "Date", "No."];
-const DATE_WIDTH: f32 = 84.0;
+pub(super) const COLS: [&str; 7] = ["Class", "Document", "Source", "Message", "Time", "Date", "No."];
 
 /// What the user has set on the table: chips, text filter, sort, widths, selection.
 pub struct View {
@@ -241,6 +265,7 @@ pub struct View {
     pub filter: String,
     /// Column and ascending.
     pub sort: (usize, bool),
+    /// The message has what the others leave, so its own is 0.
     pub widths: [f32; COLS.len()],
     pub sel: Option<u32>,
     /// The row to scroll to when the panel is next drawn: a failure must not land out of sight.
@@ -251,28 +276,12 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { on: [true; 5], filter: String::new(), sort: (6, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, DATE_WIDTH, 36.0], sel: None, reveal: None, show_suppressed: false }
+        View { on: [true, true, false, true, true], filter: String::new(), sort: (6, true), widths: [80.0, 130.0, 130.0, 0.0, 60.0, 76.0, 40.0], sel: None, reveal: None, show_suppressed: false }
     }
 }
 
 impl View {
-    /// The chips with their counts, and one for the rows No ERC markers waive when there are any.
-    fn chips(&mut self, ui: &mut egui::Ui, narrow: bool, counts: &[usize], waived: usize) {
-        const SHORT: [&str; 5] = ["Err", "Warn", "Info", "DRC", "ERC"];
-        for (i, name) in CHIPS.iter().enumerate() {
-            let label = format!("{} {}", if narrow { SHORT[i] } else { *name }, counts[i]);
-            let r = ui.selectable_label(self.on[i], egui::RichText::new(label).size(11.0));
-            if r.on_hover_text(*name).clicked() {
-                self.on[i] = !self.on[i];
-            }
-        }
-        let label = format!("{} {waived}", if narrow { "Sup" } else { "Suppressed" });
-        if waived > 0 && ui.selectable_label(self.show_suppressed, egui::RichText::new(label).size(11.0)).on_hover_text("Show the ERC violations that No ERC markers waive, greyed").clicked() {
-            self.show_suppressed = !self.show_suppressed;
-        }
-    }
-
-    /// Whether `m` shows: its severity chip is on, and so is its DRC/ERC/Output chip, and it
+    /// Whether `m` shows: its severity chip is on, and so is its DRC or ERC one, and it
     /// contains the filter text in any column.
     pub fn shows(&self, m: &Msg) -> bool {
         let sev = self.on[match m.sev { Sev::Error => 0, Sev::Warning => 1, Sev::Info => 2 }];
@@ -283,31 +292,33 @@ impl View {
             Kind::Output | Kind::Transfer => true,
         };
         let f = self.filter.trim().to_lowercase();
-        m.dest() == Dest::Messages && sev && kind && (!m.suppressed || self.show_suppressed) && (f.is_empty() || [m.class(), m.doc.clone(), m.source.clone(), m.text.clone(), m.detail.clone()].iter().any(|s| s.to_lowercase().contains(&f)))
+        m.dest() == Dest::Messages && sev && kind && (!m.suppressed || self.show_suppressed) && (f.is_empty() || [m.level(), &m.doc, &m.source, &m.rule, &m.text, &m.detail].iter().any(|s| s.to_lowercase().contains(&f)))
     }
 
     /// Indexes into `items` of the rows to show, in the chosen order.
     pub fn order(&self, items: &[Msg]) -> Vec<usize> {
         let mut v: Vec<usize> = (0..items.len()).filter(|&i| self.shows(&items[i])).collect();
-        let key = |m: &Msg| -> String {
-            match self.sort.0 {
-                0 => m.class().to_lowercase(),
-                1 => m.doc.to_lowercase(),
-                2 => m.source.to_lowercase(),
-                3 => m.text.to_lowercase(),
-                4 | 5 => format!("{:020}", m.secs),
-                _ => format!("{:010}", m.no),
-            }
-        };
-        v.sort_by(|&a, &b| {
-            let o = key(&items[a]).cmp(&key(&items[b])).then(items[a].no.cmp(&items[b].no));
-            if self.sort.1 { o } else { o.reverse() }
+        let text = |s: &str| (0, s.to_lowercase());
+        v.sort_by_cached_key(|&i| {
+            let m = &items[i];
+            let key = match self.sort.0 {
+                0 => (m.sev as u64, String::new()),
+                1 => text(&m.doc),
+                2 => text(&m.from()),
+                3 => text(&m.text),
+                4 | 5 => (m.secs, String::new()),
+                _ => (0, String::new()),
+            };
+            (key, m.no)
         });
+        if !self.sort.1 {
+            v.reverse();
+        }
         v
     }
 }
 
-fn icon(p: &egui::Painter, c: egui::Pos2, sev: Sev) {
+pub(super) fn icon(p: &egui::Painter, c: egui::Pos2, sev: Sev) {
     match sev {
         Sev::Error => {
             p.circle_filled(c, 6.0, Color32::from_rgb(0xD8, 0x3A, 0x34));
@@ -330,13 +341,6 @@ fn icon(p: &egui::Painter, c: egui::Pos2, sev: Sev) {
 
 const ROW: f32 = 20.0;
 
-/// The rows that show between `min` and `max`, given each row's top and, last, the end of them all.
-fn in_view(tops: &[f32], min: f32, max: f32) -> std::ops::Range<usize> {
-    let n = tops.len() - 1;
-    let end = tops.partition_point(|&t| t < max).min(n);
-    tops.partition_point(|&t| t <= min).saturating_sub(1).min(end)..end
-}
-
 const FAILED: &str = " failed: see Messages";
 /// The name a refused save, save as or save copy goes under.
 pub(super) const SAVE: &str = "Save";
@@ -355,8 +359,12 @@ impl Shell {
             self.notice.clear();
             return;
         }
-        for w in &list {
-            self.messages.note(Sev::Warning, Kind::Transfer, "", w.to_string()).source = source.into();
+        for (i, w) in list.iter().enumerate() {
+            let row = self.messages.note(Sev::Warning, Kind::Transfer, "", w.to_string());
+            row.source = source.into();
+            if i == 0 {
+                self.msg_view.reveal = Some(row.no);
+            }
         }
         let line = format!("{done} with {} warning{}: see Messages", list.len(), if list.len() == 1 { "" } else { "s" });
         self.messages.push(line.clone());
@@ -385,242 +393,6 @@ impl Shell {
     pub(super) fn save_succeeded(&mut self) {
         if self.notice.strip_suffix(FAILED) == Some(SAVE) {
             self.notice.clear();
-        }
-    }
-
-    pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
-        // Chips with counts, the text filter and Clear.
-        let counts: Vec<usize> = (0..5).map(|c| self.messages.items.iter().filter(|m| m.dest() == Dest::Messages && !m.suppressed && in_chip(m, c) && !(matches!(c, 3 | 4) && m.sev == Sev::Info)).count()).collect();
-        let waived = self.messages.items.iter().filter(|m| m.dest() == Dest::Messages && m.suppressed).count();
-        // Taken before the toolbar, which would widen the panel's contents if it did not fit.
-        let total = ui.available_width();
-        let narrow = total < 460.0;
-        // A narrow panel has no room for the filter and Clear beside the chips: they go below.
-        if narrow {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                ui.spacing_mut().button_padding.x = 3.0;
-                self.msg_view.chips(ui, narrow, &counts, waived);
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            ui.spacing_mut().button_padding.x = 3.0;
-            if !narrow {
-                self.msg_view.chips(ui, narrow, &counts, waived);
-            }
-            let w = (ui.available_width() - 44.0).max(40.0);
-            ui.add(egui::TextEdit::singleline(&mut self.msg_view.filter).hint_text("Filter").desired_width(w));
-            if ui.small_button("Clear").clicked() {
-                self.messages.clear(Dest::Messages);
-                self.msg_view.sel = None;
-            }
-        });
-        let wide = total >= 520.0;
-        let mut widths = self.msg_view.widths;
-        if !wide {
-            // Keep the severity icon, message and date at the default dock width.
-            (widths[1], widths[2], widths[4], widths[5], widths[6]) = (0.0, 0.0, 0.0, DATE_WIDTH, 0.0);
-            widths[0] = 24.0;
-        }
-        // Import and export warnings are sentences: their rows wrap, so each can be read in full.
-        let wraps = self.messages.items.iter().any(|m| m.kind == Kind::Transfer && self.msg_view.shows(m));
-        if wraps && !wide {
-            widths[5] = 0.0;
-        }
-        let fixed: f32 = (0..COLS.len()).filter(|&i| i != 3).map(|i| widths[i]).sum();
-        widths[3] = (total - fixed).max(if wide { 120.0 } else { 0.0 });
-        self.msg_view.widths[3] = widths[3];
-        let xs: Vec<f32> = widths.iter().scan(0.0, |x, w| { let s = *x; *x += w; Some(s) }).collect();
-        let off = utc_offset();
-
-        // Header: click to sort, drag the edge to resize.
-        let (hr, _) = ui.allocate_exact_size(vec2(total, ROW + 2.0), Sense::hover());
-        ui.painter().rect_filled(hr, 0.0, ui.visuals().widgets.inactive.bg_fill);
-        for (i, name) in COLS.iter().enumerate() {
-            if widths[i] == 0.0 {
-                continue;
-            }
-            let cell = Rect::from_min_size(hr.min + vec2(xs[i], 0.0), vec2(widths[i], hr.height()));
-            let r = ui.interact(cell.shrink2(vec2(3.0, 0.0)), ui.auto_id_with(("mh", i)), Sense::click());
-            if r.clicked() {
-                self.msg_view.sort = if self.msg_view.sort.0 == i { (i, !self.msg_view.sort.1) } else { (i, true) };
-            }
-            let col = if r.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
-            ui.painter().with_clip_rect(cell).text(cell.left_center() + vec2(if i == 0 { 2.0 } else { 6.0 }, 0.0), Align2::LEFT_CENTER, if i == 0 && widths[0] < 60.0 { "" } else { *name }, FontId::proportional(12.0), col);
-            if self.msg_view.sort.0 == i {
-                let c = pos2(cell.right() - 10.0, cell.center().y);
-                let up = self.msg_view.sort.1;
-                let d = if up { -3.0 } else { 3.0 };
-                ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(0.0, d), c + vec2(-4.0, -d), c + vec2(4.0, -d)], col, Stroke::NONE));
-            }
-            if i != 3 && i != 6 && wide {
-                let grip = Rect::from_min_size(pos2(cell.right() - 3.0, cell.top()), vec2(6.0, cell.height()));
-                let g = ui.interact(grip, ui.auto_id_with(("mg", i)), Sense::drag());
-                if g.hovered() || g.dragged() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                }
-                if g.dragged() {
-                    self.msg_view.widths[i] = (self.msg_view.widths[i] + g.drag_delta().x).clamp(22.0, 400.0);
-                }
-                ui.painter().line_segment([pos2(cell.right(), cell.top() + 3.0), pos2(cell.right(), cell.bottom() - 3.0)], Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color));
-            }
-        }
-
-        let order = self.msg_view.order(&self.messages.items);
-        let strip = if self.msg_view.sel.is_some() { 46.0 } else { 0.0 };
-        // The panel body already sits in a scroll area of unbounded height: keep this one to the
-        // visible part of the panel, or its stick-to-bottom fights the outer scroll (blank space
-        // above the last lines, text drawn over Clear).
-        let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0 - strip - super::panel_parts::SOON).max(60.0);
-        let mut probe: Option<(usize, Point)> = None;
-        let mut probe_sheet: Option<(coppercraft_model::Id, Point)> = None;
-        let mut waive: Option<(coppercraft_model::Id, Point, Option<String>)> = None;
-        let mut clear: Option<usize> = None;
-        let mut clear_all = false;
-        let newest_last = matches!(self.msg_view.sort, (4..=6, true));
-        let area = egui::ScrollArea::vertical().id_salt("messages").max_height(h).auto_shrink([false, false]).stick_to_bottom(newest_last && !wraps);
-        let reveal = self.msg_view.reveal.take();
-        // Only a wrapped row needs its text laid out to know its height (egui keeps the layout).
-        let wrap = |ui: &egui::Ui, m: &Msg| (m.kind == Kind::Transfer && widths[3] > 16.0).then(|| ui.painter().layout(m.text.clone(), FontId::proportional(12.0), ui.visuals().text_color(), widths[3] - 12.0));
-        let row_height = |g: &Option<std::sync::Arc<egui::Galley>>| g.as_ref().map_or(ROW, |g| (g.size().y + 6.0).max(ROW));
-        let gap = ui.spacing().item_spacing.y;
-        let mut tops = vec![0.0];
-        for &i in &order {
-            tops.push(tops[tops.len() - 1] + row_height(&wrap(ui, &self.messages.items[i])) + gap);
-        }
-        let rows = |ui: &mut egui::Ui, range: std::ops::Range<usize>| {
-            for &i in &order[range] {
-                let m = &self.messages.items[i];
-                let wrapped = wrap(ui, m);
-                let height = row_height(&wrapped);
-                let (r, resp) = ui.allocate_exact_size(vec2(total, height), Sense::click());
-                let sel = self.msg_view.sel == Some(m.no);
-                let bg = if sel { ui.visuals().selection.bg_fill } else if m.no % 2 == 0 { ui.visuals().faint_bg_color } else { Color32::TRANSPARENT };
-                ui.painter().rect_filled(r, 0.0, bg);
-                let p = ui.painter().with_clip_rect(r);
-                icon(&p, pos2(r.left() + 11.0, r.center().y), m.sev);
-                let txt = if m.suppressed { ui.visuals().weak_text_color() } else { ui.visuals().text_color() };
-                let cell = |col: usize, s: &str, extra: f32| {
-                    let c = Rect::from_min_size(r.min + vec2(xs[col], 0.0), vec2(widths[col] - 4.0, ROW));
-                    ui.painter().with_clip_rect(c).text(c.left_center() + vec2(extra, 0.0), Align2::LEFT_CENTER, s, FontId::proportional(12.0), txt);
-                };
-                if widths[0] >= 60.0 {
-                    cell(0, &m.class(), 22.0);
-                }
-                if widths[1] > 0.0 {
-                    cell(1, &m.doc, 6.0);
-                    cell(2, &m.source, 6.0);
-                }
-                match wrapped {
-                    Some(galley) => p.galley(r.min + vec2(xs[3] + 6.0, 3.0), galley, txt),
-                    None if widths[3] > 4.0 => cell(3, &m.text, 6.0),
-                    None => {}
-                }
-                if wide {
-                    cell(4, &clock(m.secs, off), 6.0);
-                    cell(6, &m.no.to_string(), 6.0);
-                }
-                cell(5, &date(m.secs, off), 6.0);
-                let link = m.at.is_some() || m.sch.is_some();
-                let resp = if link { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-                let resp = resp.on_hover_ui(|ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(format!("{}  {}  {}", m.class(), m.doc, m.source));
-                    ui.weak(format!("{} {}", date(m.secs, off), clock(m.secs, off)));
-                    ui.label(&m.text);
-                    if !m.detail.is_empty() {
-                        ui.label(egui::RichText::new(&m.detail).weak());
-                    }
-                    if link {
-                        ui.label(egui::RichText::new("Double-click to go to it").weak());
-                    }
-                });
-                if resp.clicked() || resp.secondary_clicked() {
-                    self.msg_view.sel = Some(m.no);
-                }
-                if resp.double_clicked() {
-                    probe = m.at;
-                    probe_sheet = m.sch;
-                }
-                resp.context_menu(|ui| {
-                    if ui.button("Clear All").clicked() {
-                        clear_all = true;
-                        ui.close();
-                    }
-                    ui.menu_button("Clear Class", |ui| {
-                        for (c, name) in CHIPS.iter().enumerate() {
-                            if ui.button(format!("{name} ({})", counts[c])).clicked() {
-                                clear = Some(c);
-                                ui.close();
-                            }
-                        }
-                    });
-                    ui.separator();
-                    if ui.button("Copy").clicked() {
-                        let d = if m.detail.is_empty() { String::new() } else { format!("\t{}", m.detail) };
-                        ui.ctx().copy_text(format!("{}\t{}\t{}\t{}\t{}\t{}\t{}{d}", m.class(), m.doc, m.source, m.text, clock(m.secs, off), date(m.secs, off), m.no));
-                        ui.close();
-                    }
-                    if let (Some((sheet, at)), Some((kind, place))) = (m.sch, &m.waive) {
-                        let specific = ("Place Specific No ERC for this violation", Some(kind), format!("Marks {place} only, for this kind of violation. Any other pin in the violation is still reported."));
-                        // ERC honours a generic marker for these kinds only.
-                        let generic = generic_waives(kind).then(|| ("Place Generic No ERC for this violation", None, format!("Marks {place} only, as deliberately left unconnected.")));
-                        for (label, violation, hover) in std::iter::once(specific).chain(generic) {
-                            if ui.button(label).on_hover_text(hover).clicked() {
-                                waive = Some((sheet, at, violation.cloned()));
-                                ui.close();
-                            }
-                        }
-                    }
-                    if ui.add_enabled(m.at.is_some() || m.sch.is_some(), egui::Button::new("Cross Probe")).clicked() {
-                        probe = m.at;
-                        probe_sheet = m.sch;
-                        ui.close();
-                    }
-                });
-            }
-        };
-        let area = match order.iter().position(|&i| Some(self.messages.items[i].no) == reveal) {
-            Some(row) => area.vertical_scroll_offset(tops[row]),
-            None => area,
-        };
-        // The whole height is allocated for the scroll bar; only the rows in view are drawn.
-        area.show_viewport(ui, |ui, view| {
-            let mut rows = rows;
-            ui.set_height((tops[order.len()] - gap).max(0.0));
-            let range = in_view(&tops, view.min.y, view.max.y);
-            let area = Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.max_rect().top() + tops[range.start]..=ui.max_rect().top() + tops[range.end]);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                // Ids go by row, so a row keeps its own as the list scrolls.
-                ui.skip_ahead_auto_ids(range.start);
-                rows(ui, range);
-            });
-        });
-        // The chosen message in full, with its fix.
-        if let Some(m) = self.msg_view.sel.and_then(|n| self.messages.items.iter().find(|m| m.no == n)) {
-            egui::ScrollArea::vertical().id_salt("messages_detail").max_height(strip - 4.0).show(ui, |ui| {
-                ui.add(egui::Label::new(&m.text).wrap());
-                if !m.detail.is_empty() {
-                    ui.add(egui::Label::new(egui::RichText::new(&m.detail).weak()).wrap());
-                }
-            });
-        }
-        if clear_all {
-            self.messages.clear(Dest::Messages);
-            self.msg_view.sel = None;
-        }
-        if let Some(c) = clear {
-            self.messages.clear_chip(c);
-        }
-        if let Some((board, at)) = probe {
-            self.go_to(board, at);
-        }
-        if let Some((sheet, at, violation)) = waive {
-            self.place_no_erc(sheet, at, violation);
-        }
-        if let Some((sheet, at)) = probe_sheet {
-            self.go_to_sheet(sheet, at);
         }
     }
 }
@@ -657,7 +429,7 @@ impl Shell {
     pub(super) fn log_panel(&mut self, ui: &mut egui::Ui) {
         let counts: Vec<usize> = [Sev::Error, Sev::Warning, Sev::Info].iter().map(|&s| self.messages.items.iter().filter(|m| m.dest() == Dest::Log && m.sev == s).count()).collect();
         let off = utc_offset();
-        let line = |m: &Msg| format!("{}\t{}\t{}\t{}", clock(m.secs, off), m.class(), m.source, m.text);
+        let line = |m: &Msg| format!("{}\t{}\t{}\t{}", clock(m.secs, off), m.level(), m.source, m.text);
         let mut copy = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
@@ -716,15 +488,16 @@ pub fn rule_class(kind: &str) -> String {
     match kind {
         "unrouted" => "Un-Routed Net Constraint".into(),
         "short_circuit" | "short" => "Short-Circuit Constraint".into(),
+        "net_antenna" => "Net Antennae".into(),
         k => format!("{} Constraint", super::keys::humanize(k)),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn msgs() -> Msgs {
+    pub fn msgs() -> Msgs {
         let mut m = Msgs::default();
         m.source = "Tools".into();
         m.doc = "A.ccpcb".into();
@@ -746,8 +519,8 @@ mod tests {
         assert_eq!(m.items[0].source, "Tools");
         assert_eq!(m.items[0].doc, "A.ccpcb");
         assert_eq!(m.items[2].text, "warning: thin");
-        assert_eq!(m.items[3].class(), "[Clearance Constraint]");
-        assert_eq!(m.items[0].class(), "Error");
+        assert_eq!((m.items[3].level(), m.items[3].from().as_str()), ("Error", "Clearance"));
+        assert_eq!((m.items[0].level(), m.items[0].from().as_str()), ("Error", "Tools"));
         assert_eq!(m.last().unwrap(), "U1.3 floats");
     }
 
@@ -768,7 +541,7 @@ mod tests {
         let log_items = shell.messages.items.len();
         shell.transfer_warnings("Imported", "Import", &serde_json::json!({"info": ["one plane was filled"]}));
         assert!(shell.notice.is_empty() && shell.messages.items.len() == log_items + 1);
-        assert_eq!(shell.messages.items.last().unwrap().class(), "Info");
+        assert_eq!(shell.messages.items.last().unwrap().level(), "Info");
     }
 
     #[test]
@@ -811,62 +584,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// One frame of the Messages panel, and the message rows it painted: text and place.
-    fn frame(ctx: &egui::Context, shell: &mut Shell, time: f64, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
-        let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 400.0)));
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ui| shell.messages_panel(ui));
-        out.textures_delta.clear();
-        let mut rows: Vec<(String, Rect)> = out.shapes.iter().filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.job.text.starts_with("row ") => Some((t.galley.job.text.clone(), t.galley.rect.translate(t.pos.to_vec2()))),
-            _ => None,
-        }).collect();
-        // The hover tooltip repeats a row's text, outside the Message column.
-        let column = rows[0].1.left();
-        rows.retain(|(_, r)| r.left() == column);
-        rows
-    }
-
-    #[test]
-    fn a_wrapped_row_among_thousands_paints_only_the_visible_ones() {
-        const N: usize = 5000;
-        let ctx = egui::Context::default();
-        let mut shell = Shell::new(&ctx, None);
-        shell.messages = Msgs::default();
-        shell.msg_view.sort = (6, true);
-        for i in 1..=N {
-            let (kind, text) = if i == 3 { (Kind::Transfer, format!("row {i} {}", "a long warning ".repeat(40))) } else { (Kind::Drc, format!("row {i}")) };
-            shell.messages.note(Sev::Warning, kind, "", text);
-        }
-        let mut time = 0.0;
-        let mut step = |shell: &mut Shell, events| {
-            time += 0.1;
-            frame(&ctx, shell, time, events)
-        };
-        let at = pos2(300.0, 200.0);
-        let click = |p: egui::Pos2, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        let wheel = |y: f32| egui::Event::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, y), phase: egui::TouchPhase::Move, modifiers: Default::default() };
-        step(&mut shell, vec![egui::Event::PointerMoved(at)]);
-        for (scroll, has) in [(0.0, "row 1"), (-40_000.0, ""), (-1e6, "row 5000")] {
-            step(&mut shell, vec![egui::Event::PointerMoved(at), wheel(scroll)]);
-            for _ in 0..30 {
-                step(&mut shell, vec![]);
-            }
-            let rows = step(&mut shell, vec![]);
-            assert!((5..=20).contains(&rows.len()), "{} rows painted", rows.len());
-            assert!(has.is_empty() || rows.iter().any(|(t, r)| t == has && r.bottom() <= 400.0), "{has} is not in view");
-            assert!(rows.windows(2).all(|w| w[0].1.bottom() <= w[1].1.top()), "rows overlap");
-            // A click on a row chooses that row.
-            let (text, place) = rows[rows.len() / 2].clone();
-            let no: u32 = text.split(' ').nth(1).unwrap().parse().unwrap();
-            let p = pos2(at.x, place.center().y);
-            step(&mut shell, vec![egui::Event::PointerMoved(p)]);
-            step(&mut shell, vec![click(p, true)]);
-            step(&mut shell, vec![click(p, false)]);
-            assert_eq!(shell.msg_view.sel, Some(no));
-            shell.msg_view.sel = None;
-        }
-    }
-
     #[test]
     fn chips_text_filter_and_sort_pick_the_rows() {
         let m = msgs();
@@ -884,8 +601,14 @@ mod tests {
         v.filter.clear();
         v.sort = (6, false);
         assert_eq!(v.order(&m.items), [4, 3]);
+        for column in 0..COLS.len() {
+            v.sort = (column, true);
+            let up = v.order(&m.items);
+            v.sort.1 = false;
+            assert!(v.order(&m.items).iter().eq(up.iter().rev()), "{}", COLS[column]);
+        }
         v.sort = (0, true);
-        // The check rows sort by their bracketed rule.
+        // Errors come before warnings.
         assert_eq!(v.order(&m.items), [3, 4]);
     }
 
@@ -914,7 +637,7 @@ mod tests {
         shell.messages = msgs();
         shell.messages.note(Sev::Info, Kind::Output, "", "gerbers: out/".into());
         let frame = |shell: &mut Shell, events| {
-            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0)));
+            let screen_rect = Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0)));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| shell.log_panel(ui));
             out.textures_delta.clear();
             out
@@ -956,8 +679,8 @@ mod tests {
         let mut m = msgs();
         m.note(Sev::Info, Kind::Drc, "", "DRC finished: 1 violation(s)".into());
         m.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into());
-        assert_eq!(m.items.iter().filter(|x| in_chip(x, 3)).count(), 1);
-        assert_eq!(m.items.iter().filter(|x| in_chip(x, 4)).count(), 1);
+        assert_eq!(m.items.iter().filter(|x| x.in_chip(3)).count(), 1);
+        assert_eq!(m.items.iter().filter(|x| x.in_chip(4)).count(), 1);
         m.set_doc_from(3, "B.ccpcb");
         assert_eq!(m.items[2].doc, "A.ccpcb");
         assert!(m.items[3..].iter().all(|x| x.doc == "B.ccpcb"));
@@ -975,50 +698,5 @@ mod tests {
         assert_eq!(date(0, -3600), "1969-12-31");
         assert_eq!(date(0, 0), "1970-01-01");
         assert_eq!(date(86_399, 3600), "1970-01-02");
-    }
-
-    #[test]
-    fn everything_fits_the_panel_at_default_dock_width() {
-        let ctx = egui::Context::default();
-        let mut shell = Shell::new(&ctx, None);
-        shell.messages = msgs();
-        for _ in 0..2000 {
-            shell.messages.note(Sev::Error, Kind::Drc, "", "Short".into());
-        }
-        shell.messages.note(Sev::Warning, Kind::Transfer, "", "a long warning ".repeat(20));
-        shell.msg_view.sort = (6, false);
-        for width in [240.0, 264.0, 459.0, 460.0, 700.0] {
-            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0)));
-            for _ in 0..2 {
-                let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.messages_panel(ui));
-                out.textures_delta.clear();
-                let right = |want: &str| out.shapes.iter().filter_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.job.text.starts_with(want) => Some(t.galley.rect.right() + t.pos.x),
-                    _ => None,
-                }).fold(f32::NAN, f32::max);
-                for want in ["Clear", "Filter", "ERC", "Message", "a long warning"] {
-                    assert!(right(want) <= width, "{want} ends at {} in a panel {width} wide", right(want));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn messages_paint_the_date_column_at_default_dock_width() {
-        let ctx = egui::Context::default();
-        let mut shell = Shell::new(&ctx, None);
-        shell.messages = msgs();
-        let expected = date(shell.messages.items[3].secs, utc_offset());
-        let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(280.0, 400.0)));
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.messages_panel(ui));
-        out.textures_delta.clear();
-        for value in ["Date", expected.as_str()] {
-            assert!(out.shapes.iter().any(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.job.text == value => {
-                    shape.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2()))
-                }
-                _ => false,
-            }), "{value} should be fully visible in the Messages panel");
-        }
     }
 }

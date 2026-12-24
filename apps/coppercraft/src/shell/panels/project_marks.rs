@@ -83,11 +83,16 @@ pub(in crate::shell) enum Git {
 pub(in crate::shell) struct Seen {
     project: Project,
     library: u64,
+    pub(super) edits: u64,
 }
 
 impl Seen {
     pub(in crate::shell) fn of(s: &Session) -> Seen {
-        Seen { project: s.project.clone(), library: library_sign(s) }
+        Seen { project: s.project.clone(), library: library_sign(s), edits: s.edits }
+    }
+
+    pub(super) fn board(&self, board: usize) -> Option<&coppercraft_model::pcb::Board> {
+        self.project.boards.get(board).map(|b| &**b)
     }
 
     /// Whether ERC would see the same now: it reads every sheet, the project's options, and the
@@ -197,6 +202,15 @@ impl Marks {
         self.revision += 1;
     }
 
+    /// One violation of board `id` was waived: the rest of what its check found still holds.
+    pub(super) fn waived(&mut self, seen: Seen, id: u64, warning: bool) {
+        if let Some((was, (errors, warnings))) = self.drc.get_mut(&id) {
+            let n = if warning { warnings } else { errors };
+            (*was, *n) = (seen, n.saturating_sub(1));
+            self.revision += 1;
+        }
+    }
+
     /// The marks that still hold for the design as it is.
     pub(super) fn checks(&self, s: &Session) -> Checks {
         let mut now = Checks::default();
@@ -287,12 +301,16 @@ fn read_git(files: &[PathBuf]) -> HashMap<PathBuf, Git> {
 }
 
 impl Shell {
-    /// Keep what ERC (`board` None) or DRC of a board found, for the marks in the Projects panel.
+    /// Keep what ERC (`board` None) or DRC of a board found, for the marks in the Projects panel
+    /// and for PCB Rules and Violations.
     /// `seen` is the design as the check began.
     pub(in crate::shell) fn keep_check(&mut self, board: Option<usize>, seen: Seen, v: &Value) {
         match board {
             None => self.pn.marks.erc_done(seen, v),
-            Some(board) => self.pn.marks.drc_done(seen, board, v),
+            Some(board) => {
+                self.found_keep(board, &seen, v);
+                self.pn.marks.drc_done(seen, board, v);
+            }
         }
     }
 }

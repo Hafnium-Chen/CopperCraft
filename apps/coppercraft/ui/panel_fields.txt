@@ -455,13 +455,13 @@
 # Toolbar
 + Clear All
 # Columns
-- Class
-- Document
-- Source
-- Message
-- Time
-- Date
-- No.
++ Class
++ Document
++ Source
++ Message
++ Time
++ Date
++ No.
 
 [panel.navigator]
 # Toolbar
