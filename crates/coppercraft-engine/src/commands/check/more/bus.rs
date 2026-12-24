@@ -2,6 +2,7 @@
 
 use super::{Spot, View, loc, report};
 use crate::commands::check::ErcViolation;
+use coppercraft_connect::spelling::{fold, same};
 use coppercraft_model::sch;
 use std::collections::{BTreeMap, HashSet};
 
@@ -47,7 +48,8 @@ struct Range<'a> {
 impl Range<'_> {
     /// The index `net` has in this bus: 5 for D5 in `D[0..7]`, whether or not the bus is that wide.
     fn index_of(&self, net: &str) -> Option<i64> {
-        let digits = net.strip_prefix(self.prefix)?.strip_suffix(self.suffix)?;
+        let net = fold(net);
+        let digits = net.strip_prefix(&fold(self.prefix))?.strip_suffix(&fold(self.suffix))?;
         digits.parse::<i64>().ok().filter(|i| digits == i.to_string())
     }
 }
@@ -84,7 +86,7 @@ pub(super) fn check(v: &View, out: &mut Vec<ErcViolation>) {
         }
     }
     for (prefix, name, on, spot) in generic {
-        match ranges.iter().find(|r| r.prefix == prefix) {
+        match ranges.iter().find(|r| same(r.prefix, prefix)) {
             Some(r) => report(out, "bus_mixed_labels", spot, format!("{on} gives its range with letters, but {} on the same sheet gives it with numbers, so the two do not join", r.name), format!("write both with numbers: rename {name} to {} (sch.set_property)", r.name)),
             None => {
                 let (message, fix) = syntax(&on, name);
@@ -100,9 +102,9 @@ pub(super) fn check(v: &View, out: &mut Vec<ErcViolation>) {
 /// One bus written low to high in one place and high to low in another. A range one wide has no
 /// direction.
 fn ordering(v: &View, ranges: &[Range], out: &mut Vec<ErcViolation>) {
-    let mut by_bus: BTreeMap<(&str, &str), Vec<&Range>> = BTreeMap::new();
+    let mut by_bus: BTreeMap<(String, String), Vec<&Range>> = BTreeMap::new();
     for r in ranges {
-        by_bus.entry((r.prefix, r.suffix)).or_default().push(r);
+        by_bus.entry((fold(r.prefix), fold(r.suffix))).or_default().push(r);
     }
     for list in by_bus.values() {
         let up = list.iter().find(|r| r.first < r.last);

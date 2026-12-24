@@ -96,6 +96,11 @@ fn warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
                     }
                     found
                 }
+                NetIssue::Spelling => {
+                    v.kind = "net_name_spelling";
+                    v.fix = "spell it the same everywhere (sch.set_property); if they are two nets, give one a name that differs in more than capital letters".into();
+                    places.names(net, None)
+                }
                 NetIssue::Duplicate => {
                     v.kind = "duplicate_nets";
                     v.fix = "give both the same net label, power port or port if they are one net; if not, rename one (sch.set_property)".into();
