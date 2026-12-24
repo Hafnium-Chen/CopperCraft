@@ -935,8 +935,10 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
         write_atomic(&dir.join(relative(rel)?), bytes)?;
     }
     write_atomic(&header, rendered.header.as_bytes())?;
-    // Only our own kinds of file: a hand-edited `.ccprj` cannot make a save delete anything else.
-    let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png"));
+    // Only our own kinds of file in the project's own folder: a hand-edited `.ccprj`, or one from
+    // somebody else, cannot make a save delete anything else.
+    let inside = |p: &str| Path::new(p).components().all(|c| matches!(c, Component::Normal(_)));
+    let ours = |p: &str| inside(p) && (has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png")));
     let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old) && !rendered.missing.contains(old)).collect();
     if !gone.is_empty() {
         // An old name can still be a file just written, on a disk that ignores case or how
