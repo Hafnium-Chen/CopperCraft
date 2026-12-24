@@ -2,6 +2,7 @@
 //! tab; and the Find Similar Objects window (Shift+F). Every edit runs pcb.items.set,
 //! sch.set_param or edit.find_similar.
 
+use crate::shell::dialog::{Part, Popup, Size, button, main_button, take_enter};
 use super::{cell, len_text};
 use crate::shell::{DocKind, Shell, tools};
 use crate::view;
@@ -363,97 +364,104 @@ impl Shell {
         }
         let Some(sim) = &mut self.pn.similar else { return };
         let mm = self.units_mm;
-        let (mut open, mut changed, mut go, mut expression, mut apply) = (true, false, None::<bool>, false, None::<(String, String)>);
-        crate::shell::dialog::window(ctx, "Find Similar Objects", crate::shell::dialog::Size::Medium).id(egui::Id::unique("pn_find_similar")).open(&mut open).show(ctx, |ui| {
-            ui.weak("Choose how each property should compare with the reference object.");
-            egui::Grid::new("pn_similar").num_columns(4).spacing(vec2(10.0, 3.0)).striped(true).show(ui, |ui| {
-                ui.strong("Match");
-                ui.strong("Property");
-                ui.strong("Value");
-                ui.strong("Set all to");
-                ui.end_row();
-                for (key, label) in PROPS {
-                    let Some(v) = sim.props.get(*key) else { continue };
-                    let mode = if sim.same.contains(*key) {
-                        "Same"
-                    } else if sim.different.contains(*key) {
-                        "Different"
-                    } else {
-                        "Any"
-                    };
-                    let mut next = mode;
-                    egui::ComboBox::from_id_salt(("similar_match", key)).selected_text(mode).show_ui(ui, |ui| {
-                        for option in ["Any", "Same", "Different"] {
-                            ui.selectable_value(&mut next, option, option);
-                        }
-                    });
-                    if next != mode {
-                        changed = true;
-                        sim.same.remove(*key);
-                        sim.different.remove(*key);
-                        match next {
-                            "Same" => { sim.same.insert(key.to_string()); }
-                            "Different" => { sim.different.insert(key.to_string()); }
-                            _ => {}
-                        }
-                    }
-                    ui.label(*label);
-                    ui.label(show_value(key, v, mm));
-                    // Which properties one edit can set on the whole set.
-                    let board = matches!(sim.item, Sel::Board { .. });
-                    let settable = if board { matches!(*key, "net" | "layer" | "width" | "diameter" | "hole") } else { *key == "font" || sch_prop(key).is_some() };
-                    if settable {
-                        let draft = sim.drafts.entry(key.to_string()).or_default();
-                        let id = ui.make_persistent_id(("similar_value", key));
-                        let focused = ui.memory(|memory| memory.has_focus(id));
-                        let edit = ui.add(egui::TextEdit::singleline(draft).desired_width(110.0).id(id));
-                        if focused && edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                            apply = Some((key.to_string(), std::mem::take(draft)));
-                        }
-                    } else {
-                        ui.label("");
-                    }
+        let (mut cancel, mut changed, mut go, mut expression, mut apply) = (false, false, None::<bool>, false, None::<(String, String)>);
+        let shown = Popup { id: "find_similar", title: "Find Similar Objects", subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.weak("Choose how each property should compare with the reference object.");
+                egui::Grid::new("pn_similar").num_columns(4).spacing(vec2(10.0, 3.0)).striped(true).show(ui, |ui| {
+                    ui.strong("Match");
+                    ui.strong("Property");
+                    ui.strong("Value");
+                    ui.strong("Set all to");
                     ui.end_row();
-                }
-            });
-            ui.add_space(6.0);
-            let sheet = matches!(sim.item, Sel::Sheet { .. });
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut sim.zoom, "Zoom Matching").on_hover_text("Fit the view to the matches");
-                ui.checkbox(&mut sim.select, "Select Matching").on_hover_text("Make the matches the selection");
-                ui.checkbox(&mut sim.clear, "Clear Existing").on_hover_text("Replace the selection; off adds the matches to it");
-                if sheet {
-                    ui.checkbox(&mut sim.mask, "Mask Matching").on_hover_text("Fade everything that does not match (Shift+C clears)");
-                }
-                ui.checkbox(&mut sim.open_props, "Open Properties").on_hover_text("Show the matches in Properties to edit them together");
-            });
-            if sheet {
-                ui.horizontal(|ui| {
-                    ui.label("Scope");
-                    let before = sim.scope;
-                    egui::ComboBox::from_id_salt("similar_scope").selected_text(SCOPES[sim.scope]).show_ui(ui, |ui| {
-                        for (i, s) in SCOPES.iter().enumerate() {
-                            ui.selectable_value(&mut sim.scope, i, *s);
+                    for (key, label) in PROPS {
+                        let Some(v) = sim.props.get(*key) else { continue };
+                        let mode = if sim.same.contains(*key) {
+                            "Same"
+                        } else if sim.different.contains(*key) {
+                            "Different"
+                        } else {
+                            "Any"
+                        };
+                        let mut next = mode;
+                        egui::ComboBox::from_id_salt(("similar_match", key)).selected_text(mode).show_ui(ui, |ui| {
+                            for option in ["Any", "Same", "Different"] {
+                                ui.selectable_value(&mut next, option, option);
+                            }
+                        });
+                        if next != mode {
+                            changed = true;
+                            sim.same.remove(*key);
+                            sim.different.remove(*key);
+                            match next {
+                                "Same" => { sim.same.insert(key.to_string()); }
+                                "Different" => { sim.different.insert(key.to_string()); }
+                                _ => {}
+                            }
                         }
-                    });
-                    changed |= sim.scope != before;
+                        ui.label(*label);
+                        ui.label(show_value(key, v, mm));
+                        // Which properties one edit can set on the whole set.
+                        let board = matches!(sim.item, Sel::Board { .. });
+                        let settable = if board { matches!(*key, "net" | "layer" | "width" | "diameter" | "hole") } else { *key == "font" || sch_prop(key).is_some() };
+                        if settable {
+                            let draft = sim.drafts.entry(key.to_string()).or_default();
+                            let id = ui.make_persistent_id(("similar_value", key));
+                            let focused = ui.memory(|memory| memory.has_focus(id));
+                            let edit = ui.add(egui::TextEdit::singleline(draft).desired_width(110.0).id(id));
+                            if focused && take_enter(ui, &edit) {
+                                apply = Some((key.to_string(), std::mem::take(draft)));
+                            }
+                        } else {
+                            ui.label("");
+                        }
+                        ui.end_row();
+                    }
                 });
-            }
-            ui.horizontal(|ui| {
-                ui.label(format!("{} matching object(s)", sim.count));
-                if ui.button("Apply").on_hover_text("Run with these settings and keep this window open").clicked() {
-                    go = Some(false);
+                ui.add_space(6.0);
+                let sheet = matches!(sim.item, Sel::Sheet { .. });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut sim.zoom, "Zoom Matching").on_hover_text("Fit the view to the matches");
+                    ui.checkbox(&mut sim.select, "Select Matching").on_hover_text("Make the matches the selection");
+                    ui.checkbox(&mut sim.clear, "Clear Existing").on_hover_text("Replace the selection; off adds the matches to it");
+                    if sheet {
+                        ui.checkbox(&mut sim.mask, "Mask Matching").on_hover_text("Fade everything that does not match (Shift+C clears)");
+                    }
+                    ui.checkbox(&mut sim.open_props, "Open Properties").on_hover_text("Show the matches in Properties to edit them together");
+                });
+                if sheet {
+                    ui.horizontal(|ui| {
+                        ui.label("Scope");
+                        let before = sim.scope;
+                        egui::ComboBox::from_id_salt("similar_scope").selected_text(SCOPES[sim.scope]).show_ui(ui, |ui| {
+                            for (i, s) in SCOPES.iter().enumerate() {
+                                ui.selectable_value(&mut sim.scope, i, *s);
+                            }
+                        });
+                        changed |= sim.scope != before;
+                    });
                 }
-                if ui.button("OK").clicked() {
+                ui.weak("Type in \"Set all to\" and press Enter to change every matching object.");
+            }
+            Part::Buttons => {
+                if main_button(ui, "OK", true).clicked() {
                     go = Some(true);
                 }
-                if ui.button("Create Expression").on_hover_text(if sheet { "Open these tests as a query in SCH Filter" } else { "Open these tests as a query in PCB Filter" }).clicked() {
-                    expression = true;
+                if button(ui, "Apply").on_hover_text("Run with these settings and keep this window open").clicked() {
+                    go = Some(false);
                 }
-            });
-            ui.weak("Type in \"Set all to\" and press Enter to change every matching object.");
+                let sheet = matches!(sim.item, Sel::Sheet { .. });
+                expression |= button(ui, "Create Expression").on_hover_text(if sheet { "Open these tests as a query in SCH Filter" } else { "Open these tests as a query in PCB Filter" }).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {
+                ui.label(format!("{} matching object(s)", sim.count));
+            }
         });
-        if !open {
+        if shown.enter {
+            go = Some(true);
+        }
+        if shown.close || cancel {
             self.pn.similar = None;
             return;
         }
@@ -581,9 +589,13 @@ impl Shell {
         if !self.pn.bom_open {
             return;
         }
-        let mut open = true;
-        crate::shell::dialog::window(ctx, "Bill of Materials", crate::shell::dialog::Size::Large).id(egui::Id::unique("bom_window")).open(&mut open).show(ctx, |ui| self.pn_bom(ui));
-        self.pn.bom_open = open;
+        let mut close = false;
+        let shown = Popup { id: "bom_window", title: "Bill of Materials", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => self.pn_bom(ui),
+            Part::Buttons => close = button(ui, "Close").clicked(),
+            Part::Status => {}
+        });
+        self.pn.bom_open = !shown.close && !close;
     }
 
     /// The BOM, or the pick-and-place table, of the open (or first) board for the active variant,

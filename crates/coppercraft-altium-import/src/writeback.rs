@@ -22,7 +22,7 @@
 //! A project that did not come from Altium is written from scratch by [`export_new`].
 
 use crate::pcb::Ctx;
-use crate::{Error, file_name};
+use crate::{Error, file_name, keepout};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, VIA_REV};
@@ -299,7 +299,7 @@ fn by_origin<'a>(b: &'a Board, file: &str) -> BTreeMap<(String, u32), (&'a Item,
             && f == file
             && stream != "Board6"
             // Pour cutouts reuse the origin of the track or arc they were made from.
-            && (stream == "Regions6" || !matches!(it.kind, Kind::Region { .. }))
+            && (stream == "Regions6" || !matches!(it.kind, Kind::Region { kind: RegionKind::Cutout, .. }))
         {
             out.entry((stream.clone(), *index)).or_insert((it, pl));
         }
@@ -849,9 +849,66 @@ fn v7_name(l: AL) -> Option<String> {
     })
 }
 
-/// Records of a moved component that have no native twin to compare: regions and 3D bodies
+/// Whether record `i` of `stream` is a keepout import revision `rev` read as a region.
+fn keepout_region(doc: &PcbDoc, cv: &Conv, stream: &str, i: usize, rev: u32) -> bool {
+    let layer = match stream {
+        "Tracks6" => doc.tracks()[i].layer(),
+        "Arcs6" => doc.arcs()[i].layer(),
+        "Fills6" => doc.fills()[i].layer(),
+        "Regions6" => doc.regions()[i].v7_layer().unwrap_or(doc.regions()[i].layer()),
+        _ => return false,
+    };
+    keepout::is_region(rev, keepout::flagged(doc, stream, i), cv.cx.layer(layer))
+}
+
+/// How many keepouts on copper layers the file has, which a board from before
+/// [`keepout::KEEPOUT_REV`] has as copper.
+fn copper_keepouts(doc: &PcbDoc, cv: &Conv) -> usize {
+    let streams = [("Tracks6", doc.tracks().len()), ("Arcs6", doc.arcs().len()), ("Fills6", doc.fills().len()), ("Regions6", doc.regions().len())];
+    streams.into_iter().map(|(s, n)| (0..n).filter(|&i| keepout_region(doc, cv, s, i, keepout::KEEPOUT_REV)).count()).sum()
+}
+
+/// Move record `i` of a keepout drawn as a track, arc or fill, which is a region here.
+fn move_keepout(doc: &mut PcbDoc, cv: &Conv, stream: &str, i: usize, m: &Move) {
+    let flips = m.old.mirror != m.new.mirror;
+    let r = |(x, y): (f64, f64)| (x.round() as i32, y.round() as i32);
+    let p = |x: i32, y: i32| r(m.p(f64::from(x), f64::from(y)));
+    let side = |l: AL| if flips { flipped(cv, l).and_then(AL::id) } else { None };
+    match stream {
+        "Tracks6" => {
+            let t = &mut doc.tracks_mut()[i];
+            let (a, b) = (p(t.x1(), t.y1()), p(t.x2(), t.y2()));
+            (t.set_x1(a.0), t.set_y1(a.1), t.set_x2(b.0), t.set_y2(b.1));
+            side(t.layer()).into_iter().for_each(|l| t.set_layer_id(l));
+        }
+        "Arcs6" => {
+            let t = &mut doc.arcs_mut()[i];
+            let (c, (s, e)) = (p(t.cx(), t.cy()), (t.start_angle(), t.end_angle()));
+            (t.set_cx(c.0), t.set_cy(c.1));
+            // Seen from the other side it runs the other way; a full circle starts anywhere.
+            if (e - s).abs() < 360.0 && s != e {
+                let (s, e) = if flips { (e, s) } else { (s, e) };
+                (t.set_start_angle(m.angle(s)), t.set_end_angle(m.angle(e)));
+            }
+            side(t.layer()).into_iter().for_each(|l| t.set_layer_id(l));
+        }
+        "Fills6" => {
+            let t = &mut doc.fills_mut()[i];
+            let (x, y) = m.p((f64::from(t.x1()) + f64::from(t.x2())) / 2.0, (f64::from(t.y1()) + f64::from(t.y2())) / 2.0);
+            let (w, h) = (f64::from(t.x2() - t.x1()).abs() / 2.0, f64::from(t.y2() - t.y1()).abs() / 2.0);
+            let (a, b, turn) = (r((x - w, y - h)), r((x + w, y + h)), m.angle(t.rotation()));
+            (t.set_x1(a.0), t.set_y1(a.1), t.set_x2(b.0), t.set_y2(b.1));
+            t.set_rotation(if flips { norm(turn - 180.0) } else { turn });
+            side(t.layer()).into_iter().for_each(|l| t.set_layer_id(l));
+        }
+        _ => {}
+    }
+}
+
+/// Records of a moved component that have no native twin to compare: regions, keepouts drawn as
+/// something else (from import revision `rev` they are regions here) and 3D bodies
 /// (both encodings), and designator or comment texts that are hidden. They move rigidly.
-fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bool, report: &mut Report) {
+fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, rev: u32, seen: &dyn Fn(u32) -> bool, report: &mut Report) {
     let f = |x, y| m.p(x, y);
     let angle = |a| m.angle(a);
     let flips = m.old.mirror != m.new.mirror;
@@ -875,6 +932,14 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bo
                 r.set_props(&props);
             }
             count(report, s);
+        }
+    }
+    for (s, n) in [("Tracks6", doc.tracks().len()), ("Arcs6", doc.arcs().len()), ("Fills6", doc.fills().len())] {
+        for i in 0..n {
+            if owner_of(doc, s, i) == Some(ci) && keepout_region(doc, cv, s, i, rev) {
+                move_keepout(doc, cv, s, i, &m);
+                count(report, s);
+            }
         }
     }
     for (shape, s) in [(false, "ComponentBodies6"), (true, "ShapeBasedComponentBodies6")] {
@@ -1231,12 +1296,12 @@ fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &
 /// design rules and layer stack, which a file written from scratch already has.
 fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, setup: bool, report: &mut Report) {
     let mut scratch = Project::new("reference");
-    let mut reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
+    let mut reference = crate::pcb::board_as(&mut scratch, doc, file, &mut vec![], board.imported);
     // Renumber first, so what follows compares like with like.
     let plan = nets::plan(board, &reference, file);
     nets::apply(&plan, board, doc, file, report);
     scratch = Project::new("reference");
-    reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
+    reference = crate::pcb::board_as(&mut scratch, doc, file, &mut vec![], board.imported);
     crate::params_from_schematic(sheets, &mut reference);
     if board.imported < crate::pcb::LAYERS_REV {
         forget_mids(&mut reference, doc, board.imported);
@@ -1244,6 +1309,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     classes::sync(board, &reference, doc, file, report);
     sync_pairs(board, doc, file, report);
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
+    let as_copper = if board.imported < keepout::KEEPOUT_REV { copper_keepouts(doc, &cv) } else { 0 };
+    if as_copper > 0 {
+        report.warnings.push(format!("{file}: {as_copper} keepout(s) in the Altium file are copper in this board, which was imported by an older CopperCraft. They stay keepouts in the Altium file, but fab files made here have them as copper: import it again before making any"));
+    }
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: {msg}"));
 
     let cur = by_origin(board, file);
@@ -1267,7 +1336,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         let was = wc.placement;
         if was != c.placement {
             put_component(&mut doc.components_mut()[i], was, c.placement);
-            carry(doc, &cv, o.index as u16, Move { old: was.xf(), new: c.placement.xf() }, &seen, report);
+            carry(doc, &cv, o.index as u16, Move { old: was.xf(), new: c.placement.xf() }, board.imported, &seen, report);
             any = true;
         }
         if any {
@@ -1283,10 +1352,24 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
             continue;
         }
         let stream = key.0.as_str();
-        // A footprint region that only rode along with its component was moved by `carry`. Boards
-        // imported before keepouts on a copper layer were read have them as copper.
-        let same = |a: &Kind, b: &Kind| a == b || matches!((a, b), (Kind::Region { polygon: p, layer: l, kind: RegionKind::Copper }, Kind::Region { polygon: q, layer: m, kind: RegionKind::KeepOut }) if p == q && l == m);
-        if stream == "Regions6" && same(&it.kind, &was.kind) && it.net == was.net {
+        // A footprint region or keepout that only rode along with its component was moved by `carry`.
+        if matches!(was.kind, Kind::Region { .. }) && it.kind == was.kind && it.net == was.net {
+            continue;
+        }
+        if let Kind::Region { layer, polygon, kind } = &was.kind
+            && stream != "Regions6"
+        {
+            let to = match &it.kind {
+                Kind::Region { layer: l, polygon: p, kind: k } if l == layer && k == kind && pl.is_none() => keepout::shift(p, polygon),
+                _ => None,
+            };
+            if let Some(at) = to {
+                let new = Placement { at, ..Placement::default() };
+                move_keepout(doc, &cv, stream, key.1 as usize, &Move { old: Placement::default(), new });
+                *report.changed.entry(stream.into()).or_default() += 1;
+            } else {
+                warn(report, format!("{stream} record {} is a keepout, and a change to its shape, layer or kind is not written back: the file keeps it as it was (change it in Altium)", key.1));
+            }
             continue;
         }
         if let (Kind::Pour(a), Kind::Pour(b)) = (&it.kind, &was.kind)
@@ -1622,6 +1705,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => add_pour(doc, cv, p, it.net, false, file, report),
+            Kind::Region { layer, polygon, kind: RegionKind::KeepOut } if add_region(doc, None, *layer, polygon, RegionKind::KeepOut, None, file) => *report.added.entry("Regions6".into()).or_default() += 1,
             Kind::Region { .. } => regions += 1,
             _ => {
                 match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file) {
@@ -1652,7 +1736,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
         for it in &c.footprint.items {
             // Filled shapes go with the part: a pin 1 mark, a thermal pad's paste windows, copper, a pour cutout.
             if let Kind::Region { layer, polygon, kind } = &it.kind
-                && add_footprint_region(doc, owner, *layer, polygon, *kind, cv.net(it.net), file)
+                && add_region(doc, Some(owner), *layer, polygon, *kind, cv.net(it.net), file)
             {
                 *report.added.entry("Regions6".into()).or_default() += 1;
                 continue;
@@ -1676,25 +1760,25 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
     unflagged
 }
 
-/// Write a filled shape or pour cutout of a new component, both ways Altium keeps regions
-/// (Regions6 points, ShapeBasedRegions6 vertices). `false` when the file has no such layer or the
-/// shape is one a new region cannot say yet: one with holes, a board cutout, or a keepout off the
-/// keepout layer.
-fn add_footprint_region(doc: &mut PcbDoc, owner: Owner, layer: Layer, polygon: &Polygon, kind: RegionKind, net: Option<f64>, file: &str) -> bool {
+/// Write a filled shape, pour cutout or keepout of a new component, or free on the board, both
+/// ways Altium keeps regions (Regions6 points, ShapeBasedRegions6 vertices). `false` when the
+/// file has no such layer or the shape is one a new region cannot say yet: one with holes, a
+/// board cutout, or a keepout that is on neither copper nor the keepout layer.
+fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, polygon: &Polygon, kind: RegionKind, net: Option<f64>, file: &str) -> bool {
     let code = match kind {
         RegionKind::Copper => "0",
-        RegionKind::KeepOut if layer == Layer::KeepOut => "0",
+        RegionKind::KeepOut if layer == Layer::KeepOut || layer.is_copper() => "0",
         RegionKind::Cutout => "1",
         _ => return false,
     };
     if !polygon.holes.is_empty() {
         return false;
     }
-    let pl = owner.c.placement.xf();
+    let pl = owner.map(|o| o.c.placement.xf()).unwrap_or_default();
     let Some((id, v7)) = footprint_layer(doc, file, pl, layer) else { return false };
     let verts: Vec<ap::OutlineVertex> = polygon.outline.iter().map(|&p| pl.apply(p)).map(|p| ap::OutlineVertex { x: ap::nm_to_units(p.x), y: ap::nm_to_units(p.y), arc: None }).collect();
     for shape in [false, true] {
-        let props = PropRecord::from_pairs(&[
+        let mut props = PropRecord::from_pairs(&[
             ("V7_LAYER", v7.as_str()),
             ("NAME", " "),
             ("KIND", code),
@@ -1704,8 +1788,12 @@ fn add_footprint_region(doc: &mut PcbDoc, owner: Owner, layer: Layer, polygon: &
             ("ISSHAPEBASED", if shape { "TRUE" } else { "FALSE" }),
             ("CAVITYHEIGHT", "0mil"),
         ]);
+        if kind == RegionKind::KeepOut {
+            props.set("KEEPOUTRESTRICTIONS", "31");
+        }
         let mut region = ap::build::region(id, &props, &verts, shape);
-        region.set_component(Some(owner.index));
+        region.set_component(owner.map(|o| o.index));
+        region.set_keepout(kind == RegionKind::KeepOut);
         if let Some(v) = net {
             set_net(&mut region, v);
         }

@@ -5,6 +5,7 @@
 //! Save Copy As, Close All Documents, Clear Recent Documents, Import Altium and Export KiCad.
 //! Views never change the design; the project items go through engine commands.
 
+use super::dialog::{Part, Popup, Size, button, take_enter};
 use super::recovery::After;
 use super::{DocKind, Shell, prefs};
 use crate::view;
@@ -237,14 +238,13 @@ impl Shell {
             "project.version_control.revert" => {
                 if self.session.path.is_none() {
                     self.messages.push("Revert: save the project first; an unsaved project has no revision to go back to".into());
-                } else if crate::shell::dialog::MessageDialog::new()
-                    .set_title("Revert")
-                    .set_description("Throw away every change since the last saved revision? Changed and deleted files are put back, in the project's folder; other files in the same git repository are left alone. This cannot be undone.")
-                    .set_buttons(crate::shell::dialog::MessageButtons::YesNo)
-                    .show()
-                    == crate::shell::dialog::MessageDialogResult::Yes
-                {
-                    self.engine("vcs.discard", json!({}));
+                } else {
+                    self.confirm(super::recovery::Confirm {
+                        title: "Revert",
+                        text: "Throw away every change since the last saved revision? Changed and deleted files are put back, in the project's folder; other files in the same git repository are left alone. This cannot be undone.".into(),
+                        yes: "Revert",
+                        run: ("vcs.discard", json!({})),
+                    });
                 }
             }
             "app.save_copy_as" => {
@@ -310,18 +310,15 @@ impl Shell {
         if p.sheets.len() + p.boards.len() <= 1 {
             return self.messages.push(format!("Remove from Project: {name} is the project's only document"));
         }
-        let yes = crate::shell::dialog::MessageDialog::new()
-            .set_title("Remove from Project")
-            .set_description(format!("Remove {name} and everything on it from the project? Its file is deleted at the next save."))
-            .set_buttons(crate::shell::dialog::MessageButtons::YesNo)
-            .show()
-            == crate::shell::dialog::MessageDialogResult::Yes;
-        if yes {
-            match kind {
-                DocKind::Schematic => self.engine("sch.sheet.remove", json!({"sheet": i})),
-                DocKind::Pcb => self.engine("pcb.board.remove", json!({"board": i})),
-            };
-        }
+        self.confirm(super::recovery::Confirm {
+            title: "Remove from Project",
+            text: format!("Remove {name} and everything on it from the project? Its file is deleted at the next save."),
+            yes: "Remove",
+            run: match kind {
+                DocKind::Schematic => ("sch.sheet.remove", json!({"sheet": i})),
+                DocKind::Pcb => ("pcb.board.remove", json!({"board": i})),
+            },
+        });
     }
 
     /// The net under `q` on the active sheet or board.
@@ -457,42 +454,53 @@ impl Shell {
             self.vw_grid_window(ctx);
         }
         if vw().snap_win {
-            let mut open = true;
-            super::dialog::window(ctx, "Snap Options", super::dialog::Size::Small).open(&mut open).show(ctx, super::board_props::snap_options);
-            vw().snap_win &= open;
+            let mut close = false;
+            let shown = Popup { id: "snap_options", title: "Snap Options", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+                Part::Body => super::board_props::snap_options(ui),
+                Part::Buttons => close = button(ui, "Close").clicked(),
+                Part::Status => {}
+            });
+            vw().snap_win &= !shown.close && !close;
         }
         if options {
             self.vw_options_window(ctx);
         }
+        self.confirm_window(ctx);
     }
 
     fn vw_grid_window(&mut self, ctx: &egui::Context) {
         let sheet = self.kind() == DocKind::Schematic;
         let now = if sheet { prefs::sheet_grid() } else { prefs::board_grid() };
-        let (mut open, mut text) = (true, vw().grid_text.clone());
+        let (mut close, mut text) = (false, vw().grid_text.clone());
         let mut chosen = None;
-        super::dialog::window(ctx, "Snap Grid", super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
-            ui.label(format!("{} snap grid: {}", if sheet { "Schematic" } else { "Board" }, prefs::grid_label(now)));
-            ui.horizontal_wrapped(|ui| {
-                for &(nm, label) in prefs::grid_steps(sheet) {
-                    if ui.selectable_label(nm == now, label).clicked() {
-                        chosen = Some(nm);
-                    }
-                }
-            });
-            if !sheet {
-                ui.horizontal(|ui| {
-                    ui.label("Other");
-                    let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text("0.2mm or 4mil").desired_width(90.0));
-                    if ui.button("Set").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                        match serde_json::from_value::<coppercraft_engine::commands::Len>(json!(text.trim())).ok().map(|l| l.0).filter(|g| *g > 0) {
-                            Some(g) => chosen = Some(g),
-                            None => self.messages.push(format!("Snap grid: {:?} is not a length (try 0.2mm or 4mil)", text.trim())),
+        let shown = Popup { id: "snap_grid", title: "Snap Grid", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.label(format!("{} snap grid: {}", if sheet { "Schematic" } else { "Board" }, prefs::grid_label(now)));
+                ui.horizontal_wrapped(|ui| {
+                    for &(nm, label) in prefs::grid_steps(sheet) {
+                        if ui.selectable_label(nm == now, label).clicked() {
+                            chosen = Some(nm);
                         }
                     }
                 });
-                ui.label(egui::RichText::new("Grid Manager in Properties has the visible grids and snapping options.").small());
+                if !sheet {
+                    ui.horizontal(|ui| {
+                        ui.label("Other");
+                        let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text("0.2mm or 4mil").desired_width(90.0));
+                        if ui.button("Set").clicked() || take_enter(ui, &r) {
+                            match serde_json::from_value::<coppercraft_engine::commands::Len>(json!(text.trim())).ok().map(|l| l.0).filter(|g| *g > 0) {
+                                Some(g) => chosen = Some(g),
+                                None => self.messages.push(format!("Snap grid: {:?} is not a length (try 0.2mm or 4mil)", text.trim())),
+                            }
+                        }
+                    });
+                    ui.label(egui::RichText::new("Grid Manager in Properties has the visible grids and snapping options.").small());
+                }
             }
+            Part::Buttons => {
+                close = button(ui, "Close").clicked();
+            }
+            Part::Status => {}
         });
         if let Some(nm) = chosen {
             // A size off the list is kept with the board, as Board Options keeps it.
@@ -504,47 +512,53 @@ impl Shell {
             }
         }
         let mut v = vw();
-        (v.grid_win, v.grid_text) = (open, text);
+        (v.grid_win, v.grid_text) = (!shown.close && !close, text);
     }
 
     fn vw_options_window(&mut self, ctx: &egui::Context) {
-        let mut open = true;
+        let mut close = false;
         let mut scope_pick: Option<&'static str> = None;
         let mut erc = vec![];
         let s = &self.session;
         let p = &s.project;
         let scope = coppercraft_model::param(&p.params, "NetIdentifierScope").unwrap_or("Automatic").to_string();
-        super::dialog::window(ctx, "Project Options", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
-            if super::erc_tabs::show(ui, &p.params, &mut erc) {
-                return;
-            }
-            egui::Grid::new("vw_options").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                let mut row = |k: &str, v: String| {
-                    ui.label(k);
-                    ui.label(v);
-                    ui.end_row();
-                };
-                row("Name", p.name.clone());
-                row("File", s.path.as_ref().map_or("not saved yet".into(), |f| f.display().to_string()));
-                row("Schematic sheets", p.sheets.len().to_string());
-                row("Boards", p.boards.len().to_string());
-                row("Variants", p.variants.len().to_string());
-                row("Output folder", s.path.as_ref().map_or("-".into(), |f| prefs::output_dir(f).display().to_string()));
-                row("Unsaved changes", if s.dirty { "yes" } else { "no" }.into());
-            });
-            ui.horizontal(|ui| {
-                ui.label("Net Identifier Scope");
-                egui::ComboBox::from_id_salt("net_scope").selected_text(&scope).show_ui(ui, |ui| {
-                    for o in ["Automatic", "Flat", "Hierarchical", "Strict Hierarchical", "Global"] {
-                        if ui.selectable_label(scope == o, o).clicked() {
-                            scope_pick = Some(o);
-                        }
-                    }
+        let shown = Popup { id: "project_options", title: "Project Options", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                if super::erc_tabs::show(ui, &p.params, &mut erc) {
+                    return;
+                }
+                egui::Grid::new("vw_options").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                    let mut row = |k: &str, v: String| {
+                        ui.label(k);
+                        ui.label(v);
+                        ui.end_row();
+                    };
+                    row("Name", p.name.clone());
+                    row("File", s.path.as_ref().map_or("not saved yet".into(), |f| f.display().to_string()));
+                    row("Schematic sheets", p.sheets.len().to_string());
+                    row("Boards", p.boards.len().to_string());
+                    row("Variants", p.variants.len().to_string());
+                    row("Output folder", s.path.as_ref().map_or("-".into(), |f| prefs::output_dir(f).display().to_string()));
+                    row("Unsaved changes", if s.dirty { "yes" } else { "no" }.into());
                 });
-            });
-            ui.label(egui::RichText::new("Parameters, variants and outputs are edited in Properties, Project > Variants and Output Jobs.").small());
+                ui.horizontal(|ui| {
+                    ui.label("Net Identifier Scope");
+                    egui::ComboBox::from_id_salt("net_scope").selected_text(&scope).show_ui(ui, |ui| {
+                        for o in ["Automatic", "Flat", "Hierarchical", "Strict Hierarchical", "Global"] {
+                            if ui.selectable_label(scope == o, o).clicked() {
+                                scope_pick = Some(o);
+                            }
+                        }
+                    });
+                });
+                ui.label(egui::RichText::new("Parameters, variants and outputs are edited in Properties, Project > Variants and Output Jobs.").small());
+            }
+            Part::Buttons => {
+                close = button(ui, "Close").clicked();
+            }
+            Part::Status => {}
         });
-        vw().options = open;
+        vw().options = !shown.close && !close;
         for (command, params) in erc {
             self.engine(command, params);
         }

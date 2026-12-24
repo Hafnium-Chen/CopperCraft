@@ -2,6 +2,7 @@
 //! pcb.via_stitch, pcb.via_shield and pcb.via_stitch.remove. Stitching can be limited to an
 //! area picked with two clicks (Tool::StitchArea).
 
+use super::dialog::{Part, Popup, Size, button, main_button};
 use super::tools::{Click, Tool, len};
 use super::{DocKind, Shell};
 use crate::view;
@@ -150,7 +151,7 @@ impl Shell {
             return;
         }
         let nets = self.board_nets();
-        let (mut open, mut go, mut pick) = (true, false, false);
+        let (mut go, mut pick, mut ready, mut cancel) = (false, false, false, false);
         let s = &mut self.stitch;
         let title = match win {
             Win::Teardrops => "Teardrops",
@@ -163,127 +164,135 @@ impl Shell {
                 *net = n;
             }
         };
-        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("stitching")).open(&mut open).show(ctx, |ui| {
-            match win {
-                Win::Teardrops => {
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut s.remove, false, "Add");
-                        ui.radio_value(&mut s.remove, true, "Remove");
-                    });
-                    ui.label("Objects");
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut s.vias, "Vias");
-                        ui.checkbox(&mut s.tht, "Through-hole pads");
-                        ui.checkbox(&mut s.smd, "SMD pads");
-                    });
-                    ui.checkbox(&mut s.selected, "Only the selected objects");
-                    ui.add_enabled_ui(!s.remove, |ui| {
-                        egui::Grid::new("teardrop_size").num_columns(2).show(ui, |ui| {
-                            ui.label("Length (% of pad)");
-                            ui.add(egui::TextEdit::singleline(&mut s.length).desired_width(60.0));
-                            ui.end_row();
-                            ui.label("Width (% of pad)");
-                            ui.add(egui::TextEdit::singleline(&mut s.width).desired_width(60.0));
-                            ui.end_row();
+        let shown = Popup { id: "stitching", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                match win {
+                    Win::Teardrops => {
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut s.remove, false, "Add");
+                            ui.radio_value(&mut s.remove, true, "Remove");
                         });
-                    });
-                    ui.weak("Adding replaces the teardrops already there. Pours are repoured.");
-                }
-                Win::Stitch => {
-                    egui::Grid::new("stitch").num_columns(2).show(ui, |ui| {
-                        ui.label("Net");
-                        net_combo(ui, "stitch_net", &mut s.net);
-                        ui.end_row();
-                        ui.label("Grid");
-                        ui.add(egui::TextEdit::singleline(&mut s.grid).desired_width(80.0));
-                        ui.end_row();
-                        ui.label("Via diameter");
-                        ui.add(egui::TextEdit::singleline(&mut s.diameter).hint_text("net rule").desired_width(80.0));
-                        ui.end_row();
-                        ui.label("Via hole");
-                        ui.add(egui::TextEdit::singleline(&mut s.hole).hint_text("net rule").desired_width(80.0));
-                        ui.end_row();
-                        ui.label("Area");
-                        ui.vertical(|ui| {
-                            match s.area {
-                                Some([a, b]) => ui.label(format!("({}, {}) to ({}, {}) mm", mm(a.x.min(b.x)), mm(a.y.min(b.y)), mm(a.x.max(b.x)), mm(a.y.max(b.y)))),
-                                None => ui.label("All of the net's pours"),
-                            };
-                            ui.horizontal(|ui| {
-                                pick = ui.button("Pick area...").clicked();
-                                if s.area.is_some() && ui.button("Whole pour").clicked() {
-                                    s.area = None;
-                                }
+                        ui.label("Objects");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut s.vias, "Vias");
+                            ui.checkbox(&mut s.tht, "Through-hole pads");
+                            ui.checkbox(&mut s.smd, "SMD pads");
+                        });
+                        ui.checkbox(&mut s.selected, "Only the selected objects");
+                        ui.add_enabled_ui(!s.remove, |ui| {
+                            egui::Grid::new("teardrop_size").num_columns(2).show(ui, |ui| {
+                                ui.label("Length (% of pad)");
+                                ui.add(egui::TextEdit::singleline(&mut s.length).desired_width(60.0));
+                                ui.end_row();
+                                ui.label("Width (% of pad)");
+                                ui.add(egui::TextEdit::singleline(&mut s.width).desired_width(60.0));
+                                ui.end_row();
                             });
                         });
-                        ui.end_row();
-                    });
-                    ui.weak("Vias go only inside the net's pour, clear of other copper.");
-                }
-                Win::Shield => {
-                    egui::Grid::new("shield").num_columns(2).show(ui, |ui| {
-                        ui.label("Shield with");
-                        net_combo(ui, "shield_net", &mut s.net);
-                        ui.end_row();
-                        ui.label("Nets to fence");
-                        ui.vertical(|ui| {
-                            s.shielded.retain(|n| nets.contains(n));
-                            let mut add = String::new();
-                            ui.horizontal(|ui| {
-                                egui::ComboBox::from_id_salt("shield_add").selected_text("Add a net...").height(300.0).show_ui(ui, |ui| {
-                                    for n in nets.iter().filter(|n| **n != s.net && !s.shielded.contains(n)) {
-                                        ui.selectable_value(&mut add, n.clone(), n);
-                                    }
-                                });
-                                if let Some(n) = super::net_pick::button(ui, "shield_add").filter(|n| *n != s.net && !s.shielded.contains(n)) {
-                                    add = n;
-                                }
-                            });
-                            if !add.is_empty() {
-                                s.shielded.push(add);
-                            }
-                            let mut drop = None;
-                            for (i, n) in s.shielded.iter().enumerate() {
+                        ui.weak("Adding replaces the teardrops already there. Pours are repoured.");
+                    }
+                    Win::Stitch => {
+                        egui::Grid::new("stitch").num_columns(2).show(ui, |ui| {
+                            ui.label("Net");
+                            net_combo(ui, "stitch_net", &mut s.net);
+                            ui.end_row();
+                            ui.label("Grid");
+                            ui.add(egui::TextEdit::singleline(&mut s.grid).desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Via diameter");
+                            ui.add(egui::TextEdit::singleline(&mut s.diameter).hint_text("net rule").desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Via hole");
+                            ui.add(egui::TextEdit::singleline(&mut s.hole).hint_text("net rule").desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Area");
+                            ui.vertical(|ui| {
+                                match s.area {
+                                    Some([a, b]) => ui.label(format!("({}, {}) to ({}, {}) mm", mm(a.x.min(b.x)), mm(a.y.min(b.y)), mm(a.x.max(b.x)), mm(a.y.max(b.y)))),
+                                    None => ui.label("All of the net's pours"),
+                                };
                                 ui.horizontal(|ui| {
-                                    ui.label(n);
-                                    if ui.small_button("x").clicked() {
-                                        drop = Some(i);
+                                    pick = ui.button("Pick area...").clicked();
+                                    if s.area.is_some() && ui.button("Whole pour").clicked() {
+                                        s.area = None;
                                     }
                                 });
-                            }
-                            if let Some(i) = drop {
-                                s.shielded.remove(i);
-                            }
+                            });
+                            ui.end_row();
                         });
-                        ui.end_row();
-                        ui.label("Via pitch");
-                        ui.add(egui::TextEdit::singleline(&mut s.pitch).desired_width(80.0));
-                        ui.end_row();
-                        ui.label("Via diameter");
-                        ui.add(egui::TextEdit::singleline(&mut s.diameter).hint_text("net rule").desired_width(80.0));
-                        ui.end_row();
-                        ui.label("Via hole");
-                        ui.add(egui::TextEdit::singleline(&mut s.hole).hint_text("net rule").desired_width(80.0));
-                        ui.end_row();
-                    });
-                }
-                Win::Remove => {
-                    ui.label("Removes vias that only join pours: no track or arc on them, and in no pad of their net.");
-                    if let Some(n) = super::net_pick::combo(ui, "unstitch_net", s.remove_net.as_deref(), &nets, Some("Every net")) {
-                        s.remove_net = n;
+                        ui.weak("Vias go only inside the net's pour, clear of other copper.");
+                    }
+                    Win::Shield => {
+                        egui::Grid::new("shield").num_columns(2).show(ui, |ui| {
+                            ui.label("Shield with");
+                            net_combo(ui, "shield_net", &mut s.net);
+                            ui.end_row();
+                            ui.label("Nets to fence");
+                            ui.vertical(|ui| {
+                                s.shielded.retain(|n| nets.contains(n));
+                                let mut add = String::new();
+                                ui.horizontal(|ui| {
+                                    egui::ComboBox::from_id_salt("shield_add").selected_text("Add a net...").height(300.0).show_ui(ui, |ui| {
+                                        for n in nets.iter().filter(|n| **n != s.net && !s.shielded.contains(n)) {
+                                            ui.selectable_value(&mut add, n.clone(), n);
+                                        }
+                                    });
+                                    if let Some(n) = super::net_pick::button(ui, "shield_add").filter(|n| *n != s.net && !s.shielded.contains(n)) {
+                                        add = n;
+                                    }
+                                });
+                                if !add.is_empty() {
+                                    s.shielded.push(add);
+                                }
+                                let mut drop = None;
+                                for (i, n) in s.shielded.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(n);
+                                        if ui.small_button("x").clicked() {
+                                            drop = Some(i);
+                                        }
+                                    });
+                                }
+                                if let Some(i) = drop {
+                                    s.shielded.remove(i);
+                                }
+                            });
+                            ui.end_row();
+                            ui.label("Via pitch");
+                            ui.add(egui::TextEdit::singleline(&mut s.pitch).desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Via diameter");
+                            ui.add(egui::TextEdit::singleline(&mut s.diameter).hint_text("net rule").desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Via hole");
+                            ui.add(egui::TextEdit::singleline(&mut s.hole).hint_text("net rule").desired_width(80.0));
+                            ui.end_row();
+                        });
+                    }
+                    Win::Remove => {
+                        ui.label("Removes vias that only join pours: no track or arc on them, and in no pad of their net.");
+                        if let Some(n) = super::net_pick::combo(ui, "unstitch_net", s.remove_net.as_deref(), &nets, Some("Every net")) {
+                            s.remove_net = n;
+                        }
                     }
                 }
             }
-            ui.separator();
-            let ready = match win {
-                Win::Teardrops => s.vias || s.tht || s.smd,
-                Win::Stitch => !s.net.is_empty() && len(&s.grid).is_some_and(|g| g > 0),
-                Win::Shield => !s.net.is_empty() && !s.shielded.is_empty(),
-                Win::Remove => true,
-            };
-            go = ui.add_enabled(ready, egui::Button::new("OK")).clicked();
+            Part::Buttons => {
+                ready = match win {
+                    Win::Teardrops => s.vias || s.tht || s.smd,
+                    Win::Stitch => !s.net.is_empty() && len(&s.grid).is_some_and(|g| g > 0),
+                    Win::Shield => !s.net.is_empty() && !s.shielded.is_empty(),
+                    Win::Remove => true,
+                };
+                go |= main_button(ui, "OK", ready).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
         });
-        if !open {
+        // Removing takes a click, not Enter.
+        let removes = win == Win::Remove || win == Win::Teardrops && s.remove;
+        go |= shown.enter && ready && !removes;
+        if shown.close || cancel {
             self.stitch.win = None;
         }
         if pick {

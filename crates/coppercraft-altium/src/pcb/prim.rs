@@ -163,6 +163,10 @@ pub trait Primitive: Sized {
         self.flags() & 0x200 != 0
     }
 
+    fn set_keepout(&mut self, v: bool) {
+        self.set_flags(if v { self.flags() | 0x200 } else { self.flags() & !0x200 });
+    }
+
     fn net(&self) -> Option<u16> {
         idx(rd_u16(self.main(), 3))
     }

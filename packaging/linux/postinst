@@ -1,0 +1,17 @@
+#!/bin/sh
+# Writes the apt source, unless the user has changed or deleted it: $ours is what was last written.
+set -e
+source=/etc/apt/sources.list.d/coppercraft.sources
+ours=/var/lib/coppercraft/apt.sources
+new=/usr/share/coppercraft/apt.sources
+
+[ "$1" = configure ] || exit 0
+if [ -e "$ours" ]; then
+  cmp -s "$source" "$ours" || exit 0
+elif [ -e "$source" ] || [ -L "$source" ]; then
+  exit 0
+fi
+mkdir -p "${ours%/*}" "${source%/*}"
+cp "$new" "$ours"
+cp "$new" "$source.dpkg-new"
+mv "$source.dpkg-new" "$source"

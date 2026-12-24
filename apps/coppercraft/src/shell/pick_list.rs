@@ -100,7 +100,7 @@ impl Shell {
             let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return false };
             let is = |k: &Kind| matches!(k, Kind::Pour(_) | Kind::Region { .. });
             match *s {
-                Sel::Board { id, .. } => b.items.iter().any(|i| i.id.0 == id && is(&i.kind)),
+                Sel::Board { board, id } => self.board_item(board, id).is_some_and(|i| is(&i.kind)),
                 Sel::Part { id, item, .. } => view::part_item(b, id, item).is_some_and(|(_, k)| is(&k)),
                 Sel::Sheet { .. } => false,
             }
@@ -134,14 +134,16 @@ impl Shell {
             Sel::Sheet { .. } => return None,
         };
         let b = self.session.project.boards.get(board)?;
+        let own = if item.is_none() { self.board_item(board, id) } else { None };
         let copper = b.stack.copper_count();
         let colour = |l: Layer| self.layers.iter().find(|x| x.id == l).map_or_else(|| view::layer_color(l, copper), |x| x.color);
-        let (title, detail, layer) = self.pick_words(b, id, item)?;
-        Some(Row { sel, title, detail, swatch: colour(layer), picture: view::thumb(b, id, item, near, &colour) })
+        let (title, detail, layer) = self.pick_words(b, own, id, item)?;
+        Some(Row { sel, title, detail, swatch: colour(layer), picture: view::thumb(b, own.map(|i| &i.kind), id, item, near, &colour) })
     }
 
-    /// The name of an object, the line under it, and the layer that gives it its colour.
-    fn pick_words(&self, b: &pcb::Board, id: u64, item: Option<u64>) -> Option<(String, String, Layer)> {
+    /// The name of an object, the line under it, and the layer that gives it its colour. `found` is
+    /// the object when it is a board item.
+    fn pick_words(&self, b: &pcb::Board, found: Option<&pcb::Item>, id: u64, item: Option<u64>) -> Option<(String, String, Layer)> {
         let name = |l: Layer| self.layers.iter().find(|x| x.id == l).map_or_else(|| format!("{l:?}"), |x| x.name.to_string());
         let part = b.components.iter().find(|c| c.id.0 == id);
         if let (Some(c), None) = (part, item) {
@@ -155,7 +157,7 @@ impl Shell {
                 let i = c.footprint.items.iter().find(|i| i.id.0 == item)?;
                 (Some((c, &i.kind)), i.net, view::part_item(b, id, item)?.1)
             }
-            _ => b.items.iter().find(|i| i.id.0 == id).map(|i| (None, i.net, i.kind.clone()))?,
+            _ => found.map(|i| (None, i.net, i.kind.clone()))?,
         };
         let layer = view::layer_of(&kind);
         let size = |v: Coord| format!("{} {}", super::panels::len_number(v, self.units_mm), if self.units_mm { "mm" } else { "mil" });
@@ -243,7 +245,7 @@ impl Shell {
         let mut keys = vec![];
         ctx.input_mut(|i| i.events.retain(|e| {
             let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
-            // `pcb_tab_raw_input` marks a plain Tab that is the board's.
+            // `pcb_tab_events` marks a plain Tab that is the board's.
             let plain = !modifiers.any() || (*key == egui::Key::Tab && *modifiers == egui::Modifiers::COMMAND);
             let name = match key {
                 egui::Key::ArrowUp => "Up",

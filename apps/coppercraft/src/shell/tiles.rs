@@ -3,10 +3,11 @@
 //! the active document. Cascade goes back to one document under the tabs.
 
 use super::dialog::{Part, Popup, Size, button, main_button};
-use super::{Doc, DocKey, DocKind, Fit, Layer, Shell, docking, panels, sheet_frame, sync_layers};
+use super::{Doc, DocKey, DocKind, Fit, Layer, Shell, board_ground, board_key, board_open, checks, docking, panels, planning, sheet_ground, sync_layers, viewcmds};
 use crate::view;
 use coppercraft_model::pcb;
-use egui::{Color32, Pos2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use coppercraft_engine::Sel;
+use egui::{Color32, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -30,6 +31,8 @@ const GAP: f32 = 4.0;
 struct Pane {
     sheet: view::SheetCache,
     board: view::BoardCache,
+    open: board_open::BoardOpen,
+    rats: board_open::Rats,
     layers: Vec<Layer>,
     layer: usize,
 }
@@ -42,6 +45,15 @@ pub struct Tiles {
     panes: HashMap<DocKey, Pane>,
     /// Close Documents, while it asks: the documents ticked to close.
     closing: Option<HashSet<DocKey>>,
+}
+
+impl Tiles {
+    /// Another project, or an undo: what was drawn is kept by edit count, which may come again.
+    pub(super) fn forget(&mut self) {
+        for pane in self.panes.values_mut() {
+            (pane.sheet, pane.board) = Default::default();
+        }
+    }
 }
 
 /// `n` tiles filling `area`, left to right and top to bottom.
@@ -135,22 +147,21 @@ impl Shell {
     }
 
     /// The documents that get a tile: all, or the run of [`MOST`] that holds the active one.
-    fn tiled(&self) -> std::ops::Range<usize> {
-        let n = self.docs.len();
-        let from = (self.active + 1).saturating_sub(MOST);
-        from..n.min(from + MOST)
+    fn tiled(&self) -> Vec<usize> {
+        let here: Vec<usize> = (0..self.docs.len()).filter(|&i| !self.is_out(i)).collect();
+        let at = here.iter().position(|&i| Some(i) == self.main_doc()).unwrap_or(0);
+        here.into_iter().skip((at + 1).saturating_sub(MOST)).take(MOST).collect()
     }
 
     /// Draw the document area: the active document, or every tile.
     pub(super) fn documents(&mut self, ui: &mut Ui, over_panel: bool) {
         let shown = self.tiled();
         if self.tiles.layout == Layout::One || shown.len() < 2 {
-            return self.canvas(ui, over_panel);
+            return self.main_document(ui, over_panel);
         }
-        let keys: Vec<DocKey> = self.docs[shown.clone()].iter().map(|d| d.key.clone()).collect();
+        let keys: Vec<DocKey> = shown.iter().map(|&i| self.docs[i].key.clone()).collect();
         if self.tiles.shown != keys {
             self.fit_all();
-            self.tiles.panes.retain(|k, _| keys.contains(k));
             self.tiles.shown = keys;
         }
         let t = solidcraft_theme::Tokens::get();
@@ -159,7 +170,7 @@ impl Shell {
         let area = docking::uncovered().map_or(all, |f| f.intersect(all)).shrink(GAP);
         let mut show = None;
         let rects = places(self.tiles.layout, area, shown.len());
-        for (i, rect) in shown.zip(rects) {
+        for (i, rect) in shown.into_iter().zip(rects) {
             let (title, body) = rect.split_top_bottom_at_y(rect.top() + TITLE);
             let on = i == self.active;
             let head = ui.interact(title, ui.scope_id().with(("tile-title", i)), Sense::click());
@@ -181,13 +192,15 @@ impl Shell {
             ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, if on { t.accent } else { t.dialog_border }), egui::StrokeKind::Inside);
         }
         if let Some(i) = show {
-            self.show_doc(i);
-            ui.ctx().request_repaint();
+            self.work_in(ui.ctx(), i);
         }
     }
 
-    /// What a tile that is not being worked in shows: its sheet or board, as last left.
-    fn tile_picture(&mut self, ui: &Ui, rect: Rect, i: usize) {
+    /// What a document that is not being worked in shows, in a tile or a window: its sheet or board
+    /// as last left, with what is selected on it and the parts and net cross-probed from elsewhere.
+    pub(super) fn tile_picture(&mut self, ui: &Ui, rect: Rect, i: usize) {
+        let marked = self.marked_on(i);
+        let committed = self.cross.netlist.as_ref().filter(|_| view::net_colours()).map(|(_, nets)| nets);
         let project = &self.session.project;
         let p = ui.painter_at(rect);
         let doc = &mut self.docs[i];
@@ -195,39 +208,122 @@ impl Shell {
         if let Some(how) = doc.fit.filter(|_| design) {
             fit(doc, project, rect, rect, how);
         }
-        let xf = view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom };
+        let (xf, kind, index) = (doc.xf(rect), doc.kind, doc.index);
         let pane = self.tiles.panes.entry(doc.key.clone()).or_default();
-        let edits = self.session.edits;
-        match doc.kind {
+        match kind {
             DocKind::Schematic if design => {
-                let Some(sheet) = project.sheets.get(doc.index) else { return };
-                p.rect_filled(rect, 0.0, Color32::from_gray(0xD8));
-                let at = |x: i64, y: i64| -> Pos2 { xf.p(coppercraft_model::geom::pt(x, y)) };
-                p.rect_filled(Rect::from_two_pos(at(0, 0), at(sheet.size.x, sheet.size.y)), 0.0, view::rgb(coppercraft_model::frame::paper_color(sheet)));
-                sheet_frame::paint(&p, &xf, project, doc.index);
-                pane.sheet.update(Self::sheet_cache_key(edits, doc.index, sheet, None), project, doc.index, None);
+                let Some(sheet) = project.sheets.get(index) else { return };
+                sheet_ground(&p, rect, doc, project);
+                pane.sheet.update(Self::sheet_cache_key(self.session.edits, index, sheet, None), project, index, committed);
                 view::load_pictures(p.ctx(), &project.images);
                 view::sheet_cached(&p, &xf, &pane.sheet, sheet);
+                let ids: Vec<u64> = marked.iter().filter_map(|s| if let Sel::Sheet { id, .. } = *s { Some(id) } else { None }).collect();
+                view::sheet_glow(&p, &xf, &pane.sheet, sheet, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
+                view::port_xrefs(&p, &xf, project, index);
+                self.cross_draw_sheet(&p, &xf, index);
             }
             DocKind::Pcb if design => {
-                let Some(board) = project.boards.get(doc.index) else { return };
-                p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
-                let first = pane.layers.is_empty();
-                if pane.board.update(edits, board) || first {
-                    sync_layers(&mut pane.layers, &mut pane.layer, view::board_layers(board, &pane.board.used_layers()), board.stack.copper_count());
+                let Some(board) = project.boards.get(index) else { return };
+                board_ground(&p, rect, doc);
+                if planning::is_on(index) {
+                    return planning::draw(&p, &xf, index, board);
+                }
+                let flat = (!board.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(project, index).ok()).flatten();
+                let board = flat.as_ref().unwrap_or(board);
+                // The board the editor drew last is still ready in the editor's own cache.
+                let own = self.board_open.last() == Some(board.id.0);
+                let (cache, rats, open, layers, layer) = if own {
+                    (&mut self.board_cache, &mut self.rats, &mut self.board_open, &mut self.layers, &mut self.active_layer)
+                } else {
+                    (&mut pane.board, &mut pane.rats, &mut pane.open, &mut pane.layers, &mut pane.layer)
+                };
+                let (shown, show) = (self.pn.board_view(board), &self.pn.show);
+                let key = board_key(self.session.edits, index, board, None, show);
+                let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown) else {
+                    return board_open::notice(ui, rect, &board.name);
+                };
+                let first = layers.is_empty();
+                if rebuilt || first {
+                    sync_layers(layers, layer, view::board_layers(board, &cache.used_layers()), board.stack.copper_count());
                 }
                 if let Some(o) = board.options.as_ref().filter(|_| first) {
-                    super::hide_layers(&mut pane.layers, &o.hidden_layers);
+                    super::hide_layers(layers, &o.hidden_layers);
                 }
-                let looks = panels::layer_looks(&pane.layers, pane.layer, &self.pn.show);
-                view::board_cached(&p, &xf, &mut pane.board, board, &looks, pane.layers[pane.layer].id, None);
+                let looks = panels::layer_looks(layers, *layer, show);
+                view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.net_hl.filter(|h| h.0 == index).map(|h| h.1));
+                if show.rats {
+                    viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board));
+                }
+                if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == index) {
+                    checks::draw_marks(&p, &xf, index, marks, None);
+                }
+                for sel in &marked {
+                    view::board_selected(&p, &xf, index, board, sel, egui::Stroke::new(1.5, view::SELECTED), 40);
+                }
             }
             // Reports, part editors and the like draw themselves only while they are worked in.
             _ => {
                 let t = solidcraft_theme::Tokens::get();
                 p.rect_filled(rect, 0.0, t.file_background);
                 p.text(rect.center(), egui::Align2::CENTER_CENTER, "Click to open here", egui::FontId::proportional(14.0), t.text_dim);
+                return;
             }
+        }
+        self.variant_marks(&p, &xf, kind, index);
+    }
+
+    /// The objects lit up on document `i`: those selected there, and the same parts as those
+    /// selected in the other kind of document.
+    pub(super) fn marked_on(&self, i: usize) -> Vec<Sel> {
+        let crossed: &[Sel] = if super::prefs::get().cross_select { &self.cross.sel } else { &[] };
+        self.session.selection.iter().chain(crossed).filter(|s| self.on_doc(i, s)).copied().collect()
+    }
+
+    /// Swap the editor's board cache and layers with those of the active document's own window or
+    /// tile, so a board shown there is not prepared again when it is worked in.
+    pub(super) fn bring_board(&mut self) {
+        let Some(doc) = self.docs.get(self.active) else { return };
+        let (DocKey::Design(DocKind::Pcb, id), last) = (&doc.key, self.board_open.last()) else { return };
+        if last == Some(*id) || self.tiles.panes.get(&doc.key).is_none_or(|p| p.layers.is_empty()) {
+            return;
+        }
+        let Some(mut pane) = self.tiles.panes.remove(&doc.key) else { return };
+        self.swap_board(&mut pane);
+        if let Some(old) = last {
+            self.tiles.panes.insert(DocKey::Design(DocKind::Pcb, old), pane);
+        }
+    }
+
+    fn swap_board(&mut self, pane: &mut Pane) {
+        std::mem::swap(&mut self.board_cache, &mut pane.board);
+        std::mem::swap(&mut self.board_open, &mut pane.open);
+        std::mem::swap(&mut self.rats, &mut pane.rats);
+        std::mem::swap(&mut self.layers, &mut pane.layers);
+        std::mem::swap(&mut self.active_layer, &mut pane.layer);
+    }
+
+    /// The layer tabs under board `i`, worked in or not.
+    pub(super) fn layer_strip(&mut self, ui: &mut Ui, i: usize) {
+        let key = self.docs[i].key.clone();
+        let own = i == self.active || matches!(key, DocKey::Design(_, id) if self.board_open.last() == Some(id));
+        let mut pane = (!own).then(|| self.tiles.panes.remove(&key).unwrap_or_default());
+        if let Some(pane) = &mut pane {
+            self.swap_board(pane);
+        }
+        egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
+        if let Some(mut pane) = pane {
+            self.swap_board(&mut pane);
+            self.tiles.panes.insert(key, pane);
+        }
+    }
+
+    /// Let go of the drawings no window or tile needs.
+    pub(super) fn trim_panes(&mut self, windows: bool) {
+        let docs = &self.docs;
+        if windows || self.tiles.layout != Layout::One {
+            self.tiles.panes.retain(|k, _| docs.iter().any(|d| d.key == *k));
+        } else {
+            self.tiles.panes.clear();
         }
     }
 

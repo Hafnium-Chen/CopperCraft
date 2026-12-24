@@ -8,6 +8,7 @@ mod thumb;
 pub use pick::{BoardPickCache, Look, Under, under};
 pub use thumb::{SIZE as THUMB, thumb};
 
+use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{Id, part_text, pcb, sch};
@@ -40,6 +41,11 @@ pub fn sch_shown(kind: &sch::Kind) -> bool {
 
 /// View > Show Hidden Pins: also draw the pins a symbol hides (power pins joined by name).
 pub static SHOW_HIDDEN_PINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether sheets are drawn in their nets' colours, for which they need the netlist.
+pub fn net_colours() -> bool {
+    [&SHOW_NET_COLORS, &NET_OVERRIDE].iter().any(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// View > Show Hidden Fields: also write a component's other parameters under it.
 pub static SHOW_HIDDEN_FIELDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -322,10 +328,10 @@ type GalleyKey = (String, u32, u32, Color32);
 thread_local! {
     /// Keep bucketed glyph layouts and at most one precise size per cached label.
     static GALLEYS: std::cell::RefCell<std::collections::HashMap<GalleyKey, CachedGalley>> = Default::default();
-    /// A small label laid out once per pass. egui drops its own galleys whenever it rebuilds
+    /// A small label laid out once per pass, by window: each has its own layouts in egui. egui drops its own galleys whenever it rebuilds
     /// the glyph atlas (atlas full, new fonts, new text options), so a probe that comes back as a
     /// different galley means the kept ones point into a stale atlas too.
-    static PROBE: std::cell::RefCell<(u64, Option<std::sync::Arc<egui::Galley>>)> = const { std::cell::RefCell::new((u64::MAX, None)) };
+    static PROBES: std::cell::RefCell<std::collections::HashMap<egui::ViewportId, (u64, std::sync::Arc<egui::Galley>)>> = Default::default();
 }
 
 fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
@@ -334,16 +340,14 @@ fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::A
         // A galley points into egui's glyph atlas, and egui rebuilds the atlas when it fills up
         // or the fonts change: a kept galley would then draw whatever glyphs took its old spots.
         // A fresh start now and then also bounds the memory; the next frames refill what is on screen.
-        let pass = p.ctx().cumulative_pass_nr();
-        let stale = PROBE.with(|probe| {
-            let mut probe = probe.borrow_mut();
-            if probe.0 == pass {
+        let (window, pass) = (p.ctx().viewport_id(), p.ctx().cumulative_pass_nr());
+        let stale = PROBES.with_borrow_mut(|probes| {
+            if probes.get(&window).is_some_and(|probe| probe.0 == pass) {
                 return false;
             }
             let now = p.layout_no_wrap("Ag".into(), FontId::proportional(13.0), Color32::WHITE);
-            let stale = !probe.1.as_ref().is_some_and(|old| std::sync::Arc::ptr_eq(old, &now));
-            *probe = (pass, Some(now));
-            stale
+            let old = probes.insert(window, (pass, now.clone()));
+            !old.is_some_and(|(_, old)| std::sync::Arc::ptr_eq(&old, &now))
         });
         if stale || g.len() > 50_000 {
             g.clear();
@@ -2107,9 +2111,43 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
     }
 }
 
-pub use coppercraft_model::outline::capsule;
 use coppercraft_model::outline as shape;
 use coppercraft_model::geom::pt;
+
+/// The colour of what is selected.
+pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0xB4, 0xFF);
+
+/// The outline `line` of `sel`, an object of board `index` or one inside a part of it: around its
+/// shape, filled as strong as `fill`, else around its box.
+pub fn board_selected(p: &egui::Painter, xf: &Xf, index: usize, b: &pcb::Board, sel: &Sel, line: Stroke, fill: u8) {
+    let min_r = (2.0 / xf.zoom * NM_PER_MIL) as Coord;
+    let (id, rings) = match *sel {
+        Sel::Board { board, id } if board == index => (id, board_item_outline(b, id, min_r)),
+        Sel::Part { board, id, item } if board == index => {
+            let Some(rings) = part_item(b, id, item).and_then(|i| kind_outline(&i.1, min_r)) else { return };
+            (id, Some(rings))
+        }
+        _ => return,
+    };
+    if let Some(rings) = rings {
+        for r in rings {
+            let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
+            let n = pts.len();
+            let turns = (0..n).map(|i| {
+                let (a, b) = (pts[(i + 1) % n] - pts[i], pts[(i + 2) % n] - pts[(i + 1) % n]);
+                a.x * b.y - a.y * b.x
+            });
+            let (left, right) = turns.fold((false, false), |(l, r), c| (l || c < -1e-3, r || c > 1e-3));
+            if !(left && right) {
+                p.add(egui::Shape::convex_polygon(pts.clone(), Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, fill), Stroke::NONE));
+            }
+            p.add(egui::Shape::closed_line(pts, line));
+        }
+    } else if let Some(r) = board_item_box(b, id).filter(|r| !r.is_empty()) {
+        let r = r.inflate((3.0 / xf.zoom * NM_PER_MIL) as Coord);
+        p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 2.0, line, egui::StrokeKind::Outside);
+    }
+}
 
 /// The rings a selected board object is outlined with: its own shape, in nm. A part is the outlines
 /// of its pads, silk and body turned with it; text is its turned box. `min_r` is the least
@@ -2153,17 +2191,6 @@ pub fn text_ring(t: &pcb::Text) -> Vec<Point> {
             t.at + pt(if t.mirror { -d.x } else { d.x }, d.y).rotated(t.angle)
         })
         .collect()
-}
-
-/// The rings a selected sheet object is outlined with when it is a line: each wire segment as a capsule.
-pub fn sheet_item_outline(item: &sch::Item, min_r: Coord) -> Option<Vec<Vec<Point>>> {
-    let r = 127_000.max(min_r);
-    match &item.kind {
-        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => Some(points.windows(2).map(|w| capsule(w[0], w[1], r)).collect()),
-        sch::Kind::BusEntry { a, b } => Some(vec![capsule(*a, *b, r)]),
-        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![capsule(*a, *b, r)]),
-        _ => None,
-    }
 }
 
 /// A boxed marker identifies a waiver scoped to one electrical rule.
@@ -2450,6 +2477,26 @@ impl BoardGhost {
 mod tests {
     use super::*;
     use coppercraft_model::geom::pt;
+
+    /// Two windows drawn in turn, as the sheet and the board on two screens: each keeps its text.
+    #[test]
+    fn text_is_laid_out_once_with_two_windows() {
+        let ctx = egui::Context::default();
+        let draw = |window: egui::ViewportId, scale: f32| {
+            let info = egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() };
+            let input = egui::RawInput { viewport_id: window, viewports: [(window, info)].into_iter().collect(), ..Default::default() };
+            let mut kept = None;
+            let mut out = ctx.run_ui(input, |ui| kept = Some(laid_out(ui.painter(), "R1", 20.0, Color32::WHITE)));
+            out.textures_delta.clear();
+            kept.unwrap()
+        };
+        for scale in [1.0, 2.0] {
+            let both = || [draw(egui::ViewportId::ROOT, 1.0), draw(egui::ViewportId::from_hash_of("board"), scale)];
+            let _ = both();
+            let (before, after) = (both(), both());
+            assert!(before.iter().zip(&after).all(|(a, b)| std::sync::Arc::ptr_eq(a, b)), "scale {scale}: laid out again");
+        }
+    }
 
     /// What the first click at `q` finds with every layer shown and none active.
     fn picked(b: &pcb::Board, q: Point, tol: Coord) -> Option<(u64, Option<u64>)> {

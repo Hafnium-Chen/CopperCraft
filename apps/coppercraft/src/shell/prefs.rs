@@ -9,10 +9,12 @@
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
 
 mod schematic;
+mod updates;
 pub use schematic::{Show, break_gap, break_show, reset_designators};
 #[cfg(test)]
 pub use schematic::{Cut, set_break_wire, set_reset_designators};
 
+use super::dialog::{Part, Popup, Size, button, button_when, main_button, problem};
 use super::presets::{self, Preset};
 use super::Shell;
 use coppercraft_keymap::{Binding, Context, Keymap, Stroke, When};
@@ -68,6 +70,8 @@ pub struct Prefs {
     pub device_sheets: Vec<String>,
     /// What the Agents panel's agent may do without asking (a `coppercraft_agent::gate::Setting` id).
     pub agent_setting: String,
+    /// The builds this copy updates to; None follows the channel it was built for.
+    pub update_channel: Option<coppercraft_update::Channel>,
     /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
     pub sch: schematic::SchEdit,
 }
@@ -99,6 +103,7 @@ impl Default for Prefs {
             page: Default::default(),
             device_sheets: vec![],
             agent_setting: "ask".into(),
+            update_channel: None,
             sch: Default::default(),
         }
     }
@@ -333,6 +338,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
         device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         agent_setting: text("agent_setting", d.agent_setting),
+        update_channel: v["update_channel"].as_str().and_then(coppercraft_update::Channel::from_id),
         sch: schematic::read(v),
     }
 }
@@ -342,6 +348,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
     let mut out = json!({
         "units": if p.units_mm { "mm" } else { "mil" },
         "agent_setting": p.agent_setting,
+        "update_channel": p.update_channel.map(coppercraft_update::Channel::id),
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
         "sheet_grid_visible": p.sheet_grid_visible,
@@ -518,7 +525,7 @@ impl Shell {
         self.prefs_ui.draft.is_some() && self.prefs_ui.cap.is_some()
     }
 
-    fn prefs_apply(&mut self, p: Prefs) {
+    fn prefs_apply(&mut self, p: &Prefs) {
         if p.keymap != get().keymap || self.prefs_ui.map_dirty {
             let map = match self.prefs_ui.map.take() {
                 Some((pr, m)) if pr == p.keymap => m,
@@ -534,11 +541,15 @@ impl Shell {
             self.prefs_ui.map_dirty = false;
         }
         self.units_mm = p.units_mm;
+        let switched = p.update_channel != get().update_channel;
         solidcraft_theme::set_dark(p.dark);
         if let Err(e) = self.session.run("preferences.device_sheets", json!({"folders": p.device_sheets})) {
             self.messages.push(e.to_string());
         }
-        self.prefs_ui.error = store(&p).err();
+        self.prefs_ui.error = store(p).err();
+        if switched {
+            self.update_channel_changed();
+        }
     }
 
     pub(super) fn prefs_dialog(&mut self, ctx: &egui::Context) {
@@ -550,16 +561,10 @@ impl Shell {
         }
         let Some(mut p) = self.prefs_ui.draft.take() else { return };
         let t = solidcraft_theme::Tokens::get();
-        let (mut ok, mut cancel, mut apply, mut open) = (false, false, false, true);
-        let bounds = ctx.content_rect();
-        let size = super::dialog::Size::Large;
-        let max_height = (bounds.height() - 48.0).max(1.0);
-        super::dialog::window(ctx, "Preferences", size)
-            .id(egui::Id::new(PREFERENCES_WINDOW))
-            .with(|w| w.min_height((size.of(ctx).y * 0.5).min(max_height)).max_height(max_height))
-            .open(&mut open)
-            .show(ctx, |ui| {
-                let body_height = (ui.available_height() - 42.0).max(1.0);
+        let (mut ok, mut cancel, mut apply) = (false, false, false);
+        let shown = Popup { id: PREFERENCES_WINDOW, title: "Preferences", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                let body_height = ui.available_height().max(1.0);
                 let category_width = 200.0_f32.min(ui.available_width() * 0.32);
                 ui.horizontal_top(|ui| {
                     egui::Frame::NONE.fill(t.file_surface).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
@@ -589,26 +594,28 @@ impl Shell {
                         .auto_shrink([false, false])
                         .show(ui, |ui| ui.vertical(|ui| self.prefs_page(ui, &mut p)));
                 });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Set To Defaults").on_hover_text("Defaults for this dialog; nothing is used until OK or Apply").clicked() {
-                        p = Prefs::default();
-                    }
-                    if let Some(e) = &self.prefs_ui.error {
-                        ui.label(RichText::new(e).color(solidcraft_theme::Tokens::get().error));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        apply |= ui.add_enabled(p != get() || self.prefs_ui.map_dirty, egui::Button::new("Apply")).clicked();
-                        cancel |= ui.button("Cancel").clicked();
-                        ok |= ui.add(egui::Button::new(RichText::new("OK").strong()).fill(t.accent)).clicked();
-                    });
-                });
-            });
+            }
+            Part::Buttons => {
+                ok |= main_button(ui, "OK", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+                apply |= button_when(ui, "Apply", p != get() || self.prefs_ui.map_dirty).clicked();
+                if button(ui, "Set To Defaults").on_hover_text("Defaults for this dialog; nothing is used until OK or Apply").clicked() {
+                    p = Prefs::default();
+                }
+            }
+            Part::Status => {
+                if let Some(e) = &self.prefs_ui.error {
+                    problem(ui, e);
+                }
+            }
+        });
+        ok |= shown.enter;
+        cancel |= shown.close;
         if ok || apply {
-            self.prefs_apply(p.clone());
+            self.prefs_apply(&p);
             solidcraft_theme::apply(ctx);
         }
-        if !(cancel || !open || (ok && self.prefs_ui.error.is_none())) {
+        if !(cancel || (ok && self.prefs_ui.error.is_none())) {
             self.prefs_ui.draft = Some(p);
         }
     }
@@ -623,7 +630,7 @@ impl Shell {
         match self.prefs_ui.page {
             Page::General => {
                 title(ui, "General", "How CopperCraft looks and which units it starts in.");
-                egui::Grid::new("prefs-general").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                egui::Grid::new("prefs-general").num_columns(2).min_col_width(updates::LABELS).spacing([16.0, 10.0]).show(ui, |ui| {
                     ui.label("Units");
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut p.units_mm, false, "Imperial (mil)");
@@ -643,6 +650,7 @@ impl Shell {
                     ui.label(RichText::new("The panels and menus; sheets stay white paper and boards stay black.").color(t.form_dim).small());
                     ui.end_row();
                 });
+                self.updates_section(ui, p);
             }
             Page::Autosave => {
                 title(ui, "Autosave", "Unsaved work is copied aside so it can be recovered if CopperCraft closes unexpectedly. Your files change only when you save.");
@@ -954,6 +962,8 @@ impl Shell {
                 cap.strokes.push(s);
             }
         }
+        // They are being recorded: Enter and Esc must not also answer the window.
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { pressed: true, .. })));
         let t = solidcraft_theme::Tokens::get();
         let map = &self.prefs_ui.map.as_ref().expect("loaded").1;
         let title = self.label_of(&cap.command).unwrap_or_else(|| super::keys::humanize(&cap.command));
@@ -1038,7 +1048,7 @@ mod tests {
                     let mut output = ctx.run_ui(input, |ui| shell.prefs_dialog(ui.ctx()));
                     output.textures_delta.clear();
                 }
-                let rect = ctx.memory(|memory| memory.area_rect(egui::Id::new(PREFERENCES_WINDOW))).unwrap();
+                let rect = ctx.memory(|memory| memory.area_rect(egui::Id::unique(("popup", PREFERENCES_WINDOW)))).unwrap();
                 assert!(bounds.expand(1.0).contains_rect(rect), "{page}: {rect:?} outside {bounds:?}");
             }
         }
@@ -1052,6 +1062,7 @@ mod tests {
         assert!(load_from(&f) == Prefs::default());
         let p = Prefs {
             agent_setting: "allow".into(),
+            update_channel: Some(coppercraft_update::Channel::Main),
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,
@@ -1096,6 +1107,7 @@ mod tests {
     #[test]
     fn a_new_sheet_starts_with_the_grid_hidden() {
         assert!(!Prefs::default().sheet_grid_visible, "the schematic grid is off by default");
+        assert_eq!(from_json(&json!({"update_channel": "https://example.com/feed.xml"})).update_channel, None, "only the two channels");
         assert!(!from_json(&json!({})).sheet_grid_visible);
         assert!(from_json(&json!({"sheet_grid_visible": true})).sheet_grid_visible, "turning it on is remembered");
     }

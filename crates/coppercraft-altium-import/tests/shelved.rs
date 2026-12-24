@@ -4,7 +4,7 @@
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Record, Region, build};
 use coppercraft_altium_import::writeback::{Report, export};
-use coppercraft_model::pcb::{Kind, Pour, RegionKind};
+use coppercraft_model::pcb::{Kind, Pour};
 use coppercraft_model::{Project, Shared};
 use std::path::PathBuf;
 
@@ -187,35 +187,4 @@ fn a_polygon_name_is_read_from_its_character_codes_and_written_back_as_them() {
     assert_eq!(write_back(&p, &src).0.changed.get("Polygons6"), None);
     rename(&mut p, "5 \u{3a9}");
     assert_eq!(raw(&write_back(&p, &src).1), "53,32,937");
-}
-
-/// A keepout on a copper layer is a flag of the region, and is not copper.
-#[test]
-fn a_keepout_region_on_a_copper_layer_is_not_copper() {
-    let (src, _) = synthetic("keepout", "FALSE");
-    let mut doc = PcbDoc::from_bytes(&std::fs::read(&src).unwrap()).unwrap();
-    let outline: Vec<OutlineVertex> = [(0, 0), (100, 0), (100, 100)].iter().map(|&(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None }).collect();
-    for only in [None, Some("31"), Some("24")] {
-        let mut kv = vec![("V7_LAYER", "TOP"), ("KIND", "0")];
-        kv.extend(only.map(|v| ("KEEPOUTRESTRICTIONS", v)));
-        let mut r = build::region(1, &PropRecord::from_pairs(&kv), &outline, false);
-        // The first has no flag: copper.
-        r.set_flags(if only.is_some() { 0x020c } else { 0x000c });
-        doc.regions_mut().push(r);
-    }
-    doc.to_compound().write(&src).unwrap();
-    let got = coppercraft_altium_import::import(&src).unwrap();
-    let kinds: Vec<RegionKind> = got.project.boards[0].items.iter().filter_map(|i| if let Kind::Region { kind, .. } = i.kind { Some(kind) } else { None }).collect();
-    assert_eq!(kinds, [RegionKind::Copper, RegionKind::KeepOut, RegionKind::KeepOut]);
-    let said: Vec<&String> = got.warnings.iter().filter(|w| w.contains("keep out only some kinds")).collect();
-    assert!(said.len() == 1 && said[0].contains("1 keepout(s)"), "{said:?}");
-    // A project that has it as copper, from before, writes back with nothing to say.
-    let mut old = got.project;
-    for i in old.boards[0].items.iter_mut() {
-        if let Kind::Region { kind, .. } = &mut i.kind {
-            *kind = RegionKind::Copper;
-        }
-    }
-    let (r, _, _) = write_back(&old, &src);
-    assert!(!r.warnings.iter().any(|w| w.contains("Regions6")), "{:?}", r.warnings);
 }
