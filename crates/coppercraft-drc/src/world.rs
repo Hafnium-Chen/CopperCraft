@@ -3,6 +3,8 @@
 
 use super::*;
 pub use crate::geom::{Geo as Shape, distance};
+use coppercraft_model::copper::rule_layers;
+use coppercraft_rules::values::LayerWidths;
 pub use shapes::Info;
 
 /// One copper primitive on one copper layer.
@@ -31,6 +33,8 @@ pub struct World {
     pub edges: Vec<(Point, Point)>,
     /// Keepout regions and board cutout regions: no copper inside.
     pub keepouts: Vec<KeepOut>,
+    /// What the rules' per-layer values call each of `layers`.
+    rule_layers: Vec<Option<String>>,
     /// The layer stack and impedance profiles, for rules that name a profile.
     pub stack: coppercraft_model::pcb::LayerStack,
     pub impedance: Vec<coppercraft_model::impedance::ImpedanceProfile>,
@@ -90,7 +94,7 @@ impl World {
         let cx = Ctx::flatten(board, &[]);
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
         let keepouts = keepouts(board, &cx.copper.0);
-        World { layers: cx.copper.0, objs, infos: cx.infos, nets: cx.nets, rules: effective_rules(board), edges: crate::material::Material::of(board).edges(), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone() }
+        World { layers: cx.copper.0, objs, infos: cx.infos, nets: cx.nets, rules: effective_rules(board), edges: crate::material::Material::of(board).edges(), keepouts, rule_layers: rule_layers(board), stack: board.stack.clone(), impedance: board.impedance.clone() }
     }
 
     /// Position of a copper layer in the stack (top is 0).
@@ -116,33 +120,20 @@ impl World {
 
     /// The preferred track width for an object, from its Width rule.
     pub fn preferred_width(&self, a: &Info) -> Option<Coord> {
-        let RuleValues::Width(w) = applicable(&self.rules, &RuleKind::Width, a, None)?.values() else { return None };
-        w.limits.preferred.or(w.limits.min).map(|l| round10(l.0))
+        let w = width_rule(&self.rules, &self.rule_layers, a)?;
+        w.preferred.or(w.min).map(|l| round10(l.0))
     }
 
     /// The width for new track on copper layer position `l`: the width the Width rule's impedance
     /// profile solves to there (Altium's impedance-driven width), else its preferred width.
     pub fn width_on(&self, a: &Info, l: usize) -> Option<Coord> {
         let r = applicable(&self.rules, &RuleKind::Width, a, None)?;
-        if let Some(&layer) = self.layers.get(l)
-            && let Some(w) = profile_width(r, &self.stack, &self.impedance, layer)
-        {
-            return Some(w);
-        }
-        // Altium's own width for the layer, when it solved the profile.
-        if r.get("IMPEDANCEPROFILE").is_some()
-            && let RuleValues::Width(own) = r.values()
-            && let Some(name) = a.layer().map(routing::layer_key)
-            && let Some(w) = own.layers.iter().find(|(l, _)| routing::layer_key(l) == name).and_then(|(_, w)| w.preferred)
-        {
-            return Some(round10(w.0));
-        }
-        self.preferred_width(a)
+        self.layers.get(l).and_then(|&layer| profile_width(r, &self.stack, &self.impedance, layer)).or_else(|| self.preferred_width(a))
     }
 
     /// The smallest and largest track width the Width rule allows an object.
     pub fn width_range(&self, a: &Info) -> (Option<Coord>, Option<Coord>) {
-        width_limits(&self.rules, a)
+        width_limits(&self.rules, &self.rule_layers, a)
     }
 
     /// The smallest and largest via (diameter, hole) the RoutingVias rule allows an object.
@@ -168,9 +159,15 @@ fn layer_name(p: usize, n: usize) -> String {
     }
 }
 
-fn width_limits(rules: &[Rule], a: &Info) -> (Option<Coord>, Option<Coord>) {
-    let Some(RuleValues::Width(w)) = applicable(rules, &RuleKind::Width, a, None).map(|r| r.values()) else { return (None, None) };
-    (w.limits.min.map(|l| round10(l.0)), w.limits.max.map(|l| round10(l.0)))
+/// What the Width rule gives an object on its layer, which `layers` names as the rules do.
+fn width_rule(rules: &[Rule], layers: &[Option<String>], a: &Info) -> Option<LayerWidths> {
+    let RuleValues::Width(w) = applicable(rules, &RuleKind::Width, a, None)?.values() else { return None };
+    let on = (0..layers.len()).find(|&p| a.layer() == Some(&layer_name(p, layers.len())));
+    Some(routing::width_there(&w, on.and_then(|p| layers[p].as_ref())))
+}
+
+fn width_limits(rules: &[Rule], layers: &[Option<String>], a: &Info) -> (Option<Coord>, Option<Coord>) {
+    width_rule(rules, layers, a).map_or((None, None), |w| (w.min.map(|l| round10(l.0)), w.max.map(|l| round10(l.0))))
 }
 
 /// The smallest and largest width the Width rule allows a track of `net` on `layer`, without
@@ -178,7 +175,7 @@ fn width_limits(rules: &[Rule], a: &Info) -> (Option<Coord>, Option<Coord>) {
 pub fn track_width_range(board: &Board, net: Option<NetId>, layer: Layer) -> (Option<Coord>, Option<Coord>) {
     let layers = shapes::Copper::of(board).0;
     let on = shapes::layer_pos(&layers, layer).map(|p| layer_name(p, layers.len()));
-    width_limits(&effective_rules(board), &Info { layer: on, ..Info::new(ObjectKind::Track).on(board, &Nets::of(board), net) })
+    width_limits(&effective_rules(board), &rule_layers(board), &Info { layer: on, ..Info::new(ObjectKind::Track).on(board, &Nets::of(board), net) })
 }
 
 pub(crate) fn copper_clearance(rules: &[Rule], a: &Info, b: &Info) -> Coord {

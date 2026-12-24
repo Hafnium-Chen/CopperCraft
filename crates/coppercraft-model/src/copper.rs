@@ -17,6 +17,33 @@ pub fn position(layers: &[Layer], l: Layer) -> Option<usize> {
     })
 }
 
+/// What the per-layer values of a rule call each copper layer, top to bottom, in capitals without
+/// spaces: `MIDLAYER2` for `MIDLAYER2_MINWIDTH` and `MID LAYER 2_V5`. On a board from Altium that
+/// is Altium's own number for the layer, which skips planes and need not follow the stack. None
+/// for a plane, and for a layer whose number is not known (one added since, or an inner one of a
+/// board imported before the numbers were kept): no per-layer value is known to be for it.
+pub fn rule_layers(board: &Board) -> Vec<Option<String>> {
+    let n = layers(board).len();
+    let copper = || board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane) && l.layer.is_some());
+    if copper().any(|l| l.altium.is_some()) {
+        return copper()
+            .map(|l| match l.altium? {
+                1 => Some("TOPLAYER".into()),
+                id @ 2..=31 => Some(format!("MIDLAYER{}", id - 1)),
+                32 => Some("BOTTOMLAYER".into()),
+                _ => None,
+            })
+            .collect();
+    }
+    (0..n)
+        .map(|p| match p {
+            0 => Some("TOPLAYER".into()),
+            p if p + 1 == n => Some("BOTTOMLAYER".into()),
+            p => (board.imported == 0).then(|| format!("MIDLAYER{p}")),
+        })
+        .collect()
+}
+
 /// The name rule scopes know layer `l` by (`OnLayer('Top Layer')`), for an object on a
 /// bottom-side part when `mirror`: none when `l` is not copper.
 pub fn name(layers: &[Layer], l: Layer, mirror: bool) -> Option<String> {
@@ -32,5 +59,45 @@ pub fn name(layers: &[Layer], l: Layer, mirror: bool) -> Option<String> {
         }
         Layer::Plane(i) => Some(format!("Internal Plane {i}")),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pcb::{LayerStack, StackLayer};
+
+    fn stack(ids: &[Option<u8>]) -> LayerStack {
+        let layer = |(i, &altium): (usize, &Option<u8>)| {
+            let plane = altium.is_some_and(|id| id > 38);
+            let (layer, kind) = if plane { (Layer::Plane(i as u8), StackKind::Plane) } else { (Layer::Copper(i as u8), StackKind::Signal) };
+            StackLayer { layer: Some(layer), name: format!("L{i}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium }
+        };
+        LayerStack { layers: ids.iter().enumerate().map(layer).collect() }
+    }
+
+    fn names(b: &Board) -> Vec<String> {
+        rule_layers(b).into_iter().map(|n| n.unwrap_or("-".into())).collect()
+    }
+
+    #[test]
+    fn a_rules_layers_are_altiums_numbers_where_the_board_has_them() {
+        // As a public Altium board has it: planes between, and the numbers out of order.
+        let mut b = Board { stack: stack(&[Some(1), Some(39), Some(2), Some(6), Some(40), Some(4), Some(32)]), imported: 9, ..Default::default() };
+        assert_eq!(names(&b), ["TOPLAYER", "-", "MIDLAYER1", "MIDLAYER5", "-", "MIDLAYER3", "BOTTOMLAYER"]);
+        // Two layers fewer: the ones in place keep their numbers, and the bottom is still the bottom.
+        let old = std::mem::replace(&mut b.stack, stack(&[None; 5]));
+        b.stack.keep_altium(&old);
+        assert_eq!(names(&b), ["TOPLAYER", "-", "MIDLAYER1", "MIDLAYER5", "BOTTOMLAYER"]);
+        // Two more: the new ones have no number, so no value is for them.
+        let old = std::mem::replace(&mut b.stack, stack(&[None; 7]));
+        b.stack.keep_altium(&old);
+        assert_eq!(names(&b), ["TOPLAYER", "-", "MIDLAYER1", "MIDLAYER5", "-", "-", "BOTTOMLAYER"]);
+        // No numbers: by place on a board made here, unknown inside on one imported before.
+        b.stack = stack(&[None; 4]);
+        assert_eq!(names(&b), ["TOPLAYER", "-", "-", "BOTTOMLAYER"]);
+        b.imported = 0;
+        assert_eq!(names(&b), ["TOPLAYER", "MIDLAYER1", "MIDLAYER2", "BOTTOMLAYER"]);
+        assert_eq!(names(&Board::default()), ["TOPLAYER", "BOTTOMLAYER"]);
     }
 }
