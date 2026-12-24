@@ -435,28 +435,6 @@ mod tests {
         assert_eq!(lost, [""; 0]);
     }
 
-    /// An Altium board can have two nets of one name. Here they are one once the design was saved
-    /// and opened, which is no change that anybody made.
-    #[test]
-    fn two_nets_of_one_name_are_no_change() {
-        let b = Bench::new("nets");
-        b.in_altium(|s| {
-            let nets = &mut s.project.boards[0].nets;
-            nets.extend(["TWICE", "TWICE"].map(|n| coppercraft_model::pcb::Net { name: n.into() }));
-            let second = coppercraft_model::pcb::NetId(nets.len() as u32 - 1);
-            s.run("pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
-            let via = s.project.boards[0].items.iter_mut().rfind(|i| matches!(i.kind, Kind::Via(_))).unwrap();
-            via.net = Some(second);
-        });
-        let mut s = b.open();
-        assert_eq!(s.project.boards[0].nets.iter().filter(|n| n.name == "TWICE").count(), 2);
-        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
-        let r = changes(&mut s);
-        assert_eq!((&r["here"], r["theirs"].as_array().unwrap().len()), (&json!([]), 1), "{r:#}");
-        s.run("project.reload_altium", json!({})).unwrap();
-        assert_eq!((vias(&s), at(&s, "R2")), (5, (25, 10)));
-    }
-
     const ALTIUM_ID: &str = "{BDEF7C71-D2E7-4D47-A912-49F6A8C457FD}";
 
     /// Rule `Z` of a design, and where its size comes from on each signal layer.
@@ -527,6 +505,28 @@ mod tests {
                 assert_eq!(from.iter().all(|x| *x == Source::Altium), what != "the stack here", "{what} {known}: {from:?}");
             }
         }
+    }
+
+    /// An Altium board can have two nets of one name. Here they are one once the design was saved
+    /// and opened, which is no change that anybody made.
+    #[test]
+    fn two_nets_of_one_name_are_no_change() {
+        let b = Bench::new("nets");
+        b.in_altium(|s| {
+            let nets = &mut s.project.boards[0].nets;
+            nets.extend(["TWICE", "TWICE"].map(|n| coppercraft_model::pcb::Net { name: n.into() }));
+            let second = coppercraft_model::pcb::NetId(nets.len() as u32 - 1);
+            s.run("pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+            let via = s.project.boards[0].items.iter_mut().rfind(|i| matches!(i.kind, Kind::Via(_))).unwrap();
+            via.net = Some(second);
+        });
+        let mut s = b.open();
+        assert_eq!(s.project.boards[0].nets.iter().filter(|n| n.name == "TWICE").count(), 2);
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["here"], r["theirs"].as_array().unwrap().len()), (&json!([]), 1), "{r:#}");
+        s.run("project.reload_altium", json!({})).unwrap();
+        assert_eq!((vias(&s), at(&s, "R2")), (5, (25, 10)));
     }
 
     /// The way between the two programs: what is made here goes to Altium and comes back. It is one
@@ -618,6 +618,57 @@ mod tests {
         let moved = |s: &Session| s.project.boards[0].items.iter().any(|i| matches!(&i.kind, Kind::Via(v) if (v.at.x - 52_123_456).abs() < 10));
         assert!(moved(&s));
         assert!(s.project.sheets[0].items.iter().any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R4" && c.params.iter().any(|p| p.value == "ABC"))));
+    }
+
+    /// A deleted part, another footprint, a new sheet and a changed variant all go to Altium and come
+    /// back as what they are: the one change made there is the only one, and nothing is there twice.
+    #[test]
+    fn deleted_swapped_and_added_things_come_back_as_they_are() {
+        let b = Bench::new("whole");
+        b.in_altium(|s| {
+            s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+            s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["R1"], "fitted": false})).unwrap();
+        });
+        let mut s = b.open();
+        let on_sheet = |s: &Session, r: &str| s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == r)).map(|i| i.id);
+        let part = s.project.boards[0].components.iter().find(|c| c.designator == "R3").unwrap().id;
+        let drawn = on_sheet(&s, "R3").unwrap();
+        s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": part}, {"in": "sheet", "sheet": 0, "id": drawn}]})).unwrap();
+        s.run("pcb.component.set", json!({"designator": "R1", "footprint": "RES-0805"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "part": "CAP-0805", "at": ["2000mil", "2000mil"], "designator": "C1"})).unwrap();
+        s.run("sch.place.text", json!({"sheet": 1, "at": ["1000mil", "3000mil"], "text": "Supply"})).unwrap();
+        s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["R1"], "fitted": true})).unwrap();
+        s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["R2"], "fitted": false})).unwrap();
+        let state = |s: &Session| {
+            let p = &s.project;
+            let mut parts: Vec<_> = p.boards[0].components.iter().map(|c| (c.designator.clone(), c.footprint.items.len(), c.footprint.items.iter().find_map(|i| match &i.kind { Kind::Pad(p) => Some(p.size.x / 10_000), _ => None }))).collect();
+            parts.sort();
+            let sheets: Vec<_> = p.sheets.iter().map(|x| (x.name.clone(), x.items.len())).collect();
+            let variants: Vec<_> = p.variants.iter().map(|v| (v.name.clone(), v.not_fitted.clone())).collect();
+            (parts, sheets, variants, p.boards[0].items.len())
+        };
+        let was = state(&s);
+        let out = b.root.join("out");
+        s.run("export.altium", json!({"dir": out})).unwrap();
+        for f in std::fs::read_dir(&out).unwrap().flatten() {
+            std::fs::copy(f.path(), b.prj.with_file_name(f.file_name())).unwrap();
+        }
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], &r["both"]), (&json!(true), &json!([])), "{r:#}");
+        let theirs: Vec<_> = r["theirs"].as_array().unwrap().iter().filter(|x| !r["here"].as_array().unwrap().contains(x)).collect();
+        assert!(theirs.len() == 1 && theirs[0].as_str().unwrap().starts_with("R2 moved"), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!(state(&s), was);
+        assert_eq!((at(&s, "R2"), on_sheet(&s, "R3")), ((25, 10), None));
+        assert_eq!(changes(&mut s)["state"], "same");
+        // The next change there is told on its own too.
+        b.in_altium(|s| place(s, "R1", "15mm", "15mm"));
+        let r = changes(&mut s);
+        assert_eq!((r["theirs"].as_array().unwrap().len(), &r["both"]), (1, &json!([])), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((state(&s), at(&s, "R1")), (was, (15, 15)));
     }
 
     /// Turned by any angle, a new part's pads and lines come back a nanometre or two off, also

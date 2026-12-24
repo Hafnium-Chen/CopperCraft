@@ -21,6 +21,7 @@ pub mod writeback;
 mod prj;
 mod sch;
 mod top;
+mod variants;
 
 pub use pcb::board;
 pub use sch::sheet;
