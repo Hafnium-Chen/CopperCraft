@@ -23,7 +23,7 @@ mod vias;
 mod select;
 pub mod world;
 
-pub use bodies::{BodyKind, BodyShape, Closest, body_clearance};
+pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
 pub use hispeed::{LengthGroup, length_groups, within_pair};
 pub use length::net_length;
