@@ -167,11 +167,11 @@ impl Shell {
 
     /// `tab`: open the report. `then` hears whether the check ran.
     pub(super) fn run_drc_then(&mut self, board: usize, tab: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
-        let (from, seen) = (self.messages.len(), Seen::of(&self.session));
+        let seen = Seen::of(&self.session);
         self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
             if let Some(v) = &v {
                 shell.keep_check(Some(board), seen, v);
-                shell.drc_done(board, from, v);
+                shell.drc_done(board, v);
                 if tab {
                     shell.dr_open(board, v);
                 }
@@ -186,6 +186,11 @@ impl Shell {
         if !self.session.project.sheets.is_empty() {
             self.erc(false);
         }
+        self.check_every_board();
+    }
+
+    /// DRC of every board, with no report tabs.
+    pub(super) fn check_every_board(&mut self) {
         // The board in front comes last, so its violations are the ones marked on the canvas.
         let front = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index);
         let mut boards: Vec<usize> = (0..self.session.project.boards.len()).collect();
@@ -204,7 +209,10 @@ impl Shell {
         }
     }
 
-    fn drc_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
+    fn drc_done(&mut self, board: usize, v: &serde_json::Value) {
+        let doc = self.board_doc(board);
+        self.messages.check_again("Design Rule Check", Some(&doc));
+        let from = self.messages.len();
         let marks = drc_markers(v);
         let words = self.found_words(board);
         let mut per_rule: std::collections::BTreeMap<String, usize> = Default::default();
@@ -235,7 +243,7 @@ impl Shell {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
         }
         self.drc = Some((board, marks));
-        self.messages.set_doc_from(from, &self.board_doc(board));
+        self.messages.set_doc_from(from, &doc);
     }
 
     /// A violation was waived: take its marker off the board and its row out of Messages.
@@ -281,15 +289,17 @@ impl Shell {
     /// Tools > Check Design for Fabrication: the verdict, then each failing check with its
     /// problems (click one with a location to jump there) and how to fix it.
     pub(super) fn run_check(&mut self, board: usize) {
-        let from = self.messages.len();
         self.engine_job("design.check", json!({"board": board}), move |shell, v| {
             if let Some(v) = v {
-                shell.check_done(board, from, &v);
+                shell.check_done(board, &v);
             }
         });
     }
 
-    fn check_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
+    fn check_done(&mut self, board: usize, v: &serde_json::Value) {
+        let doc = self.board_doc(board);
+        self.messages.check_again("Check Design for Fabrication", Some(&doc));
+        let from = self.messages.len();
         let checks: Vec<&serde_json::Value> = v["checks"].as_array().into_iter().flatten().collect();
         let failing: Vec<&&serde_json::Value> = checks.iter().filter(|c| c["ok"] != true).collect();
         let blocking = failing.iter().filter(|c| c["blocking"] == true).count();
@@ -315,7 +325,7 @@ impl Shell {
                 self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", details.len() - 10)).source = "Check Design for Fabrication".into();
             }
         }
-        self.messages.set_doc_from(from, &self.board_doc(board));
+        self.messages.set_doc_from(from, &doc);
     }
 
     /// Tools > ERC: every schematic violation goes to Messages, errors first.
@@ -323,11 +333,12 @@ impl Shell {
         self.erc(true);
     }
 
-    fn erc(&mut self, tab: bool) {
+    pub(super) fn erc(&mut self, tab: bool) {
         use coppercraft_connect::erc_options::Level;
 
-        let (from, seen) = (self.messages.len(), Seen::of(&self.session));
+        let seen = Seen::of(&self.session);
         let Some(v) = self.engine("sch.erc", json!({"show_suppressed": true})) else { return };
+        self.messages.check_again("Electrical Rules Check", None);
         self.keep_check(None, seen, &v);
         let leveled = |key: &str| -> Vec<_> {
             let mut list: Vec<_> = v[key].as_array().into_iter().flatten().map(|x| (x, x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning))).collect();
@@ -345,6 +356,7 @@ impl Shell {
             let m = self.messages.note(sev, Kind::Erc, &rule, message);
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
+            m.doc = target.and_then(|t| self.session.project.sheets.iter().find(|s| s.id == t.0)).map(|s| s.name.clone()).unwrap_or_default();
             m.sch = target;
             m.suppressed = suppressed;
             // A marker only takes effect on the pin or edge ERC names, not on a guessed centre.
@@ -354,10 +366,10 @@ impl Shell {
             m.waive = x["kind"].as_str().filter(|k| exact && !suppressed && NO_ERC_RULES.iter().any(|(rule, _)| rule == k)).map(|k| (k.to_string(), place()));
         }
         if list.is_empty() {
-            self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
+            let m = self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into());
+            // It covers the whole project, so this names no one document.
+            (m.source, m.doc) = ("Electrical Rules Check".into(), String::new());
         }
-        // ERC covers the whole project, so its rows name no one document.
-        self.messages.set_doc_from(from, "");
         if tab {
             self.er_open(&v);
         }

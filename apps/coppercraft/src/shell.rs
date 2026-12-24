@@ -23,6 +23,7 @@ mod icons;
 mod key_toast;
 mod keys;
 mod msgs;
+mod msgs_panel;
 mod native_menu;
 mod outline;
 mod panels;
@@ -263,6 +264,7 @@ pub struct Shell {
     active: usize,
     messages: msgs::Msgs,
     msg_view: msgs::View,
+    msg_lists: msgs_panel::Lists,
     /// The status bar's line about the last import or export, empty when there is nothing to say.
     notice: String,
     log_view: msgs::LogView,
@@ -382,6 +384,7 @@ impl Shell {
             active: 0,
             messages: { let mut m = msgs::Msgs::default(); m.push("CopperCraft started".into()); m },
             msg_view: Default::default(),
+            msg_lists: Default::default(),
             notice: String::new(),
             log_view: Default::default(),
             auto: Default::default(),
