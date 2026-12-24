@@ -75,6 +75,7 @@ mod board_edit;
 mod board_props;
 mod part_item;
 mod boxsel;
+mod pickable;
 mod sch_filter;
 mod sel_filter;
 mod boardpaste;

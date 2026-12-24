@@ -174,10 +174,10 @@ impl Shell {
     pub(super) fn measure_snap(&self, raw: Point, tol: Coord) -> (Point, Option<String>) {
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (raw, None) };
         let o = super::board_props::snap();
-        let seen = |l| self.layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible);
+        let seen = |l| self.can_pick(l);
         match super::measure_snap::find(b, raw, tol, &o, &seen) {
             Some(hit) => (hit.at, Some(hit.what)),
-            None => (o.free(Some(b), raw, super::prefs::board_grid()), None),
+            None => (o.free(Some(b), raw, super::prefs::board_grid(), &seen), None),
         }
     }
 

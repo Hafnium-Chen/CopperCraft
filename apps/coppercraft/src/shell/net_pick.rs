@@ -6,7 +6,7 @@
 //! One picker runs at a time. A box asks with `button` (or `combo`, the usual Net dropdown with the
 //! eyedropper beside it) and gets the picked net back the next time it is drawn.
 
-use super::{DocKind, Shell};
+use super::{Shell};
 use crate::view;
 use coppercraft_model::geom::{Coord, Point};
 use egui::{Color32, Sense, Stroke, Ui, pos2, vec2};
@@ -139,13 +139,9 @@ pub fn combo(ui: &mut Ui, salt: &str, now: Option<&str>, nets: &[String], none: 
 impl Shell {
     /// The net of whatever is under `q` on the active sheet or board.
     pub(super) fn net_at(&mut self, q: Point, tol: Coord) -> Option<String> {
-        let (kind, index) = self.docs.get(self.active).map(|d| (d.kind, d.index))?;
-        match kind {
-            DocKind::Schematic => self.sheet_net_at(index, q, tol),
-            DocKind::Pcb => {
-                let b = self.session.project.boards.get(index)?;
-                view::copper_at(b, q, tol)?.and_then(|n| b.net_name(n)).map(str::to_string)
-            }
+        match self.sheet_index() {
+            Some(sheet) => self.sheet_net_at(sheet, q, tol),
+            None => self.copper_net(q, tol)?,
         }
     }
 

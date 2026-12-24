@@ -321,18 +321,6 @@ impl Shell {
         });
     }
 
-    /// The net under `q` on the active sheet or board.
-    fn vw_net_at(&mut self, q: Point, tol: Coord) -> Option<String> {
-        let (kind, index) = self.docs.get(self.active).map(|d| (d.kind, d.index))?;
-        match kind {
-            DocKind::Schematic => self.sheet_net_at(index, q, tol),
-            DocKind::Pcb => {
-                let b = self.session.project.boards.get(index)?;
-                view::copper_at(b, q, tol)?.and_then(|n| b.net_name(n)).map(str::to_string)
-            }
-        }
-    }
-
     /// While a view pick is running, it takes the canvas clicks. False when none is.
     pub(super) fn view_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) -> bool {
         vw().canvas = Some(resp.rect);
@@ -403,11 +391,11 @@ impl Shell {
                 done(None);
                 self.vw_centre(mils(q));
             }
-            (Pick::Highlight, _) => match self.vw_net_at(q, tol) {
+            (Pick::Highlight, _) => match self.net_at(q, tol) {
                 Some(net) => self.set_net_hl(Some(net)),
                 None => self.messages.push("Highlight Nets: no net there".into()),
             },
-            (Pick::Net(show), _) => match self.vw_net_at(q, tol) {
+            (Pick::Net(show), _) => match self.net_at(q, tol) {
                 Some(net) => self.vw_show_nets([net], show),
                 None => self.messages.push("no net there".into()),
             },
