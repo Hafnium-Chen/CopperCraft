@@ -7,7 +7,7 @@
 
 use coppercraft_altium::pcb::PropRecord;
 pub use coppercraft_model::impedance::profile_guid;
-use coppercraft_model::impedance::ImpedanceProfile;
+use coppercraft_model::impedance::{BASIS, ImpedanceProfile};
 use coppercraft_model::rules::{Rule, RuleKind};
 
 /// Put `profiles` in a Board6 record: id, name, target and whether it is a pair. Altium keeps
@@ -42,9 +42,10 @@ pub fn read_profiles(board: &PropRecord) -> Vec<(String, ImpedanceProfile)> {
 }
 
 /// Give every rule that names one of `profiles` Altium's keys for it. Rules naming no profile,
-/// or one the board does not have, are left as they are.
+/// or one the board does not have, are left as they are. Our own key for the sizes goes.
 pub fn to_altium(rules: &mut [Rule], profiles: &[ImpedanceProfile]) {
     for r in rules {
+        r.remove(BASIS);
         let Some(p) = r.get("IMPEDANCEPROFILE").and_then(|n| profiles.iter().find(|p| p.name.eq_ignore_ascii_case(n))) else { continue };
         r.set("IMPEDANCEPROFILEDRIVEN", "TRUE");
         r.set("IMPEDANCEPROFILEID", profile_guid(&p.name));

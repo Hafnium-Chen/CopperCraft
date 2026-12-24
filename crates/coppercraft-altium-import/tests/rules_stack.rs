@@ -322,3 +322,35 @@ fn a_changed_clearance_leaves_no_old_value_in_its_rule() {
         assert!(r.get("GAP").is_some() && r.get("GAP") == r.get("GENERICCLEARANCE"), "{name}: {:?} {:?}", r.get("GAP"), r.get("GENERICCLEARANCE"));
     }
 }
+
+/// Altium has a key for the gaps by object type in every Clearance rule, empty when there are none.
+#[test]
+fn a_new_clearance_empties_the_table_by_object_type_in_its_place() {
+    let d = Dir::new("table");
+    write(&d.source(), &both());
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    for (key, v) in [("GENERICCLEARANCE", "6mil"), ("OBJECTCLEARANCES", "ClearanceObj_Via-ClearanceObj_Via:72835"), ("LASTKEY", "1")] {
+        doc.rules_mut()[0].set(key, v);
+    }
+    doc.write(&d.source()).unwrap();
+    let was = PcbDoc::read(&d.source()).unwrap().rules()[0].pairs();
+    // As `set_gap` leaves it, and as it did before: without the key.
+    for (dir, old) in [("now", false), ("before", true)] {
+        let mut imp = import(&d.source()).unwrap();
+        let k = named(&mut imp, "Clearance");
+        let rules = &mut imp.project.boards[0].rules;
+        rules[k].set_gap("9mil");
+        if old {
+            rules[k].remove("OBJECTCLEARANCES");
+        }
+        let mut new = Rule::new(RuleKind::Clearance, "New", 1);
+        new.set_gap("0.2mm");
+        rules.push(new);
+        let (_, _, file) = d.out(&imp, dir);
+        let doc = PcbDoc::read(&file).unwrap();
+        let of = |name: &str| doc.rules().iter().find(|r| r.get("NAME").as_deref() == Some(name)).unwrap();
+        let want: Vec<_> = was.iter().map(|(k, v)| (k.clone(), match k.as_str() { "GAP" | "GENERICCLEARANCE" => "9mil".into(), "OBJECTCLEARANCES" => String::new(), _ => v.clone() })).collect();
+        assert_eq!(of("Clearance").pairs(), want, "{dir}");
+        assert_eq!(of("New").get("OBJECTCLEARANCES").as_deref(), Some(""), "{dir}");
+    }
+}

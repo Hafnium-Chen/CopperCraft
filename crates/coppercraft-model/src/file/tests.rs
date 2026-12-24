@@ -646,6 +646,40 @@ fn component_classes_follow_renamed_and_deleted_parts() {
     assert_eq!(after.component_classes_of("r1"), ["B"]);
 }
 
+/// Pad and polygon classes are a line each, and only when a board has some.
+#[test]
+fn pad_and_polygon_classes_are_one_stable_line_each() {
+    let mut board = pcb::Board::default();
+    let text = board_text(&board).unwrap();
+    assert!(!text.contains("pad_class") && !text.contains("polygon_class"));
+    board.pad_classes = vec![pcb::PadClass { name: "Hot".into(), pads: vec!["U1-3".into()] }];
+    board.polygon_classes = vec![pcb::PolygonClass { name: "ToEdge".into(), polygons: vec!["edge_1".into()] }];
+    let text = board_text(&board).unwrap();
+    for line in [r#"{"pad_class":{"name":"Hot","pads":["U1-3"]}}"#, r#"{"polygon_class":{"name":"ToEdge","polygons":["edge_1"]}}"#] {
+        assert!(text.lines().any(|l| l == line), "{text}");
+    }
+    let back = parse_board(&text, "board.ccpcb").unwrap();
+    assert_eq!((&back.pad_classes, &back.polygon_classes), (&board.pad_classes, &board.polygon_classes));
+    assert_eq!(board_text(&back).unwrap(), text);
+}
+
+/// The pads of a class follow their parts, also when one designator starts another (`U1`, `U1-3`).
+#[test]
+fn pad_classes_follow_renamed_and_deleted_parts() {
+    let before = pcb::Board {
+        components: vec![part(1, "U1"), part(2, "U2"), part(3, "U10"), part(4, "J1")],
+        pad_classes: vec![pcb::PadClass { name: "Hot".into(), pads: ["U1-3", "u2-A-1", "U10-3", "J1-1"].map(String::from).into() }],
+        ..Default::default()
+    };
+    assert_eq!((before.pad_classes_of("u1", "3"), before.pad_classes_of("U2", "a-1")), (vec!["Hot".to_string()], vec!["Hot".to_string()]));
+    assert!(before.pad_classes_of("U1", "4").is_empty() && before.pad_classes_of("U", "1-3").is_empty());
+    // U1 and U2 swap, and J1 is deleted.
+    let mut after = before.clone();
+    after.components = vec![part(1, "U2"), part(2, "U1"), part(3, "U10")];
+    after.follow_components(&before);
+    assert_eq!(after.pad_classes[0].pads, ["U2-3", "U1-A-1", "U10-3"]);
+}
+
 /// A class in the order Altium wrote it stays as it is when a part outside it is renamed, and
 /// keeps its order when one of its own is.
 #[test]

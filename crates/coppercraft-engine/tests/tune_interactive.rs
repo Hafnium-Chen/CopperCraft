@@ -38,7 +38,7 @@ fn the_usb_4layer_pair_tuned_track_by_track_is_drc_clean() {
     // Click the longest tracks of the shorter net one after another, end to end, as a user would.
     for _ in 0..8 {
         let b = &s.project.boards[0];
-        if coppercraft_route::net_length(b, short) >= target - 1000 {
+        if coppercraft_drc::net_length(b, short) >= target - 1000 {
             break;
         }
         let mut tracks: Vec<(u64, f64)> = b.items.iter().filter(|i| i.net == Some(short)).filter_map(|i| match i.kind { pcb::Kind::Track { a, b, .. } => Some((i.id.0, a.distance(b))), _ => None }).collect();
@@ -65,7 +65,7 @@ fn the_usb_4layer_pair_lengthened_together_keeps_its_skew_then_skew_tuning_evens
     let before: Vec<String> = coppercraft_drc::check(&s.project.boards[0]).into_iter().map(|v| v.message).collect();
     let b = &s.project.boards[0];
     let pair = coppercraft_route::pairs(b).into_iter().next().expect("the board has a pair");
-    let (lp, ln) = (coppercraft_route::net_length(b, pair.pos), coppercraft_route::net_length(b, pair.neg));
+    let (lp, ln) = (coppercraft_drc::net_length(b, pair.pos), coppercraft_drc::net_length(b, pair.neg));
     let longest = |b: &pcb::Board, net| {
         let mut t: Vec<(u64, f64)> = b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| match i.kind { pcb::Kind::Track { a, b, .. } => Some((i.id.0, a.distance(b))), _ => None }).collect();
         t.sort_by(|x, y| y.1.total_cmp(&x.1));
@@ -82,7 +82,7 @@ fn the_usb_4layer_pair_lengthened_together_keeps_its_skew_then_skew_tuning_evens
     let r = s.run("pcb.route.tune_length", json!({"item": track, "pair": pair.name, "target": target, "amplitude": "0.5mm"})).unwrap();
     assert_eq!(r["tuned"].as_array().map(Vec::len), Some(2), "{r}");
     let b = &s.project.boards[0];
-    let (np, nn) = (coppercraft_route::net_length(b, pair.pos), coppercraft_route::net_length(b, pair.neg));
+    let (np, nn) = (coppercraft_drc::net_length(b, pair.pos), coppercraft_drc::net_length(b, pair.neg));
     assert!((np.max(nn) - target).abs() <= 1000, "the longer net reaches the target: {np} {nn} {target}");
     assert!(((np - nn) - (lp - ln)).abs() <= 2000, "the skew is kept: before {} after {}", lp - ln, np - nn);
     let v = coppercraft_drc::check(b);
@@ -94,7 +94,7 @@ fn the_usb_4layer_pair_lengthened_together_keeps_its_skew_then_skew_tuning_evens
     let long_name = b.net_name(long).unwrap().to_string();
     for _ in 0..6 {
         let b = &s.project.boards[0];
-        if coppercraft_route::net_length(b, short) >= coppercraft_route::net_length(b, long) - 1000 {
+        if coppercraft_drc::net_length(b, short) >= coppercraft_drc::net_length(b, long) - 1000 {
             break;
         }
         let t = longest(b, short);
@@ -143,7 +143,7 @@ fn four_pairs_tune_up_to_the_longest_net_in_the_group() {
     }
     let board = &s.project.boards[0];
     for net in 0..board.nets.len() {
-        assert!((coppercraft_route::net_length(board, pcb::NetId(net as u32)) - target).abs() <= 1000);
+        assert!((coppercraft_drc::net_length(board, pcb::NetId(net as u32)) - target).abs() <= 1000);
     }
     assert_eq!(matched(&s), 0);
 }
