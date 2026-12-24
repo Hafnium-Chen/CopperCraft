@@ -241,10 +241,11 @@ struct Scan<'a> {
 
 impl Scan<'_> {
     fn rank(&self, k: &Kind) -> u8 {
+        let active = self.look.active.is_some_and(|l| on_layer(k, l));
         match (k, layer_of(k)) {
-            (Kind::Pour(_), _) => 4,
-            (Kind::Region { .. }, _) => 3,
-            _ if self.look.active.is_some_and(|l| on_layer(k, l)) => 0,
+            (Kind::Pour(_), _) => if active { 5 } else { 6 },
+            (Kind::Region { .. }, _) => if active { 3 } else { 4 },
+            _ if active => 0,
             (_, l @ (Layer::TopOverlay | Layer::BottomOverlay)) => self.near_side(l == Layer::BottomOverlay),
             _ => 2,
         }
@@ -292,7 +293,8 @@ impl Scan<'_> {
 
 /// Everything under `q` within `tol`, in the order clicks take it, as in Altium. Things on the
 /// active layer come first, then parts and silkscreen on its side of the board, then the other
-/// layers, then regions, and pours last, so that neither hides what lies on it; among those the smallest first, and of equals the newest. A part's own
+/// layers, then regions, and pours last, so that neither hides what lies on it (of these too the
+/// active layer's first); among those the smallest first, and of equals the newest. A part's own
 /// lines come straight after the part. Nothing on a hidden layer is listed.
 pub fn under(b: &Board, q: Point, tol: Coord, look: &Look) -> Vec<Under> {
     let copper = b.stack.copper_count();
@@ -377,6 +379,23 @@ mod tests {
         assert_eq!(at_origin(&b, Layer::Copper(0), &|l| l == Layer::Copper(1)), [(21, None)], "a part with every layer hidden is not there");
     }
 
+    #[test]
+    fn of_two_pours_or_regions_the_one_on_the_active_layer_comes_first() {
+        let mut b = board();
+        let mut inner = item(23, b.items[2].kind.clone());
+        if let Kind::Pour(p) = &mut inner.kind {
+            p.layer = Layer::Copper(1);
+            p.outline.iter_mut().for_each(|q| *q = pt(q.x / 2, q.y / 2));
+        }
+        b.items.push(inner.into());
+        b.items.push(region(30, RegionKind::Copper, Layer::Copper(0), 7 * MM).into());
+        b.items.push(region(31, RegionKind::Copper, Layer::Copper(1), 5 * MM).into());
+        for (active, want) in [(0, [30, 31, 22, 23]), (1, [31, 30, 23, 22])] {
+            let list = at_origin(&b, Layer::Copper(active), &|_| true);
+            assert_eq!(list[list.len() - 4..].iter().map(|u| u.0).collect::<Vec<_>>(), want, "layer {active}");
+        }
+    }
+
     fn region(id: u64, kind: RegionKind, layer: Layer, half: i64) -> Item {
         let square = |h: i64| vec![pt(-h, -h), pt(h, -h), pt(h, h), pt(-h, h)];
         let hole = square(MM).into_iter().map(|q| q + pt(3 * MM, 3 * MM)).collect();
@@ -389,9 +408,9 @@ mod tests {
         b.items.push(region(30, RegionKind::Copper, Layer::Copper(0), 7 * MM).into());
         b.items.push(region(31, RegionKind::KeepOut, Layer::KeepOut, 6 * MM).into());
         b.items.push(region(32, RegionKind::Cutout, Layer::Copper(1), 5 * MM).into());
-        for active in [Layer::Copper(0), Layer::KeepOut, Layer::TopOverlay] {
+        for (active, regions) in [(Layer::Copper(0), [30, 32, 31]), (Layer::KeepOut, [31, 32, 30]), (Layer::TopOverlay, [32, 31, 30])] {
             let list = at_origin(&b, active, &|_| true);
-            assert_eq!(list[list.len() - 4..], [(32, None), (31, None), (30, None), (22, None)], "{active:?}");
+            assert_eq!(list[list.len() - 4..], [(regions[0], None), (regions[1], None), (regions[2], None), (22, None)], "{active:?}");
             assert_eq!(list.len(), 10);
         }
         assert!(!at_origin(&b, Layer::Copper(0), &|l| l != Layer::KeepOut).contains(&(31, None)), "hidden");
