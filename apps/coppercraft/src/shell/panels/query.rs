@@ -8,7 +8,7 @@ use crate::shell::{Shell, net_pick, prefs, prop_rows};
 use crate::view::{self, Owner};
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::Rect as GRect;
-use egui::{Align, FontId, Id, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align, FontId, Id, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 use std::collections::HashSet;
@@ -215,7 +215,7 @@ fn query_text(ui: &mut Ui, side: usize, text: &mut String) -> bool {
 fn example(ui: &mut Ui, name: &str, query: &str) -> bool {
     let t = Tokens::get();
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{name}, {query}")));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name}, {query}")));
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(r, t.radius_sm, t.hover);
     }

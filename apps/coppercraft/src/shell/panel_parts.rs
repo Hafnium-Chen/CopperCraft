@@ -274,14 +274,6 @@ impl<S: Fn(usize) -> bool, C: Fn(usize, usize) -> String> Table<'_, S, C> {
         r
     }
 
-    /// Draw it as long as it is: it scrolls with what is around it.
-    pub fn show(&self, ui: &mut Ui) -> Done {
-        let wide = self.widths(ui.available_width());
-        let head = self.head(ui);
-        self.line(ui, head, &wide, Tokens::get().form_dim, |i| self.cols[i].title.into());
-        self.body(ui, &wide, None)
-    }
-
     /// Draw it `height` high with its headings staying put; a table wider than the panel scrolls
     /// sideways. With `edit`, a click on a cell it allows types in that cell: Enter or a click
     /// elsewhere keeps the text and Esc does not.
@@ -296,7 +288,7 @@ impl<S: Fn(usize) -> bool, C: Fn(usize, usize) -> String> Table<'_, S, C> {
         });
         let mut titles = ui.new_child(egui::UiBuilder::new().max_rect(head));
         titles.shrink_clip_rect(head);
-        self.line(&titles, Rect::from_min_size(head.min - vec2(out.state.offset().x, 0.0), vec2(all, ROW)), &wide, Tokens::get().form_dim, |i| self.cols[i].title.into());
+        self.line(&titles, Rect::from_min_size(head.min - vec2(out.state.clamped_offset().x, 0.0), vec2(all, ROW)), &wide, Tokens::get().form_dim, |i| self.cols[i].title.into());
         out.inner
     }
 }
@@ -316,11 +308,6 @@ fn type_in(ui: &mut Ui, at: Rect, id: Id, e: &mut Editing, right: bool) -> Optio
         return None;
     }
     (!r.has_focus()).then(|| !ui.input(|i| i.key_pressed(egui::Key::Escape)))
-}
-
-/// A [`Table`] whose rows are only clicked: the one that was comes back.
-pub fn table(ui: &mut Ui, id: &str, cols: &[Col], rows: usize, selected: impl Fn(usize) -> bool, tip: &str, cell: impl Fn(usize, usize) -> String) -> Option<usize> {
-    Table { id, cols, rows, tip, selected, cell }.show(ui).picked.map(|p| p.0)
 }
 
 /// What is left of a panel's height under the last thing drawn, less the closed [`coming_soon`]:
@@ -376,27 +363,40 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    fn wheel(by: f32) -> egui::Event {
+        egui::Event::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -by), phase: egui::TouchPhase::Move, modifiers: Default::default() }
+    }
+
     #[test]
     fn a_long_table_draws_only_the_rows_in_view() {
         let ctx = egui::Context::default();
         let read = Cell::new(0);
-        for scrolled in [0.0, 60_000.0, 199_600.0] {
+        let frame = |events| {
             read.set(0);
             let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 400.0)));
-            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
-                egui::ScrollArea::vertical().vertical_scroll_offset(scrolled).show(ui, |ui| {
-                    let cols = [Col { title: "Name", width: 0.0, right: false }];
-                    table(ui, "long", &cols, 10_000, |_| false, "", |row, _| {
-                        read.set(read.get() + 1);
-                        format!("row {row}")
-                    });
-                });
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                let cols = [Col { title: "Name", width: 0.0, right: false }];
+                let cell = |row, _| {
+                    read.set(read.get() + 1);
+                    format!("row {row}")
+                };
+                Table { id: "long", cols: &cols, rows: 10_000, tip: "", selected: |_| false, cell }.show_in(ui, 400.0, None);
             });
             out.textures_delta.clear();
-            let rows = super::super::popout::fake::text(&out.shapes).iter().filter(|t| t.0.starts_with("row ")).count();
-            assert!((18..=24).contains(&rows), "{rows} rows at {scrolled}");
-            assert!(read.get() <= 2 * rows, "{} cells read", read.get());
+            super::super::popout::fake::text(&out.shapes).into_iter().filter(|t| t.0.starts_with("row ")).map(|t| t.0).collect::<Vec<_>>()
+        };
+        let mut tops = Vec::new();
+        for by in [0.0, 60_000.0, 1e6] {
+            frame(vec![egui::Event::PointerMoved(pos2(100.0, 200.0)), wheel(by)]);
+            for _ in 0..60 {
+                frame(vec![]);
+            }
+            let rows = frame(vec![]);
+            assert!((18..=24).contains(&rows.len()), "{} rows after {by}", rows.len());
+            assert!(read.get() <= 2 * rows.len(), "{} cells read", read.get());
+            tops.push(rows);
         }
+        assert!(tops[0][0] == "row 0" && !tops[1].contains(&tops[0][0]) && tops[2].last().unwrap() == "row 9999", "{tops:?}");
     }
 
     /// Frames of a 320 x 400 table of 1,000 rows whose first column can be typed in.
@@ -457,7 +457,7 @@ mod tests {
         // Scrolled away, the text is kept too, and the headings stay.
         rig.frame(vec![egui::Event::Text("!".into())]);
         for _ in 0..4 {
-            rig.frame(vec![egui::Event::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, modifiers: Default::default() }]);
+            rig.frame(vec![wheel(2000.0)]);
         }
         let shown = rig.frame(vec![]).0;
         assert_eq!((rig.names[6].as_str(), rig.editing.is_none()), ("name 6!", true));

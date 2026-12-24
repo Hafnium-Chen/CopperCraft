@@ -189,7 +189,7 @@ impl<'a> On<'a> {
             Field::Y => self.at(p).map(|a| len_number(a.y, mm)).unwrap_or_default(),
             Field::Rotation => match (part, self) {
                 (Some(c), _) => angle(c.placement.rotation),
-                (_, On::Sheet(_, s)) if let sch::Kind::Component(c) = &s.items[p.at].kind => angle(f64::from(c.placement.rotation)),
+                (_, On::Sheet(_, s)) if let sch::Kind::Component(c) = &s.items[p.at].kind => angle(c.placement.rotation),
                 _ => String::new(),
             },
             Field::Locked => match part {
@@ -259,6 +259,9 @@ fn plural(kind: &str, n: usize) -> String {
 /// The edits, document, kind, search and, when only the selection is listed, its hash.
 type Key = (u64, usize, Option<&'static str>, String, Option<u64>);
 
+/// The kinds of object there are and how many of each.
+type Kinds = Vec<(&'static str, usize)>;
+
 /// What one of the two lists remembers.
 pub struct List {
     edit: bool,
@@ -267,7 +270,7 @@ pub struct List {
     kind: Option<&'static str>,
     search: String,
     editing: Option<Editing>,
-    kinds: Kept<(u64, usize), Rc<Vec<(&'static str, usize)>>>,
+    kinds: Kept<(u64, usize), Rc<Kinds>>,
     rows: Kept<Key, Rc<Vec<Place>>>,
     /// The rows of the last frame: the cell being typed in is one of these.
     last: Rc<Vec<Place>>,
