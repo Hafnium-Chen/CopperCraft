@@ -418,3 +418,22 @@ fn a_profile_nothing_could_solve_is_stale_once_the_stack_changes() {
     assert_eq!(from(&s), ['!'; 4], "{r}");
     assert!(said(&r).contains("cannot tell") && !said(&r).contains("run pcb.drc"), "{r}");
 }
+
+/// Rules copied in Altium share one unique id: each is compared with itself, not with its copy.
+#[test]
+fn impedance_rules_with_one_altium_id_are_told_apart() {
+    for known in [true, false] {
+        let mut s = altium_impedance(known);
+        let rules = &mut s.project.boards[0].rules;
+        let z = rules.iter().position(|r| r.name() == "Z").unwrap();
+        rules[z].set("UNIQUEID", "IOSVPPNS");
+        let mut copy = rules[z].clone();
+        for (k, v) in [("NAME", "Copy"), ("IMPEDANCEPROFILE", ""), ("IMPEDANCEPROFILEDRIVEN", "FALSE")] {
+            copy.set(k, v);
+        }
+        rules.insert(0, copy);
+        let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"})).unwrap();
+        assert_eq!(from(&s), ['o', 'o', 'A', 'A'], "{known}");
+        assert!(said(&r).contains("run pcb.drc") && !said(&r).contains("again"), "{r}");
+    }
+}
