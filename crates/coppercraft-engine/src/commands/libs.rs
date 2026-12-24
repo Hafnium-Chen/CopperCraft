@@ -495,6 +495,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
 mod tests {
     use coppercraft_model::LibraryPin;
     use serde_json::json;
+    use std::collections::BTreeSet;
     use std::path::Path;
 
     fn sh(dir: &Path, args: &[&str]) {
