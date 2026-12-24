@@ -452,7 +452,7 @@ impl Shell {
             Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
                 if self.opts.shift {
-                    let all = self.picks_at(raw, tol);
+                    let all = self.choices_at(raw, tol);
                     if let Some(&hit) = all.first() {
                         self.st.selected_entry = None;
                         let before = self.session.selection.clone();
@@ -742,10 +742,31 @@ impl Shell {
         self.opts.last_pick.filter(|(at, s)| at.distance(raw) <= (tol / 2) as f64 && self.session.selection.contains(s)).map(|p| p.1)
     }
 
+    /// What clicks at `raw` go through: [`Shell::picks_at`] without the pours and copper regions that
+    /// lie hidden there behind something else. Such an area is still picked by its edge, where
+    /// nothing covers it, or with its own layer active. Of areas alone, those on the layer of the first stay.
+    fn choices_at(&self, raw: Point, tol: Coord) -> Vec<Sel> {
+        let mut all = self.picks_at(raw, tol);
+        let Some(&first) = all.first() else { return all };
+        let top = self.copper_area(first);
+        all.retain(|s| *s == first || !self.in_area(*s, raw, tol) || self.copper_area(*s).is_none_or(|l| Some(l) == top));
+        all
+    }
+
+    /// The layer of a pour or copper region of the board.
+    fn copper_area(&self, sel: Sel) -> Option<pcb::Layer> {
+        let Sel::Board { board, id } = sel else { return None };
+        match &self.board_item(board, id)?.kind {
+            pcb::Kind::Pour(p) => Some(p.layer),
+            pcb::Kind::Region { layer, kind: pcb::RegionKind::Copper, .. } => Some(*layer),
+            _ => None,
+        }
+    }
+
     /// What is under `raw`, and which of it a click there selects: the first thing, and on a second
     /// click in the same spot the one after what is selected.
     fn next_picks(&self, raw: Point, tol: Coord) -> (Vec<Sel>, usize) {
-        let all = self.picks_at(raw, tol);
+        let all = self.choices_at(raw, tol);
         let held = self.held_pick(raw, tol).and_then(|h| all.iter().position(|s| *s == h));
         let next = held.map_or(0, |i| (i + 1) % all.len());
         (all, next)
