@@ -208,7 +208,7 @@ mod tests {
 
     fn view_net(s: &Shell, at: Point) -> Option<String> {
         let b = &s.session.project.boards[0];
-        crate::view::copper_at(b, at, 100_000, &|_| Some(0)).flatten().and_then(|n| b.net_name(n)).map(str::to_string)
+        s.pick_cache(0, b).copper_at(b, at, 100_000, &|_| Some(0)).flatten().and_then(|n| b.net_name(n)).map(str::to_string)
     }
 
     #[test]

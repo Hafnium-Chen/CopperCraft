@@ -124,6 +124,25 @@ fn in_a_gap<'c>(board: &Board, a: &Area, by: &[&Area], copper: impl Fn() -> &'c 
     !nothing(&op(&geo::union(&free), &geo::union(&own), OverlayRule::Difference))
 }
 
+/// Mark out of date the pours below `id` that the change of its outline from `was` reaches. Their
+/// own copper follows its fill, which stays as it was until it is repoured, so nothing else would
+/// say that they need a repour too.
+pub fn touched(board: &mut Board, id: Id, was: &[Point]) {
+    let gap = Settings::from_board(board).clearance;
+    let all = areas(board);
+    let Some(i) = all.iter().position(|a| a.id == id) else { return };
+    let now = &all[i].pour.outline;
+    let changed = [geo::added(was, now), geo::added(now, was)].concat();
+    let reach: Vec<Contour> = changed.into_iter().flat_map(|outline| super::grown(&Polygon { outline, holes: vec![] }, gap)).flat_map(|g| geo::polygon(&[g.outline])).collect();
+    let reach = geo::Pieces::new(reach);
+    let old: Vec<Id> = all[i + 1..].iter().filter(|b| b.layer == all[i].layer && b.shape.iter().any(|s| reach.overlap(s))).map(|b| b.id).collect();
+    for it in board.items.iter_mut().filter(|it| old.contains(&it.id)) {
+        if let Kind::Pour(p) = &mut it.kind {
+            p.poured = 0;
+        }
+    }
+}
+
 /// Put the new pour `id` in the order: above every other pour, or, when it encloses pours of
 /// other nets, just below those, so it never keeps them from filling.
 pub fn place(board: &mut Board, id: Id) {

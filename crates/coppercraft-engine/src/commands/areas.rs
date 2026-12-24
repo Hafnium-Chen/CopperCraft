@@ -30,7 +30,7 @@ pub(crate) fn ring(points: &[P], what: &str) -> Result<Vec<Point>> {
 }
 
 /// Whether `p` is inside (or on) the board outline. A board without an outline holds everything.
-fn on_board(b: &pcb::Board, p: Point) -> bool {
+pub(crate) fn on_board(b: &pcb::Board, p: Point) -> bool {
     let mut o: Vec<Point> = vec![];
     for e in &b.outline {
         match e {
@@ -45,7 +45,7 @@ fn on_board(b: &pcb::Board, p: Point) -> bool {
 }
 
 /// Even-odd point in polygon; points on an edge count as inside.
-fn inside(ring: &[Point], p: Point) -> bool {
+pub(crate) fn inside(ring: &[Point], p: Point) -> bool {
     let mut odd = false;
     for i in 0..ring.len() {
         let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);

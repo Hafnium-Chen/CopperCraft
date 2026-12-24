@@ -138,6 +138,19 @@ impl Shell {
         near
     }
 
+    /// How far a guide pulls on the active board now, 0 with Snap To Axes off, and everything near
+    /// `at` there is to line up with, less `skip`, each with what it is.
+    pub(super) fn board_near_named(&self, index: usize, b: &pcb::Board, at: Rect, skip: Id) -> (Coord, Vec<(Rect, &'static str)>) {
+        let o = super::board_props::snap();
+        let reach = if o.axes { self.lining.reach.min(o.axis_range) } else { 0 };
+        if reach == 0 {
+            return (0, vec![]);
+        }
+        let mut near = self.pick_cache(index, b).nearby_named(b, &Nearby { at, span: self.lining.span, skip: &[skip], on: &|l| self.can_pick(l), pads: true, net: None });
+        near.extend(Some((coppercraft_model::panel::outline_box(b), "board edge")).filter(|(r, _)| r.min.x < r.max.x));
+        (reach, near)
+    }
+
     /// A board drag of the selection from `start` to `now` that the grid alone would move by
     /// `grid_by`: lined up with what is near.
     pub(super) fn board_drag_line(&self, ids: &[Id], start: Point, now: Point, grid_by: Point) -> Lined {
@@ -239,11 +252,16 @@ impl Shell {
         let angle = (d.y as f64).atan2(d.x as f64).to_degrees().rem_euclid(180.0);
         let angle = format!("{angle:.1}");
         let text = format!("{} · {}°", super::panels::len_text((d.x as f64).hypot(d.y as f64) as Coord, self.units_mm), angle.trim_end_matches(".0"));
-        let words = p.layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
-        let r = egui::Rect::from_min_size(xf.p(at) + vec2(16.0, -34.0), words.size() + vec2(12.0, 8.0));
-        p.rect_filled(r, 4.0, Color32::from_rgb(0x2A, 0x30, 0x3A));
-        p.galley(r.min + vec2(6.0, 4.0), words, Color32::WHITE);
+        draw_tag(p, xf.p(at) + vec2(16.0, -34.0), text);
     }
+}
+
+/// A few words in a dark box, its top left corner at `at`.
+pub(super) fn draw_tag(p: &egui::Painter, at: egui::Pos2, text: String) {
+    let words = p.layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
+    let r = egui::Rect::from_min_size(at, words.size() + vec2(12.0, 8.0));
+    p.rect_filled(r, 4.0, Color32::from_rgb(0x2A, 0x30, 0x3A));
+    p.galley(r.min + vec2(6.0, 4.0), words, Color32::WHITE);
 }
 
 impl SchTool {
