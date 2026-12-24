@@ -68,7 +68,7 @@ mod document_changes {
     use serde_json::json;
 
     #[test]
-    fn saving_a_shared_footprint_marks_an_older_open_copy() {
+    fn saving_a_shared_footprint_brings_an_open_copy_along() {
         let dir = std::env::temp_dir().join(format!("cc-shared-markers-{}", std::process::id()));
         let path = dir.join("parts.cclib");
         std::fs::create_dir_all(&dir).unwrap();
@@ -85,8 +85,29 @@ mod document_changes {
         s.run("part.pad.set", json!({"part": "A", "pad": "1", "at": ["10mm", "2mm"]})).unwrap();
         assert_eq!(s.document_changes().parts, [(false, true), (false, false)]);
         s.run("part.save", json!({"part": "A"})).unwrap();
-        assert_eq!(s.document_changes().parts, [(false, false), (false, true)]);
+        assert_eq!(s.document_changes().parts, [(false, false), (false, false)]);
+        assert_eq!(s.editing[0].footprint, s.editing[1].footprint);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opening_a_part_or_footprint_leaves_the_project_saved() {
+        let mut s = crate::session();
+        s.track_document_saves();
+        let open = [("part.open", json!({"part": "RES-0603"})), ("footprint.open", json!({"footprint": "R_0603_1608Metric", "as": "MINE"}))];
+        s.run(open[0].0, open[0].1.clone()).unwrap();
+        assert!(!s.dirty, "opened");
+        s.undo().unwrap();
+        s.redo().unwrap();
+        s.run("part.close", json!({"part": "RES-0603-EDIT"})).unwrap();
+        assert!(!s.dirty && s.can_undo().is_some(), "closed");
+        // An edit, and a new footprint, are not saved yet.
+        s.run(open[0].0, open[0].1.clone()).unwrap();
+        s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "at": ["10mm", "2mm"]})).unwrap();
+        assert!(s.dirty, "edited");
+        s.dirty = false;
+        s.run(open[1].0, open[1].1.clone()).unwrap();
+        assert!(s.dirty, "a new copy");
     }
 
     #[test]

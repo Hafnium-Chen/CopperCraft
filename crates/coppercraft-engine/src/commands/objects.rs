@@ -435,7 +435,8 @@ cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-p
         let project = coppercraft_model::panel::flatten_project(&s.project, a.board).map_err(Error::Refused)?;
         let b = project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
         let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), absolute: a.absolute, ..Default::default() };
-        let mut warnings = vec![];
+        // The table can be looked at; its files (export.pick_and_place, reports.export_csv) wait.
+        let mut warnings: Vec<String> = super::needs::ready(s).err().map(|e| e.to_string()).into_iter().collect();
         let (columns, rows) = coppercraft_outjob::pnp_table(&project, b, variant.as_deref(), &set, &mut warnings);
         Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant}))
     });

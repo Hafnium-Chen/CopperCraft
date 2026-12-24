@@ -9,12 +9,13 @@ mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
 mod fp_wizard;
+pub(super) use fp_wizard::{Wizard, draw_land};
 mod impedance;
 mod libfilter;
 mod library;
 mod navigator;
 mod netprops;
-pub(super) use library::{PartDrag, footprint_preview};
+pub(super) use library::{PartDrag, footprint_preview, symbol_preview};
 mod objects;
 mod params;
 pub(in crate::shell) mod part_text;
@@ -132,6 +133,13 @@ pub struct State {
     find: String,
     found: Option<((u64, String), Vec<project_find::Hit>)>,
     sheet_tree: Option<(u64, Vec<(usize, usize)>)>,
+    /// The question about a footprint that is being asked.
+    pub(in crate::shell) fp_ask: Option<super::footprint_tools::Ask>,
+    /// Open footprints (by id) that were opened from a part, and which.
+    pub(in crate::shell) fp_from: HashMap<String, String>,
+    /// The question before a save that changes several parts, and what it was answered for since it was opened.
+    pub(in crate::shell) fp_save: Option<super::footprint_tools::save::Question>,
+    pub(in crate::shell) fp_asked: std::collections::HashSet<String>,
     /// File names, keyed by the save path and each document's id and name.
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
@@ -231,6 +239,10 @@ impl State {
         (self.nav_cache, self.net_cache, self.bom_table, self.drc) = (None, None, None, None);
         (self.found, self.sheet_tree) = (None, None);
         self.find.clear();
+        (self.libs, self.fp_ask) = Default::default();
+        self.fp_from.clear();
+        self.fp_save = None;
+        self.fp_asked.clear();
     }
 
     /// Drop the Projects panel's folds and marks: another project is open.

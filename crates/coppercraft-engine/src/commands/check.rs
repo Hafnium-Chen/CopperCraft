@@ -359,14 +359,14 @@ fn no_footprints(s: &Session) -> Vec<ErcViolation> {
     let sheets = coppercraft_connect::compiled(&s.project);
     sheets.sheets.iter().enumerate().flat_map(|(si, sheet)| sheet.items.iter().map(move |i| (si, i))).filter_map(|(si, item)| {
         let sch::Kind::Component(c) = &item.kind else { return None };
-        if c.symbol.pins.is_empty() || !super::choosefp::no_footprint(s, c) {
+        if c.symbol.pins.is_empty() || !c.attrs.kind.on_board() || !super::choosefp::no_footprint(s, c) {
             return None;
         }
         // The units of one part share a footprint; unnumbered parts cannot be told apart by name.
         if !c.designator.ends_with('?') && !said.insert(c.designator.clone()) {
             return None;
         }
-        Some(ErcViolation { kind: KIND, severity, message: format!("{} has no footprint, so Update PCB leaves it off the board", c.designator), fix: format!("{}; or, if it is not meant for the board, sch.erc.set_level {{\"kind\": \"{KIND}\", \"level\": \"No Report\"}}", super::choosefp::choose_footprint(s, c)), at: Some(c.placement.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }] })
+        Some(ErcViolation { kind: KIND, severity, message: format!("{} has no footprint, so Update PCB leaves it off the board", c.designator), fix: format!("{}; or, if it does not belong on the board, {}", super::choosefp::choose_footprint(s, c), super::needs::mark(&super::channels::drawn(&s.project, &c.designator))), at: Some(c.placement.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }] })
     }).collect()
 }
 
@@ -694,13 +694,15 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let netlist = coppercraft_connect::netlist(p);
         let mut mismatch = vec![];
         let sch_des: std::collections::BTreeSet<&str> = parts.sch_components().map(|(_, c)| c.designator.as_str()).collect();
+        let lands = super::needs::Lands::new(s);
         for d in &sch_des {
             if !d.ends_with('?') && !b.components.iter().any(|c| sch_name(&c.designator) == *d) {
                 // Updating the board would not add this one: it has to be given a footprint first.
-                let bare = p.sch_components().map(|(_, c)| c).find(|c| c.designator == *d).filter(|c| super::choosefp::no_footprint(s, c));
-                mismatch.push(json!(match bare {
-                    Some(c) => format!("{d} has no footprint, so it is not on the board: {}, then pcb.update_from_schematic", super::choosefp::choose_footprint(s, c)),
-                    None => format!("{d} is in the schematic but not on the board"),
+                let Some(c) = parts.sch_components().map(|(_, c)| c).find(|c| c.designator == *d) else { continue };
+                if !c.attrs.kind.on_board() { continue }
+                mismatch.push(json!(match lands.of(c) {
+                    None => format!("{d} has no footprint, so it is not on the board: {}", super::needs::fix(s, d)),
+                    Some(_) => format!("{d} is in the schematic but not on the board"),
                 }));
             }
         }
@@ -809,7 +811,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
             ds.join(", "), if status == "reference-checked" { "reference-checked only (compared with KiCad's library, not the datasheet)" } else { "unverified" })))).collect();
         checks.push(check("unverified_parts", false, unverified_parts, "read the datasheet, then library.verify {part, by, notes} on a project part (library.create_part makes one from a built-in); parts with no datasheet URL need `datasheet` first"));
         checks.push(check("designators", false, super::designators::crowded(b), "pcb.designators.tidy {} moves each designator to a clear spot beside its part (one placed by hand only when `designators` names it), or pcb.text.move one by hand"));
-        checks.push(check("edge_connectors", false, if panel.is_null() { edge_connectors(b) } else { vec![] }, "pcb.component.place the connector so the front of its body (its courtyard) meets the board outline; rotate it so the mouth faces out"));
+        checks.push(check("edge_connectors", false, if panel.is_null() { edge_connectors(b) } else { vec![] }, "pcb.component.place the connector so its footprint's board edge mark (Mechanical 14), or the front of its body when it has none, is on the board outline; rotate it so the mouth faces out"));
         checks.push(check("unverified_footprints", false, unverified, "compare the land pattern with the manufacturer datasheet"));
         if b.components.is_empty() {
             checks.push(check("empty", false, vec![json!("the board has no components")], "pcb.update_from_schematic {}"));
@@ -1348,6 +1350,22 @@ mod tests {
             b.components[0] = far.into();
             assert_eq!(super::edge_connectors(&b).len(), 1, "{layer:?}");
         }
+    }
+
+    #[test]
+    fn a_usb_c_with_its_edge_mark_on_the_outline_is_at_the_edge() {
+        let mut s = crate::session();
+        for (id, p) in [("pcb.board.add", json!({"name": "T"})), ("pcb.outline.polygon", json!({"board": 0, "points": [[0, 0], ["30mm", 0], ["30mm", "30mm"], [0, "30mm"]]})), ("pcb.place.footprint", json!({"board": 0, "part": "USB-C-16P", "designator": "J1", "at": ["15mm", "3.185mm"]}))] {
+            s.run(id, p).unwrap();
+        }
+        let b = &mut s.project.boards[0];
+        let mut j = (*b.components[0]).clone();
+        let marks: Vec<_> = j.footprint.items.iter().filter_map(|i| match i.kind { coppercraft_model::pcb::Kind::Track { layer: coppercraft_model::pcb::Layer::BOARD_EDGE, a, b, .. } => Some([j.placement.apply(a).y, j.placement.apply(b).y]), _ => None }).collect();
+        assert_eq!(marks, [[0, 0]], "the mark lies on the outline");
+        assert_eq!(super::edge_connectors(b), Vec::<serde_json::Value>::new());
+        j.placement.at.y = coppercraft_model::geom::mm(5.5);
+        b.components[0] = j.into();
+        assert_eq!(super::edge_connectors(b).len(), 1);
     }
 
     #[test]

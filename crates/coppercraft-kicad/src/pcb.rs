@@ -4,6 +4,7 @@ use crate::layers::{FIXED_LAYERS, LayerMap};
 use crate::sexpr::{Node, node};
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
+use crate::models::Written;
 use coppercraft_model::param;
 use coppercraft_model::pcb::{
     Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind,
@@ -172,16 +173,27 @@ fn text_effects(height: Coord, stroke_w: Coord, angle: f64, mirror: bool) -> (f6
     (norm_angle(if turned { angle + 180.0 } else { angle }), e.child(justify))
 }
 
-/// Items with each dimension replaced by the lines and text it draws (KiCad gets them as graphics).
-fn dimensions_drawn<I: std::borrow::Borrow<Item>>(items: &[I]) -> Vec<Item> {
+/// Items with each dimension replaced by the lines and text it draws (KiCad gets them as graphics),
+/// and each piece of multi-layer copper by one on every copper layer, which KiCad has no layer for.
+fn drawn<I: std::borrow::Borrow<Item>>(lm: &LayerMap, items: &[I]) -> Vec<Item> {
     items
         .iter()
         .map(|it| it.borrow())
         .flat_map(|it| match &it.kind {
             Kind::Dimension(d) => d.shapes().into_iter().map(|kind| Item { id: it.id, origin: None, net: None, kind }).collect(),
+            Kind::Track { layer: Layer::MultiLayer, .. } | Kind::Arc { layer: Layer::MultiLayer, .. } | Kind::Fill { layer: Layer::MultiLayer, .. } | Kind::Region { layer: Layer::MultiLayer, kind: RegionKind::Copper | RegionKind::Teardrop, .. } => lm.copper.iter().map(|c| on_layer(it, c.0)).collect(),
             _ => vec![it.clone()],
         })
         .collect()
+}
+
+/// `it`, drawn copper, on `to` instead.
+fn on_layer(it: &Item, to: Layer) -> Item {
+    let mut it = it.clone();
+    if let Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } = &mut it.kind {
+        *layer = to;
+    }
+    it
 }
 
 /// KiCad's setting for a via or through-hole pad with unused pad shapes removed (empty when
@@ -211,7 +223,7 @@ pub fn footprint_items(
 ) -> (Vec<Node>, bool) {
     let mut out = vec![];
     let mut has_hole = false;
-    let items = dimensions_drawn(items);
+    let items = drawn(lm, items);
     for (i, it) in items.iter().enumerate() {
         let s = format!("{seed}/{i}");
         let fl = frame.flip;
@@ -315,7 +327,7 @@ fn field(name: &str, value: &str, layer: &str, hide: bool, seed: &str, mirror: b
 }
 
 /// A `.kicad_mod` file's content for a unique footprint.
-pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str) -> Node {
+pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Written) -> Node {
     let frame = Frame::library();
     let (items, has_hole) = footprint_items(lm, &frame, None, &fp.items, &format!("fp/{name}"), &|_| vec![]);
     node("footprint")
@@ -329,7 +341,7 @@ pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str) -> Node {
         .child(field("Value", name, "F.Fab", false, &format!("fp/{name}/val"), false))
         .child(node("attr").atom(if has_hole { "through_hole" } else { "smd" }))
         .children(items)
-        .child_opt(crate::models::model_node(&fp.name))
+        .children(models.nodes(fp))
         .child(node("embedded_fonts").atom("no"))
 }
 
@@ -342,6 +354,7 @@ fn component_node(
     path: Option<&str>,
     seed: &str,
     b: &Board,
+    models: &Written,
 ) -> Node {
     let frame = Frame::placed(c.placement.xf());
     let (items, has_hole) = footprint_items(lm, &frame, Some(nets), &c.footprint.items, seed, &|p| removed_pads(lm, b, c.id, Some(p)));
@@ -369,7 +382,7 @@ fn component_node(
     }
     n.child(node("attr").atom(if has_hole { "through_hole" } else { "smd" }))
         .children(items)
-        .child_opt(crate::models::model_node(&c.footprint.name))
+        .children(models.nodes(&c.footprint))
         .child(node("embedded_fonts").atom("no"))
 }
 
@@ -397,7 +410,7 @@ pub fn unwritten(b: &Board) -> Vec<String> {
             }
         }
     }
-    for (i, it) in dimensions_drawn(&b.items).iter().enumerate() {
+    for (i, it) in drawn(&LayerMap::new(b), &b.items).iter().enumerate() {
         if matches!(&it.kind, Kind::Pad(p) if two_shapes(p)) {
             note(0, &format!("H{}", i + 1));
         }
@@ -583,6 +596,7 @@ pub struct FpNames<'a> {
     /// The same by designator: a part of a repeated sheet is R1.2 on the board and in its sheet's
     /// second instance.
     pub refs: &'a HashMap<String, String>,
+    pub models: &'a Written,
 }
 
 pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
@@ -628,13 +642,13 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);
         let name = (fpn.lib_name)(c);
-        n = n.child(component_node(&lm, &nets, c, &name, fpn.nick, path, &format!("pcb/{bi}/c/{ci}"), b));
+        n = n.child(component_node(&lm, &nets, c, &name, fpn.nick, path, &format!("pcb/{bi}/c/{ci}"), b, fpn.models));
     }
     n = n.children(edge_nodes(&b.outline, &format!("pcb/{bi}/edge")));
     for (k, cut) in b.cutouts.iter().enumerate() {
         n = n.children(edge_nodes(cut, &format!("pcb/{bi}/cut/{k}")));
     }
-    for (i, it) in dimensions_drawn(&b.items).iter().enumerate() {
+    for (i, it) in drawn(&lm, &b.items).iter().enumerate() {
         let s = format!("pcb/{bi}/i/{i}");
         let net = nets.id(it.net).map(|(id, _)| id).unwrap_or(0);
         match &it.kind {

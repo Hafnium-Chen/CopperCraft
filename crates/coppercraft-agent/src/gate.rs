@@ -71,7 +71,7 @@ const READS: &[&str] = &[
 /// Commands that write or read files, use the network, or swap the project, whatever their
 /// `edits` flag says. `edit.undo` and `edit.redo` are here for steps the agent did not make.
 const OUTSIDE: &[&str] = &[
-    "edit.redo", "edit.undo", "export.*", "footprint.delete", "footprint.save", "library.add", "library.commit", "library.create_part", "library.export.altium", "library.generate.standard", "library.import.*", "library.remove", "library.unverify", "library.update",
+    "edit.redo", "edit.undo", "export.*", "footprint.delete", "footprint.save", "library.add", "library.commit", "library.contribute", "library.contribute.check", "library.create_part", "library.export.altium", "library.generate.standard", "library.import.*", "library.remove", "library.unverify", "library.update",
     "library.update_from", "outjob.*", "part.create", "part.save", "part.search.supplier", "part.supplier.*", "pcb.drc.report",
     "preferences.*", "project.add_existing_to_project", "project.add_template", "project.import_altium", "project.logo", "project.new", "project.open", "project.recover", "project.save",
     "project.save_as", "project.save_copy", "reports.export_csv", "reports.export_xlsx", "reports.fab_files", "reports.test_point_report", "rules.export", "rules.import", "rules.replace",
@@ -179,6 +179,15 @@ mod tests {
         assert_eq!(reach("part.open", true, &json!({"part": "X", "path": "/tmp/x.cclib"})), Reach::Outside);
         assert_eq!(reach("part.footprint.use", true, &json!({"from": "RES-0805"})), Reach::Design);
         assert_eq!(reach("part.footprint.use", true, &json!({"from": "/x/a.kicad_mod"})), Reach::Outside);
+    }
+
+    #[test]
+    fn a_shared_library_is_never_contacted_unasked() {
+        let params = json!({"parts": ["X"], "library": "team"});
+        for s in [Setting::Ask, Setting::Allow] {
+            assert_eq!(verdict(reach("library.contribute", false, &params), s), Verdict::Ask);
+            assert_eq!(verdict(reach("library.contribute.check", false, &params), s), Verdict::Ask);
+        }
     }
 
     #[test]

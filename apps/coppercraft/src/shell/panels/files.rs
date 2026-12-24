@@ -214,7 +214,7 @@ impl Shell {
                 ui.add_space(6.0);
                 heading(ui, "Changed files", Some(g.changes.len()));
                 if g.unsaved {
-                    ui.weak("The design has edits not yet saved (Commit saves them)");
+                    ui.weak("The design or an open part has edits not yet saved (Commit saves them)");
                 }
                 if g.changes.is_empty() {
                     ui.weak("Nothing changed since the last revision");

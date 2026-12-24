@@ -70,6 +70,15 @@ pub(super) fn footprint_extent(f: &pcb::Footprint) -> GRect {
     r.inflate(500_000)
 }
 
+/// A symbol on paper, filling `size`.
+pub(in crate::shell) fn symbol_preview(ui: &mut Ui, symbol: &sch::Symbol, size: egui::Vec2) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, Color32::from_rgb(0xff, 0xfc, 0xf0));
+    view::symbol_ghost(&p, &fit(rect, symbol_extent(symbol)), symbol, &Placement::default(), false);
+    r
+}
+
 /// A footprint drawn to fit a box of `size`, on the board colour, as the Components panel and
 /// the Footprint Manager show one.
 pub(in crate::shell) fn footprint_preview(ui: &mut Ui, fp: &pcb::Footprint, size: egui::Vec2) -> egui::Response {
@@ -374,11 +383,7 @@ impl Shell {
                 ui.vertical(|ui| {
                     ui.weak(if symbol { "Symbol" } else { "Footprint" });
                     let r = if symbol {
-                        let (rect, r) = ui.allocate_exact_size(size, Sense::click());
-                        let p = ui.painter_at(rect);
-                        p.rect_filled(rect, 4.0, Color32::from_rgb(0xff, 0xfc, 0xf0));
-                        view::symbol_ghost(&p, &fit(rect, symbol_extent(&part.symbol)), &part.symbol, &Placement::default(), false);
-                        r
+                        symbol_preview(ui, &part.symbol, size)
                     } else {
                         footprint_preview(ui, &part.footprint, size)
                     };

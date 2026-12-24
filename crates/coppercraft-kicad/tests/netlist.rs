@@ -391,6 +391,29 @@ fn kicad_reads_shared_pins_and_leaves_masked_parts_out() {
 }
 
 #[test]
+fn a_part_marked_as_not_on_the_board_is_left_off_in_kicad_too() {
+    use coppercraft_model::sch::PartType;
+    let mut a = Draw::new(1, "A");
+    a.r("R1", 100.0, 100.0).r("R2", 100.0, 80.0).r("R3", 100.0, 60.0);
+    let mut p = project(vec![a]);
+    for item in p.sheets.iter_mut().flat_map(|s| &mut s.items) {
+        if let Kind::Component(c) = &mut item.kind {
+            c.attrs.kind = match c.designator.as_str() { "R2" => PartType::Graphical, "R3" => PartType::Mechanical, _ => PartType::Standard };
+        }
+    }
+    let dir = temp_dir("marked");
+    coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let mut marks: Vec<(String, String)> = symbols(&dir, "demo.kicad_sch").into_iter().map(|s| (s.2[0].clone(), s.1)).collect();
+    let text = std::fs::read_to_string(dir.join("demo.kicad_sch")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    marks.sort();
+    assert_eq!(marks, [("R1", "yes"), ("R2", "no"), ("R3", "no")].map(|(r, on)| (r.to_string(), on.to_string())));
+    // A logo is not bought; a mechanical part is.
+    assert_eq!(text.matches("(in_bom no)").count(), text.matches("(in_bom ").count() - text.matches("(in_bom yes)").count());
+    assert!(text.contains("(in_bom no)"));
+}
+
+#[test]
 fn a_part_not_fitted_in_only_some_channels_is_warned_about() {
     let variant = |off: &[&str]| {
         let mut p = repeated();
