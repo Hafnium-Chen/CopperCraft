@@ -1,10 +1,11 @@
 //! Where the letters of sheet text really are on screen: the box they are clicked and marked by.
 
 use super::{SheetCache, Xf};
-use coppercraft_model::geom::{Coord, Point, Rect};
+use coppercraft_model::geom::{Coord, Point, Rect, pt};
 use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::sch::{self, LabelPlace};
+use coppercraft_model::sch_look::{self, PowerLook};
 use egui::{Align, Align2, Color32, Stroke};
 
 /// The letter widths of egui's default font (Ubuntu Light), which the canvas draws the default
@@ -46,6 +47,28 @@ pub(super) fn net_label_box(l: &sch::Label) -> Rect {
     r
 }
 
+/// Where the net name of a power port drawn as `look` stands.
+pub(super) fn power_name(pp: &sch::PowerPort, look: &PowerLook) -> LabelPlace {
+    let h = pp.font.height();
+    // In the stroke font the look places the baseline itself, so take back the descent.
+    let on_line = pp.font.face.is_stroke() && look.anchor.1 < 0.25;
+    let at = look.label - pt(0, if on_line { coppercraft_gerber::ttf::descent(&pp.font.face, h) } else { 0 });
+    LabelPlace { text: pp.net.clone(), at, anchor: look.anchor, size: h, angle: 0.0, flipped: false }
+}
+
+/// The box of a power port as drawn: its lines, ring and net name.
+pub(super) fn power_port_box(pp: &sch::PowerPort) -> Rect {
+    let look = sch_look::power_port(pp);
+    let mut r: Rect = look.lines.iter().flatten().copied().collect();
+    if let Some((c, radius)) = look.ring {
+        r = r.union(Rect::new(c, c).inflate(radius));
+    }
+    if pp.show_net && !pp.net.is_empty() {
+        r = r.union(label_box(&pp.font.face, &LabelPlace { text: sch::parse_overbar(&pp.net).0, ..power_name(pp, &look) }));
+    }
+    r
+}
+
 /// The mark of a selected or pointed-at text: a box round its letters with a light fill, as strong as `color`.
 pub fn text_mark(p: &egui::Painter, xf: &Xf, r: Rect, color: Color32) {
     let r = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
@@ -70,7 +93,7 @@ pub fn hovered_label(cache: &SheetCache, sheet: &sch::Sheet, q: Point, tol: Coor
 mod tests {
     use super::*;
     use crate::view::{align, text_in};
-    use coppercraft_model::{geom::pt, sch::Justify};
+    use coppercraft_model::sch::Justify;
     use egui::{Pos2, Shape};
 
     /// The letters of the text shapes in `shapes`, as drawn: the box round their ink, turned with them.
