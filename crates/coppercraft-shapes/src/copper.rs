@@ -79,7 +79,7 @@ impl Copper {
     /// buried via.
     pub fn blind(&self, v: &Via, place: Place) -> Option<(u8, u8)> {
         let (a, b) = self.via(v, place)?;
-        (a != 0 || b + 1 != self.count()).then_some((a as u8, b as u8))
+        (!copper::through(&self.0, v)).then_some((a as u8, b as u8))
     }
 
     /// A pad on every copper position, in the footprint's own layer order.

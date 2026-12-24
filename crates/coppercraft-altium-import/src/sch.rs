@@ -278,8 +278,10 @@ fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
 
 /// Bumped when the importer starts keeping something write-back would otherwise remove or move
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
-/// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]).
-pub(crate) const IMPORT_REV: u32 = 2;
+/// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]; 3: see [`NAMES_REV`]).
+pub(crate) const IMPORT_REV: u32 = NAMES_REV;
+/// The [`IMPORT_REV`] from which a second document of the same name keeps its folder in `file`.
+pub(crate) const NAMES_REV: u32 = 3;
 /// The [`IMPORT_REV`] from which a net label's justification, a port's fill and name colour, a
 /// text frame's underline, and whether a note is collapsed are read, and a note's box colours are
 /// in its frame style. An older sheet still writes back: see `writeback::older`.
@@ -341,7 +343,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let head = objs.iter().find(|r| r.kind() == Some(T::Sheet));
     let fonts = fonts(head);
     let size = sheet_size(head);
-    let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
+    let name = crate::base_name(file).trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
     let system_font = fonts.nth(0);
     let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false, imported: IMPORT_REV, guides: vec![], device_items: Default::default() };
     let mut skipped = 0;

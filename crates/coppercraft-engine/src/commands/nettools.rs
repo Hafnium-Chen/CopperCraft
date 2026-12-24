@@ -146,7 +146,7 @@ fn length_rows(b: &pcb::Board, only: &[String]) -> Vec<Value> {
     out.into_iter().map(|(_, v)| v).collect()
 }
 
-cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A table of routed length per net, longest first: the total in mm, how much of it runs on each layer, and its tracks, arcs and vias. Only nets with routing are listed; give `nets` to list some of them. The length counts tracks and arcs, not via barrels or pad-to-pad gaps.", edits: false, effect: Reads,
+cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A table of routed length per net, longest first: the total in mm, how much of it runs on each layer, and its tracks, arcs and vias. Only nets with routing are listed; give `nets` to list some of them. The length adds up every track and arc. Length and Matched Lengths rules measure something else: the shortest way along the copper from pad to pad, via heights included, so loops and loose ends count here but not there.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -174,7 +174,7 @@ cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengt
         let mut lens: Vec<(String, Coord)> = vec![];
         for n in &names {
             let id = b.net(n).ok_or_else(|| Error::Refused(format!("no net {n} on the board (net names are case sensitive)")))?;
-            let l = coppercraft_route::net_length(b, id);
+            let l = coppercraft_drc::net_length(b, id);
             if l == 0 {
                 return Err(Error::Refused(format!("{n} has no routing: route every net first, then equalize")));
             }
