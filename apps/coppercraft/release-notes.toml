@@ -3,6 +3,31 @@
 # (dated version) shows the newest entry. Describe only what is in the app.
 
 [[release]]
+version = "0.1.3"
+date = "2026-12-25"
+title = "Correct fabrication files for Altium boards"
+
+[[release.item]]
+title = "Import Altium boards again before you order them"
+about = "Boards imported with 0.1.2 or earlier keep the old solder mask. Import the Altium project again to get the fixes below in your fabrication files."
+
+[[release.item]]
+title = "Solder mask as in the Altium file"
+about = "Vias and pads are covered or open as the Altium file says, where all vias used to be covered. Copper that Altium leaves bare, such as heat areas and shield rings, is now open in the mask."
+
+[[release.item]]
+title = "Mask and paste sizes match Altium"
+about = "A pad keeps the opening size stored in the Altium file when the rule for it is switched off."
+
+[[release.item]]
+title = "No more missing solder paste"
+about = "Pads drawn on the paste, mask, silkscreen or mechanical layers are now in the Gerber files, so chips with a divided heat pad get their paste."
+
+[[release.item]]
+title = "Pick and place gives the centre of each part"
+about = "X and Y are the middle of the part's pads, as in Altium. The files for JLCPCB have not changed."
+
+[[release]]
 version = "0.1.2"
 date = "2026-12-24"
 title = "More fixes from the testers"
