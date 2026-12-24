@@ -326,6 +326,27 @@ mod tests {
         assert_eq!(with(vec![track(0, (0.0, 0.0), (10.0, 0.0)), track(0, (5.0, 0.0), (5.0, 3.0)), pad(5.0, 3.0, TOP)]), 13.0);
     }
 
+    /// A rectangular pad, `w` by `h`, turned by `angle`.
+    fn bar(x: f64, y: f64, w: f64, h: f64, angle: f64) -> pcb::Kind {
+        let pcb::Kind::Pad(p) = pad(x, y, TOP) else { unreachable!() };
+        pcb::Kind::Pad(Pad { shape: PadShape::Rect, size: pt(mm(w), mm(h)), angle, ..p })
+    }
+
+    #[test]
+    fn a_pad_takes_in_only_what_ends_on_its_copper() {
+        // A track that comes back past a long pad, 2 mm to its side.
+        let back = || vec![pad(10.0, 2.8, TOP), track(0, (0.0, 0.0), (5.0, 0.0)), track(0, (5.0, 0.0), (5.0, 2.0)), track(0, (5.0, 2.0), (0.0, 2.0)), track(0, (0.0, 2.0), (0.0, 2.8)), track(0, (0.0, 2.8), (10.0, 2.8))];
+        for long in [bar(0.0, 0.0, 6.0, 0.5, 0.0), bar(0.0, 0.0, 0.5, 6.0, 90.0)] {
+            assert_eq!(length(back().into_iter().chain([long]).collect()), 22.8);
+        }
+        // The same pad across the way back takes it in.
+        assert_eq!(length(back().into_iter().chain([bar(0.0, 0.0, 6.0, 0.5, 90.0)]).collect()), 12.8);
+        // Copper that overlaps the pad without ending on it still joins: past its end, or across it.
+        let to = |a, b| length(vec![bar(0.0, 0.0, 0.5, 6.0, 0.0), pad(10.0, 0.0, TOP), track(0, a, b), track(0, b, (10.0, 0.0))]);
+        assert_eq!(to((0.3, 0.0), (5.0, 0.0)), 10.0);
+        assert_eq!(length(vec![bar(0.0, 0.0, 0.5, 6.0, 0.0), pad(10.0, 2.0, TOP), track(0, (-3.0, 2.0), (10.0, 2.0))]), 12.0);
+    }
+
     #[test]
     fn corners_are_not_cut_and_arcs_count_their_whole_length() {
         let wide = |a: (f64, f64), b: (f64, f64)| match track(0, a, b) {

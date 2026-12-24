@@ -425,4 +425,34 @@ mod tests {
         assert!(boxes(None, None).is_empty());
         assert!(boxes(Some("50mil"), Some((SMALL, 0.0, 1.0))).is_empty());
     }
+
+    /// Reads the model file `box.step` as a 1 mm cube, and no other.
+    struct OneBox;
+
+    impl Models for OneBox {
+        fn mesh(&self, m: &bodies::ModelRef) -> Option<std::sync::Arc<Mesh>> {
+            let mut b = Builder::default();
+            b.cuboid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 1.0));
+            (*m == bodies::ModelRef::Path("box.step".into())).then(|| b.mesh.into())
+        }
+    }
+
+    #[test]
+    fn a_part_holds_its_body_only_when_every_one_of_them_has_a_shape() {
+        let kind = |files: &[&str]| {
+            let mut c = part(0.0, None, vec![]);
+            c.footprint.bodies = files.iter().map(|f| pcb::Body { file: (*f).into(), height: 1_000_000, ..pcb::Body::for_model(SMALL.iter().map(|p| pt((p.0 * 9e6) as i64, (p.1 * 9e6) as i64)).collect(), None) }).collect();
+            let b = pcb::Board { components: vec![c.into()], ..Default::default() };
+            let kinds: Vec<_> = slabs(&b, &OneBox).into_iter().map(|s| s.kind).collect();
+            assert!(!kinds.is_empty() && kinds.iter().all(|k| *k == kinds[0]), "{kinds:?}");
+            kinds[0]
+        };
+        assert_eq!(kind(&["box.step"]), SlabKind::Body);
+        assert_eq!(kind(&["box.step", "box.step"]), SlabKind::Body);
+        // Extruded shapes alone.
+        assert_eq!(kind(&["", ""]), SlabKind::Body);
+        // One is missing, or is an extruded shape that is not drawn beside a model.
+        assert_eq!(kind(&["box.step", "missing.step"]), SlabKind::MadeUp);
+        assert_eq!(kind(&["box.step", ""]), SlabKind::MadeUp);
+    }
 }

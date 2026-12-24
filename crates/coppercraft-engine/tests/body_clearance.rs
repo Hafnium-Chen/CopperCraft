@@ -2,6 +2,10 @@
 //! the board edge. The example boards stay clean; parts pushed together or over the edge do not.
 
 use coppercraft_engine::Session;
+use coppercraft_model::Param;
+use coppercraft_model::geom::{BoardPlacement, mm, pt};
+use coppercraft_model::pcb::{self, Component, Item, Layer};
+use coppercraft_model::rules::{Rule, RuleKind};
 use serde_json::{Value, json};
 
 fn built(script: &str) -> Session {
@@ -54,4 +58,87 @@ fn bodies_that_clash_are_reported_once() {
     let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
     let pairs = drc["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "component_clearance").count();
     assert_eq!(pairs, 1, "{drc:#}");
+}
+
+/// A part at `x` mm with 1 mm round pads at `pads` (mm from its middle), through holes or not.
+fn part(s: &mut Session, designator: &str, x: f64, pads: &[(f64, f64)], drilled: bool) -> Component {
+    let items = pads.iter().map(|p| {
+        let hole = drilled.then_some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
+        let layer = if drilled { Layer::MultiLayer } else { Layer::Copper(0) };
+        let pad = pcb::Pad { name: "1".into(), at: pt(mm(p.0), mm(p.1)), angle: 0.0, layer, shape: pcb::PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole, net: None };
+        Item { id: s.project.new_id(), origin: None, net: None, kind: pcb::Kind::Pad(pad) }
+    }).collect();
+    let placement = BoardPlacement { at: pt(mm(x), mm(25.0)), rotation: 0.0, mirror: false };
+    let footprint = pcb::Footprint { name: "X".into(), items, ..Default::default() };
+    Component { part: String::new(), id: s.project.new_id(), origin: None, designator: designator.into(), placement, footprint, params: vec![], unique_id: String::new(), locked: false }
+}
+
+fn height(mut c: Component, h: &str) -> Component {
+    c.params.push(Param { name: pcb::COMPONENT_HEIGHT.into(), value: h.into() });
+    c
+}
+
+/// With a 1 mm tall square body, 1 mm wide, `x` mm from its middle.
+fn body(mut c: Component, x: f64) -> Component {
+    let outline = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|p| pt(mm(x + p.0), mm(p.1))).to_vec();
+    c.footprint.bodies.push(pcb::Body { height: mm(1.0), ..pcb::Body::for_model(outline, None) });
+    c
+}
+
+/// What pcb.drc says of these parts under a rule that tests 3D bodies, or one that does not.
+fn said(mut s: Session, parts: Vec<Component>, by_body: bool) -> Vec<(String, String, String)> {
+    let mut rule = Rule::new(RuleKind::ComponentClearance, "Bodies", 1);
+    rule.set("GAP", "0.01mm");
+    rule.set("VERTICALGAP", "10mil");
+    rule.set("COLLISIONCHECKMODE", if by_body { "3" } else { "0" });
+    let b = &mut s.project.boards[0];
+    b.rules = vec![rule];
+    b.components = parts.into_iter().map(Into::into).collect();
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+    drc["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "component_clearance" || v["kind"] == "unchecked_part").map(|v| (text(v, "kind"), text(v, "severity"), text(v, "message"))).collect()
+}
+
+fn board() -> Session {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    s
+}
+
+#[test]
+fn the_leads_of_a_part_with_only_a_height_are_still_checked_under_the_board() {
+    for h in ["0mil", "100mil"] {
+        for (x, clash) in [(27.0, true), (25.0, false)] {
+            let mut s = board();
+            let u1 = height(part(&mut s, "U1", 25.0, &[(-2.0, 0.0), (2.0, 0.0)], true), h);
+            let mut u2 = body(part(&mut s, "U2", x, &[], false), 0.0);
+            u2.placement.mirror = true;
+            let found: Vec<_> = said(s, vec![u1, u2], true).into_iter().filter(|v| v.0 == "component_clearance").collect();
+            assert_eq!(found.len(), usize::from(clash), "{h} at {x}: {found:?}");
+            assert!(found.iter().all(|v| v.2.contains("U1") && v.2.contains("U2")), "{found:?}");
+        }
+    }
+}
+
+#[test]
+fn parts_that_cannot_be_judged_by_their_bodies_get_one_warning() {
+    let run = |by_body| {
+        let mut s = board();
+        let pad = [(0.0, 0.0)];
+        // Two flat parts and one whose body is 20 mm away from it, all on a part with a body.
+        let parts = vec![
+            height(part(&mut s, "FID1", 25.0, &pad, false), "0mil"),
+            height(part(&mut s, "FID2", 25.2, &pad, false), "0mil"),
+            body(part(&mut s, "J1", 25.4, &pad, false), 20.0),
+            body(part(&mut s, "U1", 25.0, &pad, false), 0.0),
+        ];
+        said(s, parts, by_body)
+    };
+    let found = run(true);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].0.as_str(), found[0].1.as_str()), ("unchecked_part", "warning"));
+    assert!(["not checked for 3 parts", "FID1", "FID2", "J1"].iter().all(|w| found[0].2.contains(w)) && !found[0].2.contains("U1"), "{found:?}");
+    // Courtyards judge every part of another rule.
+    let found = run(false);
+    assert!(found.len() == 6 && found.iter().all(|v| v.0 == "component_clearance"), "{found:?}");
 }

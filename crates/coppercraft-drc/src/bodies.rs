@@ -242,4 +242,31 @@ mod tests {
         assert_eq!(left([Body, Body], false, false), ["courtyards"]);
         assert_eq!(left([Body, MadeUp], true, false), ["courtyards"]);
     }
+
+    #[test]
+    fn parts_that_share_a_designator_do_not_hide_each_other() {
+        let mut b = board(3);
+        b.components[1].designator = "U1".into();
+        b.components[2].designator = "U2".into();
+        let mut rule = Rule::new(RuleKind::ComponentClearance, "Bodies", 1);
+        rule.set("GAP", "0.01mm");
+        rule.set("COLLISIONCHECKMODE", "3");
+        b.rules.push(rule);
+        let shape = |component, x: f64, kind| BodyShape { component, hull: square(mm(x), mm(10.0), mm(2.0)), z: (mm(1.6), mm(2.0)), kind };
+        let part = |d: &str| ItemRef::Part { designator: d.into(), id: Id(0) };
+        let courtyards = || vec![Violation { kind: Kind::ComponentClearance, message: "courtyards".into(), at: pt(0, 0), items: vec![part("U1"), part("U2")] }];
+        // One U1 holds a body, the one whose courtyard meets U2's does not.
+        let mut found = courtyards();
+        body_clearance(&b, &[shape(0, 30.0, BodyKind::Body), shape(1, 10.0, BodyKind::MadeUp), shape(2, 10.0, BodyKind::Body)], &|_, _, _, _| None, &mut found);
+        assert!(found.iter().any(|v| v.message == "courtyards"), "{found:?}");
+        // The courtyard report is of one U1, the bodies that meet are of the other.
+        b.rules[0].set("COLLISIONCHECKMODE", "0");
+        let mut found = courtyards();
+        body_clearance(&b, &[shape(0, 10.0, BodyKind::Body), shape(2, 10.0, BodyKind::Body)], &|_, _, _, _| Some(0.0), &mut found);
+        assert_eq!(found.len(), 2, "{found:?}");
+        // One U1 is off the board, and the body of the other hangs over its edge.
+        let mut found = vec![Violation { kind: Kind::ComponentOffBoard, message: "off".into(), at: pt(0, 0), items: vec![part("U1")] }];
+        body_clearance(&b, &[shape(1, 49.0, BodyKind::Body)], &|_, _, _, _| None, &mut found);
+        assert_eq!(found.len(), 2, "{found:?}");
+    }
 }

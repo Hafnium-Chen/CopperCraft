@@ -441,6 +441,11 @@ fn a_bare_hole_is_still_on_its_pads_net() {
     let clearance = |b: &Board| run(b).iter().filter(|v| v.kind == Kind::Clearance).count();
     b.items = vec![hole.clone().into(), near(0).into()];
     assert_eq!(clearance(&b), 0, "{:?}", run(&b));
-    b.items = vec![hole.into(), near(1).into()];
+    b.items = vec![hole.clone().into(), near(1).into()];
     assert_eq!(clearance(&b), 1, "{:?}", run(&b));
+    // The drill cuts copper that goes into the hole, whatever its net.
+    for (y, cut) in [(0.0, 1), (0.55, 1), (0.6, 0)] {
+        b.items = vec![hole.clone().into(), track(2, n(0), (-2.0, y), (2.0, y), 0.2).into()];
+        assert_eq!(clearance(&b), cut, "{y}: {:?}", run(&b));
+    }
 }
