@@ -443,6 +443,7 @@ impl Shell {
                 self.pn.pe.pin_table = Some(if sym.pins.is_empty() { String::new() } else { coppercraft_parts::pintable::table_of(&sym) });
             }
             "part.pin_editor" => self.pn.pe.pin_editor = true,
+            "part.check" => self.pn.pe.check = Some(Default::default()),
             // Add in the Component Pin Editor: a passive pin on the shown unit, on the left
             // below its lowest left pin (or at the left of an empty symbol).
             "part.pin_editor.add" => {
