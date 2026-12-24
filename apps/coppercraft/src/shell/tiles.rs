@@ -246,7 +246,7 @@ impl Shell {
                     sync_layers(layers, layer, view::board_layers(board, &cache.used_layers()), board.stack.copper_count());
                 }
                 let looks = panels::layer_looks(layers, *layer, show);
-                view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.net_hl.filter(|h| h.0 == index).map(|h| h.1));
+                view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(index, self.net_hl.filter(|h| h.0 == index).map(|h| h.1)));
                 if show.rats {
                     viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board));
                 }

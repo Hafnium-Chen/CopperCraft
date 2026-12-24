@@ -109,7 +109,8 @@ A project imported by an older version keeps the pin's own name: import it again
    `Inside Board Components`, `Outside Board Components`) cannot be made or renamed to; the last four come in from
    an Altium file as it left them and are not updated when a part moves.
    To check a query before a rule uses it, `pcb.select.query {"board": 0, "query": "InNetClass('Power') and IsVia"}`
-   selects what it matches (the PCB Filter panel) and lists matching component pads as `pads`.
+   selects what it matches (the PCB Filter panel) and lists matching component pads as `pads`. `"select": false`
+   leaves the selection alone and returns every match in `items`; `"add": true` adds to the selection.
 7. **Update PCB.** `pcb.update_from_schematic {}` brings every component and net onto the board.
    New parts wait beside the board with their origins on a 0.5 mm grid (`"grid": "0.25mm"` for another).
    To see the change order first, add `"preview": true`: nothing is changed, and `changes` lists every change

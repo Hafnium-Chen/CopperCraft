@@ -223,6 +223,11 @@ impl<K: PartialEq, T> Kept<K, T> {
         let old = self.0.take().filter(|(k, _)| *k == key);
         &self.0.insert(old.unwrap_or_else(|| (key, make()))).1
     }
+
+    #[cfg(test)]
+    pub fn get_kept(&self) -> Option<&T> {
+        self.0.as_ref().map(|k| &k.1)
+    }
 }
 
 const HEADER: f32 = 44.0;

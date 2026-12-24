@@ -781,7 +781,7 @@ impl Shell {
             "app.exit" => self.guard(recovery::After::Window),
             // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
             "edit.clear_filter" => {
-                self.pn.sch_mask = None;
+                self.pn.unmask();
                 self.set_net_hl(None);
                 let _ = self.session.run("edit.select", serde_json::json!({"items": []}));
             }
@@ -1015,8 +1015,8 @@ impl Shell {
                     view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                     sch_snap::draw_guides(&p, &xf, rect, sheet);
-                    if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
-                        view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
+                    if let Some((ids, veil)) = self.pn.sch_masked(doc.index) {
+                        view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids, veil);
                     }
                     view::sheet_glow(&p, &xf, &self.sheet_cache, sheet, &nav_lit, Color32::from_rgba_unmultiplied(0xFF, 0x9A, 0x00, 110), 3.0);
                 }
@@ -1038,7 +1038,7 @@ impl Shell {
                         sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
                     }
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
-                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, net_pick::hover_net(doc.index, board).or(self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)));
+                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, self.pn.lit(doc.index, net_pick::hover_net(doc.index, board).or(self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1))));
                     if self.pn.show.rats {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
                     }
@@ -1329,6 +1329,11 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
 }
 
 impl eframe::App for Shell {
+    /// An automated run leaves nothing behind for the next one.
+    fn persist_egui_memory(&self) -> bool {
+        !crate::splash::headless()
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         native_menu::note_cmd_w(&raw.events);
         self.dock_raw_input(raw);
@@ -1485,8 +1490,8 @@ mod sheet_cache_tests {
         };
         let (a, b) = (project("R1", "NETA"), project("C7", "NETB"));
         let mut shell = Shell::new(&egui::Context::default(), None);
-        let mut check = |shell: &mut Shell, des: &str, net: &str, not: &str| {
-            let (rows, nav) = (shell.variant_rows().to_string(), shell.pn_nav(0).unwrap().to_string());
+        let check = |shell: &mut Shell, des: &str, net: &str, not: &str| {
+            let (rows, nav) = (shell.variant_rows().to_string(), format!("{:?}", shell.pn_nav(0).unwrap()));
             assert!(rows.contains(des) && !rows.contains(not), "Variant Management: {rows}");
             assert!(nav.contains(des) && !nav.contains(not), "Navigator: {nav}");
             assert_eq!(shell.pour_rows(0)[0].net.as_deref(), Some(net));
