@@ -253,7 +253,8 @@ pub(super) fn apply(b: &mut pcb::Board, s: &Stackup) -> Result<Plan> {
     if b.stack.copper_count() != s.copper() {
         renumber(b, s.copper())?;
     }
-    b.stack = p.stack.clone();
+    let old = std::mem::replace(&mut b.stack, p.stack.clone());
+    b.stack.keep_altium(&old);
     b.stackup = Some(ChosenStackup { id: s.id.into(), name: s.name.into(), fab: s.fab.unwrap_or("").into(), source: s.source.into(), read: if s.source.is_empty() { String::new() } else { cat::catalogue().read.into() }, assumed: s.assumed(), changed: false });
     Ok(p)
 }
