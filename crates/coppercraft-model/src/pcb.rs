@@ -784,6 +784,11 @@ pub struct Board {
     /// per layer from the stack, which Width and DiffPairsRouting rules can refer to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub impedance: Vec<crate::impedance::ImpedanceProfile>,
+    /// The Altium layer id (Mid-Layer 1 is 2) of each inner signal layer, by layer name, as the
+    /// file gave them. They need not follow the stack, and the per-layer keys of rules
+    /// (`MIDLAYER3_MAXWIDTH`) go by them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub altium_mids: Vec<(String, u8)>,
     /// The Altium importer's revision that read this board (0 for one not imported, or imported
     /// before it was recorded). Write-back refuses an old one.
     #[serde(default, skip_serializing_if = "crate::file::is_zero")]

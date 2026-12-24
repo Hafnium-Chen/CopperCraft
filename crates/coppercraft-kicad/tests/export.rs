@@ -103,6 +103,7 @@ fn board() -> Board {
         component_classes: vec![],
         pair_classes: vec![],
         imported: 0,
+        altium_mids: vec![],
         id: Id(50),
         name: "Main".into(),
         file: "Main.PcbDoc".into(),

@@ -442,6 +442,13 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     let cx = Ctx { file, copper };
     let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
 
+    let mid = |&id: &u8| (2..=31).contains(&id).then(|| cx.layer(AL::from_id(id)));
+    let named = |l: Layer| b.stack.layers.iter().find(|s| s.layer == Some(l)).map(|s| s.name.clone());
+    b.altium_mids = cx.copper.iter().filter_map(|id| Some((named(mid(id)?)?, *id))).collect();
+    let waived = d.compound.stream("/WaivedViolations/Header").and_then(|h| Some(u32::from_le_bytes(h.get(..4)?.try_into().ok()?))).unwrap_or(0);
+    if waived > 0 {
+        warnings.push(format!("{file}: {waived} waived design rule violation(s) were not imported, so the check here lists them again. Exporting over this file keeps them, but a new Altium file will not have them: waive them again there"));
+    }
     b.outline = d.board().map(outline_edges).unwrap_or_default();
     // The user origin (Edit > Origin > Set): coordinates shown and fabrication outputs are relative to it.
     if let Some(r) = d.board()
