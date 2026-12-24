@@ -16,6 +16,7 @@ mod netdiff;
 mod pcb;
 mod pro;
 mod sch;
+mod slit;
 mod symbols;
 mod util;
 pub mod wks;
@@ -130,6 +131,8 @@ fn board_rules(project: &Project, dir: &Path, stems: &[String], files: &mut File
 /// Write `project` into `dir` (created if needed) as `<name>.kicad_pro` and friends.
 pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files, Error> {
     let io = |p: &Path, source| Error::Io { path: p.to_path_buf(), source };
+    // KiCad tells clk from CLK, which are one net here.
+    let project = &*coppercraft_connect::spelling::one_way(project);
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let name = if name.is_empty() { "project" } else { name };
     let stem = sanitize(name);

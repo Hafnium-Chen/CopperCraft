@@ -24,7 +24,7 @@ fn labels(s: &Session) -> (LabelPlace, LabelPlace) {
 }
 
 fn saved(s: &Session) -> String {
-    let name = format!("part-text-{}-{}.ccsch", std::process::id(), std::thread::current().name().unwrap_or("t"));
+    let name = format!("part-text-{}-{}.ccsch", std::process::id(), std::thread::current().name().unwrap_or("t").replace("::", "-"));
     let path = std::env::temp_dir().join(name);
     coppercraft_model::file::save(&s.project, &path).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();

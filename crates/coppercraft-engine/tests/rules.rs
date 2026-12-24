@@ -298,10 +298,30 @@ fn a_width_rules_overall_limits_are_for_every_layer() {
     assert_eq!(widths(&mut s), 3, "0.2 mm tracks against Altium's default 10 mil");
     s.run("rules.set", json!({"name": "Width", "values": {"MINLIMIT": "0.1mm", "PREFEREDWIDTH": "0.2mm", "MAXLIMIT": "1mm"}})).unwrap();
     assert_eq!(widths(&mut s), 0);
+    // A layer's own width that the overall limit replaces is named; one given with it is kept.
+    let mut set = |values: Value| s.run("rules.set", json!({"name": "Width", "values": values})).unwrap();
+    assert!(set(json!({"TOPLAYER_MINWIDTH": "0.12mm"})).get("warnings").is_none());
+    let lost = set(json!({"MINLIMIT": "0.11mm"}));
+    let w = lost["warnings"][0].as_str().unwrap();
+    assert!(w.contains("TOPLAYER_MINWIDTH 4.72") && !w.contains("BOTTOMLAYER") && w.contains("edit.undo"), "{w}");
+    assert!(set(json!({"MINLIMIT": "0.1mm"})).get("warnings").is_none(), "every layer had the overall limit");
     // One layer's own value, given with the limit for the rest.
     s.run("rules.set", json!({"name": "Width", "values": {"TOPLAYER_MINWIDTH": "0.3mm", "MINLIMIT": "0.15mm"}})).unwrap();
     let rule = s.project.boards[0].rules.iter().find(|r| r.name() == "Width").unwrap();
     let nm = |key: &str| rule.length(key).unwrap().0;
     assert!((nm("TOPLAYER_MINWIDTH") - mm(0.3)).abs() < 100 && (nm("BOTTOMLAYER_MINWIDTH") - mm(0.15)).abs() < 100);
     assert_eq!(widths(&mut s), 3);
+}
+
+#[test]
+fn a_clearance_keeps_altiums_two_copies_of_the_gap_equal() {
+    let mut s = session();
+    let mut set = |values: Value| s.run("rules.set", json!({"name": "C", "kind": "Clearance", "values": values}));
+    let gaps = |r: &Value| (r["rule"]["values"]["GAP"].clone(), r["rule"]["values"]["GENERICCLEARANCE"].clone());
+    for values in [json!({"GAP": "0.2mm"}), json!({"GAP": "0.3mm"}), json!({"GENERICCLEARANCE": "0.4mm"}), json!({"GAP": "0.5mm", "GENERICCLEARANCE": "0.5mm"})] {
+        let (gap, generic) = gaps(&set(values.clone()).unwrap());
+        assert!(gap.is_string() && gap == generic, "{values}: {gap} {generic}");
+    }
+    let e = set(json!({"GAP": "0.2mm", "GENERICCLEARANCE": "0.3mm"})).unwrap_err().to_string();
+    assert!(e.contains("GENERICCLEARANCE") && e.contains("GAP"), "{e}");
 }

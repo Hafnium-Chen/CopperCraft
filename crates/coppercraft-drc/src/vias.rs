@@ -88,7 +88,7 @@ mod tests {
     }
 
     fn via(id: u64, x: f64, y: f64) -> Item {
-        Item { id: Id(id), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Via(Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) }
+        Item { id: Id(id), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Via(Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) }
     }
 
     fn found(b: &Board, kind: Kind) -> Vec<String> {

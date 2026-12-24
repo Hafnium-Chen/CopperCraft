@@ -76,11 +76,10 @@ fn read_len(text: &str, mm: bool) -> Option<i64> {
 
 /// Set `key` and keep Altium's twin keys in step (the generic clearance, per-layer widths).
 fn set_value(r: &mut Rule, key: &str, value: String) {
-    r.set_everywhere(key, &value);
     if r.kind() == RuleKind::Clearance && key == "GAP" {
-        r.set("GENERICCLEARANCE", value);
-        // One clearance for every pair of objects again, as in Altium's simple table.
-        r.remove("OBJECTCLEARANCES");
+        r.set_gap(&value);
+    } else {
+        r.set_everywhere(key, &value);
     }
 }
 
