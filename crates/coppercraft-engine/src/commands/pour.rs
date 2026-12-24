@@ -106,14 +106,18 @@ pub(super) fn touch(b: &mut pcb::Board, ids: Vec<Id>, refill: bool) -> Result<To
     Ok(Touched { repoured: said, ..Default::default() })
 }
 
+/// The filled area of `p` in square millimetres, to three decimals.
+pub(super) fn area_mm2(p: &pcb::Pour) -> f64 {
+    // `+ 0.0` turns the -0.0 of an empty fill into 0.
+    (p.fill.iter().map(|g| g.area()).sum::<f64>() / 1e9).round() / 1000.0 + 0.0
+}
+
 fn summary(b: &pcb::Board, id: Id) -> Value {
     let Some(pcb::Kind::Pour(p)) = b.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { return json!({"id": id.0}) };
-    let area: f64 = p.fill.iter().map(|g| g.area()).sum::<f64>() / 1e12;
-    // `+ 0.0` turns the -0.0 of an empty fill into 0.
-    let mut v = json!({"id": id.0, "name": p.name, "area_mm2": (area * 1000.0).round() / 1000.0 + 0.0, "islands": p.fill.len()});
+    let mut v = json!({"id": id.0, "name": p.name, "area_mm2": area_mm2(p), "islands": p.fill.len()});
     if p.fill.is_empty() {
         v["warning"] = json!(empty_reason(b, id, p));
-    } else if area * 1e13 < coppercraft_model::geom::ring_area(&p.outline).abs() && let Some(why) = blocked_reason(b, id, p) {
+    } else if area_mm2(p) * 1e13 < coppercraft_model::geom::ring_area(&p.outline).abs() && let Some(why) = blocked_reason(b, id, p) {
         // Only dots over the pads and vias of its own net.
         v["warning"] = json!(why);
     }
@@ -128,6 +132,9 @@ fn blocked_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> Option<String> {
 
 /// Why pour `id` came out empty: islands all removed for want of copper on its net, or no room at all.
 fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> String {
+    if coppercraft_model::geom::on_one_line(&p.outline) {
+        return format!("pour {} is empty: its outline encloses no area, so nothing can fill it. Delete it, or give it an outline with pcb.pour.set `points`", p.name);
+    }
     if let Some(why) = blocked_reason(b, id, p) {
         return why;
     }
