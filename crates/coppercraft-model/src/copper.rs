@@ -17,6 +17,20 @@ pub fn position(layers: &[Layer], l: Layer) -> Option<usize> {
     })
 }
 
+/// Copper layer `l` as the stack names it: a layer number may stand for an internal plane, which an
+/// imported stack lists as `Plane`.
+pub fn named(layers: &[Layer], l: Layer) -> Layer {
+    position(layers, l).map_or(l, |p| layers[p])
+}
+
+/// The name of copper layer `l` if it is an internal plane, whether the stack lists it as a `Plane`
+/// or as a numbered copper layer of kind plane. Planes are negative and take no tracks.
+pub fn plane(board: &Board, l: Layer) -> Option<&str> {
+    let copper: Vec<_> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane) && l.layer.is_some()).collect();
+    let p = position(&layers(board), l).filter(|p| (1..copper.len().saturating_sub(1)).contains(p))?;
+    (copper[p].kind == StackKind::Plane).then_some(&copper[p].name)
+}
+
 /// Whether a via goes right through the board, from the first copper layer to the last. One that
 /// names a layer the stack does not have counts as going through.
 pub fn through(layers: &[Layer], v: &Via) -> bool {

@@ -300,8 +300,8 @@ A project imported by an older version keeps the pin's own name: import it again
    may be `"via"` (or `"via:bottom"`) to change layer on the way, and when the `to` pad is on the other side the
    route drops a via next to it by itself.
    To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12mm", "8mm"], "via", "R1.1"]}`:
-   it goes to each point or pad in turn, and `"via"` drops a via and carries on one layer down (`"via:top"` for a
-   given layer). `mode` is walkaround, shove, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
+   it goes to each point or pad in turn, and `"via"` drops a via and carries on on the next signal layer down (`"via:top"` for a
+   given layer). No route goes on an internal plane: give its net a pour there and drop vias to it. `mode` is walkaround, shove, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
    (`arc_radius` sizes the arcs, default four track widths); a `"flip"` stop swaps the two legs of each later
    corner so the bend sits at the other end (as Space does while routing); `"width:0.3mm"` sets the track width
    from there on (to neck down into a fine pad) and `"via_size:0.6mm/0.3mm"` the diameter and hole of later vias;

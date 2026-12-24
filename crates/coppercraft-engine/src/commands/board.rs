@@ -3,7 +3,7 @@
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
-use coppercraft_model::{Id, part_text, pcb};
+use coppercraft_model::{Id, copper, part_text, pcb};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,7 +22,7 @@ pub(crate) enum LayerArg {
 pub(crate) fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
     let last = b.stack.copper_count().max(2) as u8 - 1;
     let s = match l {
-        LayerArg::N(n) if *n <= last => return Ok(pcb::Layer::Copper(*n)),
+        LayerArg::N(n) if *n <= last => return Ok(copper::named(&copper::layers(b), pcb::Layer::Copper(*n))),
         LayerArg::N(n) => return Err(Error::Refused(format!("the board has no copper layer {n} (0 is top, {last} is bottom)"))),
         LayerArg::S(s) => s.to_ascii_lowercase().replace([' ', '_', '-', '.'], ""),
     };
