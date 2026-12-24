@@ -125,9 +125,9 @@ fn a_shape_that_would_cross_itself_stays_at_the_last_one_that_does_not() {
     let (mut s, id) = shell();
     s.drag_begin(at(30.0, 20.0), TOL);
     s.drag_preview(at(28.0, 15.0));
-    s.drag_preview(at(5.0, 5.0));
+    s.drag_preview(at(5.0, 15.0));
     assert_eq!(s.canvas_action(None, TOL), Action::Refused);
-    s.drag_end(at(5.0, 5.0));
+    s.drag_end(at(5.0, 15.0));
     assert_eq!(corners(&s, id)[2], at(28.0, 15.0));
     assert!(s.messages.items.iter().any(|m| m.text.contains("cross")), "it says why");
 }
