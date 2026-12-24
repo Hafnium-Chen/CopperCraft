@@ -65,7 +65,7 @@ enum Asked {
     #[default]
     Nothing,
     Name(Naming),
-    Alternate(Finding),
+    Alternate(Box<Finding>),
 }
 
 /// Add Variant, and Edit Variant of the one called `of`.
@@ -372,7 +372,7 @@ impl Open {
         let again = was == Fit::Alternate && button(ui, "Change...").on_hover_text("Choose another library part").clicked();
         if now == Fit::Alternate && was != now || again {
             let footprint = m.own.get(d).map(|o| o.1.clone()).unwrap_or_default();
-            self.asked = Asked::Alternate(Finding { same: !footprint.is_empty(), footprint, ..Default::default() });
+            self.asked = Asked::Alternate(Box::new(Finding { same: !footprint.is_empty(), footprint, ..Default::default() }));
         }
         let Some(alternate) = v.alternate(d).filter(|_| was == Fit::Alternate) else { return };
         match m.wrong.get(self.variant).and_then(|w| w.get(d)) {

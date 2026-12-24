@@ -162,7 +162,7 @@ mod tests {
         s.session.project.variants.push(Variant { name: "Lite".into(), active: true, overrides: vec![set("R1", "Value", "4k7"), set("R2", "LibReference", "RES-ALT")], ..Default::default() }.into());
         variants_loaded(&mut s);
         s.ready_variant();
-        let texts = |mut draw: Box<dyn FnMut(&egui::Painter, &Xf) + '_>| {
+        let texts = |draw: &mut dyn FnMut(&egui::Painter, &Xf)| {
             let xf = Xf { screen: egui::pos2(400.0, 400.0), centre: egui::Pos2::ZERO, zoom: 0.5 };
             fake::pass(&ctx, vec![], |ui| draw(ui.painter(), &xf)).0.into_iter().map(|t| t.0).collect::<Vec<_>>()
         };
@@ -170,8 +170,8 @@ mod tests {
             let project = &s.session.project;
             let mut cache = crate::view::SheetCache::default();
             cache.update(0, project, 0, None, s.rep.marks.built());
-            let sheet = texts(Box::new(|p, xf| crate::view::sheet_cached(p, xf, &cache, &project.sheets[0])));
-            let mut marks = |kind| texts(Box::new(|p, xf| s.variant_marks(p, xf, kind, 0)));
+            let sheet = texts(&mut |p, xf| crate::view::sheet_cached(p, xf, &cache, &project.sheets[0]));
+            let mut marks = |kind| texts(&mut |p, xf| s.variant_marks(p, xf, kind, 0));
             [sheet, marks(DocKind::Schematic), marks(DocKind::Pcb)]
         };
         let has = |t: &[String], w: &str| t.iter().any(|t| t == w);

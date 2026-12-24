@@ -124,11 +124,11 @@ mod tests {
             params: [("Value", "10k"), ("MPN", "INVENTED-10K")].map(|(n, v)| Param { name: n.into(), value: v.into() }).to_vec(),
             footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
         };
-        Item { id: Id(id), origin: None, style: Default::default(), kind: Kind::Component(c.into()) }.into()
+        Item { id: Id(id), origin: None, style: Default::default(), kind: Kind::Component(c) }.into()
     }
 
     fn symbol(id: u64, name: &str) -> Shared<Item> {
-        Item { id: Id(id), origin: None, style: Default::default(), kind: Kind::SheetSymbol(SheetSymbol { name: name.into(), file: "Channel".into(), ..SheetSymbol::default() }.into()) }.into()
+        Item { id: Id(id), origin: None, style: Default::default(), kind: Kind::SheetSymbol(SheetSymbol { name: name.into(), file: "Channel".into(), ..SheetSymbol::default() }) }.into()
     }
 
     fn built(p: &Project, overrides: &[(&str, &str, &str)], off: &[&str]) -> Built {
