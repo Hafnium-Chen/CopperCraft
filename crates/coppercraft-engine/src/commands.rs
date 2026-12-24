@@ -410,12 +410,18 @@ cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the
 cmd!(EDIT_UNDO, "edit.undo", "Undo", "Undo the last change, or the last `steps` changes (edit.history lists them).", edits: false, effect: Edits, example: json!({}),
     run: |s, v| {
         let n = history::steps("edit.undo", v, s.history().0.len())?;
-        Ok(json!({"undone": (0..n).filter_map(|_| s.undo()).collect::<Vec<_>>()}))
+        let shelf = place_more::on_shelf(s);
+        let done: Vec<_> = (0..n).filter_map(|_| s.undo()).collect();
+        place_more::select_unshelved(s, shelf);
+        Ok(json!({"undone": done}))
     });
 cmd!(EDIT_REDO, "edit.redo", "Redo", "Redo the last undone change, or the next `steps` of them.", edits: false, effect: Edits, example: json!({}),
     run: |s, v| {
         let n = history::steps("edit.redo", v, s.history().1.len())?;
-        Ok(json!({"redone": (0..n).filter_map(|_| s.redo()).collect::<Vec<_>>()}))
+        let shelf = place_more::on_shelf(s);
+        let done: Vec<_> = (0..n).filter_map(|_| s.redo()).collect();
+        place_more::select_unshelved(s, shelf);
+        Ok(json!({"redone": done}))
     });
 
 cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it). Selecting one member of a union selects the whole union.", edits: false, effect: Selects,

@@ -331,7 +331,7 @@ A project imported by an older version keeps the pin's own name: import it again
    its net, so a new net would pour nothing); a fill that comes out empty has a `warning` saying why. Leave out `net` for a No Net pour,
    or set `"settings": {"remove_islands": false}` for a plane on a net with no copper yet. After moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc never repours: it lists `stale_pours` and reports each as a violation, found by a hash of what the pour was poured from, so a check stays fast).
    `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours; `shelve_selected` / `shelve_all_polygons` put pours aside
-   (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back and refill them.
+   (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back, refilled and selected.
    `pcb.pour.list {"board": 0}` gives the pours in pour order with `id`, `net`, `layer` and `state` ("poured", "out of date", "empty",
    "shelved"); where pours overlap the earlier one takes the copper, so `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour once,
    first poured first) changes who wins and repours. `pcb.pour.repour {"board": 0, "ids": [..]}` repours just those.
