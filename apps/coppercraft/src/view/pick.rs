@@ -3,7 +3,8 @@
 
 use super::{bottom_side, layer_of, placed_kind, seg_dist, shape, show_special, text_ring};
 use coppercraft_model::geom::{Coord, Point, Rect, ring_area};
-use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer};
+use coppercraft_model::Id;
+use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId};
 use std::collections::HashMap;
 
 /// The outlines that are expensive to build when picking on a dense board. Their geometry
@@ -68,6 +69,82 @@ impl BoardPickCache {
     /// Board item `id` of `b`, the board this was last updated from.
     pub fn item<'b>(&self, b: &'b Board, id: u64) -> Option<&'b Item> {
         b.items.get(self.ids.iter().position(|i| *i == id)?).map(|i| &**i).filter(|i| i.id.0 == id)
+    }
+}
+
+/// What to look for near `at` to line up with.
+pub struct Nearby<'a> {
+    pub at: Rect,
+    /// How far from `at` counts as near.
+    pub span: Coord,
+    pub skip: &'a [Id],
+    pub on: &'a dyn Fn(Layer) -> bool,
+    /// Vias, track ends and the pads of parts too, not only parts, areas and loose pads.
+    pub pads: bool,
+    /// Only the middles of pads and vias and the ends of tracks on this net.
+    pub net: Option<NetId>,
+}
+
+/// The most objects lined up with at once, the nearest first.
+const NEAREST: usize = 60;
+
+/// The box a board item is lined up by: a track by its ends, a via or arc by its centre.
+pub fn level_box(k: &Kind) -> Option<Rect> {
+    Some(match k {
+        Kind::Track { a, b, .. } => Rect::new(*a, *b),
+        Kind::Via(v) => Rect::new(v.at, v.at),
+        Kind::Arc { arc, .. } => Rect::new(arc.centre, arc.centre),
+        Kind::Dimension(_) => return None,
+        k => reach(k),
+    })
+}
+
+impl BoardPickCache {
+    /// The boxes near a place that something drawn or moved there lines up with.
+    pub fn nearby(&self, b: &Board, want: &Nearby) -> Vec<Rect> {
+        let room = want.at.inflate(want.span);
+        let point = |p: Point| Rect::new(p, p);
+        let mut out: Vec<Rect> = vec![];
+        for (item, _) in b.items.iter().zip(&self.boxes).filter(|(_, r)| room.intersects(r)) {
+            if want.skip.contains(&item.id) || !(want.on)(layer_of(&item.kind)) || want.net.is_some_and(|n| item.net != Some(n)) {
+                continue;
+            }
+            match &item.kind {
+                Kind::Track { a, b, .. } if want.pads => out.extend([point(*a), point(*b)]),
+                Kind::Via(v) if want.pads => out.push(point(v.at)),
+                Kind::Pad(p) if want.net.is_some() => out.push(point(p.at)),
+                Kind::Pad(_) => out.push(reach(&item.kind)),
+                Kind::Fill { .. } | Kind::Region { .. } | Kind::Pour(_) if want.net.is_none() => out.push(reach(&item.kind)),
+                _ => {}
+            }
+        }
+        let copper = b.stack.copper_count();
+        let near = |c: &&Component| self.parts.get(&c.id.0).is_some_and(|p| room.intersects(&p.body.bounds)) && !want.skip.contains(&c.id);
+        for c in b.components.iter().map(|c| &**c).filter(near) {
+            let xf = c.placement.xf();
+            let on = |l: Layer| (want.on)(if xf.mirror { l.other_side(copper) } else { l });
+            if want.net.is_none() && c.footprint.items.iter().any(|i| on(layer_of(&i.kind))) {
+                out.push(coppercraft_engine::commands::footprint_box(&c.footprint, &xf));
+            }
+            for i in c.footprint.items.iter().filter(|_| want.pads) {
+                let Kind::Pad(p) = &i.kind else { continue };
+                let at = xf.apply(p.at);
+                if !room.contains(at) || !on(p.layer) || want.net.is_some_and(|n| p.net.or(i.net) != Some(n)) {
+                    continue;
+                }
+                out.push(if want.net.is_some() { point(at) } else { reach(&placed_kind(c, &i.kind, copper, false)) });
+            }
+        }
+        let far = |r: &Rect| {
+            let gap = |lo: Coord, hi: Coord, a: Coord, b: Coord| (lo - b).max(a - hi).max(0) as i128;
+            let (x, y) = (gap(r.min.x, r.max.x, want.at.min.x, want.at.max.x), gap(r.min.y, r.max.y, want.at.min.y, want.at.max.y));
+            x * x + y * y
+        };
+        if out.len() > NEAREST {
+            out.sort_by_cached_key(far);
+            out.truncate(NEAREST);
+        }
+        out
     }
 }
 

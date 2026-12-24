@@ -490,6 +490,28 @@ fn an_imported_fill_is_kept_until_copper_runs_into_it() {
     assert!(*stored(&b, ids[1]) != [drawn]);
 }
 
+/// Altium boards hold leftover polygons with no corners, or all of them on one line. No copper can
+/// ever fill one, so it is not waiting for a repour. A figure of eight can be filled, though the
+/// signed area of its outline is 0.
+#[test]
+fn a_pour_whose_outline_encloses_nothing_is_not_stale() {
+    let at = |x, y| pt(mm(x), mm(y));
+    let line = vec![at(2.0, 2.0), at(5.0, 5.0), at(9.0, 9.0)];
+    let eight = vec![at(2.0, 2.0), at(12.0, 12.0), at(12.0, 2.0), at(2.0, 12.0)];
+    for (outline, waits) in [(vec![], false), (vec![at(2.0, 2.0); 3], false), (line, false), (eight, true)] {
+        let mut b = plain();
+        b.rules.push(Rule::new(RuleKind::ModifiedPolygon, "Unpoured", 1));
+        let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), at(1.0, 1.0));
+        for it in &mut b.items {
+            if let Kind::Pour(p) = &mut it.kind { p.outline.clone_from(&outline) }
+        }
+        assert_eq!(stale(&b), if waits { vec![id] } else { vec![] }, "{outline:?}");
+        assert_eq!(coppercraft_drc::check(&b).iter().any(|v| v.kind == coppercraft_drc::Kind::UnpouredPolygon), waits, "{outline:?}");
+        repour_all(&mut b).unwrap();
+        assert_eq!(stale(&b), []);
+    }
+}
+
 /// A plane has no pads: a via of another net clears an antipad of the hole plus the clearance on
 /// each side, with no copper ring left inside it, and a via of the plane's net joins through a
 /// thermal relief whose air gap starts 20 mil from the hole. The board has no PlaneClearance or

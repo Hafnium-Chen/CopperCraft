@@ -413,7 +413,7 @@ impl Shell {
         if let Some(on) = rows::toggle(ui, "Snap to guides", "Jump onto the sheet's guide lines (add one with sch.guide.add)", self.ssnap.guides) {
             self.ssnap.guides = on;
         }
-        if let Some(on) = rows::toggle(ui, "Snap to axes", "Line up with a nearby pin end, wire end or port along x or y", self.ssnap.axes) {
+        if let Some(on) = rows::toggle(ui, "Snap to axes", "Line up with the centres, edges and equal gaps of nearby objects, shown by thin lines. Parts and wires stay on the grid", self.ssnap.axes) {
             self.ssnap.axes = on;
         }
         if let Err(e) = saved {

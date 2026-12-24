@@ -51,7 +51,7 @@ cmd!(PCB_BOARD_REMOVE, "pcb.board.remove", "Remove Board", "Remove board `board`
     });
 
 /// A document given by index or by name.
-fn index<'a>(v: &Value, names: impl Iterator<Item = &'a str>, what: &str) -> Result<usize> {
+pub(super) fn index<'a>(v: &Value, names: impl Iterator<Item = &'a str>, what: &str) -> Result<usize> {
     let names: Vec<&str> = names.collect();
     let found = match v {
         Value::Number(n) => n.as_u64().map(|n| n as usize).filter(|&n| n < names.len()),

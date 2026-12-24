@@ -132,7 +132,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             let scope = coppercraft_connect::net_scope(project);
             let scoped = crate::prj::with_scope(&text, scope);
             crate::prj::Prj::parse(&String::from_utf8_lossy(&scoped)).apply(&mut was);
-            let plain = |p: &Project| p.params.iter().filter(|x| !is_option(&x.name) && !x.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).cloned().collect::<Vec<_>>();
+            let plain = |p: &Project| p.params.iter().filter(|x| !is_option(&x.name) && ![coppercraft_connect::SCOPE_PARAM, coppercraft_connect::top::TOP_PARAM].iter().any(|n| x.name.eq_ignore_ascii_case(n))).cloned().collect::<Vec<_>>();
             if plain(&was) != plain(project) || coppercraft_connect::net_scope(&was) != scope {
                 changed_params.push(format!("{}: changed project parameters are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
             }
