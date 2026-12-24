@@ -454,6 +454,31 @@ mod tests {
         assert_eq!((vias(&s), at(&s, "R2")), (5, (25, 10)));
     }
 
+    /// A design imported before part heights were read has none, which is no change that anybody
+    /// made. A height set in Altium comes in.
+    #[test]
+    fn a_height_that_was_not_read_is_no_change() {
+        use coppercraft_model::pcb::COMPONENT_HEIGHT;
+        let b = Bench::new("heights");
+        let mut s = b.open();
+        for c in &mut s.project.boards[0].components {
+            c.params.retain(|p| p.name != COMPONENT_HEIGHT);
+        }
+        place(&mut s, "R1", "10mm", "20mm");
+        b.in_altium(|s| {
+            let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R2").unwrap();
+            c.params.iter_mut().find(|p| p.name == COMPONENT_HEIGHT).unwrap().value = "55mil".into();
+            place(s, "R1", "10mm", "20mm");
+            place(s, "R3", "30mm", "20mm");
+        });
+        let r = changes(&mut s);
+        assert!(r["can_keep"] == true && !r.to_string().contains(&format!("{COMPONENT_HEIGHT} removed")), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        let part = |d: &str| s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().clone();
+        let height = |d: &str| coppercraft_model::param(&part(d).params, COMPONENT_HEIGHT).unwrap_or("none").to_string();
+        assert_eq!((height("R1"), height("R2"), at(&s, "R1"), at(&s, "R3")), ("0mil".into(), "55mil".into(), (10, 20), (30, 20)));
+    }
+
     /// The way between the two programs: what is made here goes to Altium and comes back. It is one
     /// object, not two.
     #[test]
