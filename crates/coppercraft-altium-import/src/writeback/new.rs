@@ -102,6 +102,14 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     Ok((files, report))
 }
 
+/// `sheet` as it comes back from a new Altium file: with the fonts and colours Altium spells out,
+/// and lengths as it counts them. None when it cannot be written.
+pub fn there_and_back(project: &Project, sheet: &Sheet) -> Option<Sheet> {
+    let bytes = sheet_doc(sheet, &project.images, &sheet.file, &BTreeMap::new(), &mut Links::default(), &mut Report::default()).ok()?;
+    let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).ok()?).ok()?;
+    Some(crate::sheet(&mut Project::new(""), &doc, &sheet.file, &mut vec![]))
+}
+
 // ---------------------------------------------------------------------------------------------
 // PcbDoc
 

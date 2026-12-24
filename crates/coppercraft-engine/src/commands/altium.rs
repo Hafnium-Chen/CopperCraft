@@ -42,7 +42,9 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
         }
         s.replace(imp.project, None);
         s.dirty = true;
-        super::altium_reload::keep_originals(s);
+        if let (Some(w), Some(warnings)) = (super::altium_reload::keep_originals(s), out["warnings"].as_array_mut()) {
+            warnings.push(json!(w));
+        }
         // The import fills no library, and Update PCB needs each part it places.
         let missing: std::collections::BTreeSet<&str> = s.project.sch_components().map(|(_, c)| c.lib_ref.as_str()).filter(|r| !r.is_empty() && s.library.get(r).is_none()).collect();
         if !missing.is_empty()

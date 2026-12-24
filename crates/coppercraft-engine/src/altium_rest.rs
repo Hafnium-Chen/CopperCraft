@@ -1,17 +1,173 @@
-//! What two designs differ in that [`coppercraft_vcs::diff`] has no line for.
+//! What two designs differ in that [`coppercraft_vcs::diff`] has no line for. Loading Altium's
+//! version drops what was changed here, so nothing may go untold: whole sheets and boards are
+//! compared, as a save writes them, and a field nobody thought of here is still told by its name.
 
-use coppercraft_model::Project;
-use coppercraft_vcs::Change;
+use coppercraft_model::pcb::{self, Board};
+use coppercraft_model::sch::{self, Sheet};
+use coppercraft_model::{Id, Project, Shared};
+use coppercraft_vcs::{Change, ChangeKind, alike, pcb_object, same_nets, sch_object};
+use serde::Serialize;
+use serde_json::{Map, Value};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// A line for everything that differs from `a` to `b` and that no line of `said` is about.
-pub fn rest(_a: &Project, _b: &Project, _said: &[Change]) -> Vec<Change> {
-    vec![]
+pub fn rest(a: &Project, b: &Project, said: &[Change]) -> Vec<Change> {
+    let mut out = Rest { said: said.iter().filter_map(|c| c.id).collect(), docs: said.iter().map(|c| (c.doc, c.object)).collect(), out: vec![] };
+    let bare = |p: &Project| Project { sheets: vec![], boards: vec![], models: Default::default(), next_id: 0, altium: None, ..p.clone() };
+    out.fields("project", None, "the project", fields(&bare(a)), fields(&bare(b)));
+    out.objects("project", None, &a.models, &b.models, |m| (m.id, "model", format!("3D model {}", m.name)), |x, y| x == y);
+    for (x, y) in both(&a.sheets, &b.sheets, |s| s.id) {
+        out.sheet(x, y);
+    }
+    for (x, y) in both(&a.boards, &b.boards, |b| b.id) {
+        out.board(x, y);
+    }
+    out.out
+}
+
+/// The things that are in both lists. One in only one of them has its line.
+fn both<'a, T>(a: &'a [T], b: &'a [T], id: impl Fn(&T) -> Id) -> Vec<(&'a T, &'a T)> {
+    let was: HashMap<Id, &T> = a.iter().map(|x| (id(x), x)).collect();
+    b.iter().filter_map(|y| Some((*was.get(&id(y))?, y))).collect()
+}
+
+fn fields(v: &impl Serialize) -> Map<String, Value> {
+    match serde_json::to_value(v) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    }
+}
+
+/// What a field is called on screen.
+fn words(field: &str) -> String {
+    match field {
+        "arrays" => "embedded boards",
+        "device_items" => "device sheet links",
+        "fab" => "finish and colours",
+        "frame" => "frame settings",
+        "guides" => "guide lines",
+        "impedance" => "impedance profiles",
+        "options" => "board options",
+        "params" => "parameters",
+        "pairs" => "differential pairs",
+        "pair_classes" => "differential pair classes",
+        "port_xrefs" => "port cross references",
+        "schematic_constraints" => "constraints from the schematic",
+        "stackup" => "chosen stackup",
+        "stripped" => "removed pad shapes",
+        "tables" => "drill and stack tables",
+        "template" => "sheet template",
+        f => return f.replace('_', " "),
+    }
+    .into()
+}
+
+/// What `diff` calls a change of a field it does look at.
+fn object(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "name" | "size" => "sheet",
+        "params" => "parameter",
+        "variants" => "variant",
+        "libraries" => "library",
+        "stack" => "stack",
+        "outline" => "outline",
+        "cutouts" => "cutout",
+        "classes" | "component_classes" | "pair_classes" => "class",
+        "rules" => "rule",
+        _ => return None,
+    })
+}
+
+struct Rest {
+    said: HashSet<Id>,
+    docs: HashSet<(Option<Id>, &'static str)>,
+    out: Vec<Change>,
+}
+
+impl Rest {
+    fn push(&mut self, on: &'static str, doc: Option<Id>, object: &'static str, id: Option<Id>, summary: String) {
+        self.out.push(Change { change: ChangeKind::Changed, object, on, doc, id, summary });
+    }
+
+    fn told(&self, on: &'static str, doc: Option<Id>, field: &str) -> bool {
+        let whole = matches!(field, "name" | "size") || field == "params" && on == "sheet";
+        self.docs.contains(&(doc, if whole { on } else { object(field).unwrap_or("") }))
+    }
+
+    /// A line for each field that is not the same.
+    fn fields(&mut self, on: &'static str, doc: Option<Id>, name: &str, a: Map<String, Value>, b: Map<String, Value>) {
+        let all: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+        for f in all.into_iter().filter(|f| a.get(*f) != b.get(*f)) {
+            if !self.told(on, doc, f) {
+                self.push(on, doc, "settings", None, format!("{} of {name} changed", words(f)));
+            }
+        }
+    }
+
+    /// A line for each object in both lists that is not the same.
+    fn objects<T>(&mut self, on: &'static str, doc: Option<Id>, a: &[T], b: &[T], what: impl Fn(&T) -> (Id, &'static str, String), same: impl Fn(&T, &T) -> bool) {
+        for (x, y) in both(a, b, |x| what(x).0) {
+            let (id, object, name) = what(y);
+            if !self.said.contains(&id) && !same(x, y) {
+                self.push(on, doc, object, Some(id), format!("{name} changed"));
+            }
+        }
+    }
+
+    fn sheet(&mut self, a: &Sheet, b: &Sheet) {
+        // The file is where it is saved, and what differs in the importer is never compared.
+        let bare = |s: &Sheet| Sheet { items: vec![], file: String::new(), ..s.clone() };
+        self.fields("sheet", Some(b.id), &format!("sheet {}", b.name), fields(&bare(a)), fields(&bare(b)));
+        let name = |i: &Shared<sch::Item>| match &i.kind {
+            sch::Kind::Component(c) => c.designator.clone(),
+            k => format!("{} on {}", sch_object(k).replace('_', " "), b.name),
+        };
+        self.objects("sheet", Some(b.id), &a.items, &b.items, |i| (i.id, sch_object(&i.kind), name(i)), |x, y| x.style == y.style && x.kind == y.kind);
+        let order = |s: &Sheet, other: &Sheet| {
+            let there: HashSet<Id> = other.items.iter().map(|i| i.id).collect();
+            s.items.iter().map(|i| i.id).filter(|i| there.contains(i)).collect::<Vec<_>>()
+        };
+        if order(a, b) != order(b, a) {
+            self.push("sheet", Some(b.id), "settings", None, format!("drawing order of sheet {} changed", b.name));
+        }
+    }
+
+    fn board(&mut self, a: &Board, b: &Board) {
+        // With its nets numbered as in `b`. That one was added, removed or renamed has its line.
+        let a = &same_nets(a, b).0;
+        // As a save orders them.
+        let bare = |b: &Board| {
+            let mut b = Board { nets: vec![], components: vec![], items: vec![], shelved: vec![], file: String::new(), ..b.clone() };
+            b.arrays.sort_by_key(|x| x.id);
+            b.unions.sort_by_key(|x| x.id);
+            b.tables.sort_by_key(|x| x.id);
+            b.stripped.sort_by(|x, y| (x.id, &x.pad).cmp(&(y.id, &y.pad)));
+            b
+        };
+        let name = b.name.clone();
+        self.fields("board", Some(b.id), &format!("board {name}"), fields(&bare(a)), fields(&bare(b)));
+        let same = |x: &pcb::Item, y: &pcb::Item| x.net == y.net && x.kind == y.kind;
+        for (x, y) in [(&a.items, &b.items), (&a.shelved, &b.shelved)] {
+            self.objects("board", Some(b.id), x, y, |i| (i.id, pcb_object(&i.kind), format!("{} on {name}", pcb_object(&i.kind))), |x, y| same(x, y));
+        }
+        // Shelving a pour has a line of its own where it leaves the board.
+        let shelf = |b: &Board| b.shelved.iter().map(|i| i.id).collect::<BTreeSet<_>>();
+        if shelf(a).symmetric_difference(&shelf(b)).any(|i| !self.said.contains(i)) {
+            self.push("board", Some(b.id), "settings", None, format!("shelved pours of board {name} changed"));
+        }
+        self.objects("board", Some(b.id), &a.components, &b.components, |c| (c.id, "component", c.designator.clone()), |x, y| {
+            let (f, g) = (&x.footprint, &y.footprint);
+            let pads = f.items.len() == g.items.len() && f.items.iter().zip(&g.items).all(|(p, q)| same(p, q) || p.net == q.net && alike(&p.kind, &q.kind));
+            let bodies = f.bodies.len() == g.bodies.len() && f.bodies.iter().zip(&g.bodies).all(|(p, q)| *p == pcb::Body { origin: p.origin.clone(), ..q.clone() });
+            let bare = |c: &pcb::Component| pcb::Component { origin: None, footprint: pcb::Footprint { items: vec![], bodies: vec![], ..c.footprint.clone() }, ..c.clone() };
+            pads && bodies && bare(x) == bare(y)
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::altium_merge::rows;
-    use coppercraft_model::dimension::Dimension;
     use coppercraft_model::geom::{BoardPlacement, Point, pt};
     use coppercraft_model::impedance::ImpedanceProfile;
     use coppercraft_model::pcb::{self, Board, Layer};
@@ -67,8 +223,7 @@ mod tests {
     #[test]
     fn every_field_of_a_board_is_told_of() {
         let base = Board { id: Id(1), name: "B".into(), components: vec![part().into()], items: vec![pad(20).into()], ..Default::default() };
-        let mut stack = pcb::LayerStack::default();
-        stack.layers = one(json!({"layer": null, "name": "Core", "kind": "dielectric", "thickness": 1}));
+        let stack = pcb::LayerStack { layers: one(json!({"layer": null, "name": "Core", "kind": "dielectric", "thickness": 1})), ..Default::default() };
         let full = Board {
             id: Id(1),
             name: "C".into(),
@@ -84,7 +239,7 @@ mod tests {
             pair_classes: one(json!({"name": "N", "pairs": []})),
             schematic_constraints: pcb::SchematicConstraints { pairs: one(json!({"name": "N", "positive": "P", "negative": "N"})), members: vec![] },
             options: Some(pcb::BoardOptions { origin: pt(1, 1), ..Default::default() }),
-            rules: vec![pcb::Rule::default()],
+            rules: vec![pcb::Rule::new(pcb::RuleKind::Clearance, "Clearance", 1)],
             components: vec![pcb::Component { id: Id(12), ..part() }.into()],
             items: vec![pad(21).into()],
             fab: Some(pcb::FabSpec::default()),
@@ -136,7 +291,7 @@ mod tests {
                 Project { boards: vec![Board { items, shelved, nets: nets.clone(), ..Default::default() }.into()], ..Default::default() }
             }
         };
-        let full = pcb::Item { id: Id(20), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Dimension(Dimension::default()) };
+        let full = pcb::Item { id: Id(20), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Fill { layer: Layer::Copper(0), a: pt(0, 0), b: pt(1, 1), angle: 0.0 } };
         for shelf in [false, true] {
             assert_eq!(unsaid(&pad(20), &full, &["id"], on(shelf)), [""; 0]);
         }

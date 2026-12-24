@@ -6,6 +6,8 @@
 //! record has no id of its own on a board, so the three are first given one set of ids: the base
 //! to ours by the record each object came from, theirs to the base by what the objects are.
 
+use crate::altium_rest::rest;
+use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
@@ -34,16 +36,16 @@ pub struct Both {
 // ---------------------------------------------------------------- one set of ids
 
 /// One object, for finding it in another design.
-struct Obj {
-    id: Id,
+pub(crate) struct Obj {
+    pub id: Id,
     /// What names it on its own: the record it came from, or Altium's unique id.
-    key: Option<String>,
+    pub key: Option<String>,
     /// A hash of what it is, without its ids.
-    same: u64,
-    kind: &'static str,
+    pub same: u64,
+    pub kind: &'static str,
 }
 
-fn hash(v: &impl Serialize) -> u64 {
+pub(crate) fn hash(v: &impl Serialize) -> u64 {
     let mut h = DefaultHasher::new();
     serde_json::to_string(v).unwrap_or_default().hash(&mut h);
     h.finish()
@@ -51,7 +53,7 @@ fn hash(v: &impl Serialize) -> u64 {
 
 /// Which of `a` each of `b` is. With `guess`, objects that changed are found by their place: as
 /// many of one kind left over in both lists after the same neighbour are the same ones, in order.
-fn match_up(a: &[Obj], b: &[Obj], guess: bool, ids: &mut HashMap<u64, u64>) {
+pub(crate) fn match_up(a: &[Obj], b: &[Obj], guess: bool, ids: &mut HashMap<u64, u64>) {
     let mut to: Vec<Option<usize>> = vec![None; b.len()];
     let mut used = vec![false; a.len()];
     let mut pass = |by: &dyn Fn(&Obj) -> Option<(&str, u64)>| {
@@ -94,10 +96,10 @@ fn came_from(o: &Option<Origin>) -> Option<String> {
 
 /// The nets of two boards, numbered by name.
 #[derive(Default)]
-struct Nets(HashMap<String, u32>);
+pub(crate) struct Nets(HashMap<String, u32>);
 
 impl Nets {
-    fn of(&mut self, b: &Board) -> Vec<u32> {
+    pub(crate) fn of(&mut self, b: &Board) -> Vec<u32> {
         b.nets.iter().map(|n| { let next = self.0.len() as u32; *self.0.entry(n.name.clone()).or_insert(next) }).collect()
     }
 }
@@ -145,8 +147,17 @@ fn sheet_obj(i: &sch::Item, origins: bool) -> Obj {
     Obj { id: i.id, key, same: hash(&sch::Item { id: Id(0), origin: None, ..i.clone() }), kind: coppercraft_vcs::sch_object(&i.kind) }
 }
 
+/// The embedded boards, tables and unions of a board; the members of a union go by `to`.
+fn others(b: &Board, to: impl Fn(Id) -> Id) -> Vec<Obj> {
+    let obj = |id, same, kind| Obj { id, key: None, same, kind };
+    let arrays = b.arrays.iter().map(|x| obj(x.id, hash(&pcb::EmbeddedBoard { id: Id(0), ..x.clone() }), "array"));
+    let tables = b.tables.iter().map(|x| obj(x.id, hash(&pcb::FabTable { id: Id(0), ..x.clone() }), "table"));
+    let unions = b.unions.iter().map(|x| obj(x.id, hash(&x.members.iter().map(|m| to(*m)).collect::<BTreeSet<_>>()), "union"));
+    arrays.chain(tables).chain(unions).collect()
+}
+
 /// Pairs of documents, given as file and name: those with one file name, else one name.
-fn pairs(a: &[(String, String)], b: &[(String, String)]) -> Vec<(usize, usize)> {
+pub(crate) fn pairs(a: &[(String, String)], b: &[(String, String)]) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = vec![];
     for by in [|d: &(String, String)| d.0.to_lowercase(), |d: &(String, String)| d.1.to_lowercase()] {
         for (j, y) in b.iter().enumerate() {
@@ -158,12 +169,12 @@ fn pairs(a: &[(String, String)], b: &[(String, String)]) -> Vec<(usize, usize)> 
     out
 }
 
-fn sheet_pairs(a: &Project, b: &Project) -> Vec<(usize, usize)> {
+pub(crate) fn sheet_pairs(a: &Project, b: &Project) -> Vec<(usize, usize)> {
     let names = |p: &Project| p.sheets.iter().map(|s| (s.file.clone(), s.name.clone())).collect::<Vec<_>>();
     pairs(&names(a), &names(b))
 }
 
-fn board_pairs(a: &Project, b: &Project) -> Vec<(usize, usize)> {
+pub(crate) fn board_pairs(a: &Project, b: &Project) -> Vec<(usize, usize)> {
     let names = |p: &Project| p.boards.iter().map(|b| (b.file.clone(), b.name.clone())).collect::<Vec<_>>();
     pairs(&names(a), &names(b))
 }
@@ -189,6 +200,7 @@ fn same_ids(a: &Project, b: &Project, origins: bool) -> HashMap<u64, u64> {
         match_up(&free(x, &la), &free(y, &lb), !origins, &mut ids);
         let parts = |b: &Board, l: &Look| b.components.iter().map(|c| l.component(c)).collect::<Vec<_>>();
         match_up(&parts(x, &la), &parts(y, &lb), !origins, &mut ids);
+        match_up(&others(x, |i| i), &others(y, |i| Id(ids.get(&i.0).copied().unwrap_or(i.0))), true, &mut ids);
         let own: HashMap<u64, &Shared<pcb::Component>> = x.components.iter().map(|c| (c.id.0, c)).collect();
         for c in &y.components {
             if let Some(d) = ids.get(&c.id.0).and_then(|i| own.get(i)) {
@@ -256,6 +268,15 @@ impl Origins {
     }
 }
 
+/// Put what is on the second of two nets of one name on the first, as saving and opening does: a
+/// board file names the net of each object. An Altium board can have two such nets.
+fn one_net_a_name(b: &mut Board) {
+    let first: Vec<Option<NetId>> = b.nets.iter().map(|n| b.net(&n.name)).collect();
+    if first.iter().enumerate().any(|(k, n)| n.is_some_and(|n| n.0 as usize != k)) {
+        b.each_net(|n| *n = n.and_then(|n| first.get(n.0 as usize).copied().flatten().or(Some(n))));
+    }
+}
+
 /// Give the three designs one set of ids, ours, and theirs' records. `base` and `theirs` are
 /// imports made now; the error says why they cannot be compared with `ours`.
 pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result<Sides, String> {
@@ -266,12 +287,14 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result
     let mut ours = ours.clone();
     for p in [&mut base, &mut ours, &mut theirs] {
         coppercraft_connect::variants::load(p);
+        p.boards.iter_mut().for_each(|b| one_net_a_name(b));
     }
     let mut next = ours.next_id.max(1);
     each_id(&mut ours, &mut |i| next = next.max(i.0 + 1));
     let mut ids = same_ids(&ours, &base, true);
     renumber(&mut base, &mut ids, &mut next);
     let mut ids = same_ids(&base, &theirs, false);
+    altium_twins::find(&ours, &base, &theirs, &mut ids);
     renumber(&mut theirs, &mut ids, &mut next);
     let origins = Origins::of(&theirs);
     origins.give(&mut base);
@@ -379,9 +402,11 @@ fn by_id(s: &Sheet) -> Sheet {
 
 /// Both sets of changes in one design.
 pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, String> {
-    let (b, o, t) = (&s.base, &s.ours, &s.theirs);
+    let (b, t, differ) = altium_twins::settle(s);
+    let (b, o, t) = (&b, &s.ours, &t);
     let mut p = o.clone();
-    let mut clashes = vec![];
+    let twin = |i: &Id| here.iter().find(|c| c.id == Some(*i)).map_or_else(|| "something new".into(), |c| c.summary.clone());
+    let mut clashes: Vec<String> = differ.iter().map(|i| format!("{} on both sides, but not the same", twin(i))).collect();
     let err = |e: coppercraft_model::file::Error| format!("the two could not be put together ({e})");
     if o.name == b.name {
         p.name.clone_from(&t.name);
@@ -475,7 +500,8 @@ fn many(object: &str) -> String {
 /// What changed from `a` to `b`, shortest first to read: parts one by one, the rest counted by
 /// what it is and the net or sheet it is on.
 pub fn rows(a: &Project, b: &Project) -> (Vec<Change>, Vec<String>) {
-    let changes = diff(a, b);
+    let mut changes = diff(a, b);
+    changes.extend(rest(a, b, &changes));
     let mut nets: HashMap<Id, String> = HashMap::new();
     for board in b.boards.iter().chain(&a.boards) {
         for i in board.items.iter().chain(&board.shelved) {
@@ -500,7 +526,7 @@ pub fn rows(a: &Project, b: &Project) -> (Vec<Change>, Vec<String>) {
         }
     }
     for ((object, verb, place), v) in groups {
-        rest.push(if let [one] = v[..] { one.summary.clone() } else { format!("{} {} {verb} on {place}", v.len(), many(object)) });
+        rest.push(if let [one] = v[..] { one.summary.clone() } else { format!("{} {} {verb}{}{place}", v.len(), many(object), if place.is_empty() { "" } else { " on " }) });
     }
     parts.extend(rest);
     let mut seen = BTreeSet::new();

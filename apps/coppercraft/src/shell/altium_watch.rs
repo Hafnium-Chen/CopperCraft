@@ -5,7 +5,7 @@
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::jobs::{Job, Update, Worker};
 use super::{Shell, msgs, recovery};
-use coppercraft_engine::commands::altium_reload::{OVER_ORIGINALS, altium_now};
+use coppercraft_engine::commands::altium_reload::{OVER_ORIGINALS, altium_now, keep_copy};
 use coppercraft_model::AltiumLink;
 use egui::{Context, Label, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
@@ -31,6 +31,8 @@ struct News {
     changed: Vec<String>,
     /// Found by the first look: they changed before the design was opened here.
     first: bool,
+    /// Why there is no copy of the files as they were imported, when it could not be written.
+    uncopied: Option<String>,
 }
 
 #[derive(Default)]
@@ -56,7 +58,14 @@ fn watch(link: &AltiumLink, store: Option<&Path>, worker: &Worker<News>) {
     let files: Vec<PathBuf> = std::iter::once(link.path.clone()).chain(link.files.keys().map(|f| dir.join(f))).collect();
     let look = || -> Sign { files.iter().map(|f| std::fs::metadata(f).ok().and_then(|m| Some((m.modified().ok()?, m.len())))).collect() };
     let (mut read, mut last) = (None, None);
-    while !worker.cancelled() {
+    for round in 0u64.. {
+        if worker.cancelled() {
+            return;
+        }
+        // The copy of a design that stays open is in use, however many others are imported meanwhile.
+        if round % 300 == 0 && let Some(store) = store {
+            link.used(store);
+        }
         let now = look();
         if read.as_ref() != Some(&now) && (read.is_none() || last.as_ref() == Some(&now)) {
             let first = read.is_none();
@@ -64,10 +73,8 @@ fn watch(link: &AltiumLink, store: Option<&Path>, worker: &Worker<News>) {
             // One that is there and cannot be read is held by Altium: try again.
             let held = differs.missing.iter().any(|f| dir.join(f).exists());
             if !held && look() == now {
-                if let Some(store) = store.filter(|_| differs.is_empty()) {
-                    link.keep(store);
-                }
-                if !worker.part(News { changed: differs.changed, first }) {
+                let uncopied = store.filter(|_| differs.is_empty()).and_then(|s| keep_copy(link, s));
+                if !worker.part(News { changed: differs.changed, first, uncopied }) {
                     return;
                 }
                 read = Some(now.clone());
@@ -169,7 +176,7 @@ impl Shell {
                 let store = self.session.altium_originals.clone();
                 self.altium.watch = Some(Job::start("Watching the Altium files", ctx, move |w| {
                     watch(&link, store.as_deref(), w);
-                    News { changed: vec![], first: true }
+                    News { changed: vec![], first: true, uncopied: None }
                 }));
             }
         }
@@ -195,7 +202,17 @@ impl Shell {
         }
     }
 
+    /// What a load, or the copy it needs later, warns of: once, as each load would say it again.
+    pub(super) fn altium_warnings(&mut self, warnings: impl IntoIterator<Item = String>) {
+        for w in warnings {
+            if !self.messages.items.iter().any(|m| m.text == w) {
+                self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = "Changes In Altium".into();
+            }
+        }
+    }
+
     fn altium_news(&mut self, news: News) {
+        self.altium_warnings(news.uncopied);
         let names: Vec<String> = news.changed.iter().map(|f| file_name(f)).collect();
         self.pn.marks.set_outside(names.clone());
         let a = &mut self.altium;

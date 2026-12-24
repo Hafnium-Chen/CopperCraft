@@ -40,7 +40,7 @@ mod older;
 mod sch;
 mod setup;
 
-pub use new::{Models, export_library, export_new, render_library, render_new};
+pub use new::{Models, export_library, export_new, render_library, render_new, there_and_back};
 
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]

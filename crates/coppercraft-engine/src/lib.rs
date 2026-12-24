@@ -12,6 +12,7 @@ use coppercraft_model::Project;
 
 pub mod altium_merge;
 mod altium_rest;
+mod altium_twins;
 pub mod autosave;
 pub mod commands;
 pub mod line_up;

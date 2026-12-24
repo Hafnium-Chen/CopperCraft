@@ -374,7 +374,7 @@ fn net_moved(ba: &Board, a: Option<pcb::NetId>, bb: &Board, b: Option<pcb::NetId
 /// `a` with its nets numbered as in `b`, those `b` does not have at the end, and the nets that `b`
 /// has under another name (old to new). A net is known by its place in the list, which moves when
 /// one before it is added or removed.
-fn same_nets(a: &Board, b: &Board) -> (Board, BTreeMap<String, String>) {
+pub fn same_nets(a: &Board, b: &Board) -> (Board, BTreeMap<String, String>) {
     let mut renamed = super::nets::renames(a, b);
     // Copper that all left a net for a new one did not rename it when the net is still there.
     renamed.retain(|old, _| b.net(old).is_none());
@@ -506,7 +506,7 @@ pub fn pcb_object(k: &pcb::Kind) -> &'static str {
 
 /// The same but for places a nanometre or two apart, which is no edit: Altium counts in 2.54 nm, so
 /// a part that only moved there comes back with its pads rounded another way.
-fn alike(a: &pcb::Kind, b: &pcb::Kind) -> bool {
+pub fn alike(a: &pcb::Kind, b: &pcb::Kind) -> bool {
     use serde_json::Value;
     fn near(a: &Value, b: &Value) -> bool {
         match (a, b) {

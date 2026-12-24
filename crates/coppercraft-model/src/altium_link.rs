@@ -101,32 +101,44 @@ impl AltiumLink {
     }
 
     /// Copy the originals into a folder of `store`, for telling later what changed in them. True
-    /// once the copy is there and is what was imported. Only the last [`KEPT`] imports are kept.
-    pub fn keep(&self, store: &Path) -> bool {
+    /// once the copy is there and is what was imported; the error says why it could not be written.
+    /// Only the last [`KEPT`] used are kept.
+    pub fn keep(&self, store: &Path) -> std::io::Result<bool> {
         let dir = store.join(self.key());
         if self.kept(store).is_some() {
-            return true;
+            self.used(store);
+            return Ok(true);
         }
-        let Some(from) = self.path.parent() else { return false };
+        let Some(from) = self.path.parent() else { return Ok(false) };
         // A document outside the project's folder has no place in the copy.
         let inside = |f: &String| Path::new(f).components().all(|c| matches!(c, Component::Normal(_)));
         if self.files.is_empty() || !self.files.keys().all(inside) {
-            return false;
+            return Ok(false);
         }
         let copy = |f: &String| {
             let to = dir.join(f);
             std::fs::create_dir_all(to.parent().unwrap_or(&dir)).and_then(|()| std::fs::copy(from.join(f), to))
         };
-        if self.files.keys().any(|f| copy(f).is_err()) || self.kept(store).is_none() {
+        let copied = self.files.keys().try_for_each(|f| copy(f).map(drop));
+        if copied.is_err() || self.kept(store).is_none() {
             let _ = std::fs::remove_dir_all(&dir);
-            return false;
+            return copied.map(|()| false);
         }
+        self.used(store);
         let mut all: Vec<_> = std::fs::read_dir(store).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.path())).collect();
         all.sort();
         for (_, old) in all.iter().rev().skip(KEPT).filter(|(_, p)| *p != dir) {
             let _ = std::fs::remove_dir_all(old);
         }
-        true
+        Ok(true)
+    }
+
+    /// Make the copy in `store`, if there is one, the last used, so that others are removed first.
+    pub fn used(&self, store: &Path) {
+        // A folder's time is that of the last file made or removed in it, on every system.
+        let mark = store.join(self.key()).join(".used");
+        let _ = std::fs::write(&mark, "");
+        let _ = std::fs::remove_file(&mark);
     }
 
     /// The copy [`AltiumLink::keep`] made in `store`, if it is there and whole.
@@ -203,24 +215,40 @@ mod tests {
         std::fs::write(&doc, b"one\0").unwrap();
         let link = AltiumLink::now(&main, std::slice::from_ref(&doc));
         assert_eq!(link.kept(&store), None);
-        assert!(link.keep(&store));
+        assert!(link.keep(&store).unwrap());
         std::fs::write(&doc, b"two\0").unwrap();
         let kept = link.kept(&store).unwrap();
         assert_eq!(std::fs::read(kept.with_file_name("sub").join("A.SchDoc")).unwrap(), b"one\0");
-        assert!(link.keep(&store));
+        assert!(link.keep(&store).unwrap());
 
         std::fs::write(kept.with_file_name("sub").join("A.SchDoc"), b"bad\0").unwrap();
         assert_eq!(link.kept(&store), None);
         // The originals are not what was imported either, so there is nothing to copy.
-        assert!(!link.keep(&store));
+        assert!(!link.keep(&store).unwrap());
 
         // Only the last imports are kept, and never fewer than the newest one.
         for i in 0..KEPT + 3 {
             std::fs::write(&doc, format!("{i}\0")).unwrap();
-            assert!(AltiumLink::now(&main, std::slice::from_ref(&doc)).keep(&store));
+            assert!(AltiumLink::now(&main, std::slice::from_ref(&doc)).keep(&store).unwrap());
         }
         assert!(std::fs::read_dir(&store).unwrap().count() <= KEPT + 1);
-        assert!(AltiumLink::now(&main, std::slice::from_ref(&doc)).kept(&store).is_some());
+        let link = AltiumLink::now(&main, std::slice::from_ref(&doc));
+        assert!(link.kept(&store).is_some());
+
+        // The copy of a design that is in use outlives any number of imports after it.
+        for i in 0..KEPT + 3 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            link.used(&store);
+            std::fs::write(&doc, format!("more {i}\0")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(AltiumLink::now(&main, std::slice::from_ref(&doc)).keep(&store).unwrap());
+        }
+        assert!(link.kept(&store).is_some());
+
+        // One that cannot be written says why.
+        let full = root.join("full");
+        std::fs::write(&full, "").unwrap();
+        assert!(AltiumLink::now(&main, std::slice::from_ref(&doc)).keep(&full).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

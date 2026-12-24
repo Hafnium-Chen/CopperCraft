@@ -340,6 +340,9 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let recovery = crate::autosave::pending(s, Some(&a.path));
         let closed = close_parts(s);
         s.replace(p, Some(a.path.clone()));
+        if let (Some(link), Some(store)) = (&s.project.altium, &s.altium_originals) {
+            link.used(store);
+        }
         if let Some(found) = &recovery {
             crate::autosave::wait_for(s, &a.path, found);
         }

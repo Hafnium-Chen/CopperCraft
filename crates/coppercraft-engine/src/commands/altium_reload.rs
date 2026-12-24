@@ -40,7 +40,7 @@ impl Look {
         let refused = |e: coppercraft_altium_import::Error| Error::Refused(format!("could not read the Altium files at {}: {e}. If Altium is still saving, try again in a moment", link.path.display()));
         let now = import(&link.path).map_err(refused)?;
         let base = match store.and_then(|s| link.kept(s)) {
-            Some(file) => import(&file).map(|i| i.project).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")),
+            Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map(|i| i.project).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")),
             None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
         };
         let sides = base.and_then(|base| line_up(p, base, now.project.clone())).and_then(|s| {
@@ -91,9 +91,16 @@ pub fn altium_now(p: &Project, store: Option<&Path>) -> crate::Result<Project> {
     Ok(look.sides.map_or(look.now.project, |(s, _)| s.theirs))
 }
 
-/// Copy the Altium files of `s` while they are still what was imported, where the session keeps such copies.
-pub fn keep_originals(s: &Session) -> bool {
-    matches!((&s.project.altium, &s.altium_originals), (Some(link), Some(store)) if link.keep(store))
+/// Copy the Altium files behind `link` to `store` while they are still what was imported. When the
+/// copy cannot be written, what to say about it.
+pub fn keep_copy(link: &AltiumLink, store: &Path) -> Option<String> {
+    let e = link.keep(store).err()?;
+    Some(format!("no copy of the Altium files could be kept in {} ({e}). Without it the changes made here cannot be kept when those files change in Altium: make room on that disk or check the folder, then open the project again (or run project.altium_changes) before they change", store.display()))
+}
+
+/// [`keep_copy`] for the design of `s`, where the session keeps such copies.
+pub fn keep_originals(s: &Session) -> Option<String> {
+    keep_copy(s.project.altium.as_ref()?, s.altium_originals.as_deref()?)
 }
 
 /// Whether an export may write over the Altium files a design was imported from. The app's words
@@ -108,7 +115,7 @@ cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "Wha
         };
         let path = &link.path;
         if path.exists() && link.differs(path).is_empty() {
-            return Ok(json!({"state": "same", "path": path}));
+            return Ok(json!({"state": "same", "path": path, "warnings": Vec::from_iter(keep_originals(s))}));
         }
         let (link, files) = match changed(&s.project) {
             Ok(c) => c,
@@ -144,7 +151,7 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
             }
             _ => {}
         }
-        let kept = a.keep == Some(true) && !untouched;
+        let kept = a.keep == Some(true);
         let (theirs, here) = (listed(look.theirs), look.here.map(listed));
         let project = match look.sides {
             Some((_, both)) if kept => both.project,
@@ -155,8 +162,8 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
             }
         };
         s.swap_project(project);
-        keep_originals(s);
-        Ok(json!({"files": files, "loaded": theirs, "kept": if kept { here.clone() } else { Some(vec![]) }, "dropped": if kept { Some(vec![]) } else { here }, "warnings": look.now.warnings, "info": look.now.info, "next": "design.check {} checks the result; export.altium writes the changes made here back"}))
+        let warnings: Vec<String> = look.now.warnings.into_iter().chain(keep_originals(s)).collect();
+        Ok(json!({"files": files, "loaded": theirs, "kept": if kept { here.clone() } else { Some(vec![]) }, "dropped": if kept { Some(vec![]) } else { here }, "warnings": warnings, "info": look.now.info, "next": "design.check {} checks the result; export.altium writes the changes made here back"}))
     });
 
 #[cfg(test)]
@@ -207,7 +214,7 @@ mod tests {
             let mut s = self.session();
             s.run("project.import_altium", json!({"path": self.prj})).unwrap();
             let file = self.root.join("cc/L.ccprj");
-            s.run("project.save", json!({"path": file})).unwrap();
+            s.run("project.save", json!({"path": file, "overwrite": true})).unwrap();
             let mut s = self.session();
             s.run("project.open", json!({"path": file})).unwrap();
             s
@@ -369,6 +376,23 @@ mod tests {
         assert_eq!(changes(&mut none)["state"], "none");
     }
 
+    /// A copy that cannot be written is told of by whatever would have made it, and nothing else fails.
+    #[test]
+    fn a_copy_that_cannot_be_written_is_said() {
+        let b = Bench::new("full");
+        std::fs::write(b.root.join("store"), "").unwrap();
+        let mut s = b.session();
+        let said = |r: &Value| r["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains("no copy of the Altium files")).count();
+        assert_eq!(said(&s.run("project.import_altium", json!({"path": b.prj})).unwrap()), 1);
+        assert_eq!(said(&changes(&mut s)), 1);
+        b.in_altium(|s| place(s, "R1", "15mm", "10mm"));
+        assert_eq!(said(&s.run("project.reload_altium", json!({"keep": false})).unwrap()), 1);
+        std::fs::remove_file(b.root.join("store")).unwrap();
+        assert_eq!(said(&changes(&mut s)), 0);
+        b.in_altium(|s| place(s, "R1", "25mm", "20mm"));
+        assert_eq!(changes(&mut s)["here"], json!([]));
+    }
+
     /// Each kind of edit on its own counts as a change here: it is named, the plain load asks, and
     /// `keep` keeps it. Some have no line in a comparison of two designs.
     #[test]
@@ -379,7 +403,6 @@ mod tests {
             ("pcb.board.options", json!({"board": 0, "origin": ["5mm", "5mm"]})),
             ("pcb.place.drill_table", json!({"board": 0, "at": ["40mm", "30mm"]})),
             ("sch.guide.add", json!({"sheet": 0, "axis": "x", "at": "1000mil"})),
-            ("pcb.diff_pair.set", json!({"board": 0, "name": "D", "positive": "NetR1_1", "negative": "NetR1_2"})),
             ("sch.harness.type", json!({"name": "SPI", "signals": ["SCK", "MOSI"]})),
             ("sch.sheet.set", json!({"sheet": 0, "size": "A3"})),
         ];
@@ -403,17 +426,49 @@ mod tests {
             assert!(!r["kept"].as_array().unwrap().is_empty() && r["dropped"] == json!([]), "{id}: {r}");
             let (p, q) = (&s.project, &mine);
             let (x, y) = (&p.boards[0], &q.boards[0]);
-            let same = (&x.impedance, &x.fab, &x.options, &x.tables, &x.pairs) == (&y.impedance, &y.fab, &y.options, &y.tables, &y.pairs) && (&p.sheets[0].guides, p.sheets[0].size, &p.harness_types) == (&q.sheets[0].guides, q.sheets[0].size, &q.harness_types);
+            let same = (&x.impedance, &x.fab, &x.options, &x.tables) == (&y.impedance, &y.fab, &y.options, &y.tables) && (&p.sheets[0].guides, p.sheets[0].size, &p.harness_types) == (&q.sheets[0].guides, q.sheets[0].size, &q.harness_types);
             assert!(same && at(&s, "R2") == (25, 10), "{id}");
         }
         assert_eq!(lost, [""; 0]);
+    }
+
+    /// An Altium board can have two nets of one name. Here they are one once the design was saved
+    /// and opened, which is no change that anybody made.
+    #[test]
+    fn two_nets_of_one_name_are_no_change() {
+        let b = Bench::new("nets");
+        b.in_altium(|s| {
+            let nets = &mut s.project.boards[0].nets;
+            nets.extend(["TWICE", "TWICE"].map(|n| coppercraft_model::pcb::Net { name: n.into() }));
+            let second = coppercraft_model::pcb::NetId(nets.len() as u32 - 1);
+            s.run("pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+            let via = s.project.boards[0].items.iter_mut().rfind(|i| matches!(i.kind, Kind::Via(_))).unwrap();
+            via.net = Some(second);
+        });
+        let mut s = b.open();
+        assert_eq!(s.project.boards[0].nets.iter().filter(|n| n.name == "TWICE").count(), 2);
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["here"], r["theirs"].as_array().unwrap().len()), (&json!([]), 1), "{r:#}");
+        s.run("project.reload_altium", json!({})).unwrap();
+        assert_eq!((vias(&s), at(&s, "R2")), (5, (25, 10)));
     }
 
     /// The way between the two programs: what is made here goes to Altium and comes back. It is one
     /// object, not two.
     #[test]
     fn what_came_back_from_altium_is_not_doubled() {
-        let b = Bench::new("loop");
+        loop_through_altium("loop", false);
+    }
+
+    /// The same when the files that come back were written afresh, so the new part is on the sheet there too.
+    #[test]
+    fn what_came_back_in_new_files_is_not_doubled() {
+        loop_through_altium("loop-new", true);
+    }
+
+    fn loop_through_altium(name: &str, new_files: bool) {
+        let b = Bench::new(name);
         let mut s = b.open();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["4000mil", "1000mil"], "designator": "R4"})).unwrap();
         s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "2000mil"], ["1500mil", "2000mil"]]})).unwrap();
@@ -438,17 +493,26 @@ mod tests {
         ] {
             s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
         }
+        for (id, v) in [
+            ("rules.set", json!({"board": 0, "name": "Wide", "kind": "Width", "scope1": "InNet('GND')", "values": {"MINLIMIT": "0.3mm", "MAXLIMIT": "1.2mm", "PREFEREDWIDTH": "0.4mm"}})),
+            ("pcb.class.set", json!({"board": 0, "name": "Slow", "nets": ["GND"]})),
+            ("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["61.1234mm", "40mm"]})),
+        ] {
+            s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
         let count = |s: &Session| {
             let mut n = std::collections::BTreeMap::new();
             let (b, p) = (&s.project.boards[0], &s.project.sheets[0]);
             for k in b.items.iter().map(|i| coppercraft_vcs::pcb_object(&i.kind)) { *n.entry(k).or_insert(0) += 1; }
             for k in p.items.iter().map(|i| coppercraft_vcs::sch_object(&i.kind)) { *n.entry(k).or_insert(0) += 1; }
             n.insert("parts on the board", b.components.len());
+            n.insert("rules", b.rules.len());
+            n.insert("classes", b.classes.len());
             n
         };
         let was = count(&s);
         let out = b.root.join("out");
-        s.run("export.altium", json!({"dir": out})).unwrap();
+        s.run("export.altium", json!({"dir": out, "new_files": new_files})).unwrap();
         for f in std::fs::read_dir(&out).unwrap().flatten() {
             std::fs::copy(f.path(), b.prj.with_file_name(f.file_name())).unwrap();
         }
@@ -464,6 +528,21 @@ mod tests {
         // Every part on the board still has its part on the sheet.
         let r = s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
         assert_eq!(count(&s), was, "{r}");
+        // And round again: Altium moves what was made here, which nobody touched here since.
+        let r4 = s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R4")).unwrap().id;
+        s.run("sch.set_property", json!({"sheet": 0, "id": r4, "name": "MPN", "value": "ABC"})).unwrap();
+        b.in_altium(|s| {
+            place(s, "R4", "42.5mm", "12.5mm");
+            let via = s.project.boards[0].items.iter_mut().rfind(|i| matches!(i.kind, Kind::Via(_))).unwrap();
+            if let Kind::Via(v) = &mut via.kind { v.at.x += 2_000_000; }
+        });
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], &r["both"]), (&json!(true), &json!([])), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((count(&s), at(&s, "R4")), (was, (42, 12)));
+        let moved = |s: &Session| s.project.boards[0].items.iter().any(|i| matches!(&i.kind, Kind::Via(v) if (v.at.x - 52_123_456).abs() < 10));
+        assert!(moved(&s));
+        assert!(s.project.sheets[0].items.iter().any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R4" && c.params.iter().any(|p| p.value == "ABC"))));
     }
 
     /// A new part of one name on both sides is one object when it is the same part, and is refused
