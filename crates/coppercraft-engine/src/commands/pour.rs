@@ -186,7 +186,7 @@ fn outline(points: Vec<P>) -> Result<Vec<coppercraft_model::geom::Point>> {
     Ok(points.into_iter().map(P::pt).collect())
 }
 
-cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". It is poured before every other pour and takes the copper where they overlap, except that one drawn round other pours goes just below those; `order` (lower pours first) puts it elsewhere. No other pour is repoured: `stale_pours` lists those to repour with pcb.pour.repour. Returns the filled area and the number of separate copper islands.", edits: true,
+cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". It is poured before every other pour and takes the copper where they overlap, except that one drawn round other pours goes just below those; `order` (lower pours first) puts it at that place, before a pour that has it already, which moves down. No other pour is repoured: `stale_pours` lists those to repour with pcb.pour.repour. Returns the filled area and the number of separate copper islands.", edits: true,
     example: json!({"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]], "settings": {"clearance": "0.3mm", "connect": "relief", "spoke_width": "0.3mm", "remove_islands": true}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -201,8 +201,9 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
         let name = a.name.unwrap_or_else(|| format!("Polygon {}", count + 1));
         let pour = pcb::Pour { name, layer, outline: outline(a.points)?, net, order: a.order.unwrap_or(0), remove_islands: a.settings.remove_islands.unwrap_or(true), settings, fill: Default::default(), poured: 0 };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) }.into());
-        if a.order.is_none() {
-            coppercraft_pour::place(b, id);
+        match a.order {
+            Some(n) => coppercraft_pour::place_at(b, id, n),
+            None => coppercraft_pour::place(b, id),
         }
         let mut said = fill(b, id)?;
         said["stale_pours"] = json!(coppercraft_pour::stale(b).iter().map(|i| i.0).collect::<Vec<_>>());
