@@ -65,6 +65,12 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             _ => a.dir.clone(),
         };
         let (source, said) = if a.new_files { (None, None) } else { originals(s, a.source)? };
+        let real = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+        if let (None, Some(theirs)) = (&source, s.project.altium.as_ref().and_then(|l| real(l.path.parent()?)))
+            && real(&dir) == Some(theirs)
+        {
+            return Err(Error::Refused(format!("nothing was written: {} is the folder the Altium originals are in, and new files would replace them. Give another `dir`", dir.display())));
+        }
         let r = match source {
             Some(source) => coppercraft_altium_import::writeback::export(&coppercraft_model::panel::with_text(&s.project), &source, &dir),
             None if s.project.sheets.is_empty() && s.project.boards.is_empty() => return Err(Error::Refused("the project has no sheets and no boards to write; add a sheet (sch.sheet.add) or a board (pcb.board.add), or give `source`, an Altium .PrjPcb or .PcbDoc this design came from".into())),
@@ -262,6 +268,9 @@ mod tests {
             assert!(e.contains("changed: Main.SchDoc)") && e.contains("new_files") && e.contains("project.import_altium"), "{e}");
         }
         assert!(!root.join("no").exists());
+        let e = s.run("export.altium", json!({"dir": root.join("b/altium"), "new_files": true})).unwrap_err().to_string();
+        assert!(e.contains("the folder the Altium originals are in"), "{e}");
+        assert_eq!(std::fs::read(&sheet).unwrap().len(), was.len() + 1);
         s.run("export.altium", json!({"dir": root.join("new"), "new_files": true})).unwrap();
         std::fs::remove_file(&sheet).unwrap();
         let e = s.run("export.altium", json!({"dir": root.join("no")})).unwrap_err().to_string();
@@ -280,6 +289,86 @@ mod tests {
         assert_eq!(r["warnings"], json!([]), "{r}");
         assert_eq!(std::fs::read(root.join("again/Main.SchDoc")).unwrap(), was);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A folder of Altium files made here, with its one sheet in the subfolder `Sheets`.
+    fn altium_files(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("coppercraft-altium-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run("project.new", json!({"name": "L"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("export.altium", json!({"dir": root.join("a")})).unwrap();
+        std::fs::create_dir_all(root.join("a/Sheets")).unwrap();
+        std::fs::rename(root.join("a/Main.SchDoc"), root.join("a/Sheets/Main.SchDoc")).unwrap();
+        let prj = root.join("a/L.PrjPcb");
+        let text = std::fs::read_to_string(&prj).unwrap();
+        assert!(text.contains("DocumentPath=Main.SchDoc") && text.contains("\r\n"));
+        std::fs::write(&prj, text.replace("DocumentPath=Main.SchDoc", "DocumentPath=Sheets\\Main.SchDoc")).unwrap();
+        root
+    }
+
+    /// Where the originals are is no edit: undoing one does not bring the old place back.
+    #[test]
+    fn undo_leaves_the_place_of_the_originals() {
+        let root = altium_files("undo");
+        let mut s = crate::session();
+        s.run("project.import_altium", json!({"path": root.join("a/L.PrjPcb")})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Extra"})).unwrap();
+        std::fs::rename(root.join("a"), root.join("b")).unwrap();
+        s.run("export.altium", json!({"dir": root.join("out"), "source": root.join("b/L.PrjPcb")})).unwrap();
+        let link = s.project.altium.clone();
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!((s.project.sheets.len(), &s.project.altium), (1, &link));
+        s.run("edit.redo", json!({})).unwrap();
+        assert_eq!((s.project.sheets.len(), &s.project.altium), (2, &link));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// One sheet of the import given as `source` is checked against that sheet, in whatever folder.
+    #[test]
+    fn a_sheet_in_a_subfolder_is_a_source() {
+        let root = altium_files("subfolder");
+        let mut s = crate::session();
+        s.run("project.import_altium", json!({"path": root.join("a/L.PrjPcb")})).unwrap();
+        let sheet = root.join("a/Sheets/Main.SchDoc");
+        s.run("export.altium", json!({"dir": root.join("out"), "source": sheet})).unwrap();
+        let was = std::fs::read(&sheet).unwrap();
+        std::fs::write(&sheet, [&was[..], b" "].concat()).unwrap();
+        let e = s.run("export.altium", json!({"dir": root.join("no"), "source": sheet})).unwrap_err().to_string();
+        assert!(e.contains("changed: Sheets/Main.SchDoc)"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Git can turn the line endings of a .PrjPcb round; the design in it is the same.
+    #[test]
+    fn other_line_endings_are_no_change() {
+        let root = altium_files("eol");
+        let prj = root.join("a/L.PrjPcb");
+        let mut s = crate::session();
+        s.run("project.import_altium", json!({"path": prj})).unwrap();
+        let text = std::fs::read_to_string(&prj).unwrap();
+        std::fs::write(&prj, text.replace("\r\n", "\n")).unwrap();
+        s.run("export.altium", json!({"dir": root.join("out")})).unwrap();
+        std::fs::write(&prj, text.replace("\r\n", "\n").replace("Main.SchDoc", "Moin.SchDoc")).unwrap();
+        let e = s.run("export.altium", json!({"dir": root.join("no")})).unwrap_err().to_string();
+        assert!(e.contains("changed: L.PrjPcb"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// One imported document can be saved as one document, and the save says what stays behind.
+    #[test]
+    fn an_imported_sheet_saves_as_a_lone_sheet() {
+        let root = altium_files("lone");
+        let mut s = crate::session();
+        s.run("project.import_altium", json!({"path": root.join("a/Sheets/Main.SchDoc")})).unwrap();
+        let r = s.run("project.save", json!({"path": root.join("Main.ccsch")})).unwrap();
+        assert!(r["warnings"][0].as_str().unwrap().contains("Altium"), "{r}");
+        s.run("project.open", json!({"path": root.join("Main.ccsch")})).unwrap();
+        assert!(s.project.altium.is_none() && s.project.sheets.len() == 1);
+        assert_eq!(s.run("project.save", json!({})).unwrap()["warnings"], json!([]));
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

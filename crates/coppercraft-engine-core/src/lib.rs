@@ -205,6 +205,11 @@ pub fn app_data() -> std::path::PathBuf {
     }
 }
 
+/// Where the app, the command line and the MCP server keep [`Session::altium_originals`].
+pub fn altium_originals() -> std::path::PathBuf {
+    app_data().join("altium-originals")
+}
+
 /// A folder name no other session has: this process, the time, and a count within the process.
 fn session_key() -> String {
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -597,9 +602,18 @@ impl Session {
         Ok(out)
     }
 
+    /// What undo and redo leave as it is: the stamp and templates, and where the Altium originals
+    /// are now. What the originals held goes with the design that was made from them.
+    fn carry_over(&self, to: &mut Project) {
+        (to.stamp, to.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        if let (Some(link), Some(now)) = (&mut to.altium, &self.project.altium) {
+            link.path.clone_from(&now.path);
+        }
+    }
+
     pub fn undo(&mut self) -> Option<String> {
         let (title, mut before, parts, own) = self.undo.pop_back()?;
-        (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        self.carry_over(&mut before);
         let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {
@@ -613,7 +627,7 @@ impl Session {
 
     pub fn redo(&mut self) -> Option<String> {
         let (title, mut after, parts, own) = self.redo.pop()?;
-        (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        self.carry_over(&mut after);
         let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {

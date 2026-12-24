@@ -12,7 +12,7 @@ type Outcome = Result<Value, Error>;
 /// Commands that can take more than about 0.2 s on a large board: the window never waits for these.
 const SLOW: &[&str] = &[
     "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.bom", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
-    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "sch.update_from_pcb",
+    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "project.altium_changes", "project.reload_altium", "sch.update_from_pcb",
 ];
 
 /// The session as it was when a job took its copy.
@@ -29,6 +29,11 @@ impl Seen {
     fn of(s: &Session) -> Seen {
         Seen { edits: s.edits, generation: s.project_generation(), replacement: s.project_replacement(), dirty: s.dirty, path: s.path.clone() }
     }
+}
+
+/// Whether the window must not wait for command `id`.
+pub(super) fn slow(id: &str) -> bool {
+    SLOW.contains(&id)
 }
 
 impl Shell {
@@ -69,14 +74,28 @@ impl Shell {
                     shell.session = session;
                     result
                 }
-                // Something else changed the design meanwhile, and that is not thrown away.
+                // Something else changed the design meanwhile, and that is not thrown away. Where the
+                // Altium originals were found is no change of the design, and is kept too.
                 Ok((_, Ok(_))) if command.effect() == Effect::Edits || command.edits => Err(Error::Refused("the design changed while this ran, so its result was left out: run it again".into())),
-                Ok((_, result)) => result,
+                Ok((session, result)) => {
+                    let here = &mut shell.session;
+                    if (here.project_replacement(), &here.path) == (seen.replacement, &seen.path)
+                        && let (Some(now), Some(found)) = (&mut here.project.altium, session.project.altium)
+                        && now.files == found.files && now.path != found.path
+                    {
+                        now.path = found.path;
+                        here.dirty = true;
+                    }
+                    result
+                }
             };
             let before = (seen.generation, seen.replacement);
             match result {
                 Err(e) if export_anyway::asks(&e) => shell.stopped = Some(export_anyway::Stopped::new(command, asked, before, e, Box::new(then))),
                 result => {
+                    if let ("export.altium", Err(e)) = (command.id, &result) {
+                        shell.ask_new_altium_files(&e.to_string(), asked);
+                    }
                     let value = shell.engine_done(command.id, before, result);
                     then(shell, value);
                 }
@@ -122,6 +141,11 @@ impl Shell {
                 let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
                 m.source = title.to_string();
                 self.rebuild_docs();
+                if save {
+                    for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
+                    }
+                }
                 match id {
                     "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
                     "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),

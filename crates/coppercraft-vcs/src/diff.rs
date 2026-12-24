@@ -391,6 +391,10 @@ fn same_nets(a: &Board, b: &Board) -> (Board, BTreeMap<String, String>) {
         pcb::NetId(out.nets.len() as u32 - 1)
     })).collect();
     out.each_net(|n| *n = n.map(|n| to.get(n.0 as usize).copied().unwrap_or(n)));
+    // What was on a renamed net is told of by the name it had.
+    for (n, to) in a.nets.iter().zip(&to) {
+        out.nets[to.0 as usize].name.clone_from(&n.name);
+    }
     (out, renamed)
 }
 

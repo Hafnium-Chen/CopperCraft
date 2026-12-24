@@ -32,8 +32,21 @@ impl Differs {
     }
 }
 
+/// The hash of a file's contents. Git can write a text file (a .PrjPcb) with other line endings,
+/// which changes nothing in the design: a text is hashed with those Altium writes.
 fn hash(file: &Path) -> Option<String> {
-    std::fs::read(file).ok().map(|b| crate::file::sha256_hex(&b))
+    let bytes = std::fs::read(file).ok()?;
+    if bytes.contains(&0) || !bytes.contains(&b'\n') {
+        return Some(crate::file::sha256_hex(&bytes));
+    }
+    let mut text = Vec::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        match line.strip_suffix(b"\n") {
+            Some(l) => text.extend_from_slice(&[l.strip_suffix(b"\r").unwrap_or(l), b"\r\n"].concat()),
+            None => text.extend_from_slice(line),
+        }
+    }
+    Some(crate::file::sha256_hex(&text))
 }
 
 fn slashed(p: &Path) -> String {
@@ -122,10 +135,12 @@ impl AltiumLink {
         self.moved_to(&file).differs(&file).is_empty().then_some(file)
     }
 
-    /// Whether `source` stands for the whole import, rather than one document of it.
-    fn is_whole(&self, source: &Path) -> bool {
-        let name = Self::name(source);
-        name == Self::name(&self.path) || !self.files.contains_key(&name)
+    /// The document of the import that `source` is, when it is one rather than the imported file:
+    /// the one of its name, and of its folders where two have that name.
+    fn document(&self, source: &Path) -> Option<&String> {
+        let (name, main) = (Self::name(source), Self::name(&self.path));
+        let alike = |f: &str| Path::new(f).components().rev().zip(source.components().rev()).take_while(|(a, b)| a == b).count();
+        self.files.keys().filter(|f| name != main && Self::name(Path::new(f)) == name).max_by_key(|f| alike(f))
     }
 
     /// How the originals at `source` differ from what was imported: the imported file itself, here
@@ -137,11 +152,11 @@ impl AltiumLink {
             Some(h) if Some(&h) != was => out.changed.push(name),
             Some(_) => {}
         };
-        let (name, main) = (Self::name(source), Self::name(&self.path));
-        if !self.is_whole(source) {
-            look(source, name.clone(), self.files.get(&name));
+        if let Some(document) = self.document(source) {
+            look(source, document.clone(), self.files.get(document));
             return out;
         }
+        let (name, main) = (Self::name(source), Self::name(&self.path));
         look(source, name, self.files.get(&main));
         let dir = source.parent().unwrap_or(Path::new(""));
         for (f, was) in self.files.iter().filter(|(f, _)| **f != main) {
@@ -168,5 +183,44 @@ impl AltiumLink {
     /// The link a `.ccprj` in `dir` holds, with its path in full.
     pub(crate) fn read_in(self, dir: &Path) -> AltiumLink {
         AltiumLink { path: real(&dir.join(&self.path)), ..self }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The copy is what was imported, also after the originals changed, and one that is not whole
+    /// or no longer what was imported is not given out.
+    #[test]
+    fn the_copy_of_the_originals_is_what_was_imported() {
+        let root = std::env::temp_dir().join(format!("cc-altium-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, store) = (root.join("altium"), root.join("store"));
+        std::fs::create_dir_all(from.join("sub")).unwrap();
+        let (main, doc) = (from.join("P.PrjPcb"), from.join("sub/A.SchDoc"));
+        std::fs::write(&main, "[Design]\r\n").unwrap();
+        std::fs::write(&doc, b"one\0").unwrap();
+        let link = AltiumLink::now(&main, std::slice::from_ref(&doc));
+        assert_eq!(link.kept(&store), None);
+        assert!(link.keep(&store));
+        std::fs::write(&doc, b"two\0").unwrap();
+        let kept = link.kept(&store).unwrap();
+        assert_eq!(std::fs::read(kept.with_file_name("sub").join("A.SchDoc")).unwrap(), b"one\0");
+        assert!(link.keep(&store));
+
+        std::fs::write(kept.with_file_name("sub").join("A.SchDoc"), b"bad\0").unwrap();
+        assert_eq!(link.kept(&store), None);
+        // The originals are not what was imported either, so there is nothing to copy.
+        assert!(!link.keep(&store));
+
+        // Only the last imports are kept, and never fewer than the newest one.
+        for i in 0..KEPT + 3 {
+            std::fs::write(&doc, format!("{i}\0")).unwrap();
+            assert!(AltiumLink::now(&main, std::slice::from_ref(&doc)).keep(&store));
+        }
+        assert!(std::fs::read_dir(&store).unwrap().count() <= KEPT + 1);
+        assert!(AltiumLink::now(&main, std::slice::from_ref(&doc)).kept(&store).is_some());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

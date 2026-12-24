@@ -351,7 +351,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from.", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -387,7 +387,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         s.dirty = false;
         crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
-        Ok(json!({"path": path, "new_repository": repo}))
+        Ok(json!({"path": path, "new_repository": repo, "warnings": save_as::not_saved(s, &path)}))
     });
 
 /// After a save: write `<project>.cclib` with the parts the design uses, and list it in the

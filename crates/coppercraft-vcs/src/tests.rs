@@ -301,6 +301,21 @@ mod merging {
         assert!(m.text.contains("{\"id\":10,\"designator\":\"D1\"") && m.text.contains("{\"id\":11,\"designator\":\"D2\""), "{}", m.text);
     }
 
+    /// The header holds the link to the Altium originals: one side's stays with the other's
+    /// changes, and two that differ are a conflict, never one of them in silence.
+    #[test]
+    fn the_link_to_the_altium_files_survives_a_merge() {
+        let link = |hash: &str| format!("\"next_id\":11,\"altium\":{{\"path\":\"../a/L.PrjPcb\",\"files\":{{\"L.PrjPcb\":\"{hash}\"}}}}");
+        let linked = edit(BASE, "\"next_id\":10", &link("aa"));
+        let other = edit(BASE, "\"next_id\":10", "\"next_id\":12") + "{\"component\":{\"id\":10,\"designator\":\"D2\",\"x\":0}}\n";
+        for (a, b) in [(&linked, &other), (&other, &linked)] {
+            let m = merge(BASE, a, b);
+            assert!(m.conflicts.is_empty() && m.text.contains("\"L.PrjPcb\":\"aa\"") && m.text.contains("\"next_id\":12"), "{}", m.text);
+        }
+        let (ours, theirs) = (edit(&linked, "aa", "bb"), edit(&linked, "aa", "cc"));
+        assert_eq!(merge(&linked, &ours, &theirs).conflicts.len(), 1);
+    }
+
     /// Issue 679.2: each side adds a document under the project's next id. Both stay listed,
     /// whichever side settles conflicts, and so do pictures, which have no id at all.
     #[test]
@@ -378,6 +393,19 @@ mod merging {
             assert_eq!(net_names(&m), ["GND", "VCC", "SCL", "SDA"]);
             assert_eq!(net_of(&m), nets(&[(10, "GND"), (11, "VCC"), (12, "SCL"), (13, "SDA"), (14, "SCL")]));
         }
+    }
+
+    /// A net put in before others moves their numbers, which is no change to the copper on them.
+    #[test]
+    fn a_net_added_before_others_is_the_only_change() {
+        let project = |b: Board| coppercraft_model::Project { boards: vec![b.into()], ..Default::default() };
+        let a = project(board(&["GND", "VCC"], &[(10, "GND"), (11, "VCC")]));
+        let b = project(board(&["AUX", "GND", "VCC"], &[(10, "GND"), (11, "VCC")]));
+        let changes = crate::diff::diff(&a, &b);
+        assert!(changes.iter().all(|c| c.object != "track"), "{:?}", changes.iter().map(|c| &c.summary).collect::<Vec<_>>());
+        let moved = project(board(&["AUX", "GND", "VCC"], &[(10, "GND"), (11, "AUX")]));
+        let ids: Vec<_> = crate::diff::diff(&a, &moved).iter().filter(|c| c.object == "track").map(|c| c.id).collect();
+        assert_eq!(ids, [Some(Id(11))]);
     }
 
     /// The same track moved to different nets is still a conflict, and either choice is a real net.

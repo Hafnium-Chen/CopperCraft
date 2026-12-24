@@ -1,0 +1,275 @@
+//! The Altium files behind an imported design, while it is open: a thread looks at them now and
+//! then, a changed one is marked in the Projects panel, and a message says what changed on each
+//! side and offers to load it.
+
+use super::dialog::{Part, Popup, Size, button, main_button};
+use super::jobs::{Job, Update, Worker};
+use super::{Shell, msgs, recovery};
+use coppercraft_engine::commands::altium_reload::altium_now;
+use coppercraft_model::AltiumLink;
+use egui::{Context, Label, RichText, Sense, Ui, vec2};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// How often the files are looked at. One is read only when its time or size changed, and only
+/// once two looks agree, so a file Altium is still writing is left alone.
+const EVERY: Duration = Duration::from_secs(2);
+const FOOT: &str = "Close this to carry on. The file stays marked Changed, and Save asks again before it writes over Altium's version.";
+/// The rows of one side that are shown; the rest are counted.
+const SHOWN: usize = 8;
+
+/// The files that are not as they were imported.
+struct News {
+    changed: Vec<String>,
+    /// Found by the first look: they changed before the design was opened here.
+    first: bool,
+}
+
+#[derive(Default)]
+pub struct State {
+    link: Option<AltiumLink>,
+    watch: Option<Job<News>>,
+    changed: Vec<String>,
+    before: bool,
+    /// The message is to be shown as soon as nothing is in its way.
+    due: bool,
+    look: Option<Job<Result<Value, String>>>,
+    /// The edits when the look began.
+    edits: u64,
+    ask: Option<Value>,
+}
+
+type Sign = Vec<Option<(SystemTime, u64)>>;
+
+fn watch(link: &AltiumLink, store: Option<&Path>, worker: &Worker<News>) {
+    let dir = link.path.parent().unwrap_or(Path::new(""));
+    let files: Vec<PathBuf> = std::iter::once(link.path.clone()).chain(link.files.keys().map(|f| dir.join(f))).collect();
+    let look = || -> Sign { files.iter().map(|f| std::fs::metadata(f).ok().and_then(|m| Some((m.modified().ok()?, m.len())))).collect() };
+    let (mut read, mut last) = (None, None);
+    while !worker.cancelled() {
+        let now = look();
+        if read.as_ref() != Some(&now) && (read.is_none() || last.as_ref() == Some(&now)) {
+            let first = read.is_none();
+            let differs = link.differs(&link.path);
+            // One that is there and cannot be read is held by Altium: try again.
+            let held = differs.missing.iter().any(|f| dir.join(f).exists());
+            if !held && look() == now {
+                if let Some(store) = store.filter(|_| differs.is_empty()) {
+                    link.keep(store);
+                }
+                if !worker.part(News { changed: differs.changed, first }) {
+                    return;
+                }
+                read = Some(now.clone());
+            }
+        }
+        last = Some(now);
+        for _ in 0..10 {
+            if worker.cancelled() {
+                return;
+            }
+            std::thread::sleep(EVERY / 10);
+        }
+    }
+}
+
+fn file_name(f: &str) -> String {
+    f.rsplit('/').next().unwrap_or(f).to_string()
+}
+
+/// The message in words.
+#[derive(Debug, PartialEq)]
+struct Words {
+    title: String,
+    text: String,
+    rows: [(&'static str, String); 3],
+    /// Something was changed here since the import, or may have been.
+    mine: bool,
+    can_keep: bool,
+}
+
+fn words(v: &Value, before: bool, dirty: bool) -> Words {
+    let list = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() };
+    let short = |mut all: Vec<String>| {
+        let more = all.len().saturating_sub(SHOWN);
+        all.truncate(SHOWN);
+        if more > 0 {
+            all.push(format!("and {more} more"));
+        }
+        if all.is_empty() { "Nothing".to_string() } else { all.join(", ") }
+    };
+    let mut files: Vec<String> = list(&v["files"]).iter().map(|f| file_name(f)).collect();
+    // The documents say more than the project file that lists them.
+    files.sort_by_key(|f| f.to_lowercase().ends_with(".prjpcb"));
+    let (title, it) = match &files[..] {
+        [] => ("The Altium files were changed in Altium".into(), "They were"),
+        [one] => (format!("{one} was changed in Altium"), "It was"),
+        [one, other] => (format!("{one} and {other} were changed in Altium"), "They were"),
+        [one, rest @ ..] => (format!("{one} and {} more files were changed in Altium", rest.len()), "They were"),
+    };
+    let (theirs, both, here) = (list(&v["theirs"]), list(&v["both"]), v["here"].as_array().map(|_| list(&v["here"])));
+    let mine = here.as_ref().is_none_or(|h| !h.is_empty());
+    let can_keep = v["can_keep"] == true;
+    let unsaved = if dirty && mine { " You also have changes here that are not saved." } else { "" };
+    let when = if before { "after this design was imported" } else { "while you had it open" };
+    let rows = match here {
+        None => {
+            let why = v["why"].as_str().unwrap_or("nothing to compare with");
+            [("In Altium", "Cannot be told apart from the changes here".into()), ("Here", "Cannot be told either".into()), ("Changed in both", format!("Not known: {why}"))]
+        }
+        Some(here) => {
+            let both = match (both.is_empty(), mine) {
+                (true, true) => "Nothing, so both sets of changes can be kept".into(),
+                (true, false) => "Nothing".into(),
+                (false, _) => both.join("\n"),
+            };
+            [("In Altium", short(theirs)), ("Here", short(here)), ("Changed in both", both)]
+        }
+    };
+    Words { title, text: format!("{it} saved outside CopperCraft {when}.{unsaved}"), rows, mine, can_keep }
+}
+
+fn row(ui: &mut Ui, name: &str, text: &str) {
+    let t = solidcraft_theme::Tokens::get();
+    ui.horizontal_top(|ui| {
+        let left = ui.cursor().min.x;
+        ui.add(Label::new(RichText::new(name).color(t.text_dim)).selectable(false));
+        let used = ui.cursor().min.x - left;
+        ui.allocate_exact_size(vec2((150.0 - used).max(0.0), 1.0), Sense::hover());
+        ui.vertical(|ui| ui.add(Label::new(text).wrap()));
+    });
+}
+
+enum Do {
+    Compare,
+    /// Load Altium's version, keeping the changes here or not.
+    Load(Option<bool>),
+}
+
+impl Shell {
+    /// Each frame: follow the design's Altium files, and show the message when it is due.
+    pub(super) fn altium_window(&mut self, ctx: &Context) {
+        if self.altium.link != self.session.project.altium {
+            self.altium = State { link: self.session.project.altium.clone(), ..Default::default() };
+            self.pn.marks.set_outside(vec![]);
+            if let Some(link) = self.altium.link.clone().filter(|_| !recovery::automated()) {
+                let store = self.session.altium_originals.clone();
+                self.altium.watch = Some(Job::start("Watching the Altium files", ctx, move |w| {
+                    watch(&link, store.as_deref(), w);
+                    News { changed: vec![], first: true }
+                }));
+            }
+        }
+        while let Some(Update::Part(news)) = self.altium.watch.as_mut().and_then(Job::poll) {
+            self.altium_news(news);
+        }
+        if let Some(done) = self.altium.look.as_mut().and_then(Job::poll_done) {
+            self.altium.look = None;
+            self.altium_looked(done.and_then(|v| v));
+        }
+        let free = !self.job_running() && !self.rec.asks() && !ctx.input(|i| i.pointer.any_down());
+        if self.altium.due && self.altium.look.is_none() && free {
+            self.altium.due = false;
+            let mut copy = self.session.clone();
+            self.altium.edits = copy.edits;
+            self.altium.look = Some(Job::start("Reading the Altium files", ctx, move |_| copy.run("project.altium_changes", json!({})).map_err(|e| e.to_string())));
+        }
+        if free {
+            self.altium_message(ctx);
+        }
+    }
+
+    fn altium_news(&mut self, news: News) {
+        let names: Vec<String> = news.changed.iter().map(|f| file_name(f)).collect();
+        self.pn.marks.set_outside(names.clone());
+        let a = &mut self.altium;
+        (a.changed, a.before, a.ask, a.look) = (news.changed, news.first, None, None);
+        a.due = !names.is_empty() && !news.first;
+        if !names.is_empty() {
+            let when = if news.first { "after this design was imported" } else { "while it was open here" };
+            let text = format!("{} changed in Altium {when}. Click Changed in the Projects panel to see what, and to load it.", names.join(", "));
+            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", text).source = "Changes In Altium".into();
+        }
+    }
+
+    fn altium_looked(&mut self, got: Result<Value, String>) {
+        match got {
+            // The design was edited meanwhile: what is listed as changed here is out of date.
+            Ok(_) if self.altium.edits != self.session.edits => self.altium.due = true,
+            Ok(v) if v["state"] == "changed" => self.altium.ask = Some(v),
+            Ok(v) => {
+                if let Some(why) = v["why"].as_str() {
+                    self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", why.into()).source = "Changes In Altium".into();
+                }
+            }
+            Err(e) => drop(self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e)),
+        }
+    }
+
+    /// Show the message again: a click on Changed in the Projects panel.
+    pub(super) fn altium_ask(&mut self) {
+        let mut copy = self.session.clone();
+        self.altium.edits = copy.edits;
+        self.run_job("Reading the Altium files", true, move |_| copy.run("project.altium_changes", json!({})).map_err(|e| e.to_string()), |shell, got| shell.altium_looked(got.and_then(|v| v)));
+    }
+
+    fn altium_message(&mut self, ctx: &Context) {
+        let Some(v) = &self.altium.ask else { return };
+        let w = words(v, self.altium.before, self.session.dirty);
+        let (mut act, mut close) = (None, false);
+        let shown = Popup { id: "altium_changed", title: &w.title, subtitle: "", size: Size::Note { width: 820, foot: FOOT } }.show_modal(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.add(Label::new(&w.text).wrap());
+                ui.add_space(6.0);
+                for (i, (name, text)) in w.rows.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    row(ui, name, text);
+                }
+            }
+            Part::Buttons => {
+                // Right to left. What cannot lose work is the main one.
+                if !w.mine {
+                    act = main_button(ui, "Load", true).clicked().then_some(Do::Load(None)).or(act.take());
+                } else {
+                    if w.can_keep && main_button(ui, "Load And Keep My Changes", true).clicked() {
+                        act = Some(Do::Load(Some(true)));
+                    }
+                    if button(ui, "Load Altium's, Drop Mine").clicked() {
+                        act = Some(Do::Load(Some(false)));
+                    }
+                }
+                if button(ui, "Compare").clicked() {
+                    act = Some(Do::Compare);
+                }
+            }
+            Part::Status => {}
+        });
+        close |= shown.close;
+        if act.is_none() && !close {
+            return;
+        }
+        self.altium.ask = None;
+        match act {
+            None => {}
+            Some(Do::Load(keep)) => {
+                let params = keep.map_or_else(|| json!({}), |k| json!({"keep": k}));
+                self.engine_start("project.reload_altium", params);
+            }
+            Some(Do::Compare) => {
+                let label = format!("{} in Altium", self.altium.changed.iter().map(|f| file_name(f)).collect::<Vec<_>>().join(", "));
+                let (project, store) = (self.session.project.clone(), self.session.altium_originals.clone());
+                self.run_job("Reading the Altium files", true, move |_| altium_now(&project, store.as_deref()).map_err(|e| e.to_string()), move |shell, got| match got.and_then(|p| p) {
+                    Ok(from) => shell.compare_with(label, from),
+                    Err(e) => drop(shell.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e)),
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "altium_watch_tests.rs"]
+mod tests;

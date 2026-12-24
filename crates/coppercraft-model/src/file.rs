@@ -948,7 +948,6 @@ fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     let lost: Vec<&str> = [
         ("parameters", !project.params.is_empty()),
         ("variants", !project.variants.is_empty()),
-        ("link to its Altium files", project.altium.is_some()),
         ("harness types", !project.harness_types.is_empty()),
         ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
         ("a logo", !project.logo.is_empty()),
