@@ -2,6 +2,7 @@
 //! the units change, and the commands its fields run.
 
 use super::super::panels::{arrays, dimprops, trust_badge};
+use super::super::blocked_pours::Warning;
 use super::super::prop_rows as rows;
 use super::super::{Shell, fp_choose};
 use super::{Cells, Ed, Field, Lists, Look, MIXED, Set, board, coming_soon, dim, fold, plural, table};
@@ -93,6 +94,8 @@ pub struct View {
     pub foot: String,
     pub extra: Extra,
     pub(super) soon: Option<&'static str>,
+    /// The pour can never fill.
+    pub(super) blocked: Option<Warning>,
 }
 
 impl View {
@@ -156,6 +159,7 @@ impl Shell {
         v.id = format!("{:x}", hash.finish());
         v.common = common(&v.groups);
         v.soon = if key.selection.len() == 1 { self.properties_kind() } else { None };
+        v.blocked = if let [Sel::Board { board, id }] = key.selection[..] { self.blocked_warning(board, id) } else { None };
         // An edit keeps the kind picked; another selection starts with everything.
         v.only = old.filter(|o| o.key.as_ref().is_some_and(|k| k.selection == key.selection)).and_then(|o| o.only).filter(|n| *n < v.groups.len());
         v.key = Some(key);
@@ -164,7 +168,7 @@ impl Shell {
         Some(Box::new(v))
     }
 
-    pub(super) fn view_props(&mut self, ui: &mut Ui) -> bool {
+    pub(in crate::shell) fn view_props(&mut self, ui: &mut Ui) -> bool {
         if self.session.selection.is_empty() {
             return false;
         }
@@ -183,6 +187,9 @@ impl Shell {
     fn draw_view(&mut self, ui: &mut Ui, v: &mut View) -> Vec<(Option<usize>, Set)> {
         let count: usize = v.groups.iter().map(|g| g.items.len()).sum();
         self.view_header(ui, v, count);
+        if let Some(w) = &v.blocked {
+            self.blocked_band(ui, w);
+        }
         let mut out = vec![];
         let cells: &mut Cells = &mut self.pn.cells;
         let look = |group: usize| Look { group, id: &v.id, lists: &v.lists, mm: self.units_mm, note: v.note.as_ref() };
@@ -339,6 +346,13 @@ impl Shell {
         if let (Ed::Eyed(on), Value::Null, Some(Sel::Sheet { sheet, id })) = (set.ed, &set.value, one) {
             let name = if set.prop == "designator" { "Designator" } else { "Value" };
             self.engine("sch.component.set_param", json!({"sheet": sheet, "id": id, "name": name, "visible": !on}));
+            return;
+        }
+        if let (Run::Pours(board), "order", Some(Sel::Board { id, .. })) = (&g.run, set.prop.as_str(), one) {
+            let from = self.pour_rows(*board).iter().position(|r| r.id == id);
+            if let (Some(from), Some(to)) = (from, set.value.as_u64()) {
+                self.pour_move(*board, from, to as usize);
+            }
             return;
         }
         if let Run::Array = g.run {

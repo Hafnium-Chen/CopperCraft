@@ -69,6 +69,7 @@ pub enum Data {
     Bodies(Records<Body>),
     WideStrings(Records<WideString>),
     Models(Records<Model>),
+    /// Rules6 and Dimensions6: properties after the `u16` kind of rule or dimension.
     Rules(Records<RuleRecord>),
     /// Every other text property stream (Board6, Components6, Nets6, Classes6, Polygons6, ...).
     Props(Records<PropRecord>),
@@ -90,7 +91,7 @@ impl Data {
             "ComponentBodies6" | "ShapeBasedComponentBodies6" => Data::Bodies(Records::decode(bytes)),
             "WideStrings6" => Data::WideStrings(Records::decode(bytes)),
             "Models" => Data::Models(Records::decode(bytes)),
-            "Rules6" => Data::Rules(Records::decode(bytes)),
+            "Rules6" | "Dimensions6" => Data::Rules(Records::decode(bytes)),
             "EmbeddedFonts6" => Data::Opaque(bytes.to_vec()),
             _ => Data::Props(Records::decode(bytes)),
         }

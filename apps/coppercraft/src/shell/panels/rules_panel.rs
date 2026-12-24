@@ -297,7 +297,11 @@ impl Shell {
                 act = Some(Act::Go(i));
             }
             r.context_menu(|ui| {
-                let stale = f.raw["kind"] == "pour_out_of_date";
+                let fix = match f.raw["kind"].as_str() {
+                    Some("pour_out_of_date") => Some("Repour the polygon instead"),
+                    Some("pour_blocked") => Some("Move the polygon up in the pour order instead"),
+                    _ => None,
+                };
                 let item = |ui: &mut Ui, on: bool, text: &str, tip: &str| {
                     let hit = ui.add_enabled(on, egui::Button::new(text)).on_hover_text(tip).on_disabled_hover_text(tip).clicked();
                     if hit {
@@ -312,7 +316,7 @@ impl Shell {
                     if item(ui, true, "Remove Waiver", "Count it as a violation again and run the check") {
                         act = Some(Act::Restore(i));
                     }
-                } else if item(ui, !stale, "Waive...", if stale { "Repour the polygon instead" } else { "Accept this violation, with a reason" }) {
+                } else if item(ui, fix.is_none(), "Waive...", fix.unwrap_or("Accept this violation, with a reason")) {
                     waiving = Some((i, String::new()));
                 }
                 if item(ui, true, "Copy", "Copy the full message") {

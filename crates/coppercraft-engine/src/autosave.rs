@@ -7,6 +7,7 @@
 //! offers it back (`project.recover`).
 
 use crate::Session;
+use coppercraft_engine_core::Waiting;
 use coppercraft_parts::Part;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -172,23 +173,48 @@ pub fn discard(path: &Path) {
     remove(&dir_for(path));
 }
 
+/// Remember the autosave of the project just opened from `path`, found by [`pending`]: it is kept
+/// until it is recovered or discarded.
+pub fn wait_for(s: &mut Session, path: &Path, found: &Pending) {
+    let dir = dir_for(path);
+    s.waiting = written(&dir).map(|written| Waiting { project: found.autosave != dir, dir, written });
+}
+
+/// The autosave in `dir` when it is the one project.open told of and still there, untouched.
+pub fn waiting<'a>(s: &'a Session, dir: &Path) -> Option<&'a Waiting> {
+    s.waiting.as_ref().filter(|w| real(&w.dir) == real(dir) && written(dir) == Some(w.written))
+}
+
+fn real(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
 /// After the project is saved to `s.path`: its autosave, and that of where it was before (`old`:
 /// another file, or nowhere), have nothing the files lack, except parts still open with unsaved
-/// edits, which stay autosaved.
-pub fn saved(s: &Session, old: Option<&Path>) {
-    remove(&old.map_or_else(|| s.unsaved_autosave.clone(), dir_for));
+/// edits, which stay autosaved. One still [`waiting`] stays as it is, and is returned.
+pub fn saved(s: &Session, old: Option<&Path>) -> Option<Pending> {
+    let was = old.map_or_else(|| s.unsaved_autosave.clone(), dir_for);
     let dir = dir_of(s);
-    remove(&dir);
+    let kept = [&was, &dir].into_iter().find(|d| waiting(s, d).is_some()).and_then(|d| pending_in(d, None));
+    for d in [&was, &dir] {
+        if waiting(s, d).is_none() {
+            remove(d);
+        }
+    }
+    if waiting(s, &dir).is_some() {
+        return kept;
+    }
     // Only a session that knows which parts are saved: any other would keep every open part.
     if s.tracks_document_saves() {
         let _ = write_parts(s, &dir);
     }
+    kept
 }
 
 /// After a part is saved or closed: take it out of the autosave, if there is one.
 pub fn parts_changed(s: &Session) {
     let dir = dir_of(s);
-    if dir.join(PARTS).exists() {
+    if dir.join(PARTS).exists() && waiting(s, &dir).is_none() {
         let _ = write_parts(s, &dir);
         // A folder left with nothing in it is no autosave.
         let _ = std::fs::remove_dir(&dir);
@@ -205,6 +231,11 @@ pub struct Pending {
     /// The parts that were open with unsaved edits.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<String>,
+}
+
+/// When the autosave in `dir` was written.
+fn written(dir: &Path) -> Option<SystemTime> {
+    std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_name() != LOCK).filter_map(|e| modified(&e.path())).max()
 }
 
 fn modified(p: &Path) -> Option<SystemTime> {

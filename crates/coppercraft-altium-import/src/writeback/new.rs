@@ -88,8 +88,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         report.warnings.push(format!("{prj}: the variants ({}) are not written: set them up in Altium under Project > Variants", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
     // The scope has its own line above and the check levels sections of their own; only what those
-    // cannot hold is a parameter.
-    text.push_str(&crate::erc_levels::sections(&project.params));
+    // cannot hold is a parameter. Altium has the parameters first.
     let params: Vec<_> = project.params.iter().filter(|p| !crate::erc_levels::fits(p) && !p.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).collect();
     if !params.is_empty() {
         text.push_str("\r\n");
@@ -97,6 +96,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
             text.push_str(&format!("[Parameter{}]\r\nName={}\r\nValue={}\r\n", k + 1, p.name, p.value));
         }
     }
+    text.push_str(&crate::erc_levels::sections(&project.params));
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
     Ok((files, report))
@@ -322,6 +322,7 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
             put("SUBPOLYINDEX", "-1".into());
             put("UNIONINDEX", "0".into());
             put("ARCRESOLUTION", "0.5mil".into());
+            // The same in both streams: with TRUE in the second, Altium reads two bodies.
             put("ISSHAPEBASED", "FALSE".into());
             put("CAVITYHEIGHT", "0mil".into());
             put("STANDOFFHEIGHT", mil(body.standoff));
@@ -360,10 +361,9 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
                     put("MODEL.EXTRUDED.MAXZ", mil(body.height));
                 }
             }
+            let props = PropRecord::from_pairs(&p);
             for shape in [false, true] {
-                let flag = if shape { "TRUE" } else { "FALSE" };
-                let props: Vec<(String, String)> = p.iter().map(|(k, v)| (k.clone(), if k == "ISSHAPEBASED" { flag.into() } else { v.clone() })).collect();
-                let rec = build::body(layer, ci as u16, &PropRecord::from_pairs(&props), &verts, shape);
+                let rec = build::body(layer, ci as u16, &props, &verts, shape);
                 if shape { doc.shape_bodies_mut() } else { doc.bodies_mut() }.push(rec);
             }
             *report.added.entry("ComponentBodies6".into()).or_default() += 1;
@@ -422,7 +422,7 @@ fn cutouts(b: &Board, doc: &mut PcbDoc, report: &mut Report) {
                 ("SUBPOLYINDEX", "-1"),
                 ("UNIONINDEX", "0"),
                 ("ARCRESOLUTION", "0.5mil"),
-                ("ISSHAPEBASED", if shape { "TRUE" } else { "FALSE" }),
+                ("ISSHAPEBASED", "FALSE"),
                 ("CAVITYHEIGHT", "0mil"),
             ]);
             let reg = build::region(74, &props, &verts, shape);

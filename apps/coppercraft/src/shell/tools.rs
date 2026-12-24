@@ -968,6 +968,9 @@ impl Shell {
             for sel in selection {
                 view::board_selected(p, xf, index, project, sel, stroke, 40);
             }
+            if let Some(b) = project.boards.get(index).filter(|_| !selection.is_empty()) {
+                self.blocked.say_again(p, xf, b, &self.layers);
+            }
             if let Some((sel, stroke)) = self.hot_pick(hover, tol, stroke.color).filter(|(s, _)| !selection.contains(s)) {
                 view::board_selected(p, xf, index, project, &sel, stroke, 15);
             }
@@ -1640,7 +1643,7 @@ mod tests {
     #[test]
     fn a_route_started_near_copper_snaps_to_it() {
         let mut b = pcb::Board { nets: vec![pcb::Net { name: "GND".into() }], ..Default::default() };
-        let via = pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) };
+        let via = pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() };
         b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Via(via) }.into());
         // Two grid steps off the via: past the pick tolerance, but it still starts on GND.
         let near = pt(2 * BOARD_GRID, 0);

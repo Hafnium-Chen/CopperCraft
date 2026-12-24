@@ -2,6 +2,7 @@
 
 use crate::layers::{FIXED_LAYERS, LayerMap};
 use crate::sexpr::{Node, node};
+use crate::slit::bridged;
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
 use crate::models::Written;
@@ -419,30 +420,6 @@ pub fn unwritten(b: &Board) -> Vec<String> {
     KINDS.iter().zip(named).filter(|(_, n)| !n.is_empty()).map(|(what, n)| format!("{}: {what}", n.join(", "))).collect()
 }
 
-/// One KiCad filled polygon from a fill piece: holes are joined to the outline by a zero-width
-/// slit (the form KiCad itself stores), through the nearest pair of vertices.
-fn bridged(poly: &coppercraft_model::geom::Polygon) -> Vec<Point> {
-    let mut ring = poly.outline.clone();
-    for hole in poly.holes.iter().filter(|h| h.len() >= 3) {
-        let mut best = (i128::MAX, 0, 0);
-        for (i, o) in ring.iter().enumerate() {
-            for (j, h) in hole.iter().enumerate() {
-                let (dx, dy) = ((o.x - h.x) as i128, (o.y - h.y) as i128);
-                if dx * dx + dy * dy < best.0 {
-                    best = (dx * dx + dy * dy, i, j);
-                }
-            }
-        }
-        let (_, i, j) = best;
-        let mut next: Vec<Point> = ring[..=i].to_vec();
-        next.extend((0..=hole.len()).map(|k| hole[(j + k) % hole.len()]));
-        next.push(ring[i]);
-        next.extend_from_slice(&ring[i + 1..]);
-        ring = next;
-    }
-    ring
-}
-
 fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, ps: &coppercraft_pour::Settings, seed: &str) -> Node {
     use coppercraft_pour::Connect;
     let ps = ps.with_pour(&pour.settings);
@@ -762,7 +739,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
 /// rules on every object: a scoped rule goes on its pads.
 fn wide_expansions(b: &Board) -> Expansion {
     let wide = |k: RuleKind| coppercraft_model::rules::board_wide(&b.rules, &k).filter(|r| r.queries().0.is_all()).and_then(|r| r.length("EXPANSION")).map(|l| l.0);
-    Expansion { mask: wide(RuleKind::SolderMaskExpansion), paste: wide(RuleKind::PasteMaskExpansion) }
+    Expansion { mask: wide(RuleKind::SolderMaskExpansion), paste: wide(RuleKind::PasteMaskExpansion), tented: Default::default() }
 }
 
 /// `b` with the expansion a scoped rule gives a pad written on the pad: KiCad has no rule for it.
@@ -772,7 +749,7 @@ fn with_scoped_expansions(b: &Board, wide: Expansion) -> Board {
     let keep = |to: &mut Item, from: &Item| {
         if let (Kind::Pad(to), Kind::Pad(from)) = (&mut to.kind, &from.kind) {
             let own = |now: Option<Coord>, was: Option<Coord>, wide: Option<Coord>| if was.is_none() && now.unwrap_or(0) == wide.unwrap_or(0) { None } else { now };
-            to.expansion = Expansion { mask: own(to.expansion.mask, from.expansion.mask, wide.mask), paste: own(to.expansion.paste, from.expansion.paste, wide.paste) };
+            to.expansion = Expansion { mask: own(to.expansion.mask, from.expansion.mask, wide.mask), paste: own(to.expansion.paste, from.expansion.paste, wide.paste), ..to.expansion };
         }
     };
     out.items.iter_mut().zip(&b.items).for_each(|(to, from)| keep(to, from));

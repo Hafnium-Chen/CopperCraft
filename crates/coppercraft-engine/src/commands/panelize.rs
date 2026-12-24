@@ -1153,7 +1153,7 @@ mod tests {
         let r = &mut s.project.boards[0];
         rules(r, "0.1mm", "-0.1mm");
         r.items.push(pad(9001, 1.0, Expansion::default()).into());
-        r.items.push(pad(9002, 3.0, Expansion { mask: Some(mm(0.01)), paste: None }).into());
+        r.items.push(pad(9002, 3.0, Expansion { mask: Some(mm(0.01)), paste: None, tented: Default::default() }).into());
         let b = &mut s.project.boards[1];
         rules(b, "0.2mm", "-0.2mm");
         let footprint = Footprint { name: "P".into(), items: vec![pad(9003, 2.2, Expansion::default())], ..Default::default() };

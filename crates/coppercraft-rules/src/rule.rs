@@ -137,20 +137,29 @@ impl Rule {
     }
 
     /// Set `key`. One of a Width rule's overall limits is for every layer, so the rule's own
-    /// widths for single layers take it too.
-    pub fn set_everywhere(&mut self, key: &str, value: &str) {
+    /// widths for single layers take it too. Returns those it replaces that were neither the old
+    /// limit nor the new one, by key.
+    pub fn set_everywhere(&mut self, key: &str, value: &str) -> Vec<(String, String)> {
+        let nm = |v: &str| crate::units::parse_length(v);
+        let same = [self.get(key).and_then(nm), nm(value)];
         self.set(key, value);
         let end = match key {
             "MINLIMIT" => "_MINWIDTH",
             "PREFEREDWIDTH" => "_PREFWIDTH",
             "MAXLIMIT" => "_MAXWIDTH",
-            _ => return,
+            _ => return vec![],
         };
+        let mut lost = vec![];
         if self.kind() == RuleKind::Width {
-            for (_, v) in self.props.iter_mut().filter(|(k, _)| k.ends_with(end)) {
-                *v = value.to_string();
+            for (k, v) in self.props.iter_mut().filter(|(k, _)| k.ends_with(end)) {
+                let was = std::mem::replace(v, value.to_string());
+                // A size written in mil may be a few nanometres off the same one in mm.
+                if nm(&was).is_some_and(|w| same.iter().flatten().all(|v| (v - w).abs() > 50)) {
+                    lost.push((k.clone(), was));
+                }
             }
         }
+        lost
     }
 
     pub fn remove(&mut self, key: &str) {
@@ -161,6 +170,14 @@ impl Rule {
     /// A length property (`GAP`, `MINLIMIT`, ...), parsed.
     pub fn length(&self, key: &str) -> Option<crate::units::Length> {
         self.get(key).and_then(crate::units::parse_length).map(crate::units::Length)
+    }
+
+    /// Give a Clearance rule one gap for every pair of objects: `GAP`, Altium's second copy of
+    /// it, and no table by object type.
+    pub fn set_gap(&mut self, gap: &str) {
+        self.set("GAP", gap);
+        self.set("GENERICCLEARANCE", gap);
+        self.remove("OBJECTCLEARANCES");
     }
 
     pub fn kind(&self) -> RuleKind {
