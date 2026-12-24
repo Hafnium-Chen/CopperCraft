@@ -5,6 +5,8 @@
 
 use crate::BomSettings;
 use crate::pdf_table::{Table, fit, table_pages, wrap};
+use coppercraft_connect::built::Built;
+use coppercraft_connect::channels::LeftOff;
 use coppercraft_geom::{Coord, Point, Rect, to_mm};
 use coppercraft_model::pcb::{self, Board, Layer, StackKind};
 use coppercraft_model::{Project, param};
@@ -17,6 +19,9 @@ const BLOCK_W: f32 = 110.0 * PT_PER_MM;
 const BLOCK_H: f32 = 20.0 * PT_PER_MM;
 pub(crate) const INK: u32 = 0x000000;
 const GREY: u32 = 0x707070;
+/// What a variant changes, and words about it dark enough to read on paper.
+const AMBER: u32 = 0xF0A020;
+const AMBER_INK: u32 = 0xA05A00;
 pub(crate) const RULE: u32 = 0xB0B0B0;
 
 /// What every title block says.
@@ -84,7 +89,8 @@ pub fn schematic_with_settings(project: &Project, date: &str, settings: crate::S
 }
 
 /// The schematic as built for `variant` (the active one when `None`): parts it leaves off are
-/// crossed out in red on their own layer and carry no hover note.
+/// crossed out in red on their own layer and carry no hover note, and what it changes is drawn as
+/// built and marked in amber.
 pub fn schematic_variant(project: &Project, date: &str, settings: crate::SchematicPdfSettings, variant: Option<&str>) -> Result<Vec<u8>, String> {
     let variant = match variant {
         // An empty name asks for the base design, whatever variant is active.
@@ -93,7 +99,6 @@ pub fn schematic_variant(project: &Project, date: &str, settings: crate::Schemat
         Some(name) => return Err(format!("no variant named {name} (the project has: {})", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", "))),
         None => project.active_variant().map(|v| v.name.as_str()),
     };
-    use coppercraft_connect::channels::{LeftOff, left_off};
     // Parts go by channel name (R1.2); the board decides for those it has, as for the BOM.
     let design = coppercraft_connect::channels::parts(project);
     let mut off: std::collections::BTreeSet<String> = crate::Rows::build(project, None, variant).map_err(|e| e.to_string())?.not_fitted().into_iter().collect();
@@ -106,27 +111,19 @@ pub fn schematic_variant(project: &Project, date: &str, settings: crate::Schemat
         }
         off.extend(crate::Rows::build(project, Some(b), variant).map_err(|e| e.to_string())?.not_fitted().iter().map(|d| here(d)));
     }
-    // A repeated sheet is drawn once: cross a part out when every channel leaves it off, else name those that do.
-    let mut unfitted = std::collections::BTreeSet::new();
-    let mut partly = std::collections::BTreeMap::new();
-    for (si, sheet) in project.sheets.iter().enumerate() {
-        for it in &sheet.items {
-            let coppercraft_model::sch::Kind::Component(c) = &it.kind else { continue };
-            let mut names = design.designators(si, &c.designator);
-            if names.is_empty() {
-                names.push(c.designator.clone());
-            }
-            match left_off(&names, |n| off.contains(n)) {
-                LeftOff::None => {}
-                LeftOff::All => { unfitted.insert(c.designator.clone()); }
-                LeftOff::Some(gone) => { partly.insert(c.designator.clone(), gone); }
-            }
-        }
-    }
-    schematic_pages(project, date, settings, &unfitted, &partly)
+    // Drawn with the values the variant gives.
+    let v = variant.and_then(|v| coppercraft_connect::variants::view(project, Some(v), None)).unwrap_or_default();
+    let built = Built::new(project, &design, &v, |d| off.contains(d));
+    let mut drawn = project.clone();
+    let changed: Vec<Vec<Rect>> = (0..project.sheets.len()).map(|i| {
+        let Some(d) = built.draw(i, &project.sheets[i]) else { return vec![] };
+        drawn.sheets[i] = d.sheet.into();
+        d.changed
+    }).collect();
+    schematic_pages(&drawn, date, settings, &built, &changed)
 }
 
-fn schematic_pages(project: &Project, date: &str, settings: crate::SchematicPdfSettings, unfitted: &std::collections::BTreeSet<String>, partly: &std::collections::BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+fn schematic_pages(project: &Project, date: &str, settings: crate::SchematicPdfSettings, built: &Built, changed: &[Vec<Rect>]) -> Result<Vec<u8>, String> {
     if project.sheets.is_empty() {
         return Err("the project has no schematic sheets: add one first (sch.sheet.add)".into());
     }
@@ -170,32 +167,12 @@ fn schematic_pages(project: &Project, date: &str, settings: crate::SchematicPdfS
         doc.pages.push(p);
         maps.push(aff);
     }
-    // Parts the variant leaves off: a red cross over each.
-    if !unfitted.is_empty() || !partly.is_empty() {
-        for (page, &si) in order.iter().enumerate() {
-            let Some(aff) = maps[page] else { continue };
-            for it in &project.sheets[si].items {
-                let coppercraft_model::sch::Kind::Component(c) = &it.kind else { continue };
-                let named = partly.get(&c.designator);
-                if !unfitted.contains(&c.designator) && named.is_none() {
-                    continue;
-                }
-                let r = coppercraft_model::sch::component_extent(c);
-                let (a, b) = (aff.at(r.min), aff.at(r.max));
-                let pg = &mut doc.pages[page];
-                pg.layer(Some("Not fitted"));
-                if let Some(n) = named {
-                    pg.text((a.0, a.1 - 7.0), 6.0, &format!("not fitted: {n}"), 0xFF0000, false, 0.0);
-                    pg.layer(None);
-                    continue;
-                }
-                pg.stroke(&[&[a, b]], false, 0.8, 0xFF0000, 255);
-                pg.stroke(&[&[(a.0, b.1), (b.0, a.1)]], false, 0.8, 0xFF0000, 255);
-                pg.layer(None);
-            }
+    for (page, &si) in order.iter().enumerate() {
+        if let Some(aff) = maps[page] {
+            variant_marks(&mut doc.pages[page], aff, &project.sheets[si], &changed[si], |id| built.part(si, id));
         }
     }
-    navigation(project, &order, &maps, &mut doc, settings.include_hover_notes, unfitted);
+    navigation(project, &order, &maps, &mut doc, settings.include_hover_notes, built);
     if !settings.include_bookmarks {
         doc.outline.clear();
     }
@@ -213,6 +190,49 @@ fn schematic_pages(project: &Project, date: &str, settings: crate::SchematicPdfS
         }
     }
     Ok(doc.to_bytes())
+}
+
+/// What the variant does to the parts of a sheet: a red cross over those it leaves off, and in amber
+/// the values it changes and the parts it fits another in place of.
+fn variant_marks<'a>(pg: &mut Page, aff: Aff, sheet: &coppercraft_model::sch::Sheet, changed: &[Rect], part: impl Fn(coppercraft_model::Id) -> Option<&'a coppercraft_connect::built::Part>) {
+    let corners = |r: Rect| (aff.at(r.min), aff.at(r.max));
+    let ring = |(a, b): ((f32, f32), (f32, f32))| [a, (b.0, a.1), b, (a.0, b.1)];
+    for r in changed {
+        pg.layer(Some("Variant"));
+        pg.fill(&[&ring(corners(r.inflate(150_000)))], AMBER, 80);
+        pg.layer(None);
+    }
+    for it in &sheet.items {
+        let coppercraft_model::sch::Kind::Component(c) = &it.kind else { continue };
+        let Some(p) = part(it.id) else { continue };
+        let (a, b) = corners(coppercraft_model::sch::component_extent(c));
+        let mut y = a.1 - 7.0;
+        let mut write = |pg: &mut Page, s: &str, colour| {
+            pg.text((a.0, y), 6.0, s, colour, false, 0.0);
+            y -= 7.0;
+        };
+        match &p.off {
+            LeftOff::None => {}
+            LeftOff::All => {
+                pg.layer(Some("Not fitted"));
+                pg.stroke(&[&[a, b]], false, 0.8, 0xFF0000, 255);
+                pg.stroke(&[&[(a.0, b.1), (b.0, a.1)]], false, 0.8, 0xFF0000, 255);
+            }
+            LeftOff::Some(n) => {
+                pg.layer(Some("Not fitted"));
+                write(pg, &format!("not fitted: {n}"), 0xFF0000);
+            }
+        }
+        if p.alternate {
+            pg.layer(Some("Variant"));
+            pg.stroke(&[&ring((a, b))], true, 0.8, AMBER, 255);
+        }
+        for s in [if p.alternate { "alternate" } else { "" }, &p.note].into_iter().filter(|s| !s.is_empty()) {
+            pg.layer(Some("Variant"));
+            write(pg, s, AMBER_INK);
+        }
+        pg.layer(None);
+    }
 }
 
 /// Where a sheet's drawing sits on its page: page = `o + nm * scale`.
@@ -257,7 +277,7 @@ fn marks(
     nets: &coppercraft_connect::Netlist,
     include_hover_notes: bool,
     pin_nets: &BTreeMap<(&str, &str), &str>,
-    unfitted: &std::collections::BTreeSet<String>,
+    built: &Built,
 ) -> Marks {
     use coppercraft_model::sch::Kind;
     let sheet = &project.sheets[si];
@@ -267,7 +287,7 @@ fn marks(
         match &it.kind {
             Kind::Component(c) => {
                 // A part the variant leaves off is crossed out and says nothing on hover.
-                if include_hover_notes && !unfitted.contains(&c.designator) {
+                if include_hover_notes && built.part(si, it.id).is_none_or(|p| p.off != LeftOff::All) {
                     let mut t = vec![];
                     if !c.description.is_empty() {
                         t.push(c.description.clone());
@@ -338,7 +358,7 @@ fn net_note_rect(a: Point, b: Point) -> Rect {
 /// Bookmarks (a tree of sheets, each with its parts and nets) and clickable links: a sheet symbol
 /// opens its sheet, its entries and that sheet's ports open each other, and a port with no
 /// parent symbol opens the next sheet with a port on the same compiled connection.
-fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mut Doc, include_hover_notes: bool, unfitted: &std::collections::BTreeSet<String>) {
+fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mut Doc, include_hover_notes: bool, built: &Built) {
     let nets = coppercraft_connect::netlist(project);
     let mut pin_nets = BTreeMap::new();
     if include_hover_notes {
@@ -348,7 +368,7 @@ fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mu
             }
         }
     }
-    let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets, include_hover_notes, &pin_nets, unfitted)).collect();
+    let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets, include_hover_notes, &pin_nets, built)).collect();
     let page_of: BTreeMap<usize, usize> = order.iter().enumerate().map(|(p, &si)| (si, p)).collect();
     let top = |p: usize, r: Rect| maps[p].map(|a| a.at(Point { x: r.min.x, y: r.max.y }));
     let corner = |p: usize, r: Rect| maps[p].map(|a| (a.at(r.min), a.at(r.max)));

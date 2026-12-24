@@ -791,6 +791,22 @@ fn a_no_bom_part_stays_on_the_ipc2581_board_but_not_in_its_bom() {
 }
 
 #[test]
+fn the_schematic_pdf_shows_the_values_and_alternates_of_the_variant() {
+    let mut p = led_project();
+    let set = |name: &str, value: &str| ("R1".to_string(), coppercraft_model::Param { name: name.into(), value: value.into() });
+    let variant = |name: &str, overrides| coppercraft_model::Variant { name: name.into(), overrides, ..Default::default() }.into();
+    p.variants = vec![variant("Lite", vec![set("Value", "4k7")]), variant("Other", vec![set("LibReference", "RES-ALT"), set("Value", "9k1")]), variant("Order", vec![set("MPN", "INVENTED-1")])];
+    coppercraft_connect::variants::load(&mut p);
+    let text = |v| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(&p, "2026-12-24", Default::default(), Some(v)).unwrap());
+    let marked = |t: &str| t.contains("/Type /OCG /Name (Variant)");
+    let (base, lite, other) = (text(""), text("Lite"), text("Other"));
+    assert!(!base.contains("(4k7) Tj") && !marked(&base));
+    assert!(lite.contains("(4k7) Tj") && marked(&lite) && !lite.contains("(alternate) Tj"));
+    assert!(other.contains("(9k1) Tj") && other.contains("(alternate) Tj"));
+    assert!(!marked(&text("Order")), "nothing that is drawn changed");
+}
+
+#[test]
 fn ipc2581_of_a_v_scored_panel_says_to_send_the_score_gerber() {
     use coppercraft_geom::{mm, pt};
     use coppercraft_model::pcb::{Kind, Layer};
