@@ -84,9 +84,13 @@ pub(super) fn after_edit(before: &Project, after: &mut Project, result: &mut Val
         if (&b.stack, &b.impedance, &b.rules) == (&old.stack, &old.impedance, &old.rules) {
             continue;
         }
+        // Rules copied in Altium share one unique id, so the name goes first. A renamed rule is the
+        // one of its id whose name is gone.
+        let named = |o: &Rule, r: &Rule| o.kind() == r.kind() && o.unique_id() == r.unique_id() && o.name() == r.name();
+        let renamed = |o: &Rule, r: &Rule| !r.unique_id().is_empty() && o.kind() == r.kind() && o.unique_id() == r.unique_id() && !b.rules.iter().any(|x| named(o, x));
         let was: Vec<Option<&Rule>> = b.rules.iter().map(|r| {
-            let same = |o: &&Rule| o.kind() == r.kind() && if r.unique_id().is_empty() { o.name() == r.name() } else { o.unique_id() == r.unique_id() };
-            old.rules.iter().find(same).filter(|_| r.get("IMPEDANCEPROFILEDRIVEN").is_some())
+            r.get("IMPEDANCEPROFILEDRIVEN")?;
+            old.rules.iter().find(|o| named(o, r)).or_else(|| old.rules.iter().find(|o| renamed(o, r)))
         }).collect();
         for (i, o) in was.iter().enumerate().filter_map(|(i, o)| Some((i, (*o)?))) {
             if b.rules[i].get(imp::BASIS).is_none()
