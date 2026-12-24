@@ -2428,17 +2428,27 @@ fn wire_joints(sheet: &sch::Sheet) -> std::collections::HashSet<Point> {
 /// Every pad on a board, of the items and parts `of` lets through and on a layer `on` does: centre,
 /// half its larger side, and net.
 pub fn pads(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+    pads_near(b, of, on, None)
+}
+
+/// [`pads`], or only those with their centre within a distance of a point, or within their own
+/// half size of it. The rest are passed over without being placed.
+pub fn pads_near(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) -> bool, near: Option<(Point, Coord)>) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
     let half = |pad: &pcb::Pad| pad.size.x.max(pad.size.y) / 2;
+    // `slack` is for the rounding of a point brought into a part's own frame.
+    let close = move |at: Point, q: Option<Point>, half: Coord, slack: Coord| near.zip(q).is_none_or(|((_, d), q)| q.distance(at) <= (half.max(d) + slack) as f64);
     let copper = b.stack.copper_count();
-    let free = b.items.iter().filter(|i| of(i.id)).filter_map(|i| match &i.kind {
-        pcb::Kind::Pad(pad) if on(pad.layer) => Some((pad.at, half(pad), i.net)),
+    let q = near.map(|n| n.0);
+    let free = b.items.iter().filter_map(|i| match &i.kind {
+        pcb::Kind::Pad(pad) if close(pad.at, q, half(pad), 0) && of(i.id) && on(pad.layer) => Some((pad.at, half(pad), i.net)),
         _ => None,
     });
     let placed = b.components.iter().filter(|c| of(c.id)).flat_map(|c| {
         let xf = c.placement.xf();
+        let q = q.map(|q| xf.unapply(q));
         let side = move |l: pcb::Layer| if xf.mirror { l.other_side(copper) } else { l };
         c.footprint.items.iter().filter_map(move |i| match &i.kind {
-            pcb::Kind::Pad(pad) if on(side(pad.layer)) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
+            pcb::Kind::Pad(pad) if close(pad.at, q, half(pad), 10) && on(side(pad.layer)) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
             _ => None,
         })
     });
@@ -2478,24 +2488,6 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
             coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(&pcb::TextFont::Stroke, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
         }
     })
-}
-
-/// The copper under `q` (pads, vias, tracks, arcs): `Some(net)` when there is any, with `net`
-/// None for copper on no net. What `rank` gives no number is not there, and the least comes first.
-pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord, rank: &dyn Fn(pcb::Layer) -> Option<u8>) -> Option<Option<pcb::NetId>> {
-    let tol = tol as f64;
-    primitives(b, show_special()).into_iter().rev().filter(|(_, k, _)| match k {
-        pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= *width as f64 / 2.0 + tol,
-        pcb::Kind::Arc { arc, width, .. } => arc.flatten(25_400).windows(2).any(|w| seg_dist(q, w[0], w[1]) <= *width as f64 / 2.0 + tol),
-        pcb::Kind::Via(v) => q.distance(v.at) <= v.diameter as f64 / 2.0 + tol,
-        pcb::Kind::Pad(pad) => {
-            // Into the pad's own frame, where it is an upright box.
-            let (d, r) = (q - pad.at, -pad.angle.to_radians());
-            let (x, y) = (d.x as f64 * r.cos() - d.y as f64 * r.sin(), d.x as f64 * r.sin() + d.y as f64 * r.cos());
-            x.abs() <= pad.size.x as f64 / 2.0 + tol && y.abs() <= pad.size.y as f64 / 2.0 + tol
-        }
-        _ => false,
-    }).filter_map(|x| Some((rank(x.0)?, x.2))).min_by_key(|x| x.0).map(|x| x.1)
 }
 
 /// A footprint's pads and lines on the board.
@@ -3481,9 +3473,11 @@ mod tests {
         let via = pcb::Kind::Via(pcb::Via { at: pt(0, 5_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() });
         b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: vin, kind: track }.into());
         b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: via }.into());
-        assert_eq!(copper_at(&b, pt(5_000_000, 100_000), 0, &|_| Some(0)), Some(vin));
-        assert_eq!(copper_at(&b, pt(0, 5_200_000), 0, &|_| Some(0)), Some(None));
-        assert_eq!(copper_at(&b, pt(5_000_000, 2_000_000), 0, &|_| Some(0)), None);
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, &b);
+        assert_eq!(cache.copper_at(&b, pt(5_000_000, 100_000), 0, &|_| Some(0)), Some(vin));
+        assert_eq!(cache.copper_at(&b, pt(0, 5_200_000), 0, &|_| Some(0)), Some(None));
+        assert_eq!(cache.copper_at(&b, pt(5_000_000, 2_000_000), 0, &|_| Some(0)), None);
         // Track ends and the via are places a route may start, each with its net.
         let a = anchors(&b, &|_| true, &|_| true);
         assert!(a.contains(&(pt(10_000_000, 0), 125_000, vin)) && a.contains(&(pt(0, 5_000_000), 300_000, None)));

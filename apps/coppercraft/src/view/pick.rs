@@ -154,6 +154,49 @@ impl BoardPickCache {
     }
 }
 
+impl BoardPickCache {
+    /// The copper under `q` (pads, vias, tracks, arcs) of `b`, the board this was last updated from:
+    /// `Some(net)` when there is any, with `net` None for copper on no net. What `rank` gives no
+    /// number is not there, and the least comes first. Asked on every frame, so only what is close
+    /// by is looked at in full.
+    pub fn copper_at(&self, b: &Board, q: Point, tol: Coord, rank: &dyn Fn(Layer) -> Option<u8>) -> Option<Option<NetId>> {
+        let copper = b.stack.copper_count();
+        let placed = b.components.iter().rev().flat_map(|c| {
+            let own = c.placement.xf().unapply(q);
+            // A little more than `tol` for the rounding of `own`.
+            c.footprint.items.iter().rev().filter(move |i| on_copper(&i.kind, own, tol + 10)).filter_map(move |i| {
+                let k = placed_kind(c, &i.kind, copper, false);
+                let net = if let Kind::Pad(pad) = &k { pad.net.or(i.net) } else { i.net };
+                on_copper(&k, q, tol).then(|| (layer_of(&k), net))
+            })
+        });
+        // A turned round pad counts as its whole box here, which reaches past its outline.
+        let near = |r: &Rect| r.inflate(tol + (r.max.x - r.min.x).min(r.max.y - r.min.y) / 2).contains(q);
+        let loose = b.items.iter().zip(&self.boxes).rev().filter(|(i, r)| near(r) && on_copper(&i.kind, q, tol)).map(|(i, _)| (layer_of(&i.kind), i.net));
+        placed.chain(loose).filter_map(|(l, net)| Some((rank(l)?, net))).min_by_key(|x| x.0).map(|x| x.1)
+    }
+}
+
+/// Whether a pad, via, track or arc is within `tol` of `q`. A pad counts as the box round it.
+fn on_copper(k: &Kind, q: Point, tol: Coord) -> bool {
+    let tol = tol as f64;
+    match k {
+        Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= *width as f64 / 2.0 + tol,
+        Kind::Arc { arc, width, .. } => {
+            let reach = *width as f64 / 2.0 + tol;
+            q.distance(arc.centre) <= arc.radius as f64 + reach + 2.0 && arc.flatten(25_400).windows(2).any(|w| seg_dist(q, w[0], w[1]) <= reach)
+        }
+        Kind::Via(v) => q.distance(v.at) <= v.diameter as f64 / 2.0 + tol,
+        Kind::Pad(pad) => {
+            // Into the pad's own frame, where it is an upright box.
+            let (d, r) = (q - pad.at, -pad.angle.to_radians());
+            let (x, y) = (d.x as f64 * r.cos() - d.y as f64 * r.sin(), d.x as f64 * r.sin() + d.y as f64 * r.cos());
+            x.abs() <= pad.size.x as f64 / 2.0 + tol && y.abs() <= pad.size.y as f64 / 2.0 + tol
+        }
+        _ => false,
+    }
+}
+
 /// How the board is looked at while picking.
 pub struct Look<'a> {
     pub cache: &'a BoardPickCache,
@@ -355,6 +398,61 @@ mod tests {
         let outline = vec![pt(-9 * MM, -9 * MM), pt(9 * MM, -9 * MM), pt(9 * MM, 9 * MM), pt(-9 * MM, 9 * MM)];
         let pour = Kind::Pour(Pour { name: "P".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 });
         Board { items: [track(20, Layer::Copper(0), 8 * MM), track(21, Layer::Copper(1), 6 * MM), item(22, pour)].map(Into::into).into(), components: vec![part.into()], ..Default::default() }
+    }
+
+    /// A crowded board: turned and flipped parts with pads, lines and arcs over loose copper.
+    fn crowded() -> Board {
+        let mut seed = 7_u64;
+        let mut r = |n: i64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as i64) % n
+        };
+        let mut b = Board::default();
+        let mut kinds = |count: usize, span: i64| -> Vec<Item> {
+            (0..count).map(|n| {
+                let (at, layer) = (pt(r(span) - span / 2, r(span) - span / 2), [Layer::Copper(0), Layer::Copper(1), Layer::TopOverlay, Layer::MultiLayer][r(4) as usize]);
+                let kind = match r(4) {
+                    0 => Kind::Track { layer, a: at, b: at + pt(r(4 * MM) - 2 * MM, r(4 * MM) - 2 * MM), width: MM / 5 },
+                    1 => Kind::Arc { layer, arc: coppercraft_model::geom::Arc { centre: at, radius: MM + r(MM), start: r(360) as f64, sweep: r(700) as f64 - 350.0 }, width: MM / 5 },
+                    2 => Kind::Via(Via { at, diameter: MM / 2, hole: MM / 4, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),
+                    _ => Kind::Pad(Pad { name: "1".into(), at, angle: r(360) as f64, layer, shape: [PadShape::Rect, PadShape::Round][r(2) as usize], size: pt(MM / 2 + r(MM), MM / 2 + r(MM)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
+                };
+                Item { net: Some(NetId(r(50) as u32)), ..item(1 + n as u64, kind) }
+            }).collect()
+        };
+        b.items = kinds(150, 30 * MM).into_iter().map(Into::into).collect::<Vec<_>>().into();
+        let parts: Vec<Vec<Item>> = (0..12).map(|_| kinds(8, 6 * MM)).collect();
+        for (n, items) in (0_i64..).zip(parts) {
+            let placement = BoardPlacement { at: pt((n % 4 - 2) * 7 * MM, (n / 4 - 1) * 8 * MM), rotation: (n * 37) as f64, mirror: n % 2 == 1 };
+            b.components.push(Component { part: Default::default(), id: Id(1000 + n as u64), origin: None, designator: format!("U{n}"), placement, footprint: Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false }.into());
+        }
+        b
+    }
+
+    #[test]
+    fn looking_only_close_by_finds_what_the_whole_board_would_give() {
+        let b = crowded();
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, &b);
+        let rank = |l: Layer| match l {
+            Layer::TopOverlay => None,
+            Layer::Copper(1) => Some(0),
+            _ => Some(1),
+        };
+        let every = super::super::primitives(&b, false);
+        let pads = super::super::pads(&b, &|_| true, &|_| true);
+        let mut found = 0;
+        for (n, tol) in (0..6400_i64).zip([0, 100_000, 400_000].into_iter().cycle()) {
+            let q = pt((n % 80 - 40) * 397_001, (n / 80 - 40) * 397_003);
+            let whole = every.iter().rev().filter(|x| on_copper(&x.1, q, tol)).filter_map(|x| Some((rank(x.0)?, x.2))).min_by_key(|x| x.0).map(|x| x.1);
+            assert_eq!(cache.copper_at(&b, q, tol, &rank), whole, "{q:?} within {tol}");
+            found += usize::from(whole.is_some());
+            let near: Vec<_> = pads.iter().filter(|p| q.distance(p.0) <= p.1.max(tol) as f64).copied().collect();
+            let mut got = super::super::pads_near(&b, &|_| true, &|_| true, Some((q, tol)));
+            got.retain(|p| q.distance(p.0) <= p.1.max(tol) as f64);
+            assert_eq!(got, near, "pads by {q:?} within {tol}");
+        }
+        assert!((1000..5400).contains(&found), "{found} places on copper");
     }
 
     fn at_origin(b: &Board, active: Layer, shown: &dyn Fn(Layer) -> bool) -> Vec<(u64, Option<u64>)> {
