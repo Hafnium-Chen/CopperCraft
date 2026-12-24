@@ -304,3 +304,30 @@ fn save_as_points_open_parts_at_the_copied_library() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// #900: undo and redo after Save As keep the library of the project that is open now.
+#[test]
+fn undo_after_save_as_keeps_the_new_projects_library() {
+    let (a, b) = (temp("save-as-undo-a"), temp("save-as-undo-b"));
+    let mut s = led();
+    s.run("project.save", json!({"path": a.join("old.ccprj")})).unwrap();
+    for text in ["One", "Two"] {
+        s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": text})).unwrap();
+    }
+    s.undo().unwrap();
+    s.run("project.save_copy", json!({"path": b.join("copy/copy.ccprj")})).unwrap();
+    let own = |s: &Session| s.project.libraries.iter().map(|l| l.path.clone()).collect::<Vec<_>>();
+    s.undo().unwrap();
+    assert_eq!(own(&s), ["old.cclib"], "Save Copy As leaves the history alone");
+    s.redo().unwrap();
+
+    s.run("project.save_as", json!({"path": b.join("new/new.ccprj")})).unwrap();
+    s.undo().unwrap();
+    assert_eq!(own(&s), ["new.cclib"]);
+    s.redo().unwrap();
+    s.redo().unwrap();
+    assert_eq!(own(&s), ["new.cclib"]);
+    for dir in [a, b] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -146,6 +146,14 @@ impl Rule {
         self.get(key).and_then(crate::units::parse_length).map(crate::units::Length)
     }
 
+    /// Give a Clearance rule one gap for every pair of objects: `GAP`, Altium's second copy of
+    /// it, and no table by object type.
+    pub fn set_gap(&mut self, gap: &str) {
+        self.set("GAP", gap);
+        self.set("GENERICCLEARANCE", gap);
+        self.remove("OBJECTCLEARANCES");
+    }
+
     pub fn kind(&self) -> RuleKind {
         self.compiled().kind.clone()
     }
