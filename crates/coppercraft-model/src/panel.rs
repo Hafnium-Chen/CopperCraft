@@ -6,7 +6,7 @@
 
 use crate::pcb::{Board, Edge, EmbeddedBoard, Item, Kind, NetId, Stripped};
 use crate::{Id, PartRef, Project};
-use coppercraft_geom::{Arc, Placement, Polygon, Rect, pt};
+use coppercraft_geom::{Arc, Placement, Point, Polygon, Rect, pt};
 
 /// The board's outline extent (empty when it has none).
 pub fn outline_box(board: &Board) -> Rect {
@@ -49,6 +49,57 @@ pub fn copies(a: &EmbeddedBoard) -> Vec<Placement> {
         }
     }
     v
+}
+
+/// A chain of board edges as the points of its ring.
+pub fn ring(edges: &[Edge]) -> Vec<Point> {
+    let mut pts = vec![];
+    for e in edges {
+        match e {
+            Edge::Line { a, b } => pts.extend([*a, *b]),
+            Edge::Arc { arc } => pts.extend(arc.flatten(25_400)),
+        }
+    }
+    pts.dedup();
+    pts
+}
+
+/// The outline of every copy of an array on its panel, in the order of [`copies`]. Empty when its
+/// board is not in the project or has no outline.
+pub fn outlines(project: &Project, a: &EmbeddedBoard) -> Vec<Vec<Point>> {
+    let one = child(project, a).map(|(_, b)| ring(&b.outline)).unwrap_or_default();
+    if one.len() < 3 { vec![] } else { copies(a).iter().map(|xf| one.iter().map(|q| xf.apply(*q)).collect()).collect() }
+}
+
+/// The box round every copy of an array (its first copy's origin when it has no outline to show).
+pub fn array_box(project: &Project, a: &EmbeddedBoard) -> Rect {
+    let r: Rect = outlines(project, a).into_iter().flatten().collect();
+    if r.is_empty() { Rect::new(a.at, a.at) } else { r }
+}
+
+/// Move and turn an array as one object: `f` maps the panel's points and `turn` is its rotation in
+/// degrees. The copies stand on an upright grid, so more than one turns by quarter turns only.
+pub fn transform_array(a: &mut EmbeddedBoard, f: &dyn Fn(Point) -> Point, turn: f64) -> Result<(), String> {
+    let turn = turn.rem_euclid(360.0);
+    let quarters = (turn / 90.0).round();
+    a.at = f(a.at);
+    if a.rows * a.cols > 1 && turn != 0.0 {
+        if (turn - quarters * 90.0).abs() > 1e-9 {
+            return Err(format!("the array of {} ({} x {}) turns by 90, 180 or 270 degrees only: use one of those, or place one copy (rows 1, cols 1) to turn it by {turn} degrees", a.child, a.rows, a.cols));
+        }
+        for _ in 0..quarters as u32 % 4 {
+            (a.rows, a.cols, a.spacing) = (a.cols, a.rows, pt(-a.spacing.y, a.spacing.x));
+        }
+        // The first copy is the bottom-left one again.
+        if a.spacing.x < 0 {
+            (a.at.x, a.spacing.x) = (a.at.x + a.spacing.x * (i64::from(a.cols) - 1), -a.spacing.x);
+        }
+        if a.spacing.y < 0 {
+            (a.at.y, a.spacing.y) = (a.at.y + a.spacing.y * (i64::from(a.rows) - 1), -a.spacing.y);
+        }
+    }
+    a.rotation = (a.rotation + turn).rem_euclid(360.0);
+    Ok(())
 }
 
 /// Copper layers are numbered from the top, so `child` fits on `panel` only when both have as many:

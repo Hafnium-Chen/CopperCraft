@@ -554,7 +554,10 @@ A project imported by an older version keeps the pin's own name: import it again
     cover its rails (and the pads of a board that has no such rule). `pcb.drc` and `design.check` on the panel check every copy against its neighbours and the rails, and
     design.check's `panel` gives the copies and size. By hand: `pcb.place.embedded_board {board, child, at, rows, cols,
     spacing?, rotation?}` adds an array to a panel; with `id` (from its result) it edits that array, changing only the
-    fields given. Bottom-side (mirrored) copies are not built.
+    fields given. An array is one object, `{"in": "board", "board": <panel>, "id": <array>}`, for edit.select, edit.move,
+    edit.rotate (90, 180 or 270 degrees; one copy by any angle) and edit.delete; the panel's outline, rails, slots and
+    tabs do not follow it, so lay the panel out again with `pcb.panel.auto`, or move them too. Bottom-side (mirrored)
+    copies are not built.
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists the rules KiCad has no equivalent for, and `warnings`
     lists what it could not write (panels, which go without the boards on them; a pad's bottom shape; vias, pours, cutouts and keepouts inside a footprint; sheet

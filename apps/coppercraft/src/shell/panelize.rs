@@ -6,7 +6,8 @@
 
 use super::{DocKind, Shell};
 use coppercraft_model::geom::{Point, Rect};
-use coppercraft_model::pcb::{Board, Edge, Kind, Layer};
+use coppercraft_model::panel::ring;
+use coppercraft_model::pcb::{Board, Kind, Layer};
 use egui::{Color32, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -76,18 +77,6 @@ impl PanelDlg {
         }
         p
     }
-}
-
-/// A board edge chain as points.
-fn ring(edges: &[Edge]) -> Vec<Point> {
-    let mut v = vec![];
-    for e in edges {
-        match e {
-            Edge::Line { a, .. } => v.push(*a),
-            Edge::Arc { arc } => v.extend(arc.flatten(20_000)),
-        }
-    }
-    v
 }
 
 impl Shell {

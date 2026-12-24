@@ -8,7 +8,7 @@ pub mod pdf;
 mod pdffont;
 
 use coppercraft_model::geom::{Coord, Point, Polygon, Rect, pt};
-use coppercraft_model::{pcb, sch};
+use coppercraft_model::{panel, pcb, sch};
 use coppercraft_shapes::{Corners, pad_ring};
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -541,25 +541,13 @@ pub fn primitives(b: &pcb::Board) -> Vec<pcb::Kind> {
     out
 }
 
-fn chain_points(edges: &[pcb::Edge]) -> Vec<Point> {
-    let mut pts = vec![];
-    for e in edges {
-        match e {
-            pcb::Edge::Line { a, b } => pts.extend([*a, *b]),
-            pcb::Edge::Arc { arc } => pts.extend(arc.flatten(25_400)),
-        }
-    }
-    pts.dedup();
-    pts
-}
-
 pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
-    chain_points(&b.outline)
+    panel::ring(&b.outline)
 }
 
 /// The board's cutouts as point rings, those in footprints included.
 pub fn cutout_points(b: &pcb::Board) -> Vec<Vec<Point>> {
-    b.cutouts.iter().map(|c| chain_points(c)).chain(coppercraft_shapes::cutouts(b)).filter(|r| r.len() > 2).collect()
+    b.cutouts.iter().map(|c| panel::ring(c)).chain(coppercraft_shapes::cutouts(b)).filter(|r| r.len() > 2).collect()
 }
 
 /// The board itself: its outline less its cutouts, one polygon per piece. Nothing without an outline.

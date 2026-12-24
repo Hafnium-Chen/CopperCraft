@@ -432,6 +432,9 @@ impl Shell {
             View::Footprint(_) => (0, [].as_slice()),
         };
         let mut lit: Vec<usize> = comps.iter().enumerate().filter(|(_, c)| self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 })).map(|(i, _)| i).collect();
+        // A part of a copy is its array's.
+        let arrays = if matches!(view, View::Board(_)) { super::panels::arrays::part_ranges(&self.session.project, bi) } else { vec![] };
+        lit.extend(arrays.iter().filter(|(_, s)| self.session.selection.contains(s)).flat_map(|(r, _)| r.clone()));
         if timing && !comps.is_empty() {
             lit = vec![fake_sel % comps.len()];
         }
@@ -464,7 +467,10 @@ impl Shell {
         {
             let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
             let (o, d) = ray(cam, rect, at);
-            let hit = coppercraft_3d::pick(&b3, o, d).and_then(|i| comps.get(i)).map(|c| Sel::Board { board: bi, id: c.id.0 });
+            let hit = coppercraft_3d::pick(&b3, o, d).and_then(|i| match comps.get(i) {
+                Some(c) => Some(Sel::Board { board: bi, id: c.id.0 }),
+                None => arrays.iter().find(|(r, _)| r.contains(&i)).map(|(_, s)| *s),
+            });
             let mut sel: Vec<Sel> = if shift || ctrl { self.session.selection.clone() } else { vec![] };
             match hit {
                 Some(s) if (shift || ctrl) && sel.contains(&s) => sel.retain(|x| *x != s),

@@ -5,7 +5,7 @@
 //! up on the board; a click or Enter selects it; a click again in the same spot or Tab takes the
 //! next one; Esc or anything else done in the window closes it.
 
-use super::{Shell, tools::Tool};
+use super::{Shell, panels::arrays, tools::Tool};
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point};
@@ -94,13 +94,13 @@ impl Shell {
     }
 
     /// Whether a first click on `all` leaves a real choice. The part that owns another of them is
-    /// none, nor are pours and regions behind something else; those alone, one over the other, are.
+    /// none, nor are pours, regions and embedded boards behind something else; those alone, one over the other, are.
     pub(super) fn pick_in_doubt(&self, all: &[Sel]) -> bool {
         let area = |s: &Sel| {
             let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return false };
             let is = |k: &Kind| matches!(k, Kind::Pour(_) | Kind::Region { .. });
             match *s {
-                Sel::Board { id, .. } => b.items.iter().any(|i| i.id.0 == id && is(&i.kind)),
+                Sel::Board { id, .. } => b.items.iter().any(|i| i.id.0 == id && is(&i.kind)) || b.arrays.iter().any(|a| a.id.0 == id),
                 Sel::Part { id, item, .. } => view::part_item(b, id, item).is_some_and(|(_, k)| is(&k)),
                 Sel::Sheet { .. } => false,
             }
@@ -136,6 +136,12 @@ impl Shell {
         let b = self.session.project.boards.get(board)?;
         let copper = b.stack.copper_count();
         let colour = |l: Layer| self.layers.iter().find(|x| x.id == l).map_or_else(|| view::layer_color(l, copper), |x| x.color);
+        if let Some(a) = arrays::array(&self.session.project, board, id) {
+            // Its copies as plain shapes.
+            let copies = coppercraft_model::panel::outlines(&self.session.project, a).into_iter().map(|r| Kind::Region { layer: Layer::MultiLayer, polygon: coppercraft_model::geom::Polygon::new(r), kind: RegionKind::Copper });
+            let picture = view::thumb_of(&copies.collect::<Vec<_>>(), near, &colour);
+            return Some(Row { sel, title: arrays::TITLE.into(), detail: format!("{}, {} x {}", a.child, a.rows, a.cols), swatch: colour(Layer::MultiLayer), picture });
+        }
         let (title, detail, layer) = self.pick_words(b, id, item)?;
         Some(Row { sel, title, detail, swatch: colour(layer), picture: view::thumb(b, id, item, near, &colour) })
     }

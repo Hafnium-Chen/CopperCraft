@@ -716,7 +716,7 @@ impl Shell {
             (_, Some(board)) => self.board_under(raw, tol, super::board_props::filter()).into_iter().map(|u| match u.item {
                 Some(item) => Sel::Part { board, id: u.id, item },
                 None => Sel::Board { board, id: u.id },
-            }).collect(),
+            }).chain(self.arrays_under(raw, tol)).collect(),
             _ => vec![],
         }
     }
@@ -965,7 +965,7 @@ impl Shell {
             let min_r = (2.0 / xf.zoom * view::NM_PER_MIL) as Coord;
             let rings = match *sel {
                 Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).and_then(|i| view::sheet_item_outline(i, min_r)),
-                Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_outline(bd, id, min_r)),
+                Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_outline(bd, id, min_r)).or_else(|| super::panels::arrays::rings(project, b, id)),
                 Sel::Part { board: b, id, item } if Some(b) == board => project.boards.get(b).and_then(|bd| view::kind_outline(&view::part_item(bd, id, item)?.1, min_r)),
                 _ => None,
             };
@@ -1267,7 +1267,9 @@ impl Shell {
         }
         if let [Sel::Board { board, id }] = self.session.selection.as_slice() {
             let (board, id) = (*board, *id);
-            self.board_properties(ui, board, id);
+            if !self.array_properties(ui, board, id) {
+                self.board_properties(ui, board, id);
+            }
             return;
         }
         let selection = self.session.selection.clone();

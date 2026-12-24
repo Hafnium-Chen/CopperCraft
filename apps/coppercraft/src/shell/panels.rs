@@ -2,6 +2,7 @@
 //! button at the right of the status bar that turns them on and off. Panels read the session's
 //! project; anything that changes the design runs an engine command.
 
+pub(super) mod arrays;
 mod board;
 mod board_text;
 mod dimprops;

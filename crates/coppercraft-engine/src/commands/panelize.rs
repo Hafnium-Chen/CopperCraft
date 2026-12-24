@@ -840,6 +840,62 @@ mod tests {
     }
 
     /// A 30 x 20 mm rectangular board with a track 0.2 mm in from its bottom edge.
+    /// An array is one object to the edit commands: whole, exact and undoable.
+    #[test]
+    fn the_edit_commands_take_an_array_as_one_object() {
+        use coppercraft_model::panel::{array_box, outlines};
+        let mut s = rect_board();
+        let p = s.run("pcb.panel.new", json!({"board": 0, "rows": 2, "cols": 3, "separation": "tab"})).unwrap()["board"].as_u64().unwrap() as usize;
+        let start = s.project.boards[p].clone();
+        let a0 = start.arrays[0].clone();
+        let item = json!({"in": "board", "board": p, "id": a0.id.0});
+        let now = |s: &Session| s.project.boards[p].arrays[0].clone();
+        let sorted = |s: &Session, a: &_| {
+            let mut v: Vec<Vec<_>> = outlines(&s.project, a).into_iter().map(|r| { let mut r: Vec<_> = r.into_iter().map(|q| (q.x, q.y)).collect(); r.sort_unstable(); r.dedup(); r }).collect();
+            v.sort();
+            v
+        };
+        // Picked by a point on any copy, but not in the gap between two; a hole of the rail wins.
+        let copy = |i: usize| outlines(&s.project, &a0)[i].iter().copied().collect::<coppercraft_model::geom::Rect>();
+        let (mid, gap) = (copy(4).centre(), (copy(0).max.x + copy(1).min.x) / 2);
+        assert_eq!(s.run("edit.change", json!({"board": p, "at": [mid.x, mid.y]})).unwrap()["item"], item);
+        let other = s.run("edit.change", json!({"board": p, "at": [gap, mid.y], "tolerance": 0}));
+        assert!(other.is_err() || other.unwrap()["item"] != item);
+        // Moved with all its copies; the rest of the panel stays.
+        s.run("edit.move", json!({"items": [item], "dx": "2mm", "dy": "-1mm"})).unwrap();
+        assert_eq!(now(&s).at, a0.at + super::pt(2_000_000, -1_000_000));
+        assert_eq!((&s.project.boards[p].items, &s.project.boards[p].outline), (&start.items, &start.outline));
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.boards[p].arrays, start.arrays);
+        // A quarter turn turns every copy about one point; four are where it began.
+        let c = array_box(&s.project, &a0).centre();
+        s.run("edit.rotate", json!({"items": [item], "about": [c.x, c.y]})).unwrap();
+        let turned = now(&s);
+        assert_eq!((turned.rows, turned.cols, turned.rotation, turned.spacing.x), (3, 2, 90.0, a0.spacing.y));
+        let mut want: Vec<Vec<_>> = outlines(&s.project, &a0).into_iter().map(|r| { let mut r: Vec<_> = r.into_iter().map(|q| { let q = (q - c).rotated(90.0) + c; (q.x, q.y) }).collect(); r.sort_unstable(); r.dedup(); r }).collect();
+        want.sort();
+        assert_eq!(sorted(&s, &turned), want);
+        s.run("edit.undo", json!({})).unwrap();
+        for _ in 0..4 {
+            s.run("edit.rotate", json!({"items": [item]})).unwrap();
+        }
+        assert_eq!(now(&s), a0);
+        // Refused with what to do, and nothing changes.
+        for (command, params, says) in [("edit.rotate", json!({"items": [item], "angle": 30}), "90, 180 or 270"), ("edit.mirror", json!({"items": [item], "axis": "x"}), "edit.rotate"), ("edit.copy", json!({"items": [item]}), "pcb.place.embedded_board")] {
+            let e = s.run(command, params).unwrap_err().to_string();
+            assert!(e.contains(says), "{e}");
+            assert_eq!(now(&s), a0);
+        }
+        s.run("pcb.place.embedded_board", json!({"board": p, "id": a0.id.0, "rows": 1, "cols": 1})).unwrap();
+        s.run("edit.rotate", json!({"items": [item], "angle": 30})).unwrap();
+        assert_eq!(now(&s).rotation, 30.0);
+        assert_eq!(s.run("edit.delete", json!({"items": [item]})).unwrap()["deleted"], 1);
+        assert!(s.project.boards[p].arrays.is_empty());
+        assert_eq!(s.project.boards[p].items, start.items);
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.boards[p].arrays.len(), 1);
+    }
+
     fn rect_board() -> Session {
         let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "R"})).unwrap();

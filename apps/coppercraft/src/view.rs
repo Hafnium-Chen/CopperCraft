@@ -6,7 +6,7 @@ mod pick;
 mod thumb;
 
 pub use pick::{BoardPickCache, Look, Under, under};
-pub use thumb::{SIZE as THUMB, thumb};
+pub use thumb::{SIZE as THUMB, thumb, thumb_of};
 
 use coppercraft_engine::commands::{self, Handle};
 use coppercraft_model::geom::{Coord, Point};
