@@ -18,13 +18,14 @@ use coppercraft_parts::Part;
 use std::path::Path;
 
 impl W {
-    /// The pins and graphics of one part (`unit`) of component record `me`.
+    /// The pins and graphics of one part (`unit`) of component record `me`, which has more than one
+    /// when `multi`: a pin that every part shares is then part 0's.
     /// A pin's Connect To net is the parameter a sheet keeps under the pin.
-    pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, f: &Frame) {
+    pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, multi: bool, f: &Frame) {
         for p in &symbol.pins {
             let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
             let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
-            let part = if p.part == 0 { unit } else { p.part };
+            let part = if p.part == 0 && !multi { unit } else { p.part };
             let mut r = R::new(T::Pin).owner(Some((me, part))).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).c("PINLENGTH", p.length).at(f.p(p.at)).text("NAME", &p.name).text("DESIGNATOR", &p.number);
             for (size, conglom, id) in [(p.number_size, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"), (p.name_size, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID")] {
                 if size > 0 {
@@ -212,7 +213,7 @@ fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium
         };
         w.component(Id::default(), &comp, &room, &format!("{file}/{}", p.id));
         for u in 2..=units {
-            w.unit(0, &symbol(u), u, &SHEET_FRAME);
+            w.unit(0, &symbol(u), u, true, &SHEET_FRAME);
         }
         for pin in (1..=units).flat_map(|u| p.unit(u).pins) {
             sized += usize::from(pin.number_size > 0 || pin.name_size > 0);

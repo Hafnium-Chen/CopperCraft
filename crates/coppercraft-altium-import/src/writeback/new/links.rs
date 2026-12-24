@@ -1,9 +1,10 @@
 //! Which schematic part each board part is. Altium keeps it on the board as the unique ids of the
 //! sheet symbols that lead to the part's sheet and the part's own: `\SYMBOL\SYMBOL\PART`.
 
-use super::{BTreeMap, Report};
+use super::{BTreeMap, BTreeSet, Report};
 use coppercraft_connect::{channels, variants};
 use coppercraft_model::pcb::{Board, Component};
+use coppercraft_model::sch::{Component as Part, Kind, Symbol};
 use coppercraft_model::{Id, Project};
 
 /// What the sheets written so far called their parts and sheet symbols, and what the next one needs
@@ -17,9 +18,57 @@ pub(super) struct Links {
     /// The harness types the ports and sheet entries of the sheet being written carry, by item and
     /// entry.
     pub carried: BTreeMap<(usize, usize), String>,
+    /// The drawing of each unit on the sheets, by [`unit_key`] and unit. Altium keeps every unit's
+    /// pins under each placed one.
+    units: BTreeMap<(UnitKey, u32), Symbol>,
+    /// Parts with a unit that is drawn on no sheet.
+    undrawn: BTreeSet<String>,
+}
+
+/// A part's designator (or none, for any part like it), library reference and unit count.
+type UnitKey = (String, String, u32);
+
+fn unit_key(c: &Part, designator: &str) -> UnitKey {
+    (designator.into(), c.lib_ref.clone(), c.part_count)
 }
 
 impl Links {
+    pub fn of(project: &Project) -> Links {
+        let mut links = Links::default();
+        for it in project.sheets.iter().flat_map(|s| &s.items) {
+            let Kind::Component(c) = &it.kind else { continue };
+            if c.part_count > 1 {
+                links.units.entry((unit_key(c, &c.designator), c.part.max(1))).or_insert_with(|| c.symbol.clone());
+                if !c.lib_ref.is_empty() {
+                    links.units.entry((unit_key(c, ""), c.part.max(1))).or_insert_with(|| c.symbol.clone());
+                }
+            }
+        }
+        links
+    }
+
+    /// The units of `c` besides the placed one, as drawn elsewhere in the design: by the same part,
+    /// else by one from the same library part. Pins that every unit shares are left out, since the
+    /// placed unit has them.
+    pub fn other_units(&mut self, c: &Part) -> Vec<(u32, Symbol)> {
+        let mut out = vec![];
+        for u in (1..=c.part_count).filter(|&u| u != c.part.max(1) && !c.symbol.pins.iter().any(|p| p.part == u)) {
+            let Some(s) = [c.designator.as_str(), ""].iter().find_map(|d| self.units.get(&(unit_key(c, d), u))) else {
+                self.undrawn.insert(c.designator.clone());
+                continue;
+            };
+            let mut s = s.clone();
+            s.pins.retain(|p| p.part == u || p.part == 0 && !c.symbol.pins.iter().any(|q| q.part == 0 && q.number == p.number));
+            out.push((u, s));
+        }
+        out
+    }
+
+    pub fn unit_warning(&self, file: &str) -> Option<String> {
+        let names: Vec<String> = self.undrawn.iter().cloned().collect();
+        (!names.is_empty()).then(|| format!("{file}: {} written without the pins of the units that are on no sheet: place the missing units on a sheet and export again", are(&names)))
+    }
+
     /// The id path and library reference of the part with key `key` (`12/40:3/17`).
     fn path(&self, key: &str) -> Option<(String, &str)> {
         let step = |s: &str| self.items.get(&Id(s.split(':').next()?.parse().ok()?));

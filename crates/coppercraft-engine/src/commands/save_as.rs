@@ -261,7 +261,8 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
 cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
-        let (out, old, moved) = save_elsewhere(s, v)?;
+        let (mut out, old, moved) = save_elsewhere(s, v)?;
+        s.move_history();
         // Parts and footprints open from a library that came along now save into the copy.
         let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         for (id, file) in s.part_files.clone() {
@@ -270,7 +271,9 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
             }
         }
         s.dirty = false;
-        crate::autosave::saved(s, old.as_deref());
+        if let Some(waiting) = crate::autosave::saved(s, old.as_deref()) {
+            out["recovery"] = json!(waiting);
+        }
         s.refresh_stamp();
         Ok(out)
     });

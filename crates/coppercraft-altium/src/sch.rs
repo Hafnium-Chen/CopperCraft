@@ -227,6 +227,20 @@ pub(crate) fn decode_cp1252(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// `text` as Altium's plain values hold it, one Windows-1252 byte a letter. A letter with no byte
+/// becomes `?`, and `false` says so: the value then needs its `%UTF8%` twin.
+pub fn encode_cp1252(text: &str) -> (Vec<u8>, bool) {
+    let mut fits = true;
+    let byte = |c: char| match u8::try_from(c) {
+        Ok(b) => b,
+        Err(_) => (0x80..=0x9F).find(|&b| decode_cp1252(&[b]).starts_with(c)).unwrap_or_else(|| {
+            fits = false;
+            b'?'
+        }),
+    };
+    (text.chars().map(byte).collect(), fits)
+}
+
 /// A record stream: records in order plus any undecodable bytes at the end.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RecordStream {

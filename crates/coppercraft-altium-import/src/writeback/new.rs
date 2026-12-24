@@ -2,7 +2,7 @@
 //! per sheet and one PcbDoc per board. Boards go through the same writer as an edited board
 //! (every object is new), sheets are written record by record here.
 
-use super::{Rendered, Report, altium_id, letters, write_board};
+use super::{Rendered, Report, altium_id, copper::Known, letters, write_board};
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
 use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_to_units};
@@ -58,7 +58,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     // Sheet symbols name their child sheet by its file: follow any renaming.
     let renamed: BTreeMap<String, String> = project.sheets.iter().zip(&sheet_files).map(|(s, f)| (s.file.to_ascii_lowercase(), f.clone())).collect();
     // What each schematic part was written as, so board parts link to it.
-    let mut links = Links::default();
+    let mut links = Links::of(project);
     let flow = coppercraft_connect::harness::analyse(project, coppercraft_connect::hierarchical(project));
     let mut harness_files = vec![];
     for (si, (sheet, file)) in project.sheets.iter().zip(&sheet_files).enumerate() {
@@ -79,6 +79,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
             harness_files.push(name);
         }
     }
+    report.warnings.extend(links.unit_warning(&prj));
     for (board, file) in project.boards.iter().zip(&board_files) {
         if !board.arrays.is_empty() {
             report.warnings.push(format!("{file}: board {} is a panel, and only its own items are written, not the copies of the boards it embeds: add an Embedded Board Array of that board's .PcbDoc in Altium", board.name));
@@ -104,6 +105,10 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         for (k, p) in params.iter().enumerate() {
             text.push_str(&format!("[Parameter{}]\r\nName={}\r\nValue={}\r\n", k + 1, p.name, p.value));
         }
+    }
+    // Altium marks a project file with letters outside ASCII as UTF-8.
+    if !text.is_ascii() {
+        text.insert(0, '\u{feff}');
     }
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
@@ -182,7 +187,7 @@ fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
     if names.is_empty() {
         return;
     }
-    report.warnings.push(format!("{file}: {} written as signal layers with their copper poured: Altium's internal plane layers cannot hold pours. Repour All in Altium after opening", names.join(", ")));
+    report.warnings.push(format!("{file}: {} written as signal layers with their copper poured: Altium's internal plane layers cannot hold pours", names.join(", ")));
     let to = |l: &mut Layer| {
         if let Some(&(_, new)) = moved.iter().find(|m| m.0 == *l) {
             *l = new;
@@ -248,16 +253,9 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     cutouts(b, &mut doc, report);
     classes(b, &mut doc, file);
     rules(b, &mut doc, file, report);
-    for it in nb.items.iter_mut().chain(&mut nb.shelved) {
-        it.origin = None;
-    }
-    for c in &mut nb.components {
-        c.origin = None;
-        for it in &mut c.footprint.items {
-            it.origin = None;
-        }
-    }
-    write_board(&nb, &[], &mut doc, file, false, report);
+    // Compared before the planes become signal layers, which their pours were not poured on.
+    let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), ..Known::forget(&mut nb) };
+    write_board(&nb, &known, &[], &mut doc, file, false, report);
     // Every part is new, so the records are in the board's order.
     for (rec, c) in doc.components_mut().iter_mut().zip(&nb.components) {
         rec.set("SOURCELIBREFERENCE", lib_refs.get(&c.id).map_or("", String::as_str));
@@ -327,6 +325,7 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
             put("SUBPOLYINDEX", "-1".into());
             put("UNIONINDEX", "0".into());
             put("ARCRESOLUTION", "0.5mil".into());
+            // The same in both streams: with TRUE in the second, Altium reads two bodies.
             put("ISSHAPEBASED", "FALSE".into());
             put("CAVITYHEIGHT", "0mil".into());
             put("STANDOFFHEIGHT", mil(body.standoff));
@@ -365,10 +364,9 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
                     put("MODEL.EXTRUDED.MAXZ", mil(body.height));
                 }
             }
+            let props = PropRecord::from_pairs(&p);
             for shape in [false, true] {
-                let flag = if shape { "TRUE" } else { "FALSE" };
-                let props: Vec<(String, String)> = p.iter().map(|(k, v)| (k.clone(), if k == "ISSHAPEBASED" { flag.into() } else { v.clone() })).collect();
-                let rec = build::body(layer, ci as u16, &PropRecord::from_pairs(&props), &verts, shape);
+                let rec = build::body(layer, ci as u16, &props, &verts, shape);
                 if shape { doc.shape_bodies_mut() } else { doc.bodies_mut() }.push(rec);
             }
             *report.added.entry("ComponentBodies6".into()).or_default() += 1;
@@ -427,7 +425,7 @@ fn cutouts(b: &Board, doc: &mut PcbDoc, report: &mut Report) {
                 ("SUBPOLYINDEX", "-1"),
                 ("UNIONINDEX", "0"),
                 ("ARCRESOLUTION", "0.5mil"),
-                ("ISSHAPEBASED", if shape { "TRUE" } else { "FALSE" }),
+                ("ISSHAPEBASED", "FALSE"),
                 ("CAVITYHEIGHT", "0mil"),
             ]);
             let reg = build::region(74, &props, &verts, shape);
@@ -567,8 +565,9 @@ impl R {
             return self.s(k, v);
         }
         self.0.push((format!("%UTF8%{k}"), v.as_bytes().to_vec()));
-        let plain: String = v.chars().map(|c| if (' '..='~').contains(&c) { c } else { '?' }).collect();
-        self.s(k, plain)
+        let plain = coppercraft_altium::sch::encode_cp1252(&v.replace(char::is_control, "?")).0;
+        self.0.push((k.into(), plain));
+        self
     }
     fn int(self, k: &str, v: i64) -> R {
         if v != 0 { self.s(k, v) } else { self }
@@ -803,7 +802,10 @@ impl W {
         };
         let r = r.s("UNIQUEID", uid);
         self.push(r.done());
-        self.unit(me, &c.symbol, c.part.max(1), &f);
+        self.unit(me, &c.symbol, c.part.max(1), c.part_count > 1, &f);
+        for (u, symbol) in self.links.other_units(c) {
+            self.unit(me, &symbol, u, true, &f);
+        }
         // Designator and parameters: exactly the shown ones visible, as the importer reads them;
         // with no list, Coppercraft's automatic places (designator above, comment below). The
         // comment drawn there is the Comment parameter, else the Value.
@@ -857,7 +859,7 @@ impl W {
         if !c.footprints.is_empty() {
             let list = self.push(R::new(T::ImplementationList).s("OWNERINDEX", me).done()) - 1;
             for (k, fp) in c.footprints.iter().enumerate() {
-                let r = R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).s("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", k == 0);
+                let r = R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).text("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", k == 0);
                 self.push(r.done());
             }
         }

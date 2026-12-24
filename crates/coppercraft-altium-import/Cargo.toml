@@ -11,6 +11,7 @@ coppercraft-altium = { path = "../coppercraft-altium" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-parts = { path = "../coppercraft-parts" }
 coppercraft-pour = { path = "../coppercraft-pour" }
+coppercraft-shapes = { path = "../coppercraft-shapes" }
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
 serde_json.workspace = true
