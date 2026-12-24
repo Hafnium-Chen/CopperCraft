@@ -23,6 +23,8 @@ enum Do {
     Close(DocKind, usize),
     Remove(DocKind, usize),
     SaveAll,
+    /// What changed in the Altium files.
+    Altium,
     OutJob(PathBuf),
     Command(&'static str),
     /// Make a variant active (None: the base design, every part fitted).
@@ -161,7 +163,7 @@ impl Shell {
         let unsaved = docs + libs.iter().filter(|l| l.dirty()).count();
         // A change to neither, such as a variant, is in the project file itself.
         let own = unsaved == 0 && self.session.dirty && path.is_some();
-        let facts = Facts { names: &names, order: &order, changed: &changed, libs, jobs, dir: dir.as_deref(), dirty: own || path.is_none(), checks: &self.pn.marks.checks(&self.session), git: self.pn.marks.git() };
+        let facts = Facts { names: &names, order: &order, changed: &changed, libs, jobs, dir: dir.as_deref(), dirty: own || path.is_none(), checks: &self.pn.marks.checks(&self.session), git: self.pn.marks.git(), outside: self.pn.marks.outside() };
         let nodes = Rc::new(tree(p, &facts));
         // The project's own file first: the rest are mostly in its folder.
         let files = dir.iter().flat_map(|d| [&names.project].into_iter().chain(&names.sheets).chain(&names.boards).map(|f| d.join(f))).chain(jobs.iter().cloned()).chain(libs.iter().filter_map(|l| l.path.clone()));
@@ -248,6 +250,7 @@ impl Shell {
             }
             Do::Remove(DocKind::Schematic, i) => drop(self.engine("sch.sheet.remove", json!({"sheet": i}))),
             Do::Remove(DocKind::Pcb, i) => drop(self.engine("pcb.board.remove", json!({"board": i}))),
+            Do::Altium => self.altium_ask(),
             Do::SaveAll => drop(self.save_all()),
             Do::OutJob(job) => self.open_outjob(job),
             Do::Command(id) => self.dispatch(id),
@@ -409,13 +412,24 @@ impl List<'_> {
             selected = open && self.front().is_some_and(|d| d.kind == kind && d.index == i);
         }
         // An open library shows its parts, not how many.
-        let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else { &n.note };
-        let row = Row { depth: n.depth, fold: line.fold, selected, strong: n.what == What::Project, dirty: n.dirty, note, check: line.check, git: line.git, ..Row::new(n.glyph, &n.label) };
-        let r = row.show(ui, row_id(&n.key), || self.tip(n, open));
-        if r.clicked() {
+        let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else if line.outside { "Changed" } else { &n.note };
+        let row = Row { depth: n.depth, fold: line.fold, selected, strong: n.what == What::Project, dirty: n.dirty, note, warn: line.outside, check: line.check, git: line.git, ..Row::new(n.glyph, &n.label) };
+        let r = row.show(ui, row_id(&n.key), || format!("{}{}", self.tip(n, open), if line.outside { "\nChanged in Altium: click Changed to see what" } else { "" }));
+        if r.clicked() && line.outside && Row::on_note(&r) {
+            *self.todo = Some(Do::Altium);
+        } else if r.clicked() {
             *self.todo = self.click(n, line.fold, line.fold != Fold::Leaf && Row::on_fold(&r, n.depth)).or(self.todo.take());
         }
-        r.context_menu(|ui| self.menu(ui, n, open));
+        r.context_menu(|ui| {
+            if line.outside {
+                if ui.button("Changes In Altium...").clicked() {
+                    *self.todo = Some(Do::Altium);
+                    ui.close();
+                }
+                ui.separator();
+            }
+            self.menu(ui, n, open);
+        });
     }
 
     fn name(&self, kind: DocKind, i: usize) -> String {

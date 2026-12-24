@@ -38,11 +38,13 @@ pub fn warnings(project: &Project) -> Vec<String> {
         }
     };
 
-    if has(&|k| matches!(k, Kind::HarnessConnector(_))) {
+    if has(&|k| matches!(k, Kind::HarnessConnector(_) | Kind::SignalHarness { .. })) {
         let without = edited(&design, |s| {
             for i in &mut s.items {
-                if let Kind::HarnessConnector(c) = &mut i.kind {
-                    c.entries.clear();
+                match &mut i.kind {
+                    Kind::HarnessConnector(c) => c.entries.clear(),
+                    Kind::SignalHarness { points, name } => (*points, *name) = Default::default(),
+                    _ => {}
                 }
             }
         });

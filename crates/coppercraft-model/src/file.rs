@@ -783,6 +783,16 @@ pub fn read_board(text: &str) -> Result<pcb::Board, Error> {
     parse_board(text, "the board")
 }
 
+/// A sheet from the text of a `.ccsch`.
+pub fn read_sheet(text: &str) -> Result<sch::Sheet, Error> {
+    parse_sheet(text, "the sheet")
+}
+
+/// The text of a sheet's `.ccsch`.
+pub fn write_sheet(sheet: &sch::Sheet) -> Result<String, Error> {
+    sheet_text(sheet)
+}
+
 /// The text of a board's `.ccpcb`.
 pub fn write_board(board: &pcb::Board) -> Result<String, Error> {
     board_text(board)
@@ -938,7 +948,6 @@ fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     let lost: Vec<&str> = [
         ("parameters", !project.params.is_empty()),
         ("variants", !project.variants.is_empty()),
-        ("link to its Altium files", project.altium.is_some()),
         ("harness types", !project.harness_types.is_empty()),
         ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
         ("a logo", !project.logo.is_empty()),

@@ -327,11 +327,15 @@ impl Stackup {
         }
     }
 
-    /// The nearest plane above and below copper layer `i`; on 2 layers, the other side.
+    /// The copper layers that copper layer `i` refers to: the rule of every impedance profile, for
+    /// [`Self::planes`].
     fn references(&self, i: usize) -> [Option<usize>; 2] {
-        let (planes, n) = (self.planes(), self.copper());
-        let plane = |k: &usize| planes.contains(k) || n == 2;
-        [(0..i).rev().find(plane), (i + 1..n).find(plane)]
+        let planes = self.planes();
+        let stack = self.stack(|k| (String::new(), if planes.contains(&k) && k != i { StackKind::Plane } else { StackKind::Signal }));
+        let row = stack.layers.iter().position(|l| l.layer == Some(Layer::Copper(i as u8))).unwrap_or(0);
+        let index = |l: Option<Layer>| l.and_then(|l| if let Layer::Copper(k) = l { Some(k as usize) } else { None });
+        let (top, bottom) = imp::default_refs(&stack, row);
+        [index(top), index(bottom)]
     }
 
     /// Whether the widths on copper layer `i` rest on an assumed Dk.

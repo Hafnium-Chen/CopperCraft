@@ -177,6 +177,9 @@ impl Shell {
                 }
             });
             ui.add_space(6.0);
+            for w in solved.iter().flatten().filter_map(|x| x.warning.as_ref()) {
+                ui.colored_label(Color32::from_rgb(0xe0, 0xa0, 0x30), format!("{}{}", w[..1].to_uppercase(), &w[1..]));
+            }
             ui.weak(format!("Worked out from the electric field of the cross-section, to {} for the heights, Dk and copper of the stack. Those vary more than that at the fab, so ask yours to confirm the width. Outer layers are bare copper unless Solder mask is ticked. Widths follow the stack as it changes.", imp::ACCURACY));
         });
         ui.data_mut(|d| d.insert_temp(sel_id, sel));
