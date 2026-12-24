@@ -105,19 +105,23 @@ impl Shell {
                 if off.is_empty() && alternates.is_empty() {
                     return;
                 }
+                // Below the part, on a dark plate: clear of its designator and readable over copper.
+                let write = |r: egui::Rect, s: String, colour| {
+                    let g = p.layout_no_wrap(s, font(1_000_000), colour);
+                    let at = r.center_bottom() + vec2(-g.size().x / 2.0, 3.0);
+                    p.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(2.0), 2.0, Color32::from_black_alpha(200));
+                    p.galley(at, g, colour);
+                };
                 for c in &board.components {
                     let r = || rect(view::footprint_box(c).inflate(254_000));
                     if off.contains(&c.designator) {
                         let r = r();
                         p.rect(r, 2.0, Color32::from_rgba_unmultiplied(0x1C, 0x1C, 0x1C, 200), Stroke::new(1.0, Color32::from_gray(0x70)), StrokeKind::Inside);
-                        p.text(r.center(), Align2::CENTER_CENTER, format!("{} not fitted", c.designator), font(1_000_000), Color32::from_gray(0x90));
+                        write(r, format!("{} not fitted", c.designator), Color32::from_gray(0xC0));
                     } else if alternates.contains(&c.designator) {
                         let r = r();
                         p.rect_stroke(r, 2.0, amber, StrokeKind::Outside);
-                        let g = p.layout_no_wrap(format!("{} alternate", c.designator), font(1_000_000), view::VARIANT);
-                        let at = r.center_bottom() + vec2(-g.size().x / 2.0, 3.0);
-                        p.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(2.0), 2.0, Color32::from_black_alpha(200));
-                        p.galley(at, g, view::VARIANT);
+                        write(r, format!("{} alternate", c.designator), view::VARIANT);
                     }
                 }
             }
@@ -182,6 +186,28 @@ mod tests {
         s.ready_variant();
         let [sheet, marks, board] = drawn(&mut s);
         assert!(has(&sheet, "10k") && marks.is_empty() && board.is_empty());
+    }
+
+    #[test]
+    fn not_fitted_is_written_below_the_part_clear_of_its_designator() {
+        use crate::shell::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        for (id, p) in [
+            ("sch.sheet.add", json!({"name": "Main"})),
+            ("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})),
+            ("pcb.board.add", json!({"name": "B"})),
+            ("pcb.update_from_schematic", json!({"board": 0})),
+        ] {
+            s.session.run(id, p).unwrap();
+        }
+        s.session.project.variants.push(Variant { name: "Lite".into(), active: true, not_fitted: vec!["R1".into()], ..Default::default() }.into());
+        variants_loaded(&mut s);
+        let xf = Xf { screen: egui::pos2(400.0, 400.0), centre: egui::Pos2::ZERO, zoom: 0.5 };
+        let part = xf.p(crate::view::footprint_box(&s.session.project.boards[0].components[0]).min);
+        let texts = fake::pass(&ctx, vec![], |ui| s.variant_marks(ui.painter(), &xf, DocKind::Pcb, 0)).0;
+        let (_, r) = texts.iter().find(|t| t.0 == "R1 not fitted").expect("it is written");
+        assert!(r.top() > part.y, "{r:?} is over the part, which ends at {}", part.y);
     }
 
     fn variants_loaded(s: &mut Shell) {

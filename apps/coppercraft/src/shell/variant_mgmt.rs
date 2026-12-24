@@ -308,7 +308,15 @@ impl Open {
         let (Some(d), Some(v)) = (self.part.clone(), m.views.get(self.variant)) else { return };
         let row = Rect::from_min_size(pos2(all.left(), top.bottom() + 8.0), vec2(all.width(), 32.0));
         self.fitted(&mut ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)).id_salt("fitted")), s, m, v, &d);
-        let below = Rect::from_min_max(pos2(all.left(), row.bottom() + 8.0), all.max);
+        let mut below = Rect::from_min_max(pos2(all.left(), row.bottom() + 8.0), all.max);
+        // On its own line, for the names of two footprints do not fit beside the buttons.
+        if let Some(wrong) = m.wrong.get(self.variant).and_then(|w| w.get(&d)) {
+            let error = Tokens::get().error;
+            let text = ui.painter().layout(wrong.clone(), egui::TextStyle::Body.resolve(ui.style()), error, all.width() - 22.0);
+            square(ui, pos2(all.left() + 7.0, below.top() + text.rows.first().map_or(0.0, |r| r.rect().center().y)), error);
+            below.min.y += text.size().y + 8.0;
+            ui.painter().galley(pos2(all.left() + 22.0, row.bottom() + 8.0), text, error);
+        }
         let n = self.draft.as_ref().map_or(0, |d| d.log.len());
         let Some(bill) = self.params.get(((s.edits, s.project_generation(), n), Some(d.clone())), || m.params(&d).map(Rc::new)).clone() else { return };
         let params = &mut self.tables[1];
@@ -375,24 +383,12 @@ impl Open {
             self.asked = Asked::Alternate(Box::new(Finding { same: !footprint.is_empty(), footprint, ..Default::default() }));
         }
         let Some(alternate) = v.alternate(d).filter(|_| was == Fit::Alternate) else { return };
-        match m.wrong.get(self.variant).and_then(|w| w.get(d)) {
-            Some(wrong) => {
-                let fits = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let fits = button(ui, "It Fits").on_hover_text("You checked that this part fits the footprint the board has").clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
-                        square(ui, r.center(), t.error);
-                        ui.add(egui::Label::new(RichText::new(wrong).color(t.error)).truncate());
-                    });
-                    fits
-                }).inner;
-                if fits {
-                    self.set(s, &v.name, "project.variant.alternate", json!({"designator": d, "part": alternate, "confirm_footprint": true}));
-                }
+        if m.wrong.get(self.variant).is_some_and(|w| w.contains_key(d)) {
+            if button(ui, "It Fits").on_hover_text("You checked that this part fits the footprint the board has").clicked() {
+                self.set(s, &v.name, "project.variant.alternate", json!({"designator": d, "part": alternate, "confirm_footprint": true}));
             }
-            None => {
-                ui.add(egui::Label::new(RichText::new(alternate).color(t.text_dim)).truncate());
-            }
+        } else {
+            ui.add(egui::Label::new(RichText::new(alternate).color(t.text_dim)).truncate());
         }
     }
 
