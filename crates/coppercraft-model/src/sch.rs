@@ -887,7 +887,9 @@ pub struct Symbol {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct DisplayModes {
     pub shown: u32,
-    pub others: std::collections::BTreeMap<u32, Vec<String>>,
+    /// Each other mode and its pins, in order. Pairs, not a map: a sheet item cannot be read back
+    /// with numbers as keys.
+    pub others: Vec<(u32, Vec<String>)>,
 }
 
 impl Symbol {

@@ -784,3 +784,16 @@ fn replacing_another_project_takes_none_of_its_file_names() {
     assert_eq!(names, ["Mine.ccsch", "demo.ccprj"]);
     assert_eq!(open(&file).unwrap().sheets[0].name, "Mine");
 }
+
+/// An item is read through its `type` tag, which cannot read a map whose keys are numbers.
+#[test]
+fn a_part_whose_display_modes_disagree_opens_again() {
+    let modes = sch::DisplayModes { shown: 0, others: [(1, vec!["1".to_string(), "2".into()]), (2, vec![])].into() };
+    let part = sch::Component {
+        designator: "U1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { modes: Some(modes), ..Default::default() }, lib_ref: "CLK".into(), description: String::new(), params: vec![], footprints: vec![],
+        unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
+    let mut sheet = sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() };
+    sheet.items.push(sch::Item { id: Id(10), origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
+    assert_eq!(parse_sheet(&sheet_text(&sheet).unwrap(), "").unwrap(), sheet);
+}
