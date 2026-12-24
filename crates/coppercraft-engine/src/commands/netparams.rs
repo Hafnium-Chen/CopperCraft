@@ -54,6 +54,11 @@ fn directives_on(netlist: &Netlist, net: &str) -> Vec<(usize, Id)> {
     out
 }
 
+/// Every net that one of `directives` is on: a sheet used more than once has one for each use.
+fn nets_with(netlist: &Netlist, directives: &[(usize, Id)]) -> std::collections::BTreeSet<String> {
+    netlist.directives.iter().filter(|((si, id), _)| netlist.drawn.get(*si).is_some_and(|sheet| directives.contains(&(*sheet, *id)))).map(|(_, net)| net.to_string()).collect()
+}
+
 fn set_of(project: &Project, sheet: usize, id: Id) -> Option<&sch::ParameterSet> {
     project.sheets.get(sheet)?.items.iter().find(|i| i.id == id).and_then(|i| match &i.kind {
         sch::Kind::ParameterSet(p) => Some(p),
@@ -182,7 +187,7 @@ fn edit(s: &mut Session, sheet: usize, id: Id, f: impl FnOnce(&mut sch::Paramete
     }
 }
 
-cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set one parameter of a net, or its net class (`name` \"ClassName\" or \"Net Class\"). Name the net by `net`, or by `sheet` and `item`: the id of a wire, net label, port or power port on it. An existing Parameter Set directive on the net is changed; otherwise one is placed on that object. `type` is String, Boolean, Integer or Float (left as it is when not given). An empty `value` removes the parameter, and the directive with it when nothing is left. Values that come from a blanket are shared with other nets and are not touched.", edits: true,
+cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set one parameter of a net, or its net class (`name` \"ClassName\" or \"Net Class\"). Name the net by `net`, or by `sheet` and `item`: the id of a wire, net label, port or power port on it. An existing Parameter Set directive on the net is changed; otherwise one is placed on that object. `type` is String, Boolean, Integer or Float (left as it is when not given). An empty `value` removes the parameter, and the directive with it when nothing is left. Values that come from a blanket are shared with other nets and are not touched. `nets` lists every net that has the change: on a sheet used more than once, the one of each channel.", edits: true,
     example: json!({"net": "VBUS", "name": "ClassName", "value": "Power"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -211,6 +216,7 @@ cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set
         let own: Vec<(usize, Id)> = directives_on(&nl, &net).into_iter().filter(|&(si, id)| set_of(&s.project, si, id).is_some_and(|p| !blanket::on_blanket_edge(&s.project, si, p.at))).collect();
         let is = |p: &Param| p.name.eq_ignore_ascii_case(&name);
         let holding: Vec<(usize, Id)> = own.iter().copied().filter(|&(si, id)| set_of(&s.project, si, id).is_some_and(|p| p.params.iter().any(is))).collect();
+        let mut nets = nets_with(&nl, &holding);
         if value.is_empty() {
             if holding.is_empty() {
                 let why = values_of(&s.project, &nl, &net).into_iter().find(|v| v.name.eq_ignore_ascii_case(&name)).and_then(|v| Some(format!("`{}` of net `{net}` comes from {}: {}", v.name, v.source, v.fixed?)));
@@ -243,13 +249,18 @@ cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set
             let (si, id) = match here {
                 Some((si, id)) => {
                     edit(s, si, id, |ps| ps.params.push(param));
+                    nets = nets_with(&nl, &[(si, id)]);
                     (si, id)
                 }
-                None => place(s, &nl, &net, from, param)?,
+                None => {
+                    let placed = place(s, &nl, &net, from, param)?;
+                    nets = nets_with(&coppercraft_connect::netlist(&s.project), &[placed]);
+                    placed
+                }
             };
             edit(s, si, id, |ps| ps.set_type(&name, kind.unwrap_or_default()));
         }
-        Ok(json!({"net": net, "name": name, "value": value}))
+        Ok(json!({"net": net, "nets": nets, "name": name, "value": value}))
     });
 
 #[cfg(test)]
