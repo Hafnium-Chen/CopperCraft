@@ -159,6 +159,54 @@ pub fn union(contours: &[Contour]) -> Shapes {
     o.overlay(OverlayRule::Subject, FillRule::NonZero)
 }
 
+/// Cuts many contours out of an area, a batch at a time. Cutting them all at once holds each
+/// crossing of each pair of overlapping contours: gigabytes for a layer of a big board. Each batch
+/// is cut as drawn: joining batches first and then the results can lose a corner.
+pub struct Cutter {
+    batch: usize,
+    left: Shapes,
+    waiting: Vec<Contour>,
+    points: usize,
+}
+
+impl Cutter {
+    /// Cuts `area` whenever `batch` points are waiting.
+    pub fn new(area: Shapes, batch: usize) -> Cutter {
+        Cutter { batch, left: area, waiting: vec![], points: 0 }
+    }
+
+    /// Cut out the contours `draw` pushes. They stay in one batch, because a hole only cancels the
+    /// outline it is cut with.
+    pub fn cut(&mut self, draw: impl FnOnce(&mut Vec<Contour>)) {
+        let from = self.waiting.len();
+        draw(&mut self.waiting);
+        self.points += self.waiting[from..].iter().map(Vec::len).sum::<usize>();
+        if self.points >= self.batch {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.left.is_empty() && !self.waiting.is_empty() {
+            let mut o: Overlay<i64> = Overlay::new(self.points + self.left.iter().flatten().map(Vec::len).sum::<usize>());
+            for c in self.left.iter().flatten() {
+                o.add_contour(c, ShapeType::Subject);
+            }
+            for c in &self.waiting {
+                o.add_contour(c, ShapeType::Clip);
+            }
+            self.left = o.overlay(OverlayRule::Difference, FillRule::NonZero);
+        }
+        self.waiting.clear();
+        self.points = 0;
+    }
+
+    pub fn finish(mut self) -> Shapes {
+        self.flush();
+        self.left
+    }
+}
+
 pub fn op(a: &Shapes, b: &Shapes, rule: OverlayRule) -> Shapes {
     if b.is_empty() {
         return match rule {
@@ -303,4 +351,30 @@ pub fn inside(rings: &[Contour], p: Ip) -> bool {
         }
     }
     odd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cutting_in_batches_keeps_few_points_and_every_hole() {
+        let draw = |i: usize, out: &mut Vec<Contour>| {
+            let x = (i * 1000) as i64;
+            let square = |r: i64| vec![pt(x - r, -r), pt(x + r, -r), pt(x + r, r), pt(x - r, r)];
+            // Every tenth is a frame whose hole the small squares reach only in part.
+            if i.is_multiple_of(10) { out.extend(polygon(&[square(4000), square(3000)])) } else { out.extend(polygon(&[square(600)])) }
+        };
+        let area = vec![vec![Bounds { lo: ip(pt(-9000, -9000)), hi: ip(pt(1_009_000, 9000)) }.contour()]];
+        let mut all = vec![];
+        let mut cutter = Cutter::new(area.clone(), 100);
+        for i in 0..1000 {
+            draw(i, &mut all);
+            cutter.cut(|out| draw(i, out));
+            assert!(cutter.points < 100, "{} points wait", cutter.points);
+        }
+        let (whole, batched) = (op(&area, &union(&all), OverlayRule::Difference), cutter.finish());
+        assert!(whole.len() > 1, "the frames leave copper in their holes");
+        assert!(op(&whole, &batched, OverlayRule::Xor).is_empty(), "the same area either way");
+    }
 }

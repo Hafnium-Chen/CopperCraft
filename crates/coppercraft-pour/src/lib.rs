@@ -261,6 +261,10 @@ pub fn repour_changed(board: &mut Board, ids: &[Id], s: &Settings) -> Result<Vec
     repour_on(board, ids, s, true, threads())
 }
 
+/// How many points of obstacles to cut at a time. On the two AFC boards (134 and 146 pours, 10
+/// threads) this takes a repour from about 6.8 GB to 3.2 GB, in about the same time.
+const BATCH: usize = 100_000;
+
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
@@ -648,17 +652,20 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let near = Near::new(&p.outline, s, gaps.reach(), &book.connect);
     let same = |c: &Cu| net.is_some() && c.net == net;
     let clear = |c: &Cu| gaps.to(c) as f64;
-    let mut obstacles: Vec<Contour> = vec![];
+    let mut obstacles = geo::Cutter::new(allowed, BATCH);
     let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     let mut own: Vec<Contour> = vec![];
-    for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)) {
+    let mut here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)).collect();
+    // Left to right, so that what overlaps is mostly cut in the same batch.
+    here.sort_by_cached_key(|c| c.geo.bounds().0.x);
+    for c in here {
         let connect = if same(c) { connection_for(book, c, s, &p.settings) } else { Connect::Direct };
         match c.role {
-            Role::Cutout => c.geo.grown(0.0, tolf, &mut obstacles),
-            Role::KeepOut => c.geo.grown(clear(c), tolf, &mut obstacles),
-            Role::Hole(plated) if !(plated && same(c)) => c.geo.grown(clear(c), tolf, &mut obstacles),
+            Role::Cutout => obstacles.cut(|out| c.geo.grown(0.0, tolf, out)),
+            Role::KeepOut => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
+            Role::Hole(plated) if !(plated && same(c)) => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
             Role::Hole(_) => {}
-            _ if !same(c) || connect == Connect::None => c.geo.grown(clear(c), tolf, &mut obstacles),
+            _ if !same(c) || connect == Connect::None => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
             _ => {
                 c.geo.grown(0.0, tolf, &mut own);
                 if let Connect::Relief { .. } = connect {
@@ -667,7 +674,7 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
             }
         }
     }
-    let allowed = geo::op(&allowed, &geo::union(&obstacles), OverlayRule::Difference);
+    let allowed = obstacles.finish();
 
     let mut gaps = vec![];
     for (c, k) in &reliefs {
