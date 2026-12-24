@@ -236,7 +236,7 @@ fn a_new_address_is_asked_about_before_a_library_is_updated() {
     b.s.pn.libs_open = true;
     b.s.libs_run("library.update", json!({"name": "team"}));
     let known = |b: &Bench| address(&b.s.session, "team").unwrap().1;
-    let mut window = |b: &mut Bench| {
+    let window = |b: &mut Bench| {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 950.0))), ..Default::default() };
         let out = b.ctx.clone().run_ui(input, |ui| b.s.libs_window(ui.ctx()));
         out.shapes.iter().filter_map(|x| if let Shape::Text(t) = &x.shape { Some(t.galley.job.text.clone()) } else { None }).collect::<Vec<_>>()
