@@ -168,6 +168,7 @@ mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+mod top_sheet;
 mod break_wire;
 pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
 pub mod sheet_sync;
@@ -286,6 +287,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(save_as::all());
     v.extend(add_existing::all());
     v.extend(sheets::all());
+    v.extend(top_sheet::all());
     v.extend(guides::all());
     v.extend(break_wire::all());
     v.extend(sheet_sync::all());

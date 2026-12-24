@@ -136,6 +136,9 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     let nick = stem.clone();
     let fp_nick = stem.clone();
     let mut files = Files::default();
+    // KiCad takes every sheet in its hierarchy to be part of the design.
+    let left = coppercraft_connect::top::left_out_names(project);
+    let project = &*coppercraft_connect::top::under(project);
 
     let models = models::Written::write(project, dir, &stem).map_err(|e| io(&dir.join(format!("{stem}.3dshapes")), e))?;
 
@@ -196,6 +199,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
     files.root_sheet = dir.join(&plan.root_file);
     files.warnings = sch::unwritten(&plan, project);
+    files.warnings.extend((!left.is_empty()).then(|| format!("sheets that are not under the top sheet are left out: {}", left.join(", "))));
     files.warnings.extend(netdiff::warnings(project));
     files.warnings.extend(pictures_left_out(project));
     files.warnings.extend(models.missing(project));

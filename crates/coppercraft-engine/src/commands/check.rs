@@ -86,7 +86,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
 /// reported too.
 fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcViolation> {
     // Objects inside a compile mask are not checked.
-    let masked = coppercraft_connect::compiled(p);
+    let (whole, masked) = (p, coppercraft_connect::compiled(p));
     // A sheet used several times is checked once for each use, but its drawing only once.
     let design = coppercraft_connect::channels::expand(p);
     let (drawing, p) = (&*masked, &*design.project);
@@ -307,7 +307,7 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
             }
         }
     }
-    out.extend(more::run(&more::Ctx { p, drawing, design: &design, netlist: &netlist, pins, opts, powered: &powered_nets }));
+    out.extend(more::run(&more::Ctx { p, drawing, whole, design: &design, netlist: &netlist, pins, opts, powered: &powered_nets }));
     out.retain(|v| !markers.waive(v));
     set_levels(opts, &mut out);
     // Point at the drawn sheets, and say once what is the same in every channel.
@@ -599,7 +599,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         no_mpn.sort_by_key(|c| json!(c.designator).to_string());
         checks.push(check("mpn", true, no_mpn.iter().map(|c| json!(named(c, "MPN"))).collect(), &fix(&no_mpn, "MPN", "set an orderable part number: sch.set_param {\"name\": \"MPN\", \"value\": ...} on the schematic part, then pcb.update_from_schematic")));
 
-        let mut unann: Vec<Value> = p.sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?')).map(|d| json!(d)).collect();
+        let mut unann: Vec<Value> = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(p)).sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?')).map(|d| json!(d)).collect();
         unann.dedup();
         // JLCPCB matches parts by LCSC number; without one the assembler guesses from value and footprint.
         let jlc = b.fab.as_ref().and_then(|f| f.rules.as_ref()).is_some_and(|r| r.name.to_ascii_lowercase().contains("jlc"));

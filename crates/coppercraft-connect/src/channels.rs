@@ -7,7 +7,7 @@
 //! channel of a sheet stays at the drawn sheet's index and further channels follow after the
 //! drawn sheets, so (sheet, item id) of a drawn object always means its first channel.
 
-use crate::{child_sheet, compiled};
+use crate::{child_sheet, compiled, top};
 use coppercraft_model::sch::{Kind, SheetSymbol};
 use coppercraft_model::{pcb, Id, Project};
 use std::borrow::Cow;
@@ -153,6 +153,17 @@ pub fn key_board(d: &Design, board: &mut pcb::Board) {
 /// too: `\\SYMBOL\\SYMBOL\\PART`, so each channel of a repeated sheet is told apart whatever its parts
 /// are called. `drawn` is the project as drawn and `symbols` the unique id of each sheet symbol.
 pub fn key_board_by_path(drawn: &Project, symbols: &HashMap<Id, String>, d: &Design, board: &mut pcb::Board) {
+    let by_path = parts_by_path(drawn, symbols, d);
+    for c in board.components.iter_mut().filter(|c| c.part.is_empty()) {
+        if let Some(key) = by_path.get(&c.unique_id) {
+            c.part.clone_from(key);
+        }
+    }
+    key_board(d, board);
+}
+
+/// The key of every part by its Altium path of unique ids: `\\SYMBOL\\SYMBOL\\PART`.
+pub fn parts_by_path(drawn: &Project, symbols: &HashMap<Id, String>, d: &Design) -> HashMap<String, String> {
     let index = crate::variants::Index::new(d);
     let mut by_path: HashMap<String, String> = HashMap::new();
     for i in &d.instances {
@@ -166,12 +177,7 @@ pub fn key_board_by_path(drawn: &Project, symbols: &HashMap<Id, String>, d: &Des
             }
         }
     }
-    for c in board.components.iter_mut().filter(|c| c.part.is_empty()) {
-        if let Some(key) = by_path.get(&c.unique_id) {
-            c.part.clone_from(key);
-        }
-    }
-    key_board(d, board);
+    by_path
 }
 
 /// How the unique id of a channel's board part starts, so it is not taken for an Altium one.
@@ -186,12 +192,12 @@ pub fn linked_item(unique_id: &str) -> Option<Id> {
     unique_id.strip_prefix(LINK)?.rsplit('/').next()?.parse().ok().map(Id)
 }
 
-/// The project with every channel's parts, for bills of materials and netlists. It is the
-/// project itself, masked parts included, when no sheet is repeated.
+/// The project with every channel's parts, for bills of materials and netlists. When no sheet is
+/// repeated it is the project itself, masked parts included, less the sheets [`top`] leaves out.
 pub fn parts(project: &Project) -> Design<'_> {
     let d = expand(project);
     if !d.repeated() {
-        return Design { project: Cow::Borrowed(project), ..d };
+        return Design { project: top::only(Cow::Borrowed(project)), ..d };
     }
     d
 }
@@ -222,7 +228,8 @@ pub fn left_off(names: &[String], off: impl Fn(&str) -> bool) -> LeftOff {
 pub fn names(project: &Project, designator: &str) -> Vec<String> {
     let d = parts(project);
     let mut out: Vec<String> = vec![];
-    for (k, sheet) in project.sheets.iter().enumerate() {
+    let drawn = top::only(Cow::Borrowed(project));
+    for (k, sheet) in drawn.sheets.iter().enumerate() {
         if sheet.items.iter().any(|i| matches!(&i.kind, Kind::Component(c) if c.designator == designator)) {
             d.designators(k, designator).into_iter().for_each(|n| if !out.contains(&n) { out.push(n) });
         }
