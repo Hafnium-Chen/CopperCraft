@@ -160,6 +160,19 @@ pub fn offset_pad_border(outline: &[Point], offset: Coord) -> Vec<Point> {
         .map_or_else(Vec::new, |ring| ring.into_iter().map(geo::point).collect())
 }
 
+/// `p` with its edges moved out by `by` and round corners, or in where `by` is negative: it can
+/// then fall apart, or vanish.
+pub fn grown(p: &Polygon, by: Coord) -> Vec<Polygon> {
+    if by == 0 {
+        return vec![p.clone()];
+    }
+    let rings = geo::polygon(&[std::slice::from_ref(&p.outline), &p.holes].concat());
+    let mut band = vec![];
+    rings.iter().for_each(|r| geo::stroke_ring(r, by.abs() as f64, mm(0.001) as f64, &mut band));
+    let shapes = if by > 0 { geo::union(&[rings, band].concat()) } else { geo::op(&geo::union(&rings), &geo::union(&band), OverlayRule::Difference) };
+    shapes.into_iter().map(to_polygon).collect()
+}
+
 /// Connection style for a target with the effective pour settings already applied.
 pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Connect {
     let (explicit, fallback) = if via { (overrides.vias, settings.vias) } else { (overrides.pads, settings.pads) };
