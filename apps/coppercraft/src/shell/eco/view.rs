@@ -142,8 +142,12 @@ fn sentence(ui: &Ui, head: &str, rest: &str) -> egui::text::LayoutJob {
 
 /// The semibold face, or the regular one in a context that has none (a test's).
 pub(in crate::shell) fn bold(ui: &Ui, size: f32) -> FontId {
+    bold_font(ui.ctx(), size)
+}
+
+pub(in crate::shell) fn bold_font(ctx: &egui::Context, size: f32) -> FontId {
     let font = semibold(size);
-    if ui.fonts(|f| f.definitions().families.contains_key(&font.family)) { font } else { FontId::proportional(size) }
+    if ctx.fonts(|f| f.definitions().families.contains_key(&font.family)) { font } else { FontId::proportional(size) }
 }
 
 /// One warning in full; true when its button was pressed.

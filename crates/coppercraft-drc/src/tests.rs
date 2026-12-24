@@ -266,6 +266,53 @@ fn copper_inside_a_net_tie_may_join_its_nets() {
     assert!(kinds(&run(&b)).contains(&Kind::Short));
 }
 
+/// Altium's net ties join their pads with a region that is on no net. The tracks of both nets run
+/// up to it.
+#[test]
+fn net_tie_copper_on_no_net_clears_the_nets_it_joins_and_no_others() {
+    let hits = |kind, net, y: f64| {
+        let mut b = tie_part(Some(kind));
+        b.components[0].footprint.items[2].net = None;
+        b.items = vec![track(20, net, (1.0, y), (1.0, 3.0), 0.2)].into_iter().map(Into::into).collect();
+        run(&b).into_iter().filter(|v| v.kind == Kind::Clearance && v.items.contains(&ItemRef::Item(Id(20)))).count()
+    };
+    for y in [0.0, 0.3] {
+        assert_eq!([hits("Net Tie", n(0), y), hits("Net Tie", n(1), y)], [0, 0], "the nets it joins");
+        assert_eq!([hits("Net Tie", n(2), y), hits("Net Tie", None, y)], [1, 0], "a third net; copper on no net is not compared");
+        assert_eq!([hits("Standard", n(0), y), hits("Standard", n(1), y)], [1, 1], "a part that is no net tie");
+    }
+}
+
+/// How often a 0.2 mm track on `net` from (x, -3) to (x, 3) breaks a clearance or shorts, on a board
+/// whose one part is a net tie with this copper.
+fn hits_across_a_tie(copper: Vec<Item>, net: Option<NetId>, x: f64) -> usize {
+    let mut b = tie_part(Some("Net Tie"));
+    b.nets.extend(["C", "D"].map(|name| Net { name: name.into() }));
+    b.components[0].footprint.items = copper;
+    b.items = vec![track(20, net, (x, -3.0), (x, 3.0), 0.2)].into_iter().map(Into::into).collect();
+    run(&b).iter().filter(|v| matches!(v.kind, Kind::Clearance | Kind::Short) && v.items.contains(&ItemRef::Item(Id(20)))).count()
+}
+
+#[test]
+fn a_bridge_of_a_net_tie_clears_only_the_nets_its_own_copper_joins() {
+    // Pads 1 and 2 (A, B) joined by a bridge in two pieces, and 3 and 4 (C, D) by another.
+    let at = |y: f64| [(0.0, y), (2.0, y), (4.0, y)];
+    let ([a, m, b], [c, _, d]) = (at(0.0), at(10.0));
+    let tie = vec![pad(1, "1", n(0), a), pad(2, "2", n(1), b), pad(3, "3", n(2), c), pad(4, "4", n(3), d), track(5, None, a, m, 0.3), track(6, None, m, b, 0.3), track(7, None, c, d, 0.3)];
+    // Across the first piece only.
+    let hits: Vec<usize> = (0..4).map(|i| hits_across_a_tie(tie.clone(), n(i), 1.2)).collect();
+    assert_eq!(hits, [0, 0, 1, 1], "the A to B bridge joins neither C nor D");
+}
+
+#[test]
+fn a_pad_of_a_net_tie_on_no_net_keeps_its_clearance() {
+    // Pad 3 is on no net, away from the bridge and then on it.
+    for x in [6.0, 2.0] {
+        let tie = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(1), (4.0, 0.0)), pad(3, "3", None, (x, 0.0)), track(5, None, (0.0, 0.0), (4.0, 0.0), 0.3)];
+        assert_eq!([0, 1].map(|i| hits_across_a_tie(tie.clone(), n(i), x)), [1, 1], "pad 3 at {x}");
+    }
+}
+
 fn square(lo: f64, hi: f64) -> Vec<Edge> {
     let c = [pt(mm(lo), mm(lo)), pt(mm(hi), mm(lo)), pt(mm(hi), mm(hi)), pt(mm(lo), mm(hi))];
     (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect()

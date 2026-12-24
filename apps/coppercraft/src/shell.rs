@@ -111,6 +111,7 @@ mod via_pick;
 mod size_pick;
 mod pour_mgr;
 mod stale_pours;
+mod blocked_pours;
 mod pair_offer;
 mod pick_list;
 mod panelize;
@@ -354,6 +355,7 @@ pub struct Shell {
     /// The last board the ratsnest was worked out for, and its connections.
     rats: board_open::Rats,
     stale_pours: stale_pours::StalePours,
+    blocked: blocked_pours::BlockedPours,
     board_open: board_open::BoardOpen,
     layer_views: LayerViews,
     /// Violation markers from the last Design Rule Check, by board.
@@ -480,6 +482,7 @@ impl Shell {
             windows: Default::default(),
             rats: None,
             stale_pours: Default::default(),
+            blocked: Default::default(),
             board_open: Default::default(),
             layer_views: Default::default(),
             drc: None,
@@ -1151,6 +1154,7 @@ impl Shell {
                         None => self.pn.lit(doc.index, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)),
                     };
                     view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
+                    blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[doc.index]), &self.layers);
                     if self.pn.show.rats {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
                     }

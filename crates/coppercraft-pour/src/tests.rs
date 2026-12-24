@@ -687,6 +687,7 @@ fn a_split_keeps_the_plane_around_it_off_its_holes_in_either_pour_order() {
         assert!(at(plane, 2.0) && !at(plane, 9.0) && at(split, 9.0) && at(split, x + 0.2), "each net fills its own side: {case}");
         let shorts: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Short).map(|v| v.message).collect();
         assert!(shorts.is_empty(), "{case}: {shorts:?}");
+        assert!(blocked(&b).is_empty(), "a plane gives a split its area whatever the order: {case}");
         assert!(stale(&b).is_empty(), "{case}");
     }
 }
