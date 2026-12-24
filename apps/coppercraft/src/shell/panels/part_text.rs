@@ -77,7 +77,7 @@ impl Shell {
 
     /// The box of the selected text, for its highlight on the sheet.
     pub(in crate::shell) fn picked_text_rect(&self) -> Option<Rect> {
-        self.picked_text().map(|t| sch::label_rect(&t.drawn))
+        self.picked_text().map(|t| crate::view::label_box(&t.style.font, &t.drawn))
     }
 
     fn set_part_text(&mut self, t: &Shown, change: (&str, Value)) {

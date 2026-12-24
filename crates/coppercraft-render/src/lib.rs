@@ -310,15 +310,8 @@ impl View<'_> {
         if !self.box_bottom || anchor.1 != 0.0 {
             return at;
         }
-        let descent = match font {
-            coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } if self.sx > 0.0 && self.sy > 0.0 => {
-                let m = coppercraft_shapes::ttf::em_metrics(&coppercraft_shapes::ttf::face(family, *bold, *italic));
-                -m.descender / (m.ascender - m.descender)
-            }
-            coppercraft_model::pcb::TextFont::TrueType { .. } => 0.0,
-            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => sch::EM * sch::DESCENT,
-        };
-        at + pt(0, (height as f64 * descent).round() as Coord).rotated(angle)
+        let descent = if font.is_stroke() || self.sx > 0.0 && self.sy > 0.0 { coppercraft_shapes::ttf::descent(font, height) } else { 0 };
+        at + pt(0, descent).rotated(angle)
     }
 
     /// The net or pin name `l` in `font`, its overbar markup drawn as bars over the text.

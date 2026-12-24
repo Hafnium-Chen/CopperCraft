@@ -921,10 +921,13 @@ impl Shell {
                 _ => None,
             }).collect();
             let entry_hover = hover.and_then(|q| view::pick_sheet_entry(sh, q, tol));
-            if entry_hover.is_none()
+            let faint = Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 60);
+            if let Some(r) = hover.and_then(|q| view::hovered_label(&self.sheet_cache, sh, q, tol)) {
+                view::text_mark(p, xf, r, faint);
+            } else if entry_hover.is_none()
                 && let Some(h) = hover.and_then(|q| view::pick_sheet(sh, q, tol)).filter(|h| !ids.contains(h))
             {
-                view::sheet_glow(p, xf, &self.sheet_cache, sh, &[h], Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 60), 2.0);
+                view::sheet_glow(p, xf, &self.sheet_cache, sh, &[h], faint, 2.0);
             }
             if let Some((symbol, entry)) = entry_hover.and_then(|(id, index)| view::sheet_entry_ref(sh, id, index)) {
                 view::sheet_entry(p, xf, symbol, entry, true);
@@ -937,8 +940,7 @@ impl Shell {
             if self.tool == Tool::Select
                 && let Some(r) = self.picked_text_rect()
             {
-                let r = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)).expand(2.0);
-                p.rect_stroke(r, 0.0, egui::Stroke::new(1.5, Color32::from_rgb(0x00, 0xB4, 0xFF)), egui::StrokeKind::Outside);
+                view::text_mark(p, xf, r, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130));
             }
             view::sheet_glow(p, xf, &self.sheet_cache, sh, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
             for q in view::label_marks(sh, s, self.cross.netlist.as_ref().map(|(_, n)| n), &ids) {
