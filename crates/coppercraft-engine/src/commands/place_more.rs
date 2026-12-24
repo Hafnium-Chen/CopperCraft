@@ -412,16 +412,16 @@ cmd!(CONVERT_CUTOUT, "pcb.tools.convert.create_board_cutout_from_selected_primit
         Ok(json!({"id": id.0}))
     }));
 
-cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives", "Create Polygon From Selected Primitives", "Make a polygon pour from the selected tracks and arcs that form a closed loop on a copper layer (or from one selected fill or region), on the net they share, and fill it. The originals stay.", edits: true,
+cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives", "Create Polygon From Selected Primitives", "Make a polygon pour from the selected tracks and arcs that form a closed loop on a copper layer (or from one selected fill or region), on the net they share, and fill it. It goes on top of the pour order, as pcb.pour.add does. The originals stay.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| convert(s, "pcb.tools.convert.create_polygon_from_selected_primitives", v, |b, id, ring, l, net| {
         if !l.is_copper() {
             return Err(Error::Refused("a polygon pour goes on a copper layer: select objects on top, bottom or an inner copper layer".into()));
         }
-        let order = b.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pour(p) => Some(p.order + 1), _ => None }).max().unwrap_or(0);
         let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count() + b.shelved.len();
-        let pour = pcb::Pour { name: format!("Polygon {}", count + 1), layer: l, outline: ring, net, order, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
+        let pour = pcb::Pour { name: format!("Polygon {}", count + 1), layer: l, outline: ring, net, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) }.into());
+        coppercraft_pour::place(b, id);
         let set = coppercraft_pour::Settings::from_board(b);
         coppercraft_pour::repour(b, id, &set).map_err(|e| Error::Refused(e.to_string()))?;
         Ok(json!({"id": id.0}))
