@@ -102,6 +102,8 @@ pub struct Found {
 pub struct State {
     /// What Properties shows of the selection, kept while nothing changes.
     pub(super) props: Option<Box<super::props::view::View>>,
+    /// The same for a board with nothing selected.
+    pub(super) board_facts: Option<super::board_panel::Facts>,
     popup: bool,
     pcb_mode: PcbMode,
     /// List panels show only the selection.

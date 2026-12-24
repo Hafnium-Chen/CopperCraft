@@ -144,7 +144,11 @@ impl Shell {
         }
         let mut hash = std::hash::DefaultHasher::new();
         for s in &key.selection {
-            format_args!("{s:?}").to_string().hash(&mut hash);
+            match *s {
+                Sel::Sheet { sheet, id } => (0, sheet, id, 0).hash(&mut hash),
+                Sel::Board { board, id } => (1, board, id, 0).hash(&mut hash),
+                Sel::Part { board, id, item } => (2, board, id, item).hash(&mut hash),
+            }
         }
         v.id = format!("{:x}", hash.finish());
         v.common = common(&v.groups);

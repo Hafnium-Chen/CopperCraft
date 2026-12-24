@@ -1,25 +1,23 @@
-//! The PCB Properties panel with nothing selected, as in Altium: Search, the Selection Filter,
-//! Snap Options and Snapping Distance, the Grid Manager and Board Information, in the order of
-//! `ui/panel_fields.txt` (`[pcb.board]`). The filter, snap and visible-grid settings are app-wide,
-//! like Altium's, and are read by picking, box selection, snapping and the canvas grid.
+//! The board editor's Selection Filter, Snap Options and visible grid (shown by `board_panel`).
+//! They are app-wide, like Altium's, and are read by picking, box selection, snapping and the
+//! canvas grid.
 
 use super::sel_filter::{self, on};
-use super::{Shell, panel_fields, soon};
+use super::Shell;
 use crate::view;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{Id, pcb};
-use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, Ordering::Relaxed};
 
 /// The Selection Filter buttons, in Altium's order. A bit of [`filter`] per button.
 pub const OBJECTS: [&str; 13] = ["Components", "3D Bodies", "Keepouts", "Tracks", "Arcs", "Pads", "Vias", "Regions", "Polygons", "Fills", "Texts", "Rooms", "Other"];
 pub const ALL: u16 = sel_filter::all(OBJECTS.len());
-static FILTER: AtomicU16 = AtomicU16::new(ALL);
+pub(super) static FILTER: AtomicU16 = AtomicU16::new(ALL);
 
 /// What Snap To Objects snaps to, as buttons in the snap options. A bit of [`Snap::kinds`] each.
 pub const SNAP_KINDS: [&str; 9] = ["Pads", "Vias", "Tracks", "Arcs", "Regions", "Polygons", "Fills", "Board Outline", "Components"];
 pub const ALL_KINDS: u16 = sel_filter::all(SNAP_KINDS.len());
-static KINDS: AtomicU16 = AtomicU16::new(ALL_KINDS);
+pub(super) static KINDS: AtomicU16 = AtomicU16::new(ALL_KINDS);
 
 /// The Selection Filter: bit `i` on means objects of `OBJECTS[i]` can be picked.
 pub fn filter() -> u16 {
@@ -75,7 +73,7 @@ pub fn snap() -> Snap {
     Snap { grids: GRIDS.load(Relaxed), axes: AXES.load(Relaxed), objects: OBJECTS_ON.load(Relaxed), distance: DISTANCE.load(Relaxed), axis_range: AXIS_RANGE.load(Relaxed), kinds: KINDS.load(Relaxed) }
 }
 
-fn set_snap(s: Snap) {
+pub(super) fn set_snap(s: Snap) {
     GRIDS.store(s.grids, Relaxed);
     AXES.store(s.axes, Relaxed);
     OBJECTS_ON.store(s.objects, Relaxed);
@@ -136,10 +134,10 @@ impl Snap {
     }
 }
 
-static FINE: AtomicBool = AtomicBool::new(true);
-static COARSE: AtomicBool = AtomicBool::new(true);
-static MULT: AtomicU32 = AtomicU32::new(5);
-const MULTS: [u32; 4] = [2, 5, 10, 20];
+pub(super) static FINE: AtomicBool = AtomicBool::new(true);
+pub(super) static COARSE: AtomicBool = AtomicBool::new(true);
+pub(super) static MULT: AtomicU32 = AtomicU32::new(5);
+pub(super) const MULTS: [u32; 4] = [2, 5, 10, 20];
 
 /// The visible grid steps in mils (the canvas unit): fine at the snap grid, coarse at a multiple of it.
 pub fn visible() -> (Option<f32>, Option<f32>) {
@@ -187,46 +185,6 @@ pub fn toggle_snap_axes() -> bool {
     !AXES.fetch_xor(true, Relaxed)
 }
 
-/// The Properties Search box text.
-static SEARCH: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-
-/// Words a field also answers to in Search, beyond its label and section.
-fn keywords(label: &str) -> &'static [&'static str] {
-    match label {
-        "Selection Filter Buttons" => &OBJECTS,
-        "Grid Table" => &["fine", "coarse", "visible", "snap grid", "step"],
-        _ => &[],
-    }
-}
-
-/// A length as the panel shows it.
-fn show_len(nm: Coord, mm: bool) -> String {
-    if mm { format!("{:.3} mm", nm as f64 / 1e6) } else { format!("{:.1} mil", nm as f64 / 25_400.0) }
-}
-
-/// A label on the left and a length editor on the right; true when the length changed.
-fn len_row(ui: &mut egui::Ui, label: &str, v: &mut Coord, mm: bool) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        let (scale, suffix, max, speed) = if mm { (1e6, " mm", 10.0, 0.01) } else { (25_400.0, " mil", 400.0, 0.5) };
-        let mut x = *v as f64 / scale;
-        let r = ui.add(egui::DragValue::new(&mut x).range(0.0..=max).speed(speed).suffix(suffix).max_decimals(3));
-        if r.changed() {
-            *v = (x * scale).round() as Coord;
-        }
-        r.changed()
-    })
-    .inner
-}
-
-/// A two-column read-only row.
-fn info(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.label(egui::RichText::new(value).strong());
-    });
-}
-
 impl Shell {
     /// What is under `raw` on the active board that the filter `f` lets through, in picking order.
     pub(super) fn board_under(&self, raw: Point, tol: Coord, f: u16) -> Vec<view::Under> {
@@ -254,12 +212,10 @@ impl Shell {
         self.board_under(raw, tol, ALL).into_iter().filter(|u| u.item.is_none()).find_map(|u| want(b, u.id))
     }
 
-    /// Dev hook from COPPERCRAFT_PANELS: `bp:search=snap+dist` types into Search, `bp:off=Vias+Tracks`
-    /// turns Selection Filter buttons off, `bp:axes` turns Snap To Axes on, `bp:nogrids` turns
-    /// Snap To Grids off.
+    /// Dev hook from COPPERCRAFT_PANELS: `bp:off=Vias+Tracks` turns Selection Filter buttons off,
+    /// `bp:axes` turns Snap To Axes on, `bp:nogrids` turns Snap To Grids off.
     pub(super) fn bp_dev(&mut self, arg: &str) {
         match arg.split_once('=') {
-            Some(("search", q)) => *SEARCH.lock().unwrap() = q.replace('+', " "),
             Some(("off", list)) => {
                 for name in list.split('+') {
                     if let Err(e) = sel_filter::turn_off(&OBJECTS, &FILTER, name) {
@@ -276,140 +232,6 @@ impl Shell {
     /// The board's own Properties fields: a PCB with nothing selected and the Select tool.
     pub(super) fn bp_active(&self) -> bool {
         self.kind() == super::DocKind::Pcb && self.session.selection.is_empty() && self.tool == super::tools::Tool::Select && self.st.tool.is_none()
-    }
-
-    /// Every `[pcb.board]` section in order, built fields live and the rest with a Soon pill,
-    /// narrowed by the Search box.
-    pub(super) fn bp_props(&mut self, ui: &mut egui::Ui) {
-        let Some(kind) = panel_fields::kind("pcb.board") else { return };
-        let mut q = SEARCH.lock().map(|q| q.clone()).unwrap_or_default();
-        ui.add(egui::TextEdit::singleline(&mut q).hint_text("Search properties").desired_width(ui.available_width().min(ui.clip_rect().right() - ui.cursor().left() - 8.0)));
-        if let Ok(mut s) = SEARCH.lock() {
-            s.clone_from(&q);
-        }
-        let q = q.trim().to_lowercase();
-        let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
-        let mut any = false;
-        for (title, fields) in &kind.sections {
-            if title == "Search" {
-                continue;
-            }
-            let whole = hit(title);
-            let shown: Vec<&(String, bool)> = fields.iter().filter(|(l, _)| whole || hit(l) || keywords(l).iter().any(|k| hit(k))).collect();
-            if shown.is_empty() {
-                continue;
-            }
-            any = true;
-            soon::section(ui, title);
-            for (label, built) in shown {
-                if *built { self.bp_field(ui, label) } else { soon::field_row(ui, label) }
-            }
-        }
-        if !any {
-            ui.label(egui::RichText::new("No property matches").color(solidcraft_theme::Tokens::get().form_dim));
-        }
-    }
-
-    fn bp_field(&mut self, ui: &mut egui::Ui, label: &str) {
-        let mm = self.units_mm;
-        let mut s = snap();
-        let board = self.board_index().and_then(|i| self.session.project.boards.get(i).map(|b| (i, b)));
-        match label {
-            "Selection Filter Buttons" => sel_filter::buttons(ui, &OBJECTS, &FILTER),
-            "Snap To Grids" => {
-                if ui.checkbox(&mut s.grids, "Snap To Grids").on_hover_text("Points land on the snap grid").changed() {
-                    set_snap(s);
-                }
-            }
-            "Snap To Axes" => {
-                if ui.checkbox(&mut s.axes, "Snap To Axes").on_hover_text("Line up with a nearby pad, via or track end in x or y").changed() {
-                    set_snap(s);
-                }
-            }
-            "Snap To Objects" => {
-                if ui.checkbox(&mut s.objects, "Snap To Objects").on_hover_text("Jump onto the centres, ends, corners and edges of objects").changed() {
-                    set_snap(s);
-                }
-            }
-            "Objects To Snap To" => snap_kinds(ui),
-            "Snap Distance" => {
-                if len_row(ui, "Snap Distance", &mut s.distance, mm) {
-                    set_snap(s);
-                }
-            }
-            "Axis Snap Range" => {
-                if len_row(ui, "Axis Snap Range", &mut s.axis_range, mm) {
-                    set_snap(s);
-                }
-            }
-            "Grid Table" => self.bp_grids(ui),
-            "Units" => info(ui, "Units", if mm { "mm" } else { "mils" }),
-            "Current Layer" => info(ui, "Current Layer", self.layers[self.active_layer].name),
-            "Board Size" => {
-                let r = board.map(|(_, b)| coppercraft_model::panel::outline_box(b)).filter(|r| !r.is_empty());
-                info(ui, "Board Size", &r.map_or("no outline".into(), |r| format!("{} x {}", show_len(r.width(), mm), show_len(r.height(), mm))));
-            }
-            "Components Count" => info(ui, "Components", &board.map_or(0, |(_, b)| b.components.len()).to_string()),
-            "Nets Count" => info(ui, "Nets", &board.map_or(0, |(_, b)| b.nets.len()).to_string()),
-            "Layers Count" => info(ui, "Copper Layers", &board.map_or(0, |(_, b)| b.stack.copper_count()).to_string()),
-            "Default Font" => {
-                let Some((bi, b)) = board else { return };
-                let now = b.options.as_ref().map(|o| o.text_font.clone()).unwrap_or_default();
-                if let Some(f) = super::font_pick::picker(ui, "bp-font", &now) {
-                    let mut p = super::font_pick::params(&f, "text_");
-                    p.insert("board".into(), bi.into());
-                    self.engine("pcb.board.options", serde_json::Value::Object(p));
-                }
-            }
-            _ => soon::field_row(ui, label),
-        }
-    }
-
-    /// The Grid Manager: the global board grid, its snap step (the board's `pcb.board.options`
-    /// grid) and whether its fine and coarse lines show.
-    fn bp_grids(&mut self, ui: &mut egui::Ui) {
-        let Some(bi) = self.board_index() else { return };
-        let now = super::prefs::board_grid();
-        let mut pick = None;
-        egui::Grid::new("bp-grids").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-            ui.label("Grid");
-            ui.label(egui::RichText::new("Global Board Snap Grid").strong());
-            ui.end_row();
-            ui.label("Step");
-            egui::ComboBox::from_id_salt("bp-step").selected_text(super::prefs::grid_label(now)).show_ui(ui, |ui| {
-                for (g, name) in super::prefs::BOARD_GRIDS {
-                    if ui.selectable_label(g == now, name).clicked() {
-                        pick = Some(g);
-                    }
-                }
-            });
-            ui.end_row();
-            let mut fine = FINE.load(Relaxed);
-            ui.label("Fine");
-            if ui.checkbox(&mut fine, "Lines at the step").changed() {
-                FINE.store(fine, Relaxed);
-            }
-            ui.end_row();
-            let mut coarse = COARSE.load(Relaxed);
-            let mult = MULT.load(Relaxed);
-            ui.label("Coarse");
-            ui.horizontal(|ui| {
-                if ui.checkbox(&mut coarse, "").changed() {
-                    COARSE.store(coarse, Relaxed);
-                }
-                egui::ComboBox::from_id_salt("bp-mult").width(56.0).selected_text(format!("{mult} x")).show_ui(ui, |ui| {
-                    for m in MULTS {
-                        if ui.selectable_label(m == mult, format!("{m} x")).clicked() {
-                            MULT.store(m, Relaxed);
-                        }
-                    }
-                });
-            });
-            ui.end_row();
-        });
-        if let Some(g) = pick {
-            self.engine("pcb.board.options", json!({"board": bi, "grid": g}));
-        }
     }
 }
 

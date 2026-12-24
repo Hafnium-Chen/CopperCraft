@@ -5,7 +5,7 @@ pub mod board;
 #[cfg(test)]
 mod speed;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 mod sheet;
 pub mod view;
 
@@ -160,7 +160,7 @@ pub fn pick(ui: &mut Ui, choices: &[(&str, &str)], now: &str) -> Option<Value> {
 }
 
 /// A drop-down of (name, whether it is the one now, value). Gives the value of another one picked.
-fn choose<'a, T>(ui: &mut Ui, width: f32, shown: &str, choices: impl Iterator<Item = (&'a str, bool, T)>) -> Option<T> {
+pub fn choose<'a, T>(ui: &mut Ui, width: f32, shown: &str, choices: impl Iterator<Item = (&'a str, bool, T)>) -> Option<T> {
     let mut out = None;
     rows::dropdown(ui, width, shown, |ui| {
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -335,7 +335,7 @@ impl Look<'_> {
                 }
             }
             Ed::Font(stroke) => {
-                if let Some(v) = font_rows(ui, (label, stroke), &f.now) {
+                if let Some(v) = font_rows(ui, (label, stroke), serde_json::from_str(&f.now).ok().as_ref(), "") {
                     set(f.ed, v);
                 }
             }
@@ -358,13 +358,13 @@ impl Look<'_> {
 /// Text of several lines being typed, by the field it is in.
 type Cells = std::collections::HashMap<String, String>;
 
-/// A font: its family, then bold and italic for one that has them.
-fn font_rows(ui: &mut Ui, (label, stroke): (&str, &'static str), now: &str) -> Option<Value> {
-    let font = serde_json::from_str::<TextFont>(now).ok();
-    let shown = font.as_ref().map_or("Mixed", |f| font_pick::name(f, stroke));
+/// A font: its family, then bold and italic for one that has them. None shows Mixed. The parameters of
+/// a new one start with `prefix`.
+pub fn font_rows(ui: &mut Ui, (label, stroke): (&str, &'static str), font: Option<&TextFont>, prefix: &str) -> Option<Value> {
+    let shown = font.map_or("Mixed", |f| font_pick::name(f, stroke));
     let mut out = None;
-    rows::row(ui, label, "", |ui| rows::dropdown(ui, ui.available_width(), shown, |ui| out = font_pick::choices(ui, font.as_ref(), stroke)));
-    if let Some(TextFont::TrueType { family, bold, italic }) = &font {
+    rows::row(ui, label, "", |ui| rows::dropdown(ui, ui.available_width(), shown, |ui| out = font_pick::choices(ui, font, stroke)));
+    if let Some(TextFont::TrueType { family, bold, italic }) = font {
         let with = |bold, italic| Some(TextFont::TrueType { family: family.clone(), bold, italic });
         if coppercraft_gerber::ttf::has_bold(family) && let Some(on) = rows::toggle(ui, "Bold", "", *bold) {
             out = with(on, *italic);
@@ -373,7 +373,7 @@ fn font_rows(ui: &mut Ui, (label, stroke): (&str, &'static str), now: &str) -> O
             out = with(*bold, on);
         }
     }
-    out.map(|f| Value::Object(font_pick::params(&f, "")))
+    out.map(|f| Value::Object(font_pick::params(&f, prefix)))
 }
 
 /// What a property means, where its name does not say it.

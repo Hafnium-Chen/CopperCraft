@@ -1,17 +1,12 @@
 //! The board text font picker, as Altium's Font Type and Font rows: Stroke, or a bundled
-//! TrueType family with Bold and Italic. Properties uses it for a selected text and for the
-//! board's default font.
+//! TrueType family with Bold and Italic. Tools use it for the text being placed, and Properties
+//! shares its list of fonts.
 
 use coppercraft_model::pcb::TextFont;
 
-/// Draw the picker for `now` (one Font row, then Bold and Italic for TrueType). Returns the
-/// font the user picked when it differs from `now`.
-pub fn picker(ui: &mut egui::Ui, id: &str, now: &TextFont) -> Option<TextFont> {
-    picker_as(ui, id, now, "Stroke")
-}
-
-/// [`picker`] with its own name for [`TextFont::Stroke`]: a schematic calls it "Default" (the
-/// sheet's own font on screen, stroke letters in PDF).
+/// Draw the picker for `now` (one Font row, then Bold and Italic for TrueType). Returns the font the
+/// user picked when it differs from `now`. `stroke` is what [`TextFont::Stroke`] is called: a
+/// schematic calls it "Default" (the sheet's own font on screen, stroke letters in PDF).
 pub fn picker_as(ui: &mut egui::Ui, id: &str, now: &TextFont, stroke: &str) -> Option<TextFont> {
     let mut out = now.clone();
     ui.horizontal(|ui| {

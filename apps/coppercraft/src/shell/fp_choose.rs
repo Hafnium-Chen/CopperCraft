@@ -12,6 +12,7 @@ use serde_json::json;
 /// Rows drawn at most; the search narrows a longer list.
 const ROWS: usize = 200;
 
+#[derive(Debug, PartialEq)]
 pub enum Target {
     /// A part open in the symbol and footprint editor.
     Part(String),
@@ -57,6 +58,11 @@ fn mismatch_text_of(pins: &[String], fp: &pcb::Footprint) -> Option<String> {
 }
 
 impl Shell {
+    #[cfg(test)]
+    pub(super) fn fp_choose_target(&self) -> Option<&Target> {
+        self.align.footprint.as_ref().map(|c| &c.target)
+    }
+
     pub(super) fn choose_footprint(&mut self, target: Target) {
         // One row for each distinct footprint: many parts share one.
         let mut seen: Vec<(&str, Vec<pcb::Pad>)> = vec![];

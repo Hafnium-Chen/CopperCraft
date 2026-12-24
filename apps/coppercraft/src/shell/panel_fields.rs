@@ -154,8 +154,8 @@ impl Shell {
                 let parts: Vec<(&str, Vec<&str>)> = parts.map(|(title, f)| (title.as_str(), f.iter().filter(|f| !f.1).map(|f| f.0.as_str()).collect())).filter(|p: &(_, Vec<_>)| !p.1.is_empty()).collect();
                 super::panel_parts::coming_soon(ui, k, &parts);
             }
-            // These draw their Soon rows themselves (board_props, sheet_panel).
-            Some("pcb.board" | "sch.document") => {}
+            // Properties draws these itself, under Coming soon (`props::coming_soon`).
+            Some(k) if k.starts_with("pcb.") || k.starts_with("sch.") => {}
             Some(k) => draw(ui, k),
             None => {}
         }

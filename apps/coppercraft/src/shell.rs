@@ -11,6 +11,7 @@ mod component_mgmt;
 mod stack_doc;
 mod back_annotate;
 mod board_open;
+mod board_panel;
 mod project_open;
 mod param_manager;
 mod autopanel;
