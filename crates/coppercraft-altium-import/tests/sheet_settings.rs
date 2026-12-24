@@ -139,7 +139,7 @@ fn corpus_sheet_settings_reach_the_file() {
     let (files, _) = render(&p, &src).unwrap();
     let (mut sheets, mut wrong) = (0, 0);
     for s in &p.sheets {
-        let (_, bytes) = files.iter().find(|(n, _)| n.replace('\\', "/").ends_with(&s.file.replace('\\', "/"))).unwrap();
+        let (_, bytes) = files.iter().find(|(n, _)| n.replace('\\', "/") == s.file.replace('\\', "/")).unwrap();
         let dir = folder("corpus");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("One.SchDoc");
@@ -150,7 +150,11 @@ fn corpus_sheet_settings_reach_the_file() {
         let kept = |d: &SchDoc| d.objects().iter().filter(|r| !setting(r)).cloned().collect::<Vec<_>>();
         let same = was.is_none_or(|w| kept(&w) == kept(&now));
         sheets += 1;
-        wrong += usize::from(!same || read.sheets[0].params != s.params || !close(read.sheets[0].size, s.size));
+        let found = [same, read.sheets[0].params == s.params, close(read.sheets[0].size, s.size)];
+        if found != [true; 3] {
+            println!("{}: other records, parameters, paper as wanted: {found:?}", s.file);
+            wrong += 1;
+        }
         _ = std::fs::remove_dir_all(&dir);
     }
     println!("{sheets} sheets, {wrong} wrong");
