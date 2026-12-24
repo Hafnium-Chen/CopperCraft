@@ -175,89 +175,6 @@ impl Size {
     }
 }
 
-/// The window from before [`Popup`], for the Engineering Change Order window only: it is being
-/// rebuilt on the shared popup on branch eco-groups, and this goes with it. Dialogs sit on the Foreground layer, so the
-/// canvas's floating Active Bar (also Foreground, but older) never paints over one.
-pub(super) fn window<'a>(ctx: &egui::Context, title: impl Into<String>, size: Size) -> Window<'a> {
-    let title = title.into();
-    let s = size.of(ctx);
-    let id = egui::Id::unique(title.as_str());
-    let window = egui::Window::new(title.as_str())
-        .order(egui::Order::Foreground)
-        .fade_in(false)
-        .collapsible(false)
-        .resizable(true)
-        .default_size(s)
-        .min_size(s * 0.5)
-        .pivot(egui::Align2::CENTER_CENTER);
-    Window { id, title, window, open: None }
-}
-
-/// The builder [`window`] gives: egui's window, which opens in the middle and can leave the main
-/// window (shell/popout.rs): dragged past its edge or by the button in the title bar.
-#[must_use = "nothing is drawn until show"]
-pub struct Window<'a> {
-    id: egui::Id,
-    title: String,
-    window: egui::Window<'a>,
-    open: Option<&'a mut bool>,
-}
-
-impl<'a> Window<'a> {
-    pub fn id(mut self, id: egui::Id) -> Self {
-        self.id = id;
-        self
-    }
-
-    /// Give it a close button, which clears `open`.
-    pub fn open(mut self, open: &'a mut bool) -> Self {
-        self.open = Some(open);
-        self
-    }
-
-    /// Set anything else on egui's window.
-    pub fn with(mut self, set: impl FnOnce(egui::Window<'a>) -> egui::Window<'a>) -> Self {
-        self.window = set(self.window);
-        self
-    }
-
-    /// Draw it. Gives its place in the main window, if it is there.
-    pub fn show(self, ctx: &egui::Context, mut content: impl FnMut(&mut egui::Ui)) -> Option<egui::Rect> {
-        let Self { id, title, window, mut open } = self;
-        if let Some(out) = popout::kept(ctx, id) {
-            let mut back = false;
-            let closed = popout::window(ctx, id, &title, out, true, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::hover());
-                    back |= popout::button(ui, id, egui::Rect::from_min_max(row.right_top() - egui::vec2(24.0, 0.0), row.max), true);
-                    content(ui);
-                });
-            });
-            match &mut open {
-                Some(open) if closed => **open = false,
-                _ if closed || back => popout::keep(ctx, id, None),
-                _ => {}
-            }
-            return None;
-        }
-        let bar = id.with("__title_click");
-        let window = match open {
-            Some(open) => window.open(open),
-            None => window,
-        };
-        let mut leave = false;
-        let shown = centred(ctx, id, window.id(id)).show(ctx, |ui| {
-            if let Some(bar) = ctx.read_response(bar).filter(|_| popout::possible(ctx)) {
-                leave = popout::button(ui, id, egui::Rect::from_center_size(bar.rect.right_center() - egui::vec2(14.0, 0.0), egui::Vec2::splat(22.0)), false);
-            }
-            content(ui);
-        })?;
-        let rect = shown.response.rect;
-        leave_main(ctx, id, bar, rect, leave);
-        Some(rect)
-    }
-}
-
 /// Move a dialog at `rect` to its own window when `leave`, or when its `handle` is dragged out.
 fn leave_main(ctx: &egui::Context, id: egui::Id, handle: egui::Id, rect: egui::Rect, leave: bool) {
     let out = if leave { Some(popout::Out::over(ctx, rect)) } else { ctx.read_response(handle).and_then(|h| popout::dragged_out(ctx, &h, rect.size())) };
@@ -280,7 +197,7 @@ fn centred<'a>(ctx: &egui::Context, id: egui::Id, window: egui::Window<'a>) -> e
     window.drag_area(egui::WindowDrag::Anywhere).current_pos(ctx.content_rect().center())
 }
 
-/// A modal (backdrop and centred frame). Like [`window`] it appears at full opacity from its
+/// A modal (backdrop and centred frame). Like [`Popup`] it appears at full opacity from its
 /// first frame, so a click that lands while it opens hits the control under it.
 fn modal(id: egui::Id) -> egui::Modal {
     egui::Modal::new(id).area(egui::Modal::default_area(id).fade_in(false))
