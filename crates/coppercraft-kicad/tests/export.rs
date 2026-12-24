@@ -434,13 +434,6 @@ fn what_cannot_be_written_is_warned_about_by_part() {
     let mut p = project();
     for c in [0, 1] {
         let items = &mut p.boards[0].components[c].footprint.items;
-        for i in items.iter_mut() {
-            if let pcb::Kind::Pad(pad) = &mut i.kind
-                && pad.name == "3"
-            {
-                pad.bottom = Some((PadShape::Rect, pt(mm(2.5), mm(2.5))));
-            }
-        }
         let item = |kind| pcb::Item { id: Id(201), origin: None, net: None, kind };
         items.push(item(pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })));
         items.push(item(pcb::Kind::Pour(pcb::Pour { name: "p".into(), layer: Layer::Copper(0), outline: vec![], net: None, order: 1, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 })));
@@ -448,7 +441,7 @@ fn what_cannot_be_written_is_warned_about_by_part() {
     let dir = temp_dir("warnings");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let all = files.warnings.join("\n");
-    for what in ["bottom side", "via", "pour"] {
+    for what in ["via", "pour"] {
         let w = files.warnings.iter().find(|w| w.contains(what)).unwrap_or_else(|| panic!("no warning for {what}: {all}"));
         assert!(w.contains("R1, R2"), "{w}");
     }

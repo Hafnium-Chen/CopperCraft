@@ -640,7 +640,7 @@ A project imported by an older version keeps the pin's own name: import it again
     copies are not built.
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists the rules KiCad has no equivalent for, and `warnings`
-    lists what it could not write (panels, which go without the boards on them; a pad's bottom shape; an open via's own mask expansion (KiCad 9 cannot open a board with open vias at all: use KiCad 10); vias, pours, cutouts and keepouts inside a footprint; sheet
+    lists what it could not write (panels, which go without the boards on them; an open via's own mask expansion (KiCad 9 cannot open a board with open vias at all: use KiCad 10); vias, pours, cutouts and keepouts inside a footprint; sheet
     pictures; a part not fitted in only some channels of a repeated sheet), naming the parts to fix in KiCad. A sheet
     used more than once, or by a Repeat symbol, is one KiCad sheet file with an instance and references (R1.1, R1.2) for
     each channel. Parts not fitted in the active variant are Do Not Populate; parts under a compile mask are drawn but
