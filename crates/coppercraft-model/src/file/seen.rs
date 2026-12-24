@@ -2,16 +2,27 @@
 //! program, or git, has changed them since.
 
 use super::own_files;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The files of one project and a hash of what each held.
 #[derive(Debug, Clone, Default)]
 pub struct Seen(Vec<(PathBuf, u64)>);
 
+/// How much of a file is read at once: a board can be 50 MB, and need not all be in memory again.
+const PIECE: u64 = 1 << 18;
+
+/// A hash of what the file holds. Every save reads the whole project with it, so it must be fast;
+/// it is never written down, so it need not stay the same between versions.
 fn hash(path: &Path) -> Option<u64> {
-    use std::hash::{DefaultHasher, Hasher};
-    let mut h = DefaultHasher::new();
-    h.write(&std::fs::read(path).ok()?);
+    use std::hash::{BuildHasher, Hasher};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut h = foldhash::quality::FixedState::default().build_hasher();
+    let mut piece = Vec::with_capacity(PIECE as usize);
+    while file.by_ref().take(PIECE).read_to_end(&mut piece).ok()? > 0 {
+        h.write(&piece);
+        piece.clear();
+    }
     Some(h.finish())
 }
 
