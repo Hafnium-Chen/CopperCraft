@@ -8,8 +8,9 @@
 //! text frames (the sheet's font table gains an entry when none matches), moved text frames and sheet
 //! symbols (position, size, name, file and their entries). New objects are copies of one of their
 //! kind already on the sheet (a new part copies a part with the same symbol) with fresh unique
-//! ids; deleted objects go with everything they own, and OWNERINDEX is renumbered.
+//! ids, or written as on a new sheet when there is none; deleted objects go with everything they own, and OWNERINDEX is renumbered.
 
+use super::new::added::{Added, fits};
 use super::{Report, fmt_float, letters, older};
 use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
 use coppercraft_model::geom::Point;
@@ -320,7 +321,7 @@ fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame5, n: &F
     }
     let mut owned = descendants(kids, i);
     if owned.iter().any(|&k| !doc.objects()[k].is_text()) {
-        return Err("parts with binary records");
+        return Err(UNLIKE[1]);
     }
     owned.push(i);
     for k in owned {
@@ -776,6 +777,9 @@ fn pattern(t: &Kind, k: &Kind) -> bool {
     }
 }
 
+/// Why [`add`] can find nothing on the sheet to copy: such an object is written as on a new sheet.
+const UNLIKE: [&str; 4] = ["new parts unlike every part already on the sheet", "parts with binary records", "new objects of a kind or look the sheet has none of to copy", "new objects of this kind"];
+
 /// Append new item `it` as a copy of a like object already on the sheet.
 /// Pictures added to a sheet: their `Storage` blocks, and the file name each hash went under.
 #[derive(Default)]
@@ -813,11 +817,11 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
                 Kind::Component(tc) if same_part(tc, c) => Some((*i, tc)),
                 _ => None,
             })
-            .ok_or("new parts unlike every part already on the sheet")?;
+            .ok_or(UNLIKE[0])?;
         let mut tree = vec![ti];
         tree.extend(descendants(kids, ti));
         if tree.iter().any(|&k| !doc.objects()[k].is_text()) {
-            return Err("parts with binary records");
+            return Err(UNLIKE[1]);
         }
         let base = doc.objects().len();
         let at: BTreeMap<usize, usize> = tree.iter().enumerate().map(|(k, &o)| (o, base + k)).collect();
@@ -846,8 +850,11 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
         }
         return part_texts(doc, base, tc, c);
     }
+    if matches!(it, Kind::PowerPort(p) if p.label != Point::default()) {
+        return Err("power port label offsets");
+    }
     let want = matches!(it, Kind::Text(_)).then_some(T::Label);
-    let ti = like(want).ok_or("new objects of a kind or look the sheet has none of to copy")?;
+    let ti = like(want).ok_or(UNLIKE[2])?;
     let mut r = doc.objects()[ti].clone();
     clear_points(&mut r);
     match it {
@@ -875,9 +882,6 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             set_int(&mut r, "JUSTIFICATION", super::new::justification(l.justify));
         }
         Kind::PowerPort(p) => {
-            if p.label != Point::default() {
-                return Err("power port label offsets");
-            }
             set_at(&mut r, p.at);
             put_text(&mut r, "TEXT", &p.net)?;
             set_int(&mut r, "ORIENTATION", quarter(p.angle)?);
@@ -924,7 +928,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             }
             set_flag(&mut r, "COLLAPSED", f.is_collapsed());
         }
-        _ => return Err("new objects of this kind"),
+        _ => return Err(UNLIKE[3]),
     }
     fresh(&mut r, ids, seed);
     doc.header.records.push(r);
@@ -969,7 +973,7 @@ fn left_out(file: &str, c: &Component, what: &[&str]) -> Option<String> {
 /// Write `sheet` into `doc`, the SchDoc it was imported from. `imported` is the project as that
 /// import made it (its name and parameters).
 /// Returns the new `Storage` stream when pictures were added (the caller patches it in).
-pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, report: &mut Report) -> Option<Vec<u8>> {
+pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, whole: &mut Added, report: &mut Report) -> Option<Vec<u8>> {
     let file = sheet.file.as_str();
     let mut scratch = imported.clone();
     let reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
@@ -1006,6 +1010,8 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut ids = unique_ids(doc);
     let mut added = 0;
     let mut pics = Pictures::default();
+    // New items that nothing on the sheet is like.
+    let mut alone = vec![];
     for (n, it) in sheet.items.iter().enumerate() {
         let Some(k) = key(it) else {
             if it.origin.is_none() {
@@ -1013,6 +1019,9 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
                 match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
                     Ok(()) => {
                         added += doc.header.records.len() - snapshot;
+                        if matches!(it.kind, Kind::Component(_)) {
+                            whole.is_in_file(it.id, &doc.header.records[snapshot]);
+                        }
                         match (&it.kind, doc.header.records.last_mut()) {
                             (Kind::Component(c), _) => report.warnings.extend(left_out(file, c, &unwritten(None, c))),
                             // The port it is a copy of may have colours of its own.
@@ -1022,6 +1031,10 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
                             }
                             _ => {}
                         }
+                    }
+                    Err(what) if UNLIKE.contains(&what) && fits(it) => {
+                        doc.header.records.truncate(snapshot);
+                        alone.push(n);
                     }
                     Err(what) => {
                         doc.header.records.truncate(snapshot);
@@ -1036,6 +1049,9 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         };
         let Some(&was) = old.get(&k) else { continue };
         seen.insert(k.clone());
+        if matches!(it.kind, Kind::Component(_) | Kind::SheetSymbol(_)) && k.0 == "FileHeader" {
+            whole.is_in_file(it.id, &doc.objects()[k.1]);
+        }
         let as_read;
         let was = if sheet.imported < crate::sch::LOOKS_REV && k.0 == "FileHeader" {
             as_read = older::as_read(was, it, &doc.objects()[k.1], &mut kept);
@@ -1079,6 +1095,20 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
                     }
                     _ => *stuck.entry(what).or_default() += 1,
                 }
+            }
+        }
+    }
+    if !alone.is_empty() {
+        let snapshot = doc.header.records.clone();
+        match whole.append(sheet, &alone, doc, &mut ids, report) {
+            Ok(n) => {
+                added += n;
+                let parts = alone.iter().filter_map(|&n| if let Kind::Component(c) = &sheet.items[n].kind { Some(c) } else { None });
+                report.warnings.extend(parts.filter_map(|c| left_out(file, c, &unwritten(None, c).into_iter().filter(|w| w.starts_with("the footprint")).collect::<Vec<_>>())));
+            }
+            Err(e) => {
+                doc.header.records = snapshot;
+                report.warnings.push(format!("{file}: {} new objects were not written: {e}", alone.len()));
             }
         }
     }

@@ -925,7 +925,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             sch::Kind::Wire { points, style } => v.polyline(points, if style.width.is_some() { v.len(style.width_nm(THIN)).max(v.px(1.0)) } else { thin }, style.color.unwrap_or(WIRE), 255, false),
             sch::Kind::Bus { points, style } => v.polyline(points, v.len(style.width_nm(look::BUS_W)).max(v.px(2.0)), style.color.unwrap_or(WIRE), 255, false),
             sch::Kind::SignalHarness { points, name } => {
-                v.polyline(points, v.len(look::HARNESS_W).max(v.px(4.0)), HARNESS, 255, false);
+                v.polyline(points, v.len(look::HARNESS_W).max(v.px(4.0)), item.style.color.unwrap_or(HARNESS), 255, false);
                 if let Some(q) = points.first() {
                     v.text(name, *q + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
                 }

@@ -542,7 +542,8 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             {
                 project.harness_types.push(HarnessType { name, signals });
             }
-            sh.items.push(Item { id: id(project), origin: origin(file, if n == 0 { "FileHeader" } else { "Additional" }, i), style: Default::default(), kind }.into());
+            let color = matches!(kind, Kind::SignalHarness { .. }).then(|| own_colour(&recs[i], "COLOR", crate::writeback::HARNESS_LINE)).flatten();
+            sh.items.push(Item { id: id(project), origin: origin(file, if n == 0 { "FileHeader" } else { "Additional" }, i), style: Style { color, ..Default::default() }, kind }.into());
         }
     }
     if skipped > 0 {

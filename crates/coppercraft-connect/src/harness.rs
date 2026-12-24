@@ -51,6 +51,11 @@ pub struct Issue {
 pub struct Harnesses {
     /// Harness group of each connector, by (sheet, index in the sheet's items).
     pub group_of: HashMap<(usize, usize), usize>,
+    /// The harness type each port or sheet entry on a harness carries, by (sheet, index in the
+    /// sheet's items, index of the entry; 0 for a port). The connectors on the same sheet
+    /// decide, then for an entry those on the sheet below it, then all. Left out where the harness reaches no connector, or
+    /// connectors of different types.
+    pub carried: HashMap<(usize, usize, usize), String>,
     pub issues: Vec<Issue>,
 }
 
@@ -90,6 +95,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
     let mut key = |u: &mut U, k: String| *keys.entry(k).or_insert_with(|| u.add());
     let label_key = |si: usize, t: &str| if local_labels { format!("L/{si}/{}", fold(t)) } else { format!("L/{}", fold(t)) };
     let mut conns: Vec<(usize, usize, usize)> = vec![]; // (sheet, item, node)
+    let mut held: Vec<((usize, usize, usize), Option<usize>, usize)> = vec![]; // (a port or entry on a harness, the sheet below the entry, node)
     let mut out = Harnesses::default();
 
     for (si, sheet) in project.sheets.iter().enumerate() {
@@ -129,10 +135,11 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
             }
         }
         // Names carried by labels, ports and sheet entries sitting on a harness.
-        for item in &sheet.items {
-            let mut carry = |at: &[Point], keys_: Vec<String>, u: &mut U| {
+        for (ii, item) in sheet.items.iter().enumerate() {
+            let mut carry = |at: &[Point], keys_: Vec<String>, entry: Option<(usize, Option<usize>)>, u: &mut U| {
                 for l in &lines {
                     if at.iter().any(|p| touch(*p, l)) {
+                        held.extend(entry.map(|(e, below)| ((si, ii, e), below, l.0)));
                         for k in &keys_ {
                             let kn = key(u, k.clone());
                             u.join(l.0, kn);
@@ -141,18 +148,18 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                 }
             };
             match &item.kind {
-                Kind::NetLabel(l) => carry(&[l.at], vec![label_key(si, &l.text)], &mut u),
+                Kind::NetLabel(l) => carry(&[l.at], vec![label_key(si, &l.text)], None, &mut u),
                 Kind::Port(p) => {
                     let mut ks = vec![format!("P/{si}/{}", fold(&p.name))];
                     if global_ports {
                         ks.push(format!("PG/{}", fold(&p.name)));
                     }
-                    carry(&crate::port_ends(p), ks, &mut u)
+                    carry(&crate::port_ends(p), ks, Some((0, None)), &mut u)
                 }
                 Kind::SheetSymbol(ss) => {
                     if let Some(child) = child_sheet(project, ss).filter(|&c| c != si) {
-                        for e in &ss.entries {
-                            carry(&[crate::entry_point(ss, e)], vec![format!("P/{child}/{}", fold(&e.name))], &mut u);
+                        for (k, e) in ss.entries.iter().enumerate() {
+                            carry(&[crate::entry_point(ss, e)], vec![format!("P/{child}/{}", fold(&e.name))], Some((k, Some(child))), &mut u);
                         }
                     }
                 }
@@ -160,12 +167,13 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
             }
         }
         // A port or sheet entry sitting right on a connector's exit, with no harness line between.
-        for &(_, ii, n) in conns.iter().filter(|c| c.0 == si) {
-            let Kind::HarnessConnector(c) = &sheet.items[ii].kind else { continue };
+        for &(_, ci, n) in conns.iter().filter(|c| c.0 == si) {
+            let Kind::HarnessConnector(c) = &sheet.items[ci].kind else { continue };
             let ex = exit_point(c);
-            for item in &sheet.items {
+            for (ii, item) in sheet.items.iter().enumerate() {
                 let ks = match &item.kind {
                     Kind::Port(p) if crate::port_ends(p).iter().any(|q| q.distance(ex) < 1.0) => {
+                        held.push(((si, ii, 0), None, n));
                         let mut ks = vec![format!("P/{si}/{}", fold(&p.name))];
                         if global_ports {
                             ks.push(format!("PG/{}", fold(&p.name)));
@@ -173,7 +181,11 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                         ks
                     }
                     Kind::SheetSymbol(ss) => match child_sheet(project, ss).filter(|&c| c != si) {
-                        Some(child) => ss.entries.iter().filter(|e| crate::entry_point(ss, e).distance(ex) < 1.0).map(|e| format!("P/{child}/{}", fold(&e.name))).collect(),
+                        Some(child) => {
+                            let here: Vec<_> = ss.entries.iter().enumerate().filter(|(_, e)| crate::entry_point(ss, e).distance(ex) < 1.0).collect();
+                            held.extend(here.iter().map(|(k, _)| ((si, ii, *k), Some(child), n)));
+                            here.iter().map(|(_, e)| format!("P/{child}/{}", fold(&e.name))).collect()
+                        }
                         None => continue,
                     },
                     _ => continue,
@@ -222,6 +234,16 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         Kind::HarnessConnector(c) => c,
         _ => unreachable!(),
     };
+    for (key, below, n) in held {
+        let Some(members) = groups.get(&u.find(n)) else { continue };
+        let one = |on: Option<usize>| {
+            let mut types = members.iter().filter(|m| on.is_none_or(|s| m.0 == s)).map(|&m| conn(m).type_name.as_str());
+            types.next().filter(|t| !t.is_empty() && types.all(|x| x == *t))
+        };
+        if let Some(t) = one(Some(key.0)).or_else(|| below.and_then(|s| one(Some(s)))).or_else(|| one(None)) {
+            out.carried.insert(key, t.to_string());
+        }
+    }
     let mut roots: Vec<_> = groups.keys().copied().collect();
     roots.sort();
     for r in roots {

@@ -119,7 +119,7 @@ mod tests {
     /// The records after writing `s` back, and the warnings.
     fn write(p: &Project, s: &Sheet) -> (Vec<Record>, Vec<String>) {
         let (mut d, mut report) = (doc(), Report::default());
-        crate::writeback::sch::write_sheet(p, p, s, &mut d, &mut report);
+        crate::writeback::sch::write_sheet(p, p, s, &mut d, &mut crate::writeback::new::added::Added::new(p, &[]), &mut report);
         (d.objects().to_vec(), report.warnings)
     }
 

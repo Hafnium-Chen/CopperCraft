@@ -29,7 +29,20 @@ fn prim(ty: u8, subs: &[Vec<u8>]) -> Prim {
 /// outline as points, arcs cut into short chords) or ShapeBasedRegions6 (vertices with their
 /// arcs, closed by the first vertex's point). An arc vertex runs from it to the next vertex.
 pub fn region(layer: u8, props: &PropRecord, outline: &[OutlineVertex], shape_based: bool) -> Region {
-    Region(prim(kind::REGION, &[outlined(layer, props, outline, shape_based)]))
+    region_with_holes(layer, props, outline, &[], shape_based)
+}
+
+/// [`region`] with `holes`, which are points in both streams.
+pub fn region_with_holes(layer: u8, props: &PropRecord, outline: &[OutlineVertex], holes: &[Vec<(i32, i32)>], shape_based: bool) -> Region {
+    let mut m = outlined(layer, props, outline, shape_based);
+    m[14..16].copy_from_slice(&(holes.len() as u16).to_le_bytes());
+    for h in holes {
+        m.extend_from_slice(&(h.len() as u32).to_le_bytes());
+        for n in h.iter().flat_map(|&(x, y)| [x, y]) {
+            m.extend_from_slice(&f64::from(n).to_le_bytes());
+        }
+    }
+    Region(prim(kind::REGION, &[m]))
 }
 
 /// A 3D body of component `component` (its index in Components6), laid out as a region: for
