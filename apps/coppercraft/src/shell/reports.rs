@@ -649,6 +649,19 @@ impl Shell {
 mod tests {
     use super::{LeftOff, channel_marks};
 
+    /// Sheet Templates keeps its size: a long description wraps rather than widening it.
+    #[test]
+    fn sheet_templates_wraps_long_descriptions() {
+        use crate::shell::popout::fake;
+        let ctx = fake::context();
+        let mut s = crate::shell::Shell::new(&ctx, None);
+        s.rep.templates = true;
+        let text = (0..4).map(|_| fake::pass(&ctx, vec![], |ui| s.templates_window(ui.ctx())).0).last().unwrap();
+        let x = |what: &str| text.iter().find(|t| t.0 == what).expect(what).1;
+        let wide = x("Close").right() - x("Sheet Templates").left();
+        assert!(wide < crate::shell::dialog::Size::Medium.of(&ctx).x, "{wide} wide");
+    }
+
     #[test]
     fn another_project_does_not_keep_the_marks_of_the_last() {
         let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
