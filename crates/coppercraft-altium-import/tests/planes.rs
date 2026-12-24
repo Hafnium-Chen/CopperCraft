@@ -157,3 +157,19 @@ fn a_region_on_another_net_is_warned_about_as_a_split_plane() {
     // Inside the region, clear of the via's own pad.
     assert!(!plane_copper(&imp.project.boards[0], pt(nm(580), nm(2350))), "the region would short SIG to VCC");
 }
+
+/// A plane made a signal layer cannot go over the original, where the layer is still a plane; made
+/// a plane again it can, and the file is as it was.
+#[test]
+fn a_plane_made_a_signal_layer_is_refused_over_the_original() {
+    use coppercraft_model::copper::set_plane;
+    let (dir, src) = synthetic("made-signal", |_| {});
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    set_plane(&mut p.boards[0], 1, false);
+    let e = export(&p, &src, &dir.join("signal")).unwrap_err().to_string();
+    assert!(e.contains("Internal Plane 1") && e.contains("Board.PcbDoc"), "{e}");
+    assert!(!dir.join("signal/Board.PcbDoc").exists(), "nothing is written");
+    set_plane(&mut p.boards[0], 1, true);
+    export(&p, &src, &dir.join("plane")).unwrap();
+    assert!(records(&dir.join("plane/Board.PcbDoc")) == records(&src));
+}

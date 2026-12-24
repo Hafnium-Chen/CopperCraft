@@ -163,43 +163,13 @@ fn copper(ls: &[StackLayer], was: &Board, joined: &mut Vec<String>) -> Result<Ve
 /// Altium's internal planes are negative layers: they cannot hold the pours and tracks ours do.
 /// So a plane layer is written as a signal layer, with everything on it, and the report says so.
 fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
-    let mut moved = vec![];
-    let mut names = vec![];
-    for (p, l) in b.stack.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate() {
-        if l.kind != StackKind::Plane {
-            continue;
-        }
-        l.kind = StackKind::Signal;
-        names.push(l.name.clone());
-        if let Some(old @ Layer::Plane(_)) = l.layer {
-            let new = Layer::Copper(p as u8);
-            l.layer = Some(new);
-            moved.push((old, new));
-        }
-    }
-    if names.is_empty() {
+    let planes: Vec<(usize, String)> = b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate().filter(|(_, l)| l.kind == StackKind::Plane).map(|(p, l)| (p, l.name.clone())).collect();
+    if planes.is_empty() {
         return;
     }
+    planes.iter().for_each(|(p, _)| coppercraft_model::copper::set_plane(b, *p, false));
+    let names: Vec<_> = planes.into_iter().map(|p| p.1).collect();
     report.warnings.push(format!("{file}: {} written as signal layers with their copper poured: Altium's internal plane layers cannot hold pours", names.join(", ")));
-    let to = |l: &mut Layer| {
-        if let Some(&(_, new)) = moved.iter().find(|m| m.0 == *l) {
-            *l = new;
-        }
-    };
-    b.stripped.iter_mut().flat_map(|s| &mut s.layers).for_each(&to);
-    for it in b.items.iter_mut().chain(&mut b.shelved) {
-        match &mut it.kind {
-            PcbKind::Track { layer, .. } | PcbKind::Arc { layer, .. } | PcbKind::Fill { layer, .. } | PcbKind::Region { layer, .. } => to(layer),
-            PcbKind::Pad(p) => to(&mut p.layer),
-            PcbKind::Text(t) => to(&mut t.layer),
-            PcbKind::Pour(p) => to(&mut p.layer),
-            PcbKind::Via(v) => {
-                to(&mut v.from);
-                to(&mut v.to);
-            }
-            PcbKind::Dimension(_) => {}
-        }
-    }
 }
 
 pub(super) fn norm(a: f64) -> f64 {
