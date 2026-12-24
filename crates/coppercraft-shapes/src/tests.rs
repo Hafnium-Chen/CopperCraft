@@ -85,7 +85,7 @@ fn inner_layers_take_the_pads_middle_size() {
 fn a_plane_keeps_its_copper_number() {
     let copper = Copper(vec![Layer::Copper(0), Layer::Plane(0), Layer::Copper(2), Layer::Copper(3)]);
     assert_eq!((copper.pos(Layer::Plane(0)), copper.pos(Layer::Copper(1)), copper.pos(Layer::Copper(4))), (Some(1), Some(1), None));
-    let via = |from, to| Via { at: Point::ZERO, diameter: 2, hole: 1, from, to };
+    let via = |from, to| Via { at: Point::ZERO, diameter: 2, hole: 1, from, to, mask: Default::default() };
     assert_eq!(copper.blind(&via(Layer::Copper(3), Layer::Copper(0)), Place::FREE), None);
     assert_eq!(copper.blind(&via(Layer::Copper(1), Layer::Copper(0)), Place::FREE), Some((0, 1)));
     assert_eq!(copper.via(&via(Layer::Copper(0), Layer::Copper(9)), Place::FREE), None);
@@ -93,7 +93,7 @@ fn a_plane_keeps_its_copper_number() {
 
 #[test]
 fn a_blind_via_in_a_bottom_part_starts_at_the_bottom() {
-    let via = |from, to| Kind::Via(Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from, to });
+    let via = |from, to| Kind::Via(Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from, to, mask: Default::default() });
     let four = |l: &Layer| StackLayer { name: String::new(), kind: StackKind::Signal, layer: Some(*l), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None };
     let board = Board {
         stack: LayerStack { layers: FOUR.iter().map(four).collect() },
@@ -124,7 +124,7 @@ fn drills_and_cutouts_include_those_in_parts() {
     let cut = || Kind::Region { layer: Layer::MultiLayer, polygon: coppercraft_geom::Polygon::new(square.clone()), kind: RegionKind::BoardCutout };
     let mut p = pad("1", Layer::MultiLayer, pt(1_500_000, 500_000), Some(slot));
     p.angle = 0.0;
-    let via = Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from: FOUR[0], to: FOUR[1] };
+    let via = Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from: FOUR[0], to: FOUR[1], mask: Default::default() };
     let board = Board {
         items: vec![item(1, Kind::Via(via)).into(), item(2, cut()).into()],
         components: vec![bottom_part(vec![item(3, Kind::Pad(p)), item(4, cut())]).into()],

@@ -248,12 +248,13 @@ impl BomSettings {
 pub struct PnpSettings {
     pub units: Units,
     /// Column names, each written as given: Designator, Value (or Comment, Val), Footprint (or Package), X (or Mid X,
-    /// PosX), Y (or Mid Y, PosY), Rotation (or Rot), Side (or Layer, written Top/Bottom), or any component parameter name;
+    /// PosX), Y (or Mid Y, PosY; both the middle of the part's pad centres, as Altium's Center-X/Y), Rotation (or Rot), Side (or Layer, written Top/Bottom), or any component parameter name;
     /// `Header=Source` as for the BOM.
     pub columns: Vec<String>,
     /// File name template; empty means `{project}-PnP.csv`.
     pub file: String,
-    /// JLCPCB conventions: positions are the middle of each part's pads, rotations carry the
+    /// JLCPCB conventions: positions are the middle of the box around each part's named pads (their copper, not their
+    /// centres), rotations carry the
     /// per-package offsets in [`jlc`] and bottom-side parts are turned the way JLCPCB reads them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub jlcpcb: bool,

@@ -379,6 +379,20 @@ fn a_scoped_mask_rule_opens_the_mask_over_its_pads() {
     assert!((width(&b) - before - 100_000).abs() <= 2, "{} then {}", before, width(&b));
 }
 
+#[test]
+fn a_bare_via_opens_the_mask_and_a_tented_pad_closes_it() {
+    let mut b = usb_board();
+    let at = b.components[0].placement.at;
+    b.components.clear();
+    let via = |open| pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: pcb::ViaMask { open, expansion: None } }) };
+    let open = |b: &pcb::Board| board::Flat::of(b).openings.map(|o| !o.is_empty());
+    let (tented, top) = (via(Default::default()), via(pcb::Sides { top: true, bottom: false }));
+    b.items = vec![tented.into()];
+    assert_eq!(open(&b), [false, false]);
+    b.items = vec![top.into()];
+    assert_eq!(open(&b), [true, false]);
+}
+
 /// The area in mm2 of the flat faces at the top of the pieces of `what`.
 fn top_area(b: &Board3d, what: What) -> f64 {
     let meshes: Vec<_> = b.pieces.iter().filter(|p| p.what == what).map(|p| p.world()).collect();

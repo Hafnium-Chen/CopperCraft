@@ -419,7 +419,7 @@ mod tests {
     use coppercraft_model::geom::pt;
 
     fn board() -> pcb::Board {
-        let via = pcb::Via { at: pt(1_000_000, 2_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) };
+        let via = pcb::Via { at: pt(1_000_000, 2_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() };
         let mut b = pcb::Board::default();
         b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Via(via) }.into());
         b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(5_000_000, 0), b: pt(9_000_000, 0), width: 250_000 } }.into());

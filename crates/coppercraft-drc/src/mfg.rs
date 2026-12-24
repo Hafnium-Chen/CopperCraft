@@ -5,6 +5,7 @@
 //! allowed (Height).
 
 use super::*;
+use coppercraft_model::pcb::Sides;
 
 /// Solder mask opening growth when the board has no SolderMaskExpansion rule (matches coppercraft-gerber).
 const MASK_EXPANSION: Coord = 50_000;
@@ -84,7 +85,8 @@ impl Ctx<'_> {
     }
 
     /// The silk and solder mask shapes of both sides, as the Gerbers draw them: pad openings
-    /// grow by the pad's mask expansion (else its SolderMaskExpansion rule's), vias are tented.
+    /// and those of vias left bare grow by their own mask expansion (else their SolderMaskExpansion
+    /// rule's); a tented side has none.
     fn outer(&self, board: &Board) -> Outer {
         let expansions = coppercraft_model::expansion::Expansions::of(board);
         let mut out = Outer::default();
@@ -101,15 +103,33 @@ impl Ctx<'_> {
             let side = |top: bool| usize::from(top == xf.mirror());
             let (layer, geos, group) = match &item.kind {
                 pcb::Kind::Pad(p) => {
+                    let drawn = match p.layer {
+                        Layer::TopSolder => Some(side(true)),
+                        Layer::BottomSolder => Some(side(false)),
+                        _ => None,
+                    };
                     let sides: Vec<usize> = match p.layer {
                         Layer::MultiLayer => vec![0, 1],
-                        l => cx.copper.targets(l, xf.mirror()).into_iter().filter_map(|q| cx.copper.side(q)).collect(),
+                        l => cx.copper.targets(l, xf.mirror()).into_iter().filter_map(|q| cx.copper.side(q)).chain(drawn).collect(),
                     };
-                    let e = expansions.of_pad(item, comp).mask.unwrap_or(MASK_EXPANSION);
+                    // A pad on the mask layer is the opening itself.
+                    let own_exp = expansions.of_item(item, comp);
+                    let e = if drawn.is_some() { 0 } else { own_exp.mask.unwrap_or(MASK_EXPANSION) };
                     let size = p.size + pt(2 * e, 2 * e);
                     let Some(g) = pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, size) else { return };
                     let info = cx.info(item, comp);
-                    for s in sides {
+                    for s in sides.into_iter().filter(|&s| drawn.is_some() || !own_exp.tented.on(s, xf.mirror())) {
+                        out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own });
+                    }
+                    return;
+                }
+                pcb::Kind::Via(v) => {
+                    let e = expansions.of_item(item, comp);
+                    let d = v.diameter + 2 * e.mask.unwrap_or(MASK_EXPANSION);
+                    let Some((a, z)) = cx.copper.via(v, xf).filter(|_| e.tented != Sides { top: true, bottom: true }) else { return };
+                    let Some(g) = pad_geo(xf.p(v.at), 0.0, PadShape::Round, pt(d, d)) else { return };
+                    let info = cx.info(item, comp);
+                    for s in (a..=z).filter_map(|q| cx.copper.side(q)).filter(|&s| !e.tented.on(s, xf.mirror())) {
                         out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own });
                     }
                     return;
@@ -446,6 +466,35 @@ mod tests {
         b.items.push(item(3, None, pcb::Kind::Region { layer: Layer::TopSolder, polygon: opening, kind: RegionKind::Copper }).into());
         b.items.push(silk(4, pt(mm(3.0), mm(1.0)), pt(mm(7.0), mm(1.0))).into());
         assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
+        // So is a pad on that layer; one on the paste layer opens no mask.
+        for (layer, found) in [(Layer::TopSolder, 1), (Layer::TopPaste, 0)] {
+            let mut window = pad("0", pt(mm(5.0), mm(1.0)), mm(1.0), None);
+            if let pcb::Kind::Pad(p) = &mut window.kind {
+                p.layer = layer;
+            }
+            b.items[0] = window.into();
+            assert_eq!(kinds(&b).len(), found, "{layer:?}");
+        }
+    }
+
+    #[test]
+    fn a_bare_via_and_no_tented_pad_is_an_opening_for_silk_to_mask() {
+        let mut b = Board::default();
+        let via = |open| item(1, None, pcb::Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: pcb::ViaMask { open, expansion: None } }));
+        b.items = vec![via(Sides::default()).into(), silk(2, pt(mm(-1.0), 0), pt(mm(1.0), 0)).into()];
+        assert!(kinds(&b).is_empty(), "a via is covered unless it says otherwise");
+        for (open, found) in [(Sides { top: true, bottom: false }, 1), (Sides { top: false, bottom: true }, 0)] {
+            b.items[0] = via(open).into();
+            assert_eq!(kinds(&b).len(), found, "{open:?}");
+        }
+        let mut p = pad("1", pt(0, 0), mm(1.0), None);
+        b.items[0] = p.clone().into();
+        assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
+        if let pcb::Kind::Pad(p) = &mut p.kind {
+            p.expansion.tented.top = true;
+        }
+        b.items[0] = p.into();
+        assert!(kinds(&b).is_empty());
     }
 
     #[test]
@@ -500,7 +549,7 @@ mod tests {
 
     #[test]
     fn holes_too_close_are_flagged_unless_their_spans_miss() {
-        let via = |id: u64, x: f64, from: Layer, to: Layer| item(id, None, pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from, to }));
+        let via = |id: u64, x: f64, from: Layer, to: Layer| item(id, None, pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from, to, mask: Default::default() }));
         let stack = LayerStack {
             layers: (0..4)
                 .map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 0, material: String::new(), dielectric_constant: None, ply: None })
