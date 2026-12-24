@@ -118,9 +118,12 @@ fn joining_wire(c: &Ctx, net: &str, names: &[(Point, SchRef)]) -> Option<(Point,
     let mut found = None;
     for (si, sheet) in c.p.sheets.iter().enumerate() {
         let at: Vec<Point> = names.iter().filter(|(_, r)| r.sheet == si).map(|(at, _)| *at).collect();
+        if at.len() < 2 {
+            continue;
+        }
         let on_net = |i: &sch::Item| c.netlist.items.get(&(si, i.id)).is_some_and(|n| n == net);
         let wires: Vec<(u64, &[Point])> = sheet.items.iter().filter(|i| on_net(i)).filter_map(|i| if let sch::Kind::Wire { points, .. } = &i.kind { Some((i.id.0, points.as_slice())) } else { None }).collect();
-        if at.len() < 2 || wires.len() < 3 || wires.len() > MANY {
+        if wires.len() < 3 || wires.len() > MANY {
             continue;
         }
         let segs = Segs::new(&wires);
