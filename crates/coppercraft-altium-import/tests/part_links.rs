@@ -1,6 +1,6 @@
 //! A board part written with no Altium original still names its schematic part. Hand-made designs only.
 
-use coppercraft_altium::pcb::PcbDoc;
+use coppercraft_altium::pcb::{PcbDoc, Primitive};
 use coppercraft_model::geom::{BoardPlacement, pt};
 use coppercraft_model::pcb::{Board, Component as Placed, Footprint};
 use coppercraft_model::sch::{Component, Item, Kind, Sheet, SheetSymbol};
@@ -105,7 +105,8 @@ fn parts_without_a_key_are_found_by_id_then_designator() {
 }
 
 /// A part whose schematic part is gone keeps the id it had, and is named in a warning; one that
-/// was only ever on the board is written without an id. Channels of a Repeat are warned about.
+/// was only ever on the board is written without an id. The channels of a Repeat have their numbers
+/// in the path, and come back as the channels they were.
 #[test]
 fn parts_with_no_schematic_part_are_said() {
     let mut p = Project::new("P");
@@ -116,13 +117,15 @@ fn parts_with_no_schematic_part_are_said() {
         b.components.push(c.into());
     }
     p.boards.push(b.into());
-    let (warnings, records, _) = round("gone", &p);
+    let (warnings, records, back) = round("gone", &p);
     let said = unlinked(&warnings);
-    assert_eq!(said.len(), 2, "{warnings:?}");
+    assert_eq!(said.len(), 1, "{warnings:?}");
     assert!(said[0].contains("R5") && !said[0].contains("M1") && !said[0].contains("C1"), "{said:?}");
-    assert!(said[1].contains("C1.1") && said[1].contains("C1.2"), "{said:?}");
     assert_eq!((records[0].1.as_str(), records[1].1.as_str()), ("\\GONEGONE", ""));
-    assert!(records[2].1.ends_with("\\CCCCCCCC") && records[2].1 == records[3].1, "{records:?}");
+    let symbol = records[2].1.strip_prefix("\\1").and_then(|p| p.strip_suffix("\\CCCCCCCC")).unwrap();
+    assert_eq!(records[3].1, format!("\\2{symbol}\\CCCCCCCC"));
+    let channel = |k: usize| back.boards[0].components[k].part.split('/').next().unwrap().rsplit(':').next().unwrap().to_string();
+    assert_eq!((channel(2), channel(3)), ("1".to_string(), "2".to_string()));
     assert_eq!((records[1].2.as_str(), records[2].2.as_str()), ("", "CAP"));
 }
 
@@ -170,4 +173,60 @@ fn corpus_parts_keep_their_schematic_parts() {
         parts += before.len();
     }
     println!("{projects} projects, {parts} parts");
+}
+
+/// On a repeated sheet Altium's board has two names for a part: the sheet's (C1) in the record and
+/// its own (C1A) in the designator text. The board's is the part's name, the project's format
+/// gives the same one, and writing the project back keeps both.
+#[test]
+fn channel_parts_keep_the_names_the_board_has() {
+    use coppercraft_altium_import::{import, writeback::render};
+    let mut p = Project::new("P");
+    p.params.push(coppercraft_model::Param { name: "ChannelDesignatorFormatString".into(), value: "$Component$ChannelAlpha".into() });
+    p.sheets.push(sheet("Top.SchDoc", vec![symbol(1, "LEFT", "Child.SchDoc"), symbol(2, "RIGHT", "Child.SchDoc")]).into());
+    p.sheets.push(sheet("Child.SchDoc", vec![part(6, "C1", "CAP", "CCCCCCCC", (1, 1))]).into());
+    let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
+    for c in [placed(21, "C1A", "1/6", ""), placed(22, "C1B", "2/6", "")] {
+        b.components.push(c.into());
+    }
+    p.boards.push(b.into());
+    let dir = std::env::temp_dir().join(format!("coppercraft-links-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    coppercraft_altium_import::writeback::export_new(&p, &dir).unwrap();
+    // As Altium has it: the record holds the name on the sheet.
+    let (file, prj) = (dir.join("B.PcbDoc"), dir.join("P.PrjPcb"));
+    let mut doc = PcbDoc::read(&file).unwrap();
+    doc.components_mut().iter_mut().for_each(|c| c.set("SOURCEDESIGNATOR", "C1"));
+    std::fs::write(&file, doc.to_bytes().unwrap()).unwrap();
+
+    let names = |p: &Project| p.boards[0].components.iter().map(|c| c.designator.clone()).collect::<Vec<_>>();
+    let imported = import(&prj).unwrap();
+    assert!(!imported.warnings.iter().any(|w| w.contains("repeated sheets")), "{:?}", imported.warnings);
+    let mut q = imported.project;
+    assert_eq!(names(&q), ["C1A", "C1B"]);
+    let design = coppercraft_connect::channels::parts(&q);
+    let index = coppercraft_connect::variants::Index::new(&design);
+    assert_eq!(q.boards[0].components.iter().map(|c| index.name_of(&c.part).unwrap()).collect::<Vec<_>>(), ["C1A", "C1B"]);
+
+    let written = |p: &Project| {
+        let (files, report) = render(p, &prj).unwrap();
+        let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with("B.PcbDoc")).unwrap().1).unwrap();
+        let sources: Vec<String> = (0..2).map(|i| doc.designator(i).unwrap()).collect();
+        let texts: Vec<String> = doc.texts().iter().filter(|t| t.prim().sub(0).get(41) == Some(&1)).map(|t| doc.text_string(t)).collect();
+        (sources, texts, report.changed)
+    };
+    let own = |v: [&str; 2]| v.map(String::from).to_vec();
+    assert_eq!(written(&q), (own(["C1", "C1"]), own(["C1A", "C1B"]), BTreeMap::new()));
+    // A project imported before this had both parts as C1: nothing is changed for that.
+    let mut old = q.clone();
+    old.boards[0].imported = 9;
+    old.boards[0].components.iter_mut().for_each(|c| c.designator = "C1".into());
+    assert_eq!(written(&old), (own(["C1", "C1"]), own(["C1A", "C1B"]), BTreeMap::new()));
+    // The sheet's part gets a new number: both names follow. Another channel is only the board's.
+    q.boards[0].components[0].designator = "C7A".into();
+    q.boards[0].components[1].designator = "C1D".into();
+    let (sources, texts, _) = written(&q);
+    assert_eq!((sources, texts), (own(["C7", "C1"]), own(["C7A", "C1D"])));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

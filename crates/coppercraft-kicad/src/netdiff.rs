@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 fn edited(d: &Design, edit: impl Fn(&mut Sheet)) -> Netlist {
     let mut p = d.project.clone().into_owned();
     p.sheets.iter_mut().for_each(|s| edit(s));
-    netlist_of(&Design { project: Cow::Owned(p), instances: d.instances.clone(), issues: vec![], repeats: d.repeats.clone() })
+    netlist_of(&Design { project: Cow::Owned(p), instances: d.instances.clone(), issues: vec![], repeats: d.repeats.clone(), drawn: d.drawn.clone() })
 }
 
 fn pin_nets(nl: &Netlist) -> HashMap<&PinRef, &str> {
