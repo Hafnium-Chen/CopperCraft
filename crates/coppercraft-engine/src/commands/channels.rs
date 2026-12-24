@@ -2,6 +2,7 @@
 //! drawn once but used several times (R1 on the sheet; R1.1, R1.2 on the board).
 
 use crate::{Error, Session};
+use coppercraft_connect::channel_names::is_channel_name;
 use coppercraft_connect::channels::{self, linked_item};
 use coppercraft_model::{Id, Project, pcb, sch};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -27,7 +28,7 @@ pub(super) fn wanted(design: &channels::Design) -> Vec<Want> {
         for item in &sheet.items {
             let sch::Kind::Component(c) = &item.kind else { continue };
             if seen.insert(c.designator.clone()) {
-                let drawn = c.designator.strip_suffix(inst.suffix.as_str()).unwrap_or(&c.designator).to_string();
+                let drawn = design.drawn.get(&c.designator).unwrap_or(&c.designator).clone();
                 out.push(Want { part: c.clone(), block: (inst.sheet, si), drawn, channel: !inst.suffix.is_empty(), link: design.link(si, item.id) });
             }
         }
@@ -177,7 +178,9 @@ pub(crate) fn part_index(b: &pcb::Board, designator: &str, pad: &str) -> Result<
         return Ok(i);
     }
     let whole = format!("{designator}.{pad}");
-    let channels: Vec<&str> = b.components.iter().map(|c| c.designator.as_str()).filter(|d| d.strip_prefix(designator).is_some_and(|r| r.starts_with('.'))).collect();
+    // R1.2, or R1B where the project names channels so.
+    let is = |c: &pcb::Component| c.designator.strip_prefix(designator).is_some_and(|r| r.starts_with('.') || linked_item(&c.unique_id).is_some() && !r.starts_with(|x: char| x.is_ascii_digit()));
+    let channels: Vec<&str> = b.components.iter().filter(|c| is(c)).map(|c| c.designator.as_str()).collect();
     Err(Error::Refused(if at(&whole).is_some() {
         format!("{whole} is a part (one channel of {designator}), not a pad: write {whole}.1 for its pad 1")
     } else if let Some(first) = channels.first() {
@@ -195,23 +198,15 @@ pub(super) fn sound(design: &channels::Design) -> Result<(), Error> {
     }
 }
 
-/// A channel part's name without the channel: `R1` for `R1.2` and for the nested `R1.2.1`.
-pub(super) fn without_channel(designator: &str) -> &str {
-    match designator.rsplit_once('.') {
-        Some((d, n)) if !d.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => without_channel(d),
-        _ => designator,
-    }
-}
-
 /// What a change of `from` to `to` on the board means for the drawn part, or why it means nothing.
 /// `None` when the board only needs Update PCB.
-pub(super) fn drawn_rename(names: &BTreeMap<String, String>, from: &str, to: &str) -> Option<Result<(String, String), String>> {
+pub(super) fn drawn_rename(p: &Project, names: &BTreeMap<String, String>, from: &str, to: &str) -> Option<Result<(String, String), String>> {
     let Some(d) = names.get(from) else { return Some(Ok((from.into(), to.into()))) };
     // R1, or R1.3 for what is now R1.2: the number is the channel's, which Update PCB brings in line.
-    if without_channel(to) == d {
+    if is_channel_name(p, d, to) {
         return None;
     }
-    Some(match to.strip_suffix(&from[d.len()..]).filter(|t| !t.is_empty()) {
+    Some(match from.strip_prefix(d.as_str()).and_then(|channel| to.strip_suffix(channel)).filter(|t| !t.is_empty()) {
         Some(t) => Ok((d.clone(), t.to_string())),
         None => Err(format!("{from} is called {to} on the board, but one channel of {d} cannot have a name of its own: rename {d} on the sheet, then run Update PCB")),
     })
@@ -222,7 +217,7 @@ pub(super) fn drawn_renames(s: &Session, pairs: Vec<(String, String)>) -> (Vec<(
     let names = channels::expand(&s.project).drawn_names();
     let (mut out, mut why): (Vec<(String, String)>, Vec<String>) = (vec![], vec![]);
     for (from, to) in pairs {
-        match drawn_rename(&names, &from, &to) {
+        match drawn_rename(&s.project, &names, &from, &to) {
             None => {}
             Some(Err(e)) => why.push(e),
             Some(Ok(pair)) => match out.iter().find(|p| p.0 == pair.0) {

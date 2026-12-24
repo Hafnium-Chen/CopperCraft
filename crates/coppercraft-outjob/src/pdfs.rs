@@ -271,19 +271,64 @@ struct PortMark {
     group: Option<usize>,
 }
 
+/// The net names of each pin by the designator its part is drawn with: one, or one for each
+/// channel of a repeated sheet.
+type PinNets<'a> = BTreeMap<(&'a str, &'a str), Vec<&'a str>>;
+
+fn pin_nets(nets: &coppercraft_connect::Netlist) -> PinNets<'_> {
+    let mut out = PinNets::new();
+    for net in &nets.nets {
+        for pin in &net.pins {
+            let drawn = nets.drawn_names.get(&pin.designator).unwrap_or(&pin.designator);
+            let on = out.entry((drawn.as_str(), pin.pin.as_str())).or_default();
+            if !on.contains(&net.name.as_str()) {
+                on.push(&net.name);
+            }
+        }
+    }
+    out
+}
+
+/// The hover note, title and text, of a place on the nets `names`: what each of them connects.
+fn net_note(names: &[&str], pins: &BTreeMap<&str, &Vec<coppercraft_connect::PinRef>>) -> Option<(String, String)> {
+    const NETS: usize = 8;
+    let mut names: Vec<(&str, &Vec<coppercraft_connect::PinRef>)> = names.iter().filter_map(|n| Some((*n, *pins.get(n)?))).collect();
+    names.sort_by_cached_key(|(n, _)| natural(n));
+    let most = 40 / names.len().clamp(1, NETS);
+    let list = |list: &[coppercraft_connect::PinRef]| {
+        let mut shown: Vec<String> = list.iter().take(most).map(|x| format!("{}-{}", x.designator, x.pin)).collect();
+        if list.len() > most {
+            shown.push(format!("and {} more", list.len() - most));
+        }
+        shown.join(", ")
+    };
+    if let [(name, on)] = names[..] {
+        return Some((format!("Net {name}"), format!("{} pins\n{}", on.len(), list(on))));
+    }
+    let more = names.len().checked_sub(NETS).filter(|n| *n > 0).map(|n| format!("and {n} more"));
+    names.truncate(NETS);
+    let title: Vec<&str> = names.iter().map(|n| n.0).chain(more.as_deref()).collect();
+    let text: Vec<String> = names.iter().map(|(n, on)| format!("{n}: {}", list(on))).chain(more.clone()).collect();
+    (!names.is_empty()).then(|| (format!("Nets {}", title.join(", ")), text.join("\n")))
+}
+
 fn marks(
     project: &Project,
     si: usize,
     nets: &coppercraft_connect::Netlist,
     include_hover_notes: bool,
-    pin_nets: &BTreeMap<(&str, &str), &str>,
+    pin_nets: &PinNets,
     built: &Built,
 ) -> Marks {
     use coppercraft_model::sch::Kind;
     let sheet = &project.sheets[si];
     let mut m = Marks::default();
     for it in &sheet.items {
-        let net = nets.items.get(&(si, it.id)).cloned();
+        // One, or one for each channel of a repeated sheet.
+        let mut on: Vec<&str> = nets.nets_at(si, it.id).collect();
+        on.sort_unstable();
+        on.dedup();
+        let at = |r: Rect| on.iter().map(move |n| (n.to_string(), r));
         match &it.kind {
             Kind::Component(c) => {
                 // A part the variant leaves off is crossed out and says nothing on hover.
@@ -301,36 +346,26 @@ fn marks(
                     t.extend(c.params.iter().filter(|p| !p.value.is_empty() && !p.name.starts_with('_')).map(|p| format!("{}: {}", p.name, p.value)));
                     m.notes.push((coppercraft_model::sch::part_designator(c), t.join("\n"), coppercraft_model::sch::component_extent(c)));
                     for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
-                        if let Some(&name) = pin_nets.get(&(c.designator.as_str(), pin.number.as_str())) {
-                            let a = c.placement.apply(pin.at);
-                            let b = c.placement.apply(pin.hot());
-                            m.net_notes.push((name.into(), net_note_rect(a, b)));
-                        }
+                        let r = net_note_rect(c.placement.apply(pin.at), c.placement.apply(pin.hot()));
+                        let names = pin_nets.get(&(c.designator.as_str(), pin.number.as_str())).into_iter().flatten();
+                        m.net_notes.extend(names.map(|n| (n.to_string(), r)));
                     }
                 }
                 m.parts.push((coppercraft_model::sch::part_designator(c), c.description.clone(), coppercraft_model::sch::component_extent(c)));
             }
             Kind::Wire { points, .. } if include_hover_notes => {
-                if let Some(name) = net {
-                    m.net_notes.extend(points.windows(2).map(|points| (name.clone(), net_note_rect(points[0], points[1]))));
-                }
+                m.net_notes.extend(points.windows(2).flat_map(|points| at(net_note_rect(points[0], points[1]))));
             }
             Kind::NetLabel(l) => {
-                if let Some(n) = net {
-                    m.nets.push((n, l.rect()));
-                }
+                m.nets.extend(at(l.rect()));
             }
             Kind::PowerPort(p) => {
-                if let Some(n) = net {
-                    m.nets.push((n, Rect::new(p.at, p.at).inflate(1_270_000)));
-                }
+                m.nets.extend(at(Rect::new(p.at, p.at).inflate(1_270_000)));
             }
             Kind::Port(p) => {
                 let r = p.shape().into_iter().collect();
                 m.ports.push(PortMark { name: p.name.clone(), rect: r, group: nets.port_groups.get(&(si, it.id)).copied() });
-                if let Some(n) = net {
-                    m.nets.push((n, r));
-                }
+                m.nets.extend(at(r));
             }
             Kind::SheetSymbol(ss) => {
                 if let Some(child) = coppercraft_connect::child_sheet(project, ss) {
@@ -360,14 +395,7 @@ fn net_note_rect(a: Point, b: Point) -> Rect {
 /// parent symbol opens the next sheet with a port on the same compiled connection.
 fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mut Doc, include_hover_notes: bool, built: &Built) {
     let nets = coppercraft_connect::netlist(project);
-    let mut pin_nets = BTreeMap::new();
-    if include_hover_notes {
-        for net in &nets.nets {
-            for pin in &net.pins {
-                pin_nets.insert((pin.designator.as_str(), pin.pin.as_str()), net.name.as_str());
-            }
-        }
-    }
+    let pin_nets = if include_hover_notes { pin_nets(&nets) } else { PinNets::new() };
     let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets, include_hover_notes, &pin_nets, built)).collect();
     let page_of: BTreeMap<usize, usize> = order.iter().enumerate().map(|(p, &si)| (si, p)).collect();
     let top = |p: usize, r: Rect| maps[p].map(|a| a.at(Point { x: r.min.x, y: r.max.y }));
@@ -426,17 +454,22 @@ fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mu
                     doc.pages[p].note(lo, hi, title, text);
                 }
             }
-            let mut seen = std::collections::BTreeSet::new();
+            // One note for each place: a viewer shows only the top one of several.
+            let mut places: Vec<(Rect, Vec<&str>)> = vec![];
+            let mut place_of = BTreeMap::new();
             for (name, r) in m.nets.iter().chain(&m.net_notes) {
-                let (Some((lo, hi)), Some(list)) = (corner(p, *r), pins.get(name.as_str())) else { continue };
-                if !seen.insert((name, r.min.x, r.min.y, r.max.x, r.max.y)) {
-                    continue;
+                let k = *place_of.entry((r.min.x, r.min.y, r.max.x, r.max.y)).or_insert(places.len());
+                if k == places.len() {
+                    places.push((*r, vec![]));
                 }
-                let mut shown: Vec<String> = list.iter().take(40).map(|x| format!("{}-{}", x.designator, x.pin)).collect();
-                if list.len() > 40 {
-                    shown.push(format!("and {} more", list.len() - 40));
+                if !places[k].1.contains(&name.as_str()) {
+                    places[k].1.push(name);
                 }
-                doc.pages[p].note(lo, hi, &format!("Net {name}"), &format!("{} pins\n{}", list.len(), shown.join(", ")));
+            }
+            for (r, names) in &places {
+                if let (Some((lo, hi)), Some((title, text))) = (corner(p, *r), net_note(names, &pins)) {
+                    doc.pages[p].note(lo, hi, &title, &text);
+                }
             }
         }
     }
@@ -1006,9 +1039,7 @@ mod tests {
         session.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
         let project = &session.project;
         let netlist = coppercraft_connect::netlist(project);
-        let pin_nets = netlist.nets.iter().flat_map(|net| net.pins.iter().map(|pin| {
-            ((pin.designator.as_str(), pin.pin.as_str()), net.name.as_str())
-        })).collect();
+        let pin_nets = pin_nets(&netlist);
         let notes = marks(project, 0, &netlist, true, &pin_nets, &Default::default()).net_notes;
         let items = &project.sheets[0].items;
         assert!(items.iter().any(|item| {
@@ -1019,10 +1050,10 @@ mod tests {
         assert!(items.iter().any(|item| {
             let Kind::Component(component) = &item.kind else { return false };
             component.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == component.part)).any(|pin| {
-                let Some(&net) = pin_nets.get(&(component.designator.as_str(), pin.number.as_str())) else { return false };
+                let Some(net) = pin_nets.get(&(component.designator.as_str(), pin.number.as_str())) else { return false };
                 let a = component.placement.apply(pin.at);
                 let b = component.placement.apply(pin.hot());
-                notes.contains(&(net.into(), net_note_rect(a, b)))
+                notes.contains(&(net[0].into(), net_note_rect(a, b)))
             })
         }));
         assert!(marks(project, 0, &netlist, false, &pin_nets, &Default::default()).net_notes.is_empty());

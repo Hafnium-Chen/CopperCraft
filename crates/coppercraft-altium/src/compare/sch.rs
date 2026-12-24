@@ -57,7 +57,7 @@ fn font_table(r: &RecordStream) -> (Fonts, Vec<Rec>) {
     let Some(sheet) = r.records.iter().find(|r| r.get_i64("RECORD") == Some(31)) else { return Default::default() };
     let mut fonts = Fonts::new();
     let mut recs = vec![];
-    for n in 1..=sheet.get_i64("FONTIDCOUNT").unwrap_or(0) {
+    for n in 1..=sheet.count("FONTIDCOUNT") {
         let mut rec = Rec { kind: "Font".into(), ..Rec::default() };
         for k in FONT_KEYS {
             if let Some(v) = sheet.get_str(&format!("{k}{n}")) {
