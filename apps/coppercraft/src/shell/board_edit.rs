@@ -447,8 +447,11 @@ impl Shell {
         true
     }
 
-    /// Delete while holding a board-shape corner removes it. False when not holding one.
+    /// Delete while holding a corner of the board shape or of a polygon removes it. False when not holding one.
     pub(super) fn edit_tool_delete(&mut self) -> bool {
+        if self.poly_delete() {
+            return true;
+        }
         let (Tool::Edit(Edit::Shape { held: Some((i, false)) }), Some(b)) = (&self.tool, self.board_index()) else { return false };
         let i = *i;
         self.engine_start("pcb.outline.vertex", json!({"board": b, "index": i, "delete": true}));

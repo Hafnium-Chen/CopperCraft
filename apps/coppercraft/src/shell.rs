@@ -28,6 +28,7 @@ mod docking;
 mod icons;
 mod key_toast;
 mod lining;
+mod poly_grips;
 mod keys;
 mod msgs;
 mod msgs_panel;
@@ -368,6 +369,7 @@ pub struct Shell {
     st: sch_tools::State,
     ssnap: sch_snap::State,
     lining: lining::State,
+    poly: poly_grips::State,
     /// The press of a two-point tool's drag (shell/two_points.rs).
     two: two_points::State,
     /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
@@ -490,6 +492,7 @@ impl Shell {
             st: Default::default(),
             ssnap: Default::default(),
             lining: Default::default(),
+            poly: Default::default(),
             two: Default::default(),
             net_hl: None,
             hover_net: None,

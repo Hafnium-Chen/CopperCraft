@@ -56,7 +56,7 @@ mod altium;
 mod dimension_more;
 mod fab_table;
 mod impedance;
-mod areas;
+pub(crate) mod areas;
 pub(crate) mod align;
 mod trackedit;
 mod selmore;
@@ -81,7 +81,7 @@ mod paste_special;
 mod backanno;
 pub mod eco;
 mod back_annotate;
-mod board;
+pub(crate) mod board;
 mod channels;
 mod bom_checks;
 mod check;
@@ -182,6 +182,7 @@ pub mod stackup_apply;
 mod stitch;
 mod stack_layer;
 mod board_edit;
+pub mod polygon_vertex;
 pub mod pad_array;
 mod vcs;
 
@@ -303,6 +304,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(stackup_apply::all());
     v.extend(stack_layer::all());
     v.extend(board_edit::all());
+    v.extend(polygon_vertex::all());
     v.extend(pad_array::all());
     v
 }

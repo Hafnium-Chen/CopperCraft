@@ -10,7 +10,8 @@ mod flat;
 mod geo;
 mod order;
 mod plane;
-pub use order::{Blocked, arrange, blocked, place, set_orders, smallest_first, unblock};
+pub use order::{Blocked, arrange, blocked, place, set_orders, smallest_first, touched, unblock};
+pub use geo::added;
 pub use plane::plane_relief;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
