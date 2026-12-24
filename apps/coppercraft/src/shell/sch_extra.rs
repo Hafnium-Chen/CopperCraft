@@ -2,6 +2,7 @@
 //! Swap Parts, Set Net Class, the component rule check, netlist files and the
 //! design rules editor. The work itself is engine commands (`sch_audit.rs`, `sch_design.rs`).
 
+use super::dialog::{Part, Popup, Size, keep_focus, main_button};
 use super::{DocKind, Shell};
 use crate::view;
 use egui::pos2;
@@ -100,29 +101,34 @@ impl Shell {
             (g.ask, g.a.clone(), g.b.clone())
         };
         if let Some(kind) = ask {
-            let (mut go, mut open) = (false, true);
+            let (mut go, mut cancel) = (false, false);
             let (title, hint, button) = match kind {
                 Ask::Find => ("Find Component", "part of a designator, value, MPN or part name; * is a wildcard", "Find"),
                 Ask::Swap => ("Swap Parts", "library part id for the selected components (same pin numbers), such as RES-0805", "Swap"),
                 Ask::NetClass => ("Set Net Class", "net name, then the class", "Set"),
                 Ask::NetColor => ("Net Color Override", "net name, then a colour (#rrggbb or red, green, blue, yellow, orange, purple, cyan, magenta, grey, black); an empty colour clears the net", "Set"),
             };
-            super::dialog::window(ctx, title, super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
-                ui.weak(hint);
-                let r = ui.text_edit_singleline(&mut a);
-                r.request_focus();
-                let mut entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if matches!(kind, Ask::NetClass | Ask::NetColor) {
-                    let r2 = ui.text_edit_singleline(&mut b);
-                    entered = entered || (r2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            let shown = Popup { id: "sch_question", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+                Part::Body => {
+                    ui.weak(hint);
+                    let r = ui.text_edit_singleline(&mut a);
+                    keep_focus(ui, &r);
+                    if matches!(kind, Ask::NetClass | Ask::NetColor) {
+                        ui.text_edit_singleline(&mut b);
+                    }
                 }
-                go = ui.button(button).clicked() || entered;
+                Part::Buttons => {
+                    go |= main_button(ui, button, true).clicked();
+                    cancel |= super::dialog::button(ui, "Cancel").clicked();
+                }
+                Part::Status => {}
             });
+            go |= shown.enter;
             {
                 let mut g = SX.lock().unwrap();
                 g.a = a.clone();
                 g.b = b.clone();
-                if !open || go {
+                if shown.close || cancel || go {
                     g.ask = None;
                 }
             }

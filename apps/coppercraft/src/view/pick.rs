@@ -3,7 +3,7 @@
 
 use super::{bottom_side, layer_of, placed_kind, seg_dist, shape, show_special, text_ring};
 use coppercraft_model::geom::{Coord, Point, Rect, ring_area};
-use coppercraft_model::pcb::{Board, Component, Kind, Layer};
+use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer};
 use std::collections::HashMap;
 
 /// The outlines that are expensive to build when picking on a dense board. Their geometry
@@ -13,6 +13,12 @@ pub struct BoardPickCache {
     key: Option<(u64, usize, bool)>,
     text: HashMap<u64, Outline>,
     parts: HashMap<u64, Part>,
+    /// The box round each board item, in the order of the board's items: a click looks closely only
+    /// at the few whose box it is in, not at every object of the board.
+    boxes: Vec<Rect>,
+    /// The id of each board item, in the same order: [`BoardPickCache::item`] reads this short list
+    /// and not every object of the board.
+    ids: Vec<u64>,
 }
 
 struct Part {
@@ -45,12 +51,19 @@ impl BoardPickCache {
         }
         self.key = Some(key);
         self.text = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some((i.id.0, Outline::new(text_ring(t)))) } else { None }).collect();
+        self.boxes = b.items.iter().map(|i| self.text.get(&i.id.0).map_or_else(|| reach(&i.kind), |t| t.bounds)).collect();
+        self.ids = b.items.iter().map(|i| i.id.0).collect();
         let copper = b.stack.copper_count();
         self.parts = b.components.iter().map(|c| {
             let texts = c.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Text(_)));
             let texts = texts.filter_map(|i| if let Kind::Text(t) = placed_kind(c, &i.kind, copper, key.2) { (!t.text.trim().is_empty()).then(|| (i.id.0, Outline::new(text_ring(&t)))) } else { None });
             (c.id.0, Part { body: Outline::new(shape::hull(&shape::component_rings(c, 0))), texts: texts.collect() })
         }).collect();
+    }
+
+    /// Board item `id` of `b`, the board this was last updated from.
+    pub fn item<'b>(&self, b: &'b Board, id: u64) -> Option<&'b Item> {
+        b.items.get(self.ids.iter().position(|i| *i == id)?).map(|i| &**i).filter(|i| i.id.0 == id)
     }
 }
 
@@ -100,6 +113,19 @@ fn hit(k: &Kind, text: Option<&Outline>, q: Point, tol: Coord) -> bool {
         Kind::Arc { arc, width, .. } => (q.distance(arc.centre) - arc.radius as f64).abs() <= (width / 2 + tol) as f64,
         Kind::Text(t) => text.map_or_else(|| shape::near(&text_ring(t), q, tol), |o| o.near(q, tol)),
         k => shape::item_rings(k, 0).is_some_and(|rs| rs.iter().any(|r| shape::near(r, q, tol))),
+    }
+}
+
+/// The box outside which [`hit`] never takes `k`, but for its `tol`.
+fn reach(k: &Kind) -> Rect {
+    match k {
+        Kind::Track { a, b, width, .. } => Rect::new(*a, *b).inflate(width / 2 + 1),
+        Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2 + 1),
+        Kind::Region { polygon, .. } => polygon.outline.iter().copied().collect(),
+        Kind::Pour(p) => p.outline.iter().copied().collect(),
+        Kind::Arc { arc, width, .. } => Rect::new(arc.centre, arc.centre).inflate(arc.radius + width / 2 + 2),
+        Kind::Text(t) => text_ring(t).into_iter().collect(),
+        k => shape::item_rings(k, 0).unwrap_or_default().into_iter().flatten().collect(),
     }
 }
 
@@ -187,7 +213,8 @@ pub fn under(b: &Board, q: Point, tol: Coord, look: &Look) -> Vec<Under> {
     });
     let scan = Scan { q, tol, look, copper, side };
     let (mut out, mut lines, mut via) = (vec![], vec![], 0.0_f64);
-    for i in b.items.iter().rev() {
+    let near = |n: usize| look.cache.boxes.get(n).is_none_or(|r| !r.is_empty() && r.inflate(tol).contains(q));
+    for (_, i) in b.items.iter().enumerate().rev().filter(|(n, _)| near(*n)) {
         let Some(u) = scan.see(i.id.0, None, &i.kind, look.cache.text.get(&i.id.0)) else { continue };
         match i.kind {
             Kind::Track { .. } | Kind::Arc { .. } => lines.push(u),
@@ -210,7 +237,7 @@ mod tests {
     use super::*;
     use coppercraft_model::Id;
     use coppercraft_model::geom::{BoardPlacement, Polygon, pt};
-    use coppercraft_model::pcb::{Footprint, Item, Pad, PadShape, Pour, RegionKind, Text, Via};
+    use coppercraft_model::pcb::{Footprint, Pad, PadShape, Pour, RegionKind, Text, Via};
 
     const MM: i64 = 1_000_000;
 
@@ -289,6 +316,72 @@ mod tests {
         }
         b.items.clear();
         assert_eq!(hit(&b, pt(0, 0)), 0);
+    }
+
+    /// A click on a big board looks closely at what is near it, not at every object: the cost of a
+    /// click must not grow with the board.
+    #[test]
+    fn a_click_looks_only_at_what_is_near_it() {
+        let far = |n: i64| item(100 + n as u64, Kind::Track { layer: Layer::Copper(0), a: pt(n * MM, 50 * MM), b: pt(n * MM, 60 * MM), width: MM / 4 });
+        let looks = |extra: i64| {
+            let mut b = board();
+            b.items.extend((0..extra).map(|n| far(n).into()));
+            let (mut cache, looks) = (BoardPickCache::default(), std::cell::Cell::new(0));
+            cache.update(0, 0, &b);
+            let on = |_: Option<&Kind>| { looks.set(looks.get() + 1); true };
+            assert_eq!(under(&b, pt(0, 0), 10_000, &Look { cache: &cache, active: None, shown: &|_| true, on: &on }).len(), 7);
+            looks.get()
+        };
+        assert_eq!(looks(0), looks(5_000));
+    }
+
+    /// The boxes only save time: with and without them the same things are under every point.
+    #[test]
+    fn the_boxes_hide_nothing_a_click_would_take() {
+        use coppercraft_model::geom::Arc;
+        let mut b = board();
+        let arc = |id, start, sweep| item(id, Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(4 * MM, -2 * MM), radius: 3 * MM, start, sweep }, width: MM / 3 });
+        let pad = |id, shape, hole| Kind::Pad(Pad { name: "1".into(), at: pt(id * MM, 5 * MM), angle: 33.0, layer: Layer::Copper(0), shape, size: pt(2 * MM, MM), bottom: None, mid: None, expansion: Default::default(), hole, net: None });
+        let text = Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-6 * MM, -6 * MM), text: "ABC".into(), height: MM, stroke: MM / 10, angle: 40.0, mirror: true, font: Default::default() });
+        let more = [
+            arc(40, 20.0, 130.0), arc(41, 200.0, -75.0), arc(42, 0.0, 360.0),
+            item(43, pad(-5, PadShape::Rect, None)), item(44, pad(-2, PadShape::Round, None)), item(45, pad(2, PadShape::Octagon, None)),
+            item(46, text),
+            item(47, Kind::Fill { layer: Layer::Copper(0), a: pt(5 * MM, 5 * MM), b: pt(8 * MM, 6 * MM), angle: 25.0 }),
+            item(48, Kind::Via(Via { at: pt(-7 * MM, 0), diameter: MM, hole: MM / 2, from: Layer::Copper(0), to: Layer::Copper(1) })),
+            region(49, RegionKind::Copper, Layer::Copper(0), 5 * MM),
+            region(50, RegionKind::Copper, Layer::Copper(0), 0),
+        ];
+        b.items.extend(more.map(Into::into));
+        let (mut boxed, mut plain) = (BoardPickCache::default(), BoardPickCache::default());
+        boxed.update(0, 0, &b);
+        plain.update(0, 0, &b);
+        plain.boxes.clear();
+        let mut found = std::collections::HashSet::new();
+        for tol in [0, MM / 7, MM] {
+            for (x, y) in (-50..=50).flat_map(|x| (-50..=50).map(move |y| (x, y))) {
+                let at = |cache| under(&b, pt(x * MM / 5, y * MM / 5), tol, &Look { cache, active: Some(Layer::Copper(0)), shown: &|_| true, on: &|_| true });
+                let list = at(&boxed);
+                assert_eq!(list, at(&plain), "{x}, {y} within {tol}");
+                found.extend(list.iter().map(|u| u.id));
+            }
+        }
+        assert!((40..50).all(|id| found.contains(&id)), "{found:?}");
+    }
+
+    #[test]
+    fn an_item_is_found_by_its_id() {
+        let (mut b, mut cache) = (board(), BoardPickCache::default());
+        cache.update(0, 0, &b);
+        for i in b.items.iter() {
+            assert!(std::ptr::eq(cache.item(&b, i.id.0).unwrap(), &**i));
+        }
+        assert!(cache.item(&b, 9).is_none(), "a part is not a board item");
+        // Never another object, even when the board has moved on.
+        b.items.remove(0);
+        assert!(cache.item(&b, 21).is_none_or(|i| i.id.0 == 21));
+        cache.update(1, 0, &b);
+        assert_eq!(cache.item(&b, 21).map(|i| i.id.0), Some(21));
     }
 
     #[test]

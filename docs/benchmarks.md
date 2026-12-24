@@ -135,13 +135,107 @@ Release build, M1 Max, busiest sheet, median of 5 runs (ms):
 | LimeSDR USB (10_FPGA_misc, 1060) | 5 | 17 | | 3.7 |
 | LimeSDR PCIe (12_DDR2, 731) | 4 | 15 | | 3.3 |
 
+In 0.1.1 the same script gives 69 ms for compile and 223 ms for ERC on the AFC v3 sheet (load 17), while its
+pan frame is still 7.2 ms: these two have become slower since this table was made.
+
 Edits on these sheets (drag with rubber-banding, undo, redo, place wire, select all, Find
 Similar) take under 3 ms each; select connection up to 8 ms.
 
+## Release speed check
+
+`scripts/bench/release_check.py` compares two builds before a release ([checklist](release-checklist.md))
+and fails when the new one is slower than `scripts/bench/limits.json` allows. It uses AFC v3.1 for opening,
+frames, tabs, schematic edits and import, and LimeSDR-PCIe for dragging on a board, 3D, repour and DRC.
+The sheet is the busiest one of AFC v3.1, FMC_connector.
+
+CopperCraft 0.1.1 is the first release, so its first table is 0.1.1 against itself. Apple M1 Max,
+24 December 2026, load 18 at the start and 9 at the end. The Mac was also building other things, so these
+are not its best times:
+
+| Step | Old | New | Change | Limit | Result |
+|---|---:|---:|---:|---:|---|
+| Start the app | 247 ms | 337 ms | +37% | 397 ms | pass |
+| Open a large project | 2,965 ms | 2,899 ms | -2% | 3,559 ms | pass |
+| Peak memory, large board open | 1,871 MB | 1,871 MB | -0% | 2,246 MB | pass |
+| Board: pan and zoom, median frame | 27.2 ms | 26.5 ms | -2% | 32.6 ms | pass |
+| Board: pan and zoom, 95% of frames under | 31.6 ms | 31.1 ms | -2% | 37.0 ms | pass, known miss |
+| Board: click, median frame | 58.9 ms | 58.1 ms | -1% | 70.7 ms | pass |
+| Board: click, 95% of frames under | 61.8 ms | 59.7 ms | -3% | 69.0 ms | pass, known miss |
+| Board: click, longest | 79.3 ms | 80.4 ms | +1% | 95.1 ms | pass |
+| Board: drag, median frame | 321 ms | 315 ms | -2% | 386 ms | pass |
+| Board: drag, 95% of frames under | 333 ms | 320 ms | -4% | 355 ms | pass, known miss |
+| Sheet: pan and zoom, median frame | 7.0 ms | 6.9 ms | -2% | 10.0 ms | pass |
+| Sheet: pan and zoom, 95% of frames under | 9.6 ms | 9.5 ms | -1% | 12.6 ms | pass |
+| Sheet: click, median frame | 19.0 ms | 18.7 ms | -2% | 22.8 ms | pass |
+| Sheet: click, 95% of frames under | 23.1 ms | 22.9 ms | -1% | 27.0 ms | pass, known miss |
+| Sheet: click, longest | 24.1 ms | 24.9 ms | +3% | 34.1 ms | pass |
+| Sheet: drag a part, median frame | 11.6 ms | 11.6 ms | +0% | 14.6 ms | pass |
+| Sheet: drag a part, 95% of frames under | 12.2 ms | 12.2 ms | +0% | 15.2 ms | pass |
+| Switch sheet to sheet, longest | 19.5 ms | 19.5 ms | +0% | 29.5 ms | pass |
+| First switch to the board | 2,238 ms | 2,311 ms | +3% | 2,686 ms | pass |
+| Switch sheet to board | 33.0 ms | 34.0 ms | +3% | 43.0 ms | pass |
+| Switch board to sheet | 8.0 ms | 7.0 ms | -12% | 18.0 ms | pass |
+| 3D: first view | 699 ms | 706 ms | +1% | 899 ms | pass |
+| 3D: turn, median frame | 3.3 ms | 2.5 ms | -25% | 6.3 ms | pass |
+| 3D: turn, 95% of frames under | 3.5 ms | 2.9 ms | -16% | 6.5 ms | pass |
+| Schematic: place wire | 0.0 ms | 0.0 ms | -20% | 3.0 ms | pass |
+| Schematic: drag part, wires follow | 3.1 ms | 3.2 ms | +4% | 6.1 ms | pass |
+| Schematic: undo | 0.0 ms | 0.0 ms | -4% | 3.0 ms | pass |
+| Schematic: compile | 58.7 ms | 59.1 ms | +1% | 70.5 ms | pass |
+| Schematic: ERC | 169 ms | 174 ms | +3% | 188 ms | pass, known miss |
+| Schematic: save | 136 ms | 135 ms | -1% | 176 ms | pass |
+| Board: repour | 1,992 ms | 2,177 ms | +9% | 2,492 ms | pass |
+| Board: DRC | 1,550 ms | 1,569 ms | +1% | 1,860 ms | pass |
+| Import from Altium | 4,170 ms | 4,200 ms | +1% | 5,004 ms | pass |
+| Peak memory, Altium import | 797 MB | 795 MB | -0% | 956 MB | pass |
+| 3D: every model read, first time | 4,614 ms | 4,860 ms | +5% | 5,614 ms | pass |
+| Download, Mac | 86.2 MB | 86.2 MB | +0% | 103 MB | pass |
+| Download, Linux | 30.4 MB | 30.4 MB | +0% | 36.5 MB | pass |
+| Download, Windows | 28.8 MB | 28.8 MB | +0% | 34.5 MB | pass |
+| Installed, Mac | 184 MB | 184 MB | +0% | 221 MB | pass |
+
+The day before's beta, 2026.12.23.3316, against 0.1.1 fails on one thing: a click on a large board takes
+60 ms in 0.1.1 and took 46 ms in that beta (+31%), in every round. Nothing else is over its limit, and the
+Mac download went from 156 to 86 MB. As a test of the check, 0.1.1 slowed to half speed fails 31 of its 35
+steps.
+
+### What 0.1.1 misses
+
+These are over budget today. They are `known` in `limits.json`: they pass while they stay put, and fail
+if they grow.
+
+| Step | 0.1.1 | Budget |
+|---|---:|---:|
+| Board: pan and zoom, 95% of frames | 33 ms | 16.7 ms |
+| Board: click, 95% of frames | 63 ms | 16.7 ms |
+| Board: drag, 95% of frames | 330 ms | 16.7 ms |
+| Sheet: click, 95% of frames | 24 ms | 16.7 ms |
+| Schematic: ERC | 173 ms | 100 ms |
+
+### Noise
+
+Four checks of 0.1.1 against itself (3 rounds, load 9 to 49) set the floors. Between the two best-of-3
+values of one check, frame times differed by up to 2.8 ms (board pan) and 7 ms (board drag; 13 ms at p95), start by
+90 ms, 3D first view by 138 ms, save by 15 ms, repour by 360 ms, opening by 147 ms, import by 50 ms, DRC
+by 19 ms, memory by 11 MB. Most steps repeat within 5%. A fifth check while large Rust builds ran failed
+five steps with nothing changed, which is why a check that does not pass now runs more rounds. Single
+rounds can take several times the best: never judge from one.
+
+### What it does not measure
+
+- The splash screen: test runs skip it, so "Start the app" ends when the window has drawn, not after the
+  three seconds the splash stays up.
+- Windows and Linux: only their download sizes.
+- Dragging on AFC v3.1. A frame takes 3 s there in 0.1.1, too slow to repeat, so the check drags on
+  LimeSDR-PCIe.
+
 ## Known slow spots
 
-- **AFC import (30 s, 5 GB):** most of the time and memory goes to filling the internal planes
-  when the board is imported (`coppercraft_pour::repour` in a polygon union).
+- **Dragging a track on a large board (AFC, 3 s a frame; LimeSDR-PCIe, 0.33 s):** the whole board's drawing
+  is made again for every frame.
+- **AFC import (30 s, 5 GB when this was written; 4.2 s and 0.8 GB in 0.1.1):** most of the time and
+  memory goes to filling the internal planes when the board is imported (`coppercraft_pour::repour` in
+  a polygon union).
 - **AFC DRC (194 s):** most of it is meshing the STEP models for 3D component clearance. The models
   are now read in parallel, but a run in a fresh process still meshes every model. Clearance
   pairs take most of the rest.

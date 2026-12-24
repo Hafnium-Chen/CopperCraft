@@ -6,7 +6,7 @@ use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Placement, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
-use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind};
+use egui::{Align2, Color32, FontId, Shape, Stroke};
 use serde_json::{Value, json};
 
 /// 100 mil, the schematic snap grid.
@@ -716,7 +716,7 @@ impl Shell {
             (_, Some(board)) => self.board_under(raw, tol, super::board_props::filter()).into_iter().map(|u| match u.item {
                 Some(item) => Sel::Part { board, id: u.id, item },
                 None => Sel::Board { board, id: u.id },
-            }).collect(),
+            }).chain(self.arrays_under(raw, tol)).collect(),
             _ => vec![],
         }
     }
@@ -910,7 +910,6 @@ impl Shell {
     fn draw_selection(&mut self, p: &egui::Painter, xf: &view::Xf, hover: Option<Point>, tol: Coord) {
         let (sheet, board) = (self.sheet_index(), self.board_index());
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
-        let stroke = Stroke::new(1.5, Color32::from_rgb(0x00, 0xB4, 0xFF));
         if let Some((index, sheet)) = sheet.and_then(|index| project.sheets.get(index).map(|sheet| (index, sheet))) {
             let preview = self.drag_view.as_ref().map(|(delta, _)| (*delta, self.opts.preview_plain));
             let key = Self::sheet_cache_key(self.session.edits, index, sheet, preview);
@@ -957,39 +956,13 @@ impl Shell {
                 view::draw_grip(p, xf, g.at, hot == Some(g));
             }
         }
-        let hovered = self.hot_pick(hover.filter(|_| board.is_some()), tol, stroke.color).filter(|(s, _)| !selection.contains(s));
-        for (sel, stroke, hovered) in selection.iter().map(|s| (s, stroke, false)).chain(hovered.iter().map(|(s, line)| (s, *line, true))) {
-            if matches!(sel, Sel::Sheet { .. }) {
-                continue;
+        if let Some(index) = board {
+            let stroke = Stroke::new(1.5, view::SELECTED);
+            for sel in selection {
+                view::board_selected(p, xf, index, project, sel, stroke, 40);
             }
-            let min_r = (2.0 / xf.zoom * view::NM_PER_MIL) as Coord;
-            let rings = match *sel {
-                Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).and_then(|i| view::sheet_item_outline(i, min_r)),
-                Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_outline(bd, id, min_r)),
-                Sel::Part { board: b, id, item } if Some(b) == board => project.boards.get(b).and_then(|bd| view::kind_outline(&view::part_item(bd, id, item)?.1, min_r)),
-                _ => None,
-            };
-            if let Some(rings) = rings {
-                let fill = Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, if hovered { 15 } else { 40 });
-                for r in rings {
-                    let pts: Vec<egui::Pos2> = r.iter().map(|q| xf.p(*q)).collect();
-                    let convex = (0..pts.len()).map(|i| (pts[(i + 1) % pts.len()] - pts[i]).x * (pts[(i + 2) % pts.len()] - pts[(i + 1) % pts.len()]).y - (pts[(i + 1) % pts.len()] - pts[i]).y * (pts[(i + 2) % pts.len()] - pts[(i + 1) % pts.len()]).x).fold((false, false), |(n, q), c| (n || c < -1e-3, q || c > 1e-3));
-                    if !(convex.0 && convex.1) {
-                        p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
-                    }
-                    p.add(Shape::closed_line(pts, stroke));
-                }
-                continue;
-            }
-            let r = match *sel {
-                Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(|i| view::sheet_item_box(i)),
-                Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_box(bd, id)),
-                _ => None,
-            };
-            if let Some(r) = r.filter(|r| !r.is_empty()) {
-                let r = r.inflate((3.0 / xf.zoom * view::NM_PER_MIL) as Coord);
-                let rect = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
-                p.rect_stroke(rect, 2.0, stroke, StrokeKind::Outside);
+            if let Some((sel, stroke)) = self.hot_pick(hover, tol, stroke.color).filter(|(s, _)| !selection.contains(s)) {
+                view::board_selected(p, xf, index, project, &sel, stroke, 15);
             }
         }
     }
@@ -1267,7 +1240,9 @@ impl Shell {
         }
         if let [Sel::Board { board, id }] = self.session.selection.as_slice() {
             let (board, id) = (*board, *id);
-            self.board_properties(ui, board, id);
+            if !self.array_properties(ui, board, id) {
+                self.board_properties(ui, board, id);
+            }
             return;
         }
         let selection = self.session.selection.clone();
