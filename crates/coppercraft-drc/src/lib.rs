@@ -34,7 +34,7 @@ use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, *};
 use coppercraft_model::rules::values::RuleValues;
 use coppercraft_model::rules::{self as coppercraft_rules, Clearances, ObjectInfo, ObjectKind, applicable, of_kind};
-use coppercraft_shapes::{self as shapes, Copper, Corners, Nets, PadOutline, Place, Removed, covers, font, hole_ends, slot_length};
+use coppercraft_shapes::{self as shapes, Copper, Corners, Nets, PadOutline, Place, Removed, font, hole_ends, slot_length};
 use geom::{Geo, distance, distance_within};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -666,25 +666,19 @@ impl<'a> Ctx<'a> {
         let mut narrow: Option<(Coord, Layer)> = None;
         // A drill goes through every layer, whether or not the pad has copper there.
         for on in self.copper.pad(pad, xf).filter(|on| on.here || pad.hole.is_some()) {
-            // Planes have no pads: a hole there is only its barrel, connecting to the plane or not.
-            let plane = matches!(self.copper.0[on.at], Layer::Plane(_));
-            if let Some(h) = pad.hole.as_ref().filter(|h| h.plated && (plane || removed.contains(&self.copper.0[on.at]))) {
-                self.add(on.at, net, hole_geo(at, angle, h), owner, key, true);
-                continue;
-            }
+            // Without a pad, as on a plane, a hole is only its barrel, connecting to the plane or not.
+            let bare = !self.copper.has_pad(pad, &on, removed);
             let width = on.size.x.min(on.size.y);
-            if on.here && !plane && width > 0 && narrow.is_none_or(|n| width < n.0) {
+            if !bare && width > 0 && narrow.is_none_or(|n| width < n.0) {
                 narrow = Some((width, self.copper.0[on.at]));
             }
-            // As the Gerber has it: a non-plated pad no bigger than its hole has no copper.
-            let bare = pad.hole.as_ref().is_some_and(|h| !h.plated && covers(h, on.size));
-            if on.here && !bare && !plane && let Some(g) = pad_geo(at, angle, on.shape, on.size) {
+            if !bare && let Some(g) = pad_geo(at, angle, on.shape, on.size) {
                 self.add(on.at, net, g, owner, key, true);
             }
             // Where the pad does not cover the drill, the hole itself is in the way: a plated
             // one is copper of the pad's net, any other keeps all copper out.
             if let Some(h) = &pad.hole
-                && (bare || plane || !on.here || on.size.x < slot_length(h) || on.size.y < h.diameter)
+                && (bare || on.size.x < slot_length(h) || on.size.y < h.diameter)
             {
                 self.add(on.at, net.filter(|_| h.plated), hole_geo(at, angle, h), owner, key, true);
             }
