@@ -27,6 +27,43 @@ pub struct Target<'a> {
     pub id: Option<Id>,
 }
 
+/// The entries of a variant by the schematic item or the board part they name, so that finding a
+/// part's does not read all of them.
+struct Entries<'a> {
+    all: Vec<&'a PartRef>,
+    items: HashMap<&'a str, Vec<usize>>,
+    board: HashMap<Id, Vec<usize>>,
+}
+
+/// The item a key or an entry ends with, which are the same when the entry covers the key.
+fn item(key: &str) -> &str {
+    key.rsplit('/').next().unwrap_or(key)
+}
+
+impl<'a> Entries<'a> {
+    fn new(all: impl Iterator<Item = &'a PartRef>) -> Self {
+        let mut e = Entries { all: all.collect(), items: HashMap::new(), board: HashMap::new() };
+        for (i, r) in e.all.iter().enumerate() {
+            match r {
+                PartRef::Part { part, .. } => e.items.entry(item(part)).or_default().push(i),
+                PartRef::BoardPart { board_part, .. } => e.board.entry(*board_part).or_default().push(i),
+                PartRef::Legacy(_) | PartRef::Name { .. } => {}
+            }
+        }
+        e
+    }
+
+    /// Those about `t`, in their order.
+    fn about(&self, index: &Index, t: Target) -> Vec<usize> {
+        let units = index.name_of(t.key).and_then(|d| index.units.get(d)).into_iter().flatten().map(String::as_str);
+        let named = units.chain([t.key]).filter_map(|k| self.items.get(item(k)));
+        let mut found: Vec<usize> = named.chain(t.id.and_then(|id| self.board.get(&id))).flatten().copied().filter(|i| index.is(self.all[*i], t)).collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+}
+
 impl Index {
     /// `d` is [`channels::parts`] of the project.
     pub fn new(d: &Design) -> Index {
@@ -93,8 +130,8 @@ impl Index {
     /// sheet used once is that part in whatever channels its sheet comes to have (a bare item
     /// id); one of several channels is that channel's.
     pub fn entry_key(&self, key: &str) -> String {
-        let item = key.rsplit('/').next().unwrap_or(key);
-        let uses = self.of.keys().filter(|k| k.rsplit('/').next() == Some(item)).count();
+        let item = item(key);
+        let uses = self.of.keys().filter(|k| self::item(k) == item).count();
         if uses == 1 { item.to_string() } else { key.to_string() }
     }
 
@@ -128,22 +165,25 @@ impl Index {
     /// `def` by designator, for `board`, or for the sheets with none.
     pub fn view(&self, project: &Project, def: &StoredVariant, board: Option<&pcb::Board>) -> Variant {
         let mut not_fitted: Vec<String> = vec![];
-        let mut overrides: Vec<(String, Param)> = vec![];
         // An entry for one channel says more than one for all of them.
         let mut ordered: Vec<&(PartRef, Param)> = def.overrides.iter().collect();
         ordered.sort_by_key(|(r, _)| match r {
             PartRef::Part { part, .. } => part.matches('/').count(),
             _ => 0,
         });
+        let (off, set) = (Entries::new(def.not_fitted.iter()), Entries::new(ordered.iter().map(|(r, _)| r)));
+        let mut by_name: BTreeMap<&str, Vec<&Param>> = BTreeMap::new();
         for t in self.targets(project, board) {
-            if def.not_fitted.iter().any(|r| self.is(r, t)) {
+            if !off.about(self, t).is_empty() {
                 not_fitted.push(t.name.to_string());
             }
-            for (_, q) in ordered.iter().filter(|(r, _)| self.is(r, t)) {
-                overrides.retain(|(d, o)| !(d == t.name && o.name.eq_ignore_ascii_case(&q.name)));
-                overrides.push((t.name.to_string(), q.clone()));
+            for i in set.about(self, t) {
+                let (q, of) = (&ordered[i].1, by_name.entry(t.name).or_default());
+                of.retain(|o| !o.name.eq_ignore_ascii_case(&q.name));
+                of.push(q);
             }
         }
+        let mut overrides: Vec<(String, Param)> = by_name.into_iter().flat_map(|(d, of)| of.into_iter().map(|q| (d.to_string(), q.clone()))).collect();
         not_fitted.sort_by_cached_key(|d| designator_key(d));
         not_fitted.dedup();
         overrides.sort_by_cached_key(|(d, _)| designator_key(d));
