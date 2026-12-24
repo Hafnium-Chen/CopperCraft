@@ -79,24 +79,9 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, fou
     let named = |v: &Violation, kind: Kind, d: &str| v.kind == kind && v.items.iter().any(|i| matches!(i, ItemRef::Part { designator, .. } if designator == d && alone(d)));
     let info = |c: &Component| Info::part(board, c);
     let geos: Vec<Geo> = bodies.iter().map(|b| Geo::polygon(vec![b.hull.clone()])).collect();
-    // Only pairs whose boxes come within the widest gap of any rule can break one: sweep the
-    // boxes left to right instead of trying every pair, then keep the pairs in their old order.
+    // Only pairs whose boxes come within the widest gap of any rule can break one.
     let widest = rules.iter().filter(|r| r.kind() == RuleKind::ComponentClearance).filter_map(|r| r.length("GAP")).map(|l| l.0).max().unwrap_or(0).max(0);
-    let mut by_x: Vec<usize> = (0..bodies.len()).collect();
-    by_x.sort_by_key(|&i| geos[i].bbox.min.x);
-    let mut pairs = vec![];
-    for (k, &i) in by_x.iter().enumerate() {
-        let reach = geos[i].bbox.inflate(widest);
-        for &j in &by_x[k + 1..] {
-            if geos[j].bbox.min.x > reach.max.x {
-                break;
-            }
-            if reach.intersects(&geos[j].bbox) {
-                pairs.push((i.min(j), i.max(j)));
-            }
-        }
-    }
-    pairs.sort_unstable();
+    let pairs = near(&geos, widest);
     let reported: HashSet<(&str, &str)> = found.iter().filter(|v| v.kind == Kind::ComponentClearance).flat_map(|v| {
         let names: Vec<&str> = v.items.iter().filter_map(|i| match i { ItemRef::Part { designator, .. } => Some(designator.as_str()), _ => None }).collect();
         let names: Vec<&str> = if names.iter().all(|d| alone(d)) { names } else { vec![] };
@@ -174,6 +159,24 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, fou
         }
     }
     found.extend(out);
+}
+
+/// The pairs of shapes whose boxes come within `gap`, in order: a sweep of the boxes left to
+/// right instead of a try of every pair.
+fn near(geos: &[Geo], gap: Coord) -> Vec<(usize, usize)> {
+    let mut by_x: Vec<usize> = (0..geos.len()).collect();
+    by_x.sort_by_key(|&i| geos[i].bbox.min.x);
+    let mut pairs = vec![];
+    for (k, &i) in by_x.iter().enumerate() {
+        let reach = geos[i].bbox.inflate(gap);
+        for &j in by_x[k + 1..].iter().take_while(|&&j| geos[j].bbox.min.x <= reach.max.x) {
+            if reach.intersects(&geos[j].bbox) {
+                pairs.push((i.min(j), i.max(j)));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs
 }
 
 /// One warning for the parts under a rule that tests 3D bodies that it cannot judge: those with

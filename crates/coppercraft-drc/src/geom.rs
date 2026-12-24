@@ -2,6 +2,8 @@
 //! between two of them.
 
 use coppercraft_geom::{Point, Rect, distance_to_segment, pt, ring_contains};
+use coppercraft_model::pcb::{Hole, PadShape};
+use coppercraft_shapes::{self as shapes, Corners, PadOutline, hole_ends};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -150,6 +152,20 @@ impl Geo {
         let on: Vec<bool> = edge.into_iter().map(|p| self.filled_contains(p) || self.r > 0.0 && self.segs.iter().any(|&(a, b)| project(p, a, b).0 <= self.r)).collect();
         (0..on.len()).filter(|&i| on[i] && !on[(i + 1) % on.len()]).count() > 1
     }
+}
+
+/// A pad's shape, drawn from inside: see [`Corners`].
+pub fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
+    Some(match shapes::pad_outline(at, angle, shape, size, Corners::Inside(6))? {
+        PadOutline::Line(a, b, width) => Geo::capsule(a, b, width),
+        PadOutline::Ring(ring) => Geo::polygon(vec![ring]),
+    })
+}
+
+/// The plated barrel of a hole or slot: what is left of a pad on a layer it has no pad on.
+pub fn hole_geo(at: Point, angle: f64, h: &Hole) -> Geo {
+    let (a, b) = hole_ends(at, angle, h);
+    Geo::capsule(a, b, h.diameter)
 }
 
 /// The closest pair of points between edges `segs` and `other` (within `other_core`), as the

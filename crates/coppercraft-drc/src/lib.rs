@@ -36,8 +36,8 @@ use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, *};
 use coppercraft_model::rules::values::RuleValues;
 use coppercraft_model::rules::{self as coppercraft_rules, Clearances, ObjectInfo, ObjectKind, applicable, of_kind};
-use coppercraft_shapes::{self as shapes, Copper, Corners, Nets, PadOutline, Place, Removed, covers, font, hole_ends, slot_length};
-use geom::{Geo, distance, distance_within};
+use coppercraft_shapes::{self as shapes, Copper, Nets, Place, Removed, covers, font, slot_length};
+use geom::{Geo, distance, distance_within, hole_geo, pad_geo};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -422,20 +422,6 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);
     cx.out
-}
-
-/// A pad's shape, drawn from inside: see [`Corners`].
-fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
-    Some(match shapes::pad_outline(at, angle, shape, size, Corners::Inside(6))? {
-        PadOutline::Line(a, b, width) => Geo::capsule(a, b, width),
-        PadOutline::Ring(ring) => Geo::polygon(vec![ring]),
-    })
-}
-
-/// The plated barrel of a hole or slot: what is left of a pad on a layer it has no pad on.
-fn hole_geo(at: Point, angle: f64, h: &Hole) -> Geo {
-    let (a, b) = hole_ends(at, angle, h);
-    Geo::capsule(a, b, h.diameter)
 }
 
 /// A shape as DRC measures it, arcs as chords within `tol`.
