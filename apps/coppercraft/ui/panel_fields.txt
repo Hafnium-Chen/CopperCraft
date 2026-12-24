@@ -567,6 +567,29 @@
 - Back Drill
 - Rigid-Flex Regions
 
+[panel.storage_manager]
+# History
++ Revisions
++ Change orders
++ Releases
+- Local history of every save
+- Revision graph
+# Branches
+- Switch branch
+- New branch
+- Merge a branch
+
+[panel.differences]
+# Compare
++ Revisions
++ Another document
+- Schematic with the board
+- Files outside the project
+# Changes
++ Previous and Next
+- Put one change back
+- Report
+
 # Preferences pages
 
 [prefs.general]

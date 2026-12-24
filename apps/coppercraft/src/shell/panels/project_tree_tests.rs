@@ -106,6 +106,32 @@ fn imported_names_lose_their_file_ending_and_a_star_means_not_saved() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// #838: what the Explorer panel showed is in the tree, and its menu entry opens it.
+#[test]
+fn the_other_files_of_the_projects_folder_are_in_the_tree() {
+    let dir = temp("files");
+    let mut s = example("led-board");
+    assert!(!rows(&mut s).iter().any(|r| r.contains("Other Files")), "a project not saved has no folder");
+    s.engine("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
+    std::fs::create_dir_all(dir.join("docs/empty")).unwrap();
+    for f in ["docs/Datasheet.pdf", "notes.txt", ".hidden"] {
+        std::fs::write(dir.join(f), "x").unwrap();
+    }
+    let ctx = egui::Context::default();
+    s.pn.marks.git_changed();
+    while { frame(&ctx, &mut s, vec![]); s.pn.marks.reading_git() } {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(rows(&mut s).last().unwrap(), "  Other Files", "shut until asked for");
+    s.dispatch("view.panel.explorer");
+    let all = rows(&mut s);
+    let from = all.iter().position(|r| r == "  Other Files").unwrap();
+    assert_eq!(all[from + 1..], ["    docs", "    led.cceco", "    notes.txt"], "the design's own files have their rows above");
+    s.pn.find = "datasheet".into();
+    assert_eq!(rows(&mut s)[1..], ["  Other Files", "    docs", "      Datasheet.pdf"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn marks_show_the_last_check_until_the_design_changes() {
     let mut s = example("led-board");

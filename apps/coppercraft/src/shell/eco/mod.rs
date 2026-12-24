@@ -80,6 +80,7 @@ struct Act {
     execute: bool,
     validate: bool,
     report: bool,
+    history: bool,
     annotate: bool,
     fix: Option<Fix>,
 }
@@ -305,7 +306,10 @@ impl Shell {
         if act.execute {
             self.eco_execute();
         }
-        if act.close {
+        if act.history {
+            self.store_show_orders();
+        }
+        if act.close || act.history {
             self.eco.open = false;
         }
     }
