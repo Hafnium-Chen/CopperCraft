@@ -1,6 +1,6 @@
 //! What the netlist compiler says about whole nets, and the nets hidden pins join by name.
 
-use super::{Ctx, Spot, loc};
+use super::{Ctx, Segs, Spot, loc};
 use crate::commands::check::{ErcViolation, SchRef};
 use coppercraft_connect::NetIssue;
 use coppercraft_model::geom::Point;
@@ -75,7 +75,13 @@ fn warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
                 NetIssue::Names => {
                     v.kind = "net_short";
                     v.fix = "keep one name: rename the others to match (sch.set_property) or delete them; if the two are different nets, find the wire that joins them and split it. When it is meant, put sch.place.no_erc with \"violation\": \"net_short\" on a wire of the net".into();
-                    places.names(net)
+                    let mut found = places.names(net);
+                    if let Some((at, wire)) = joining_wire(c, net, &found) {
+                        v.message += &format!("; the wire at {} on {} joins them", loc(at), c.p.sheets[wire.sheet].name);
+                        v.fix = format!("if they are two nets, delete that wire or end it on one of them; if they are one, {}", v.fix);
+                        found.push((at, wire));
+                    }
+                    found
                 }
                 NetIssue::Duplicate => {
                     v.kind = "duplicate_nets";
@@ -101,6 +107,51 @@ fn warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
         }
         out.push(v);
     }
+}
+
+/// The wire with no name of its own that alone joins two of `names`, all on net `net`: without it the
+/// first name reaches fewer of the others. None when no one wire does it, or several do.
+fn joining_wire(c: &Ctx, net: &str, names: &[(Point, SchRef)]) -> Option<(Point, SchRef)> {
+    /// A net with more wires than this on a sheet is a rail, not a slip of the mouse.
+    const MANY: usize = 200;
+    let mut found = None;
+    for (si, sheet) in c.p.sheets.iter().enumerate() {
+        let at: Vec<Point> = names.iter().filter(|(_, r)| r.sheet == si).map(|(at, _)| *at).collect();
+        let on_net = |i: &sch::Item| c.netlist.items.get(&(si, i.id)).is_some_and(|n| n == net);
+        let wires: Vec<(u64, &[Point])> = sheet.items.iter().filter(|i| on_net(i)).filter_map(|i| if let sch::Kind::Wire { points, .. } = &i.kind { Some((i.id.0, points.as_slice())) } else { None }).collect();
+        if at.len() < 2 || wires.len() < 3 || wires.len() > MANY {
+            continue;
+        }
+        let segs = Segs::new(&wires);
+        let named: HashSet<u64> = sheet.items.iter().filter(|i| on_net(i)).flat_map(|i| match &i.kind {
+            sch::Kind::NetLabel(l) => vec![l.at],
+            sch::Kind::PowerPort(x) => vec![x.at],
+            sch::Kind::Port(x) => coppercraft_connect::port_ends(x).to_vec(),
+            _ => vec![],
+        }).flat_map(|at| segs.through(at).collect::<Vec<_>>()).collect();
+        // Wires join where one has a corner or an end on another, or a dot.
+        let dots = sheet.items.iter().filter_map(|i| if let sch::Kind::Junction { at } = i.kind { Some(at) } else { None });
+        let groups: Vec<HashSet<u64>> = wires.iter().flat_map(|w| w.1.iter().copied()).chain(dots).map(|p| segs.through(p).collect::<HashSet<u64>>()).filter(|g| g.len() > 1).collect();
+        // How many of the names the first one reaches along the wires, but for `without`.
+        let reached = |without: u64| {
+            let mut seen: HashSet<u64> = segs.through(at[0]).collect();
+            loop {
+                let more: Vec<u64> = groups.iter().map(|g| g.iter().filter(|w| **w != without)).filter(|g| g.clone().any(|w| seen.contains(w))).flatten().filter(|w| !seen.contains(w)).copied().collect();
+                if more.is_empty() {
+                    break;
+                }
+                seen.extend(more);
+            }
+            at.iter().filter(|p| segs.through(**p).any(|w| seen.contains(&w))).count()
+        };
+        let all = reached(0);
+        for (id, points) in wires.iter().filter(|w| !named.contains(&w.0)) {
+            if reached(*id) < all && found.replace((points[0], SchRef { sheet: si, id: *id, pin: None })).is_some() {
+                return None;
+            }
+        }
+    }
+    found
 }
 
 /// Pins nobody can see on the sheet that join a net by name: said once for each part and net.

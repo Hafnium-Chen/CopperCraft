@@ -209,7 +209,7 @@ pub(super) fn run(c: &Ctx) -> Vec<ErcViolation> {
 /// Every violation with `true` for the ones a No ERC marker waives, which [`super::erc`] leaves out.
 pub fn erc_with_suppressed(p: &Project) -> Vec<(ErcViolation, bool)> {
     let live: Vec<(&'static str, Option<Point>, String)> = super::erc(p).into_iter().map(|v| (v.kind, v.at, v.message)).collect();
-    super::erc_marked(p, false).into_iter().map(|v| {
+    super::erc_marked(p, &ErcOptions::from_params(&p.params), false).into_iter().map(|v| {
         let suppressed = !live.iter().any(|(k, at, m)| *k == v.kind && *at == v.at && *m == v.message);
         (v, suppressed)
     }).collect()

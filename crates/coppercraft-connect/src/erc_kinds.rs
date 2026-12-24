@@ -110,8 +110,8 @@ pub const KINDS: &[Check] = &[
     check("Others", "outside_sheet", "Object not completely within sheet boundaries", "An object outside the sheet border", Some(Warning), 2, true),
     check("Others", "off_grid", "Off-grid object", "An object between the points of any usual grid", Some(Warning), 1, true),
     check("Others", "under_title_block", "Object under the title block", "An object under the title block", Some(Warning), 0, true),
-    check("Others", "overlapping_text", "Text overlapping something", "Text overlapping something", Some(NoReport), 0, true),
-    check("Others", "overlapping_objects", "Objects overlapping", "Objects overlapping", Some(NoReport), 0, true),
+    check("Drawing", "overlapping_text", "Text overlapping something", "Text overlapping something", Some(NoReport), 0, true),
+    check("Drawing", "overlapping_objects", "Objects overlapping", "Objects overlapping", Some(NoReport), 0, true),
 ];
 
 /// The kind called `id`.

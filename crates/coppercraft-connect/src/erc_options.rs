@@ -258,6 +258,15 @@ impl ErcOptions {
         self.levels.get(kind).copied().or_else(|| crate::erc_kinds::kind(kind)?.level)
     }
 
+    /// The same with everything at No Report raised to Warning, so each check looks.
+    pub fn all_reported(&self) -> ErcOptions {
+        let mut o = self.clone();
+        let quiet = KINDS.iter().filter(|k| self.level_of(k.id) == Some(Level::NoReport)).map(|k| (k.id.to_string(), Level::Warning));
+        o.levels.extend(quiet);
+        o.matrix.iter_mut().flatten().filter(|l| **l == Level::NoReport).for_each(|l| *l = Level::Warning);
+        o
+    }
+
     /// What two pin types on one net are reported as.
     pub fn pins(&self, a: PinType, b: PinType) -> Level {
         self.matrix[slot(a)][slot(b)]

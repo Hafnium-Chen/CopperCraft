@@ -3,7 +3,7 @@
 use super::{P, push_sch};
 use crate::{Command, Error, Session, params};
 use coppercraft_connect::directives::WIRE_REACH;
-use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level, SLOT_NAMES, SLOTS, UNCONNECTED, kind, slot};
+use coppercraft_connect::erc_options::{ErcOptions, Level, SLOT_NAMES, SLOTS, UNCONNECTED, slot};
 use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, ring_contains, to_mm};
 use coppercraft_model::sch::PinType;
 use coppercraft_model::{Project, param, pcb, sch};
@@ -13,10 +13,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod markers;
 mod more;
+mod options;
 pub use more::{NO_ERC_RULES, erc_with_suppressed, title};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_ERC, &SCH_NO_ERC, &SCH_ERC_OPTIONS, &SCH_ERC_SET_LEVEL, &SCH_ERC_SET_MATRIX, &SCH_ERC_RESET, &DESIGN_CHECK]
+    let mut v: Vec<&'static Command> = vec![&SCH_ERC, &SCH_NO_ERC, &DESIGN_CHECK];
+    v.extend(options::all());
+    v
 }
 
 /// A schematic item a violation points at.
@@ -40,6 +43,9 @@ pub struct ErcViolation {
     /// The net it is about, when it is about a whole net: a No ERC marker on a wire of it waives it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub net: Option<String>,
+    /// The two types that met, when the connection matrix gives the level: its row and column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub types: Option<[&'static str; 2]>,
     pub items: Vec<SchRef>,
 }
 
@@ -73,11 +79,12 @@ fn pins(p: &Project) -> BTreeMap<(String, String), PinInfo> {
 
 /// Electrical rules check of the schematic.
 pub fn erc(p: &Project) -> Vec<ErcViolation> {
-    erc_marked(p, true)
+    erc_marked(p, &ErcOptions::from_params(&p.params), true)
 }
 
-/// The check; without `honour_markers`, what No ERC markers waive is reported too.
-fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
+/// The check at the levels of `opts`; without `honour_markers`, what No ERC markers waive is
+/// reported too.
+fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcViolation> {
     // Objects inside a compile mask are not checked.
     let masked = coppercraft_connect::compiled(p);
     // A sheet used several times is checked once for each use, but its drawing only once.
@@ -91,7 +98,6 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
     let pins = &pins;
     let markers = if honour_markers { markers::Markers::new(p, &netlist, pins) } else { markers::Markers::default() };
     let waived_pin = |pi: &PinInfo, kind| markers.waives(pi.sheet, pi.at, kind);
-    let opts = ErcOptions::from_params(&p.params);
     let wanted = |kind| opts.level_of(kind) != Some(Level::NoReport);
     let pref = |d: &str, n: &str, pi: &PinInfo| SchRef { sheet: pi.sheet, id: pi.id, pin: Some(format!("{d}.{n}")) };
 
@@ -172,7 +178,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
         if d.ends_with('?') || on_net.contains(&(d.as_str(), n.as_str())) {
             continue;
         }
-        out.push(ErcViolation { kind: "unconnected_pin", severity, message: format!("{d}.{n} ({}) is not connected to anything", pi.name), fix: format!("wire it with sch.connect {{\"from\": \"{d}.{n}\", ...}}, or mark it unused with sch.place.no_erc {{\"pin\": \"{d}.{n}\"}}"), at: Some(pi.at), items: vec![pref(d, n, pi)], ..Default::default() });
+        out.push(ErcViolation { kind: "unconnected_pin", severity, message: format!("{d}.{n} ({}) is not connected to anything", pi.name), fix: format!("wire it with sch.connect {{\"from\": \"{d}.{n}\", ...}}, or mark it unused with sch.place.no_erc {{\"pin\": \"{d}.{n}\"}}"), at: Some(pi.at), types: Some([SLOT_NAMES[slot(pi.kind)], SLOT_NAMES[UNCONNECTED]]), items: vec![pref(d, n, pi)], ..Default::default() });
     }
     for net in &netlist.nets {
         let [only] = net.pins.as_slice() else { continue };
@@ -215,7 +221,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
         // Waiving one pin does not change what drives its net or waive other pins.
         let outputs = refs("output_conflict", PinType::Output);
         if outputs.len() > 1 && let Some(severity) = opts.pins(PinType::Output, PinType::Output).report_code() {
-            out.push(ErcViolation { kind: "output_conflict", severity, message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: first_at(&outputs), net: Some(net.name.clone()), items: outputs });
+            out.push(ErcViolation { kind: "output_conflict", severity, message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: first_at(&outputs), net: Some(net.name.clone()), types: Some([SLOT_NAMES[slot(PinType::Output)]; 2]), items: outputs });
         }
         // The first pin of each type covers unlike pairs. Same-type pairs need one more pin, which
         // for a supply output must be on another symbol.
@@ -246,7 +252,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
                 continue;
             }
             let Some(severity) = opts.pins(x, y).report_code() else { continue };
-            out.push(ErcViolation { kind: "pin_conflict", severity, message: format!("net {}: {:?} pin {}.{} and {:?} pin {}.{} should not share a net", net.name, a.kind, ra.designator, ra.pin, b.kind, rb.designator, rb.pin), fix: "change a pin's electrical type in the symbol if it is wrong, split the net, or set this pair to No Report with sch.erc.set_matrix".into(), at: Some(a.at), net: Some(net.name.clone()), items: vec![pref(&ra.designator, &ra.pin, a), pref(&rb.designator, &rb.pin, b)] });
+            out.push(ErcViolation { kind: "pin_conflict", severity, message: format!("net {}: {:?} pin {}.{} and {:?} pin {}.{} should not share a net", net.name, a.kind, ra.designator, ra.pin, b.kind, rb.designator, rb.pin), fix: "change a pin's electrical type in the symbol if it is wrong, split the net, or set this pair to No Report with sch.erc.set_matrix".into(), at: Some(a.at), net: Some(net.name.clone()), types: Some([a.kind, b.kind].map(|k| SLOT_NAMES[slot(k)])), items: vec![pref(&ra.designator, &ra.pin, a), pref(&rb.designator, &rb.pin, b)] });
         }
     }
     // A wire joins every pin end it crosses, so one drawn straight over a two-pin part shorts it.
@@ -293,9 +299,9 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             }
         }
     }
-    out.extend(more::run(&more::Ctx { p, drawing, design: &design, netlist: &netlist, pins, opts: &opts, powered: &powered_nets }));
+    out.extend(more::run(&more::Ctx { p, drawing, design: &design, netlist: &netlist, pins, opts, powered: &powered_nets }));
     out.retain(|v| !markers.waive(v));
-    set_levels(&opts, &mut out);
+    set_levels(opts, &mut out);
     // Point at the drawn sheets, and say once what is the same in every channel.
     if design.repeated() {
         let mut said = HashSet::new();
@@ -351,14 +357,13 @@ fn no_footprints(s: &Session) -> Vec<ErcViolation> {
 
 /// What the library is needed for: parts with no footprint, and pins with no pad on theirs. With
 /// `true` for the ones a No ERC marker on the part waives.
-fn library_checks(s: &Session) -> Vec<(ErcViolation, bool)> {
-    let opts = ErcOptions::from_params(&s.project.params);
+fn library_checks(s: &Session, opts: &ErcOptions) -> Vec<(ErcViolation, bool)> {
     let wanted = |kind| opts.level_of(kind) != Some(Level::NoReport);
     let mut v = if wanted("no_footprint") { no_footprints(s) } else { vec![] };
     if wanted(more::library::KIND) {
         v.extend(more::library::pin_mappings(s));
     }
-    set_levels(&opts, &mut v);
+    set_levels(opts, &mut v);
     v.into_iter().map(|v| {
         let marked = v.at.zip(v.items.first()).is_some_and(|(at, r)| markers::marked(&s.project.sheets[r.sheet], at, v.kind));
         (v, marked)
@@ -367,8 +372,12 @@ fn library_checks(s: &Session) -> Vec<(ErcViolation, bool)> {
 
 /// The electrical rules, and what they need the library for.
 fn erc_with_library(s: &Session) -> Vec<ErcViolation> {
-    let mut v = erc(&s.project);
-    v.extend(library_checks(s).into_iter().filter(|(_, marked)| !marked).map(|(v, _)| v));
+    erc_at(s, &ErcOptions::from_params(&s.project.params))
+}
+
+fn erc_at(s: &Session, opts: &ErcOptions) -> Vec<ErcViolation> {
+    let mut v = erc_marked(&s.project, opts, true);
+    v.extend(library_checks(s, opts).into_iter().filter(|(_, marked)| !marked).map(|(v, _)| v));
     v
 }
 
@@ -386,84 +395,22 @@ fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
     json!({"count": v.len(), "errors": errors, "warnings": v.len() - errors, "violations": list})
 }
 
-cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, input pins connected to nothing, inputs and power pins nobody drives, outputs fighting, a net with two names or two nets with one, parts with no footprint; net labels, power ports, wire ends and directives on nothing; bus names, sheet symbols, ports and harnesses that do not add up; differential pairs with a side missing. The levels are the project's (sch.erc.options), Altium's to begin with (but an unwired supply pin warns), so some checks are off: to hear of every open pin give `unconnected_pin` a level with sch.erc.set_level, and `overlapping_text` and `overlapping_objects` to find things drawn on top of each other. Each violation has its `kind`, that kind in words (`title`), the items, where it is (`at`) and how to fix it. `show_suppressed: true` adds `suppressed`: what No ERC markers waive, so a waiver that hides a real mistake can be found.", edits: false, effect: Reads,
+cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, input pins connected to nothing, inputs and power pins nobody drives, outputs fighting, a net with two names or two nets with one, parts with no footprint; net labels, power ports, wire ends and directives on nothing; bus names, sheet symbols, ports and harnesses that do not add up; differential pairs with a side missing. The levels are the project's (sch.erc.options), Altium's to begin with (but an unwired supply pin warns), so some checks are off: to hear of every open pin give `unconnected_pin` a level with sch.erc.set_level, and `overlapping_text` and `overlapping_objects` to find things drawn on top of each other. Each violation has its `kind`, that kind in words (`title`), the items, where it is (`at`) and how to fix it. `show_suppressed: true` adds `suppressed`: what No ERC markers waive, so a waiver that hides a real mistake can be found. `show_not_reported: true` adds `not_reported`: what the checks and the pairs of types at No Report would say, so you can see what turning one on would bring. `types` on a violation names the row and column of the connection matrix that gave its level.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, v| {
-        let mut j = erc_json(&s.project, &erc_with_library(s));
+        let opts = ErcOptions::from_params(&s.project.params);
+        let quiet = v["show_not_reported"].as_bool().unwrap_or(false);
+        let mut found = erc_at(s, &if quiet { opts.all_reported() } else { opts.clone() });
+        let silent = if quiet { options::take_not_reported(&opts, &mut found) } else { vec![] };
+        let mut j = erc_json(&s.project, &found);
+        if quiet {
+            j["not_reported"] = json!(silent.iter().map(|x| violation_json(&s.project, x)).collect::<Vec<_>>());
+        }
         if v["show_suppressed"].as_bool().unwrap_or(false) {
-            let waived: Vec<Value> = erc_with_suppressed(&s.project).iter().chain(&library_checks(s)).filter(|(_, suppressed)| *suppressed).map(|(x, _)| violation_json(&s.project, x)).collect();
+            let waived: Vec<Value> = erc_with_suppressed(&s.project).iter().chain(&library_checks(s, &opts)).filter(|(_, suppressed)| *suppressed).map(|(x, _)| violation_json(&s.project, x)).collect();
             j["suppressed"] = json!(waived);
         }
         Ok(j)
-    });
-
-cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: the connection matrix and the level of each kind of violation. `matrix` has a row and a column for each of `types` (pin types, port types, sheet entry types, Unconnected), each cell what two of them on one net are reported as: `W` warning, `E` error, `F` fatal, `N` no report. `kinds` lists every kind with Altium's name for it (`label`), the same in plain words, its `group`, its default level (`From matrix` where the matrix decides) and the level in force. `levels` has only the levels set in this project.", edits: false, effect: Reads,
-    example: json!({}),
-    run: |s, _| {
-        let o = ErcOptions::from_params(&s.project.params);
-        // Power Output is ours and sits after Altium's 17: show it with the other pins.
-        let shown: Vec<usize> = (0..8).chain([slot(PinType::PowerOutput)]).chain(8..=UNCONNECTED).collect();
-        let rows: Vec<String> = shown.iter().map(|&a| shown.iter().map(|&b| o.matrix[a][b].letter()).collect()).collect();
-        let kinds: Vec<Value> = KINDS.iter().map(|k| {
-            let level = |l: Option<Level>| l.map_or("From matrix", Level::name);
-            json!({"kind": k.id, "label": k.name, "plain": k.plain, "group": k.group, "default": level(k.level), "level": level(o.level_of(k.id))})
-        }).collect();
-        Ok(json!({"types": shown.iter().map(|&i| SLOT_NAMES[i]).collect::<Vec<_>>(), "matrix": rows, "levels": o.levels.iter().map(|(k, l)| (k.clone(), l.name())).collect::<BTreeMap<_, _>>(), "kinds": kinds}))
-    });
-
-cmd!(SCH_ERC_SET_LEVEL, "sch.erc.set_level", "Set ERC Level", "Choose how a kind of ERC violation is reported (`kind` as in sch.erc output, `level`: No Report, Warning, Error or Fatal Error, or Default to go back to the built-in one). No Report turns the check off. A level set for `unconnected_pin` holds for every pin type; left at its default, the Unconnected cells of the connection matrix say which types are reported. The levels are read from and written to an Altium project file.", edits: true,
-    example: json!({"kind": "single_pin_net", "level": "Warning"}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { kind: String, level: String }
-        let a: A = params("sch.erc.set_level", v)?;
-        if kind(&a.kind).is_none() {
-            return Err(Error::Refused(format!("`{}` is not a kind of violation (sch.erc.options lists them under `kinds`)", a.kind)));
-        }
-        let level = match a.level.trim().eq_ignore_ascii_case("default") {
-            true => None,
-            false => Some(Level::parse(&a.level).ok_or_else(|| Error::Refused(format!("`{}` is not a level (No Report, Warning, Error, Fatal Error or Default)", a.level)))?),
-        };
-        let mut o = ErcOptions::from_params(&s.project.params);
-        match level {
-            Some(l) => o.levels.insert(a.kind.clone(), l),
-            None => o.levels.remove(&a.kind),
-        };
-        o.store(&mut s.project.params);
-        Ok(json!({"kind": a.kind, "level": level.map_or("Default", Level::name)}))
-    });
-
-cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell", "Choose how two types sharing a net are reported (`a`, `b`: Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power (a supply input) or Power Output (a supply's output) for pins; Input Port, Output Port, Bidirectional Port, Unspecified Port, and the same four with Sheet Entry; Unconnected, against any of these, for one wired to nothing; `level`: No Report, Warning, Error or Fatal Error).", edits: true,
-    example: json!({"a": "Output", "b": "Power", "level": "No Report"}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { a: String, b: String, level: String }
-        let a: A = params("sch.erc.set_matrix", v)?;
-        let slot = |n: &str| coppercraft_connect::erc_options::slot_named(n).ok_or_else(|| Error::Refused(format!("`{n}` is not a type (Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power, Power Output; Input Port, Output Port, Bidirectional Port, Unspecified Port; the same four with Sheet Entry; Unconnected)")));
-        let level = Level::parse(&a.level).ok_or_else(|| Error::Refused(format!("`{}` is not a level (No Report, Warning, Error or Fatal Error)", a.level)))?;
-        let mut o = ErcOptions::from_params(&s.project.params);
-        o.set_slots(slot(&a.a)?, slot(&a.b)?, level);
-        o.store(&mut s.project.params);
-        Ok(json!({"a": a.a, "b": a.b, "level": level.name()}))
-    });
-
-cmd!(SCH_ERC_RESET, "sch.erc.reset", "Set ERC Options To Defaults", "Put the ERC options back to their defaults: `section` is `error_reporting` (the level of each kind of violation), `connection_matrix` (the pin pairs), or left out for both.", edits: true,
-    example: json!({"section": "connection_matrix"}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { section: Option<String> }
-        let a: A = params("sch.erc.reset", v)?;
-        let (levels, matrix) = match a.section.as_deref() {
-            None => (true, true),
-            Some("error_reporting") => (true, false),
-            Some("connection_matrix") => (false, true),
-            Some(x) => return Err(Error::Refused(format!("`{x}` is not a section (error_reporting or connection_matrix, or none for both)"))),
-        };
-        let mut o = ErcOptions::from_params(&s.project.params);
-        if levels { o.levels.clear() }
-        if matrix { o.matrix = ErcOptions::default().matrix }
-        o.store(&mut s.project.params);
-        Ok(json!({"error_reporting": levels, "connection_matrix": matrix}))
     });
 
 cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberately unconnected (`pin`: \"J1.A8\"), or place the marker at `at` on `sheet`, so ERC does not report what is there. On its own it suppresses every violation at that spot. Set `violation` to an ERC kind such as `pin_conflict`, or to a list of them, to suppress only those; `connections` stands for every pin and wiring check at once. On a wire, away from a pin end, the marker covers that whole wire and what is reported about its net (two names, nothing driving it); on a bus it covers that bus; on a blanket edge it covers everything inside that blanket. sch.erc {\"show_suppressed\": true} lists what markers hide.", edits: true,

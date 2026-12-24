@@ -449,3 +449,32 @@ fn a_net_parameter_has_one_type() {
     typed_twice(&mut s, "String");
     assert_eq!(violations(&mut s, "parameter_type_conflict").len(), 0);
 }
+
+/// Two resistors whose pins 2 are named DP and DN, and wires across from the first net to the second.
+#[test]
+fn the_wire_that_joins_two_named_nets_is_named() {
+    let mut s = top();
+    part(&mut s, 0, 2000, "RES-0603", "R1");
+    let p = pin(&s, "2");
+    s.run("sch.place.part", json!({"sheet": 0, "at": [2000 * MIL, 3000 * MIL], "part": "RES-0603", "designator": "R2"})).unwrap();
+    let wire = |s: &mut Session, a: (i64, i64), b: (i64, i64)| s.run("sch.place.wire", json!({"sheet": 0, "points": [[a.0, a.1], [b.0, b.1]]})).unwrap();
+    let up = 1000 * MIL;
+    for (name, y) in [("DN", p.1), ("DP", p.1 + up)] {
+        wire(&mut s, (p.0, y), (p.0 + 3000 * MIL, y));
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": [p.0 + 500 * MIL, y], "text": name})).unwrap();
+    }
+    let across = |s: &mut Session, dx: i64| {
+        wire(s, (p.0 + dx * MIL, p.1), (p.0 + dx * MIL, p.1 + up));
+        s.project.sheets[0].items.last().map(|i| i.id.0)
+    };
+    let short = |s: &mut Session| crate::commands::check::erc(&s.project).into_iter().find(|v| v.kind == "net_short").expect("DP and DN are one net");
+    let one = across(&mut s, 2000);
+    let v = short(&mut s);
+    assert_eq!(v.items.last().map(|r| r.id), one, "{v:?}");
+    assert!(v.message.contains("joins them") && v.fix.contains("delete that wire"), "{v:?}");
+    // With a second wire across, neither alone joins them, so none is blamed.
+    across(&mut s, 2500);
+    let v = short(&mut s);
+    assert_eq!(v.items.len(), 2, "{v:?}");
+    assert!(!v.message.contains("joins them"), "{v:?}");
+}

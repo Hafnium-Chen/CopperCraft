@@ -62,9 +62,10 @@ fn touched(v: &View, own: &sch::Item, at: Point) -> bool {
         })
 }
 
-fn push(out: &mut Vec<ErcViolation>, kind: &'static str, level: coppercraft_connect::erc_options::Level, at: Point, items: Vec<SchRef>, message: String, fix: String) {
-    if let Some(severity) = level.report_code() {
-        out.push(ErcViolation { kind, severity, message, fix, at: Some(at), items, ..Default::default() });
+/// Add a violation of `kind` at the level the connection matrix has for `types`.
+fn push(c: &Ctx, out: &mut Vec<ErcViolation>, kind: &'static str, types: [usize; 2], at: Point, items: Vec<SchRef>, message: String, fix: String) {
+    if let Some(severity) = c.opts.matrix[types[0]][types[1]].report_code() {
+        out.push(ErcViolation { kind, severity, message, fix, at: Some(at), types: Some(types.map(|t| SLOT_NAMES[t])), items, ..Default::default() });
     }
 }
 
@@ -78,7 +79,7 @@ pub(super) fn check(c: &Ctx, v: &View, names: &BTreeMap<&str, usize>, out: &mut 
             super::report(out, "port_no_match", v.spot(item, x.at), format!("port {} {place} is the only port of that name, so it joins nothing", x.name), format!("place a port named {} on the sheet it should reach (sch.place.port), rename this one to match (sch.set_property {{\"name\": \"name\"}}), or mark it as meant with {}", x.name, mark("port_no_match")));
         }
         if !port_ends(x).iter().any(|e| touched(v, item, *e)) {
-            push(out, "unconnected_object", c.opts.matrix[port_slot(x.io)][UNCONNECTED], x.at, vec![item_ref(item)], format!("port {} {place} is wired to nothing", x.name), format!("end a wire on the port (sch.place.wire, or sch.connect to a pin), delete the port (sch.delete), or mark it as meant with {}; to stop reporting every such port: sch.erc.set_matrix {{\"a\": \"{}\", \"b\": \"Unconnected\", \"level\": \"No Report\"}}", mark("unconnected_object"), matrix_name(x.io, "Port")));
+            push(c, out, "unconnected_object", [port_slot(x.io), UNCONNECTED], x.at, vec![item_ref(item)], format!("port {} {place} is wired to nothing", x.name), format!("end a wire on the port (sch.place.wire, or sch.connect to a pin), delete the port (sch.delete), or mark it as meant with {}; to stop reporting every such port: sch.erc.set_matrix {{\"a\": \"{}\", \"b\": \"Unconnected\", \"level\": \"No Report\"}}", mark("unconnected_object"), matrix_name(x.io, "Port")));
         }
     }
     for item in &v.sheet.items {
@@ -86,7 +87,7 @@ pub(super) fn check(c: &Ctx, v: &View, names: &BTreeMap<&str, usize>, out: &mut 
         for e in &ss.entries {
             let at = entry_point(ss, e);
             if !touched(v, item, at) {
-                push(out, "unconnected_object", c.opts.matrix[port_slot(e.io) + 4][UNCONNECTED], at, vec![item_ref(item)], format!("sheet entry {} of sheet symbol {} on {} at {} is wired to nothing", e.name, ss.name, v.sheet.name, loc(at)), format!("end a wire on the entry (sch.place.wire), remove it from the sheet symbol, or mark it as meant with sch.place.no_erc {{\"sheet\": {}, \"at\": [{}, {}], \"violation\": \"unconnected_object\"}}; to stop reporting every such entry: sch.erc.set_matrix {{\"a\": \"{}\", \"b\": \"Unconnected\", \"level\": \"No Report\"}}", v.si, at.x, at.y, matrix_name(e.io, "Sheet Entry")));
+                push(c, out, "unconnected_object", [port_slot(e.io) + 4, UNCONNECTED], at, vec![item_ref(item)], format!("sheet entry {} of sheet symbol {} on {} at {} is wired to nothing", e.name, ss.name, v.sheet.name, loc(at)), format!("end a wire on the entry (sch.place.wire), remove it from the sheet symbol, or mark it as meant with sch.place.no_erc {{\"sheet\": {}, \"at\": [{}, {}], \"violation\": \"unconnected_object\"}}; to stop reporting every such entry: sch.erc.set_matrix {{\"a\": \"{}\", \"b\": \"Unconnected\", \"level\": \"No Report\"}}", v.si, at.x, at.y, matrix_name(e.io, "Sheet Entry")));
             }
         }
     }
@@ -140,7 +141,7 @@ fn problems(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
             let supply = if other == slot(PinType::Power) { "make it unspecified (a port that carries a supply has no direction), or bring the supply to the sheet with a power port; " } else { "" };
             let fix = format!("{supply}if a type is wrong, change it: a port's with sch.set_property {{\"name\": \"io\"}}, a sheet entry's with sch.sheet_entry.set, a pin's in its library part; if the two are meant to meet, stop reporting the pair with sch.erc.set_matrix {{\"a\": \"{}\", \"b\": \"{}\", \"level\": \"No Report\"}}, or mark this one with sch.place.no_erc {{\"sheet\": {}, \"at\": [{}, {}], \"violation\": \"connection_problem\"}}", SLOT_NAMES[x.slot], SLOT_NAMES[other], v.si, x.at.x, x.at.y);
             let items = std::iter::once(SchRef { sheet: v.si, id: x.item, pin: None }).chain(met.into_iter().map(|m| m.1)).collect();
-            push(out, "connection_problem", c.opts.matrix[x.slot][other], x.at, items, message, fix);
+            push(c, out, "connection_problem", [x.slot, other], x.at, items, message, fix);
         }
     }
 }
