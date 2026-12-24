@@ -94,6 +94,9 @@ cmd!(PCB_DRC_WAIVE, "pcb.drc.waive", "Waive Violation", "Accept one design rule 
         if reason.is_empty() {
             return Err(Error::Refused("a waiver needs a reason: say in `reason` why this violation is acceptable".into()));
         }
+        if a.violation.kind == "pour_blocked" {
+            return Err(Error::Refused("a pour that can never fill cannot be waived: move it up in the pour order (pcb.pour.unblock) or remove it, then run pcb.drc again".into()));
+        }
         if a.violation.kind == "pour_out_of_date" {
             return Err(Error::Refused("a pour that is out of date cannot be waived: repour it (pcb.pour.repour), then run pcb.drc again".into()));
         }

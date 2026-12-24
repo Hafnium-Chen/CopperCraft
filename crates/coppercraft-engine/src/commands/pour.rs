@@ -117,14 +117,26 @@ fn summary(b: &pcb::Board, id: Id) -> Value {
     let mut v = json!({"id": id.0, "name": p.name, "area_mm2": area_mm2(p), "islands": p.fill.len()});
     if p.fill.is_empty() {
         v["warning"] = json!(empty_reason(b, id, p));
+    } else if area_mm2(p) * 1e13 < coppercraft_model::geom::ring_area(&p.outline).abs() && let Some(why) = blocked_reason(b, id, p) {
+        // Only dots over the pads and vias of its own net.
+        v["warning"] = json!(why);
     }
     v
+}
+
+/// Why pour `id` can never fill where it is in the pour order, if it cannot.
+fn blocked_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> Option<String> {
+    let x = coppercraft_pour::blocked(b).into_iter().find(|x| x.id == id)?;
+    Some(format!("pour {} will never pour: {} above it in the pour order covers all of it. Move it up with pcb.pour.unblock, then repour", p.name, super::pour_manage::labels(b, &x.by)))
 }
 
 /// Why pour `id` came out empty: islands all removed for want of copper on its net, or no room at all.
 fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> String {
     if coppercraft_model::geom::on_one_line(&p.outline) {
         return format!("pour {} is empty: its outline encloses no area, so nothing can fill it. Delete it, or give it an outline with pcb.pour.set `points`", p.name);
+    }
+    if let Some(why) = blocked_reason(b, id, p) {
+        return why;
     }
     let net = p.net.and_then(|n| b.nets.get(n.0 as usize)).map(|n| n.name.as_str());
     if let (Some(net), true) = (net, p.remove_islands) {
@@ -159,7 +171,7 @@ fn pour_net(b: &mut pcb::Board, name: Option<String>, islands: bool) -> Result<O
     Err(Error::Refused(format!("no net {name} on the board ({list}): a pour only joins copper already on its net. Pick one of those, place {name} copper first, set remove_islands false to pour it as a plane, or leave out net for a No Net pour")))
 }
 
-fn pour_mut(b: &mut pcb::Board, id: u64) -> Result<&mut pcb::Pour> {
+pub(super) fn pour_mut(b: &mut pcb::Board, id: u64) -> Result<&mut pcb::Pour> {
     match b.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {
         Some(pcb::Kind::Pour(p)) => Ok(p),
         Some(_) => Err(Error::Refused(format!("item {id} is not a pour"))),
@@ -174,7 +186,7 @@ fn outline(points: Vec<P>) -> Result<Vec<coppercraft_model::geom::Point>> {
     Ok(points.into_iter().map(P::pt).collect())
 }
 
-cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". Returns the filled area and the number of separate copper islands.", edits: true,
+cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". It is poured before every other pour and takes the copper where they overlap, except that one drawn round other pours goes just below those; `order` (lower pours first) puts it at that place, before a pour that has it already, which moves down. No other pour is repoured: `stale_pours` lists those to repour with pcb.pour.repour. Returns the filled area and the number of separate copper islands.", edits: true,
     example: json!({"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]], "settings": {"clearance": "0.3mm", "connect": "relief", "spoke_width": "0.3mm", "remove_islands": true}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -185,12 +197,17 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
         let layer = layer(b, &a.layer)?;
         let settings = apply(b, &pcb::PourSettings::default(), &a.settings)?;
         let net = pour_net(b, a.net, a.settings.remove_islands.unwrap_or(true))?;
-        let order = a.order.unwrap_or_else(|| b.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pour(p) => Some(p.order + 1), _ => None }).max().unwrap_or(0));
         let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count();
         let name = a.name.unwrap_or_else(|| format!("Polygon {}", count + 1));
-        let pour = pcb::Pour { name, layer, outline: outline(a.points)?, net, order, remove_islands: a.settings.remove_islands.unwrap_or(true), settings, fill: Default::default(), poured: 0 };
+        let pour = pcb::Pour { name, layer, outline: outline(a.points)?, net, order: a.order.unwrap_or(0), remove_islands: a.settings.remove_islands.unwrap_or(true), settings, fill: Default::default(), poured: 0 };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) }.into());
-        fill(b, id)
+        match a.order {
+            Some(n) => coppercraft_pour::place_at(b, id, n),
+            None => coppercraft_pour::place(b, id),
+        }
+        let mut said = fill(b, id)?;
+        said["stale_pours"] = json!(coppercraft_pour::stale(b).iter().map(|i| i.0).collect::<Vec<_>>());
+        Ok(said)
     });
 
 cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `id`, of the pours in `ids` (in pour order), or of every pour on the board (in pour order) when both are left out. Run it after moving or routing copper near a pour; pcb.drc lists stale pours.", edits: true,
@@ -225,14 +242,14 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
         Ok(json!({"pours": pours}))
     });
 
-cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or several with `ids` (all but `points`): its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour.", edits: true,
+cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or several with `ids` (all but `points`): its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour. A new `order` never refills anything: `stale_pours` lists the pours it put out of date, for pcb.pour.repour.", edits: true,
     example: json!({"board": 0, "id": 50, "net": "GND", "remove_islands": false}),
     run: |s, v| {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: Option<u64>, #[serde(default)] ids: Vec<u64>, name: Option<String>, net: Option<String>, layer: Option<LayerArg>, points: Option<Vec<P>>, order: Option<u32>, remove_islands: Option<bool>, #[serde(default)] settings: SettingsArg }
         let a: A = params("pcb.pour.set", v)?;
-        let refill = s.refill_pours;
+        let refill = s.refill_pours && a.order.is_none();
         let b = board_mut(s, a.board)?;
         let ids = match (a.id, a.ids) {
             (Some(id), ids) if ids.is_empty() => vec![id],
@@ -241,6 +258,12 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
         };
         let layer = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
         let outline = a.points.map(outline).transpose()?;
+        for id in &ids {
+            pour_mut(b, *id)?;
+        }
+        if let Some(n) = a.order {
+            coppercraft_pour::set_orders(b, &ids.iter().map(|i| (Id(*i), n)).collect::<Vec<_>>());
+        }
         for id in &ids {
             let islands = a.remove_islands.or(a.settings.remove_islands).unwrap_or(pour_mut(b, *id)?.remove_islands);
             let net = match &a.net { Some(n) => Some(pour_net(b, Some(n.clone()), islands)?), None => None };
@@ -258,7 +281,7 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
             if let Some(o) = &outline {
                 p.outline.clone_from(o);
             }
-            (p.layer, p.order) = (layer.unwrap_or(p.layer), a.order.unwrap_or(p.order));
+            p.layer = layer.unwrap_or(p.layer);
             (p.remove_islands, p.settings) = (islands, settings);
         }
         let out_of_date = if refill { ids.iter().map(|i| Id(*i)).collect() } else { coppercraft_pour::stale(b) };
@@ -446,9 +469,10 @@ mod tests {
         s.project.boards[0] = serde_json::from_str(&text).unwrap();
         assert_eq!(drc(&mut s), Vec::<u64>::new(), "the hash did not survive a save and load");
 
-        // R3 is a top side 0603: the top pour goes stale, the bottom one does not.
+        // R3 is a top side 0603: the top pour goes stale, the bottom one does not (it was drawn
+        // last, so it is first in the order).
         s.run("pcb.component.place", json!({"board": 0, "designator": "R3", "at": ["30mm", "21.5mm"]})).unwrap();
-        assert_eq!(drc(&mut s), vec![pours[0].0]);
+        assert_eq!(drc(&mut s), vec![pours[1].0]);
         s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
         assert_eq!(drc(&mut s), Vec::<u64>::new());
     }
@@ -607,7 +631,7 @@ mod tests {
         let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["10mm", "10mm"]})).unwrap();
-        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         s.project.boards[0].stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Plane(1), StackKind::Plane), sl(Layer::Copper(3), StackKind::Signal)] };
         for (net, at) in [("GND", ["2mm", "5mm"]), ("VCC", ["6.5mm", "5mm"]), ("VCC", ["8.5mm", "5mm"])] {
             s.run("pcb.place.via", json!({"board": 0, "net": net, "at": at, "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();

@@ -8,7 +8,9 @@
 mod book;
 mod flat;
 mod geo;
+mod order;
 mod plane;
+pub use order::{Blocked, arrange, blocked, place, place_at, set_orders, smallest_first, unblock};
 pub use plane::plane_relief;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
@@ -389,11 +391,15 @@ pub fn stale(board: &Board) -> Vec<Id> {
         return vec![];
     }
     let s = Settings::from_board(board);
-    let cu = flat::flatten(board, s.tolerance.max(100));
+    stale_among(board, &s, &flat::flatten(board, s.tolerance.max(100)))
+}
+
+/// [`stale`], with the board's copper `cu` flattened already.
+fn stale_among(board: &Board, s: &Settings, cu: &[Cu]) -> Vec<Id> {
     let book = Book::of(board);
     board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
         Kind::Pour(p) if p.fill.is_empty() && on_one_line(&p.outline) => None,
-        Kind::Pour(p) if stamp(&book, i, &p.fill, &s, &cu).is_some_and(|h| h != p.poured) => Some(it.id),
+        Kind::Pour(p) if stamp(&book, i, &p.fill, s, cu).is_some_and(|h| h != p.poured) => Some(it.id),
         _ => None,
     }).collect()
 }
@@ -512,6 +518,12 @@ impl Near {
 /// plane its rules and the outlines and nets of the pours that split it. `cu` is
 /// the flattened board. None for a pour not on a copper layer. Never 0.
 fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
+    let Kind::Pour(p) = &book.board.items[idx].kind else { return None };
+    stamp_as(book, idx, p.order, fill, s, cu)
+}
+
+/// [`stamp`] as if the pour's order number were `order`, with the same pours above it.
+fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let (board, layers) = (book.board, &book.copper);
     let item = &board.items[idx];
@@ -524,7 +536,7 @@ fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> 
     };
     let tol = s.tolerance.max(100);
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    format!("{:?}|{:?}|{}|{:?}|{}|{:?}", p.layer, p.net.or(item.net), p.order, p.outline, p.remove_islands, s).hash(&mut h);
+    format!("{:?}|{:?}|{}|{:?}|{}|{:?}", p.layer, p.net.or(item.net), order, p.outline, p.remove_islands, s).hash(&mut h);
     for f in fill {
         f.outline.hash(&mut h);
         f.holes.hash(&mut h);

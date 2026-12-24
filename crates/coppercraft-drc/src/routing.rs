@@ -3,11 +3,26 @@
 //! routing on a layer the net may not use (RoutingLayers); and, outside DRC, acute corners.
 
 use super::*;
+use coppercraft_rules::values::{LayerWidths, Width};
 
 /// Altium names layers in RoutingLayers keys without the case and spacing it shows
 /// ("TOP LAYER", "TOPLAYER", "Mid-Layer 1"): compare letters and digits only.
 pub(crate) fn layer_key(s: &str) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect()
+}
+
+/// The value `list` (by layer, as the rule writes it) has for the layer rules call `layer`
+/// ([`coppercraft_model::copper::rule_layers`]).
+pub(crate) fn on_layer<'l, T>(list: &'l [(String, T)], layer: Option<&String>) -> Option<&'l T> {
+    let layer = layer?;
+    list.iter().find(|(l, _)| layer_key(l) == *layer).map(|(_, v)| v)
+}
+
+/// A Width rule's limits on the layer rules call `layer`: its own there, each one it leaves out
+/// from the whole rule, which is how Altium writes one that is the same.
+pub(crate) fn width_there(w: &Width, layer: Option<&String>) -> LayerWidths {
+    let own = on_layer(&w.layers, layer).cloned().unwrap_or_default();
+    LayerWidths { min: own.min.or(w.limits.min), preferred: own.preferred.or(w.limits.preferred), max: own.max.or(w.limits.max) }
 }
 
 impl Ctx<'_> {
@@ -107,11 +122,10 @@ impl Ctx<'_> {
             }
             let Some(rule) = applicable(self.rules, &RuleKind::RoutingLayers, info, None) else { continue };
             let RuleValues::RoutingLayers(rl) = rule.values() else { continue };
-            let name = self.layer_label(o.layer);
-            let key = layer_key(&name);
-            if !rl.layers.iter().any(|(l, on)| !on && layer_key(l) == key) {
+            if on_layer(&rl.layers, self.rule_layers[o.layer].as_ref()) != Some(&false) {
                 continue;
             }
+            let name = self.layer_label(o.layer);
             let message = format!("{}: {} is routed on {name}, which this rule does not allow; move it to an allowed layer or allow {name} in the rule", label(rule, ""), o.key);
             let at = o.geo.segs.first().map_or(o.geo.core.min, |s| s.0);
             found.push(Violation { kind: Kind::RoutingLayer, message, at, items: vec![o.key.clone()] });

@@ -9,8 +9,21 @@ const LEVELS: &str = "Electrical Rules Check";
 const MATRIX: &str = "ERC Connection Matrix";
 const ROWS: u16 = 17;
 
+/// What every Altium project file has after the matrix.
+const ANNOTATE: &str = "\r\n[Annotate]\r\nSortOrder=3\r\nSortLocation=0\r\nReplaceSubparts=0\r\nMatchParameter1=Comment\r\nMatchStrictly1=1\r\nMatchParameter2=Library Reference\r\nMatchStrictly2=1\r\nPhysicalNamingFormat=$Component_$RoomName\r\nGlobalIndexSortOrder=3\r\nGlobalIndexSortLocation=0\r\n";
+
 /// `TypeN=` holds the level's place in this list.
 const NUMBERS: [Level; 4] = [Level::NoReport, Level::Warning, Level::Error, Level::Fatal];
+
+/// The level of `Type1=` to `Type127=` in a project file nobody has changed; `-` where Altium
+/// writes no line.
+const STOCK: &str = "11212201112001111110000120211112011212220210000002001112110000002322122221211112333332221133222220120221222211211222333--211111";
+
+/// The kinds Altium checks and CopperCraft does not, as (N, the level Altium starts with). Theirs
+/// are kept as `ErcLevel.TypeN`, so an Altium project gets them back.
+fn others() -> impl Iterator<Item = (u16, Level)> {
+    (1..).zip(STOCK.chars()).filter_map(|(n, c)| Some((n, level(&c.to_string())?))).filter(|(n, _)| !KINDS.iter().any(|k| k.altium == *n))
+}
 
 fn number(l: Level) -> String {
     NUMBERS.iter().position(|x| *x == l).unwrap_or_default().to_string()
@@ -32,6 +45,14 @@ pub fn read<'a>(p: &mut Project, get: impl Fn(&str, &str) -> Option<&'a str>) {
     let rows: Vec<String> = (1..=ROWS).filter_map(|n| get(MATRIX, &format!("L{n}"))).map(str::to_string).collect();
     let mut o = ErcOptions::from_params(&p.params);
     o.read_altium(|n| level(get(LEVELS, &format!("Type{n}"))?), &rows);
+    for (n, stock) in others() {
+        let id = format!("Type{n}");
+        match get(LEVELS, &id).and_then(level) {
+            Some(l) if l != stock => o.levels.insert(id, l),
+            Some(_) => o.levels.remove(&id),
+            None => None,
+        };
+    }
     o.store(&mut p.params);
 }
 
@@ -42,23 +63,26 @@ pub fn fits(p: &Param) -> bool {
     if name == MATRIX_PARAM.to_ascii_lowercase() {
         return p.value.split('|').count() == usize::from(ROWS);
     }
-    is_option(&name) && KINDS.iter().any(|k| k.altium > 0 && name.strip_suffix(k.id).is_some_and(|r| r.ends_with('.')))
+    is_option(&name) && name.split_once('.').is_some_and(|(_, id)| KINDS.iter().any(|k| k.altium > 0 && k.id == id) || numbered(id, "Type").is_some_and(|n| others().any(|o| o.0 == n)))
 }
 
-/// Both sections for a new project file, with every level Altium has a place for.
+/// Both sections for a new project file, with every line Altium writes. A kind whose number is in
+/// no Altium file seen so far gets a line only when its level is set. The section Altium has after
+/// them ends the text: a file that ended with the matrix did not open (#958).
 pub fn sections(params: &[Param]) -> String {
     let o = ErcOptions::from_params(params);
-    let mut kinds: Vec<_> = KINDS.iter().filter(|k| k.altium > 0).collect();
-    kinds.sort_by_key(|k| k.altium);
+    let mut levels: BTreeMap<u16, Level> = others().map(|(n, stock)| (n, o.levels.get(&format!("Type{n}")).copied().unwrap_or(stock))).collect();
+    let seen = KINDS.iter().filter(|k| k.altium > 0 && (usize::from(k.altium) <= STOCK.len() || o.levels.contains_key(k.id)));
+    levels.extend(seen.map(|k| (k.altium, o.level_of(k.id).unwrap_or(Level::Error))));
     let mut out = format!("\r\n[{LEVELS}]\r\n");
-    for k in kinds {
-        out.push_str(&format!("Type{}={}\r\n", k.altium, number(o.level_of(k.id).unwrap_or(Level::Error))));
+    for (n, l) in levels {
+        out.push_str(&format!("Type{n}={}\r\n", number(l)));
     }
     out.push_str(&format!("\r\n[{MATRIX}]\r\n"));
     for (n, row) in o.altium_rows().iter().enumerate() {
         out.push_str(&format!("L{}={row}\r\n", n + 1));
     }
-    out
+    out + ANNOTATE
 }
 
 /// The project file `bytes` with the levels and matrix set in `params` written into their lines.
@@ -174,7 +198,7 @@ mod tests {
         let o = opened(&file("\r\n", "Type9=3\nType14=0\nType31=2\nType34=3\nType12=0\nType57=1\nType58=7\n", "WNNNNNNNNNNWNNNWF"));
         let set: Vec<(&str, Level)> = o.levels.iter().map(|(k, l)| (k.as_str(), *l)).collect();
         // Floating net labels are at our default already, and nobody knows a level 7.
-        assert_eq!(set, [("connection_problem", Level::NoReport), ("duplicate_nets", Level::Fatal), ("net_short", Level::NoReport), ("unannotated", Level::Error)]);
+        assert_eq!(set, [("Type9", Level::Fatal), ("connection_problem", Level::NoReport), ("duplicate_nets", Level::Fatal), ("net_short", Level::NoReport), ("unannotated", Level::Error)]);
         assert_eq!((o.matrix[0][0], o.matrix[0][16], o.matrix[1][2]), (Level::Warning, Level::Fatal, Level::Warning));
         // A file with neither section gets the defaults. Altium's own levels store nothing, and its
         // matrix is kept: it says nothing of an open supply pin, where ours warns.
@@ -222,6 +246,22 @@ mod tests {
         // A project imported before levels were read has none: the file's stay, and are named.
         let was = file("\n", "Type14=0\nType59=3\n", "WNNNNNNNNNNWNNNWF");
         assert_eq!(patch(&was, &[]), (was.clone(), vec!["Nets with multiple names", "Nets with only one pin", "the connection matrix"]));
+    }
+
+    #[test]
+    fn a_new_file_has_every_line_altium_writes() {
+        // A changed level of a check that is only Altium's, and one at its start level.
+        let was: String = (1..).zip(STOCK.chars()).filter(|(_, c)| *c != '-').map(|(n, c)| format!("Type{n}={}\n", if n == 9 { '3' } else { c })).collect();
+        let mut p = Project::new("x");
+        Prj::parse(&String::from_utf8_lossy(&file("\n", &was, "WNNNNNNNNNNWNNNWF"))).apply(&mut p);
+        assert!(p.params.iter().any(|x| x.name == "ErcLevel.Type9") && !p.params.iter().any(|x| x.name == "ErcLevel.Type4"));
+        assert!(p.params.iter().all(fits));
+        let now = sections(&p.params);
+        let of = |t: &str, start: &str| t.lines().map(str::trim).filter(|l| l.starts_with(start) && l.contains('=')).map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(of(&now, "Type"), of(&was, "Type"));
+        assert_eq!(of(&now, "L")[0], "L1=WNNNNNNNNNNWNNNWF");
+        let heads: Vec<&str> = now.lines().filter(|l| l.starts_with('[')).collect();
+        assert_eq!(heads, ["[Electrical Rules Check]", "[ERC Connection Matrix]", "[Annotate]"]);
     }
 
     #[test]

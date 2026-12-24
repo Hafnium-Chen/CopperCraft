@@ -89,8 +89,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         report.warnings.push(format!("{prj}: the variants ({}) are not written: set them up in Altium under Project > Variants", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
     // The scope has its own line above and the check levels sections of their own; only what those
-    // cannot hold is a parameter.
-    text.push_str(&crate::erc_levels::sections(&project.params));
+    // cannot hold is a parameter. Altium has the parameters first.
     let params: Vec<_> = project.params.iter().filter(|p| !crate::erc_levels::fits(p) && !p.name.eq_ignore_ascii_case(coppercraft_connect::SCOPE_PARAM)).collect();
     if !params.is_empty() {
         text.push_str("\r\n");
@@ -98,6 +97,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
             text.push_str(&format!("[Parameter{}]\r\nName={}\r\nValue={}\r\n", k + 1, p.name, p.value));
         }
     }
+    text.push_str(&crate::erc_levels::sections(&project.params));
     // Altium marks a project file with letters outside ASCII as UTF-8.
     if !text.is_ascii() {
         text.insert(0, '\u{feff}');
@@ -1092,7 +1092,7 @@ mod tests {
     #[test]
     fn an_imported_internal_plane_is_written_as_a_signal_layer() {
         use coppercraft_model::pcb::{LayerStack, RegionKind, StackLayer};
-        let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let region = coppercraft_model::pcb::Item { id: Default::default(), origin: None, net: None, kind: PcbKind::Region { layer: Layer::Plane(0), polygon: Default::default(), kind: RegionKind::Copper } };
         let stack = LayerStack { layers: vec![layer(Layer::Copper(0), StackKind::Signal), layer(Layer::Plane(0), StackKind::Plane), layer(Layer::Copper(2), StackKind::Signal)] };
         let mut b = Board { stack, items: vec![region.into()], ..Default::default() };
