@@ -116,13 +116,16 @@ pub fn analyse(project: &Project, hier: bool) -> Harnesses {
     analyse_scoped(project, hier, global_ports)
 }
 
+/// A port or entry on a harness, the sheet below the entry, and its node.
+type Held = ((usize, usize, usize), Option<usize>, usize);
+
 pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports: bool) -> Harnesses {
     let mut u = U(vec![]);
     let mut keys: HashMap<String, usize> = HashMap::new();
     let mut key = |u: &mut U, k: String| *keys.entry(k).or_insert_with(|| u.add());
     let label_key = |si: usize, t: &str| if local_labels { format!("L/{si}/{}", fold(t)) } else { format!("L/{}", fold(t)) };
     let mut conns: Vec<(usize, usize, usize)> = vec![]; // (sheet, item, node)
-    let mut held: Vec<((usize, usize, usize), Option<usize>, usize)> = vec![]; // (a port or entry on a harness, the sheet below the entry, node)
+    let mut held: Vec<Held> = vec![];
     let mut called: Vec<HashMap<String, Vec<usize>>> = vec![]; // the harnesses of each name on each sheet
     let mut dotted: Vec<(usize, usize, &str)> = vec![]; // net labels that may name a signal of one
     let mut out = Harnesses::default();
