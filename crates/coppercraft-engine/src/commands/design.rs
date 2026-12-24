@@ -331,7 +331,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
 
 /// Update PCB: every change that `gate` lets through.
 fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::eco::Gate) -> Result<Value> {
-    let unannotated: Vec<String> = s.project.sch_components().filter(|(_, c)| c.designator.ends_with('?')).map(|(_, c)| c.designator.clone()).collect();
+    let unannotated: Vec<String> = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(&s.project)).sch_components().filter(|(_, c)| c.designator.ends_with('?')).map(|(_, c)| c.designator.clone()).collect();
     if !unannotated.is_empty() {
         return Err(Error::Refused(format!("annotate first: {} not numbered", unannotated.join(", "))));
     }

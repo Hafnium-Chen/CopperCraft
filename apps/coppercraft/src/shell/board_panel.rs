@@ -147,7 +147,7 @@ impl Shell {
         let mut s = was;
         for (on, label, tip) in [
             (&mut s.grids, "Snap to grid", "Points land on the snap grid (Snap To Grids)"),
-            (&mut s.axes, "Snap to axes", "Line up with a nearby pad, via or track end in x or y (Snap To Axes)"),
+            (&mut s.axes, "Snap to axes", "Line up with the centres, edges and equal gaps of nearby objects, shown by thin lines (Snap To Axes). Hold Ctrl to place freely"),
             (&mut s.objects, "Snap to objects", "Jump onto the centres, ends, corners and edges of objects (Snap To Objects)"),
         ] {
             if let Some(now) = rows::toggle(ui, label, tip, *on) {

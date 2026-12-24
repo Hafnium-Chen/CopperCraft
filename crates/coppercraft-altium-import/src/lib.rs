@@ -19,6 +19,7 @@ mod pictures;
 pub mod writeback;
 mod prj;
 mod sch;
+mod top;
 
 pub use pcb::board;
 pub use sch::sheet;
@@ -158,10 +159,12 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         let more = if special.len() > 10 { format!(" and {} more", special.len() - 10) } else { String::new() };
         out.warnings.push(format!("{}{more}: Altium gives these parts a special type whose number CopperCraft does not know. They were imported as Standard, so they will be in the BOM; check them in Altium and set each one's Type in Properties", special[..special.len().min(10)].join(", ")));
     }
-    let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&out.project.sheets, b)).collect();
-    // Each board part says which schematic part it is, as Update PCB would have it.
+    out.warnings.extend(top::choose(&mut out.project, path, &symbols));
     let sheets = out.project.clone();
     let design = coppercraft_connect::channels::parts(&sheets);
+    let part_of_it = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(&sheets));
+    let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&part_of_it.sheets, b)).collect();
+    // Each board part says which schematic part it is, as Update PCB would have it.
     out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b));
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
@@ -277,7 +280,7 @@ mod channel_params_tests {
     use coppercraft_model::sch::{Component, Item};
     use coppercraft_model::param;
 
-    fn sheet_part(designator: &str, unique_id: &str, mpn: &str) -> Item {
+    pub(crate) fn sheet_part(designator: &str, unique_id: &str, mpn: &str) -> Item {
         let params = vec![Param { name: "MPN".into(), value: mpn.into() }, Param { name: "_Comment".into(), value: "x".into() }];
         let kind = Kind::Component(Component { designator: designator.into(), part: 1, part_count: 1, placement: Default::default(), symbol: Default::default(), lib_ref: "Res".into(), description: String::new(), params, footprints: vec![], unique_id: unique_id.into(), shown: None, attrs: Default::default() });
         Item { id: Id(0), origin: None, kind, style: Default::default() }
@@ -291,7 +294,7 @@ mod channel_params_tests {
         i
     }
 
-    fn board_part(designator: &str, unique_id: &str) -> Placed {
+    pub(crate) fn board_part(designator: &str, unique_id: &str) -> Placed {
         Placed { part: Default::default(), id: Id(0), origin: None, designator: designator.into(), placement: Default::default(), footprint: Footprint { name: String::new(), description: String::new(), items: vec![], bodies: vec![] }, params: vec![], unique_id: unique_id.into(), locked: false }
     }
 
@@ -387,3 +390,4 @@ mod channel_params_tests {
         assert_eq!(unsure, ["U2 (Tol)"]);
     }
 }
+
