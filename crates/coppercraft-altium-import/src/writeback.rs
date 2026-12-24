@@ -19,7 +19,7 @@
 //! Sheets and boards that the project did not have become new files, listed in the .PrjPcb (see
 //! `new::added`).
 //! In the .PrjPcb: the net identifier scope, the levels of the electrical checks and the connection
-//! matrix (see `erc_levels`).
+//! matrix (see `erc_levels`), and the variants (see `variants`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
 //!
 //! A project that did not come from Altium is written from scratch by [`export_new`].
@@ -122,7 +122,8 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let src_dir = folder_of(source).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = vec![];
-    let mut changed_variants = None;
+    // The variants as the .PrjPcb has them.
+    let mut file_variants = None;
     // The .PrjPcb with the net identifier scope and the check levels written into it.
     let mut project_file = None;
     let mut outside = Vec::new();
@@ -149,18 +150,8 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
                 changed_params.push(format!("{}: the .PrjPcb has its own setting for {}, and this project uses the default, so the file keeps what it had: to change it there, set the level you want with sch.erc.set_level or sch.erc.set_matrix and export again", file_name(source), left.join(", ")));
             }
             project_file = Some(patched);
-            // Which variant is active is ours alone.
-            // By what they apply to now: the file names parts, the project says which.
-            let mut read = project.clone();
-            read.variants = std::mem::take(&mut was.variants);
-            coppercraft_connect::variants::resolve(&mut read, &prj.unique_ids());
-            let built = |p: &Project| {
-                let index = coppercraft_connect::variants::Index::new(&coppercraft_connect::channels::parts(p));
-                p.variants.iter().map(|v| coppercraft_model::Variant { active: false, ..index.view(p, v, None) }).collect::<Vec<_>>()
-            };
-            if built(&read) != built(project) {
-                changed_variants = Some(format!("{}: changed variants (parts not fitted, alternate parts and variant parameters) are not written back to the .PrjPcb yet: change them in Altium under Project > Variants", file_name(source)));
-            }
+            // The file names parts; the project says which they are now.
+            file_variants = Some((std::mem::take(&mut was.variants), prj.unique_ids()));
             for d in prj.documents() {
                 let slashed = d.replace('\\', "/");
                 if slashed.starts_with('/') || slashed.as_bytes().get(1) == Some(&b':') || slashed.split('/').any(|c| c == "..") {
@@ -231,7 +222,6 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     }
     let mut report = Report::default();
     report.warnings.extend(changed_params);
-    report.warnings.extend(changed_variants);
     report.warnings.append(&mut outside);
     report.warnings.extend(documents_left_out(project, source, &rel));
     let mut files = vec![];
@@ -239,8 +229,8 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let has: Vec<String> = if whole { rel.iter().map(|r| file_name(r)).collect() } else { project.sheets.iter().map(|s| s.file.clone()).chain(project.boards.iter().map(|b| b.file.clone())).collect() };
     let mut added = new::added::Added::new(project, &has);
     // The sheets as the import read them, for the part parameters it gave each board.
-    let mut sheets = vec![];
-    if rel.iter().any(|r| ext(r) == "pcbdoc") {
+    let mut sheets: Vec<coppercraft_model::Shared<coppercraft_model::sch::Sheet>> = vec![];
+    if !project.variants.is_empty() || rel.iter().any(|r| ext(r) == "pcbdoc") {
         let mut scratch = imported.clone();
         for r in rel.iter().filter(|r| ext(r) == "schdoc") {
             let from = src_dir.join(r);
@@ -290,6 +280,17 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     }
     new.extend(added.boards(&mut report)?);
     if let Some((_, prj)) = files.first_mut().filter(|_| whole) {
+        if let Some((variants, ids)) = file_variants {
+            let mut read = crate::variants::original(project, &sheets);
+            read.variants = variants;
+            coppercraft_connect::variants::resolve(&mut read, &ids);
+            let path = |key: &str, own: &str| if own.starts_with('\\') { Some(own.to_string()) } else { added.path(key) };
+            let was = crate::variants::build(&read, &read.variants, path);
+            let now = crate::variants::build(project, &project.variants, path);
+            let (with, left) = crate::variants::patch(prj, &was, &now);
+            *prj = with;
+            report.warnings.extend(crate::variants::warnings(&file_name(source), &was, &now, &left));
+        }
         *prj = crate::prj::with_documents(prj, &new.iter().map(|f| f.0.clone()).collect::<Vec<_>>());
     }
     files.extend(new);

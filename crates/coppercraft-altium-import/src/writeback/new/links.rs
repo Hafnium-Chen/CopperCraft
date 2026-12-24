@@ -77,7 +77,7 @@ impl Links {
     }
 
     /// The id path and library reference of the part with key `key` (`12/40:3/17`).
-    fn path(&self, key: &str) -> Option<(String, &str)> {
+    pub fn path(&self, key: &str) -> Option<(String, &str)> {
         let step = |s: &str| self.items.get(&Id(s.split(':').next()?.parse().ok()?));
         let steps = key.split('/').map(step).collect::<Option<Vec<_>>>()?;
         Some((steps.iter().map(|(id, _)| format!("\\{id}")).collect(), &steps.last()?.1))

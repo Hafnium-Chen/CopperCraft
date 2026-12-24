@@ -76,7 +76,11 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         text.push_str(&crate::prj::document(k + 1, f));
     }
     if !project.variants.is_empty() {
-        report.warnings.push(format!("{prj}: the variants ({}) are not written: set them up in Altium under Project > Variants", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")));
+        let path = |key: &str, own: &str| links.path(key).map(|p| p.0).or_else(|| own.starts_with('\\').then(|| own.to_string()));
+        let variants = crate::variants::build(project, &project.variants, path);
+        let (with, left) = crate::variants::patch(text.as_bytes(), &[], &variants);
+        text = String::from_utf8_lossy(&with).trim_start_matches('\u{feff}').to_string();
+        report.warnings.extend(crate::variants::warnings(&prj, &[], &variants, &left));
     }
     // The scope has its own line above and the check levels sections of their own; only what those
     // cannot hold is a parameter. Altium has the parameters first.

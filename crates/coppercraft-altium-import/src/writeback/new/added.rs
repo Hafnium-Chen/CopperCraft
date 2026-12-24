@@ -113,6 +113,11 @@ impl<'a> Added<'a> {
         Ok(out)
     }
 
+    /// The id path of the schematic part with key `key`, once its sheet is written.
+    pub fn path(&self, key: &str) -> Option<String> {
+        self.links.path(key).map(|p| p.0)
+    }
+
     /// The new boards.
     pub fn boards(&self, report: &mut Report) -> Result<Vec<(String, Vec<u8>)>, Error> {
         self.boards.iter().map(|(&k, file)| Ok((file.clone(), board(self.project, &self.project.boards[k], file, &self.links, report)?))).collect()
