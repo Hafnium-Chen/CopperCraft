@@ -137,6 +137,23 @@ fn documents_of_one_name_in_two_folders_keep_to_their_own_edits() {
     assert!(e.contains("more than one document called Top.SchDoc") && !dir.join("old").exists(), "{e}");
 }
 
+/// One beside the project file has no folder to be told apart by, so it is the one with the bare
+/// name, wherever it is in the list.
+#[test]
+fn a_document_beside_the_project_keeps_the_bare_name() {
+    let dir = folder("beside");
+    let (_, src) = original(&dir);
+    std::fs::create_dir_all(dir.join("A")).unwrap();
+    std::fs::copy(src.with_file_name("Top.SchDoc"), dir.join("A/Top.SchDoc")).unwrap();
+    std::fs::write(&src, "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=A\\Top.SchDoc\r\n\r\n[Document2]\r\nDocumentPath=Top.SchDoc\r\n").unwrap();
+    let mut p = import(&src).unwrap().project;
+    assert_eq!(p.sheets.iter().map(|s| s.file.as_str()).collect::<Vec<_>>(), ["A/Top.SchDoc", "Top.SchDoc"]);
+    set(part(&mut p, 0), "Value", "22k");
+    export(&p, &src, &dir.join("out")).unwrap();
+    let mut back = import(&dir.join("out").join(src.file_name().unwrap())).unwrap().project;
+    assert_eq!([0, 1].map(|k| value(part(&mut back, k), "Value")), ["22k", "10k"]);
+}
+
 #[test]
 fn a_refused_export_leaves_the_files_that_were_there() {
     let dir = folder("whole");

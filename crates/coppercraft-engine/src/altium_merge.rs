@@ -9,6 +9,7 @@
 use crate::altium_rest::rest;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
+use coppercraft_altium_import::{board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
 use coppercraft_model::pcb::{self, Board, NetId};
@@ -280,11 +281,15 @@ fn one_net_a_name(b: &mut Board) {
 /// Give the three designs one set of ids, ours, and theirs' records. `base` and `theirs` are
 /// imports made now; the error says why they cannot be compared with `ours`.
 pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result<Sides, String> {
-    let old = sheet_pairs(ours, &base).into_iter().any(|(i, j)| ours.sheets[i].imported != base.sheets[j].imported) || board_pairs(ours, &base).into_iter().any(|(i, j)| ours.boards[i].imported != base.boards[j].imported);
-    if old {
-        return Err("this design was imported by another version of CopperCraft, which read the files differently".into());
+    let sheets: Vec<_> = sheet_pairs(ours, &base).into_iter().map(|(i, j)| (i, ours.sheets[i].imported, base.sheets[j].imported)).collect();
+    let boards: Vec<_> = board_pairs(ours, &base).into_iter().map(|(i, j)| (i, ours.boards[i].imported, base.boards[j].imported)).collect();
+    let otherwise = sheets.iter().find_map(|s| sheet_read_otherwise(s.1, &base)).or_else(|| boards.iter().find_map(|b| board_read_otherwise(b.1, &base)));
+    if let Some(why) = otherwise {
+        return Err(why);
     }
     let mut ours = ours.clone();
+    sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
+    boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
     for p in [&mut base, &mut ours, &mut theirs] {
         coppercraft_connect::variants::load(p);
         p.boards.iter_mut().for_each(|b| one_net_a_name(b));

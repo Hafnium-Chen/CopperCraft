@@ -6,6 +6,11 @@ use crate::pcb::{Board, Component, Expansion, Item, Kind, Layer, Rule, RuleKind,
 use crate::geom::Coord;
 use crate::rules::{ObjectInfo, ObjectKind, of_kind};
 
+/// How far a solder mask opening grows past its copper where neither the pad or via nor a rule says.
+pub const MASK_GROWTH: Coord = 50_000;
+/// The same for a paste opening.
+pub const PASTE_GROWTH: Coord = 0;
+
 /// A board's enabled SolderMaskExpansion and PasteMaskExpansion rules, best priority first.
 pub struct Expansions<'a> {
     board: &'a Board,

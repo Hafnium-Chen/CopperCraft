@@ -5,6 +5,7 @@
 use super::board::{LayerArg, default_stroke, layer, text_width};
 use super::Len;
 use crate::{Error, Session};
+use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
 use coppercraft_model::frame::{Fields, text_values};
 use coppercraft_model::geom::{Coord, Rect, mm, pt, to_mm};
 use coppercraft_model::panel::{self, Along};
@@ -172,12 +173,12 @@ fn too_long(what: &str, words: &str, len: Coord, free: Coord, height: Coord, tal
 /// Along the strip, what is taken in the band `y0..y1`: by holes, fiducials, other parts and text
 /// (`true`), and by V-score lines and their labels (`false`), which text only avoids if it can.
 fn taken(b: &Board, f: &Fields, y0: Coord, y1: Coord, side: Layer) -> Vec<(Coord, Coord, bool)> {
-    let mut out = vec![];
+    let (mut out, rules) = (vec![], Expansions::of(b));
     for i in b.items.iter().filter(|i| panel::strip_text(i).is_none()) {
         let (r, hard) = match &i.kind {
             Kind::Pad(p) => {
                 let open = pt(p.size.x.max(p.hole.as_ref().map_or(0, |h| h.diameter)), p.size.y);
-                let half = open.x.max(open.y) / 2 + p.expansion.mask.unwrap_or(0).max(0);
+                let half = open.x.max(open.y) / 2 + rules.of_item(i, None).mask.unwrap_or(MASK_GROWTH).max(0);
                 (Rect::new(p.at, p.at).inflate(half), true)
             }
             Kind::Track { layer: Layer::VSCORE, a, b, width } => (Rect::new(*a, *b).inflate(width / 2), false),
@@ -355,7 +356,7 @@ mod tests {
                         assert!(e.min.x > 0 && e.max.x < 124_000_000, "{layer} {align} {e:?}");
                         for i in flat.items.iter() {
                             if let Kind::Pad(p) = &i.kind && !p.name.is_empty() {
-                                let half = p.size.x / 2 + p.expansion.mask.unwrap_or(0).max(0);
+                                let half = p.size.x / 2 + p.expansion.mask.unwrap_or(super::MASK_GROWTH);
                                 assert!(p.at.x + half <= e.min.x || p.at.x - half >= e.max.x || p.at.y + half <= e.min.y || p.at.y - half >= e.max.y, "{layer} {align}: {} over {:?}", t.text, p.name);
                             }
                         }

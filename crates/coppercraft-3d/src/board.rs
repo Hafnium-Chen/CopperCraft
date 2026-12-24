@@ -6,6 +6,7 @@ mod planar;
 
 use cad_mesh::Mesh;
 use coppercraft_geom::{Coord, Point, pt};
+use coppercraft_model::expansion::{self, MASK_GROWTH};
 use coppercraft_model::pcb::{self, Kind, Layer, RegionKind};
 use solidcraft_viewport::Rgb;
 
@@ -186,7 +187,7 @@ impl Flat {
     fn flatten(b: &pcb::Board, display: bool) -> (Flat, [Option<Shapes>; 2]) {
         let copper = b.stack.copper_count().max(2);
         let last = (copper - 1) as u8;
-        let prims = coppercraft_render::primitives(&coppercraft_model::expansion::applied(b));
+        let prims = coppercraft_render::primitives(&expansion::applied(b));
         let mut holes = vec![];
         let mut cu: [Vec<Contour>; 2] = [vec![], vec![]];
         let mut open: [Vec<Contour>; 2] = [vec![], vec![]];
@@ -219,7 +220,7 @@ impl Flat {
                         if p.size.x > 0 && p.size.y > 0 {
                             contours(k, s == 1, 0, &mut cu[s]);
                             if !p.expansion.tented.on(s, false) {
-                                contours(k, s == 1, p.expansion.mask.unwrap_or(0), &mut open[s]);
+                                contours(k, s == 1, p.expansion.mask.unwrap_or(MASK_GROWTH), &mut open[s]);
                             }
                         }
                     }
@@ -235,11 +236,12 @@ impl Flat {
                     if v.from == Layer::MultiLayer || v.to == Layer::MultiLayer || ends == [false; 2] {
                         ends = [true; 2];
                     }
+                    let grow = v.mask.expansion.unwrap_or(MASK_GROWTH);
                     for (s, on) in ends.into_iter().enumerate() {
                         if on {
                             contours(k, false, 0, &mut cu[s]);
-                            if v.mask.open.on(s, false) && v.diameter + 2 * v.mask.expansion.unwrap_or(0) > 0 {
-                                contours(k, false, v.mask.expansion.unwrap_or(0), &mut open[s]);
+                            if v.mask.open.on(s, false) && v.diameter + 2 * grow > 0 {
+                                contours(k, false, grow, &mut open[s]);
                             }
                         }
                     }

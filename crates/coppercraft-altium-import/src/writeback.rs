@@ -106,9 +106,10 @@ pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Er
     Ok(report)
 }
 
-/// Write `files` below `dir`: each beside its place first and then renamed into it, all together,
-/// so a refused or failed export leaves what was there as it was. A file that already holds the
-/// same bytes is not touched.
+/// Write `files` below `dir`: each beside its place first, and once all are written each is renamed
+/// into it. So an export that is refused, or fails while it writes, leaves what was there as it
+/// was. Only when a rename fails are the files renamed before it already the new ones. A file that
+/// already holds the same bytes is not touched.
 fn put_files(files: &[(String, Vec<u8>)], dir: &Path) -> Result<(), Error> {
     let mut staged: Vec<(PathBuf, PathBuf)> = vec![];
     let run = |staged: &mut Vec<(PathBuf, PathBuf)>| {
