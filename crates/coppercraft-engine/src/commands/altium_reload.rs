@@ -1,0 +1,367 @@
+//! What changed in the Altium files behind an imported design, and taking it in.
+
+use crate::altium_merge::{Both, Sides, line_up, rows, together};
+use crate::{Command, Error, Session, params};
+use coppercraft_altium_import::{Imported, import};
+use coppercraft_model::{AltiumLink, Project};
+use serde::Deserialize;
+use serde_json::json;
+use std::path::Path;
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PROJECT_ALTIUM_CHANGES, &PROJECT_RELOAD_ALTIUM]
+}
+
+/// The most rows of one list; the rest are counted.
+const ROWS: usize = 50;
+
+fn listed(mut v: Vec<String>) -> Vec<String> {
+    if v.len() > ROWS {
+        let more = v.len() - ROWS;
+        v.truncate(ROWS);
+        v.push(format!("and {more} more"));
+    }
+    v
+}
+
+/// The design here beside its Altium files as they are now.
+pub struct Look {
+    /// None when what changed here cannot be told: `why` says so.
+    sides: Option<(Sides, Both)>,
+    now: Imported,
+    pub theirs: Vec<String>,
+    /// None as for `sides`.
+    pub here: Option<Vec<String>>,
+    why: Option<String>,
+}
+
+impl Look {
+    fn at(p: &Project, link: &AltiumLink, store: Option<&Path>) -> crate::Result<Look> {
+        let refused = |e: coppercraft_altium_import::Error| Error::Refused(format!("could not read the Altium files at {}: {e}. If Altium is still saving, try again in a moment", link.path.display()));
+        let now = import(&link.path).map_err(refused)?;
+        let base = match store.and_then(|s| link.kept(s)) {
+            Some(file) => import(&file).map(|i| i.project).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")),
+            None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
+        };
+        let sides = base.and_then(|base| line_up(p, base, now.project.clone())).and_then(|s| {
+            let ((there, theirs), (mine, here)) = (rows(&s.base, &s.theirs), rows(&s.base, &s.ours));
+            let both = together(&s, &mine, &there)?;
+            Ok((s, both, theirs, here))
+        });
+        Ok(match sides {
+            Ok((s, both, theirs, here)) => Look { sides: Some((s, both)), now, theirs, here: Some(here), why: None },
+            Err(why) => Look { sides: None, now, theirs: vec![], here: None, why: Some(why) },
+        })
+    }
+
+    fn clashes(&self) -> &[String] {
+        self.sides.as_ref().map_or(&[], |(_, b)| &b.clashes)
+    }
+
+    fn can_keep(&self) -> bool {
+        self.sides.is_some() && self.clashes().is_empty()
+    }
+}
+
+/// The link to the Altium files, and those that are not as they were imported. Refused when there
+/// is nothing to take in: no link, no change, or a file that is gone.
+fn changed(p: &Project) -> crate::Result<(AltiumLink, Vec<String>)> {
+    let Some(link) = p.altium.clone() else {
+        return Err(Error::Refused("this design has no link to Altium files: open them with project.import_altium".into()));
+    };
+    if !link.path.exists() {
+        return Err(Error::Refused(format!("the Altium original {} is not there any more: put it back, or give export.altium its new place as `source`", link.path.display())));
+    }
+    let now = link.differs(&link.path);
+    let main = link.path.file_name().unwrap_or_default().to_string_lossy();
+    // A document the project no longer lists was removed in Altium; one it still lists is lost.
+    if !now.missing.is_empty() && !now.changed.iter().any(|f| *f == main) {
+        return Err(Error::Refused(format!("{} is not in {} any more: put it back, or remove it from the project in Altium and save the project there", now.missing.join(", "), link.path.parent().unwrap_or(&link.path).display())));
+    }
+    if now.is_empty() {
+        return Err(Error::Refused(format!("nothing to load: the Altium files at {} are as they were imported", link.path.display())));
+    }
+    Ok((link, now.changed.into_iter().chain(now.missing).collect()))
+}
+
+/// The Altium files as they are now, in the ids of `p` where that can be worked out: what a
+/// comparison with `p` starts from.
+pub fn altium_now(p: &Project, store: Option<&Path>) -> crate::Result<Project> {
+    let look = Look::at(p, &changed(p)?.0, store)?;
+    Ok(look.sides.map_or(look.now.project, |(s, _)| s.theirs))
+}
+
+/// Copy the Altium files of `s` while they are still what was imported, where the session keeps such copies.
+pub fn keep_originals(s: &Session) -> bool {
+    matches!((&s.project.altium, &s.altium_originals), (Some(link), Some(store)) if link.keep(store))
+}
+
+cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. Changes nothing.", edits: false, effect: Reads,
+    example: json!({}),
+    run: |s, _v| {
+        let Some(link) = &s.project.altium else {
+            return Ok(json!({"state": "none", "next": "project.import_altium opens an Altium project"}));
+        };
+        let path = &link.path;
+        if path.exists() && link.differs(path).is_empty() {
+            return Ok(json!({"state": "same", "path": path}));
+        }
+        let (link, files) = match changed(&s.project) {
+            Ok(c) => c,
+            Err(e) => return Ok(json!({"state": "missing", "path": path, "why": e.to_string()})),
+        };
+        let look = Look::at(&s.project, &link, s.altium_originals.as_deref())?;
+        let next = match &look.here {
+            Some(h) if h.is_empty() => "project.reload_altium {} loads Altium's version; nothing was changed here",
+            _ if look.can_keep() => "project.reload_altium {\"keep\": true} loads Altium's version and keeps the changes here; {\"keep\": false} drops them",
+            _ => "project.reload_altium {\"keep\": false} loads Altium's version and drops the changes here; or leave it, and nothing changes",
+        };
+        Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "why": look.why, "next": next}))
+    });
+
+cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium", "Load the Altium files this design was imported from again, after they were changed in Altium. `keep`: true keeps the changes made here since the import and adds Altium's to them; it is refused, naming each one, when something was changed in both. `keep`: false drops the changes made here. It can be left out when nothing was changed here. project.altium_changes lists all of it first. One undo takes the load back. The Altium files are only read. Run design.check afterwards: two sets of changes that do not touch the same object can still break a rule together.", edits: true, effect: Edits,
+    example: json!({"keep": true}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] keep: Option<bool> }
+        let a: A = params("project.reload_altium", v)?;
+        let (link, files) = changed(&s.project)?;
+        let look = Look::at(&s.project, &link, s.altium_originals.as_deref())?;
+        let untouched = look.here.as_ref().is_some_and(Vec::is_empty);
+        match a.keep {
+            None if !untouched => {
+                let what = look.here.as_ref().map_or_else(|| format!("{}, so what was changed here cannot be told", look.why.clone().unwrap_or_default()), |h| format!("changed here since the import: {}", listed(h.clone()).join("; ")));
+                let keep = if look.can_keep() { "pass \"keep\": true to keep those changes, or " } else { "pass " };
+                return Err(Error::Refused(format!("nothing was loaded: {what}. {keep}\"keep\": false to drop everything changed here")));
+            }
+            Some(true) if !look.can_keep() => {
+                let what = look.why.clone().unwrap_or_else(|| format!("changed both here and in Altium: {}", listed(look.clashes().to_vec()).join("; ")));
+                return Err(Error::Refused(format!("nothing was loaded, as the changes here cannot be kept: {what}. Pass \"keep\": false to load Altium's version and drop the changes here, or undo the ones named here and try again")));
+            }
+            _ => {}
+        }
+        let kept = a.keep == Some(true) && !untouched;
+        let (theirs, here) = (listed(look.theirs), look.here.map(listed));
+        let project = match look.sides {
+            Some((_, both)) if kept => both.project,
+            Some((sides, _)) => Project { name: s.project.name.clone(), ..sides.theirs },
+            None => {
+                let p = &s.project;
+                Project { name: p.name.clone(), libraries: p.libraries.clone(), logo: p.logo.clone(), templates: p.templates.clone(), stamp: p.stamp.clone(), ..look.now.project }
+            }
+        };
+        s.swap_project(project);
+        keep_originals(s);
+        Ok(json!({"files": files, "loaded": theirs, "kept": if kept { here.clone() } else { Some(vec![]) }, "dropped": if kept { Some(vec![]) } else { here }, "warnings": look.now.warnings, "info": look.now.info, "next": "design.check {} checks the result; export.altium writes the changes made here back"}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use coppercraft_model::pcb::Kind;
+    use serde_json::{Value, json};
+    use std::path::{Path, PathBuf};
+
+    /// A design in Altium files under a folder of its own, and a session that keeps copies there.
+    struct Bench {
+        root: PathBuf,
+        prj: PathBuf,
+    }
+
+    impl Bench {
+        fn new(name: &str) -> Bench {
+            let root = std::env::temp_dir().join(format!("coppercraft-altium-reload-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let mut s = crate::session();
+            s.run("project.new", json!({"name": "L"})).unwrap();
+            s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+            for (k, r) in ["R1", "R2", "R3"].iter().enumerate() {
+                s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{}mil", 1000 * (k + 1)), "1000mil"], "designator": r})).unwrap();
+            }
+            s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+            s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "40mm"]})).unwrap();
+            s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+            for (k, r) in ["R1", "R2", "R3"].iter().enumerate() {
+                s.run("pcb.component.place", json!({"board": 0, "designator": r, "at": [format!("{}mm", 10 * (k + 1)), "10mm"]})).unwrap();
+            }
+            for k in 0..4 {
+                s.run("pcb.place.via", json!({"board": 0, "at": [format!("{}mm", 10 + 5 * k), "30mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+            }
+            let prj = root.join("altium/L.PrjPcb");
+            s.run("export.altium", json!({"dir": root.join("altium")})).unwrap();
+            Bench { root, prj }
+        }
+
+        fn session(&self) -> Session {
+            let mut s = crate::session();
+            s.altium_originals = Some(self.root.join("store"));
+            s
+        }
+
+        /// The design as someone opens it here, saved and opened again.
+        fn open(&self) -> Session {
+            let mut s = self.session();
+            s.run("project.import_altium", json!({"path": self.prj})).unwrap();
+            let file = self.root.join("cc/L.ccprj");
+            s.run("project.save", json!({"path": file})).unwrap();
+            let mut s = self.session();
+            s.run("project.open", json!({"path": file})).unwrap();
+            s
+        }
+
+        /// Change the files as Altium would.
+        fn in_altium(&self, edit: impl FnOnce(&mut Session)) {
+            let mut s = crate::session();
+            s.run("project.import_altium", json!({"path": self.prj})).unwrap();
+            edit(&mut s);
+            let out = self.root.join("edited");
+            s.run("export.altium", json!({"dir": out})).unwrap();
+            for f in std::fs::read_dir(&out).unwrap().flatten() {
+                std::fs::copy(f.path(), self.prj.with_file_name(f.file_name())).unwrap();
+            }
+            std::fs::remove_dir_all(out).unwrap();
+        }
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn place(s: &mut Session, r: &str, x: &str, y: &str) {
+        s.run("pcb.component.place", json!({"board": 0, "designator": r, "at": [x, y]})).unwrap();
+    }
+
+    fn at(s: &Session, r: &str) -> (i64, i64) {
+        let c = s.project.boards[0].components.iter().find(|c| c.designator == r).unwrap();
+        (c.placement.at.x / 1_000_000, c.placement.at.y / 1_000_000)
+    }
+
+    fn vias(s: &Session) -> usize {
+        s.project.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).count()
+    }
+
+    fn delete_via(s: &mut Session, n: usize) {
+        let id = s.project.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).nth(n).unwrap().id;
+        s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+    }
+
+    fn changes(s: &mut Session) -> Value {
+        s.run("project.altium_changes", json!({})).unwrap()
+    }
+
+    fn same_files(a: &Path, b: &Path) -> bool {
+        ["L.PrjPcb", "Main.SchDoc", "Board.PcbDoc"].iter().all(|f| std::fs::read(a.join(f)).unwrap() == std::fs::read(b.join(f)).unwrap())
+    }
+
+    /// Opened and saved here, with nothing edited, nothing was changed here: Altium's version loads
+    /// without a question.
+    #[test]
+    fn an_untouched_design_just_loads() {
+        let b = Bench::new("plain");
+        let mut s = b.open();
+        assert_eq!(changes(&mut s)["state"], "same");
+        let e = s.run("project.reload_altium", json!({})).unwrap_err().to_string();
+        assert!(e.contains("nothing to load"), "{e}");
+        // A via gone from the front moves the record of every via after it.
+        b.in_altium(|s| {
+            delete_via(s, 0);
+            place(s, "R2", "25mm", "10mm");
+        });
+        let r = changes(&mut s);
+        assert_eq!((&r["state"], &r["here"], &r["both"]), (&json!("changed"), &json!([]), &json!([])), "{r}");
+        let theirs = r["theirs"].as_array().unwrap();
+        assert!(theirs.len() == 2 && theirs[0].as_str().unwrap().starts_with("R2 moved") && theirs[1].as_str().unwrap().contains("via"), "{r}");
+        s.run("project.reload_altium", json!({})).unwrap();
+        assert_eq!((at(&s, "R2"), vias(&s)), ((25, 10), 3));
+        assert_eq!(changes(&mut s)["state"], "same");
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!((at(&s, "R2"), vias(&s)), ((20, 10), 4));
+        assert_eq!(changes(&mut s)["state"], "changed");
+    }
+
+    /// Changes on both sides that do not meet are both kept, go back to Altium's files, and can be
+    /// followed by another round.
+    #[test]
+    fn both_sets_of_changes_are_kept() {
+        let b = Bench::new("keep");
+        let mut s = b.open();
+        place(&mut s, "R1", "10mm", "20mm");
+        s.run("sch.parameters.apply", json!({"changes": [{"designator": "R1", "name": "Tolerance", "value": "1%"}]})).unwrap();
+        delete_via(&mut s, 3);
+        b.in_altium(|s| {
+            delete_via(s, 0);
+            place(s, "R2", "25mm", "10mm");
+            s.run("pcb.place.via", json!({"board": 0, "at": ["50mm", "30mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        });
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], &r["both"]), (&json!(true), &json!([])), "{r}");
+        assert!(r["here"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().starts_with("R1 moved")), "{r}");
+        let e = s.run("project.reload_altium", json!({})).unwrap_err().to_string();
+        assert!(e.contains("R1 moved") && e.contains("\"keep\": true"), "{e}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((at(&s, "R1"), at(&s, "R2"), vias(&s)), ((10, 20), (25, 10), 3));
+        let r = changes(&mut s);
+        assert_eq!(r["state"], "same", "{r}");
+
+        // Written back, the files hold both, and only what was changed here differs from Altium's.
+        let out = b.root.join("out");
+        let w = s.run("export.altium", json!({"dir": out})).unwrap();
+        assert_eq!(w["deleted"], json!({"Vias6": 1}), "{w}");
+        let mut t = crate::session();
+        t.run("project.import_altium", json!({"path": out.join("L.PrjPcb")})).unwrap();
+        assert_eq!((at(&t, "R1"), at(&t, "R2"), vias(&t)), ((10, 20), (25, 10), 3));
+
+        // Another round: what was kept is still known as changed here.
+        b.in_altium(|s| place(s, "R3", "35mm", "10mm"));
+        let r = changes(&mut s);
+        assert!(r["here"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().starts_with("R1 moved")) && r["theirs"].as_array().unwrap().len() == 1, "{r}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((at(&s, "R1"), at(&s, "R2"), at(&s, "R3")), ((10, 20), (25, 10), (35, 10)));
+    }
+
+    /// One part moved on both sides is named and never merged; dropping the changes here gives
+    /// Altium's files.
+    #[test]
+    fn a_clash_is_refused_by_name() {
+        let b = Bench::new("clash");
+        let mut s = b.open();
+        place(&mut s, "R1", "10mm", "20mm");
+        place(&mut s, "R3", "30mm", "20mm");
+        b.in_altium(|s| place(s, "R1", "15mm", "10mm"));
+        let r = changes(&mut s);
+        let both = r["both"].as_array().unwrap();
+        assert!(r["can_keep"] == false && both.len() == 1 && both[0].as_str().unwrap().contains("R1"), "{r}");
+        let e = s.run("project.reload_altium", json!({"keep": true})).unwrap_err().to_string();
+        assert!(e.contains("R1") && !e.contains("R3") && e.contains("\"keep\": false"), "{e}");
+        assert_eq!(at(&s, "R1"), (10, 20));
+        s.run("project.reload_altium", json!({"keep": false})).unwrap();
+        assert_eq!((at(&s, "R1"), at(&s, "R3")), ((15, 10), (30, 10)));
+        s.run("export.altium", json!({"dir": b.root.join("out")})).unwrap();
+        assert!(same_files(&b.root.join("out"), &b.root.join("altium")));
+    }
+
+    /// With no copy of the files as imported, what changed here is not known, and nothing is guessed.
+    #[test]
+    fn without_a_copy_nothing_is_kept_by_guess() {
+        let b = Bench::new("nocopy");
+        let mut s = b.open();
+        s.altium_originals = None;
+        b.in_altium(|s| place(s, "R1", "15mm", "10mm"));
+        let r = changes(&mut s);
+        assert!(r["here"].is_null() && r["can_keep"] == false && r["why"].as_str().unwrap().contains("no copy"), "{r}");
+        for a in [json!({}), json!({"keep": true})] {
+            let e = s.run("project.reload_altium", a).unwrap_err().to_string();
+            assert!(e.contains("no copy") && e.contains("\"keep\": false"), "{e}");
+        }
+        s.run("project.reload_altium", json!({"keep": false})).unwrap();
+        assert_eq!(at(&s, "R1"), (15, 10));
+
+        std::fs::remove_file(b.prj.with_file_name("Main.SchDoc")).unwrap();
+        let r = changes(&mut s);
+        assert!(r["state"] == "missing" && r["why"].as_str().unwrap().contains("Main.SchDoc"), "{r}");
+        let mut none = crate::session();
+        assert_eq!(changes(&mut none)["state"], "none");
+    }
+}

@@ -53,6 +53,7 @@ impl P {
 }
 
 mod altium;
+pub mod altium_reload;
 mod dimension_more;
 mod fab_table;
 mod impedance;
@@ -155,7 +156,7 @@ pub mod pour_manage;
 mod recover;
 mod history;
 mod save_as;
-mod add_existing;
+pub(crate) mod add_existing;
 pub mod pcb_route;
 mod ipc2581;
 mod step;
@@ -197,6 +198,7 @@ pub fn all() -> Vec<&'static Command> {
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(altium::all());
+    v.extend(altium_reload::all());
     v.extend(fab_outputs::all());
     v.extend(areas::all());
     v.extend(align::all());

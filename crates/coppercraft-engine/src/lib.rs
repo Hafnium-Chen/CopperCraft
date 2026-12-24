@@ -10,6 +10,7 @@ pub use coppercraft_engine_core::*;
 
 use coppercraft_model::Project;
 
+pub mod altium_merge;
 pub mod autosave;
 pub mod commands;
 pub mod line_up;

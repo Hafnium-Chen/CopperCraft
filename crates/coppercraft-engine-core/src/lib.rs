@@ -186,6 +186,9 @@ pub struct Session {
     /// Where this session's autosave goes while its project has never been saved: a folder of
     /// its own under `<app data>/autosave/unsaved` (tests point it elsewhere).
     pub unsaved_autosave: std::path::PathBuf,
+    /// Where copies of the Altium files behind imported projects are kept, to tell later what
+    /// changed in them. None (the default) keeps none.
+    pub altium_originals: Option<std::path::PathBuf>,
 }
 
 /// Where Coppercraft keeps its own files: `~/Library/Application Support/Coppercraft` on macOS,
@@ -223,7 +226,7 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()) };
+        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None };
         s.refresh_stamp();
         s
     }
@@ -269,6 +272,15 @@ impl Session {
         self.reset_history();
         self.refresh_stamp();
         self.record_saved_documents();
+    }
+
+    /// Put another state of the same project in its place, as one step that can be undone. For
+    /// commands: what is open and selected is looked up again.
+    pub fn swap_project(&mut self, mut project: Project) {
+        coppercraft_connect::variants::load(&mut project);
+        self.project = project;
+        self.project_generation = self.project_generation.wrapping_add(1);
+        self.selection.clear();
     }
 
     /// Changes when replacing or restoring a project snapshot that can reuse document and item IDs.
