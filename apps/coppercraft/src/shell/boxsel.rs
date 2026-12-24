@@ -92,7 +92,7 @@ pub fn seg_hits(a: Point, b: Point, r: Rect) -> bool {
 }
 
 /// Whether a closed ring's edge or a corner lies in `r`; `solid` also counts `r` lying inside it.
-fn ring_hits(ring: &[Point], r: Rect, solid: bool) -> bool {
+pub fn ring_hits(ring: &[Point], r: Rect, solid: bool) -> bool {
     !ring.is_empty() && ((0..ring.len()).any(|i| seg_hits(ring[i], ring[(i + 1) % ring.len()], r)) || (solid && view::inside(ring, r.centre())))
 }
 
@@ -207,7 +207,8 @@ impl Shell {
             self.session.project.boards.get(board).map(|bd| {
                 let ids = board_hits(bd, r, window, f, &shown, self.pn.show.single);
                 let texts = text_hits(bd, r, window, f, &shown, &ids).into_iter().map(|(id, item)| Sel::Part { board, id, item });
-                ids.iter().map(|&id| Sel::Board { board, id }).chain(texts).collect()
+                let arrays = super::panels::arrays::boxed(&self.session.project, board, r, window, f);
+                ids.iter().map(|&id| Sel::Board { board, id }).chain(texts).chain(arrays).collect()
             }).unwrap_or_default()
         } else {
             vec![]

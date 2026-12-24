@@ -85,6 +85,9 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
             }
             Sel::Board { board, id } => {
                 let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+                if let Some(a) = super::array(s, sel) {
+                    return Err(Error::Refused(format!("the array of {} cannot be copied: add rows or columns to it, or place another with pcb.place.embedded_board", a.child)));
+                }
                 clip.last_copper = Some(b.stack.copper_count().max(2) as u8 - 1);
                 if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
                     let mut c = (**c).clone();
@@ -302,6 +305,9 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
             let b = s.project.boards.get(board)?;
             if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
                 return Some(super::align::body_box(c));
+            }
+            if let Some(a) = super::array(s, sel) {
+                return Some(coppercraft_model::panel::array_box(&s.project, a));
             }
             let Some(item) = b.items.iter().find(|i| i.id == Id(id)) else { return Some(Rect::new(at, at)) };
             Some(kind_box(&item.kind))

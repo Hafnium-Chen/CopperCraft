@@ -153,6 +153,7 @@ mod ipc2581;
 mod step;
 mod fab_outputs;
 mod panelize;
+pub use panelize::panel_name;
 mod pdf;
 mod sch_route;
 mod rules;
@@ -449,7 +450,7 @@ fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
     Ok(items.iter().copied().filter(|x| !whole(x)).collect())
 }
 
-cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", edits: true,
+cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On a panel an embedded board array is one item, by its id: every copy goes, the panel's rails, slots and tabs stay.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}]}),
     run: |s, v| {
         let items = targets(s, params("edit.delete", v)?)?;
@@ -464,10 +465,11 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", 
                 }
                 Sel::Board { board, id } => {
                     let b = board_mut(s, board)?;
-                    let before = b.items.len() + b.components.len();
+                    let before = b.items.len() + b.components.len() + b.arrays.len();
                     b.items.retain(|i| i.id != Id(id));
                     b.components.retain(|c| c.id != Id(id));
-                    n += before - b.items.len() - b.components.len();
+                    b.arrays.retain(|a| a.id != Id(id));
+                    n += before - b.items.len() - b.components.len() - b.arrays.len();
                 }
                 Sel::Part { board, id, item } => {
                     let (c, i) = part_item(s, board, id, item)?;
@@ -487,7 +489,7 @@ struct MoveArgs {
     dy: Len,
 }
 
-cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. A locked schematic part refuses to move (untick Locked in its Properties first).", edits: true,
+cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. An embedded board array moves with all its copies; the panel's outline, rails, slots and tabs stay where they are (pcb.panel.auto lays them out again). A locked schematic part refuses to move (untick Locked in its Properties first).", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: MoveArgs = params("edit.move", v)?;
@@ -512,7 +514,7 @@ fn ninety() -> f64 {
     90.0
 }
 
-cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or as one group about the middle of their bodies and pins or pads (on a sheet, the point nearest it that keeps pins on the 25 mil grid). A sheet symbol or harness connector turns whole: its entries go to the matching edges. Wires that are not in `items` stay behind (sch.drag with `angle` takes them along). To turn several parts each in place, rotate them one at a time. A locked schematic part refuses to turn (untick Locked in its Properties first).", edits: true,
+cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or as one group about the middle of their bodies and pins or pads (on a sheet, the point nearest it that keeps pins on the 25 mil grid). A sheet symbol or harness connector turns whole: its entries go to the matching edges. Wires that are not in `items` stay behind (sch.drag with `angle` takes them along). To turn several parts each in place, rotate them one at a time. An embedded board array turns whole, rows becoming columns, by 90, 180 or 270 degrees (one copy by any angle). A locked schematic part refuses to turn (untick Locked in its Properties first).", edits: true,
     example: json!({"angle": 90}),
     run: |s, v| {
         let a: RotateArgs = params("edit.rotate", v)?;
@@ -564,13 +566,19 @@ pub fn sch_anchor(i: &sch::Item) -> Point {
     }
 }
 
+/// The embedded board array `sel` names on a panel, if it is one.
+fn array(s: &Session, sel: Sel) -> Option<&pcb::EmbeddedBoard> {
+    let Sel::Board { board, id } = sel else { return None };
+    s.project.boards.get(board)?.arrays.iter().find(|a| a.id == Id(id))
+}
+
 /// The point an object rotates about by default.
 fn anchor(s: &Session, sel: Sel) -> Option<Point> {
     match sel {
         Sel::Sheet { sheet, id } => s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id)).map(|i| sch_anchor(i)),
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
-            b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| pcb_anchor(&i.kind)))
+            b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| pcb_anchor(&i.kind))).or_else(|| b.arrays.iter().find(|a| a.id == Id(id)).map(|a| a.at))
         }
         Sel::Part { board, id, item } => part_kind(s, board, id, item).ok().map(|k| pcb_anchor(&k)),
     }
@@ -629,6 +637,9 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
                 c.placement.at = f(c.placement.at);
                 spin(&mut c.placement.rotation);
                 return Ok(());
+            }
+            if let Some(a) = b.arrays.iter_mut().find(|a| a.id == Id(id)) {
+                return coppercraft_model::panel::transform_array(a, f, turn).map_err(Error::Refused);
             }
             let item = b.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no board item {id}")))?;
             match &mut item.kind {
@@ -692,6 +703,9 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
         && let Some(c) = board_mut(s, board)?.components.iter().find(|c| c.id == Id(id))
     {
         return Err(Error::Refused(format!("{} is a placed part and cannot be mirrored: flip it to the other side (pcb.flip, or L) or rotate it, or leave it out of the selection", c.designator)));
+    }
+    if let Some(a) = array(s, sel) {
+        return Err(Error::Refused(format!("the array of {} cannot be mirrored, as copies are always top side up: rotate it by 180 degrees (edit.rotate), or leave it out of the selection", a.child)));
     }
     if let Sel::Board { board, id } = sel
         && let Some(pcb::Kind::Dimension(d)) = board_mut(s, board)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind)

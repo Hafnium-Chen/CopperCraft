@@ -709,7 +709,7 @@ impl Shell {
             (_, Some(board)) => self.board_under(raw, tol, super::board_props::filter()).into_iter().map(|u| match u.item {
                 Some(item) => Sel::Part { board, id: u.id, item },
                 None => Sel::Board { board, id: u.id },
-            }).collect(),
+            }).chain(self.arrays_under(raw, tol)).collect(),
             _ => vec![],
         }
     }
@@ -949,13 +949,13 @@ impl Shell {
                 view::draw_grip(p, xf, g.at, hot == Some(g));
             }
         }
-        if let Some((index, board)) = board.and_then(|b| Some((b, project.boards.get(b)?))) {
+        if let Some(index) = board {
             let stroke = Stroke::new(1.5, view::SELECTED);
             for sel in selection {
-                view::board_selected(p, xf, index, board, sel, stroke, 40);
+                view::board_selected(p, xf, index, project, sel, stroke, 40);
             }
             if let Some((sel, stroke)) = self.hot_pick(hover, tol, stroke.color).filter(|(s, _)| !selection.contains(s)) {
-                view::board_selected(p, xf, index, board, &sel, stroke, 15);
+                view::board_selected(p, xf, index, project, &sel, stroke, 15);
             }
         }
     }
@@ -1233,7 +1233,9 @@ impl Shell {
         }
         if let [Sel::Board { board, id }] = self.session.selection.as_slice() {
             let (board, id) = (*board, *id);
-            self.board_properties(ui, board, id);
+            if !self.array_properties(ui, board, id) {
+                self.board_properties(ui, board, id);
+            }
             return;
         }
         let selection = self.session.selection.clone();

@@ -60,6 +60,7 @@ mod pause;
 mod boardtools;
 mod pair_tools;
 mod tiles;
+mod flat;
 mod pointer;
 mod tune_tool;
 mod checks;
@@ -115,6 +116,7 @@ mod libdoc;
 mod viewcmds;
 mod view3d;
 mod planning;
+mod updates;
 
 use crate::view;
 use coppercraft_engine::Session;
@@ -284,6 +286,8 @@ pub struct Shell {
     drag_view: Option<(coppercraft_model::geom::Point, coppercraft_model::Project)>,
     /// The active board, ready to draw; rebuilt when the design or the view filters change.
     board_cache: view::BoardCache,
+    /// Panels with their copies stamped in, for 2D, the tiles and 3D.
+    flats: flat::Flats,
     board_pick_cache: std::cell::RefCell<view::BoardPickCache>,
     sheet_cache: view::SheetCache,
     tiles: tiles::Tiles,
@@ -342,6 +346,7 @@ pub struct Shell {
     home: home::State,
     /// The one task the window waits for, and its progress popup.
     jobs: jobs::Jobs,
+    updates: updates::Updates,
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
@@ -393,6 +398,7 @@ impl Shell {
             drag: None,
             drag_view: None,
             board_cache: view::BoardCache::default(),
+            flats: Default::default(),
             board_pick_cache: Default::default(),
             sheet_cache: view::SheetCache::default(),
             tiles: tiles::Tiles::default(),
@@ -427,6 +433,7 @@ impl Shell {
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
+            updates: Default::default(),
             np: Default::default(),
             annotation: None,
             back_annotate: None,
@@ -488,6 +495,7 @@ impl Shell {
         // A preview of the old project's sheet symbols means nothing in the new one.
         self.st.sheet_sync = None;
         self.pn.fpm = None;
+        self.pn.forget_tree();
         self.session.refill_pours = false;
         self.session.device_sheet_folders = prefs::device_sheet_folders();
         self.reset_project_references();
@@ -523,6 +531,7 @@ impl Shell {
             // Compare and its chooser are about the old project's documents.
             self.cmp = Default::default();
             self.forget_variant_part();
+            self.pn.forget_tree();
             self.docs.clear();
             self.closed_part_tabs.clear();
             self.cancel_pending_tab_close();
@@ -552,7 +561,7 @@ impl Shell {
             let listed = self.session.run("library.add", json!({"path": path})).is_ok();
             self.show_panel("view.panel.projects");
             if parts.len() > 1 {
-                self.messages.push(format!("{} holds {} parts, listed under Libraries in Projects{}; opened {}", path.display(), parts.len(), if listed { " (library added to the project)" } else { "" }, parts[0].id));
+                self.messages.push(format!("{} holds {} parts, listed under Component Libraries in Projects{}; opened {}", path.display(), parts.len(), if listed { " (library added to the project)" } else { "" }, parts[0].id));
             }
             return self.pe_open(json!({"path": path, "part": parts[0].id}));
         }
@@ -586,16 +595,18 @@ impl Shell {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
     }
 
-    /// Help > Check for Updates: Sparkle's window in the installed macOS app; it does nothing in a
-    /// development build, so say where updates come from.
+    /// Help > Check for Updates: Sparkle's window in the installed macOS app (nothing in a development
+    /// build), a message on Windows. Linux installs updates itself.
     fn check_for_updates(&mut self) {
         #[cfg(target_os = "macos")]
         {
-            coppercraft_macos_update::check();
+            coppercraft_update::check();
             self.messages.push("checking for updates (the installed app shows the result)".into());
         }
-        #[cfg(not(target_os = "macos"))]
-        self.messages.push("updates are checked from the macOS app only: download the latest release".into());
+        #[cfg(target_os = "windows")]
+        self.ask_for_updates();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        self.messages.push("the system's software updater installs new versions of CopperCraft with its other updates".into());
     }
 
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
@@ -1002,11 +1013,9 @@ impl Shell {
                 board_ground(&p, rect, doc);
                 if let Some(board) = project.boards.get(doc.index).filter(|_| planning::is_on(doc.index)) {
                     planning::draw(&p, &xf, doc.index, board);
-                } else if let Some(board) = project.boards.get(doc.index) {
+                } else if let Some(flat::Flat { board, refused }) = self.flats.get(project, doc.index) {
                     // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
-                    let flat = (!board.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(project, doc.index));
-                    let refused = flat.as_ref().and_then(|f| f.as_ref().err());
-                    let board = flat.as_ref().and_then(|f| f.as_ref().ok()).unwrap_or(board);
+                    let board = &*board;
                     let shown = self.pn.board_view(board);
                     let key = board_key(self.session.edits, doc.index, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
                     let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
@@ -1025,12 +1034,8 @@ impl Shell {
                         let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();
                         checks::draw_marks(&p, &xf, doc.index, marks, mark_hover);
                     }
-                    // The copies cannot be drawn: say why over the bare panel.
                     if let Some(e) = refused {
-                        let text = p.layout(format!("The boards on this panel are not shown: {e}"), egui::FontId::proportional(14.0), Color32::WHITE, (rect.width() - 80.0).clamp(120.0, 640.0));
-                        let at = pos2(rect.center().x - text.size().x / 2.0, rect.top() + 64.0);
-                        p.rect_filled(Rect::from_min_size(at, text.size()).expand(10.0), 4.0, Color32::from_rgb(0x8A, 0x24, 0x1C));
-                        p.galley(at, text, Color32::WHITE);
+                        flat::draw_refusal(&p, rect, &e);
                     }
                 }
             }
@@ -1315,6 +1320,7 @@ impl eframe::App for Shell {
         self.auto_panels();
         self.jobs_frame(&ctx);
         self.windows_frame(&ctx);
+        self.updates_frame(&ctx);
         if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);
         }
