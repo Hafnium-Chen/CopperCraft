@@ -315,6 +315,9 @@ impl Shell {
     /// track or wire chain, a shape's corners, a half-drawn arc or dimension) and keeps the tool;
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
+        if self.poly_drop() {
+            return;
+        }
         self.st.selected_entry = None;
         self.st.part_text = None;
         use super::board_edit::Edit;
@@ -632,6 +635,7 @@ impl Shell {
         let hover = raw.filter(|_| self.tool == Tool::Select && self.drag.is_none() && self.opts.boxsel.is_none() && self.opts.carry == 0 && (resp.hovered() || self.dev.cursor.is_some()));
         self.pick_list_frame(&resp.ctx, p.clip_rect(), &xf, tol);
         self.draw_selection(p, &xf, hover, tol);
+        self.poly_draw(p, &xf, hover, tol);
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.pair_offer_popup(&resp.ctx, p, &xf);
@@ -749,7 +753,7 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
-        if self.pe_drag_begin(start, tol) || self.two_begin(start, tol) || self.plan_on() {
+        if self.pe_drag_begin(start, tol) || self.two_begin(start, tol) || self.plan_on() || self.poly_begin(start, tol) {
             return;
         }
         self.st.selected_entry = None;
@@ -855,7 +859,7 @@ impl Shell {
 
     /// Release: one undoable drag that keeps wires and tracks connected.
     pub(super) fn drag_end(&mut self, end: Point) {
-        if self.pe_drag_end(end) || self.two_end(end) {
+        if self.pe_drag_end(end) || self.two_end(end) || self.poly_end(end) {
             return;
         }
         let view = self.drag_view.take();
@@ -883,6 +887,9 @@ impl Shell {
 
     /// While dragging, the document as it would be after the drag, drawn instead of the real one.
     pub(super) fn drag_preview(&mut self, now: Point) {
+        if self.poly_move(now) {
+            return;
+        }
         let Some(start) = self.drag else { return };
         let d = self.drag_delta(start, now);
         let plain = !self.ssnap.keep;
@@ -965,7 +972,8 @@ impl Shell {
         }
         if let Some(index) = board {
             let stroke = Stroke::new(1.5, view::SELECTED);
-            for sel in selection {
+            let grips = self.poly_shown();
+            for sel in selection.iter().filter(|s| Some(**s) != grips) {
                 view::board_selected(p, xf, index, project, sel, stroke, 40);
             }
             if let Some(b) = project.boards.get(index).filter(|_| !selection.is_empty()) {

@@ -4,6 +4,7 @@
 
 use super::board::{LayerArg, layer, net_id};
 use super::{Len, P, board_mut};
+use crate::reshape::{Change, reshape};
 use crate::{Command, Error, Result, Sel, params};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Arc, Point};
@@ -367,39 +368,35 @@ cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner 
             }
             (None, None) => return Ok(json!({"corners": list(b)})),
         };
-        let prev = (i + n - 1) % n;
-        let line = |e: &pcb::Edge| matches!(e, pcb::Edge::Line { .. });
-        if a.split {
-            let to = a.to.ok_or_else(|| Error::Refused("split needs `to`: where the new corner goes".into()))?.pt();
-            let pcb::Edge::Line { a: p, b: q } = b.outline[i] else { return Err(Error::Refused(format!("edge {i} is an arc; only straight edges can be split"))) };
-            b.outline[i] = pcb::Edge::Line { a: p, b: to };
-            b.outline.insert(i + 1, pcb::Edge::Line { a: to, b: q });
-        } else {
-            if !line(&b.outline[i]) || !line(&b.outline[prev]) {
-                return Err(Error::Refused(format!("corner {i} joins an arc edge; only corners between straight edges can be edited (redraw the shape with Design > Board Shape)")));
-            }
-            let (pcb::Edge::Line { a: pa, .. }, pcb::Edge::Line { b: nb, .. }) = (b.outline[prev].clone(), b.outline[i].clone()) else { unreachable!() };
-            if a.delete {
-                if n <= 3 {
-                    return Err(Error::Refused("a board outline needs at least three corners".into()));
-                }
-                b.outline[prev] = pcb::Edge::Line { a: pa, b: nb };
-                b.outline.remove(i);
-            } else {
-                let to = a.to.ok_or_else(|| Error::Refused("give `to` (where the corner goes), `delete: true` or `split: true`".into()))?.pt();
-                b.outline[prev] = pcb::Edge::Line { a: pa, b: to };
-                b.outline[i] = pcb::Edge::Line { a: to, b: nb };
+        let line = |i: usize| matches!(b.outline[i], pcb::Edge::Line { .. });
+        let change = match a.to {
+            _ if !a.split && !(line(i) && line((i + n - 1) % n)) => return Err(Error::Refused(format!("corner {i} joins an arc edge; only corners between straight edges can be edited (redraw the shape with Design > Board Shape)"))),
+            _ if a.split && !line(i) => return Err(Error::Refused(format!("edge {i} is an arc; only straight edges can be split"))),
+            Some(to) if a.split => Change::Split { edge: i, to: to.pt() },
+            None if a.split => return Err(Error::Refused("split needs `to`: where the new corner goes".into())),
+            _ if a.delete => Change::Delete { corner: i },
+            Some(to) => Change::Move { corner: i, to: to.pt() },
+            None => return Err(Error::Refused("give `to` (where the corner goes), `delete: true` or `split: true`".into())),
+        };
+        // Arcs keep their place in the list: only straight edges come and go.
+        let mut edges = b.outline.clone();
+        match change {
+            Change::Split { .. } => edges.insert(i + 1, edges[i].clone()),
+            Change::Delete { .. } => { edges.remove(i); }
+            _ => {}
+        }
+        let starts: Vec<Point> = b.outline.iter().map(|e| match e { pcb::Edge::Line { a, .. } => *a, pcb::Edge::Arc { arc } => arc.start_point() }).collect();
+        let ring = reshape(&starts, change).and_then(|r| r.uncrossed(&|k| matches!(edges[k], pcb::Edge::Arc { .. }))).map_err(Error::Refused)?.ring;
+        for k in 0..ring.len() {
+            let next = (k + 1) % ring.len();
+            let to_arc = matches!(edges[next], pcb::Edge::Arc { .. });
+            if let pcb::Edge::Line { a, b } = &mut edges[k] {
+                *a = ring[k];
+                // An arc's end is where its line said, to the nanometre.
+                *b = if to_arc { *b } else { ring[next] };
             }
         }
-        let ring: Vec<Point> = corners(b).into_iter().flatten().collect();
-        if ring.len() == b.outline.len() {
-            if coppercraft_model::geom::ring_area(&ring).abs() < 1.0 {
-                return Err(Error::Refused("that leaves the board with no area; move the corner somewhere else".into()));
-            }
-            if let Some((x, y)) = super::board::self_intersection(&ring) {
-                return Err(Error::Refused(format!("that makes outline edges {x} and {y} cross; move the corner somewhere else")));
-            }
-        }
+        b.outline = edges;
         Ok(json!({"corners": list(b)}))
     });
 

@@ -175,6 +175,13 @@ pub fn op(a: &Shapes, b: &Shapes, rule: OverlayRule) -> Shapes {
     Overlay::from_subj_and_clip(a, b).overlay(rule, FillRule::NonZero)
 }
 
+/// The outlines of what the ring `now` covers and `was` did not.
+pub fn added(was: &[Point], now: &[Point]) -> Vec<Vec<Point>> {
+    let shapes = |r| union(&[ring(r, true)]);
+    let new = op(&shapes(now), &shapes(was), OverlayRule::Difference);
+    new.into_iter().filter_map(|s| Some(s.into_iter().next()?.into_iter().map(point).collect())).collect()
+}
+
 pub fn overlaps(a: &Shape, b: &Shapes) -> bool {
     !b.is_empty() && a.interiors_intersect(b)
 }

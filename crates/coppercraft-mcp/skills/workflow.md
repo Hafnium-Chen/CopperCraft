@@ -217,6 +217,10 @@ A project imported by an older version keeps the pin's own name: import it again
    Edit one corner afterwards (Design > Board Shape > Edit Board Shape): `pcb.outline.vertex {"board": 0}` lists the
    corners, `{"index": 1, "to": ["52mm", "2mm"]}` (or `"at"`: a point near the corner) moves one, `"delete": true`
    removes it, `{"index": 0, "split": true, "to": [...]}` adds a corner on edge 0. Moves that make edges cross are refused.
+   A pour, region, cutout or keepout is reshaped with `pcb.polygon.vertex {"board": 0, "id": 50}`, which lists its corners: `{"id": 50, "index": 1, "slide": "2mm"}` slides
+   edge 1 (corner 1 to 2) out of the shape, negative into it, and the edges beside it stretch to meet it at the same angle (`"slide": ["12mm", "5mm"]` slides it until it runs through that
+   point); `{"index": 1, "to": [..]}` moves a corner, `{"index": 1, "split": true, "to": [..]}` adds one on edge 1, `{"index": 1, "delete": true}` removes one. It refuses a shape that
+   crosses itself, and repours nothing: finish with `pcb.pour.repour` for the `stale_pours` it lists.
    Board Options: `pcb.board.options {"board": 0, "origin": ["5mm", "5mm"], "grid": "0.5mm", "units": "mm"}` sets the
    user origin the app measures from (Edit > Origin > Set; `"origin": null` resets it), the snap grid and the units.
    Free pads (test points, wire pads): `pcb.place.pad {"board": 0, "at": [...], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "net": "GND"}`

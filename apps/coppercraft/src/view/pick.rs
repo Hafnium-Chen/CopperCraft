@@ -102,19 +102,25 @@ pub fn level_box(k: &Kind) -> Option<Rect> {
 impl BoardPickCache {
     /// The boxes near a place that something drawn or moved there lines up with.
     pub fn nearby(&self, b: &Board, want: &Nearby) -> Vec<Rect> {
+        self.nearby_named(b, want).into_iter().map(|n| n.0).collect()
+    }
+
+    /// [`Self::nearby`], each with what it is.
+    pub fn nearby_named(&self, b: &Board, want: &Nearby) -> Vec<(Rect, &'static str)> {
         let room = want.at.inflate(want.span);
         let point = |p: Point| Rect::new(p, p);
-        let mut out: Vec<Rect> = vec![];
+        let mut out = vec![];
         for (item, _) in b.items.iter().zip(&self.boxes).filter(|(_, r)| room.intersects(r)) {
             if want.skip.contains(&item.id) || !(want.on)(layer_of(&item.kind)) || want.net.is_some_and(|n| item.net != Some(n)) {
                 continue;
             }
             match &item.kind {
-                Kind::Track { a, b, .. } if want.pads => out.extend([point(*a), point(*b)]),
-                Kind::Via(v) if want.pads => out.push(point(v.at)),
-                Kind::Pad(p) if want.net.is_some() => out.push(point(p.at)),
-                Kind::Pad(_) => out.push(reach(&item.kind)),
-                Kind::Fill { .. } | Kind::Region { .. } | Kind::Pour(_) if want.net.is_none() => out.push(reach(&item.kind)),
+                Kind::Track { a, b, .. } if want.pads => out.extend([(point(*a), "track"), (point(*b), "track")]),
+                Kind::Via(v) if want.pads => out.push((point(v.at), "via")),
+                Kind::Pad(p) if want.net.is_some() => out.push((point(p.at), "pad")),
+                Kind::Pad(_) => out.push((reach(&item.kind), "pad")),
+                Kind::Fill { .. } | Kind::Region { .. } if want.net.is_none() => out.push((reach(&item.kind), "region")),
+                Kind::Pour(_) if want.net.is_none() => out.push((reach(&item.kind), "pour")),
                 _ => {}
             }
         }
@@ -124,7 +130,7 @@ impl BoardPickCache {
             let xf = c.placement.xf();
             let on = |l: Layer| (want.on)(if xf.mirror { l.other_side(copper) } else { l });
             if want.net.is_none() && c.footprint.items.iter().any(|i| on(layer_of(&i.kind))) {
-                out.push(coppercraft_engine::commands::footprint_box(&c.footprint, &xf));
+                out.push((coppercraft_engine::commands::footprint_box(&c.footprint, &xf), "part"));
             }
             for i in c.footprint.items.iter().filter(|_| want.pads) {
                 let Kind::Pad(p) = &i.kind else { continue };
@@ -132,10 +138,10 @@ impl BoardPickCache {
                 if !room.contains(at) || !on(p.layer) || want.net.is_some_and(|n| p.net.or(i.net) != Some(n)) {
                     continue;
                 }
-                out.push(if want.net.is_some() { point(at) } else { reach(&placed_kind(c, &i.kind, copper, false)) });
+                out.push((if want.net.is_some() { point(at) } else { reach(&placed_kind(c, &i.kind, copper, false)) }, "pad"));
             }
         }
-        let far = |r: &Rect| {
+        let far = |(r, _): &(Rect, &str)| {
             let gap = |lo: Coord, hi: Coord, a: Coord, b: Coord| (lo - b).max(a - hi).max(0) as i128;
             let (x, y) = (gap(r.min.x, r.max.x, want.at.min.x, want.at.max.x), gap(r.min.y, r.max.y, want.at.min.y, want.at.max.y));
             x * x + y * y
