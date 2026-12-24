@@ -3,7 +3,7 @@
 
 use super::props::kind_name;
 use super::*;
-use crate::shell::dialog::{self, Size};
+use crate::shell::dialog::{self, Part as Area, Popup, Size};
 use crate::shell::prop_rows::{self as rows, Shown};
 use coppercraft_engine::commands::choosefp;
 use coppercraft_parts::Part;
@@ -41,57 +41,63 @@ impl Shell {
     /// The window, while it is open.
     pub(super) fn pe_check(&mut self, ctx: &egui::Context, part: &Part) {
         let Some(mut check) = self.pn.pe.check.clone() else { return };
-        let (mut open, mut mark) = (true, false);
-        dialog::window(ctx, format!("Check {}", part.id), Size::Medium).open(&mut open).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            rows::note(ui, "Open the manufacturer's datasheet and compare every line with it: the pin numbers, names and types, then the pads with the recommended land pattern.");
-            rows::row(ui, "Datasheet", "The link to the manufacturer's PDF", |ui| {
-                let link = part.datasheet.trim();
-                let width = ui.available_width() - if link.is_empty() { 0.0 } else { 60.0 };
-                if let Some(v) = rows::field(ui, "check.datasheet", width, Shown { value: &part.datasheet, hint: "Paste a link", unit: "" }) {
-                    self.pe_run("part.set", json!({"datasheet": v}));
-                }
-                if !link.is_empty() {
-                    ui.hyperlink_to("Open", link);
-                }
-            });
-            let (pins, pads) = choosefp::pairing(part.pins().map(|p| p.number.as_str()), &part.footprint);
-            if let Some(text) = choosefp::mismatch_text(&pins, &pads) {
-                ui.colored_label(solidcraft_theme::Tokens::get().warning, text);
-            }
-            let height = (ui.available_height() - 150.0).max(80.0);
-            egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).show(ui, |ui| {
-                egui::Grid::new("pe_check").num_columns(4).striped(true).spacing(vec2(24.0, 6.0)).show(ui, |ui| {
-                    for title in ["Pin", "Name", "Type", "Pad"] {
-                        ui.weak(title);
+        let (mut mark, mut cancel) = (false, false);
+        let title = format!("Check {}", part.id);
+        let shown = Popup { id: "check_part", title: &title, subtitle: "", size: Size::Medium }.show(ctx, |ui, area| match area {
+            Area::Body => {
+                rows::note(ui, "Open the manufacturer's datasheet and compare every line with it: the pin numbers, names and types, then the pads with the recommended land pattern.");
+                rows::row(ui, "Datasheet", "The link to the manufacturer's PDF", |ui| {
+                    let link = part.datasheet.trim();
+                    let width = ui.available_width() - if link.is_empty() { 0.0 } else { 60.0 };
+                    if let Some(v) = rows::field(ui, "check.datasheet", width, Shown { value: &part.datasheet, hint: "Paste a link", unit: "" }) {
+                        self.pe_run("part.set", json!({"datasheet": v}));
                     }
-                    ui.end_row();
-                    for line in lines(part) {
-                        for cell in line {
-                            ui.label(cell);
+                    if !link.is_empty() {
+                        ui.hyperlink_to("Open", link);
+                    }
+                });
+                let (pins, pads) = choosefp::pairing(part.pins().map(|p| p.number.as_str()), &part.footprint);
+                if let Some(text) = choosefp::mismatch_text(&pins, &pads) {
+                    ui.colored_label(solidcraft_theme::Tokens::get().warning, text);
+                }
+                let height = (ui.available_height() - 90.0).max(80.0);
+                egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Grid::new("pe_check").num_columns(4).striped(true).spacing(vec2(24.0, 6.0)).show(ui, |ui| {
+                        for title in ["Pin", "Name", "Type", "Pad"] {
+                            ui.weak(title);
                         }
                         ui.end_row();
-                    }
+                        for line in lines(part) {
+                            for cell in line {
+                                ui.label(cell);
+                            }
+                            ui.end_row();
+                        }
+                    });
                 });
-            });
-            for (label, hint, now) in [("Checked by", "Your name", &mut check.by), ("Notes", "Such as revision G, pages 4 and 31", &mut check.notes)] {
-                rows::row(ui, label, "", |ui| {
-                    let id = egui::Id::unique(("pe_check", label));
-                    let size = vec2(ui.available_width(), 34.0);
-                    let focused = ui.memory(|m| m.has_focus(id));
-                    ui.add_sized(size, rows::text_box(now, hint, focused, false).id(id).desired_width(size.x - 20.0));
-                });
-            }
-            let wait = missing(part, &check);
-            ui.horizontal(|ui| {
-                mark = ui.add_enabled_ui(wait.is_none(), |ui| rows::button(ui, "Mark verified", 14.0)).inner.on_disabled_hover_text(wait.unwrap_or_default()).clicked();
-                match wait {
-                    Some(wait) => rows::note(ui, wait),
-                    None if !check.refused.is_empty() => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, &check.refused)),
-                    None => rows::note(ui, "This saves the part to the project's library too."),
+                for (label, hint, now) in [("Checked by", "Your name", &mut check.by), ("Notes", "Such as revision G, pages 4 and 31", &mut check.notes)] {
+                    rows::row(ui, label, "", |ui| {
+                        let id = egui::Id::unique(("pe_check", label));
+                        let size = vec2(ui.available_width(), 34.0);
+                        let focused = ui.memory(|m| m.has_focus(id));
+                        ui.add_sized(size, rows::text_box(now, hint, focused, false).id(id).desired_width(size.x - 20.0));
+                    });
                 }
-            });
+            }
+            Area::Buttons => {
+                let wait = missing(part, &check);
+                mark |= dialog::main_button(ui, "Mark verified", wait.is_none()).on_disabled_hover_text(wait.unwrap_or_default()).clicked();
+                cancel |= dialog::button(ui, "Cancel").clicked();
+            }
+            Area::Status => {
+                match missing(part, &check) {
+                    None if !check.refused.is_empty() => dialog::problem(ui, &check.refused),
+                    wait => drop(ui.add(egui::Label::new(wait.unwrap_or("This saves the part to the project's library too.")).truncate())),
+                }
+            }
         });
+        let mut open = !shown.close && !cancel;
+        // Enter does not mark it: saying a person checked the part takes a click.
         if mark {
             match self.pe_mark_verified(&part.id, &check) {
                 Ok(()) => open = false,

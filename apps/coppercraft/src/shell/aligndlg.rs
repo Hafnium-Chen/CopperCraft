@@ -1,6 +1,7 @@
 //! Edit > Align: Align To Grid, Move All Components Origin To Grid, the Align... dialog (also
 //! Tools > Component Placement > Align Components) and Position Component Text.
 
+use super::dialog::{Part, Popup, Size, button, main_button};
 use super::Shell;
 use serde_json::json;
 
@@ -88,57 +89,63 @@ impl Shell {
             self.align.win = None;
             return;
         }
-        let (mut open, mut go) = (true, false);
         let a = &mut self.align;
+        let (mut go, mut cancel) = (std::mem::take(&mut a.ok), false);
         let title = if win == Win::Align { "Align Objects" } else { "Position Component Text" };
-        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("align_dlg")).open(&mut open).show(ctx, |ui| {
-            match win {
-                Win::Align => {
-                    ui.columns(2, |cols| {
-                        cols[0].strong("Horizontal");
-                        for (x, l) in [(Axis::Keep, "No change"), (Axis::Low, "Left"), (Axis::Centre, "Centre"), (Axis::High, "Right"), (Axis::Spread, "Space equally")] {
-                            cols[0].radio_value(&mut a.h, x, l);
-                        }
-                        cols[1].strong("Vertical");
-                        for (x, l) in [(Axis::Keep, "No change"), (Axis::High, "Top"), (Axis::Centre, "Centre"), (Axis::Low, "Bottom"), (Axis::Spread, "Space equally")] {
-                            cols[1].radio_value(&mut a.v, x, l);
-                        }
-                    });
-                    ui.weak("Lines up the selected objects by their outlines. Space equally needs three or more.");
-                }
-                Win::Text => {
-                    ui.weak("Moves the text of the selected parts (every part when none is selected) around each part's courtyard.");
-                    ui.columns(2, |cols| {
-                        let [c0, c1] = cols else { return };
-                        for (ui, name, slot) in [(c0, "Designator", &mut a.designator), (c1, "Comment", &mut a.comment)] {
-                            ui.strong(name);
-                            egui::Grid::new(("pct", name)).spacing([4.0, 4.0]).show(ui, |ui| {
-                                for row in [1i8, 0, -1] {
-                                    for col in [-1i8, 0, 1] {
-                                        let on = *slot == Some((col, row));
-                                        let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
-                                        let v = ui.style().interact_selectable(&r, on);
-                                        let c = if on { ui.visuals().selection.stroke.color } else { v.fg_stroke.color };
-                                        if on { ui.painter().circle_filled(rect.center(), 6.0, c); } else { ui.painter().circle_stroke(rect.center(), 6.0, egui::Stroke::new(1.5, c)); }
-                                        if r.on_hover_text(cell_name((col, row))).clicked() {
-                                            *slot = Some((col, row));
-                                        }
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                            let mut keep = slot.is_none();
-                            if ui.checkbox(&mut keep, "No change").changed() {
-                                *slot = if keep { None } else { Some((0, 1)) };
+        let shown = Popup { id: "align_dlg", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                match win {
+                    Win::Align => {
+                        ui.columns(2, |cols| {
+                            cols[0].strong("Horizontal");
+                            for (x, l) in [(Axis::Keep, "No change"), (Axis::Low, "Left"), (Axis::Centre, "Centre"), (Axis::High, "Right"), (Axis::Spread, "Space equally")] {
+                                cols[0].radio_value(&mut a.h, x, l);
                             }
-                        }
-                    });
+                            cols[1].strong("Vertical");
+                            for (x, l) in [(Axis::Keep, "No change"), (Axis::High, "Top"), (Axis::Centre, "Centre"), (Axis::Low, "Bottom"), (Axis::Spread, "Space equally")] {
+                                cols[1].radio_value(&mut a.v, x, l);
+                            }
+                        });
+                        ui.weak("Lines up the selected objects by their outlines. Space equally needs three or more.");
+                    }
+                    Win::Text => {
+                        ui.weak("Moves the text of the selected parts (every part when none is selected) around each part's courtyard.");
+                        ui.columns(2, |cols| {
+                            let [c0, c1] = cols else { return };
+                            for (ui, name, slot) in [(c0, "Designator", &mut a.designator), (c1, "Comment", &mut a.comment)] {
+                                ui.strong(name);
+                                egui::Grid::new(("pct", name)).spacing([4.0, 4.0]).show(ui, |ui| {
+                                    for row in [1i8, 0, -1] {
+                                        for col in [-1i8, 0, 1] {
+                                            let on = *slot == Some((col, row));
+                                            let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                                            let v = ui.style().interact_selectable(&r, on);
+                                            let c = if on { ui.visuals().selection.stroke.color } else { v.fg_stroke.color };
+                                            if on { ui.painter().circle_filled(rect.center(), 6.0, c); } else { ui.painter().circle_stroke(rect.center(), 6.0, egui::Stroke::new(1.5, c)); }
+                                            if r.on_hover_text(cell_name((col, row))).clicked() {
+                                                *slot = Some((col, row));
+                                            }
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                                let mut keep = slot.is_none();
+                                if ui.checkbox(&mut keep, "No change").changed() {
+                                    *slot = if keep { None } else { Some((0, 1)) };
+                                }
+                            }
+                        });
+                    }
                 }
             }
-            ui.separator();
-            go = ui.button("OK").clicked() || std::mem::take(&mut a.ok);
+            Part::Buttons => {
+                go |= main_button(ui, "OK", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
         });
-        if !open {
+        go |= shown.enter;
+        if shown.close || cancel {
             self.align.win = None;
         }
         if !go {

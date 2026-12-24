@@ -92,26 +92,32 @@ pub fn seg_hits(a: Point, b: Point, r: Rect) -> bool {
 }
 
 /// Whether a closed ring's edge or a corner lies in `r`; `solid` also counts `r` lying inside it.
-fn ring_hits(ring: &[Point], r: Rect, solid: bool) -> bool {
+pub fn ring_hits(ring: &[Point], r: Rect, solid: bool) -> bool {
     !ring.is_empty() && ((0..ring.len()).any(|i| seg_hits(ring[i], ring[(i + 1) % ring.len()], r)) || (solid && view::inside(ring, r.centre())))
 }
 
-/// The layer an item is drawn on, vias on Multi-Layer: what can be seen can be boxed.
-fn layers(k: &pcb::Kind) -> Vec<pcb::Layer> {
-    match k {
-        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => vec![*layer],
-        pcb::Kind::Via(_) => vec![pcb::Layer::MultiLayer],
-        pcb::Kind::Pad(p) => vec![p.layer],
-        pcb::Kind::Text(t) => vec![t.layer],
-        pcb::Kind::Pour(p) => vec![p.layer],
-        pcb::Kind::Dimension(d) => vec![d.layer],
-    }
+/// Whether part `c` shows on the layers `shown` lets through. Single layer mode asks what it has on
+/// them, through pads included, and any other time the copper of its side stands for all of it.
+fn part_shows(b: &pcb::Board, c: &pcb::Component, shown: &dyn Fn(pcb::Layer) -> bool, single: bool) -> bool {
+    if single { part_kinds(b, c, shown).next().is_some() } else { shown(if c.bottom() { pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1) } else { pcb::Layer::Copper(0) }) }
+}
+
+/// What part `c` has on the layers `shown` lets through, as placed.
+fn part_kinds<'a>(b: &'a pcb::Board, c: &'a pcb::Component, shown: &'a dyn Fn(pcb::Layer) -> bool) -> impl Iterator<Item = pcb::Kind> + 'a {
+    let copper = b.stack.copper_count();
+    c.footprint.items.iter().map(move |i| view::placed_kind(c, &i.kind, copper, true)).filter(|k| shown(view::layer_of(k)))
+}
+
+/// The items and parts of `b` with something on a layer `shown` lets through.
+pub fn showing(b: &pcb::Board, shown: &dyn Fn(pcb::Layer) -> bool, single: bool) -> std::collections::HashSet<u64> {
+    let items = b.items.iter().filter(|i| shown(view::layer_of(&i.kind))).map(|i| i.id.0);
+    items.chain(b.components.iter().filter(|c| part_shows(b, c, shown, single)).map(|c| c.id.0)).collect()
 }
 
 /// The board items and components a box `r` selects: wholly inside for a window, crossed for
 /// touching. Only what the Selection Filter `f` lets through and what is on a shown layer counts;
-/// `bottom` is the bottom copper layer, whose visibility decides for bottom-side parts.
-pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(pcb::Layer) -> bool, bottom: pcb::Layer) -> Vec<u64> {
+/// with `single` (single layer mode) a part is what it has on those layers and nothing else of it.
+pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(pcb::Layer) -> bool, single: bool) -> Vec<u64> {
     let on = |i: usize| f & (1 << i) != 0;
     let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
     let touches = |id: u64, k: Option<&pcb::Kind>| match k {
@@ -126,10 +132,17 @@ pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(
         _ => view::board_item_outline(b, id, 0).is_some_and(|rings| rings.iter().any(|g| ring_hits(g, r, true))),
     };
     let take = |id: u64, k: Option<&pcb::Kind>| if window { view::board_item_box(b, id).is_some_and(within) } else { touches(id, k) };
-    let items = b.items.iter().filter(|i| on(super::board_props::object_of(&i.kind)) && layers(&i.kind).into_iter().any(shown));
+    let items = b.items.iter().filter(|i| on(super::board_props::object_of(&i.kind)) && shown(view::layer_of(&i.kind)));
     let items = items.filter(|i| take(i.id.0, Some(&i.kind))).map(|i| i.id.0);
-    let parts = b.components.iter().filter(|c| on(0) && shown(if c.bottom() { bottom } else { pcb::Layer::Copper(0) }));
-    items.chain(parts.filter(|c| take(c.id.0, None)).map(|c| c.id.0)).collect()
+    let parts = b.components.iter().filter(|c| on(0) && part_shows(b, c, shown, single));
+    let part = |c: &pcb::Component| {
+        if !single {
+            return take(c.id.0, None);
+        }
+        let rings: Vec<Vec<Point>> = part_kinds(b, c, shown).filter_map(|k| view::kind_outline(&k, 0)).flatten().collect();
+        if window { within(rings.iter().flatten().copied().collect()) } else { rings.iter().any(|g| ring_hits(g, r, true)) }
+    };
+    items.chain(parts.filter(|c| part(c)).map(|c| c.id.0)).collect()
 }
 
 /// The designators, comments and other texts of parts a box `r` selects, as (part, text): not those
@@ -139,7 +152,7 @@ pub fn text_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(p
     for c in b.components.iter().filter(|c| !whole.contains(&c.id.0)) {
         for i in c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Text(_)) && super::board_props::lets(f, Some(&i.kind))) {
             let Some((_, k @ pcb::Kind::Text(_))) = view::part_item(b, c.id.0, i.id.0) else { continue };
-            let rings = view::kind_outline(&k, 0).filter(|_| layers(&k).into_iter().all(shown)).unwrap_or_default();
+            let rings = view::kind_outline(&k, 0).filter(|_| shown(view::layer_of(&k))).unwrap_or_default();
             let all: Rect = rings.iter().flatten().copied().collect();
             if !all.is_empty() && if window { r.contains(all.min) && r.contains(all.max) } else { rings.iter().any(|g| ring_hits(g, r, true)) } {
                 out.push((c.id.0, i.id.0));
@@ -189,13 +202,13 @@ impl Shell {
         let hits: Vec<Sel> = if let Some(sheet) = self.sheet_index() {
             self.session.project.sheets.get(sheet).map(|s| { let mut ids = sheet_hits(s, r, window); super::sch_filter::retain(s, &mut ids, super::sch_filter::filter()); ids.into_iter().map(|id| Sel::Sheet { sheet, id }).collect() }).unwrap_or_default()
         } else if let Some(board) = self.board_index() {
-            let shown = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible);
-            let n = self.layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.id { Some(n) } else { None }).max().unwrap_or(1);
+            let shown = |l: pcb::Layer| self.can_pick(l);
             let f = super::board_props::filter();
             self.session.project.boards.get(board).map(|bd| {
-                let ids = board_hits(bd, r, window, f, &shown, pcb::Layer::Copper(n));
+                let ids = board_hits(bd, r, window, f, &shown, self.pn.show.single);
                 let texts = text_hits(bd, r, window, f, &shown, &ids).into_iter().map(|(id, item)| Sel::Part { board, id, item });
-                ids.iter().map(|&id| Sel::Board { board, id }).chain(texts).collect()
+                let arrays = super::panels::arrays::boxed(&self.session.project, board, r, window, f);
+                ids.iter().map(|&id| Sel::Board { board, id }).chain(texts).chain(arrays).collect()
             }).unwrap_or_default()
         } else {
             vec![]
@@ -277,15 +290,15 @@ mod tests {
     fn a_window_takes_what_is_wholly_inside_and_touching_takes_what_it_crosses() {
         let (b, all) = (board(), |_: pcb::Layer| true);
         let r = Rect::new(mm(1.0, 1.0), mm(6.0, 6.0));
-        let mut w = board_hits(&b, r, true, ALL, &all, pcb::Layer::Copper(1));
+        let mut w = board_hits(&b, r, true, ALL, &all, false);
         w.sort();
         assert_eq!(w, vec![1, 3, 4], "the long track runs out of the box");
-        let mut t = board_hits(&b, r, false, ALL, &all, pcb::Layer::Copper(1));
+        let mut t = board_hits(&b, r, false, ALL, &all, false);
         t.sort();
         assert_eq!(t, vec![1, 2, 3, 4], "touching takes the track it crosses");
         // A thin box across the middle of the long track touches it with neither end inside.
-        assert_eq!(board_hits(&b, Rect::new(mm(7.0, 4.0), mm(8.0, 6.0)), false, ALL, &all, pcb::Layer::Copper(1)), vec![2]);
-        assert!(board_hits(&b, Rect::new(mm(7.0, 4.0), mm(8.0, 6.0)), true, ALL, &all, pcb::Layer::Copper(1)).is_empty());
+        assert_eq!(board_hits(&b, Rect::new(mm(7.0, 4.0), mm(8.0, 6.0)), false, ALL, &all, false), vec![2]);
+        assert!(board_hits(&b, Rect::new(mm(7.0, 4.0), mm(8.0, 6.0)), true, ALL, &all, false).is_empty());
     }
 
     #[test]
@@ -293,11 +306,11 @@ mod tests {
         let b = board();
         let r = Rect::new(mm(1.0, 1.0), mm(6.0, 6.0));
         let top_only = |l: pcb::Layer| l != pcb::Layer::Copper(1);
-        let mut h = board_hits(&b, r, true, ALL, &top_only, pcb::Layer::Copper(1));
+        let mut h = board_hits(&b, r, true, ALL, &top_only, false);
         h.sort();
         assert_eq!(h, vec![1, 4], "the bottom track is hidden; the via still shows on top");
         let no_tracks = ALL & !(1 << 3);
-        assert_eq!(board_hits(&b, r, true, no_tracks, &|_| true, pcb::Layer::Copper(1)), vec![4]);
+        assert_eq!(board_hits(&b, r, true, no_tracks, &|_| true, false), vec![4]);
     }
 
     #[test]
@@ -306,8 +319,8 @@ mod tests {
         let outline = vec![mm(0.0, 0.0), mm(20.0, 0.0), mm(20.0, 20.0), mm(0.0, 20.0)];
         b.items.push(item(9, pcb::Kind::Pour(pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 })).into());
         let all = |_: pcb::Layer| true;
-        assert!(board_hits(&b, Rect::new(mm(5.0, 5.0), mm(8.0, 8.0)), false, ALL, &all, pcb::Layer::Copper(1)).is_empty());
-        assert_eq!(board_hits(&b, Rect::new(mm(15.0, 5.0), mm(25.0, 8.0)), false, ALL, &all, pcb::Layer::Copper(1)), vec![9]);
+        assert!(board_hits(&b, Rect::new(mm(5.0, 5.0), mm(8.0, 8.0)), false, ALL, &all, false).is_empty());
+        assert_eq!(board_hits(&b, Rect::new(mm(15.0, 5.0), mm(25.0, 8.0)), false, ALL, &all, false), vec![9]);
         assert!(area_inside(&b, 9, mm(5.0, 5.0), 100_000));
         assert!(!area_inside(&b, 9, mm(0.05, 5.0), 100_000), "on the edge the pour is picked");
         let hole = vec![mm(8.0, 8.0), mm(12.0, 8.0), mm(12.0, 12.0), mm(8.0, 12.0)];

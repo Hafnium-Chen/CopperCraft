@@ -1,8 +1,7 @@
 //! Rule scopes DRC cannot evaluate.
 
 use super::*;
-use coppercraft_model::rules::query::{Literal, TEXT_PROPERTIES};
-use coppercraft_model::rules::{Expr, Func};
+use coppercraft_model::rules::Expr;
 
 impl Ctx<'_> {
     /// One warning for each enabled rule whose scope uses something that cannot be evaluated: an
@@ -10,11 +9,10 @@ impl Ctx<'_> {
     /// That part counts as false, so the rule may match nothing, and `not` of it everything.
     pub(crate) fn unsupported_scopes(&mut self) {
         for rule in self.rules.iter().filter(|r| used(r)) {
-            let pairs = matches!(rule.kind(), RuleKind::DiffPairsRouting | RuleKind::MatchedLengths);
             let (a, b) = rule.queries();
             let mut odd = vec![];
             for q in [a, b] {
-                q.expr.each(&mut |e| odd.extend(unsupported(e, pairs)));
+                q.expr.each(&mut |e| odd.extend(unsupported(e)));
             }
             odd.sort();
             odd.dedup();
@@ -35,28 +33,14 @@ pub(crate) fn used(r: &Rule) -> bool {
     r.enabled() && (checks(&r.kind()) || matches!(r.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion))
 }
 
-/// What `e` itself asks that DRC cannot answer. `pairs`: the rule is checked pair by pair, so
-/// its objects know their differential pair.
-fn unsupported(e: &Expr, pairs: bool) -> Option<String> {
-    let known = match e {
-        Expr::Unsupported(name) => return Some(name.clone()),
-        Expr::Call(f, _) => match f {
-            Func::InPadClass | Func::InRoom | Func::InDifferentialPairClass | Func::IsKeepout => false,
-            Func::InDifferentialPair | Func::InAnyDifferentialPair => pairs,
-            _ => true,
-        },
-        Expr::Cmp(property, _, value) => {
-            let p = property.to_ascii_lowercase();
-            match value {
-                Literal::Num(_) => matches!(p.as_str(), "holediameter" | "holesize"),
-                Literal::Str(_) => TEXT_PROPERTIES.contains(&p.as_str()) && p != "padclass" && (pairs || p != "differentialpair"),
-            }
-        }
-        _ => true,
-    };
+/// What `e` itself asks that DRC cannot answer.
+fn unsupported(e: &Expr) -> Option<String> {
+    if Info::answers(e) {
+        return None;
+    }
     match e {
-        Expr::Call(f, _) if !known => Some(format!("{f:?}")),
-        Expr::Cmp(property, ..) if !known => Some(property.clone()),
+        Expr::Unsupported(name) | Expr::Cmp(name, ..) => Some(name.clone()),
+        Expr::Call(f, _) => Some(format!("{f:?}")),
         _ => None,
     }
 }
@@ -85,8 +69,7 @@ mod tests {
             ("not IsBGA", "IsLCC or IsBGA", "IsBGA, IsLCC"),
             ("InPadClass('Thermal')", "All", "InPadClass"),
             ("All", "InRoom('Radio')", "InRoom"),
-            ("InDifferentialPair('USB')", "All", "InDifferentialPair"),
-            ("IsKeepout", "All", "IsKeepout"),
+            ("InDifferentialPairClass('USB')", "All", "InDifferentialPairClass"),
             ("Colour = 'red'", "All", "Colour"),
             ("PadClass = 'Thermal'", "All", "PadClass"),
             ("TrackWidth > 10mil", "All", "TrackWidth"),
@@ -98,13 +81,12 @@ mod tests {
             assert!(w[0].contains("rules.set {\"name\": \"Odd\", \"scope1\": "), "{}", w[0]);
         }
         // Scopes it can evaluate, and a disabled rule, say nothing.
-        for scope in ["All", "", "InNet('A') or InNetClass('P')", "HoleDiameter > 10mil", "Net Like 'A*' and OnLayer('Top Layer')", "IsVia and not InComponent('U1')"] {
+        for scope in ["All", "", "InNet('A') or InNetClass('P')", "HoleDiameter > 10mil", "Net Like 'A*' and OnLayer('Top Layer')", "IsVia and not InComponent('U1')", "InAnyDifferentialPair and OnMid", "inPoly or IsThruPin or iswire", "IsKeepOut", "InPadClass('All Pads')"] {
             assert!(warnings(vec![rule("Fine", scope, "All")]).is_empty(), "{scope}");
         }
         let mut off = rule("Off", "IsBGA", "All");
         off.set_enabled(false);
         assert!(warnings(vec![off]).is_empty());
-        // A pair's name is known to the rules that are checked pair by pair.
         let mut pair = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
         pair.set_scope1("InDifferentialPair('USB')");
         assert!(warnings(vec![pair]).is_empty());

@@ -153,6 +153,7 @@ mod ipc2581;
 mod step;
 mod fab_outputs;
 mod panelize;
+pub use panelize::panel_name;
 mod pdf;
 mod sch_route;
 mod rules;
@@ -164,7 +165,6 @@ pub mod sheet_sync;
 mod select;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
-pub(crate) use pour::follow as follow_pours;
 pub mod stackup;
 mod stitch;
 mod stack_layer;
@@ -410,12 +410,18 @@ cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the
 cmd!(EDIT_UNDO, "edit.undo", "Undo", "Undo the last change, or the last `steps` changes (edit.history lists them).", edits: false, effect: Edits, example: json!({}),
     run: |s, v| {
         let n = history::steps("edit.undo", v, s.history().0.len())?;
-        Ok(json!({"undone": (0..n).filter_map(|_| s.undo()).collect::<Vec<_>>()}))
+        let shelf = place_more::on_shelf(s);
+        let done: Vec<_> = (0..n).filter_map(|_| s.undo()).collect();
+        place_more::select_unshelved(s, shelf);
+        Ok(json!({"undone": done}))
     });
 cmd!(EDIT_REDO, "edit.redo", "Redo", "Redo the last undone change, or the next `steps` of them.", edits: false, effect: Edits, example: json!({}),
     run: |s, v| {
         let n = history::steps("edit.redo", v, s.history().1.len())?;
-        Ok(json!({"redone": (0..n).filter_map(|_| s.redo()).collect::<Vec<_>>()}))
+        let shelf = place_more::on_shelf(s);
+        let done: Vec<_> = (0..n).filter_map(|_| s.redo()).collect();
+        place_more::select_unshelved(s, shelf);
+        Ok(json!({"redone": done}))
     });
 
 cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it). Selecting one member of a union selects the whole union.", edits: false, effect: Selects,
@@ -444,7 +450,7 @@ fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
     Ok(items.iter().copied().filter(|x| !whole(x)).collect())
 }
 
-cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", edits: true,
+cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On a panel an embedded board array is one item, by its id: every copy goes, the panel's rails, slots and tabs stay.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}]}),
     run: |s, v| {
         let items = targets(s, params("edit.delete", v)?)?;
@@ -459,10 +465,11 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", 
                 }
                 Sel::Board { board, id } => {
                     let b = board_mut(s, board)?;
-                    let before = b.items.len() + b.components.len();
+                    let before = b.items.len() + b.components.len() + b.arrays.len();
                     b.items.retain(|i| i.id != Id(id));
                     b.components.retain(|c| c.id != Id(id));
-                    n += before - b.items.len() - b.components.len();
+                    b.arrays.retain(|a| a.id != Id(id));
+                    n += before - b.items.len() - b.components.len() - b.arrays.len();
                 }
                 Sel::Part { board, id, item } => {
                     let (c, i) = part_item(s, board, id, item)?;
@@ -482,7 +489,7 @@ struct MoveArgs {
     dy: Len,
 }
 
-cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. A locked schematic part refuses to move (untick Locked in its Properties first).", edits: true,
+cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. An embedded board array moves with all its copies; the panel's outline, rails, slots and tabs stay where they are (pcb.panel.auto lays them out again). A locked schematic part refuses to move (untick Locked in its Properties first).", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: MoveArgs = params("edit.move", v)?;
@@ -507,7 +514,7 @@ fn ninety() -> f64 {
     90.0
 }
 
-cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or as one group about the middle of their bodies and pins or pads (on a sheet, the point nearest it that keeps pins on the 25 mil grid). A sheet symbol or harness connector turns whole: its entries go to the matching edges. Wires that are not in `items` stay behind (sch.drag with `angle` takes them along). To turn several parts each in place, rotate them one at a time. A locked schematic part refuses to turn (untick Locked in its Properties first).", edits: true,
+cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or as one group about the middle of their bodies and pins or pads (on a sheet, the point nearest it that keeps pins on the 25 mil grid). A sheet symbol or harness connector turns whole: its entries go to the matching edges. Wires that are not in `items` stay behind (sch.drag with `angle` takes them along). To turn several parts each in place, rotate them one at a time. An embedded board array turns whole, rows becoming columns, by 90, 180 or 270 degrees (one copy by any angle). A locked schematic part refuses to turn (untick Locked in its Properties first).", edits: true,
     example: json!({"angle": 90}),
     run: |s, v| {
         let a: RotateArgs = params("edit.rotate", v)?;
@@ -559,13 +566,19 @@ pub fn sch_anchor(i: &sch::Item) -> Point {
     }
 }
 
+/// The embedded board array `sel` names on a panel, if it is one.
+fn array(s: &Session, sel: Sel) -> Option<&pcb::EmbeddedBoard> {
+    let Sel::Board { board, id } = sel else { return None };
+    s.project.boards.get(board)?.arrays.iter().find(|a| a.id == Id(id))
+}
+
 /// The point an object rotates about by default.
 fn anchor(s: &Session, sel: Sel) -> Option<Point> {
     match sel {
         Sel::Sheet { sheet, id } => s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id)).map(|i| sch_anchor(i)),
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
-            b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| pcb_anchor(&i.kind)))
+            b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| pcb_anchor(&i.kind))).or_else(|| b.arrays.iter().find(|a| a.id == Id(id)).map(|a| a.at))
         }
         Sel::Part { board, id, item } => part_kind(s, board, id, item).ok().map(|k| pcb_anchor(&k)),
     }
@@ -624,6 +637,9 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
                 c.placement.at = f(c.placement.at);
                 spin(&mut c.placement.rotation);
                 return Ok(());
+            }
+            if let Some(a) = b.arrays.iter_mut().find(|a| a.id == Id(id)) {
+                return coppercraft_model::panel::transform_array(a, f, turn).map_err(Error::Refused);
             }
             let item = b.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no board item {id}")))?;
             match &mut item.kind {
@@ -687,6 +703,9 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
         && let Some(c) = board_mut(s, board)?.components.iter().find(|c| c.id == Id(id))
     {
         return Err(Error::Refused(format!("{} is a placed part and cannot be mirrored: flip it to the other side (pcb.flip, or L) or rotate it, or leave it out of the selection", c.designator)));
+    }
+    if let Some(a) = array(s, sel) {
+        return Err(Error::Refused(format!("the array of {} cannot be mirrored, as copies are always top side up: rotate it by 180 degrees (edit.rotate), or leave it out of the selection", a.child)));
     }
     if let Sel::Board { board, id } = sel
         && let Some(pcb::Kind::Dimension(d)) = board_mut(s, board)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind)
@@ -914,13 +933,13 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured. Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
+cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
     example: json!({"board": 0, "at": ["1500mil", "1000mil"], "diameter": "24mil", "hole": "12mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
-        let id = s.project.new_id();
+        let (id, refill) = (s.project.new_id(), s.refill_pours);
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let at = a.at.pt();
@@ -938,10 +957,8 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
             },
         };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) }.into());
-        let set = coppercraft_pour::Settings::from_board(b);
-        let stale = coppercraft_pour::stale(b);
-        coppercraft_pour::repour_many(b, &stale, &set).map_err(|e| Error::Refused(format!("could not repour the pours around the via: {e}")))?;
-        Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
+        let pours = pour::touch(b, coppercraft_pour::stale(b), refill)?;
+        Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
 
 cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is the same number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,

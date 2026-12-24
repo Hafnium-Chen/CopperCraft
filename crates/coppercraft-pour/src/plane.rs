@@ -5,7 +5,9 @@
 //! object by object, unless the pour's own settings name them.
 
 use super::*;
+use book::Gaps;
 use coppercraft_model::pcb::NetId;
+use coppercraft_shapes::Info;
 use flat::Geo;
 use geo::Shape;
 
@@ -57,7 +59,7 @@ pub fn plane_relief(overrides: &PourSettings, rule: Option<&Rule>, via: bool) ->
 }
 
 /// The best priority rule that applies to the hole's pad or via.
-fn first<'a>(rules: &[&'a Rule], scope: Option<&ThermalScope>) -> Option<&'a Rule> {
+fn first<'a>(rules: &[&'a Rule], scope: Option<&Info>) -> Option<&'a Rule> {
     scope.and_then(|sc| rules.iter().copied().find(|r| r.applies(sc, None)))
 }
 
@@ -82,10 +84,8 @@ pub(crate) fn taken(splits: &[Split], idx: usize, net: Option<NetId>) -> impl It
     splits.iter().take_while(move |s| s.3 != idx).filter(move |s| s.2.is_some() && s.2 != net)
 }
 
-/// The plane being filled: how many copper layers the board has, the plane's net and the pours
-/// that split its layer, smallest first.
+/// The plane being filled: its net and the pours that split its layer, smallest first.
 pub(crate) struct On<'a> {
-    pub layers: usize,
     pub net: Option<NetId>,
     pub splits: &'a [Split],
     /// The item index of the pour being filled.
@@ -101,7 +101,7 @@ impl On<'_> {
 
 /// The board's plane rules, best priority first.
 pub(crate) struct Rules<'a> {
-    board: &'a Board,
+    book: &'a Book<'a>,
     clear: Vec<&'a Rule>,
     connect: Vec<&'a Rule>,
     /// The clearance and connect rules for the whole board.
@@ -109,10 +109,10 @@ pub(crate) struct Rules<'a> {
 }
 
 impl<'a> Rules<'a> {
-    pub fn of(board: &'a Board) -> Rules<'a> {
-        let rules = &board.rules;
+    pub fn of(book: &'a Book) -> Rules<'a> {
+        let rules = &book.board.rules;
         let (clear, connect) = (RuleKind::PlaneClearance, RuleKind::PlaneConnect);
-        Rules { board, clear: of_kind(rules, &clear), connect: of_kind(rules, &connect), wide: (board_wide(rules, &clear), board_wide(rules, &connect)) }
+        Rules { book, clear: of_kind(rules, &clear), connect: of_kind(rules, &connect), wide: (board_wide(rules, &clear), board_wide(rules, &connect)) }
     }
 
     /// What the plane does at hole `c`, by the rules `clear` and `connect`.
@@ -131,8 +131,8 @@ impl<'a> Rules<'a> {
 
     /// The join at hole `c`, and the one the board-wide rules alone would give it.
     fn hole(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> (Join, Join) {
-        let scope = thermal_scope(self.board, c, on.layers);
-        let via = scope.as_ref().is_some_and(|sc| sc.kind() == ObjectKind::Via);
+        let scope = self.book.info(c);
+        let via = scope.as_ref().is_some_and(|sc| sc.kind == ObjectKind::Via);
         let how = Self::by(c, on, s, o, via, first(&self.clear, scope.as_ref()), first(&self.connect, scope.as_ref()));
         (how, Self::by(c, on, s, o, via, self.wide.0, self.wide.1))
     }
@@ -149,12 +149,12 @@ impl<'a> Rules<'a> {
     }
 }
 
-pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSettings, allowed: &Shapes, tol: f64) -> Shapes {
+pub(crate) fn fill(clear: &Gaps, cu: &[&Cu], on: &On, s: &Settings, o: &PourSettings, allowed: &Shapes, tol: f64) -> Shapes {
     let net = on.net;
-    let rules = Rules::of(board);
+    let rules = Rules::of(clear.book);
     let mut obstacles: Vec<Contour> = vec![];
     for split in taken(on.splits, on.idx, net) {
-        Geo::Poly(vec![split.1.outline.clone()]).grown(s.clearance as f64, tol, &mut obstacles);
+        Geo::Poly(vec![split.1.outline.clone()]).grown(clear.to_pour(split.3) as f64, tol, &mut obstacles);
     }
     // Each relief's air gap less its own spokes; Altium clears them all, so one relief's gap cuts
     // through a neighbour's spokes and copper.
@@ -170,7 +170,7 @@ pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSet
             Role::KeepOut => continue,
             // Other copper on the plane layer (another pour, a region) keeps clear if it is not ours.
             Role::Copper if net.is_none() || c.net != net => {
-                c.geo.grown(s.clearance as f64, tol, &mut obstacles);
+                c.geo.grown(clear.to(c) as f64, tol, &mut obstacles);
                 continue;
             }
             // A plane has no pads: the hole stands for each pad and via.

@@ -1,9 +1,11 @@
 //! Polygon pour (copper fill). A pour's fill is its outline, inside the board less the edge
-//! clearance, with every copper object of another net cut away at the clearance. Pads of the
+//! clearance, with every copper object of another net cut away at the gap the Clearance rules ask
+//! between it and the pour. Pads of the
 //! pour's net join through thermal reliefs (or directly), same-net tracks and vias merge, necks
 //! narrower than the minimum width are opened away and islands with no same-net copper dropped.
 //! Units are integer nanometres, Y up.
 
+mod book;
 mod flat;
 mod geo;
 mod plane;
@@ -13,7 +15,8 @@ use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
 use coppercraft_model::{Id, Project};
 use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_shapes::Copper;
-use coppercraft_model::rules::{ObjectInfo, ObjectKind, board_wide, of_kind, values::{ConnectStyle, RuleValues}};
+use coppercraft_model::rules::{ObjectKind, board_wide, of_kind, values::{ConnectStyle, RuleValues}};
+use book::Book;
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -46,7 +49,8 @@ impl Connect {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    /// Gap to copper of other nets.
+    /// Gap to copper of other nets where no scoped Clearance rule gives another. A pour's own
+    /// clearance only widens what the rules ask.
     pub clearance: Coord,
     /// Gap to the board edge and board cutouts.
     pub edge_clearance: Coord,
@@ -166,84 +170,13 @@ pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: O
         .unwrap_or(fallback)
 }
 
-struct ThermalScope<'a> {
-    source: &'a Item,
-    component: Option<&'a Component>,
-    net: Option<&'a str>,
-    classes: Vec<String>,
-    part_classes: Vec<String>,
-    /// Altium's built-in `All Pads` class holds every pad.
-    pad_classes: Vec<String>,
-    layer: String,
-}
-
-impl ObjectInfo for ThermalScope<'_> {
-    fn kind(&self) -> ObjectKind {
-        if matches!(self.source.kind, Kind::Via(_)) { ObjectKind::Via } else { ObjectKind::Pad }
-    }
-
-    fn net(&self) -> Option<&str> { self.net }
-    fn net_classes(&self) -> &[String] { &self.classes }
-    fn component_classes(&self) -> &[String] { &self.part_classes }
-    fn pad_classes(&self) -> &[String] { &self.pad_classes }
-    fn component(&self) -> Option<&str> { self.component.map(|component| component.designator.as_str()) }
-    fn footprint(&self) -> Option<&str> { self.component.map(|component| component.footprint.name.as_str()) }
-    fn layer(&self) -> Option<&str> { Some(&self.layer) }
-
-    fn name(&self) -> Option<&str> {
-        if let Kind::Pad(pad) = &self.source.kind { Some(&pad.name) } else { None }
-    }
-
-    fn has_hole(&self) -> bool {
-        matches!(&self.source.kind, Kind::Via(_) | Kind::Pad(coppercraft_model::pcb::Pad { hole: Some(_), .. }))
-    }
-
-    fn number(&self, property: &str) -> Option<f64> {
-        if property.eq_ignore_ascii_case("HoleDiameter")
-            || property.eq_ignore_ascii_case("HoleSize")
-        {
-            match &self.source.kind {
-                Kind::Via(via) => Some(via.hole as f64),
-                Kind::Pad(pad) => pad.hole.as_ref().map(|hole| hole.diameter as f64),
-                _ => None,
-            }
-        } else {
-            None
-        }
-    }
-}
-
-/// The pad or via a piece of flattened copper came from, as rules see it.
-fn thermal_scope<'a>(board: &'a Board, c: &Cu, layers: usize) -> Option<ThermalScope<'a>> {
-    let component = c.footprint_item.map(|(index, _)| &*board.components[index]);
-    let source = match (component, c.footprint_item, c.item) {
-        (Some(owner), Some((_, index)), _) => &owner.footprint.items[index],
-        (_, _, Some(index)) => &*board.items[index],
-        _ => return None,
-    };
-    let net = c.net.and_then(|net| board.net_name(net));
-    let classes = net.map_or_else(Vec::new, |name| board.classes.iter()
-        .filter(|class| class.nets.iter().any(|member| member == name))
-        .map(|class| class.name.clone()).collect());
-    let pad_classes = if matches!(source.kind, Kind::Pad(_)) { vec!["All Pads".to_string()] } else { vec![] };
-    let layer = match &source.kind {
-        Kind::Via(_) | Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::MultiLayer, .. }) => "MultiLayer".into(),
-        Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::Plane(id), .. }) => format!("Internal Plane {id}"),
-        _ if c.layer == 0 => "Top Layer".into(),
-        _ if c.layer + 1 == layers => "Bottom Layer".into(),
-        _ => format!("Mid-Layer {}", c.layer),
-    };
-    let part_classes = component.map_or_else(Vec::new, |part| board.component_classes_of(&part.designator));
-    Some(ThermalScope { source, component, net, classes, part_classes, pad_classes, layer })
-}
-
-fn connection_for(board: &Board, c: &Cu, layers: usize, settings: &Settings, overrides: &PourSettings, rules: &[&Rule]) -> Connect {
+fn connection_for(book: &Book, c: &Cu, settings: &Settings, overrides: &PourSettings) -> Connect {
     let via = match c.role {
         Role::Pad => false,
         Role::Via => true,
         _ => return Connect::Direct,
     };
-    let selected = if rules.is_empty() { None } else { thermal_scope(board, c, layers).and_then(|scope| rules.iter().copied().find(|rule| rule.applies(&scope, None))) };
+    let selected = if book.connect.is_empty() { None } else { book.info(c).and_then(|info| book.connect.iter().copied().find(|rule| rule.applies(&info, None))) };
     polygon_connection(settings, overrides, selected, via)
 }
 
@@ -348,15 +281,15 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
     let watch = Watch::new(board, jobs.iter().map(|j| j.1.len()).sum());
     let jobs = std::sync::Mutex::new(jobs.into_iter());
     let next = || jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next();
-    let work = |board: &Board| -> Vec<Poured> {
-        std::iter::from_fn(next).flat_map(|(layer, pours, cu)| repour_layer(board, layer, &pours, cu, s, changed, &watch)).collect()
+    let book = Book::of(board);
+    let work = || -> Vec<Poured> {
+        std::iter::from_fn(next).flat_map(|(layer, pours, cu)| repour_layer(&book, layer, &pours, cu, s, changed, &watch)).collect()
     };
-    let shared = &*board;
     let mut done: Vec<Poured> = if threads == 1 {
-        work(shared)
+        work()
     } else {
         std::thread::scope(|scope| {
-            let running: Vec<_> = (0..threads).map(|_| scope.spawn(|| work(shared))).collect();
+            let running: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
             running.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
         })
     };
@@ -407,14 +340,15 @@ impl Watch {
 /// Pour the pours `pours` (order and item index, sorted) of one layer. `cu` is the copper on that
 /// layer; each new fill replaces the old one in it, where [`flat::flatten`] would put it. With
 /// `changed`, pours whose hash still matches are left out.
-fn repour_layer(board: &Board, layer: usize, pours: &[(u32, usize)], mut cu: Vec<Cu>, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
+fn repour_layer(book: &Book, layer: usize, pours: &[(u32, usize)], mut cu: Vec<Cu>, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
+    let board = book.board;
     pours.iter().take_while(|p| watch.begin(board, p.1)).filter_map(|&(_, idx)| {
         watch.done.fetch_add(1, Relaxed);
-        if changed && matches!(&board.items[idx].kind, Kind::Pour(p) if stamp(board, idx, &p.fill, s, &cu) == Some(p.poured)) {
+        if changed && matches!(&board.items[idx].kind, Kind::Pour(p) if stamp(book, idx, &p.fill, s, &cu) == Some(p.poured)) {
             return None;
         }
-        let fill = fill_of(board, idx, layer, s, &cu);
-        let hash = stamp(board, idx, &fill, s, &cu).unwrap_or(0);
+        let fill = fill_of(book, idx, layer, s, &cu);
+        let hash = stamp(book, idx, &fill, s, &cu).unwrap_or(0);
         let at = cu.partition_point(|c| c.item.is_some_and(|i| i < idx));
         let end = at + cu[at..].iter().take_while(|c| c.item == Some(idx)).count();
         cu.splice(at..end, flat::fill(&board.items[idx], Some(idx), layer, &fill));
@@ -442,8 +376,9 @@ pub fn stale(board: &Board) -> Vec<Id> {
     }
     let s = Settings::from_board(board);
     let cu = flat::flatten(board, s.tolerance.max(100));
+    let book = Book::of(board);
     board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(p) if stamp(board, i, &p.fill, &s, &cu).is_some_and(|h| h != p.poured) => Some(it.id),
+        Kind::Pour(p) if stamp(&book, i, &p.fill, &s, &cu).is_some_and(|h| h != p.poured) => Some(it.id),
         _ => None,
     }).collect()
 }
@@ -488,8 +423,9 @@ pub fn repour(board: &mut Board, id: Id, s: &Settings) -> Result<(), Error> {
 pub fn restamp(board: &mut Board, ids: &[Id]) {
     let s = Settings::from_board(board);
     let cu = flat::flatten(board, s.tolerance.max(100));
+    let book = Book::of(board);
     let hs: Vec<(usize, u64)> = board.items.iter().enumerate().filter(|(_, it)| ids.contains(&it.id)).filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(p) => Some((i, stamp(board, i, &p.fill, &s, &cu)?)),
+        Kind::Pour(p) => Some((i, stamp(&book, i, &p.fill, &s, &cu)?)),
         _ => None,
     }).collect();
     for (i, h) in hs {
@@ -531,15 +467,16 @@ struct Near {
 }
 
 impl Near {
-    /// `s` has the pour's own settings applied; `rules` are the board's polygon connect rules.
-    fn new(outline: &[Point], s: &Settings, rules: &[&Rule]) -> Near {
+    /// `s` has the pour's own settings applied, `gap` is the largest it keeps, and `rules` are the
+    /// board's polygon connect rules.
+    fn new(outline: &[Point], s: &Settings, gap: Coord, rules: &[&Rule]) -> Near {
         // Copper further out than this cannot reach the outline: a clearance, or a spoke.
         let relief = |c: Connect| match c {
             Connect::Relief { conductor_width, air_gap, .. } => conductor_width + air_gap,
             _ => 0,
         };
         let reach = rules.iter().filter_map(|rule| Connect::from_rule(rule, s.clearance)).map(relief)
-            .fold(s.clearance.max(relief(s.pads)).max(relief(s.vias)), Coord::max)
+            .fold(gap.max(s.clearance).max(relief(s.pads)).max(relief(s.vias)), Coord::max)
             .saturating_add(2 * s.tolerance.max(100) + 1000);
         let (mut lo, mut hi) = (Point { x: Coord::MAX, y: Coord::MAX }, Point { x: Coord::MIN, y: Coord::MIN });
         for q in outline {
@@ -559,12 +496,13 @@ impl Near {
 /// copper on its layer (earlier pours' fills included) that reaches near its outline, and on a
 /// plane its rules and the outlines and nets of the pours that split it. `cu` is
 /// the flattened board. None for a pour not on a copper layer. Never 0.
-fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
+fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
     use std::hash::{Hash, Hasher};
+    let (board, layers) = (book.board, &book.copper);
     let item = &board.items[idx];
     let Kind::Pour(p) = &item.kind else { return None };
+    let gaps = book.gaps(idx, s);
     let s = s.with_pour(&p.settings);
-    let layers = Copper::of(board);
     let layer = match p.layer {
         Layer::Copper(_) | Layer::Plane(_) => layers.pos(p.layer)?,
         _ => return None,
@@ -579,6 +517,8 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
     for l in loops(&board.outline, tol).iter().chain(&cutouts(board, tol)) {
         l.hash(&mut h);
     }
+    // Only gaps a scoped rule or the pour itself changes count, so other boards' pours stay current.
+    let odd = |gap: Coord, h: &mut Fnv| if gap != s.clearance { gap.hash(h) };
     // A plane fills from its own rules, hole by hole, and the other pours on it split it: their
     // outlines and nets decide its holes' joins.
     let plane = matches!(layers.0[layer], Layer::Plane(_));
@@ -593,22 +533,22 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
             }
         }
         // Marks a fill that leaves its smaller splits free; one saved before it did is out of date.
-        let splits = plane::splits(board, &layers, layer);
-        let on = plane::On { layers: layers.count(), net: p.net.or(item.net), splits: &splits, idx };
+        let splits = plane::splits(board, layers, layer);
+        let on = plane::On { net: p.net.or(item.net), splits: &splits, idx };
         for split in plane::taken(&splits, idx, on.net) {
             split.2.hash(&mut h);
+            odd(gaps.to_pour(split.3), &mut h);
         }
         // A scoped rule reaches a hole through its net class or part, which the rule's text does
         // not show. Only the holes it changes count, so other boards' planes stay up to date.
-        let rules = plane::Rules::of(board);
+        let rules = plane::Rules::of(book);
         for c in cu.iter().filter(|c| rules.scoped() && c.layer == layer && matches!(c.role, Role::Hole(_))) {
             if let Some(how) = rules.special(c, &on, &s, &p.settings) {
                 format!("{:?}{how:?}", c.at).hash(&mut h);
             }
         }
     }
-    let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
-    let near = Near::new(&p.outline, &s, &rules);
+    let near = Near::new(&p.outline, &s, gaps.reach(), &book.connect);
     let key = (p.order, idx);
     let later = |i: usize| matches!(&board.items[i].kind, Kind::Pour(q) if (q.order, i) >= key);
     for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))) {
@@ -617,12 +557,24 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
             continue;
         }
         c.hash_into(&mut h);
-        if c.net.is_some() && c.net == p.net.or(item.net) && matches!(c.role, Role::Pad | Role::Via) {
-            let connection = connection_for(board, c, layers.count(), &s, &p.settings, &rules);
+        let same = c.net.is_some() && c.net == p.net.or(item.net);
+        let mut apart = !same;
+        if same && matches!(c.role, Role::Pad | Role::Via) {
+            let connection = connection_for(book, c, &s, &p.settings);
             let baseline = if c.role == Role::Pad { s.pads } else { s.vias };
             if connection != baseline {
                 format!("{connection:?}").hash(&mut h);
             }
+            apart = connection == Connect::None;
+        }
+        if match c.role {
+            Role::Cutout => false,
+            // Holes in a plane and its keep-outs do not follow the Clearance rules.
+            Role::KeepOut => !plane,
+            Role::Hole(plated) => !(plane || plated && same),
+            _ => apart && (!plane || c.role == Role::Copper),
+        } {
+            odd(gaps.to(c), &mut h);
         }
     }
     Some(h.finish().max(1))
@@ -634,17 +586,18 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
 pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> {
     FILLS.with(|n| n.set(n.get() + 1));
     let (idx, _, layer) = find(board, id)?;
-    Ok(fill_of(board, idx, layer, s, &flat::flatten(board, s.tolerance.max(100))))
+    Ok(fill_of(&Book::of(board), idx, layer, s, &flat::flatten(board, s.tolerance.max(100))))
 }
 
 /// The fill of the pour at item index `idx`, on copper layer `layer`, from the flattened copper
 /// `cu` (at least all of that layer's).
-fn fill_of(board: &Board, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Vec<Polygon> {
+fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Vec<Polygon> {
+    let (board, layers) = (book.board, &book.copper);
     let item = &board.items[idx];
     let Kind::Pour(p) = &item.kind else { return vec![] };
+    let gaps = book.gaps(idx, s);
     let s = &s.with_pour(&p.settings);
     let net = p.net.or(item.net);
-    let layers = Copper::of(board);
     let tol = s.tolerance.max(100);
     let tolf = tol as f64;
     // Pours later in the order, and this one, do not count as copper here.
@@ -658,27 +611,26 @@ fn fill_of(board: &Board, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> 
     }
 
     if matches!(layers.0[layer], Layer::Plane(_)) {
-        let splits = plane::splits(board, &layers, layer);
+        let splits = plane::splits(board, layers, layer);
         let here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))).collect();
-        let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits, idx }, s, &p.settings, &allowed, tolf);
+        let fill = plane::fill(&gaps, &here, &plane::On { net, splits: &splits, idx }, s, &p.settings, &allowed, tolf);
         return fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect();
     }
-    let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
     // A small pour on a big board must not pay for all the copper on its layer.
-    let near = Near::new(&p.outline, s, &rules);
+    let near = Near::new(&p.outline, s, gaps.reach(), &book.connect);
     let same = |c: &Cu| net.is_some() && c.net == net;
-    let clear = s.clearance as f64;
+    let clear = |c: &Cu| gaps.to(c) as f64;
     let mut obstacles: Vec<Contour> = vec![];
     let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     let mut own: Vec<Contour> = vec![];
     for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)) {
-        let connect = if same(c) { connection_for(board, c, layers.count(), s, &p.settings, &rules) } else { Connect::Direct };
+        let connect = if same(c) { connection_for(book, c, s, &p.settings) } else { Connect::Direct };
         match c.role {
             Role::Cutout => c.geo.grown(0.0, tolf, &mut obstacles),
-            Role::KeepOut => c.geo.grown(clear, tolf, &mut obstacles),
-            Role::Hole(plated) if !(plated && same(c)) => c.geo.grown(clear, tolf, &mut obstacles),
+            Role::KeepOut => c.geo.grown(clear(c), tolf, &mut obstacles),
+            Role::Hole(plated) if !(plated && same(c)) => c.geo.grown(clear(c), tolf, &mut obstacles),
             Role::Hole(_) => {}
-            _ if !same(c) || connect == Connect::None => c.geo.grown(clear, tolf, &mut obstacles),
+            _ if !same(c) || connect == Connect::None => c.geo.grown(clear(c), tolf, &mut obstacles),
             _ => {
                 c.geo.grown(0.0, tolf, &mut own);
                 if let Connect::Relief { .. } = connect {

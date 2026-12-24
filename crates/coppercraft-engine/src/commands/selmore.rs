@@ -251,7 +251,7 @@ fn parts(s: &Session, a: &A, b: &pcb::Board, board: usize, id: &str) -> Result<V
 
 fn hits(s: &Session, a: &A, board: usize, how: How, id: &str) -> Result<Vec<Sel>> {
     let b = &s.project.boards[board];
-    let all = || b.components.iter().map(|c| c.id).chain(b.items.iter().map(|i| i.id)).map(|i| Sel::Board { board, id: i.0 });
+    let all = || b.components.iter().map(|c| c.id).chain(b.items.iter().map(|i| i.id)).chain(b.arrays.iter().map(|a| a.id)).map(|i| Sel::Board { board, id: i.0 });
     Ok(match how {
         How::Lasso => {
             let ring: Vec<Point> = a.points.as_deref().unwrap_or_default().iter().map(|p| p.pt()).collect();

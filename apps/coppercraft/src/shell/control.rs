@@ -171,12 +171,18 @@ impl Shell {
                 let mut params = if p["params"].is_null() { json!({}) } else { p["params"].clone() };
                 let previous_generation = self.session.project_generation();
                 let previous_replacement = self.session.project_replacement();
+                // An agent's check puts the same marks in the Projects panel.
+                let board = (id == "pcb.drc").then(|| params["board"].as_u64().unwrap_or(0) as usize);
+                let check = (board.is_some() || id == "sch.erc").then(|| super::panels::Seen::of(&self.session));
                 let r = guard_unsaved(&self.session, id, &mut params).and_then(|had| {
                     let r = if turn { self.session.in_turn(|s| s.run(id, params)) } else { self.session.run(id, params) };
                     autosave_again(&self.session, had);
                     r
                 });
                 self.refresh_project_references(previous_generation, previous_replacement);
+                if let (Some(seen), Ok(v)) = (check, &r) {
+                    self.keep_check(board, seen, v);
+                }
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 match &r {
                     Ok(v) => self.messages.push(format!("Agent: {title}: {}", super::short(v))),

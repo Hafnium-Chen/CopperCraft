@@ -5,6 +5,7 @@
 //! `pcb.outline.vertex`, `pcb.diff_pair.*`, `edit.move`).
 //! Dev (COPPERCRAFT_PANELS): `be:jump=U1` jumps, `be:dx=1mm` / `be:dy=2mm` fill Move by X, Y.
 
+use super::dialog::{Kept, Part, Popup, Size, button, keep_focus, main_button, problem};
 use super::Shell;
 use super::tools::{Click, Tool, len};
 use crate::view;
@@ -177,6 +178,8 @@ pub struct State {
     /// Stop when this many violations are found (Design Rule Check).
     pub stop: String,
     pub pairs_open: bool,
+    /// The pairs its window lists, by edits, project and board.
+    pairs: Kept<(u64, u64, usize), Vec<Value>>,
     pub pair: [String; 3],
     pub msg: String,
     /// The board (and its units option) last seen, to follow a board's units when it is opened.
@@ -185,7 +188,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), move_open: false, move_focus: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), stop: String::new(), pairs_open: false, pair: Default::default(), msg: String::new(), seen: None }
+        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), move_open: false, move_focus: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), stop: String::new(), pairs_open: false, pairs: Kept::default(), pair: Default::default(), msg: String::new(), seen: None }
     }
 }
 
@@ -219,6 +222,7 @@ impl Shell {
             "edit.select.all" => match (board, self.sheet_index()) {
                 (Some(_), _) => {
                     let _ = self.engine("pcb.select.all", json!({"board": b}));
+                    self.keep_pickable();
                 }
                 (_, Some(si)) => {
                     let items: Vec<Sel> = self.session.project.sheets.get(si).map(|s| s.items.iter().filter(|i| view::sch_shown(&i.kind)).map(|i| Sel::Sheet { sheet: si, id: i.id.0 }).collect()).unwrap_or_default();
@@ -296,16 +300,16 @@ impl Shell {
 
     /// The net name of copper under `raw`.
     fn be_net_at(&self, raw: Point, tol: Coord) -> Option<String> {
-        let b = self.be_board()?;
-        view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string)
+        self.copper_net(raw, tol).flatten()
     }
 
     /// The SMD pad under `raw`, as "R1.2".
     fn be_pad_at(&self, raw: Point, tol: Coord) -> Option<String> {
         let b = self.be_board()?;
-        b.components.iter().flat_map(|c| c.footprint.items.iter().map(move |i| (c, i))).filter_map(|(c, i)| match &i.kind {
-            pcb::Kind::Pad(p) if p.hole.is_none() => {
-                let d = c.placement.apply(p.at).distance(raw);
+        let copper = b.stack.copper_count();
+        b.components.iter().flat_map(|c| c.footprint.items.iter().map(move |i| (c, view::placed_kind(c, &i.kind, copper, false)))).filter_map(|(c, k)| match k {
+            pcb::Kind::Pad(p) if p.hole.is_none() && self.can_pick(p.layer) => {
+                let d = p.at.distance(raw);
                 (d <= (tol + p.size.x.max(p.size.y) / 2) as f64).then(|| (d, format!("{}.{}", c.designator, p.name)))
             }
             _ => None,
@@ -645,37 +649,41 @@ impl Shell {
         if !self.be.move_open {
             return;
         }
-        let (mut open, mut go, mut enter) = (true, false, false);
+        let (mut go, mut cancel) = (false, false);
         let n = self.session.selection.len();
         let s = &mut self.be;
         let focus = std::mem::take(&mut s.move_focus);
-        super::dialog::window(ctx, "Move Selection by X, Y", super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
-            if n == 0 {
-                ui.label("Nothing is selected. Select the objects to move, then open this again.");
-            } else {
-                ui.weak(format!("{n} selected object{}; a bare number is in the current units", if n == 1 { "" } else { "s" }));
-            }
-            egui::Grid::new("be_move_grid").num_columns(2).show(ui, |ui| {
-                for (label, value, first) in [("X offset", &mut s.dx, true), ("Y offset", &mut s.dy, false)] {
-                    ui.label(label);
-                    let mut field = egui::TextEdit::singleline(value).desired_width(120.0).show(ui);
-                    if focus && first {
-                        field.response.request_focus();
-                    }
-                    if focus && first || field.response.gained_focus() {
-                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(value.chars().count()));
-                        field.state.cursor.set_char_range(Some(all));
-                        field.state.store(ui.ctx(), field.response.id);
-                    }
-                    // Only Enter typed here: one pressed in Properties or any other field is not ours.
-                    enter |= field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    ui.end_row();
+        let shown = Popup { id: "move_selection", title: "Move Selection by X, Y", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                if n == 0 {
+                    ui.label("Nothing is selected. Select the objects to move, then open this again.");
+                } else {
+                    ui.weak(format!("{n} selected object{}; a bare number is in the current units", if n == 1 { "" } else { "s" }));
                 }
-            });
-            go = ui.add_enabled(n > 0, egui::Button::new("Move")).clicked() || enter && n > 0;
+                egui::Grid::new("be_move_grid").num_columns(2).show(ui, |ui| {
+                    for (label, value, first) in [("X offset", &mut s.dx, true), ("Y offset", &mut s.dy, false)] {
+                        ui.label(label);
+                        let mut field = egui::TextEdit::singleline(value).desired_width(120.0).show(ui);
+                        if focus && first {
+                            field.response.request_focus();
+                        }
+                        if focus && first || field.response.gained_focus() {
+                            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(value.chars().count()));
+                            field.state.cursor.set_char_range(Some(all));
+                            field.state.store(ui.ctx(), field.response.id);
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
+            Part::Buttons => {
+                go |= main_button(ui, "Move", n > 0).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
         });
-        self.be.move_open = open;
-        if go {
+        self.be.move_open = !shown.close && !cancel;
+        if go || shown.enter && n > 0 {
             let unit = |t: &str| super::panels::with_unit(t, self.units_mm);
             let (dx, dy) = (unit(&self.be.dx), unit(&self.be.dy));
             self.engine_job("edit.move", json!({"dx": dx, "dy": dy}), |shell, moved| shell.be.move_open &= moved.is_none());
@@ -721,26 +729,26 @@ impl Shell {
         if !self.be.jump_open {
             return;
         }
-        let (mut open, mut go, mut esc) = (true, false, false);
+        let (mut go, mut cancel) = (false, false);
         let s = &mut self.be;
-        super::dialog::window(ctx, "Jump to Component", super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Designator");
-                let r = ui.add(egui::TextEdit::singleline(&mut s.jump).desired_width(140.0).hint_text("U1"));
-                // Read Enter before asking for focus again: the request would hide that it was lost.
-                go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if !go {
-                    r.request_focus();
-                }
-                esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-            });
-            go |= ui.button("Jump").clicked();
-            if !s.msg.is_empty() {
-                ui.colored_label(solidcraft_theme::Tokens::get().error, &s.msg);
+        let shown = Popup { id: "jump_component", title: "Jump to Component", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.horizontal(|ui| {
+                    ui.label("Designator");
+                    let r = ui.add(egui::TextEdit::singleline(&mut s.jump).desired_width(140.0).hint_text("U1"));
+                    keep_focus(ui, &r);
+                });
+            }
+            Part::Buttons => {
+                go |= main_button(ui, "Jump", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {
+                problem(ui, &s.msg);
             }
         });
-        self.be.jump_open &= open && !esc;
-        if go {
+        self.be.jump_open &= !shown.close && !cancel;
+        if go || shown.enter {
             self.be_jump();
         }
     }
@@ -750,37 +758,40 @@ impl Shell {
             return;
         }
         let Some(b) = self.board_index() else { return };
-        let (mut open, mut apply, mut reset) = (true, false, false);
+        let (mut apply, mut reset, mut cancel) = (false, false, false);
         let mut mm = self.units_mm;
         let s = &mut self.be;
-        super::dialog::window(ctx, "Board Options", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
-            egui::Grid::new("be_opts_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label("Units");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut mm, true, "Metric (mm)");
-                    ui.radio_value(&mut mm, false, "Imperial (mil)");
+        let shown = Popup { id: "board_options", title: "Board Options", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                egui::Grid::new("be_opts_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label("Units");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut mm, true, "Metric (mm)");
+                        ui.radio_value(&mut mm, false, "Imperial (mil)");
+                    });
+                    ui.end_row();
+                    ui.label("Snap grid");
+                    ui.add(egui::TextEdit::singleline(&mut s.grid).desired_width(120.0));
+                    ui.end_row();
+                    ui.label("Origin X");
+                    ui.add(egui::TextEdit::singleline(&mut s.ox).desired_width(120.0));
+                    ui.end_row();
+                    ui.label("Origin Y");
+                    ui.add(egui::TextEdit::singleline(&mut s.oy).desired_width(120.0));
+                    ui.end_row();
+                    ui.label("DRC: stop when violations found");
+                    ui.add(egui::TextEdit::singleline(&mut s.stop).desired_width(120.0)).on_hover_text("How many violations Design Rule Check lists (0 lists all). Totals are always counted.");
+                    ui.end_row();
                 });
-                ui.end_row();
-                ui.label("Snap grid");
-                ui.add(egui::TextEdit::singleline(&mut s.grid).desired_width(120.0));
-                ui.end_row();
-                ui.label("Origin X");
-                ui.add(egui::TextEdit::singleline(&mut s.ox).desired_width(120.0));
-                ui.end_row();
-                ui.label("Origin Y");
-                ui.add(egui::TextEdit::singleline(&mut s.oy).desired_width(120.0));
-                ui.end_row();
-                ui.label("DRC: stop when violations found");
-                ui.add(egui::TextEdit::singleline(&mut s.stop).desired_width(120.0)).on_hover_text("How many violations Design Rule Check lists (0 lists all). Totals are always counted.");
-                ui.end_row();
-            });
-            ui.weak("Coordinates in the status bar are measured from the origin (Edit > Origin > Set).");
-            ui.horizontal(|ui| {
-                apply = ui.button("OK").clicked();
-                reset = ui.button("Reset Origin").clicked();
-            });
-            if !s.msg.is_empty() {
-                ui.colored_label(solidcraft_theme::Tokens::get().error, &s.msg);
+                ui.weak("Coordinates in the status bar are measured from the origin (Edit > Origin > Set).");
+            }
+            Part::Buttons => {
+                apply |= main_button(ui, "OK", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+                reset |= button(ui, "Reset Origin").clicked();
+            }
+            Part::Status => {
+                problem(ui, &s.msg);
             }
         });
         if mm != self.units_mm {
@@ -790,12 +801,12 @@ impl Shell {
             (self.be.grid, self.be.ox, self.be.oy) = (f(&self.be.grid, old), f(&self.be.ox, old), f(&self.be.oy, old));
             self.units_mm = mm;
         }
-        self.be.opts_open = open;
+        self.be.opts_open = !shown.close && !cancel;
         if reset {
             self.engine("pcb.board.options", json!({"board": b, "origin": null}));
             (self.be.ox, self.be.oy) = ("0".into(), "0".into());
         }
-        if apply {
+        if apply || shown.enter {
             let unit = |t: &str| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if mm { "mm" } else { "mil" }) } else { t.trim().to_string() };
             let p = json!({"board": b, "units": if mm { "mm" } else { "mil" }, "grid": unit(&self.be.grid), "origin": [unit(&self.be.ox), unit(&self.be.oy)]});
             let Ok(stop) = self.be.stop.trim().parse::<usize>() else {
@@ -820,63 +831,69 @@ impl Shell {
             return;
         }
         let Some(bi) = self.board_index() else { return };
-        let list = self.session.run("pcb.diff_pair.set", json!({"board": bi})).ok().and_then(|v| v["pairs"].as_array().cloned()).unwrap_or_default();
+        let key = (self.session.edits, self.session.project_generation(), bi);
         let nets: Vec<String> = self.be_board().map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
-        let mut open = true;
+        let mut close = false;
         let mut run: Option<(&str, Value)> = None;
         let s = &mut self.be;
-        super::dialog::window(ctx, "Differential Pairs Editor", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
-            egui::Grid::new("be_pairs_grid").num_columns(5).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
-                for h in ["Name", "Positive", "Negative", "Source", ""] {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for p in &list {
-                    let name = p["name"].as_str().unwrap_or("").to_string();
-                    ui.label(&name);
-                    ui.label(p["positive"].as_str().unwrap_or(""));
-                    ui.label(p["negative"].as_str().unwrap_or(""));
-                    let defined = p["defined"].as_bool().unwrap_or(false);
-                    ui.weak(if defined { "Editor" } else { "Net names" });
-                    if defined {
-                        if ui.small_button("Delete").clicked() {
-                            run = Some(("pcb.diff_pair.delete", json!({"board": bi, "name": name})));
-                        }
-                    } else if ui.small_button("Add").clicked() {
-                        run = Some(("pcb.diff_pair.set", json!({"board": bi, "name": name, "positive": p["positive"], "negative": p["negative"]})));
+        let list = s.pairs.get(key, || self.session.run("pcb.diff_pair.set", json!({"board": bi})).ok().and_then(|v| v["pairs"].as_array().cloned()).unwrap_or_default());
+        let shown = Popup { id: "differential_pairs", title: "Differential Pairs Editor", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                egui::Grid::new("be_pairs_grid").num_columns(5).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+                    for h in ["Name", "Positive", "Negative", "Source", ""] {
+                        ui.strong(h);
                     }
                     ui.end_row();
-                }
-            });
-            if list.is_empty() {
-                ui.weak("No pairs yet. Nets named D+/D-, USB_P/USB_N or DP/DN are found by name.");
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut s.pair[0]).desired_width(80.0));
-                for (k, salt) in [(1usize, "be_pos"), (2, "be_neg")] {
-                    egui::ComboBox::from_id_salt(salt).width(110.0).selected_text(if s.pair[k].is_empty() { if k == 1 { "Positive net" } else { "Negative net" } } else { s.pair[k].as_str() }).show_ui(ui, |ui| {
-                        for n in &nets {
-                            ui.selectable_value(&mut s.pair[k], n.clone(), n);
+                    for p in list {
+                        let name = p["name"].as_str().unwrap_or("").to_string();
+                        ui.label(&name);
+                        ui.label(p["positive"].as_str().unwrap_or(""));
+                        ui.label(p["negative"].as_str().unwrap_or(""));
+                        let defined = p["defined"].as_bool().unwrap_or(false);
+                        ui.weak(if defined { "Editor" } else { "Net names" });
+                        if defined {
+                            if ui.small_button("Delete").clicked() {
+                                run = Some(("pcb.diff_pair.delete", json!({"board": bi, "name": name})));
+                            }
+                        } else if ui.small_button("Add").clicked() {
+                            run = Some(("pcb.diff_pair.set", json!({"board": bi, "name": name, "positive": p["positive"], "negative": p["negative"]})));
                         }
-                    });
-                    if let Some(n) = super::net_pick::button(ui, salt) {
-                        s.pair[k] = n;
+                        ui.end_row();
                     }
+                });
+                if list.is_empty() {
+                    ui.weak("No pairs yet. Nets named D+/D-, USB_P/USB_N or DP/DN are found by name.");
                 }
-                if ui.add_enabled(!s.pair[1].is_empty() && !s.pair[2].is_empty(), egui::Button::new("Add Pair")).clicked() {
-                    run = Some(("pcb.diff_pair.set", json!({"board": bi, "name": s.pair[0], "positive": s.pair[1], "negative": s.pair[2]})));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    ui.add(egui::TextEdit::singleline(&mut s.pair[0]).desired_width(80.0));
+                    for (k, salt) in [(1usize, "be_pos"), (2, "be_neg")] {
+                        egui::ComboBox::from_id_salt(salt).width(110.0).selected_text(if s.pair[k].is_empty() { if k == 1 { "Positive net" } else { "Negative net" } } else { s.pair[k].as_str() }).show_ui(ui, |ui| {
+                            for n in &nets {
+                                ui.selectable_value(&mut s.pair[k], n.clone(), n);
+                            }
+                        });
+                        if let Some(n) = super::net_pick::button(ui, salt) {
+                            s.pair[k] = n;
+                        }
+                    }
+                    if ui.add_enabled(!s.pair[1].is_empty() && !s.pair[2].is_empty(), egui::Button::new("Add Pair")).clicked() {
+                        run = Some(("pcb.diff_pair.set", json!({"board": bi, "name": s.pair[0], "positive": s.pair[1], "negative": s.pair[2]})));
+                    }
+                });
+                if ui.button("Create From Net Names").on_hover_text("Adds every pair whose nets are named like one").clicked() {
+                    run = Some(("pcb.diff_pair.set", json!({"board": bi, "auto": true})));
                 }
-            });
-            if ui.button("Create From Net Names").on_hover_text("Adds every pair whose nets are named like one").clicked() {
-                run = Some(("pcb.diff_pair.set", json!({"board": bi, "auto": true})));
             }
-            if !s.msg.is_empty() {
-                ui.colored_label(solidcraft_theme::Tokens::get().error, &s.msg);
+            Part::Buttons => {
+                close = button(ui, "Close").clicked();
+            }
+            Part::Status => {
+                problem(ui, &s.msg);
             }
         });
-        self.be.pairs_open = open;
+        self.be.pairs_open = !shown.close && !close;
         if let Some((id, p)) = run {
             match self.engine(id, p) {
                 Some(_) => (self.be.msg, self.be.pair) = (String::new(), Default::default()),

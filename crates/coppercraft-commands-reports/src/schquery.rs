@@ -49,6 +49,8 @@ impl ObjectInfo for Obj<'_> {
     fn kind(&self) -> ObjectKind {
         match &self.item.kind {
             sch::Kind::Component(_) => ObjectKind::Component,
+            // On a board `IsWire` asks for a track.
+            sch::Kind::Wire { .. } => ObjectKind::Track,
             sch::Kind::Text(_) | sch::Kind::Shape(sch::Shape::Text(_)) => ObjectKind::Text,
             _ => ObjectKind::Other,
         }

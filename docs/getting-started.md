@@ -21,8 +21,8 @@ From an empty project to files a board house can make. The same steps are in the
    each corner, and finish on the pad the ratsnest points to. The status bar counts what is
    still unrouted.
 8. **Pour copper.** Place > Polygon Pour (`P, G`). Choose the net (usually GND) in Properties,
-   click the corners around the board and click the first one to close it. After moving things,
-   Tools > Polygon Pours > Repour All refills it.
+   click the corners around the board and click the first one to close it. After moving things
+   the status bar says how many pours are out of date: click it to refill them.
 9. **Check the design.** Tools > Design Rule Check (`T, D, R`). Problems are listed in Messages;
    click one to jump to it. Fix them until it says no violations.
 10. **Add the JLCPCB output job.** File > New > Output Job from Template > JLCPCB (`F, N, J, J`).
