@@ -10,7 +10,7 @@ use coppercraft_model::Project;
 use coppercraft_model::geom::Rect as GRect;
 use coppercraft_model::{pcb, sch};
 use coppercraft_vcs::{Change, ChangeKind};
-use egui::{Color32, Painter, Shape, Stroke, Ui, pos2};
+use egui::{Color32, Painter, Shape, Stroke, Ui};
 use std::path::PathBuf;
 
 const ADDED: Color32 = Color32::from_rgb(0x3C, 0xC8, 0x5A);
