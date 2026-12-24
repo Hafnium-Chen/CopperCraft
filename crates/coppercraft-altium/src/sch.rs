@@ -212,7 +212,7 @@ pub fn mil_e5_to_nm(v: i64) -> i64 {
     (v as i128 * 254 + if v >= 0 { 500 } else { -500 }) as i64 / 1000
 }
 
-fn decode_cp1252(bytes: &[u8]) -> String {
+pub(crate) fn decode_cp1252(bytes: &[u8]) -> String {
     const HIGH: [char; 32] = [
         '\u{20AC}', '\u{81}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}',
         '\u{8D}', '\u{017D}', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}',
@@ -225,6 +225,20 @@ fn decode_cp1252(bytes: &[u8]) -> String {
             _ => b as char,
         })
         .collect()
+}
+
+/// `text` as Altium's plain values hold it, one Windows-1252 byte a letter. A letter with no byte
+/// becomes `?`, and `false` says so: the value then needs its `%UTF8%` twin.
+pub fn encode_cp1252(text: &str) -> (Vec<u8>, bool) {
+    let mut fits = true;
+    let byte = |c: char| match u8::try_from(c) {
+        Ok(b) => b,
+        Err(_) => (0x80..=0x9F).find(|&b| decode_cp1252(&[b]).starts_with(c)).unwrap_or_else(|| {
+            fits = false;
+            b'?'
+        }),
+    };
+    (text.chars().map(byte).collect(), fits)
 }
 
 /// A record stream: records in order plus any undecodable bytes at the end.
