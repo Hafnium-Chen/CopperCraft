@@ -1,6 +1,6 @@
 //! A board's copper layers by position, top to bottom, and the names rule scopes know them by.
 
-use crate::pcb::{Board, Layer, StackKind};
+use crate::pcb::{Board, Layer, StackKind, Via};
 
 /// The copper layers, top to bottom, never none: a board with no stack has two.
 pub fn layers(board: &Board) -> Vec<Layer> {
@@ -15,6 +15,13 @@ pub fn position(layers: &[Layer], l: Layer) -> Option<usize> {
         Layer::Copper(i) if (i as usize) < layers.len() => Some(i as usize),
         _ => None,
     })
+}
+
+/// Whether a via goes right through the board, from the first copper layer to the last. One that
+/// names a layer the stack does not have counts as going through.
+pub fn through(layers: &[Layer], v: &Via) -> bool {
+    let (Some(a), Some(b)) = (position(layers, v.from), position(layers, v.to)) else { return true };
+    a.min(b) == 0 && a.max(b) + 1 == layers.len()
 }
 
 /// What the per-layer values of a rule call each copper layer, top to bottom, in capitals without

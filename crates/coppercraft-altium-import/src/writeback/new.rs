@@ -474,6 +474,12 @@ fn classes(b: &Board, doc: &mut PcbDoc, file: &str) {
     for c in &b.pair_classes {
         doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::PAIR, false, &c.pairs));
     }
+    for c in &b.pad_classes {
+        doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::PAD, false, &c.pads));
+    }
+    for c in &b.polygon_classes {
+        doc.classes_mut().push(super::classes::record(file, &c.name, super::classes::POLYGON, false, &c.polygons));
+    }
 }
 
 /// The solder mask rule to add, after all others, where a pad or open via has no expansion of its

@@ -318,6 +318,36 @@ fn give_heights(ours: &mut Project, base: &Project) {
     }
 }
 
+/// Give the boards of `ours` the pad, polygon and differential pair classes their files had, where
+/// it has none of a kind: it was imported before those were read, as no command here deletes one.
+/// Their members follow what was renamed or deleted here since.
+fn unread_classes(ours: &mut Project, base: &Project) {
+    fn fill<T: Clone>(have: &mut Vec<T>, file: &[T]) -> bool {
+        let unread = have.is_empty() && !file.is_empty();
+        if unread {
+            have.extend_from_slice(file);
+        }
+        unread
+    }
+    for (i, j) in board_pairs(ours, base) {
+        let was = &base.boards[j];
+        let mut b = (*ours.boards[i]).clone();
+        let (pads, polygons, pairs) = (fill(&mut b.pad_classes, &was.pad_classes), fill(&mut b.polygon_classes, &was.polygon_classes), fill(&mut b.pair_classes, &was.pair_classes));
+        if pads {
+            // The component classes have followed already.
+            let parts = std::mem::take(&mut b.component_classes);
+            b.follow_components(was);
+            b.component_classes = parts;
+        }
+        if polygons {
+            b.follow_polygons(was);
+        }
+        if pads || polygons || pairs {
+            ours.boards[i] = b.into();
+        }
+    }
+}
+
 /// Give the three designs one set of ids, ours, and theirs' records. `base` and `theirs` are
 /// imports made now; the error says why they cannot be compared with `ours`.
 pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result<Sides, String> {
@@ -356,6 +386,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project) -> Result
     let mut ids = same_ids(&ours, &base, true);
     renumber(&mut base, &mut ids, &mut next);
     give_heights(&mut ours, &base);
+    unread_classes(&mut ours, &base);
     let mut ids = same_ids(&base, &theirs, false);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     renumber(&mut theirs, &mut ids, &mut next);

@@ -94,6 +94,27 @@ fn classes_follow_a_renamed_and_a_deleted_part() {
     assert_eq!(members(&s, "Grp"), want);
 }
 
+/// A renamed part keeps its pads in their class and a renamed pour stays in its own; deleting
+/// either takes it out, and undo puts it back.
+#[test]
+fn pad_and_polygon_classes_follow_their_parts_and_pours() {
+    use coppercraft_model::pcb::{PadClass, PolygonClass};
+    let mut s = led_board();
+    let part = s.project.boards[0].components[0].designator.clone();
+    let pour = s.run("pcb.pour.add", json!({"board": 0, "layer": "top", "net": "GND", "points": [[0, 0], ["5mm", 0], ["5mm", "5mm"], [0, "5mm"]]})).unwrap()["id"].clone();
+    s.run("pcb.pour.set", json!({"board": 0, "id": pour, "name": "rim"})).unwrap();
+    s.project.boards[0].pad_classes = vec![PadClass { name: "Hot".into(), pads: vec![format!("{part}-1")] }];
+    s.project.boards[0].polygon_classes = vec![PolygonClass { name: "ToEdge".into(), polygons: vec!["rim".into()] }];
+    s.run("pcb.component.set", json!({"designator": part, "new_designator": "ZZ7"})).unwrap();
+    assert_eq!(s.project.boards[0].pad_classes[0].pads, ["ZZ7-1"]);
+    s.run("pcb.pour.set", json!({"board": 0, "id": pour, "name": "edge"})).unwrap();
+    assert_eq!(s.project.boards[0].polygon_classes[0].polygons, ["edge"]);
+    s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": pour}]})).unwrap();
+    assert!(s.project.boards[0].polygon_classes[0].polygons.is_empty());
+    s.undo();
+    assert_eq!(s.project.boards[0].polygon_classes[0].polygons, ["edge"]);
+}
+
 /// Arrange By Sheet makes the class each sheet's room is scoped to, so the rooms check their
 /// parts and hold them.
 #[test]

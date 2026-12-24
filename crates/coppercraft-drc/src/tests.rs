@@ -497,3 +497,26 @@ fn a_bare_hole_must_not_open_the_copper_of_its_own_net() {
     assert_eq!(at(&slot, vec![fill(2, (-3.0, -0.2), (0.3, 0.2)), fill(3, (-0.3, -0.2), (3.0, 0.2))]), 2);
     assert_eq!(at(&slot, vec![fill(2, (-3.0, 0.1), (3.0, 3.0))]), 0);
 }
+
+/// `not InPolygonClass('ToEdge')` on the edge rule lets the pours of that class run to the board
+/// edge, and no other pour.
+#[test]
+fn an_edge_rule_can_leave_out_the_pours_of_a_polygon_class() {
+    let square = |x0: f64, y0: f64, x1: f64, y1: f64| vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))];
+    let pour = |id, name: &str, y: f64| {
+        let outline = square(0.1, y, 5.0, y + 2.0);
+        let fill = vec![coppercraft_geom::Polygon { outline: outline.clone(), holes: vec![] }].into();
+        Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Pour(pcb::Pour { name: name.into(), layer: Layer::Copper(0), outline, net: n(0), order: 0, remove_islands: false, settings: Default::default(), fill, poured: 0 }) }
+    };
+    let mut b = board();
+    let ring = square(0.0, 0.0, 10.0, 10.0);
+    b.outline = (0..4).map(|i| Edge::Line { a: ring[i], b: ring[(i + 1) % 4] }).collect();
+    b.items = vec![pour(1, "edge_1", 2.0).into(), pour(2, "inner", 6.0).into()];
+    let mut r = Rule::new(RuleKind::BoardOutlineClearance, "Edge", 1);
+    r.set("GAP", "0.381mm");
+    r.set_scope1("not InPolygonClass('ToEdge')");
+    b.rules = vec![r];
+    b.polygon_classes = vec![pcb::PolygonClass { name: "ToEdge".into(), polygons: vec!["Edge_1".into()] }];
+    let v: Vec<Violation> = run(&b).into_iter().filter(|v| matches!(v.kind, Kind::EdgeClearance | Kind::UncheckedScope)).collect();
+    assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [vec![ItemRef::Item(Id(2))]], "{v:?}");
+}

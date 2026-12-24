@@ -335,6 +335,60 @@ mod tests {
         assert_eq!((at(&s, "R1"), at(&s, "R2"), at(&s, "R3")), ((10, 20), (25, 10), (35, 10)));
     }
 
+    /// A design imported before pad, polygon and pair classes were read has none, while the files
+    /// read now give some: that is no change on either side. Loading a real change brings them in,
+    /// their members under the names used here.
+    #[test]
+    fn classes_an_older_import_did_not_read_are_no_change() {
+        use coppercraft_model::pcb::{Board, PadClass, PairClass, PolygonClass};
+        let b = Bench::new("classes");
+        let names = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        b.in_altium(|s| {
+            s.run("pcb.pour.add", json!({"board": 0, "layer": "top", "points": [["5mm", "5mm"], ["55mm", "5mm"], ["55mm", "35mm"], ["5mm", "35mm"]]})).unwrap();
+            let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, Kind::Pour(_))).unwrap().id;
+            s.run("pcb.pour.set", json!({"board": 0, "id": id, "name": "rim"})).unwrap();
+            let b = &mut *s.project.boards[0];
+            b.pad_classes = vec![PadClass { name: "Hot".into(), pads: names(&["R1-1", "R2-1"]) }];
+            b.polygon_classes = vec![PolygonClass { name: "ToEdge".into(), polygons: names(&["rim"]) }];
+            b.pair_classes = vec![PairClass { name: "USB".into(), pairs: names(&["D"]) }];
+            // Written as new files: pair classes do not go into a file that is there.
+            s.project.altium = None;
+        });
+        let classes = |b: &Board| (b.pad_classes.clone(), b.polygon_classes.clone(), b.pair_classes.clone());
+        let old = || {
+            let mut s = b.open();
+            let b = &mut *s.project.boards[0];
+            assert!(!b.pad_classes.is_empty() && !b.polygon_classes.is_empty() && !b.pair_classes.is_empty());
+            (b.pad_classes, b.polygon_classes, b.pair_classes) = (vec![], vec![], vec![]);
+            s
+        };
+        let (mut plain, mut renamed, mut fresh) = (old(), old(), b.open());
+        renamed.run("pcb.component.set", json!({"board": 0, "designator": "R1", "new_designator": "R9"})).unwrap();
+        let was = classes(&fresh.project.boards[0]);
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let want = changes(&mut fresh);
+        let r = changes(&mut plain);
+        assert_eq!((&r["here"], &r["both"], &r["theirs"]), (&json!([]), &json!([]), &want["theirs"]), "{r}");
+        assert!(!r["theirs"].to_string().contains("class"), "{r}");
+        plain.run("project.reload_altium", json!({})).unwrap();
+        assert_eq!((at(&plain, "R2"), classes(&plain.project.boards[0])), ((25, 10), was));
+
+        let r = changes(&mut renamed);
+        assert!(r["can_keep"] == true && !r["here"].to_string().contains("USB") && !r["here"].to_string().contains("ToEdge"), "{r}");
+        renamed.run("project.reload_altium", json!({"keep": true})).unwrap();
+        let now = &renamed.project.boards[0];
+        assert_eq!((now.pad_classes[0].pads.clone(), now.polygon_classes[0].polygons.clone()), (names(&["R9-1", "R2-1"]), names(&["rim"])));
+        assert_eq!(at(&renamed, "R2"), (25, 10));
+
+        // A class changed in Altium itself is told of, and taken in.
+        let mut s = old();
+        b.in_altium(|s| s.project.boards[0].pad_classes[0].pads.push("R3-2".into()));
+        let r = changes(&mut s);
+        assert!(r["here"] == json!([]) && r["theirs"].to_string().contains("Hot"), "{r}");
+        s.run("project.reload_altium", json!({})).unwrap();
+        assert_eq!(s.project.boards[0].pad_classes[0].pads, ["R1-1", "R2-1", "R3-2"]);
+    }
+
     /// One part moved on both sides is named and never merged; dropping the changes here gives
     /// Altium's files.
     #[test]
