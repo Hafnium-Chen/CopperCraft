@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod board_match;
 mod markers;
+pub(super) use markers::rules as marker_rules;
 mod more;
 mod options;
 pub use more::{NO_ERC_RULES, erc_with_suppressed, title};
