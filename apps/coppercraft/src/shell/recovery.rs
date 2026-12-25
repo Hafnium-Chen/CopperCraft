@@ -776,6 +776,19 @@ mod tests {
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| s.finish_guard_if_ready(ctx));
         assert!(s.rec.may_close, "it closes once the files are written");
         assert_eq!(sheets_on_disk(&dir), first);
+        // With nothing unsaved only the files being written hold it: neither a click on Close nor a
+        // quit already asked for goes on.
+        s.rec = Default::default();
+        s.engine_start("project.save", serde_json::json!({"path": dir.join("Work.ccprj")}));
+        assert!(s.job_writing() && !s.unsaved());
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        let _ = ctx.run_logic(&input, |ctx| s.hold_close(ctx));
+        let held = s.quitting();
+        s.guard(super::After::Window);
+        s.finish_guard_if_ready(&ctx);
+        assert_eq!((held, s.rec.may_close), (true, false), "the click was held, and the quit went on");
+        finish(&ctx, &mut s, true);
         // The answer Save to the question goes the same way.
         let (ctx, mut s, dir2) = changed("answer");
         s.guard(super::After::Window);
