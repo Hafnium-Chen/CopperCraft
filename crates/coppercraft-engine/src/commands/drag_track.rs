@@ -9,7 +9,7 @@ use coppercraft_model::{
 };
 use serde_json::json;
 
-use super::drag::{Port, TOUCH, cross_point, left_off, nearest_on, on_arc, on_segment, ports, same_net, wiring};
+use super::drag::{Port, TOUCH, cross_point, left_off, nearest_on, on_arc, on_segment, ports, wiring};
 use crate::{Error, Result, Session, commands::board_mut};
 
 mod pair;
