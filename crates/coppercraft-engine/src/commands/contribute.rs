@@ -475,12 +475,13 @@ pub(super) fn added(s: &Session, pin: &LibraryPin) {
     let _ = Address::of(pin).and_then(|at| at.approve(s));
 }
 
-/// The address of `pin` once the user agreed to it: a project can name any.
-fn agreed(s: &Session, pin: &LibraryPin, approve: Option<&str>) -> Result<Address> {
+/// The address of `pin` once the user agreed to it: a project can name any. `again` tells how to
+/// give their yes, where `approve` can.
+pub(super) fn agreed(s: &Session, pin: &LibraryPin, approve: Option<&str>, again: &str) -> Result<Address> {
     let at = Address::of(pin)?;
     if approve == Some(&at.shown) { at.approve(s)? }
     if at.known(s) { return Ok(at) }
-    let how = if approve.is_some() { "check again" } else { "run library.contribute.check first" };
+    let how = if approve.is_some() { again } else { "run library.contribute.check first" };
     Err(refuse(format!("library {} is at \"{}\", which nobody has agreed to use on this computer. Nothing was contacted: the address came with the project, and git may give that server a saved sign-in. Show the user the address, and if they know it and say yes, {how} with `approve_address` set to exactly that text", pin.name, at.shown)))
 }
 
@@ -488,7 +489,7 @@ fn agreed(s: &Session, pin: &LibraryPin, approve: Option<&str>) -> Result<Addres
 /// it cannot be reached.
 fn survey(s: &Session, a: &Ask, pin: &LibraryPin, at: Address) -> Result<(Plan, Option<Theirs>)> {
     let (url, key) = (at.shown.clone(), at.key.clone());
-    match Remote::open(at, branch_of(a.branch.as_deref())?, &s.cache.join(&pin.name), remote::LIMIT) {
+    match Remote::open(at, branch_of(a.branch.as_deref())?, &s.cache.join(&pin.name), libs::LIMIT) {
         Ok(remote) => {
             let theirs = Theirs::read(remote, pin)?;
             Ok((Plan { key, ..plan(s, a, pin, &url, Some(&theirs))? }, Some(theirs)))
@@ -514,7 +515,7 @@ cmd!(CHECK, "library.contribute.check", "Check Parts to Contribute", "Look at li
     run: |s, v| {
         let a: Ask = params("library.contribute.check", v)?;
         let pin = library_of(s, &a)?;
-        let at = agreed(s, &pin, Some(&a.approve_address))?;
+        let at = agreed(s, &pin, Some(&a.approve_address), "check again")?;
         let (p, _) = survey(s, &a, &pin, at)?;
         let mut out = json!({
             "ready": p.ready(), "library": pin.name, "url": p.url, "file": p.file, "parts": p.rows, "already_there": p.already, "warnings": p.warnings, "left_out": p.left_out,
@@ -543,7 +544,7 @@ cmd!(SEND, "library.contribute", "Contribute Part", "Send finished library parts
 
 fn send(s: &Session, a: &Ask, pin: &LibraryPin) -> Result<(Plan, String)> {
     let none = |e: String| refuse(format!("nothing was sent: {}", e.trim_start_matches("refused: ")));
-    let (p, theirs) = agreed(s, pin, None).and_then(|at| survey(s, a, pin, at)).map_err(|e| none(e.to_string()))?;
+    let (p, theirs) = agreed(s, pin, None, "").and_then(|at| survey(s, a, pin, at)).map_err(|e| none(e.to_string()))?;
     if !p.problems.is_empty() {
         return Err(none(p.problems.iter().map(|x| if x.part.is_empty() { x.text.clone() } else { format!("{}: {}", x.part, x.text) }).collect::<Vec<_>>().join("; ")));
     }

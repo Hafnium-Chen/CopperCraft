@@ -3,7 +3,7 @@
 //! [`Plan`] the commands return.
 
 use super::board_mut;
-use super::stackup::{describe, follow, layer_list, renumber};
+use super::stackup::{describe, follow, renumber};
 use crate::stackups::{self as cat, Filter, Row, Stackup};
 use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::{Coord, to_mm};
@@ -49,7 +49,7 @@ pub(super) fn in_the_way(b: &pcb::Board, m: usize) -> Vec<Blocker> {
     for (layer, name) in gone {
         let mut add = |id: u64, what: String, shelved: bool, pour: bool| out.push(Blocker { id, name: what, layer: name.into(), shelved, pour });
         for (it, shelved) in b.items.iter().map(|i| (i, false)).chain(b.shelved.iter().map(|i| (i, true))) {
-            if layer_list(&it.kind).contains(&Some(layer)) {
+            if it.kind.layers().contains(&Some(layer)) {
                 let what = match &it.kind {
                     Kind::Pour(p) => p.name.as_str(),
                     Kind::Track { .. } => "track",
@@ -64,7 +64,7 @@ pub(super) fn in_the_way(b: &pcb::Board, m: usize) -> Vec<Blocker> {
                 add(it.id.0, what.into(), shelved, matches!(it.kind, Kind::Pour(_)));
             }
         }
-        for c in b.components.iter().filter(|c| c.footprint.items.iter().any(|i| layer_list(&i.kind).contains(&Some(layer)))) {
+        for c in b.components.iter().filter(|c| c.footprint.items.iter().any(|i| i.kind.layers().contains(&Some(layer)))) {
             add(c.id.0, c.designator.clone(), false, false);
         }
     }

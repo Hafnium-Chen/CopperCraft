@@ -509,3 +509,40 @@ fn a_via_line_with_a_branch_at_its_middle_stays_put() {
     let prop = r.move_to(p(15.5, 10.0));
     assert!(!prop.moved.iter().any(|m| matches!(m, Moved::Via { .. })), "{:?}", prop.moved);
 }
+
+/// Six copper layers whose second, third and fifth are planes: as an import lists them, and as a
+/// board made here does, where a plane is a numbered copper layer of kind plane.
+fn planes(imported: bool) -> Board {
+    use pcb::{LayerStack, StackKind, StackLayer};
+    let mut b = board();
+    let row = |i: u8| {
+        let plane = [1, 2, 4].iter().position(|p| *p == i);
+        let layer = if let (true, Some(k)) = (imported, plane) { Layer::Plane(k as u8) } else { Layer::Copper(i) };
+        StackLayer { layer: Some(layer), name: format!("L{}", i + 1), kind: if plane.is_some() { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None }
+    };
+    b.stack = LayerStack { layers: (0..6).map(row).collect() };
+    b
+}
+
+/// Altium does not route on internal planes: the next layer passes them by, and one that is asked
+/// for is refused with what to do (#839).
+#[test]
+fn a_route_never_goes_on_an_internal_plane() {
+    for imported in [true, false] {
+        let b = planes(imported);
+        let mut r = route(&b, Mode::Walkaround);
+        for (x, to) in [(8.0, 3), (12.0, 5), (16.0, 0)] {
+            r.move_to(p(x, 10.0));
+            r.switch_layer().expect("via");
+            assert_eq!(r.layer(), Layer::Copper(to), "imported {imported}");
+        }
+        r.move_to(p(20.0, 10.0));
+        for i in [1, 2, 4] {
+            let why = r.switch_to(Layer::Copper(i)).unwrap_err();
+            assert!(why.contains(&format!("L{} is an internal plane", i + 1)), "{why}");
+            let why = InteractiveRoute::start(&b, Start::Point(p(5.0, 15.0)), Some(Layer::Copper(i)), Options::default()).err().unwrap_or_default();
+            assert!(why.contains(&format!("L{} is an internal plane", i + 1)), "imported {imported}: {why}");
+        }
+        assert_eq!((r.layer(), r.proposal().vias.len()), (Layer::Copper(0), 3));
+    }
+}

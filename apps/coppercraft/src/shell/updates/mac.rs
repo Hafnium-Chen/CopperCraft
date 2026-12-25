@@ -15,8 +15,14 @@ pub struct Platform {
 }
 
 impl Shell {
+    /// Before the menus start Sparkle.
+    pub(super) fn platform_start(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        coppercraft_update::on_change(move || ctx.request_repaint());
+    }
+
     /// Once a frame.
-    pub(in super::super) fn updates_frame(&mut self, ctx: &egui::Context) {
+    pub(super) fn platform_frame(&mut self, ctx: &egui::Context) {
         let Some(since) = self.updates.platform.restarting else { return };
         // The unsaved work was just dealt with, so nothing may change any more.
         dialog::block_input(ctx, "restart to update");

@@ -204,10 +204,11 @@ pub(super) fn described(found: &Value) -> String {
 }
 
 /// Where a check of `library` goes, for the question about an agent's.
-pub(super) fn going(s: &Session, library: &str) -> Option<String> {
+pub(super) fn going(s: &Session, library: &str, command: &str) -> Option<String> {
     let (at, known) = address(s, library).ok()?;
-    let about = if known { "Git reads the library there. Nothing is sent." } else { "NEW ADDRESS: it came with the project and has not been used on this computer. Git may give it a sign-in saved here, so allow this only if you know it. Nothing is sent." };
-    Some(format!("Library: {library}\nAddress: {at}\n{about}"))
+    let new = if known { "" } else { "NEW ADDRESS: it came with the project and has not been used on this computer. Git may give it a sign-in saved here, so allow this only if you know it. " };
+    let what = if command == "library.commit" { "Git sends the changes to the library's parts there." } else { "Git reads the library there. Nothing is sent." };
+    Some(format!("Library: {library}\nAddress: {at}\n{new}{what}"))
 }
 
 /// What goes and what stays, in a sentence each.
@@ -414,6 +415,16 @@ fn card(ui: &mut Ui, on: bool, built: bool, name: &str, about: &str) -> bool {
     r.clicked()
 }
 
+/// Ask about the address of a library nobody here agreed to. True when the person says to use it.
+pub(in crate::shell) fn ask_address(ui: &mut Ui, library: &str, at: &str) -> bool {
+    heading(ui, "Is this address right?");
+    ui.add(Label::new(format!("The project says {library} is at this address. It has not been used on this computer.")).wrap());
+    // Not justified: stretched letters would make the address hard to compare.
+    ui.with_layout(Layout::top_down(Align::Min), |ui| ui.add(Label::new(RichText::new(at).monospace()).wrap()));
+    ui.add(Label::new(RichText::new("Nothing has gone there yet. Git may give it a sign-in saved on this computer, so go on only if you know it.").color(Tokens::get().text_dim)).wrap());
+    button(ui, "Use This Address").clicked()
+}
+
 fn body(ui: &mut Ui, c: &Contribute, places: &[Place]) -> Option<Act> {
     let mut act = None;
     heading(ui, "Send to");
@@ -445,12 +456,7 @@ fn body(ui: &mut Ui, c: &Contribute, places: &[Place]) -> Option<Act> {
     if !c.refused.is_empty() { ui.add(Label::new(RichText::new(&c.refused).color(t.error)).wrap()); }
     ui.add_space(4.0);
     if let Some(Ok(at)) = c.found.as_ref().map(|f| f.as_ref().map(|f| &f["new_address"])) && let Some(at) = at.as_str() {
-        heading(ui, "Is this address right?");
-        ui.add(Label::new(format!("The project says {} is at this address. It has not been used on this computer.", c.library)).wrap());
-        // Not justified: stretched letters would make the address hard to compare.
-        ui.with_layout(Layout::top_down(Align::Min), |ui| ui.add(Label::new(RichText::new(at).monospace()).wrap()));
-        ui.add(Label::new(RichText::new("Nothing has gone there yet. Git may give it a sign-in saved on this computer, so go on only if you know it.").color(t.text_dim)).wrap());
-        if button(ui, "Use This Address").clicked() { act = Some(Act::Approve(at.to_string())) }
+        if ask_address(ui, &c.library, at) { act = Some(Act::Approve(at.to_string())) }
         return act;
     }
     heading(ui, "Ready to share?");

@@ -232,6 +232,21 @@ fn kinds_on_a_sheet_share_what_they_have() {
     assert!(!nets.is_empty(), "their names differ");
 }
 
+#[test]
+fn several_of_a_kind_are_named_in_plain_words() {
+    let name = |one| (super::kind_words(one, 2), super::plural(2, one));
+    for (one, chip, line) in [
+        ("Bus", "Buses", "2 buses"),
+        ("Bus Entry", "Bus Entries", "2 bus entries"),
+        ("No ERC", "No ERCs", "2 No ERCs"),
+        ("board array", "board arrays", "2 board arrays"),
+        ("pad or shape of a part", "pads or shapes of a part", "2 pads or shapes of a part"),
+    ] {
+        assert_eq!(name(one), (chip.into(), line.into()));
+    }
+    assert_eq!(super::plural(1, "Net Label"), "1 net label");
+}
+
 /// What is typed on a board object goes to that object, once, when something else is picked.
 #[test]
 fn a_typed_value_stays_with_its_object_when_the_selection_changes() {

@@ -264,6 +264,11 @@ impl Shell {
         self.home.active = true;
     }
 
+    #[cfg(test)]
+    pub(super) fn home_shows_notes(&self) -> bool {
+        self.home.active && self.home.all_notes
+    }
+
     /// Help > Release Notes: Home, with What's new listing every release.
     pub(super) fn home_notes(&mut self) {
         self.home.active = true;

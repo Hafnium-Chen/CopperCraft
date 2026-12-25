@@ -25,8 +25,8 @@ pub mod world;
 
 pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
-pub use hispeed::{LengthGroup, length_groups, within_pair};
-pub use length::net_length;
+pub use hispeed::{GroupNet, LengthGroup, length_groups, within_pair};
+pub use length::{Delay, net_delays, net_length};
 pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};
 pub use select::query;
@@ -286,7 +286,8 @@ pub enum Kind {
     /// no such rule, and edge connectors often overhang on purpose.
     ComponentOffBoard,
     /// A rule whose scope names a component class the board does not have, so it checks no part. A warning.
-    /// Also a rule whose scope uses a function or property that cannot be evaluated.
+    /// Also a rule whose scope uses a function or property that cannot be evaluated, and one in delay
+    /// units on a stack that does not say how fast signals travel.
     UncheckedScope,
     /// Parts under a rule that tests 3D bodies that hold nothing to test. A warning, one for the board.
     UncheckedPart,

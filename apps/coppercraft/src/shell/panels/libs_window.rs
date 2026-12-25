@@ -3,6 +3,7 @@
 
 use crate::shell::Shell;
 use crate::shell::dialog::{Part as Area, Popup, Size, button};
+use coppercraft_engine::commands::contribute::address;
 use egui::{RichText, Ui, vec2};
 use serde_json::{Value, json};
 
@@ -38,6 +39,14 @@ impl Shell {
                     ui.weak("None yet. The project's own library is always there.");
                 }
                 lines.iter().for_each(|l| line(ui, l, &mut ask));
+                if let Some((id, params, at)) = &self.pn.lib_asked && let Some(name) = params["name"].as_str().filter(|n| lines.iter().any(|l| l.name == *n)) {
+                    ui.add_space(12.0);
+                    if crate::shell::contribute::ask_address(ui, name, at) {
+                        let mut params = params.clone();
+                        params["approve_address"] = json!(at);
+                        ask = Some(Ask::Run(id, params));
+                    }
+                }
                 ui.add_space(12.0);
                 self.libs_git_form(ui, &mut ask);
             }
@@ -82,7 +91,16 @@ impl Shell {
         }
     }
 
-    fn libs_run(&mut self, id: &str, params: Value) {
+    pub(in crate::shell) fn libs_run(&mut self, id: &'static str, params: Value) {
+        (self.pn.lib_asked, self.pn.lib_out) = (None, None);
+        // The project names the address: ask before anything goes to a new one.
+        if matches!(id, "library.update" | "library.commit")
+            && let Ok((at, false)) = address(&self.session, params["name"].as_str().unwrap_or(""))
+            && params["approve_address"] != at.as_str()
+        {
+            self.pn.lib_asked = Some((id, params, at));
+            return;
+        }
         let r = self.session.run(id, params).map(|v| v.to_string()).map_err(|e| e.to_string());
         if r.is_ok() && id == "library.add" {
             self.pn.lib_form = Default::default();
