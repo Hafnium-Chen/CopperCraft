@@ -165,6 +165,7 @@ fn fed_by(a: usize, b: usize) -> &'static str {
         (UNCONNECTED, x) | (x, UNCONNECTED) => if pin(x) { "unconnected_pin" } else { "unconnected_object" },
         _ if (a, b) == (output, output) => "output_conflict",
         _ if pin(a) && pin(b) => "pin_conflict",
+        _ if a == b => "similar_objects",
         _ => "connection_problem",
     }
 }
