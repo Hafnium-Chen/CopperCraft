@@ -42,7 +42,7 @@ A track, arc, fill or region that Altium marks as a keepout is a keepout region 
 It keeps out everything here: `warnings` counts the ones that keep out only some kinds of object in Altium. A project imported by an older
 CopperCraft still has them as copper: import it again.
 It also names parts with a special Altium type (such as No BOM), which come in as Standard: set each one with `sch.set_property` (`type`).
-Vias and pads keep the sides Altium leaves bare of solder mask, and go back the same. A via made here is covered (tented) on both sides.
+Vias and pads keep the sides Altium leaves bare of solder mask, and go back the same. A solder mask rule with Tented on covers the vias that follow it; pads, and vias with a mask setting of their own, keep theirs, and the import says so. A via made here is covered (tented) on both sides.
 Regions and fills that Altium leaves bare of mask, or puts paste on, come in with an area on the solder mask or paste layer beside them. It is an object of its own:
 move or delete it with the copper. Deleting it covers the copper in Altium too; a change to its shape is not written back.
 Where the solder mask or paste rule is switched off in Altium, each pad keeps the expansion Altium last worked out as its own, and `warnings` says so.

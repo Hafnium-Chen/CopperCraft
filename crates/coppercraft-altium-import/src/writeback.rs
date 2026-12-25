@@ -1580,6 +1580,14 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         }
         // Most pads' inner layers are the record's middle fields (16 to 18); the others are written here.
         let inner = if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind) { write_inner(&mut doc.pads_mut()[i], a, b, pl, &mut any, report, file) } else { false };
+        // A via its rule covers has no flag for it: one opened here needs a mask of its own.
+        if stream == "Vias6" && now[7..9] != then[7..9] {
+            let v = &mut doc.vias_mut()[i];
+            if v.tented() != (then[7] != 0.0, then[8] != 0.0) {
+                v.set_tented(now[7] != 0.0, now[8] != 0.0);
+                v.own_mask();
+            }
+        }
         for (k, (a, b)) in now.iter().zip(&then).enumerate().filter(|(k, _)| !(inner && matches!(k, 8 | 16..=18))) {
             if a != b {
                 put(doc, stream, i, k, *a);

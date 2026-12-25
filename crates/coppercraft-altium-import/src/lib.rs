@@ -107,8 +107,15 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::NAMES_REV => shared_name(fresh),
         pcb::PART_NAMES_REV => channel_part(fresh),
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)),
+        pcb::TENT_REV => tenting_rule(fresh),
         _ => Some(OTHERWISE.into()),
     })
+}
+
+/// Vias covered only by a solder mask rule were left open before `TENT_REV`.
+fn tenting_rule(fresh: &Project) -> Option<String> {
+    let b = fresh.boards.iter().find(|b| mask::any_tents(b))?;
+    Some(format!("this design was imported by an older CopperCraft, which did not cover the vias of {} that a solder mask rule covers; import it again", b.name))
 }
 
 /// The areas of a split plane had no copper before `SPLIT_REV`.
