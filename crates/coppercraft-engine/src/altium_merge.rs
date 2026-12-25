@@ -334,6 +334,25 @@ fn give_heights(ours: &mut Project, base: &Project) {
     }
 }
 
+/// Give each text of `ours` that has no box, on a board or in a footprint, the one it has in `base`:
+/// a design imported before boxes were read has none, and no command here takes one away.
+fn give_boxes(ours: &mut Project, base: &Project) {
+    for b in &mut ours.boards {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        let texts = from.items.iter().map(|i| &**i).chain(from.components.iter().flat_map(|c| &c.footprint.items));
+        let boxes: HashMap<Id, pcb::TextBox> = texts.filter_map(|i| if let pcb::Kind::Text(t) = &i.kind { Some((i.id, t.text_box?)) } else { None }).collect();
+        let lacks = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Text(t) if t.text_box.is_none()) && boxes.contains_key(&i.id);
+        let give = |i: &mut pcb::Item| if let pcb::Kind::Text(t) = &mut i.kind { t.text_box = boxes.get(&i.id).copied() };
+        // Only what lacks one is touched: the rest stays shared with the open design.
+        if !boxes.is_empty() {
+            b.items.iter_mut().filter(|i| lacks(i)).for_each(|i| give(i));
+            for c in b.components.iter_mut().filter(|c| c.footprint.items.iter().any(lacks)) {
+                c.footprint.items.iter_mut().filter(|i| lacks(i)).for_each(give);
+            }
+        }
+    }
+}
+
 /// Give the boards of `ours` the pad, polygon and differential pair classes their files had, where
 /// it has none of a kind: it was imported before those were read, as no command here deletes one.
 /// Their members follow what was renamed or deleted here since.
@@ -408,6 +427,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     renumber(&mut base, &mut ids, &mut next);
     let (mut ids, asks) = start_from(exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
     give_heights(&mut ours, &base);
+    give_boxes(&mut ours, &base);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     renumber(&mut theirs, &mut ids, &mut next);

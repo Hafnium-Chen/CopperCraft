@@ -113,6 +113,41 @@ fn rules_are_added_and_deleted() {
     assert_eq!(rule(&mut import(&file).unwrap(), "HV").get("GAP"), Some("40mil"));
 }
 
+/// Rules deleted here leave gaps in the priorities of those the file keeps. New ones come after
+/// them all the same, in their own order, and with no gap of their own.
+#[test]
+fn a_new_rule_stays_below_the_rules_it_was_below() {
+    let d = Dir::new("gaps");
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    for (name, id, priority) in [("C2", "CCCCCCC2", "2"), ("C3", "CCCCCCC3", "3"), ("C4", "CCCCCCC4", "4")] {
+        let mut r = doc.rules()[0].clone();
+        [("NAME", name), ("UNIQUEID", id), ("PRIORITY", priority)].into_iter().for_each(|(k, v)| r.set(k, v));
+        doc.rules_mut().push(r);
+    }
+    doc.to_compound().write(&d.source()).unwrap();
+    let new = |kind: RuleKind, name: &str, priority| Rule::new(kind, name, priority);
+    let order = |imp: &mut Imported, kind: RuleKind| {
+        let mut v: Vec<_> = rules(imp).iter().filter(|r| r.kind() == kind && !r.name().ends_with("_NotInAltium")).map(|r| (r.priority(), r.name().to_string())).collect();
+        v.sort_by_key(|r| r.0);
+        v
+    };
+    let named = |v: &[(i64, &str)]| v.iter().map(|(p, n)| (*p, n.to_string())).collect::<Vec<_>>();
+
+    let mut imp = import(&d.source()).unwrap();
+    let (_, file) = d.export(&imp, "same");
+    assert!(std::fs::read(file).unwrap() == std::fs::read(d.source()).unwrap());
+    rules(&mut imp).retain(|r| !["Clearance", "C2"].contains(&r.name()));
+    // The last in the list is not the last in rank.
+    rules(&mut imp).extend([new(RuleKind::Clearance, "Rest", 90), new(RuleKind::Clearance, "New", 5)]);
+    // The file has no rule of this kind: the import's own disabled one is not written, so it does not count.
+    rules(&mut imp).push(new(RuleKind::PolygonConnect, "Poly", 95));
+    let (r, file) = d.export(&imp, "out");
+    assert_eq!((r.added.get("Rules6"), r.deleted.get("Rules6"), r.changed.get("Rules6")), (Some(&3), Some(&2), None));
+    let mut back = import(&file).unwrap();
+    assert_eq!(order(&mut back, RuleKind::Clearance), named(&[(3, "C3"), (4, "C4"), (5, "New"), (6, "Rest")]));
+    assert_eq!(order(&mut back, RuleKind::PolygonConnect), named(&[(1, "Poly")]));
+}
+
 #[test]
 fn an_edited_rule_the_import_had_added_is_written() {
     let d = Dir::new("filler");
