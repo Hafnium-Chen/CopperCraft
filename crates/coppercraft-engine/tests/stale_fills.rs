@@ -1,5 +1,6 @@
 //! With `Session::refill_pours` off, as in the app, no edit changes a fill: the commands that would
-//! have refilled a pour name it in `stale_pours`, and only a repour brings it up to date.
+//! have refilled a pour name it in `stale_pours`, and only a repour brings it up to date. (Only an
+//! internal plane follows its splits at once: the tests of commands/pour.rs.)
 
 use coppercraft_engine::Session;
 use coppercraft_model::Id;
@@ -102,6 +103,26 @@ fn no_command_that_adds_copper_changes_a_fill() {
         if id != "pcb.route.unroute" {
             assert_eq!(other["stale_pours"], json!([]), "{id}: {other}");
             assert_eq!(stale(&script), Vec::<u64>::new(), "{id}");
+        }
+    }
+}
+
+#[test]
+fn moving_or_deleting_a_track_a_via_or_a_part_refills_nothing() {
+    let clean = board();
+    let b = &clean.project.boards[0];
+    let first = |is: fn(&Kind) -> bool| b.items.iter().find(|i| is(&i.kind)).unwrap().id.0;
+    let edited = [("track", first(|k| matches!(k, Kind::Track { .. }))), ("via", first(|k| matches!(k, Kind::Via(_)))), ("part", b.components[0].id.0)];
+    for (what, id) in edited {
+        let items = json!([{"in": "board", "board": 0, "id": id}]);
+        for (cmd, params) in [("edit.move", json!({"items": items, "dx": "0.5mm", "dy": "0.5mm"})), ("edit.delete", json!({"items": items}))] {
+            let mut s = clean.clone();
+            s.refill_pours = false;
+            let (before, poured) = (fills(&s), coppercraft_pour::fills_poured());
+            s.run(cmd, params).unwrap_or_else(|e| panic!("{cmd} {what}: {e}"));
+            assert!(s.project != clean.project, "{cmd} {what} changed nothing");
+            assert_eq!(coppercraft_pour::fills_poured(), poured, "{cmd} {what} filled a pour");
+            assert!(fills(&s) == before, "{cmd} {what} changed a fill");
         }
     }
 }

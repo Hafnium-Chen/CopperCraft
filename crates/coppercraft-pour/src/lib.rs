@@ -12,7 +12,7 @@ mod order;
 mod plane;
 pub use geo::added;
 pub use order::{Blocked, arrange, blocked, place, place_at, set_orders, smallest_first, touched, unblock};
-pub use plane::plane_relief;
+pub use plane::{plane_relief, resplit};
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
 use coppercraft_model::{Id, Project};
@@ -402,11 +402,28 @@ pub fn stale(board: &Board) -> Vec<Id> {
 /// [`stale`], with the board's copper `cu` flattened already.
 fn stale_among(board: &Board, s: &Settings, cu: &[Cu]) -> Vec<Id> {
     let book = Book::of(board);
-    board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(p) if p.fill.is_empty() && on_one_line(&p.outline) => None,
-        Kind::Pour(p) if stamp(&book, i, &p.fill, s, cu).is_some_and(|h| h != p.poured) => Some(it.id),
+    let pours: Vec<usize> = (0..board.items.len()).filter(|i| matches!(&board.items[*i].kind, Kind::Pour(p) if !(p.fill.is_empty() && on_one_line(&p.outline)))).collect();
+    stamps(&book, &pours, s, cu).into_iter().map(|(i, h)| (&board.items[i], h)).filter(|(it, h)| matches!(&it.kind, Kind::Pour(p) if p.poured != *h)).map(|(it, _)| it.id).collect()
+}
+
+/// The [`stamp`] of each pour at the item indexes `pours` with its fill as it is, in item order.
+/// Each plane pour hashes all its layer's copper, seconds on a large board, so threads share them.
+pub(crate) fn stamps(book: &Book, pours: &[usize], s: &Settings, cu: &[Cu]) -> Vec<(usize, u64)> {
+    let one = |i: usize| match &book.board.items[i].kind {
+        Kind::Pour(p) => Some((i, stamp(book, i, &p.fill, s, cu)?)),
         _ => None,
-    }).collect()
+    };
+    let n = if cu.len() < 10_000 { 1 } else { threads().clamp(1, pours.len().max(1)) };
+    let mut all: Vec<(usize, u64)> = if n == 1 {
+        pours.iter().copied().filter_map(one).collect()
+    } else {
+        std::thread::scope(|scope| {
+            let running: Vec<_> = (0..n).map(|k| scope.spawn(move || pours.iter().copied().skip(k).step_by(n).filter_map(one).collect::<Vec<_>>())).collect();
+            running.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+        })
+    };
+    all.sort_unstable();
+    all
 }
 
 /// Why fab files of board `bi` would have the wrong copper, with the fix: a pour of the board, or
@@ -450,10 +467,8 @@ pub fn restamp(board: &mut Board, ids: &[Id]) {
     let s = Settings::from_board(board);
     let cu = flat::flatten(board, s.tolerance.max(100));
     let book = Book::of(board);
-    let hs: Vec<(usize, u64)> = board.items.iter().enumerate().filter(|(_, it)| ids.contains(&it.id)).filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(p) => Some((i, stamp(&book, i, &p.fill, &s, &cu)?)),
-        _ => None,
-    }).collect();
+    let pours: Vec<usize> = (0..board.items.len()).filter(|i| ids.contains(&board.items[*i].id)).collect();
+    let hs = stamps(&book, &pours, &s, &cu);
     for (i, h) in hs {
         if let Kind::Pour(p) = &mut board.items[i].kind {
             p.poured = h;
