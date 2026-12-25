@@ -277,6 +277,18 @@ fn geometry(stack: &LayerStack, si: usize, top: Option<Layer>, bot: Option<Layer
 /// The narrowest width step the solver reports, nm.
 const STEP: Coord = 100;
 
+/// How long a signal takes along one millimetre of a track `width` wide on `layer`, in ps, with the
+/// nearest copper above and below as its references: `sqrt(effective Dk) / c`. A surface track is
+/// taken as bare copper, as in a profile without `solder_mask`. The error says what the stack lacks.
+pub fn ps_per_mm(stack: &LayerStack, layer: Layer, width: Coord) -> Result<f64, String> {
+    /// The speed of light, mm per ps.
+    const C: f64 = 0.299_792_458;
+    let si = row_of(stack, layer).ok_or_else(|| format!("the layer stack does not list {layer:?} (Layer Stack Manager, or pcb.stackup)"))?;
+    let (top, bot) = default_refs(stack, si);
+    let line = Section { w: (width as f64 / 1e6).max(REACH.0), ..geometry(stack, si, top, bot, false)?.line };
+    Ok(line.effective_dk().sqrt() / C)
+}
+
 /// Solve `p` on every signal layer of `stack` it routes on, top to bottom.
 pub fn solve(stack: &LayerStack, p: &ImpedanceProfile) -> Vec<Result<Solved, Unsolved>> {
     let mut out = vec![];
@@ -498,6 +510,20 @@ mod tests {
 
     fn profile(target: f64, differential: bool) -> ImpedanceProfile {
         ImpedanceProfile { name: "p".into(), differential, target, ..Default::default() }
+    }
+
+    #[test]
+    fn a_signal_is_slower_between_planes_than_on_an_outer_layer() {
+        let mut s = four_layer();
+        // sqrt(4.3) / c.
+        let inner = ps_per_mm(&s, Layer::Copper(2), 200_000).unwrap();
+        assert!((inner - 6.917).abs() < 0.001, "{inner}");
+        let outer = ps_per_mm(&s, Layer::Copper(0), 200_000).unwrap();
+        assert!(outer > 5.5 && outer < 6.2, "{outer}");
+        assert!(ps_per_mm(&s, Layer::Copper(0), 1_000_000).unwrap() > outer, "a wide track has more of its field in the board");
+        s.layers[1].dielectric_constant = None;
+        assert!(ps_per_mm(&s, Layer::Copper(0), 200_000).unwrap_err().contains("no Dk"));
+        assert!(ps_per_mm(&s, Layer::Copper(9), 200_000).unwrap_err().contains("does not list"));
     }
 
     #[test]

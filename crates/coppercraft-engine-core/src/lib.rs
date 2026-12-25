@@ -264,6 +264,13 @@ impl Session {
         self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
+    /// The names of the sheets and boards that a save would remove: the project on disk has them
+    /// and the design open here does not.
+    pub fn removed_by_save(&self) -> Vec<String> {
+        let gone = self.path.as_deref().map(|p| coppercraft_model::file::removed_by_save(&self.project, p)).unwrap_or_default();
+        gone.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
+    }
+
     /// Fill in what title blocks show by themselves: the revision from version control and the
     /// date of the last save or commit. Opening, saving and committing call it.
     pub fn refresh_stamp(&mut self) {
@@ -390,7 +397,9 @@ impl Session {
         self.pinned.clear();
         for pin in self.project.libraries.clone().iter().filter(|l| !l.path.is_empty()) {
             let at = match &dir {
-                _ if !pin.url.is_empty() => self.cache.join(&pin.name).join(&pin.path),
+                _ if !pin.url.is_empty() && footprints::usable_name(&pin.name) && footprints::usable_path(&pin.path) => self.cache.join(&pin.name).join(&pin.path),
+                // The project may be somebody else's: its libraries are read from their checkouts only.
+                _ if !pin.url.is_empty() => continue,
                 Some(dir) => dir.join(&pin.path),
                 None if std::path::Path::new(&pin.path).is_absolute() => pin.path.clone().into(),
                 None => continue,

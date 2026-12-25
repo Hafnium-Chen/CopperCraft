@@ -128,6 +128,7 @@
     "coppercraft-kicad -> coppercraft-model",
     "coppercraft-kicad -> coppercraft-parts",
     "coppercraft-kicad -> coppercraft-pour",
+    "coppercraft-kicad -> coppercraft-shapes",
     "coppercraft-mcp -> coppercraft-3d",
     "coppercraft-mcp -> coppercraft-engine",
     "coppercraft-mcp -> coppercraft-model",

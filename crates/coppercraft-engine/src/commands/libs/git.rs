@@ -11,6 +11,12 @@ use std::time::{Duration, Instant};
 
 type Out<T> = Result<T, String>;
 
+/// How long a server may take for one answer.
+pub(crate) const LIMIT: Duration = Duration::from_secs(30);
+/// How long a whole library may take to come or go, once its server has answered: it can hold
+/// many 3D models.
+pub(super) const TRANSFER: Duration = Duration::from_secs(600);
+
 /// Run system git (never prompting for a password), returning stdout or its first error line.
 pub(crate) fn git(dir: Option<&Path>, args: &[&str]) -> Out<String> {
     git_output(dir, args, None).map(|text| text.trim().to_string())
@@ -159,7 +165,7 @@ pub(crate) fn branch_tip(dir: &Path, branch: &str) -> Option<String> {
 /// branch has a commit that `rev` does not follow. A local working folder with the branch checked
 /// out takes the commit by fast-forward instead.
 pub(crate) fn push(dir: &Path, url: &str, rev: &str, branch: &str) -> Out<()> {
-    let Err(e) = git(Some(dir), &["push", "-q", "--no-follow-tags", "origin", &format!("{rev}:refs/heads/{branch}")]) else { return Ok(()) };
+    let Err(e) = git_within(Some(dir), &["push", "-q", "--no-follow-tags", "origin", &format!("{rev}:refs/heads/{branch}")], &[url], TRANSFER) else { return Ok(()) };
     if into_working_folder(dir, url, rev, branch) { Ok(()) } else { Err(e) }
 }
 

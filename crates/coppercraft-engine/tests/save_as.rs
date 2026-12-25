@@ -257,6 +257,71 @@ fn a_save_never_undoes_what_something_else_saved_since() {
     b.run("project.save", json!({})).unwrap();
 }
 
+/// Saving over a project file that lists more sheets now removes them, so the refusal names them.
+#[test]
+fn a_save_over_added_sheets_says_which_it_removes() {
+    let dir = temp("save-over-added");
+    let file = dir.join("p.ccprj");
+    let mut a = led();
+    a.run("project.save", json!({"path": file})).unwrap();
+    let mut b = coppercraft_engine::session();
+    b.run("project.open", json!({"path": file})).unwrap();
+    b.run("sch.sheet.add", json!({"name": "Theirs"})).unwrap();
+    b.run("project.save", json!({})).unwrap();
+    assert!(dir.join("Theirs.ccsch").is_file());
+    a.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["200mm", "100mm"], "designator": "R72"})).unwrap();
+    assert_eq!((a.changed_on_disk(), a.removed_by_save()), (vec!["p.ccprj".to_string()], vec!["Theirs.ccsch".to_string()]));
+    let e = a.run("project.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("removes Theirs.ccsch"), "{e}");
+    a.run("project.save", json!({"overwrite": true})).unwrap();
+    assert!(!dir.join("Theirs.ccsch").exists());
+    assert_eq!(a.removed_by_save(), Vec::<String>::new());
+    // Without files to remove nothing is said of any.
+    let sheet = dir.join(format!("{}.ccsch", a.project.sheets[0].name));
+    std::fs::write(&sheet, std::fs::read_to_string(&sheet).unwrap() + "\n").unwrap();
+    let e = a.run("project.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("changed on disk") && !e.contains("removes"), "{e}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A save that wrote the design files and then could not write the library is not something else's
+/// change: once the library can be written, the next save goes through.
+#[cfg(unix)]
+#[test]
+fn a_save_that_stopped_at_the_library_is_no_change_by_something_else() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp("save-lib-fails");
+    let file = dir.join("p.ccprj");
+    let mut s = led();
+    s.run("project.save", json!({"path": file})).unwrap();
+    // The sheet in a folder of its own, so that it can be written where the library cannot.
+    let name = format!("{}.ccsch", s.project.sheets[0].name);
+    std::fs::create_dir(dir.join("sheets")).unwrap();
+    std::fs::rename(dir.join(&name), dir.join("sheets").join(&name)).unwrap();
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(&name, &format!("sheets/{name}"))).unwrap();
+    s.run("project.open", json!({"path": file})).unwrap();
+    // The project file edited above is written anew here. A value leaves it as it is, so the
+    // sheet and the missing library are all that the next save has to write.
+    s.run("project.save", json!({})).unwrap();
+    std::fs::remove_file(dir.join("p.cclib")).unwrap();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "4k7"})).unwrap();
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    // Permissions do not stop root.
+    let root = std::fs::write(dir.join("try"), "").is_ok();
+    let before = std::fs::read(dir.join("sheets").join(&name)).unwrap();
+    let failed = s.run("project.save", json!({}));
+    mode(0o755);
+    if !root {
+        let e = failed.unwrap_err().to_string();
+        assert!(e.contains("p.cclib"), "{e}");
+        assert_ne!(std::fs::read(dir.join("sheets").join(&name)).unwrap(), before, "the case under test: the sheet was written");
+        assert_eq!(s.changed_on_disk(), Vec::<String>::new());
+        s.run("project.save", json!({})).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// #583: a part or footprint open from a library that Save As copies saves into the copy, and
 /// one from a library outside the project folder still saves where it was. Save Copy As moves nothing.
 #[test]

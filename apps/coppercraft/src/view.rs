@@ -58,6 +58,8 @@ pub static NET_OVERRIDE: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// The colours given to nets by name, as RGB.
 pub static NET_COLOR_MAP: std::sync::Mutex<std::collections::BTreeMap<String, [u8; 3]>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Half the width of a No ERC cross.
+const NO_ERC_R: Coord = 762_000;
 /// A junction dot's radius: twice the wire's width across, small as Altium draws them.
 pub use coppercraft_model::sch_look::JUNCTION_R;
 
@@ -677,7 +679,7 @@ fn sheet_items(
                 let colour = if highlight_ids.is_none() { cache.junction_colours.get(at).copied() } else { None };
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
-            sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(762_000), violation.is_some(), 1.5),
+            sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5),
             sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL))),
             sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
             sch::Kind::Port(port) => {
@@ -1149,11 +1151,7 @@ fn power_port_in(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort, ink: Color32) 
         p.circle_stroke(xf.p(c), xf.len(r), s);
     }
     if pp.show_net {
-        let h = pp.font.height();
-        // In the stroke font the look places the baseline itself, so take back the descent.
-        let on_line = pp.font.face.is_stroke() && l.anchor.1 < 0.25;
-        let at = l.label - pt(0, if on_line { coppercraft_gerber::ttf::descent(&pp.font.face, h) } else { 0 });
-        let name = sch::LabelPlace { text: pp.net.clone(), at, anchor: l.anchor, size: h, angle: 0.0, flipped: false };
+        let name = words::power_name(pp, &l);
         glow_text(p, xf, || label_box(&pp.font.face, &sch::LabelPlace { text: sch::parse_overbar(&pp.net).0, ..name.clone() }));
         name_in(p, xf, &pp.font.face, name, ink);
     }
@@ -2183,20 +2181,19 @@ pub fn seg_dist(q: Point, a: Point, b: Point) -> f64 {
     q.distance(foot)
 }
 
-/// A component's body, pins and their wire ends.
+/// A component's body, pins and their wire ends, as drawn. Its origin counts only when it draws nothing.
 pub fn component_box(c: &sch::Component) -> coppercraft_model::geom::Rect {
-    let mut r = coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at);
+    let mut r = coppercraft_model::geom::Rect::EMPTY;
     for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
         r.add(c.placement.apply(pin.at));
         r.add(c.placement.apply(pin.hot()));
     }
     for sh in &c.symbol.shapes {
-        if let sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } | sch::Shape::RoundRect { a, b, .. } = sh {
-            r.add(c.placement.apply(*a));
-            r.add(c.placement.apply(*b));
-        }
+        let own = sh.bbox();
+        r.add(c.placement.apply(own.min));
+        r.add(c.placement.apply(own.max));
     }
-    r
+    if r.is_empty() { coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at) } else { r }
 }
 
 /// The box a selected sheet item is outlined with.
@@ -2207,11 +2204,9 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
         sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
         sch::Kind::HarnessConnector(c) => coppercraft_model::geom::Rect::new(c.at, c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)),
         sch::Kind::NetLabel(l) => words::net_label_box(l),
-        sch::Kind::PowerPort(p) => {
-            let tip = Point::polar(p.at, 5_080_000, p.angle);
-            coppercraft_model::geom::Rect::new(p.at, tip).inflate(2_540_000)
-        }
-        sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q, .. } => at(*q, 1_270_000),
+        sch::Kind::PowerPort(p) => words::power_port_box(p),
+        sch::Kind::Junction { at: q } => at(*q, JUNCTION_R),
+        sch::Kind::NoErc { at: q, .. } => at(*q, NO_ERC_R),
         sch::Kind::BusEntry { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
         sch::Kind::Port(p) => coppercraft_model::geom::Rect::new(p.at - coppercraft_model::geom::pt(0, p.height / 2), p.at + coppercraft_model::geom::pt(p.width, p.height / 2)),
         sch::Kind::SheetSymbol(s) => coppercraft_model::geom::Rect::new(s.at, s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)),
@@ -2477,8 +2472,7 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
     sheet.items.iter().rev().find_map(|i| {
         let sch::Kind::Component(c) = &i.kind else { return None };
         let (d, v) = room.labels(c);
-        // A unit of a multi-unit part is named `U1#2`, so its label moves alone.
-        let name = if c.part_count > 1 { format!("{}#{}", c.designator, c.part) } else { c.designator.clone() };
+        let name = label_owner(c);
         if hit(&part_text::get(c, part_text::DESIGNATOR_TEXT).font, &d) {
             Some(format!("D:{name}"))
         } else if let Some(v) = v.filter(|v| hit(&part_text::get(c, part_text::COMMENT_TEXT).font, v)) {
@@ -2488,6 +2482,24 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
             coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(&pcb::TextFont::Stroke, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
         }
     })
+}
+
+/// The designator and comment texts of the parts of a sheet whose letters' box `take` accepts, named
+/// as [`sch_label_at`] does.
+pub fn sch_labels_in(sheet: &sch::Sheet, take: impl Fn(coppercraft_model::geom::Rect) -> bool) -> Vec<String> {
+    let room = sch::LabelRoom::new(sheet);
+    let of = |i: &sch::Item| {
+        let sch::Kind::Component(c) = &i.kind else { return vec![] };
+        let (d, v) = room.labels(c);
+        let both = [("D", part_text::DESIGNATOR_TEXT, Some(d)), ("C", part_text::COMMENT_TEXT, v)];
+        both.into_iter().filter(|(_, which, l)| l.as_ref().is_some_and(|l| !l.text.is_empty() && take(label_box(&part_text::get(c, which).font, l)))).map(|(k, ..)| format!("{k}:{}", label_owner(c))).collect()
+    };
+    sheet.items.iter().flat_map(|i| of(i)).collect()
+}
+
+/// What a part's own texts are named by. A unit of a multi-unit part is `U1#2`, so its text moves alone.
+pub fn label_owner(c: &sch::Component) -> String {
+    if c.part_count > 1 { format!("{}#{}", c.designator, c.part) } else { c.designator.clone() }
 }
 
 /// A footprint's pads and lines on the board.

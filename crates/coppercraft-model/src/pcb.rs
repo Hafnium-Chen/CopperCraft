@@ -731,6 +731,32 @@ pub enum Kind {
     Dimension(crate::dimension::Dimension),
 }
 
+impl Kind {
+    /// Every layer it is drawn on: a via has two.
+    pub fn layers(&self) -> [Option<Layer>; 2] {
+        match self {
+            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => [Some(*layer), None],
+            Kind::Via(v) => [Some(v.from), Some(v.to)],
+            Kind::Pad(p) => [Some(p.layer), None],
+            Kind::Text(t) => [Some(t.layer), None],
+            Kind::Pour(p) => [Some(p.layer), None],
+            Kind::Dimension(d) => [Some(d.layer), None],
+        }
+    }
+
+    /// The same layers, to change.
+    pub fn layers_mut(&mut self) -> Vec<&mut Layer> {
+        match self {
+            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => vec![layer],
+            Kind::Via(v) => vec![&mut v.from, &mut v.to],
+            Kind::Pad(p) => vec![&mut p.layer],
+            Kind::Text(t) => vec![&mut t.layer],
+            Kind::Pour(p) => vec![&mut p.layer],
+            Kind::Dimension(d) => vec![&mut d.layer],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: Id,

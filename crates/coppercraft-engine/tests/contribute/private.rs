@@ -394,6 +394,29 @@ fn with_git_config(test: &str, config: &str) -> bool {
     false
 }
 
+/// The same for the commands that fetch a listed library or send its changes.
+#[test]
+fn an_update_or_a_commit_contacts_no_address_before_a_yes() {
+    let mut w = World::new("strangerpin");
+    std::fs::remove_dir_all(w.checkout()).unwrap();
+    let (port, count) = listener();
+    let came = || count.load(std::sync::atomic::Ordering::SeqCst);
+    let url = format!("http://127.0.0.1:{port}/team.git");
+    w.s.project.libraries[0].url.clone_from(&url);
+    for id in ["library.update", "library.commit"] {
+        for no in [json!({"name": "team"}), json!({"name": "TEAM", "approve_address": "http://127.0.0.1/team.git"})] {
+            let e = w.run(id, no).unwrap_err();
+            assert!(e.contains(&format!("\"{url}\"")) && e.contains("approve_address"), "{id}: {e}");
+        }
+    }
+    assert!(came() == 0 && !w.checkout().exists());
+    let e = w.run("library.update", json!({"name": "team", "approve_address": url})).unwrap_err();
+    assert!(e.contains("cannot clone") && came() > 0, "{e}");
+    // It is remembered.
+    let e = w.run("library.commit", json!({"name": "team"})).unwrap_err();
+    assert!(e.contains("cannot clone"), "{e}");
+}
+
 #[test]
 fn a_push_address_in_the_users_settings_does_not_change_where_it_goes() {
     if !with_git_config("a_push_address_in_the_users_settings_does_not_change_where_it_goes", "[remote \"origin\"]\n\tpushurl = /nowhere/else.git\n[user]\n\tname = t\n\temail = t@example.com\n") { return }
