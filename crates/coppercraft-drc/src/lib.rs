@@ -13,6 +13,7 @@ mod holes;
 mod length;
 mod material;
 mod mfg;
+mod no_net;
 pub mod names;
 mod rats;
 mod scopes;
@@ -246,6 +247,8 @@ pub enum Kind {
     ViaSize,
     EdgeClearance,
     Unrouted,
+    /// Copper drawn on the board that is on no net. A warning, one for each connected piece.
+    NoNet,
     /// Copper inside a keepout region.
     KeepOut,
     /// Overlapping component courtyards.
@@ -308,7 +311,7 @@ pub enum Kind {
 impl Kind {
     /// "error", or "warning" for findings that do not stop a board being made.
     pub fn severity(self) -> &'static str {
-        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope | Kind::UncheckedPart) { "warning" } else { "error" }
+        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope | Kind::UncheckedPart | Kind::NoNet) { "warning" } else { "error" }
     }
 }
 
@@ -842,6 +845,7 @@ impl<'a> Ctx<'a> {
         }
         self.out.extend(found);
         self.unrouted(board, &mut uf);
+        self.no_net(board);
     }
 
     fn unrouted(&mut self, board: &Board, uf: &mut Uf) {

@@ -288,7 +288,7 @@ mod tests {
         assert!(kinds(&b).is_empty(), "{:?}", check(&b));
         b.items.pop();
         b.items[1].net = None;
-        assert_eq!(kinds(&b), vec![Kind::KeepOut]);
+        assert_eq!(kinds(&b), vec![Kind::NoNet, Kind::KeepOut]);
     }
 
     #[test]
