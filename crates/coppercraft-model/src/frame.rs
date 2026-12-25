@@ -395,11 +395,11 @@ pub enum Font {
 pub enum Art {
     /// The project's logo.
     Project,
-    /// The project's logo, else CopperCraft's line drawing.
+    /// The project's logo, else CopperCraft's mark, on templates with one logo box (`coppercraft_logo`).
     ProjectOrLine,
-    /// The project's logo, else CopperCraft's mark in colour.
+    /// The project's logo, else CopperCraft's mark, in a title column.
     ProjectOrMark,
-    /// CopperCraft's mark in colour.
+    /// CopperCraft's mark.
     Mark,
 }
 
@@ -581,8 +581,8 @@ pub fn logo_png(project_logo: &[u8], art: Art) -> &[u8] {
     match art {
         Art::Project | Art::ProjectOrLine | Art::ProjectOrMark if !project_logo.is_empty() => project_logo,
         Art::Project => &[],
-        Art::ProjectOrLine => include_bytes!("../../../templates/sheets/logo-mono-256.png"),
-        Art::ProjectOrMark | Art::Mark => include_bytes!("../../../apps/coppercraft/assets/brand/png/logo-256.png"),
+        // Black, so it prints the same on any printer. Sheets name it and never hold a copy.
+        Art::ProjectOrLine | Art::ProjectOrMark | Art::Mark => include_bytes!("../../../templates/sheets/logo-mono-256.png"),
     }
 }
 
