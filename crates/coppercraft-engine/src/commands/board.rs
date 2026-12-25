@@ -1,5 +1,6 @@
 //! Board furniture: free-form outlines, mounting holes, text, copper fills and keepouts.
 
+use super::nettools::layer_label;
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
@@ -11,7 +12,8 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_OUTLINE_POLYGON, &PCB_PLACE_HOLE, &PCB_PLACE_TEXT, &PCB_SET_TEXT, &PCB_TEXT_MOVE, &PCB_PLACE_FILL, &PCB_PLACE_KEEPOUT]
 }
 
-/// A layer by name or copper number: `0`/"top", "bottom", "top_silk", "bottom_silk", "keepout".
+/// A layer by name or copper number: `0`/"top", "bottom", "top_silk", "bottom_silk", "keepout", or a
+/// copper layer by its name in the stack ("GND").
 #[derive(Deserialize, Clone)]
 #[serde(untagged)]
 pub(crate) enum LayerArg {
@@ -21,10 +23,11 @@ pub(crate) enum LayerArg {
 
 pub(crate) fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
     let last = b.stack.copper_count().max(2) as u8 - 1;
+    let plain = |s: &str| s.to_ascii_lowercase().replace([' ', '_', '-', '.'], "");
     let s = match l {
         LayerArg::N(n) if *n <= last => return Ok(copper::named(&copper::layers(b), pcb::Layer::Copper(*n))),
         LayerArg::N(n) => return Err(Error::Refused(format!("the board has no copper layer {n} (0 is top, {last} is bottom)"))),
-        LayerArg::S(s) => s.to_ascii_lowercase().replace([' ', '_', '-', '.'], ""),
+        LayerArg::S(s) => plain(s),
     };
     Ok(match s.as_str() {
         "top" | "toplayer" | "fcu" | "topcopper" => pcb::Layer::Copper(0),
@@ -44,9 +47,15 @@ pub(crate) fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
         }
         n => match n.parse::<u8>() {
             Ok(k) => return layer(b, &LayerArg::N(k)),
-            Err(_) => return Err(Error::Refused(format!("`{n}` is not a layer (use top, bottom, a copper number, top_silk, bottom_silk, top_paste, bottom_paste, top_solder, bottom_solder, mechanical1 to mechanical32, keepout or multilayer)"))),
+            Err(_) => return b.stack.layers.iter().filter(|x| plain(&x.name) == n).find_map(|x| x.layer.filter(|l| l.is_copper())).ok_or_else(|| Error::Refused(format!("`{n}` is not a layer (use top, bottom, a copper number or its name in the layer stack, top_silk, bottom_silk, top_paste, bottom_paste, top_solder, bottom_solder, mechanical1 to mechanical32, keepout or multilayer)"))),
         },
     })
+}
+
+/// A copper layer by number or name.
+pub(crate) fn copper_layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
+    let found = layer(b, l)?;
+    copper::position(&copper::layers(b), found).map(|_| found).ok_or_else(|| Error::Refused(format!("{} is not a copper layer (use top, bottom, a number from 0 at the top, or its name in the layer stack)", layer_label(b, found))))
 }
 
 pub(crate) fn net_id(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
@@ -617,5 +626,22 @@ mod tests {
         let pasted = s.project.boards[0].items.last().unwrap().id.0;
         assert!(text(&s, pasted).mirror);
         same_place(&text(&s, pasted));
+    }
+    /// A copper layer goes by its name in the stack, and an internal plane takes no track (#839).
+    #[test]
+    fn a_track_goes_on_a_layer_by_its_stack_name_but_not_on_a_plane() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, "Signal 2", "Bottom Layer"]})).unwrap();
+        let line = |s: &mut Session, layer: Value| s.run("pcb.place.line", json!({"board": 0, "layer": layer, "width": "0.2mm", "points": [["1mm", "1mm"], ["5mm", "1mm"]]}));
+        for (layer, at) in [(json!(0), 0), (json!("signal_2"), 2), (json!("Bottom Layer"), 3), (json!("bottom"), 3)] {
+            line(&mut s, layer).unwrap();
+            assert!(matches!(s.project.boards[0].items.last().unwrap().kind, pcb::Kind::Track { layer: pcb::Layer::Copper(n), .. } if n == at));
+        }
+        for (layer, why) in [(json!("GND"), "GND is an internal plane"), (json!(1), "GND is an internal plane"), (json!("top_silk"), "not a copper layer"), (json!("multilayer"), "not a copper layer"), (json!(9), "no copper layer 9"), (json!("PWR"), "`pwr` is not a layer")] {
+            let e = line(&mut s, layer).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+        }
+        assert_eq!(s.project.boards[0].items.len(), 4);
     }
 }
