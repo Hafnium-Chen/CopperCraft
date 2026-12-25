@@ -312,7 +312,7 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
     let was = changed.then(|| apart::before(board)).flatten();
     let was = was.as_ref().map(Before::of);
     let work = || -> Vec<Poured> {
-        std::iter::from_fn(next).flat_map(|(layer, pours, cu)| repour_layer(&book, was.as_ref(), layer, &pours, cu, s, changed, &watch)).collect()
+        std::iter::from_fn(next).flat_map(|job| repour_layer(&book, was.as_ref(), job, s, changed, &watch)).collect()
     };
     let mut done: Vec<Poured> = if threads == 1 {
         work()
@@ -369,7 +369,7 @@ impl Watch {
 /// Pour the pours `pours` (order and item index, sorted) of one layer. `cu` is the copper on that
 /// layer; each new fill replaces the old one in it, where [`flat::flatten`] would put it. With
 /// `changed`, pours whose hash still matches are left out.
-fn repour_layer(book: &Book, was: Option<&Before>, layer: usize, pours: &[(u32, usize)], mut cu: Vec<Cu>, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
+fn repour_layer(book: &Book, was: Option<&Before>, (layer, pours, mut cu): Job, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
     let board = book.board;
     pours.iter().take_while(|p| watch.begin(board, p.1)).filter_map(|&(_, idx)| {
         watch.done.fetch_add(1, Relaxed);

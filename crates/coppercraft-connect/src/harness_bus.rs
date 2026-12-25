@@ -35,6 +35,9 @@ pub(crate) struct Note {
     pub message: String,
 }
 
+/// A bus by its sheet and its range name.
+pub(crate) type Named<'a> = (usize, &'a str);
+
 /// The range name of the bus at `end`, or what is wrong.
 fn name_of(end: &End) -> Result<&str, &'static str> {
     let Drawn::Bus(names) = &end.drawn else { return Err("what is drawn on it is not on a bus") };
@@ -51,7 +54,7 @@ fn name_of(end: &End) -> Result<&str, &'static str> {
 
 /// The bus names to join bit by bit, as (sheet, name) and (sheet, name), of the `ends` that one
 /// signal of a harness joins; and what could not be joined.
-pub(crate) fn join<'a>(project: &Project, ends: &'a [End]) -> (Vec<[(usize, &'a str); 2]>, Vec<Note>) {
+pub(crate) fn join<'a>(project: &Project, ends: &'a [End]) -> (Vec<[Named<'a>; 2]>, Vec<Note>) {
     let (mut joined, mut notes) = (vec![], vec![]);
     if ends.len() < 2 || !ends.iter().any(|e| matches!(e.drawn, Drawn::Bus(_))) {
         return (joined, notes);
@@ -60,8 +63,8 @@ pub(crate) fn join<'a>(project: &Project, ends: &'a [End]) -> (Vec<[(usize, &'a 
         let sheet = &project.sheets[e.sheet].name;
         notes.push(Note { sheet: e.sheet, at: e.at, connector: e.connector, message: format!("harness entry {} at {} on {sheet}: {why}", e.entry, at_mm(e.at)) });
     };
-    let mut ranges: BTreeMap<(i64, i64), (usize, &str)> = BTreeMap::new();
-    let mut first: Option<(usize, &str)> = None;
+    let mut ranges: BTreeMap<(i64, i64), Named> = BTreeMap::new();
+    let mut first: Option<Named> = None;
     for e in ends {
         let name = match name_of(e) {
             Ok(name) => name,
