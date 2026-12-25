@@ -2,6 +2,7 @@
 //! all the way through `Shell::dispatch` only logs "command: <id>", which is a dead button: it
 //! must either be wired up or leave `soon::BUILT` so it shows a Soon badge.
 
+use super::outline::{Node, Ui};
 use super::{DocKind, Shell, dialog, soon};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,6 +28,25 @@ fn shell(kind: DocKind) -> Shell {
     let mut s = Shell::new(&egui::Context::default(), None);
     s.active = s.docs.iter().position(|d| d.kind == kind).expect("the new project has a sheet and a board");
     s
+}
+
+/// Every command in `nodes`.
+fn commands(nodes: &[Node]) -> Vec<&str> {
+    let mut out = vec![];
+    nodes.iter().for_each(|n| n.commands(&mut out));
+    out
+}
+
+/// The board's Active Bar once had ids of its own for tools the menus had under others, so a
+/// built tool showed as Soon there.
+#[test]
+fn an_active_bar_tool_is_built_or_has_the_id_of_its_menu_item() {
+    let ui = Ui::load();
+    for (bar, menus) in [(&ui.sch_bar, &ui.sch_menus), (&ui.pcb_bar, &ui.pcb_menus)] {
+        let menu = commands(menus);
+        let wrong: Vec<&str> = commands(bar).into_iter().filter(|t| !soon::is_built(t) && !menu.contains(t)).collect();
+        assert!(wrong.is_empty(), "no menu has these, and nothing handles them: {wrong:?}");
+    }
 }
 
 /// In a process of its own: it presses the snap, view and filter switches too, and those are shared
@@ -85,6 +105,17 @@ fn every_built_command_does_something() {
         }
     }
     AT.store(usize::MAX, Ordering::Relaxed);
+    // An Active Bar tool works in the editor that shows it, not only in the other one.
+    let ui = Ui::load();
+    for (kind, bar) in [(DocKind::Schematic, &ui.sch_bar), (DocKind::Pcb, &ui.pcb_bar)] {
+        for tool in commands(bar).into_iter().filter(|t| soon::is_built(t)) {
+            let mut s = shell(kind);
+            s.dispatch(tool);
+            if s.messages.items.iter().any(|m| m.text == format!("command: {tool}")) {
+                dead.push(tool);
+            }
+        }
+    }
     assert!(
         dead.is_empty() && silent.is_empty() && panics.is_empty(),
         "dead buttons ({}): {dead:?}\nfile, print or launch commands that left no trace ({}): {silent:?}\npanics ({}): {panics:?}",
