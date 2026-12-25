@@ -35,14 +35,28 @@ fn entry_ends(recs: &[Record], of: T, entry: T, out: &mut Vec<At>) {
     }
 }
 
+/// Whether `r` is a pin of the unit and display mode its part shows. The file also holds the pins of
+/// the others, which Altium neither draws nor connects.
+fn shown(d: &SchDoc, r: &Record) -> bool {
+    let int = |r: &Record, k: &str| r.get_i64(k).unwrap_or(0);
+    let Some(part) = r.owner_index().and_then(|o| d.objects().get(o)) else { return true };
+    let unit = int(r, "OWNERPARTID");
+    (unit <= 0 || unit == int(part, "CURRENTPARTID").max(1)) && int(r, "OWNERPARTDISPLAYMODE") == int(part, "DISPLAYMODE")
+}
+
 /// Where the pins, ports and entries of a sheet file end, and the corners of its lines.
 fn ends(d: &SchDoc) -> (Vec<At>, HashSet<At>) {
+    ends_of(d, true)
+}
+
+/// Those ends, with the pins that no part shows only if `hidden`.
+fn ends_of(d: &SchDoc, hidden: bool) -> (Vec<At>, HashSet<At>) {
     let extra = d.additional.as_ref().map_or(&[][..], |a| a.records.get(1..).unwrap_or_default());
     let mut out = vec![];
     for r in d.objects() {
         let Some((x, y)) = r.location() else { continue };
         match r.kind() {
-            Some(T::Pin) => {
+            Some(T::Pin) if hidden || shown(d, r) => {
                 let (dx, dy) = [(1, 0), (0, 1), (-1, 0), (0, -1)][(r.get_i64("PINCONGLOMERATE").unwrap_or(0) & 3) as usize];
                 let l = r.coord("PINLENGTH").unwrap_or(0);
                 out.push((x + dx * l, y + dy * l));
@@ -66,11 +80,11 @@ type Piece = (At, At);
 
 /// What each end touches on the sheet: pieces of lines, by number, and how many ends are at its
 /// place. Also those pieces, and where the ends are.
-fn joints(d: &SchDoc) -> (Vec<(Vec<usize>, usize)>, Vec<Piece>, Vec<At>) {
+fn joints(d: &SchDoc, hidden: bool) -> (Vec<(Vec<usize>, usize)>, Vec<Piece>, Vec<At>) {
     let extra = d.additional.as_ref().map_or(&[][..], |a| a.records.get(1..).unwrap_or_default());
     let lines = d.objects().iter().chain(extra).filter(|r| matches!(r.kind(), Some(T::Wire | T::Bus | T::SignalHarness)));
     let pieces: Vec<Piece> = lines.flat_map(|r| r.vertices().windows(2).map(|w| (w[0].min(w[1]), w[0].max(w[1]))).collect::<Vec<_>>()).collect();
-    let mut at = ends(d).0;
+    let mut at = ends_of(d, hidden).0;
     at.extend(d.objects().iter().filter(|r| matches!(r.kind(), Some(T::NetLabel | T::PowerPort))).filter_map(Record::location));
     // Exactly on it: at a corner, or between them on one that is level or upright.
     let on = |p: &At, (a, b): &Piece| p == a || p == b || (a.0 == b.0 && p.0 == a.0 && (a.1..=b.1).contains(&p.1)) || (a.1 == b.1 && p.1 == a.1 && (a.0..=b.0).contains(&p.0));
@@ -81,8 +95,11 @@ fn joints(d: &SchDoc) -> (Vec<(Vec<usize>, usize)>, Vec<Piece>, Vec<At>) {
 
 /// The ends of `new` that touch something else than they did in `old`. A file written new has its
 /// objects in another order, so there an end is the nearest one, and a piece is where it is.
-fn rejoined(old: &SchDoc, new: &SchDoc, same_order: bool) -> Vec<String> {
-    let ((a, la, pa), (b, lb, pb)) = (joints(old), joints(new));
+fn rejoined(old: &SchDoc, new: &SchDoc, same_order: bool, hidden: bool) -> Vec<String> {
+    let ((a, la, pa), (b, lb, pb)) = (joints(old, hidden), joints(new, hidden));
+    if hidden && a.len() != b.len() {
+        return vec![format!("{} ends, was {}", b.len(), a.len())];
+    }
     assert_eq!((a.len(), la.len()), (b.len(), lb.len()));
     let mut out = vec![];
     for (k, p) in pb.iter().enumerate() {
@@ -95,7 +112,7 @@ fn rejoined(old: &SchDoc, new: &SchDoc, same_order: bool) -> Vec<String> {
             far(&pa[i]) < 100 && a[i].1 == b[k].1 && places(&a[i].0, &la) == places(&b[k].0, &lb)
         };
         if !same {
-            out.push(format!("{p:?} (was {:?}): on {} lines and {} ends at its place, was {} and {}", pa[i], b[k].0.len(), b[k].1, a[i].0.len(), a[i].1));
+            out.push(format!("end {k}, {} mil/100000 from where it was: on {} lines and {} ends at its place, was {} and {}", far(&pa[i]), b[k].0.len(), b[k].1, a[i].0.len(), a[i].1));
         }
     }
     out
@@ -230,6 +247,52 @@ fn ends_moved_over_the_originals_stay_on_their_wires() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Things that meet with no corner of a wire where they do: a pin on another part's pin, on a port,
+/// and on the side of a level and of an upright wire. Moved together, they still meet.
+#[test]
+fn ends_that_meet_without_a_corner_still_meet_when_moved() {
+    let dir = folder("meet");
+    let mut p = Project::new("mm");
+    let mut s = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: pt(420 * MM, 297 * MM), ..Default::default() };
+    for k in 0..24 {
+        let at = pt(20 * MM + (k % 6) * 31_300_000, 31 * MM + (k / 6) * 41_700_000 + k * 100_000);
+        let one = part(2 * k as usize, at, TURNS[k as usize % 8]);
+        let hot: Vec<Point> = one.symbol.pins.iter().map(|p| one.placement.apply(p.hot())).collect();
+        let mut two = part(2 * k as usize + 1, pt(0, 0), TURNS[(k as usize + 3) % 8]);
+        two.placement.at = hot[0] - two.placement.apply(two.symbol.pins[k as usize % 4].hot());
+        put(&mut s, Kind::Component(one));
+        put(&mut s, Kind::Component(two));
+        put(&mut s, Kind::Port(Port { name: format!("N{k}"), at: hot[1] - pt(7_300_000, 0), width: 7_300_000, height: 2 * MM, ..Default::default() }));
+        for (h, d) in [(hot[2], pt(1_300_000, 0)), (hot[3], pt(0, 1_700_000))] {
+            put(&mut s, Kind::Wire { points: vec![h - d, h + d], style: Default::default() });
+        }
+    }
+    p.sheets = vec![s.into()];
+    export_new(&p, &dir.join("in")).unwrap();
+    let src = dir.join("in/mm.PrjPcb");
+    let old = SchDoc::read(&dir.join("in/Top.SchDoc")).unwrap();
+    let meet = |d: &SchDoc| joints(d, false).0.iter().filter(|j| !j.0.is_empty() || j.1 > 1).count();
+    assert!(meet(&old) >= 24 * 6, "only {} ends meet something", meet(&old));
+    let was = import(&src).unwrap().project;
+    let mut bad = vec![];
+    for (k, d) in [pt(MM, 0), pt(-3 * MM, 7 * MM), pt(100_000, -300_000), pt(1, 2), pt(1_270_001, 3)].into_iter().enumerate() {
+        let mut p = was.clone();
+        move_all(&mut p.sheets[0], d);
+        let to = dir.join(format!("out{k}"));
+        export(&p, &src, &to).unwrap();
+        let off = rejoined(&old, &SchDoc::read(&to.join("Top.SchDoc")).unwrap(), true, true);
+        // And the same sheet written new.
+        let (files, _) = render_new(&p).unwrap();
+        let new = SchDoc::from_compound(Compound::from_bytes(&files.iter().find(|f| f.0 == "Top.SchDoc").unwrap().1).unwrap()).unwrap();
+        println!("moved by {d:?}: {} ends meet something else, {} of {} meet something when written new", off.len(), meet(&new), meet(&old));
+        if !off.is_empty() || meet(&new) != meet(&old) {
+            bad.push((d, off.len(), meet(&new), off.first().cloned()));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Each wire that began on one of `from` begins on its fellow in `to`.
 fn rewire(s: &mut Sheet, from: &[Point], to: &[Point]) {
     for i in &mut s.items {
@@ -312,41 +375,56 @@ fn a_part_copied_from_one_moved_in_the_same_export_goes_where_it_was_put() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The projects of the corpus: in its folder, and in those directly in it, as public designs have
+/// files of one name.
+fn projects() -> Vec<PathBuf> {
+    let mut all = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    for d in coppercraft_altium::corpus_dir().iter().flat_map(std::fs::read_dir).flatten().flatten().filter(|d| d.path().is_dir()) {
+        let files = std::fs::read_dir(d.path()).into_iter().flatten().flatten().map(|f| f.path());
+        all.extend(files.filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("PrjPcb"))));
+    }
+    all.sort();
+    all
+}
+
 /// The sheets of a real project: written new, everything ends on the step it ends on in Altium's
 /// own file; moved by a millimetre, as many ends are on their wires.
 #[test]
 fn real_sheets_keep_every_end_on_its_step() {
-    for (n, f) in coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().enumerate() {
+    let mut found = vec![];
+    for (n, f) in projects().into_iter().enumerate() {
         let was = import(&f).unwrap().project;
         let (files, _) = render_new(&was).unwrap();
         let mut moved = was.clone();
         moved.sheets.iter_mut().for_each(|s| move_all(s, pt(MM, 3 * MM)));
         let to = folder(&format!("corpus{n}"));
         let written = export(&moved, &f, &to).unwrap().files;
-        let (mut all, mut on, mut on_moved, mut off, mut off_lines) = (0, 0, 0, 0, 0);
-        for s in &was.sheets {
+        let (mut all, mut on, mut on_moved, mut off, mut off_lines, mut lost) = (0, 0, 0, 0, 0, (0, 0));
+        for (k, s) in was.sheets.iter().enumerate() {
             let name = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_ascii_lowercase();
             // With its folder, which the sheet's own name does not hold.
             let path = written.iter().find(|x| name(x) == name(&s.file)).unwrap().replace('\\', "/");
             let old = SchDoc::read(&f.parent().unwrap().join(&path)).unwrap();
             let new = files.iter().find(|x| name(&x.0) == name(&s.file)).unwrap();
             let new = SchDoc::from_compound(Compound::from_bytes(&new.1).unwrap()).unwrap();
-            let ((a, la), (b, lb)) = (ends(&old), ends(&new));
+            let ((a, la), (b, lb)) = (ends_of(&old, false), ends_of(&new, false));
             let a: HashSet<At> = a.into_iter().collect();
             off += b.iter().filter(|p| !a.contains(p)).count();
             off_lines += lb.difference(&la).count();
             all += b.len();
             let moved = SchDoc::read(&to.join(&path)).unwrap();
-            let (x, y) = (rejoined(&old, &new, false), rejoined(&old, &moved, true));
-            let touching = joints(&old).0.iter().filter(|j| !j.0.is_empty() || j.1 > 1).count();
-            println!("joints: {path}: {touching} touch something; other than in the original: {} new, {} moved", x.len(), y.len());
+            let (x, y) = (rejoined(&old, &new, false, false), rejoined(&old, &moved, true, false));
+            let with_hidden = (rejoined(&old, &new, false, true).len(), rejoined(&old, &moved, true, true).len());
+            let touching = joints(&old, false).0.iter().filter(|j| !j.0.is_empty() || j.1 > 1).count();
+            println!("joints: project {n}, sheet {k}: {touching} touch something; other than in the original: {} new, {} moved; with the pins no part shows {with_hidden:?}", x.len(), y.len());
+            (lost.0, lost.1) = (lost.0 + x.len(), lost.1 + y.len());
             x.iter().take(4).chain(y.iter().take(4)).for_each(|l| println!("joint:   {l}"));
             on += count(&old).1;
             on_moved += count(&SchDoc::read(&to.join(&path)).unwrap()).1;
         }
         std::fs::remove_dir_all(to).unwrap();
         println!("ends: {all}, on a corner in the original {on}, moved {on_moved}; new and off their step: {off} ends, {off_lines} corners");
-        assert_eq!((off, off_lines), (0, 0));
-        assert_eq!(on_moved, on);
+        found.push(((off, off_lines), lost, on_moved == on));
     }
+    assert!(found.iter().all(|f| *f == ((0, 0), (0, 0), true)), "{found:?}");
 }
