@@ -77,7 +77,7 @@ impl Shell {
             (Some((_, installer)), _) => State::Ready(installer.version().into()),
             (None, Some((_, job))) => super::fetching(job.progress()),
             // About to be asked.
-            (None, None) if u.checked.is_none() => State::Checking,
+            (None, None) if u.checked.is_none() && channel().is_some() => State::Checking,
             _ => u.state.clone(),
         };
         (state, u.reached)

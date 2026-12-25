@@ -22,7 +22,7 @@ pub fn automated() -> bool {
     cfg!(test) || super::recovery::automated()
 }
 
-fn note(line: String) {
+pub(super) fn note(line: String) {
     LOG.with(|l| l.borrow_mut().push(line));
 }
 
