@@ -182,6 +182,7 @@ pub(super) fn run(c: &Ctx) -> Vec<ErcViolation> {
         symbols::modes(&v, &mut out);
         grid::check(&v, &mut out);
     }
+    ports::split_supplies(c, &mut out);
     floating::parameters(c, &mut out);
     pairs::check(c, &mut out);
     symbols::visibility(c, &mut out);
