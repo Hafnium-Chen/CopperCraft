@@ -2,14 +2,19 @@
 //! pass/fail only, never names or contents.
 
 use coppercraft_altium::pcb::{PcbDoc, Primitive};
-use coppercraft_model::pcb::{Board, Kind};
+use coppercraft_model::pcb::{Board, Item, Kind, Layer, RegionKind};
 use std::collections::{BTreeMap, HashMap};
+
+/// The stream with the mask and paste openings of fills and regions.
+const OPENINGS: &str = "ExtendedPrimitiveInformation";
 
 fn projects() -> Vec<std::path::PathBuf> {
     coppercraft_altium::corpus_files(&["PrjPcb"])
 }
 
-/// Counts of imported pads, tracks and vias, footprints included, and pour fill regions.
+/// Counts of imported pads, tracks and vias, footprints included, and pour fill regions. What an
+/// internal plane is made of is left out: the plane itself, which has no polygon record when it is
+/// not split, its copper, which is poured on import, and the voids drawn on it (see [`plane_voids`]).
 fn counts(b: &Board) -> BTreeMap<&'static str, usize> {
     let mut m = BTreeMap::new();
     let items = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items));
@@ -20,6 +25,15 @@ fn counts(b: &Board) -> BTreeMap<&'static str, usize> {
             Kind::Via(_) => "vias",
             Kind::Arc { .. } => "arcs",
             Kind::Fill { .. } => "fills",
+            Kind::Pour(p) if matches!(p.layer, Layer::Plane(_)) => {
+                if i.origin.as_ref().is_some_and(|o| o.stream == "Board6") {
+                    continue;
+                }
+                "polygons"
+            }
+            Kind::Region { .. } if is_void(i) => continue,
+            // A mask or paste opening over a fill or region, which Altium has as a setting of it.
+            Kind::Region { .. } if i.origin.as_ref().is_some_and(|o| o.stream == OPENINGS) => "openings",
             Kind::Pour(p) => {
                 *m.entry("fill_regions").or_default() += p.fill.len();
                 "polygons"
@@ -38,6 +52,25 @@ fn counts(b: &Board) -> BTreeMap<&'static str, usize> {
 /// How many of `v` are keepouts drawn on a copper layer.
 fn copper_keepouts<T: Primitive>(v: &[T]) -> usize {
     v.iter().filter(|p| p.is_keepout() && p.layer().is_copper()).count()
+}
+
+/// Is this the void that a track, arc or fill drawn on an internal plane became?
+fn is_void(i: &Item) -> bool {
+    let drawn = i.origin.as_ref().is_some_and(|o| ["Tracks6", "Arcs6", "Fills6"].contains(&o.stream.as_str()));
+    drawn && matches!(&i.kind, Kind::Region { layer: Layer::Plane(_), kind: RegionKind::Cutout, .. })
+}
+
+/// How many of `v`, the records of `stream`, are drawn on an internal plane. Altium images a plane
+/// in negative, so each is a void (the ring along the board edge is the plane's pullback), and
+/// each must have become a cutout.
+fn plane_voids<T: Primitive>(d: &PcbDoc, b: &Board, stream: &str, v: &[T]) -> usize {
+    let planes: Vec<_> = d.copper_layers().iter().map(|l| coppercraft_altium::pcb::Layer::from_id(l.id)).filter(|l| matches!(l, coppercraft_altium::pcb::Layer::Plane(_))).collect();
+    let want: Vec<u32> = (0u32..).zip(v).filter(|(_, p)| p.component().is_none() && !p.is_keepout() && planes.contains(&p.layer())).map(|(i, _)| i).collect();
+    let mut got: Vec<u32> = b.items.iter().filter(|i| is_void(i)).filter_map(|i| i.origin.as_ref()).filter(|o| o.stream == stream).map(|o| o.index).collect();
+    got.sort_unstable();
+    got.dedup();
+    assert_eq!(got, want, "{stream} on planes");
+    want.len()
 }
 
 /// Violations in Altium's saved DRC report for `board` (a `Design Rule Check - *.drc` under the
@@ -81,11 +114,20 @@ fn pcb_counts_match_the_raw_records() {
             v.dedup();
             v.len()
         };
-        let regions = d.regions().iter().filter(|r| corners(r) > 2).count();
+        let regions = d.regions().iter().filter(|r| corners(r) > 2 && !(r.polygon().is_some() && matches!(r.layer(), coppercraft_altium::pcb::Layer::Plane(_)))).count();
         // A keepout drawn on a copper layer is a keepout region here, whatever it was drawn with.
         let (tracks, arcs, fills) = (copper_keepouts(d.tracks()), copper_keepouts(d.arcs()), copper_keepouts(d.fills()));
         println!("keepouts on copper: tracks {tracks} arcs {arcs} fills {fills}");
         let regions = regions + tracks + arcs + fills;
+        let voids = [plane_voids(&d, &b, "Tracks6", d.tracks()), plane_voids(&d, &b, "Arcs6", d.arcs()), plane_voids(&d, &b, "Fills6", d.fills())];
+        println!("voids on planes: tracks {} arcs {} fills {}", voids[0], voids[1], voids[2]);
+        let (tracks, arcs, fills) = (tracks + voids[0], arcs + voids[1], fills + voids[2]);
+        // The copper of a plane is poured here, so its pieces are not the file's: it must have some.
+        let planes = b.items.iter().filter_map(|i| match &i.kind { Kind::Pour(p) if matches!(p.layer, Layer::Plane(_)) => Some(p), _ => None });
+        for p in planes {
+            println!("plane: poured {} pieces {} {}", p.poured != 0, p.fill.len(), if p.fill.is_empty() { "FAIL" } else { "pass" });
+            assert!(!p.fill.is_empty(), "a plane has no copper");
+        }
         let want = [("components", s.components), ("pads", s.pads), ("tracks", s.tracks - tracks), ("vias", s.vias), ("arcs", s.arcs - arcs), ("fills", s.fills - fills), ("nets", s.nets), ("polygons", s.polygons), ("regions", regions)];
         for (k, w) in want {
             let g = got.get(k).copied().unwrap_or(0) + if k == "regions" { got.get("fill_regions").copied().unwrap_or(0) + b.cutouts.len() } else { 0 };
