@@ -310,8 +310,7 @@ impl View<'_> {
         if !self.box_bottom || anchor.1 != 0.0 {
             return at;
         }
-        let descent = if font.is_stroke() || self.sx > 0.0 && self.sy > 0.0 { coppercraft_shapes::ttf::descent(font, height) } else { 0 };
-        at + pt(0, descent).rotated(angle)
+        at + pt(0, coppercraft_shapes::ttf::descent(font, height)).rotated(angle)
     }
 
     /// The net or pin name `l` in `font`, its overbar markup drawn as bars over the text.
@@ -335,12 +334,12 @@ impl View<'_> {
             return self.text(text, at, height, angle, false, anchor, width, rgb);
         };
         let rgb = self.tint.color.unwrap_or(rgb);
+        let at = self.raised(font, at, height, angle, anchor);
         if self.sx > 0.0 && self.sy > 0.0 {
             let turned = upside_down(angle) && !self.as_is;
             let style = pdf::Style::new(family, *bold, *italic);
             let face = coppercraft_shapes::ttf::face(family, *bold, *italic);
             let metrics = coppercraft_shapes::ttf::em_metrics(&face);
-            let at = self.raised(font, at, height, angle, anchor);
             let size = self.len(height) / (metrics.ascender - metrics.descender) as f32;
             let (upright, anchor) = if turned {
                 (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1))
@@ -1400,6 +1399,41 @@ mod line_tests {
         }
         fn styled_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32, _: &pdf::Style) -> bool {
             self.font_text(s, at, size, angle, anchor, rgb)
+        }
+    }
+
+    /// Records the lowest point filled, on a canvas with no fonts and y down, as a PNG is.
+    struct Lowest(f32);
+    impl Canvas for Lowest {
+        fn stroke(&mut self, _: &[&[Xy]], _: bool, _: f32, _: u32, _: u8) {}
+        fn fill(&mut self, rings: &[&[Xy]], _: u32, _: u8) {
+            self.0 = rings.iter().copied().flatten().fold(self.0, |low, p| low.max(p.1));
+        }
+        fn disc(&mut self, _: Xy, _: f32, _: u32, _: u8) {}
+        fn ring(&mut self, _: Xy, _: f32, _: f32, _: u32) {}
+        fn hairline(&self) -> f32 {
+            1.0
+        }
+    }
+
+    /// An imported power name, net label or note stands at the same height in a PNG as in a PDF (#437).
+    #[test]
+    fn a_name_in_a_named_face_stands_as_high_in_a_png_as_in_a_pdf() {
+        const MIL: i64 = 25_400;
+        let face = coppercraft_model::pcb::TextFont::TrueType { family: "Times New Roman".into(), bold: false, italic: false };
+        let extent = Rect::new(pt(0, 0), pt(1000 * MIL, 1000 * MIL));
+        let at = pt(500 * MIL, 500 * MIL);
+        let mut port = sch::PowerPort { at, net: "VBUS".into(), style: sch::PowerStyle::Bar, angle: 90.0, show_net: true, label: pt(0, 0), font: Default::default() };
+        port.font.face = face.clone();
+        let label = sch::Label { at, text: "VBUS".into(), angle: 0.0, size: 0, justify: Default::default(), font: face };
+        for kind in [sch::Kind::PowerPort(port), sch::Kind::NetLabel(label)] {
+            let sheet = sch::Sheet { items: vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }.into()], ..Default::default() };
+            let (mut pdf, mut png) = (Lines::default(), Lowest(f32::NEG_INFINITY));
+            draw_sheet(&mut View::fit(&mut pdf, extent, (0.0, 0.0, 1000.0, 1000.0), false, false), &sheet);
+            draw_sheet(&mut View::fit(&mut png, extent, (0.0, 0.0, 1000.0, 1000.0), true, false), &sheet);
+            // VBUS has no letter below the line, so its lowest ink is the baseline. One unit is a mil.
+            let (pdf, png) = (pdf.0[0].1 as f32, 1000.0 - png.0);
+            assert!((pdf - png).abs() < 3.0, "PDF baseline {pdf}, PNG {png}");
         }
     }
 

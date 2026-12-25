@@ -130,7 +130,7 @@ fn marks_show_the_last_check_until_the_design_changes() {
     s.engine("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["1mm", "1mm"], ["2mm", "1mm"]], "width": "0.25mm"})).unwrap();
     assert_eq!(marks(&s), (checked.0, None));
     // ERC counts match what it says.
-    let erc = s.engine("sch.erc", json!({})).unwrap();
+    let erc = s.session.run("sch.erc", json!({})).unwrap();
     s.run_erc();
     let on_sheet = |kind: &str| erc["violations"].as_array().unwrap().iter().filter(|v| (v["severity"] == "warning") == (kind == "warning") && v["items"].as_array().is_some_and(|i| i.iter().any(|i| i["sheet"] == 0))).count();
     let c = s.pn.marks.checks(&s.session).doc(sheet);

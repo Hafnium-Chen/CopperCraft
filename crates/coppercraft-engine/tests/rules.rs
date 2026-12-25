@@ -372,7 +372,7 @@ fn altiums_impedance_sizes_go_where_the_stack_or_profile_changes() {
             (("pcb.stackup", json!({"board": 0, "mask": "blue"})), "AAAA", ""),
             (layer(json!({"board": 0, "layer": 0, "name": "Front"})), "AAAA", ""),
             // The dielectric under the top layer is also over the first inner one.
-            (layer(json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"})), "ooAA", "run pcb.drc"),
+            (layer(json!({"board": 0, "layer": "Prepreg 1", "thickness": "0.5mm"})), "ooAA", "run pcb.drc"),
             (profile(json!({"board": 0, "name": "50R", "target": 60})), "oooo", "run pcb.drc"),
             (profile(json!({"board": 0, "name": "50R", "layer": 0, "off": true})), "!AAA", "off"),
             (profile(json!({"board": 0, "name": "50R", "rename": "Other"})), "!!!!", "no impedance profile 50R"),
@@ -396,7 +396,7 @@ fn altiums_impedance_sizes_go_where_the_stack_or_profile_changes() {
 /// What a rule asks for depends on the board as it is, not on the way there.
 #[test]
 fn an_impedance_rule_that_leaves_its_profile_and_comes_back_sees_a_new_stack() {
-    let thick = ("pcb.stackup.layer", json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"}));
+    let thick = ("pcb.stackup.layer", json!({"board": 0, "layer": "Prepreg 1", "thickness": "0.5mm"}));
     let rename = |a: &str, b: &str| ("pcb.impedance.profile", json!({"board": 0, "name": a, "rename": b}));
     let make = |n: &str| ("pcb.impedance.profile", json!({"board": 0, "name": n, "target": 50}));
     let follow = |n: &str| ("rules.set", json!({"name": "Z", "values": {"IMPEDANCEPROFILE": n}}));
@@ -431,7 +431,7 @@ fn drc_checks_the_new_stacks_width() {
     }
     let wrong = |s: &mut Session| s.run("pcb.drc", json!({"board": 0})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "width").count();
     assert_eq!(wrong(&mut s), 0);
-    s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"})).unwrap();
+    s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Prepreg 1", "thickness": "0.5mm"})).unwrap();
     assert_eq!(wrong(&mut s), 3);
 }
 
@@ -441,7 +441,7 @@ fn a_profile_nothing_could_solve_is_stale_once_the_stack_changes() {
     let mut s = altium_impedance(false);
     s.project.boards[0].stack.layers.iter_mut().for_each(|l| l.dielectric_constant = None);
     assert_eq!(from(&s), ['A'; 4]);
-    let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"})).unwrap();
+    let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Prepreg 1", "thickness": "0.5mm"})).unwrap();
     assert_eq!(from(&s), ['!'; 4], "{r}");
     assert!(said(&r).contains("cannot tell") && !said(&r).contains("run pcb.drc"), "{r}");
 }
@@ -459,7 +459,7 @@ fn impedance_rules_with_one_altium_id_are_told_apart() {
             copy.set(k, v);
         }
         rules.insert(0, copy);
-        let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Core 1", "thickness": "0.5mm"})).unwrap();
+        let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Prepreg 1", "thickness": "0.5mm"})).unwrap();
         assert_eq!(from(&s), ['o', 'o', 'A', 'A'], "{known}");
         assert!(said(&r).contains("run pcb.drc") && !said(&r).contains("again"), "{r}");
     }

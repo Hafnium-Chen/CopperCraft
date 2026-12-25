@@ -47,8 +47,8 @@ impl Shell {
             .collect();
     }
 
-    /// The Releases section. True after a release, so the panel rereads history.
-    pub(super) fn release_rows(&mut self, ui: &mut egui::Ui, dir: &Path) -> bool {
+    /// The Releases section. The panel reads the history again after a release.
+    pub(super) fn release_rows(&mut self, ui: &mut egui::Ui, dir: &Path) {
         if self.fm.release.dir.as_deref() != Some(dir) {
             self.releases_read(dir);
         }
@@ -82,16 +82,18 @@ impl Shell {
         {
             self.messages.push(format!("could not open {}: {e}", d.display()));
         }
-        let Some((name, notes)) = go else { return false };
+        let Some((name, notes)) = go else { return };
         let mut params = json!({"name": name});
         if !notes.is_empty() {
             params["notes"] = json!(notes);
         }
-        let done = self.engine("vcs.release", params).is_some();
-        if done {
-            (self.fm.release.name, self.fm.release.notes) = (String::new(), String::new());
-        }
-        self.releases_read(dir);
-        done
+        let dir = dir.to_path_buf();
+        self.engine_job("vcs.release", params, move |shell, done| {
+            shell.releases_read(&dir);
+            if done.is_some() {
+                (shell.fm.release.name, shell.fm.release.notes) = (String::new(), String::new());
+                shell.pn_read_vcs(dir);
+            }
+        });
     }
 }

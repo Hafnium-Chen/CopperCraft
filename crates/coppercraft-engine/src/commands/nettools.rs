@@ -19,10 +19,18 @@ fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
 }
 
 /// A layer given by name or number (`"top"`, `1`, `"mechanical1"`) or as the file format writes
-/// it (`{"copper": 2}`, `"top_overlay"`), which is how the app passes its current layer.
-pub(crate) fn layer_of(b: &pcb::Board, v: &Value) -> Result<pcb::Layer> {
+/// it (`{"copper": 2}`, `"top_overlay"`), which is how the app passes its current layer. Copper the
+/// board does not have is refused.
+pub fn layer_of(b: &pcb::Board, v: &Value) -> Result<pcb::Layer> {
     if let Ok(l) = serde_json::from_value::<pcb::Layer>(v.clone()) {
-        return Ok(l);
+        if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) {
+            return Ok(l);
+        }
+        let layers = copper::layers(b);
+        return copper::position(&layers, l).map(|p| layers[p]).ok_or_else(|| {
+            let has: Vec<_> = layers.iter().map(|l| layer_label(b, *l)).collect();
+            Error::Refused(format!("the board has no copper layer {v}: it has {}", has.join(", ")))
+        });
     }
     let arg: LayerArg = serde_json::from_value(v.clone()).map_err(|_| Error::Refused(format!("{v} is not a layer (use top, bottom, a copper number or a layer name)")))?;
     layer(b, &arg)
@@ -269,6 +277,22 @@ mod tests {
         s.selection = vec![Sel::Board { board: 0, id: via }];
         let gnd = s.run("pcb.tools.select_net_by_layer", json!({"layer": "bottom"})).unwrap();
         assert_eq!(gnd["net"], "GND");
+    }
+
+    #[test]
+    fn a_layer_the_board_does_not_have_is_refused_with_the_ones_it_has() {
+        let mut s = usb_led();
+        let track = s.project.boards[0].items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Track { .. })).unwrap().id.0;
+        for missing in [json!({"copper": 40}), json!({"plane": 9})] {
+            for (command, params) in [
+                ("pcb.tools.select_net_by_layer", json!({"net": "VBUS", "layer": missing})),
+                ("pcb.tools.convert.convert_selected_lines_to_tracks", json!({"items": [track], "layer": missing})),
+            ] {
+                let e = s.run(command, params).unwrap_err().to_string();
+                let names: Vec<_> = s.project.boards[0].stack.layers.iter().filter(|l| l.kind == coppercraft_model::pcb::StackKind::Signal).map(|l| l.name.clone()).collect();
+                assert!(e.contains("the board has no") && names.iter().all(|n| e.contains(n)), "{command} {missing}: {e}");
+            }
+        }
     }
 
     #[test]

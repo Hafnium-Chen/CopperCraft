@@ -592,6 +592,7 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
         }
         "Vias6" => {
             let t = &mut doc.vias_mut()[i];
+            let was = (t.tented(), t.mask_from_rule());
             match k {
                 0 => set_net(t, v),
                 1 => t.set_x(iv),
@@ -609,6 +610,9 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                 7 => t.set_tented(v != 0.0, t.tented().1),
                 8 => t.set_tented(t.tented().0, v != 0.0),
                 _ => t.set_mask_expansion((v != UNSET).then_some(iv)),
+            }
+            if (t.tented(), t.mask_from_rule()) != was {
+                t.own_tenting();
             }
         }
         "Pads6" => {
@@ -1401,6 +1405,7 @@ fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -
     let stale = coppercraft_pour::stale(&now);
     // A polygon with no copper in the file, poured solid or hatched, has nothing to be wrong.
     let has_copper = |i: u32, p: &Pour| !p.fill.is_empty()
+        || doc.shape_regions().iter().any(|r| r.polygon() == Some(i as u16))
         || doc.tracks().iter().any(|t| t.polygon() == Some(i as u16))
         || doc.arcs().iter().any(|a| a.polygon() == Some(i as u16));
     now.items.iter().filter_map(|it| {
