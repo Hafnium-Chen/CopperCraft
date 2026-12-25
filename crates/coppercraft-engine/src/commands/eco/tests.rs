@@ -321,7 +321,7 @@ fn every_change_order_is_kept_and_undo_leaves_a_truthful_history() {
     let undone: Vec<Value> = orders(&mut s, json!({})).as_array().unwrap().iter().map(|o| o["undone"].clone()).collect();
     assert_eq!(undone, [json!(false), json!(true), json!(false)]);
     // The other way.
-    run(&mut s, "pcb.component.set", json!({"designator": "R1", "rename": "R7"}));
+    run(&mut s, "pcb.component.set", json!({"designator": "R1", "footprint": "RES-0805"}));
     run(&mut s, BACK, json!({}));
     let back = orders(&mut s, json!({"number": 4}));
     assert_eq!((back[0]["title"].clone(), back[0]["changes"][0]["object"].clone()), (json!("Main to schematic"), json!("R1")));
