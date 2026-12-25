@@ -12,7 +12,7 @@ type Outcome = Result<Value, Error>;
 /// Commands that can take more than about 0.2 s on a large board: the window never waits for these.
 const SLOW: &[&str] = &[
     "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.bom", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
-    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "project.altium_changes", "project.reload_altium", "sch.update_from_pcb",
+    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "project.add_existing_to_project", "project.altium_changes", "project.reload_altium", "sch.erc", "sch.update_from_pcb", "vcs.commit", "vcs.pull", "vcs.push", "vcs.release",
 ];
 
 /// The session as it was when a job took its copy.
@@ -268,6 +268,30 @@ mod tests {
         assert_eq!(shell.messages.len(), said + 1, "one line in Messages, as for any command");
         shell.dispatch("edit.undo");
         assert_eq!(bytes(&shell), before, "one undo takes the whole repour back");
+    }
+
+    /// The schematic check of a large project (#652). The Projects panel's tick checks the
+    /// schematic and then every board, one task after the other.
+    #[test]
+    fn the_schematic_check_runs_off_the_windows_thread_and_the_boards_follow_it() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        shell.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
+        shell.rebuild_docs();
+        shell.jobs.wait_not_at_all();
+        let from = |shell: &Shell, source: &str| shell.messages.items.iter().filter(|m| m.source == source).count();
+        shell.dispatch("sch.tools.erc");
+        assert!(shell.job_running(), "the window waited for the check");
+        finish(&ctx, &mut shell);
+        assert!(from(&shell, "Electrical Rules Check") > 0);
+
+        shell.messages.items.clear();
+        shell.check_project();
+        assert!(shell.job_running(), "the window waited for the check");
+        finish(&ctx, &mut shell);
+        assert!(from(&shell, "Electrical Rules Check") > 0 && from(&shell, "Design Rule Check") > 0, "both checks ran");
+        assert!(!shell.messages.items.iter().any(|m| m.text.contains("did not start")));
     }
 
     #[test]

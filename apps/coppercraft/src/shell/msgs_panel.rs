@@ -344,7 +344,7 @@ impl Shell {
             }
         });
         if erc {
-            self.erc(false);
+            self.erc_then(false, |_| {});
         }
         if drc {
             self.check_every_board();

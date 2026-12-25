@@ -106,6 +106,7 @@ impl<'a> Rules<'a> {
                     t.patch(66, &[1]);
                     t.patch(54, &mask.to_le_bytes());
                     t.patch(242, &mask.to_le_bytes());
+                    t.own_tenting();
                 }
             }
             _ => {}

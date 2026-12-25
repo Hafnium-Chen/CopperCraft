@@ -10,6 +10,7 @@ impl Ctx<'_> {
     }
 
     /// Vias whose copper overlaps an SMD pad, where the rule does not allow it (ALLOWED false).
+    /// The rule's scope picks the pad, as in Altium: it says nothing about which via.
     fn vias_under_smd(&mut self) {
         if of_kind(self.rules, &RuleKind::ViasUnderSmd).is_empty() {
             return;
@@ -24,8 +25,7 @@ impl Ctx<'_> {
             }
             for p in pads.at(v.layer, v.geo.bbox).into_iter().map(|j| &self.objs[j]) {
                 let pi = &self.infos[p.info];
-                let Some(rule) = applicable(self.rules, &RuleKind::ViasUnderSmd, vi, Some(pi)) else { continue };
-                // unverified key: no corpus sample
+                let Some(rule) = applicable(self.rules, &RuleKind::ViasUnderSmd, pi, None) else { continue };
                 if rule.get("ALLOWED").is_some_and(|a| a.eq_ignore_ascii_case("true")) {
                     continue;
                 }
@@ -110,6 +110,41 @@ mod tests {
         assert!(v[0].contains("lies under SMD"), "{}", v[0]);
         b.rules[0].set("ALLOWED", "TRUE");
         assert!(found(&b, Kind::ViaUnderSmd).is_empty());
+    }
+
+    /// Altium: the scope "defines which SMD pad objects are targeted", and the rule "cannot check
+    /// that a specific via is being used".
+    #[test]
+    fn the_scope_of_vias_under_smd_picks_the_pad() {
+        let smd = |x: f64| Pad { name: "1".into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.5), mm(1.5)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        let part = |name: &str, x: f64| Component {
+            part: Default::default(),
+            id: Id(0),
+            origin: None,
+            designator: name.into(),
+            placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(x), mm(10.0)), rotation: 0.0, mirror: false },
+            footprint: coppercraft_model::pcb::Footprint { name: "X".into(), description: String::new(), items: vec![Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(smd(0.0)) }], bodies: vec![] },
+            params: vec![],
+            unique_id: String::new(),
+            locked: false,
+        };
+        let rule = |name: &str, priority, scope: &str, allowed: &str| {
+            let mut r = Rule::new(RuleKind::ViasUnderSmd, name, priority);
+            r.set_scope1(scope);
+            r.set("ALLOWED", allowed);
+            r
+        };
+        let mut b = board(vec![rule("Bga", 1, "InComponent('IC1')", "TRUE"), rule("Rest", 2, "All", "FALSE")]);
+        b.components = vec![part("IC1", 5.0).into(), part("R1", 15.0).into()];
+        b.items = vec![via(2, 5.0, 10.0).into(), via(3, 15.0, 10.0).into()];
+        let v = found(&b, Kind::ViaUnderSmd);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("Rest") && v[0].contains("Pad R1-1"), "{}", v[0]);
+        // The same scope the other way round: only IC1 forbids it.
+        b.rules = vec![rule("Bga", 1, "InComponent('IC1')", "FALSE"), rule("Rest", 2, "All", "TRUE")];
+        let v = found(&b, Kind::ViaUnderSmd);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("Pad IC1-1"), "{}", v[0]);
     }
 
     #[test]
