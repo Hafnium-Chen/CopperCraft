@@ -4,7 +4,7 @@
 //! defaults Altium gives a new object (rules-driven mask and paste, stroke font). Callers set the
 //! geometry with the typed setters.
 
-use super::prim::{Prim, kind};
+use super::prim::{Prim, Primitive, kind};
 use super::record::{Record, wr};
 use super::{Arc, Body, Data, Fill, Layer, Model, OutlineVertex, Pad, PcbDoc, PropRecord, Region, Text, Track, Via, WideString};
 use crate::ole::{Compound, Stream};
@@ -168,7 +168,9 @@ pub fn via() -> Via {
     wr(&mut m, 42, &(2 * MIL10).to_le_bytes());
     wr(&mut m, 46, &(2 * MIL10).to_le_bytes());
     wr(&mut m, 54, &(MIL10 * 4 / 10).to_le_bytes());
-    Via(prim(kind::VIA, &[m]))
+    let mut v = Via(prim(kind::VIA, &[m]));
+    v.set_layer(Layer::MultiLayer);
+    v
 }
 
 /// Make `v` a simple-stack via: every entry of its per-layer diameter table is its diameter.
@@ -373,7 +375,6 @@ impl PcbDoc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pcb::Primitive;
 
     #[test]
     fn blank_records_read_back() {

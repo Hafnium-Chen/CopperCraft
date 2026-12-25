@@ -116,6 +116,9 @@ pub trait Primitive: Sized {
     const KIND: u8;
     /// Index of the subrecord holding the header and geometry.
     const MAIN: usize = 0;
+    /// Where the main subrecord has the layer's V7 id, which is the one Altium goes by. Regions and
+    /// bodies have `V7_LAYER` in their properties instead.
+    const V7_ID: Option<usize> = None;
     fn prim(&self) -> &Prim;
     fn prim_mut(&mut self) -> &mut Prim;
 
@@ -135,8 +138,12 @@ pub trait Primitive: Sized {
         Layer::from_id(self.layer_id())
     }
 
+    /// Set the layer by its one byte id, and the V7 id with it.
     fn set_layer_id(&mut self, id: u8) {
         self.patch(0, &[id]);
+        if let (Some(at), Some(v7)) = (Self::V7_ID, Layer::from_id(id).v7_id()) {
+            self.patch(at, &v7.to_le_bytes());
+        }
     }
 
     /// Set the layer; returns false (and changes nothing) if it has no one byte id.
@@ -199,7 +206,7 @@ pub trait Primitive: Sized {
 
 /// Define a typed wrapper around [`Prim`] with `Record` and `Primitive` impls.
 macro_rules! prim_type {
-    ($(#[$m:meta])* $name:ident, $kind:expr, $main:expr) => {
+    ($(#[$m:meta])* $name:ident, $kind:expr, $main:expr, $v7_id:expr) => {
         $(#[$m])*
         #[derive(Debug, Clone, PartialEq)]
         pub struct $name(pub(crate) $crate::pcb::prim::Prim);
@@ -222,6 +229,7 @@ macro_rules! prim_type {
         impl $crate::pcb::prim::Primitive for $name {
             const KIND: u8 = $kind;
             const MAIN: usize = $main;
+            const V7_ID: Option<usize> = $v7_id;
             fn prim(&self) -> &$crate::pcb::prim::Prim {
                 &self.0
             }
