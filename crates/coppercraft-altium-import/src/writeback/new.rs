@@ -238,6 +238,9 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), negative: true, ..Known::forget(&mut nb) };
     write_board(&nb, &known, &[], None, &mut doc, file, report);
     planes.finish(&mut doc, &known, file, report);
+    if let Some(r) = doc.board_records_mut().first_mut() {
+        super::stack_v8::write(r);
+    }
     // Every part is new, so the records are in the board's order.
     for (rec, c) in doc.components_mut().iter_mut().zip(&nb.components) {
         rec.set("SOURCELIBREFERENCE", lib_refs.get(&c.id).map_or("", String::as_str));

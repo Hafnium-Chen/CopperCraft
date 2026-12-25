@@ -203,6 +203,52 @@ fn an_internal_plane_is_a_plane_with_its_net_splits_and_voids() {
     assert_eq!(planes(&there_and_back("planes-twice", &back).2.boards[0]), was);
 }
 
+/// The rows a current Altium reads the stack from say what the older keys say. Without them it
+/// shows a plane of a new file with no net.
+#[test]
+fn the_newer_stack_keys_say_what_the_older_ones_do() {
+    let dir = folder("stack-keys");
+    let mut imported = read(&dir, &original());
+    imported.boards[0].stack.layers.iter_mut().find(|l| l.name == "Ground").unwrap().name = "Masse \u{3a9}".into();
+    let mut plain = imported.clone();
+    let b = &mut plain.boards[0];
+    b.items.clear();
+    for (n, l) in b.stack.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate() {
+        (l.layer, l.kind, l.altium) = (Some(Layer::Copper(n as u8)), StackKind::Signal, None);
+    }
+    for (name, p) in [("planes", &imported), ("none", &plain)] {
+        let (doc, _, back) = there_and_back(&format!("stack-{name}"), p);
+        let b = doc.board().unwrap();
+        let get = |k: String| b.get(&k);
+        let rows: Vec<(usize, u32)> = (0..).map_while(|n| Some((n, get(format!("LAYER_V8_{n}LAYERID"))?.parse().unwrap()))).collect();
+        let chain = coppercraft_altium::pcb::stack::Stack::older_copper(b);
+        let copper: Vec<_> = rows.iter().filter(|r| matches!(r.1 >> 16, 0x0100 | 0x0101)).collect();
+        assert_eq!(copper.iter().map(|r| AL::from_v7_id(r.1)).collect::<Vec<_>>(), chain, "{name}");
+        for (i, (&&(n, _), l)) in copper.iter().zip(&chain).enumerate() {
+            let old = format!("LAYER{}", l.id().unwrap());
+            let mut same = vec![(n, "NAME", format!("{old}NAME")), (n, "COPTHICK", format!("{old}COPTHICK"))];
+            if i + 1 < chain.len() {
+                assert_eq!(rows[n + 1].1, 0x0104_0001 + i as u32, "{name}: one dielectric below each copper layer but the last");
+                same.extend(["DIELTYPE", "DIELCONST", "DIELHEIGHT", "DIELMATERIAL"].map(|k| (n + 1, k, format!("{old}{k}"))));
+            }
+            for (n, new, old) in same {
+                let v = get(format!("LAYER_V8_{n}{new}"));
+                assert!(v.is_some() && v == get(old.clone()), "{name}: {new} of row {n} is {v:?}, {old} is not");
+            }
+            let plane = matches!(l, AL::Plane(_));
+            assert_eq!((get(format!("LAYER_V8_{n}PULLBACKDISTANCE")).is_some(), get(format!("LAYER_V8_{n}COMPONENTPLACEMENT")).is_some()), (plane, !plane), "{name}");
+        }
+        for (id, old) in [(0x0103_000A, "TOP"), (0x0103_000B, "BOTTOM")] {
+            let n = rows.iter().find(|r| r.1 == id).unwrap().0;
+            for k in ["TYPE", "CONST", "HEIGHT", "MATERIAL"] {
+                assert_eq!(get(format!("LAYER_V8_{n}DIEL{k}")), get(format!("{old}{k}")), "{name}");
+            }
+        }
+        let stack = |p: &Project| p.boards[0].stack.layers.iter().filter(|l| l.kind != StackKind::Dielectric).map(|l| (l.layer, l.name.clone(), l.kind, nm_to_units(l.thickness))).collect::<Vec<_>>();
+        assert_eq!(stack(&back), stack(p), "{name}");
+    }
+}
+
 /// A plane of a board made here: its number is that of the layer, and its pours have no lines round
 /// them. One with a track on it can only be a signal layer.
 #[test]
