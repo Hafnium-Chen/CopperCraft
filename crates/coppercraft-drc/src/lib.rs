@@ -716,8 +716,8 @@ impl<'a> Ctx<'a> {
     /// side on each layer: the sides with nothing joined to them are left out when another has,
     /// and count as one when none has.
     fn pad_islands(&self, uf: &mut Uf) -> Vec<(usize, usize)> {
-        let pads = self.objs.iter().enumerate().filter(|(_, o)| o.is_pad && o.net.is_some()).map(|(i, o)| (o.owner, i)).collect();
-        pad_islands(pads, &self.unplated, uf)
+        let pads: Vec<_> = self.objs.iter().enumerate().filter(|(_, o)| o.is_pad && o.net.is_some()).map(|(i, o)| (o.owner, i)).collect();
+        pad_islands(&pads, &self.unplated, uf)
     }
 
     /// The nets that each piece of net tie copper on no net joins: those of the tie's pads that it
@@ -936,7 +936,7 @@ impl Ord for ItemRef {
 }
 
 /// The islands of `pads`, given as owner and object, one owner's together: see [`Ctx::pad_islands`].
-fn pad_islands(pads: Vec<(usize, usize)>, unplated: &HashSet<usize>, uf: &mut Uf) -> Vec<(usize, usize)> {
+fn pad_islands(pads: &[(usize, usize)], unplated: &HashSet<usize>, uf: &mut Uf) -> Vec<(usize, usize)> {
     let mut size: HashMap<usize, usize> = HashMap::new();
     for i in 0..uf.0.len() {
         *size.entry(uf.find(i)).or_default() += 1;

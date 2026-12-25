@@ -139,7 +139,7 @@ impl World {
     fn pieces(&self, net: NetId, without: &HashSet<Id>) -> (usize, HashSet<usize>) {
         let (at, objs): (Vec<usize>, Vec<&Copper>) = self.objs.iter().enumerate().filter(|(_, o)| o.net == Some(net) && !matches!(&o.key, ItemRef::Item(id) if without.contains(id))).unzip();
         let mut uf = Uf::new(objs.len());
-        let pads = objs.iter().enumerate().filter(|(_, o)| o.is_pad).map(|(i, o)| (o.info, i)).collect();
+        let pads: Vec<_> = objs.iter().enumerate().filter(|(_, o)| o.is_pad).map(|(i, o)| (o.info, i)).collect();
         // The copies of one via or plated pad on several layers are one.
         let mut first = HashMap::new();
         for (i, o) in objs.iter().enumerate().filter(|(_, o)| self.infos[o.info].kind != ObjectKind::Polygon && !self.unplated.contains(&o.info)) {
@@ -155,7 +155,7 @@ impl World {
                 }
             }
         }
-        let roots: HashSet<usize> = pad_islands(pads, &self.unplated, &mut uf).into_iter().map(|p| p.0).collect();
+        let roots: HashSet<usize> = pad_islands(&pads, &self.unplated, &mut uf).into_iter().map(|p| p.0).collect();
         let held = (0..objs.len()).filter(|&i| roots.contains(&uf.find(i))).map(|i| at[i]).collect();
         (roots.len(), held)
     }
