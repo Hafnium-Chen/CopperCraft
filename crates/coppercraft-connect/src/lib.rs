@@ -137,6 +137,29 @@ impl Netlist {
     }
 }
 
+/// The net each pin is on, for a caller that asks about many pins of one [`Netlist`].
+pub struct PinNets<'a> {
+    of: HashMap<(&'a str, &'a str), &'a Net>,
+    netlist: &'a Netlist,
+}
+
+impl<'a> PinNets<'a> {
+    pub fn new(netlist: &'a Netlist) -> PinNets<'a> {
+        let mut of = HashMap::new();
+        for net in &netlist.nets {
+            for p in &net.pins {
+                of.entry((p.designator.as_str(), p.pin.as_str())).or_insert(net);
+            }
+        }
+        PinNets { of, netlist }
+    }
+    /// The same net as [`Netlist::net_of`].
+    pub fn get(&self, designator: &str, pin: &str) -> Option<&'a Net> {
+        let find = |d: &str| self.of.get(&(d, pin)).copied();
+        find(designator).or_else(|| find(self.netlist.first_channel.get(designator)?))
+    }
+}
+
 struct Uf(Vec<usize>);
 impl Uf {
     fn add(&mut self) -> usize {
