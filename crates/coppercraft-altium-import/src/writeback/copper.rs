@@ -7,7 +7,7 @@ use crate::keepout;
 use coppercraft_altium::pcb::{self as ap, PcbDoc, Primitive, PropRecord};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Point, Polygon};
-use coppercraft_model::pcb::{Board, Kind, Layer, RegionKind};
+use coppercraft_model::pcb::{Board, Edge, Kind, Layer, RegionKind};
 use std::collections::BTreeSet;
 
 /// What the writer has to know of a board's objects from before they were made new.
@@ -46,15 +46,24 @@ impl Known {
 
 /// Write a filled shape, pour cutout or keepout of a new component, or free on the board.
 /// `false` when the file has no such layer or the shape is one a new region cannot say yet: a
-/// board cutout, or a keepout that is on neither copper nor the keepout layer.
+/// board cutout with a hole in it, or a keepout that is on neither copper nor the keepout layer.
 pub(super) fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, polygon: &Polygon, kind: RegionKind, net: Option<f64>, file: &str) -> bool {
+    let pl = owner.map(|o| o.c.placement.xf()).unwrap_or_default();
+    if kind == RegionKind::BoardCutout {
+        let ring: Vec<Point> = polygon.outline.iter().map(|&p| pl.apply(p)).collect();
+        let ok = ring.len() > 2 && polygon.holes.is_empty();
+        if ok {
+            let edges: Vec<Edge> = ring.iter().zip(ring.iter().cycle().skip(1)).map(|(&a, &b)| Edge::Line { a, b }).collect();
+            super::new::cutout(&edges, owner.map(|o| o.index), doc);
+        }
+        return ok;
+    }
     let code = match kind {
         RegionKind::Copper | RegionKind::Teardrop => "0",
         RegionKind::KeepOut if layer == Layer::KeepOut || layer.is_copper() => "0",
         RegionKind::Cutout => "1",
         _ => return false,
     };
-    let pl = owner.map(|o| o.c.placement.xf()).unwrap_or_default();
     let Some(on) = footprint_layer(doc, file, pl, layer) else { return false };
     push(doc, &on, code, -1, polygon, |p| pl.apply(p), |region| {
         region.set_component(owner.map(|o| o.index));

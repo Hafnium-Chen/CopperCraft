@@ -1,7 +1,7 @@
 //! Areas drawn by their corners: solid regions on any layer, polygon pour cutouts, board cutouts
 //! and keepout tracks.
 
-use super::P;
+use super::{Len, P, board_mut};
 use super::board::{LayerArg, layer, push, self_intersection};
 use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::{Point, Polygon};
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_PLACE_REGION, &PCB_PLACE_KEEPOUT_TRACK]
+    vec![&PCB_PLACE_REGION, &PCB_PLACE_KEEPOUT_TRACK, &PCB_BOARD_CUTOUT]
 }
 
 /// The closed ring through `points`, refused when it has no area or its sides cross.
@@ -96,7 +96,7 @@ cmd!(PCB_PLACE_REGION, "pcb.place.region", "Solid Region", "Place a filled polyg
             pcb::RegionKind::KeepOut if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::KeepOut) => return Err(Error::Refused("a keepout goes on a copper layer or \"all\"".into())),
             pcb::RegionKind::BoardCutout => {
                 if let Some(p) = ring.iter().find(|p| !on_board(b, **p)) {
-                    return Err(Error::Refused(format!("the board cutout's corner ({:.2}mm, {:.2}mm) is outside the board outline: cut inside the board, or change the outline (pcb.outline.polygon)", p.x as f64 / 1e6, p.y as f64 / 1e6)));
+                    return Err(Error::Refused(off_board(*p)));
                 }
             }
             _ => {}
@@ -110,7 +110,7 @@ cmd!(PCB_PLACE_KEEPOUT_TRACK, "pcb.place.keepout_track", "Keepout Track", "Draw 
     example: json!({"board": 0, "points": [["2mm", "2mm"], ["20mm", "2mm"]], "width": "0.5mm", "layer": "all"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, points: Vec<P>, width: Option<super::Len>, layer: Option<LayerArg> }
+        struct A { #[serde(default)] board: usize, points: Vec<P>, width: Option<Len>, layer: Option<LayerArg> }
         let a: A = params("pcb.place.keepout_track", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("all".into())))?;
@@ -140,9 +140,76 @@ cmd!(PCB_PLACE_KEEPOUT_TRACK, "pcb.place.keepout_track", "Keepout Track", "Draw 
         Ok(json!({"ids": ids}))
     });
 
+cmd!(PCB_BOARD_CUTOUT, "pcb.board.cutout", "Board Cutouts", "Move, reshape or delete a cutout that came with the board, such as one from an imported Altium file. With only `board` it lists them. Name one by `index`: `by` = [dx, dy] moves it, `points` gives it new corners, `delete` removes it. A cutout placed here with pcb.place.region is a region with an id: move and delete it like any object.", edits: true,
+    example: json!({"board": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { #[serde(default)] board: usize, index: Option<usize>, by: Option<[Len; 2]>, points: Option<Vec<P>>, #[serde(default)] delete: bool }
+        let a: A = params("pcb.board.cutout", v)?;
+        let b = board_mut(s, a.board)?;
+        let refuse = |why: String| Err(Error::Refused(why));
+        let change = usize::from(a.by.is_some()) + usize::from(a.points.is_some()) + usize::from(a.delete);
+        let Some(i) = a.index else {
+            if change > 0 {
+                return refuse("say which cutout: give its `index` (pcb.board.cutout with only `board` lists them)".into());
+            }
+            return Ok(json!({"cutouts": b.cutouts.iter().enumerate().map(|(i, c)| json!({"index": i, "points": list(&corners(c))})).collect::<Vec<_>>()}));
+        };
+        if i >= b.cutouts.len() {
+            return refuse(format!("the board has no cutout {i}: it has {} (pcb.board.cutout with only `board` lists them; one placed with pcb.place.region has an id instead)", b.cutouts.len()));
+        }
+        if change != 1 {
+            return refuse("say one thing to do with the cutout: `by` to move it, `points` for new corners, or `delete`".into());
+        }
+        if a.delete {
+            b.cutouts.remove(i);
+            return Ok(json!({"deleted": i, "cutouts": b.cutouts.len()}));
+        }
+        let new: Vec<pcb::Edge> = match (a.by, a.points) {
+            (Some(by), _) => {
+                let mut c = b.cutouts[i].clone();
+                c.iter_mut().for_each(|e| super::planning::shift(e, Point { x: by[0].0, y: by[1].0 }));
+                c
+            }
+            (_, points) => {
+                let ring = ring(&points.unwrap_or_default(), "board cutout")?;
+                ring.iter().zip(ring.iter().cycle().skip(1)).map(|(&a, &b)| pcb::Edge::Line { a, b }).collect()
+            }
+        };
+        if let Some(p) = corners(&new).into_iter().find(|p| !on_board(b, *p)) {
+            return refuse(off_board(p));
+        }
+        let points = list(&corners(&new));
+        b.cutouts[i] = new;
+        Ok(json!({"index": i, "points": points}))
+    });
+
+/// The corners of a cutout, with points along its arcs.
+fn corners(edges: &[pcb::Edge]) -> Vec<Point> {
+    let mut out = vec![];
+    for e in edges {
+        match e {
+            pcb::Edge::Line { a, .. } => out.push(*a),
+            pcb::Edge::Arc { arc } => out.extend(arc.flatten(2000)),
+        }
+    }
+    out.dedup();
+    out
+}
+
+fn list(points: &[Point]) -> serde_json::Value {
+    points.iter().map(|p| json!([p.x, p.y])).collect()
+}
+
+fn off_board(p: Point) -> String {
+    format!("the board cutout's corner ({:.2}mm, {:.2}mm) is outside the board outline: cut inside the board, or change the outline (pcb.outline.polygon)", p.x as f64 / 1e6, p.y as f64 / 1e6)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
+    use coppercraft_model::geom::Point;
     use coppercraft_model::{Project, pcb};
     use serde_json::json;
 
@@ -196,6 +263,32 @@ mod tests {
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["13mm", "2mm"], ["13mm", "18mm"]], "width": "0.25mm"})).unwrap();
         let drc = s.run("pcb.drc", json!({})).unwrap();
         assert!(drc["errors"].as_u64().unwrap() > 0, "{drc}");
+    }
+
+    #[test]
+    fn a_cutout_of_the_board_is_moved_reshaped_and_deleted() {
+        let mut s = board();
+        let sq = [(10, 6), (16, 6), (16, 12), (10, 12)].map(|(x, y)| Point { x: x * 1_000_000, y: y * 1_000_000 });
+        s.project.boards[0].cutouts = vec![(0..4).map(|k| pcb::Edge::Line { a: sq[k], b: sq[(k + 1) % 4] }).collect()];
+        let first = |v: &serde_json::Value| v["points"][0].clone();
+        let r = s.run("pcb.board.cutout", json!({})).unwrap();
+        assert_eq!(first(&r["cutouts"][0]), json!([10_000_000, 6_000_000]));
+        let r = s.run("pcb.board.cutout", json!({"index": 0, "by": ["2mm", "1mm"]})).unwrap();
+        assert_eq!(first(&r), json!([12_000_000, 7_000_000]));
+        for (bad, why) in [
+            (json!({"index": 0, "by": ["20mm", 0]}), "outside the board outline"),
+            (json!({"index": 3, "delete": true}), "it has 1"),
+            (json!({"by": [0, 0]}), "say which cutout"),
+            (json!({"index": 0}), "say one thing"),
+            (json!({"index": 0, "points": [[0, 0], ["1mm", 0]]}), "needs an area"),
+        ] {
+            let e = s.run("pcb.board.cutout", bad).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+        }
+        s.run("pcb.board.cutout", json!({"index": 0, "points": [["5mm", "5mm"], ["8mm", "5mm"], ["8mm", "9mm"]]})).unwrap();
+        assert_eq!(s.project.boards[0].cutouts[0].len(), 3);
+        s.run("pcb.board.cutout", json!({"index": 0, "delete": true})).unwrap();
+        assert!(s.project.boards[0].cutouts.is_empty());
     }
 
     #[test]

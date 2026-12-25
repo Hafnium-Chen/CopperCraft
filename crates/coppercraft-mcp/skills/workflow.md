@@ -285,7 +285,9 @@ A project imported by an older version keeps the pin's own name: import it again
    A fill goes on any layer (`"layer": "top_paste"`, `"mechanical1"`); only copper takes a `net`. For any shape use
    `pcb.place.region {"board": 0, "kind": "copper"|"pour_cutout"|"board_cutout"|"keepout", "layer": .., "points": [..]}`:
    a pour cutout keeps pours off that area of one copper layer, a board cutout is a hole through the board (corners
-   inside the outline; Gerbers draw it on the edge layer and DRC keeps copper its edge clearance away). A keepout line is
+   inside the outline; Gerbers draw it on the edge layer and DRC keeps copper its edge clearance away). A cutout that came
+   with an imported board has no id: `pcb.board.cutout {"board": 0}` lists those, and with `"index": 0` one of
+   `"by": [dx, dy]`, `"points": [..]` or `"delete": true` moves, reshapes or deletes one. A keepout line is
    `pcb.place.keepout_track {"board": 0, "points": [..], "width": "0.25mm"}`. Layer names: top, bottom, inner1..,
    top_overlay, top_paste, top_solder, mechanical1..32, keepout, multilayer (and the bottom_ ones).
    Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd; a bottom-side part's shows on Mechanical 16) and silk

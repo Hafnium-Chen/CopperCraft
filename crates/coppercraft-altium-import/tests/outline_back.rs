@@ -1,11 +1,11 @@
 //! A board outline or cutout edited here is so in the Altium file it came from (#688). Hand-made
 //! boards, and public ones when `COPPERCRAFT_CORPUS` names their folder.
 
-use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, Record, Region, build, nm_to_units};
+use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, Record, Region, build, nm_to_units};
 use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::{Report, export_new, render};
-use coppercraft_model::geom::{Arc, Point, pt};
-use coppercraft_model::pcb::{Board, Edge, Item, Kind, Layer};
+use coppercraft_model::geom::{Arc, BoardPlacement, Point, Polygon, pt};
+use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, RegionKind};
 use coppercraft_model::{Id, Project};
 use std::path::{Path, PathBuf};
 
@@ -208,6 +208,89 @@ fn cutouts_are_moved_reshaped_added_and_deleted() {
         assert!(now.regions().iter().zip(now.shape_regions()).all(|(a, b)| a.outline(false).iter().zip(b.outline(true)).all(|(a, b)| (a.x - b.x).abs() < 2.0 && (a.y - b.y).abs() < 2.0)), "{name}");
         assert!(now.board_regions().is_empty() && !now.streams.contains_key("BoardRegions"));
         assert!(rest(&was) == rest(&now), "{name}");
+    }
+}
+
+/// A cutout as the commands place it: a region of its own, not yet one of the board's.
+fn drawn(ring: &[Edge]) -> Item {
+    let at = |e: &Edge| if let Edge::Line { a, .. } = e { *a } else { unreachable!() };
+    Item { id: Id(9100), origin: None, net: None, kind: Kind::Region { layer: Layer::MultiLayer, polygon: Polygon::new(ring.iter().map(at).collect()), kind: RegionKind::BoardCutout } }
+}
+
+#[test]
+fn a_cutout_drawn_as_a_region_is_written() {
+    let (p, src) = board("region", 1);
+    let was = PcbDoc::read(&src).unwrap();
+    let new = ring(&[(30, 5), (35, 5), (35, 15)]);
+    // Free on the board, and in a part that is turned and moved.
+    let mut free = p.clone();
+    free.boards[0].items.push(drawn(&new).into());
+    let mut part = p.clone();
+    let mut c = Component { id: Id(9200), designator: "J1".into(), placement: BoardPlacement { at: pt(40 * MM, 5 * MM), rotation: 90.0, mirror: false }, origin: None, footprint: Default::default(), params: vec![], unique_id: "ABCDEFGH".into(), locked: false, part: String::new() };
+    c.footprint.items.push(drawn(&ring(&[(0, 0), (5, 0), (5, 5)])));
+    part.boards[0].components.push(c.into());
+    for (name, p, want) in [("free", free, new), ("part", part, ring(&[(40, 5), (40, 10), (35, 10)]))] {
+        let (now, r) = written(&p, &src);
+        assert!(!r.warnings.iter().any(|w| w.contains("regions were not written")), "{name}: {:?}", r.warnings);
+        let got = back(&now, &src).boards[0].cutouts.clone();
+        assert!(got.len() == 3 && close(&got[2], &want), "{name}: {got:?}");
+        assert!(got[..2] == p.boards[0].cutouts[..], "{name}");
+        assert_eq!((now.regions().len(), now.shape_regions().len()), (was.regions().len() + 1, was.shape_regions().len() + 1), "{name}");
+        assert_eq!(now.regions().last().unwrap().component(), (name == "part").then_some(0), "{name}");
+        if name == "free" {
+            assert!(r.warnings.is_empty() && rest(&was) == rest(&now), "{:?}", r.warnings);
+        }
+        // New files have it too.
+        let (files, _) = coppercraft_altium_import::writeback::render_new(&p).unwrap();
+        let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+        assert!(back(&d, &src).boards[0].cutouts.iter().any(|c| close(c, &want)), "{name}: new files");
+    }
+    // One with a hole in it is said, not written without the hole.
+    let mut p = p.clone();
+    let mut it = drawn(&ring(&[(30, 5), (40, 5), (40, 15)]));
+    if let Kind::Region { polygon, .. } = &mut it.kind {
+        polygon.holes.push(vec![pt(36 * MM, 6 * MM), pt(39 * MM, 6 * MM), pt(39 * MM, 9 * MM)]);
+    }
+    p.boards[0].items.push(it.into());
+    let (_, r) = written(&p, &src);
+    assert!(r.warnings.iter().any(|w| w.contains("a board cutout with a hole in it")), "{:?}", r.warnings);
+}
+
+/// On real boards: a cutout is drawn, that cutout is moved in the file it went to, then it is
+/// deleted there, and each time every other record is as it was. Only counts are printed.
+#[test]
+fn corpus_cutouts_come_and_go() {
+    for (n, file) in coppercraft_altium::corpus_files(&["PcbDoc"]).into_iter().enumerate() {
+        let was = PcbDoc::read(&file).unwrap();
+        let mut p = import(&file).unwrap().project;
+        let had = p.boards[0].cutouts.clone();
+        let Some((from, _)) = p.boards[0].outline.first().map(|e| match e { Edge::Line { a, b } => (*a, *b), Edge::Arc { arc } => (arc.start_point(), arc.end_point()) }) else { continue };
+        let mut new = ring(&[(0, 0), (4, 0), (4, 3), (0, 3)]);
+        shift(&mut new, from);
+        p.boards[0].items.push(drawn(&new).into());
+        let (now, r) = written(&p, &file);
+        assert!(!r.warnings.iter().any(|w| w.contains("not written")), "board {n}: {:?}", r.warnings.len());
+        assert!(rest(&was) == rest(&now), "board {n}: a record of something else changed");
+        let dir = std::env::temp_dir().join(format!("cc-outline-back-{}-corpus-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("B.PcbDoc");
+        now.to_compound().write(&src).unwrap();
+        let there = import(&src).unwrap().project;
+        let cut = &there.boards[0].cutouts;
+        assert!(cut.len() == had.len() + 1 && cut[..had.len()] == had[..] && close(&cut[had.len()], &new), "board {n}: the new cutout is not there");
+        let mut moved = there.clone();
+        shift(&mut moved.boards[0].cutouts[had.len()], pt(2 * MM, MM));
+        let mut deleted = there.clone();
+        deleted.boards[0].cutouts.pop();
+        for (name, p) in [("moved", moved), ("deleted", deleted)] {
+            let (now, _) = written(&p, &src);
+            let got = back(&now, &src).boards[0].cutouts.clone();
+            let want = &p.boards[0].cutouts;
+            assert!(got.len() == want.len() && got[..had.len()] == had[..] && got.iter().zip(want).all(|(a, b)| close(a, b)), "board {n}: {name}");
+            assert!(rest(&was) == rest(&now), "board {n}: {name} changed something else");
+        }
+        println!("board {n}: {} cutouts before, one drawn, moved and deleted", had.len());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
