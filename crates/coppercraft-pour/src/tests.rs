@@ -503,6 +503,29 @@ fn an_imported_fill_is_kept_until_copper_runs_into_it() {
     assert!(*stored(&b, ids[1]) != [drawn]);
 }
 
+/// A polygon reshaped in Altium and saved without a repour keeps copper outside its new outline.
+/// What runs into that copper makes the pour stale; what keeps clear of it, or is on its net,
+/// does not.
+#[test]
+fn copper_on_an_old_fill_outside_the_outline_makes_the_pour_stale() {
+    let mut b = plain();
+    let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(5.0), mm(5.0)));
+    let old = Polygon { outline: vec![pt(0, 0), pt(mm(15.0), 0), pt(mm(15.0), mm(5.0)), pt(0, mm(5.0))], holes: vec![] };
+    for it in &mut b.items {
+        if let Kind::Pour(p) = &mut it.kind { p.fill = vec![old.clone()].into() }
+    }
+    adopt(&mut b);
+    assert_eq!(stale(&b), []);
+    for (what, net, y, want) in [("on it", 1, 2.0, true), ("too near it", 1, 5.2, true), ("clear of it", 1, 6.0, false), ("on its net", 0, 2.0, false)] {
+        let mut b = b.clone();
+        track(&mut b, Layer::Copper(0), Some(NetId(net)), pt(mm(10.0), mm(y)), pt(mm(12.0), mm(y)), mm(0.2));
+        assert_eq!(stale(&b), if want { vec![id] } else { vec![] }, "{what}");
+        let mut other = b.clone();
+        other.items.iter_mut().for_each(|i| if let Kind::Track { layer, .. } = &mut i.kind { *layer = Layer::Copper(1) });
+        assert_eq!(stale(&other), [], "{what}, on the other layer");
+    }
+}
+
 /// Altium boards hold leftover polygons with no corners, or all of them on one line. No copper can
 /// ever fill one, so it is not waiting for a repour. A figure of eight can be filled, though the
 /// signed area of its outline is 0.
