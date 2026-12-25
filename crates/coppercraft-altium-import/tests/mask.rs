@@ -2,7 +2,7 @@
 
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Records, RuleRecord, build};
-use coppercraft_altium_import::{import, writeback};
+use coppercraft_altium_import::{board_read_otherwise, import, writeback};
 use coppercraft_model::Project;
 use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::{Kind, Layer, Pad, Sides, Via, ViaMask};
@@ -221,7 +221,8 @@ fn a_solder_mask_rule_covers_the_vias_that_follow_it() {
     assert!(render(&p, &src) == original, "an untouched board changed");
     // A board read before this left them open, and its file stays as it is.
     let mut old = p.clone();
-    old.boards[0].imported = 12;
+    old.boards[0].imported = 11;
+    assert!(board_read_otherwise(11, &p).is_some_and(|w| w.contains("solder mask rule")));
     let bare = |i: &mut coppercraft_model::pcb::Item, s: Sides| if let Kind::Via(v) = &mut i.kind { v.mask.open = s };
     let mut set = |p: &mut Project, k: usize, s: Sides| {
         let mut i = (*p.boards[0].items[k]).clone();
@@ -248,7 +249,7 @@ fn a_solder_mask_rule_covers_the_vias_that_follow_it() {
     // A rule that covers nothing leaves them open, and says nothing.
     let (src, _) = save(&board(&[("ISTENTINGTOP", "FALSE")]), &dir);
     let got = import(&src).unwrap();
-    assert!(open(&got.project) == [BOTH; 3] && !said(&got.warnings));
+    assert!(open(&got.project) == [BOTH; 3] && !said(&got.warnings) && board_read_otherwise(11, &got.project).is_none());
     std::fs::remove_dir_all(&dir).ok();
 }
 

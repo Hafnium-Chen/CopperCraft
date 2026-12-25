@@ -280,10 +280,10 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
-/// 12: see [`SPLIT_REV`] and [`HIGH_REV`]; 13: see [`TENT_REV`].
-pub(crate) const BOARD_REV: u32 = TENT_REV;
+/// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`].
+pub(crate) const BOARD_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a solder mask rule covers vias.
-pub(crate) const TENT_REV: u32 = SPLIT_REV + 1;
+pub(crate) const TENT_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
 pub(crate) const NAMES_REV: u32 = MASK_REV + 1;
 /// The [`BOARD_REV`] from which a part has the board's name for it ([`names`]), not the sheet's.

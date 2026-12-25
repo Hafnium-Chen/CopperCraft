@@ -106,8 +106,7 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
     read_otherwise(was, pcb::BOARD_REV, |rev| match rev {
         pcb::NAMES_REV => shared_name(fresh),
         pcb::PART_NAMES_REV => channel_part(fresh),
-        pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)),
-        pcb::TENT_REV => tenting_rule(fresh),
+        pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         _ => Some(OTHERWISE.into()),
     })
 }
