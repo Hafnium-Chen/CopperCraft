@@ -225,7 +225,7 @@ impl<'a> On<'a> {
             (On::Board(..), Some(PARTS)) => vec![(Field::Name, "Designator", 88.0), (Field::Value, "Comment", 140.0), (Field::Source, "Footprint", 0.0), (Field::Layer, "Layer", 100.0)],
             (On::Board(..), Some(_)) => vec![(Field::Name, "Net", 0.0), (Field::Layer, "Layer", 120.0)],
             (On::Board(..), None) => vec![(Field::Kind, "Kind", 88.0), (Field::Name, "Designator or net", 0.0), (Field::Layer, "Layer", 120.0)],
-            (On::Sheet(..), Some(PARTS)) => vec![(Field::Name, "Designator", 88.0), (Field::Value, "Value", 140.0), (Field::Source, "Library name", 0.0)],
+            (On::Sheet(..), Some(PARTS)) => vec![(Field::Name, "Designator", 88.0), (Field::Value, "Value", 140.0), (Field::Source, "Library Reference", 0.0)],
             (On::Sheet(..), Some(_)) => vec![(Field::Name, "Name", 0.0)],
             (On::Sheet(..), None) => vec![(Field::Kind, "Kind", 120.0), (Field::Name, "Name", 0.0)],
         };
