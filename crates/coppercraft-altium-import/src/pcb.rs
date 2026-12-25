@@ -163,7 +163,8 @@ pub(crate) fn uneven_pads(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String
     let name = |a: &ap::Pad| owner(a.component(), n).map_or_else(|| format!("free pad {}", a.name()), |c| format!("{}.{}", part(c), a.name()));
     let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && inner(a).is_err()).map(name).collect();
     names.dedup();
-    (!names.is_empty()).then(|| format!("{file}: the inner layers of these pads differ in size or shape, or the file does not give them all, which is not imported: {}. They are drawn with the top's size there, so check the copper around them on the inner layers against Altium", names.join(", ")))
+    let more = if names.len() > 8 { format!(" and {} more", names.len() - 8) } else { String::new() };
+    (!names.is_empty()).then(|| format!("{file}: {} with different sizes or shapes on the inner layers, or not all of them in the file: {}{more}. CopperCraft keeps one inner size for a pad and draws these with the top's size there, so the inner copper at these pads can be wrong and can short: do not make fab files from a board with them in CopperCraft yet", if names.len() == 1 { "1 pad".into() } else { format!("{} pads", names.len()) }, names[..names.len().min(8)].join(", ")))
 }
 
 fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
