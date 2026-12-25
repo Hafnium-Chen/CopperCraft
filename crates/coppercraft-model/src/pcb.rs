@@ -960,6 +960,10 @@ pub struct Board {
     /// before it was recorded). Write-back refuses an old one.
     #[serde(default, skip_serializing_if = "crate::file::is_zero")]
     pub imported: u32,
+    /// What the pads and vias of its Altium file have that this model has no place for, in the
+    /// importer's words. Files for a fab can be wrong there, so DRC and every such file say so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_held: Vec<String>,
 }
 
 /// The [`Board::imported`] revision from which a via in a bottom-side part has its footprint's

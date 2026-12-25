@@ -377,6 +377,12 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     let mut ours = ours.clone();
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
+    // As read now: a board imported before these were kept has none, which is no change made here.
+    for (i, j) in board_pairs(&ours, &base) {
+        if ours.boards[i].not_held != base.boards[j].not_held {
+            ours.boards[i].not_held.clone_from(&base.boards[j].not_held);
+        }
+    }
     for p in [&mut base, &mut ours, &mut theirs] {
         coppercraft_connect::variants::load(p);
         p.boards.iter_mut().for_each(|b| one_net_a_name(b));

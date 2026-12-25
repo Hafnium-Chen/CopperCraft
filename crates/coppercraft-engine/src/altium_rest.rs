@@ -49,6 +49,7 @@ fn words(field: &str) -> String {
         "impedance" => "impedance profiles",
         "keepout_kinds" => "what keepouts keep out",
         "layer_pairs" => "mechanical layer pairs",
+        "not_held" => "what the import could not hold",
         "options" => "board options",
         "params" => "parameters",
         "pairs" => "differential pairs",
@@ -258,6 +259,7 @@ mod tests {
             impedance: vec![ImpedanceProfile::default()],
             layer_pairs: vec![(2, 3)],
             imported: 1,
+            not_held: vec!["w".into()],
         };
         // `file` is where it is saved. A design read by another importer is refused before this.
         assert_eq!(unsaid(&base, &full, &["id", "file", "imported"], |b| Project { boards: vec![b.into()], ..Default::default() }), [""; 0]);

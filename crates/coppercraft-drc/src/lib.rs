@@ -292,6 +292,9 @@ pub enum Kind {
     UncheckedScope,
     /// Parts under a rule that tests 3D bodies that hold nothing to test. A warning, one for the board.
     UncheckedPart,
+    /// Pads or vias of the board's Altium file that the model cannot hold, so files for a fab can be
+    /// wrong ([`Board::not_held`]). One for each sentence of the import.
+    ImportLoss,
 }
 
 impl Kind {
@@ -396,7 +399,11 @@ pub fn check(board: &Board) -> Vec<Violation> {
     for r in rules.iter_mut().filter(|r| r.get("DRCCHECK") == Some("FALSE")) {
         r.set_enabled(false);
     }
-    check_rules(board, &rules)
+    let mut out = check_rules(board, &rules);
+    let at = coppercraft_model::panel::outline_box(board);
+    let at = if at.is_empty() { Point::ZERO } else { at.centre() };
+    out.extend(board.not_held.iter().map(|w| Violation { kind: Kind::ImportLoss, message: w.clone(), at, items: vec![] }));
+    out
 }
 
 /// Run every check with exactly `rules` (no fallbacks).

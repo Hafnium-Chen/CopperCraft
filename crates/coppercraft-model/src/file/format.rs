@@ -24,7 +24,7 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 
 /// `ccpcb 2`: solder mask on pads and vias, the chosen stackup, Altium's layer numbers, hidden
 /// layers, accepted violations, pad and polygon classes, mechanical layer pairs, what a keepout keeps out,
-/// and the scale and path of a 3D model.
+/// what an import could not hold, and the scale and path of a 3D model.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
     let item = |i: &pcb::Item| match &i.kind {
         pcb::Kind::Pad(p) => !p.expansion.tented.is_none(),
@@ -37,6 +37,7 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
         || !b.polygon_classes.is_empty()
         || !b.layer_pairs.is_empty()
         || !b.keepout_kinds.is_empty()
+        || !b.not_held.is_empty()
         || b.options.as_ref().is_some_and(|o| !o.hidden_layers.is_empty() || !o.waivers.is_empty())
         || b.stack.layers.iter().any(|l| l.altium.is_some())
         || b.items.iter().chain(&b.shelved).any(|i| item(i))
