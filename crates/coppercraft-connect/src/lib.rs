@@ -8,6 +8,7 @@
 
 pub mod built;
 pub mod bus_ends;
+mod bus_shorts;
 pub mod channel_names;
 pub mod channels;
 pub mod directives;
@@ -22,6 +23,7 @@ pub mod top;
 pub mod variants;
 pub mod xref;
 
+use bus_shorts::{BusNets, member};
 use coppercraft_model::Project;
 use coppercraft_model::contact::{Contacts, Lines, Part};
 use coppercraft_model::geom::{Point, distance_to_segment, to_mm};
@@ -390,8 +392,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(fold(&p.net)) } else { None }).collect()
     };
 
-    // A member of the bus on a port or sheet entry, by its node and the place in its range.
-    let member = |node: usize, i: usize| (Strength::Entry, format!("{node}/{i}"));
+    let (mut bus_nets, mut bus_notes) = (BusNets::new(), vec![]);
     let (by_place, mut altium_differs) = (project.sheets_from_altium(), BTreeSet::new());
     let mut matched: HashSet<usize> = HashSet::new(); // the ports and entries whose bus says their nets
 
@@ -477,9 +478,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                         let g = group(&mut uf, &mut global, (Strength::Port, fold(&p.name)));
                         uf.join(n, g);
                         for i in 0..if bus_range(&p.name).is_some() { expand(&p.name).len() } else { 0 } {
-                            let shared = group(&mut uf, &mut global, (Strength::Port, format!("{}/{i}", fold(&p.name))));
-                            let own = group(&mut uf, &mut global, member(n, i));
-                            uf.join(own, shared);
+                            bus_nets.join(&mut uf, &mut global, (Strength::Port, format!("{}/{i}", fold(&p.name))), member(n, i));
                         }
                     }
                     let ends = port_ends(p);
@@ -604,22 +603,17 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
         let harnessed = harness_nodes.iter().filter(|h| h.0 == si).map(|h| h.3).collect();
         let opens = sheet_entries.iter().map(|e| (e.0, project.sheets[e.1].name.as_str())).collect();
-        let bus_ends::Joined { joins: joined, notes, differs } = bus_ends::on_sheet(sheet, by_place, &opens, &names[own_names..], &points, [&buses_at, &contacts.wires], &harnessed, &mut uf);
+        let bus_ends::Joined { joins: joined, notes, differs, ends } = bus_ends::on_sheet(sheet, by_place, &opens, &names[own_names..], &points, [&buses_at, &contacts.wires], &harnessed, &mut uf);
         altium_differs.extend(differs);
         matched.extend(joined.iter().map(|j| j.0.0).chain(notes.iter().map(|n| n.node)));
         for ((n, i), to) in joined {
-            let a = group(&mut uf, &mut global, member(n, i));
-            let b = group(&mut uf, &mut global, match to {
+            bus_nets.join(&mut uf, &mut global, member(n, i), match to {
                 bus_ends::To::Label(m) => (Strength::Label, label_key(si, &m)),
                 bus_ends::To::Member(n, i) => member(n, i),
             });
-            uf.join(a, b);
         }
-        let end_items: HashMap<usize, coppercraft_model::Id> = if notes.is_empty() { HashMap::new() } else { port_nodes.iter().map(|p| (p.2, p.1)).chain(entry_nodes.iter().map(|e| (e.1, e.0.1))).collect() };
-        for n in notes {
-            places.insert(n.message.clone(), Place { sheet: si, at: n.at, items: end_items.get(&n.node).copied().into_iter().collect(), names: Default::default() });
-            warnings.push(n.message);
-        }
+        let shorts = bus_nets.sheet(si, ends, &notes);
+        bus_notes.extend(notes.into_iter().chain(shorts).map(|n| (si, n)));
         // A label on bare sheet, or only on another label or a parameter set, names nothing here.
         for &(n, p, _) in &points {
             if let Some(&id) = label_nodes.get(&n) && !names_net[&p] && !buses_at.near(p, None) {
@@ -649,9 +643,9 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 let Some(digits) = text.strip_prefix(prefix).and_then(|text| text.strip_suffix(suffix)) else { continue };
                 let Ok(index) = digits.parse::<i64>() else { continue };
                 if range.contains(&index) && digits == index.to_string() {
-                    let local = group(&mut uf, &mut global, (Strength::Label, label_key(*sheet, &label.text)));
-                    let shared = *bus_members.entry((name.clone(), index)).or_insert(local);
-                    uf.join(local, shared);
+                    let local = (Strength::Label, label_key(*sheet, &label.text));
+                    let shared = bus_members.entry((name.clone(), index)).or_insert_with(|| local.clone()).clone();
+                    bus_nets.join(&mut uf, &mut global, local, shared);
                 }
             }
         }
@@ -677,8 +671,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     warnings.push(format!("bus {name} between {} and {} is not drawn on a bus at both ends, so its nets are not joined there", project.sheets[*si].name, project.sheets[*child].name));
                 }
                 for i in 0..expand(name).len() {
-                    let [a, b] = [*node, *pnode].map(|n| group(&mut uf, &mut global, member(n, i)));
-                    uf.join(a, b);
+                    bus_nets.join(&mut uf, &mut global, member(*node, i), member(*pnode, i));
                 }
             }
         }
@@ -736,14 +729,20 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let (joined, notes) = harness_bus::join(project, ends);
         for [(sa, a), (sb, b)] in joined {
             for (a, b) in expand(a).iter().zip(&expand(b)) {
-                let [a, b] = [(sa, a), (sb, b)].map(|(si, m)| group(&mut uf, &mut global, (Strength::Label, label_key(si, m))));
-                uf.join(a, b);
+                bus_nets.join(&mut uf, &mut global, (Strength::Label, label_key(sa, a)), (Strength::Label, label_key(sb, b)));
             }
         }
         for n in notes {
             places.insert(n.message.clone(), Place { sheet: n.sheet, at: n.at, items: vec![n.connector], names: Default::default() });
             warnings.push(n.message);
         }
+    }
+
+    bus_notes.extend(bus_nets.shorts(0));
+    let end_items: HashMap<usize, coppercraft_model::Id> = if bus_notes.is_empty() { HashMap::new() } else { port_nodes.iter().map(|p| (p.2, p.1)).chain(entry_nodes.iter().map(|e| (e.1, e.0.1))).collect() };
+    for (sheet, n) in bus_notes {
+        places.insert(n.message.clone(), Place { sheet, at: n.at, items: end_items.get(&n.node).copied().into_iter().collect(), names: Default::default() });
+        warnings.push(n.message);
     }
 
     if naming.numbers {

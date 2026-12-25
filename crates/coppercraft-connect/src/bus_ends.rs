@@ -4,28 +4,32 @@
 //! their place in the ranges, first to first, whatever the names and numbers, and follows every net
 //! label of the bus (`tests/bus_entries` of coppercraft-altium-import). Sheets from Altium get that.
 //! In a project made here, ranges of one name join by number, and others by place. What joins nothing
-//! is said, and so is a join that shorts nets of one bus.
+//! is said, and so is a join that shorts nets of one bus. Ranges that would short another name's nets
+//! by place are left apart in a project made here ([`Bus::clash`]).
 
 use crate::spelling::{fold, same};
 use crate::{MAX_BUS, Strength, Uf, at_mm, bus_range, expand};
 use coppercraft_model::contact::Lines;
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Kind, Sheet};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// How a message says that nets join by their place in the two ranges.
 pub const BY_PLACE: &str = "in the order of the ranges, not by number";
 /// How a message says that nets of one bus are joined to each other.
 pub const SHORTED: &str = "are shorted together";
 
+/// How a message says that a port or sheet entry was not joined to others of its bus.
+pub const LEFT_APART: &str = "is left apart from";
+
 /// A port or sheet entry with a range name, of no more nets than are listed.
-struct End<'a> {
-    node: usize,
-    at: Point,
-    name: &'a str,
+pub(crate) struct End<'a> {
+    pub node: usize,
+    pub at: Point,
+    pub name: &'a str,
     what: &'static str,
     /// It, where it is and the sheet it opens, for messages.
-    says: String,
+    pub says: String,
 }
 
 /// A bus and what is on it.
@@ -58,12 +62,13 @@ pub(crate) struct Note {
 }
 
 #[derive(Default)]
-pub(crate) struct Joined {
+pub(crate) struct Joined<'a> {
     /// What each member (an end's node, the place in its range) joins.
     pub joins: Vec<((usize, usize), To)>,
     pub notes: Vec<Note>,
     /// Where Altium makes other nets of a project made here.
     pub differs: Vec<String>,
+    pub ends: Vec<End<'a>>,
 }
 
 /// The members of `a` and `b` that are one net, by their places in the two ranges: first to first
@@ -102,7 +107,7 @@ fn nothing(open: &[&String], of: &str) -> String {
 /// own, with their nodes; `harness` are the nodes of its harness entries, and `opens` the sheet below
 /// each sheet entry.
 #[expect(clippy::too_many_arguments)]
-pub(crate) fn on_sheet(sheet: &Sheet, place: bool, opens: &HashMap<usize, &str>, names: &[(usize, Strength, String, usize)], points: &[(usize, Point, bool)], [buses, wires]: [&Lines<usize>; 2], harness: &HashSet<usize>, uf: &mut Uf) -> Joined {
+pub(crate) fn on_sheet<'a>(sheet: &Sheet, place: bool, opens: &HashMap<usize, &str>, names: &'a [(usize, Strength, String, usize)], points: &[(usize, Point, bool)], [buses, wires]: [&Lines<usize>; 2], harness: &HashSet<usize>, uf: &mut Uf) -> Joined<'a> {
     let mut out = Joined::default();
     if !names.iter().any(|n| matches!(n.1, Strength::Port | Strength::Entry) && bus_range(&n.2).is_some()) {
         return out;
@@ -175,6 +180,9 @@ pub(crate) fn on_sheet(sheet: &Sheet, place: bool, opens: &HashMap<usize, &str>,
     let joined: HashSet<usize> = joins.iter().flat_map(|(bus, js)| js.iter().flat_map(|(k, _, to)| [Some(bus.ends[*k].node), if let To::Member(n, _) = to { Some(*n) } else { None }])).flatten().collect();
     for (bus, js) in joins.iter().filter(|b| !b.0.harness) {
         bus.shorts(js, &mut said, &mut out.notes);
+        if !place && bus.labels.is_empty() {
+            bus.apart(&mut said, &mut out.notes);
+        }
         bus.left(js, &said, &joined, &mut out.notes);
         if !place {
             let altium = bus.joins(true, &apart);
@@ -185,6 +193,7 @@ pub(crate) fn on_sheet(sheet: &Sheet, place: bool, opens: &HashMap<usize, &str>,
         }
     }
     out.joins = joins.into_iter().flat_map(|(bus, js)| js.into_iter().map(|(k, i, to)| ((bus.ends[k].node, i), to))).collect();
+    out.ends = on.into_values().flat_map(|b| b.ends).collect();
     out
 }
 
@@ -219,11 +228,46 @@ impl Bus<'_> {
                 }
                 out.extend(to.into_iter().map(|(i, j)| (k, i, To::Label(nets[j].clone()))));
             }
-            for other in self.ends[..k].iter().filter(|o| self.labels.is_empty() && o.node != end.node) {
+            for other in self.ends[..k].iter().filter(|o| self.labels.is_empty() && o.node != end.node && (place || !self.clashes(o.name, end.name))) {
                 out.extend(pairs(end.name, other.name, place).into_iter().map(|(i, j)| (k, i, To::Member(other.node, j))));
             }
         }
         out
+    }
+
+    /// Two nets named like `name` that are at one place in their ranges on this bus, where a range
+    /// `by` reaches: joined to it by place, they would be shorted. Ranges of one name differ in their
+    /// first two places or in none.
+    fn clash(&self, name: &str, by: &str) -> Option<(i64, i64)> {
+        let number = |n: &str, i: u64| bus_range(n).filter(|r| i <= r.1.abs_diff(r.2)).map(|r| if r.1 <= r.2 { r.1 + i as i64 } else { r.1 - i as i64 });
+        let of = |n| self.ends.iter().map(|e| e.name).filter(move |e| one_name(e, n));
+        let at = |i| of(name).filter_map(|e| number(e, i)).filter(|_| of(by).any(|e| number(e, i).is_some())).collect::<BTreeSet<_>>();
+        (0..2).map(at).find(|n| n.len() > 1).and_then(|n| Some((*n.first()?, *n.last()?)))
+    }
+
+    fn clashes(&self, a: &str, b: &str) -> bool {
+        !one_name(a, b) && (self.clash(a, b).is_some() || self.clash(b, a).is_some())
+    }
+
+    /// Say which ends are not joined to those of another name, whose nets that would short.
+    fn apart(&self, said: &mut HashSet<usize>, notes: &mut Vec<Note>) {
+        for end in &self.ends {
+            let others = self.ends.iter().filter(|o| !one_name(o.name, end.name));
+            let Some((other, (a, b))) = others.filter_map(|o| Some((o.name, self.clash(o.name, end.name)?))).min_by_key(|o| fold(o.0)) else { continue };
+            let mut ranges: Vec<&str> = vec![];
+            self.ends.iter().filter(|o| one_name(o.name, other)).for_each(|o| add_once(&mut ranges, o.name));
+            ranges.sort_unstable();
+            let numbers = ranges.iter().filter_map(|r| bus_range(r)).flat_map(|r| [r.1, r.2]);
+            let (Some((name, .., tail)), Some(low), Some(high)) = (bus_range(other), numbers.clone().min(), numbers.max()) else { continue };
+            let fix = if self.ends.iter().any(|o| self.clash(end.name, o.name).is_some() && !one_name(o.name, end.name)) {
+                format!("Put it on a piece of bus of its own, with a net label {}", end.name)
+            } else {
+                format!("Put the net label {name}[{low}..{high}]{tail} on the bus, and {} joins {name}{low}{tail}, and so on in order", expand(end.name)[0])
+            };
+            let message = format!("{} {LEFT_APART} {} on its bus: the bus has no net label, and to join them in order would short {name}{a}{tail} to {name}{b}{tail}. {fix}", end.says, ranges.join(" and "));
+            notes.push(Note { at: end.at, node: end.node, message });
+            said.insert(end.node);
+        }
     }
 
     /// What is on the bus, as seen from `end`.

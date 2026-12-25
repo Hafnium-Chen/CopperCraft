@@ -129,6 +129,8 @@ fn warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
             }
             v.fix = if shorted {
                 "give each port or sheet entry a piece of bus of its own, on one end only and not touching the others, with one net label of exactly the same range (sch.place.net_label): the labels join the pieces by number"
+            } else if w.contains(coppercraft_connect::bus_ends::LEFT_APART) {
+                "place the net label the message names (sch.place.net_label): it says which net joins which"
             } else if w.contains(coppercraft_connect::bus_ends::BY_PLACE) {
                 "to join by number, put the port or sheet entry on a piece of bus of its own, not touching the other, and give that piece a net label of exactly the same range (sch.place.net_label); if this order is what you want, nothing needs to change"
             } else if w.starts_with("harness") { "draw a bus on the entry at both ends, with one range in the same order, as D[0..7]" } else { "label the bus with the name of the port or sheet entry, or with another name of as many nets (sch.place.net_label): with one label on the bus, its first net joins the first of the port or entry, and so on" }.into();

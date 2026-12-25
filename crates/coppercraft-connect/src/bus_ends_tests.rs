@@ -370,3 +370,105 @@ fn ports_that_join_by_name_follow_their_buses_too() {
     }
     assert_eq!(by_port("Hierarchical", PortIo::Bidirectional, "D[0..1]", "D[0..1]").0, NONE, "a port joins only its entry");
 }
+
+/// One bus with the entries `ranges` of the sheets A, B, C..., drawn in `order`, and `labels`.
+fn entries(labels: &[&str], wires: &[(&str, &str)], ranges: &[&str], order: &[usize]) -> Vec<Sheet> {
+    let of = |k: usize| ["A", "B", "C", "D"][k];
+    let ends: Vec<String> = order.iter().map(|&k| format!("{}:{}", of(k), ranges[k])).collect();
+    let top = sheet("Top", &[Bus(labels, wires, &ends.iter().map(String::as_str).collect::<Vec<_>>())]);
+    std::iter::once(top).chain(order.iter().map(|&k| child(of(k), ranges[k]))).collect()
+}
+
+const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+
+fn shorted(w: &[String]) -> Vec<&String> {
+    w.iter().filter(|w| w.contains(crate::bus_ends::SHORTED)).collect()
+}
+
+/// The entry of another name would join D0 to D7: it stays apart, and the label the message names joins it.
+#[test]
+fn a_join_by_place_never_shorts_a_bus_joined_by_number() {
+    for (ranges, joined, says, label, with_label) in [
+        (["W[0..7]", "D[0..7]", "D[7..0]"], (0..8).map(|i| format!("b{i} c{}", 7 - i)).collect::<Vec<_>>(), "is left apart from D[0..7] and D[7..0] on its bus", "D[0..7]", (0..8).map(|i| format!("a{i} b{i} c{}", 7 - i)).collect::<Vec<_>>()),
+        (["MB[4..5]", "D[3..0]", "D[0..1]"], vec!["b2 c1".into(), "b3 c0".into()], "is left apart from D[0..1] and D[3..0] on its bus", "D[0..3]", vec!["a0 b3 c0".into(), "a1 b2 c1".into()]),
+        (["W[0..1]", "D[0..1]", "D[2..3]"], vec![], "is left apart from D[0..1] and D[2..3] on its bus", "D[0..3]", vec!["a0 b0".into(), "a1 b1".into()]),
+    ] {
+        for order in ORDERS {
+            let (n, w) = nets(entries(&[], &[], &ranges, &order));
+            assert_eq!(n, joined, "{ranges:?} {order:?}");
+            let apart: Vec<_> = w.iter().filter(|w| w.contains(crate::bus_ends::LEFT_APART)).collect();
+            assert!(apart.len() == 1 && shorted(&w).is_empty(), "{w:?}");
+            for part in [&format!("sheet entry {} at", ranges[0]), "on Top (opens A)", says, &format!("Put the net label {label} on the bus")] {
+                assert!(apart[0].contains(part), "{part}: {w:?}");
+            }
+            let (n, w) = nets(entries(&[label], &[], &ranges, &order));
+            assert_eq!(n, with_label, "{ranges:?} {order:?}");
+            assert!(shorted(&w).is_empty(), "{w:?}");
+        }
+    }
+}
+
+#[test]
+fn two_names_that_both_run_both_ways_stay_apart() {
+    let (n, w) = nets(entries(&[], &[], &["W[0..1]", "W[1..0]", "D[0..1]", "D[1..0]"], &[0, 2, 1, 3]));
+    assert_eq!(n, ["a0 b1", "a1 b0", "c0 d1", "c1 d0"]);
+    assert!(w.len() == 4 && w.iter().all(|w| w.contains("Put it on a piece of bus of its own")), "{w:?}");
+}
+
+/// Entries that agree are joined to every other name, as before, and nothing is said.
+#[test]
+fn a_clean_bus_of_three_entries_says_nothing_new() {
+    for ranges in [["W[0..3]", "D[0..3]", "D[0..3]"], ["W[3..0]", "D[0..3]", "V[4..7]"], ["D[3..0]", "D[0..3]", "D[3..0]"]] {
+        for order in ORDERS {
+            let (n, w) = nets(entries(&[], &[], &ranges, &order));
+            assert!(n.len() == 4 && n.iter().all(|n| n.split(' ').count() == 3), "{ranges:?}: {n:?}");
+            assert_eq!(w, NONE);
+        }
+    }
+}
+
+/// Altium joins them all the same, by place and by the labels of the wires, and the short is said once.
+#[test]
+fn nets_of_one_entry_that_altium_shorts_are_said() {
+    let wires = [("D0", "t0"), ("D1", "t1"), ("D2", "t2"), ("D3", "t3")];
+    for order in [[0, 1], [1, 0]] {
+        let (n, w) = altium(entries(&[], &wires, &["D[0..3]", "D[3..0]"], &order));
+        assert_eq!(n, ["a0 a3 b0 b3 t0 t3", "a1 a2 b1 b2 t1 t2"]);
+        let w = shorted(&w);
+        assert!(w.len() == 1 && w[0].contains("on Top (opens") && (w[0].contains("D0 and D3 are") || w[0].contains("D3 and D0 are")), "{w:?}");
+    }
+    // By place alone nothing is shorted.
+    let (n, w) = altium(entries(&[], &[], &["W[0..3]", "D[0..3]", "D[3..0]"], &[0, 1, 2]));
+    assert_eq!(n, ["a0 b0 c0", "a1 b1 c1", "a2 b2 c2", "a3 b3 c3"]);
+    assert!(shorted(&w).is_empty(), "{w:?}");
+}
+
+/// One bus goes to two sheets, whose labels join them the other way round: no one sheet is at fault.
+#[test]
+fn a_short_through_several_sheets_is_said() {
+    let top = sheet("Top", &[Bus(&["M[0..1]"], &[], &["A:P[0..1]", "B:Q[0..1]"])]);
+    let a = sheet("A", &[Bus(&["X[0..1]"], &[("X0", "a0"), ("X1", "a1")], &["P[0..1]"])]);
+    let b = sheet("B", &[Bus(&["X[1..0]"], &[], &["Q[0..1]"])]);
+    for sheets in [[top.clone(), a.clone(), b.clone()], [b, a, top]] {
+        let mut p = project(sheets.into());
+        p.params = vec![coppercraft_model::Param { name: SCOPE_PARAM.into(), value: "Global".into() }];
+        let (n, w) = read(&p);
+        assert_eq!(n, ["a0 a1"]);
+        assert_eq!(shorted(&w).len(), 1, "{w:?}");
+    }
+}
+
+/// Two labels on one wire join two nets of the bus on purpose.
+#[test]
+fn nets_joined_by_a_wire_are_no_bus_short() {
+    for wired in [false, true] {
+        let mut sheets = entries(&["D[0..1]"], &[("D0", "t0"), ("D1", "t1")], &["D[0..1]"], &[0]);
+        if wired {
+            label(&mut sheets[0], "D1", at(500.0, 1100.0));
+        }
+        for (n, w) in [nets(sheets.clone()), altium(sheets)] {
+            assert_eq!(n.len(), if wired { 1 } else { 2 }, "{n:?}");
+            assert!(shorted(&w).is_empty(), "{w:?}");
+        }
+    }
+}
