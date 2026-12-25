@@ -165,7 +165,7 @@ fn corners(c: &Ctx, out: &mut Vec<ErcViolation>) {
 /// Every violation these checks find, before No ERC markers and the levels of Project Options.
 pub(super) fn run(c: &Ctx) -> Vec<ErcViolation> {
     let mut out = vec![];
-    harness::issues(c, &mut out);
+    let carried = harness::issues(c, &mut out);
     hierarchy::entries(c, &mut out);
     nets::check(c, &mut out);
     drive::check(c, &mut out);
@@ -176,12 +176,13 @@ pub(super) fn run(c: &Ctx) -> Vec<ErcViolation> {
         bus::check(&v, &mut out);
         ports::check(c, &v, &port_names, &mut out);
         floating::check(c, &v, &mut out);
-        harness::check(c, &v, &mut out);
+        harness::check(c, &v, &carried, &mut out);
         hierarchy::symbols(c, &v, &mut out);
         symbols::pins(&v, &mut out);
         symbols::modes(&v, &mut out);
         grid::check(&v, &mut out);
     }
+    ports::split_supplies(c, &mut out);
     floating::parameters(c, &mut out);
     pairs::check(c, &mut out);
     symbols::visibility(c, &mut out);
