@@ -513,7 +513,7 @@ A project imported by an older version keeps the pin's own name: import it again
     on the layers that would go; delete or move them, or keep the layers. For controlled impedance use the fab's own stackup
     and check assumed Dk values with the fab; portable ones are for a first layout. `pcb.stackup {"preset": "JLC04161H-7628"}`
     does the same as apply. Pour the inner planes with `pcb.pour.add {"layer": "GND", ...}` (its name in the stack, or 1);
-    a split added, changed or removed there refills the plane at once. Tracks do not go on a plane (`pcb.place.line` refuses);
+    a split added, changed or removed there refills the plane at once (in the app the plane waits for a repour). Tracks do not go on a plane (`pcb.place.line` refuses);
     drop pads to them with vias (`pcb.fanout {"net": "GND"}`). `examples/usb-4layer/design.json` is a complete 4-layer
     USB-C board: Sig/GND/PWR/Sig, the USB pair routed with `pcb.route.diff_pair` and tuned, ready for design.check.
     One layer at a time (Design > Layer Stack Manager): `pcb.stackup.layer {"board": 0}` lists the rows, then
