@@ -166,6 +166,45 @@ fn nothing_is_worked_out_again_while_idle() {
     }
 }
 
+/// `count` resistors one under the other, each with a wire (3000 and up) between its two pins. The first wire's id.
+fn wired_resistors(s: &mut Shell, count: u64) -> (usize, u64) {
+    let sheet = s.sheet_index().unwrap();
+    s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [0, 0], "designator": "R0"})).unwrap();
+    let items = &mut s.session.project.sheets[sheet].items;
+    let part = items.iter().find(|i| matches!(i.kind, sch::Kind::Component(_))).unwrap().clone();
+    for n in 0..count {
+        let mut item = (*part).clone();
+        item.id = Id(100_000 + n);
+        let sch::Kind::Component(c) = &mut item.kind else { unreachable!() };
+        c.designator = format!("R{}", n + 1);
+        c.placement.at = pt(0, -(n as i64 + 1) * 20 * MM);
+        let ends = [0, 1].map(|p| c.placement.apply(c.symbol.pins[p].hot()));
+        let wire = sch::Kind::Wire { points: ends.to_vec(), style: Default::default() };
+        items.push(item.into());
+        items.push(sch::Item { id: Id(3000 + n), origin: None, style: Default::default(), kind: wire }.into());
+    }
+    s.session.edits += 1;
+    (sheet, 3000)
+}
+
+/// The net of a wire is looked up once, not each time the panel is drawn (#632).
+#[test]
+fn the_net_of_a_wire_is_worked_out_once() {
+    let mut s = shell(DocKind::Schematic);
+    let (sheet, first) = wired_resistors(&mut s, 2);
+    s.session.selection = vec![Sel::Sheet { sheet, id: first }];
+    let shown = words(&mut s);
+    assert!(has(&shown, "Net Name"), "the Net section is there: {shown:?}");
+    let before = built();
+    for _ in 0..5 {
+        words(&mut s);
+    }
+    assert_eq!(built(), before, "nothing changed");
+    s.session.selection = vec![Sel::Sheet { sheet, id: first + 1 }];
+    words(&mut s);
+    assert_eq!(built(), before + 1, "another wire");
+}
+
 #[test]
 fn what_is_not_built_is_under_coming_soon() {
     let mut s = board();
