@@ -133,7 +133,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pe-check-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.engine("project.save", json!({"path": dir.join("check.ccprj")})).expect("saved");
+        s.engine_now("project.save", json!({"path": dir.join("check.ccprj")})).expect("saved");
         s.dispatch("app.new.library.schematic_library");
         s.dispatch("part.pin_editor.add");
         let now = |s: &Shell| s.pe_active().unwrap().0;

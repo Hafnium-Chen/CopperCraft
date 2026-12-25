@@ -98,13 +98,13 @@ fn imported_names_lose_their_file_ending_and_a_star_means_not_saved() {
     let dir = temp("star");
     let mut s = example("led-board");
     s.engine("sch.sheet.set", json!({"sheet": 0, "name": "Main.SchDoc"})).unwrap();
-    s.engine("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
+    s.engine_now("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
     assert_eq!(row(&mut s, "Main"), "Main");
     assert_eq!(rows(&mut s)[0], "led");
     s.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["9000mil", "9000mil"]})).unwrap();
     let now = rows(&mut s);
     assert!(now.contains(&"    Main *".to_string()), "{now:?}");
-    s.engine("project.save", json!({})).unwrap();
+    s.engine_now("project.save", json!({})).unwrap();
     assert!(rows(&mut s).contains(&"    Main".to_string()));
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -232,7 +232,7 @@ fn git_marks_new_and_changed_files_and_nothing_outside_a_repository() {
         rows(s)
     };
     let marked = |rows: &[String]| rows.iter().filter(|r| r.ends_with(" New") || r.ends_with(" Changed")).map(|r| r.trim().to_string()).collect::<Vec<_>>();
-    s.engine("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
+    s.engine_now("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
     let plain = settle(&mut s);
     // A temporary folder can itself be in a repository, where new files are marked.
     assert!(vcs::open(&dir).is_ok() || marked(&plain).is_empty(), "{plain:?}");
@@ -243,7 +243,7 @@ fn git_marks_new_and_changed_files_and_nothing_outside_a_repository() {
     let clean = settle(&mut s);
     assert!(marked(&clean).is_empty(), "{clean:?}");
     s.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["9000mil", "9000mil"]})).unwrap();
-    s.engine("project.save", json!({})).unwrap();
+    s.engine_now("project.save", json!({})).unwrap();
     let changed = settle(&mut s);
     let sheet = s.session.project.sheets[0].name.clone();
     assert!(marked(&changed).contains(&format!("{sheet} Changed")), "{changed:?}");
@@ -311,7 +311,7 @@ fn clicks_open_fold_and_ask_as_the_rows_say() {
 fn remove_variants_and_output_jobs_work_from_the_tree() {
     let dir = temp("actions");
     let mut s = example("rp2040-hierarchy");
-    s.engine("project.save_as", json!({"path": dir.join("p.ccprj")})).unwrap();
+    s.engine_now("project.save_as", json!({"path": dir.join("p.ccprj")})).unwrap();
     s.engine("project.variant.add", json!({"name": "EU"})).unwrap();
     s.engine("project.variant.set_active", json!({"variant": "EU"})).unwrap();
     std::fs::write(dir.join("fab.ccoutjob"), "{}").unwrap();

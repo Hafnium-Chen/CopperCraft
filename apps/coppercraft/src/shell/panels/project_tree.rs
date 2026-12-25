@@ -251,7 +251,7 @@ impl Shell {
             Do::Remove(DocKind::Schematic, i) => drop(self.engine("sch.sheet.remove", json!({"sheet": i}))),
             Do::Remove(DocKind::Pcb, i) => drop(self.engine("pcb.board.remove", json!({"board": i}))),
             Do::Altium => self.altium_ask(),
-            Do::SaveAll => drop(self.save_all()),
+            Do::SaveAll => self.save_all(|_, _| {}),
             Do::OutJob(job) => self.open_outjob(job),
             Do::Command(id) => self.dispatch(id),
             Do::Variant(v) => drop(self.engine("project.variant.set_active", json!({"variant": v}))),

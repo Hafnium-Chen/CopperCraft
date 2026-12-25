@@ -12,7 +12,7 @@ type Outcome = Result<Value, Error>;
 /// Commands that can take more than about 0.2 s on a large board: the window never waits for these.
 const SLOW: &[&str] = &[
     "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.bom", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
-    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "project.add_existing_to_project", "project.altium_changes", "project.reload_altium", "sch.erc", "sch.update_from_pcb", "vcs.commit", "vcs.pull", "vcs.push", "vcs.release",
+    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "project.add_existing_to_project", "project.altium_changes", "project.reload_altium", "project.save", "project.save_as", "project.save_copy", "sch.erc", "sch.update_from_pcb", "vcs.commit", "vcs.pull", "vcs.push", "vcs.release",
 ];
 
 /// The session as it was when a job took its copy.
@@ -79,7 +79,10 @@ impl Shell {
                 Ok((_, Ok(_))) if command.effect() == Effect::Edits || command.edits => Err(Error::Refused("the design changed while this ran, so its result was left out: run it again".into())),
                 Ok((session, result)) => {
                     let here = &mut shell.session;
-                    if (here.project_replacement(), &here.path) == (seen.replacement, &seen.path)
+                    let same = (here.project_replacement(), &here.path) == (seen.replacement, &seen.path);
+                    if same && ["project.save", "project.save_as"].contains(&command.id) {
+                        here.take_save(session);
+                    } else if same
                         && let (Some(now), Some(found)) = (&mut here.project.altium, session.project.altium)
                         && now.files == found.files && now.path != found.path
                     {
@@ -103,6 +106,16 @@ impl Shell {
             (shell.messages.source, shell.messages.doc) = now;
         };
         self.run_job_writing(command.title, writes, work, done);
+    }
+
+    /// [`Shell::engine_job`] for tests: its result, waited for.
+    #[cfg(test)]
+    pub(super) fn engine_now(&mut self, id: &str, params: Value) -> Option<Value> {
+        let got = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let to = got.clone();
+        self.engine_job(id, params, move |_, value| *to.borrow_mut() = value);
+        assert!(!self.job_running());
+        got.take()
     }
 
     /// [`Shell::engine_job`] with nothing more to do once it is done.

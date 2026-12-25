@@ -796,7 +796,7 @@ impl Shell {
                 return;
             }
             "app.save" | "app.save_project" | "app.save_all" | "app.save_as" | "app.save_project_as" => {
-                self.save_design(command.ends_with("_as"));
+                self.save_design(command.ends_with("_as"), |_, _| {});
                 return;
             }
             "pcb.drc.run" if self.kind() == DocKind::Pcb => return self.run_drc(board),

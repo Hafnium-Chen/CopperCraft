@@ -221,26 +221,46 @@ impl Shell {
         self.session.dirty || self.dirty_parts().next().is_some()
     }
 
-    /// Save the parts and the project before the session goes. False leaves it unsaved, or
-    /// waiting for the answer to a question about a shared footprint.
-    pub(super) fn save_all(&mut self) -> bool {
-        if self.session.path.is_none() && !self.save_design(false) {
-            return false;
+    /// The last save was refused, as Messages says: say so in the question about closing too.
+    pub(super) fn not_saved(&mut self) {
+        if self.rec.closing.is_some() {
+            self.rec.problem = self.messages.last().cloned();
         }
+    }
+
+    /// Save the parts and the project before the session goes. `then` hears false when it is left
+    /// unsaved, or waits for the answer to a question about a shared footprint.
+    pub(super) fn save_all(&mut self, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        if self.session.path.is_some() {
+            return self.save_parts_and_design(then);
+        }
+        self.save_design(false, |shell, saved| if saved { shell.save_parts_and_design(then) } else { then(shell, false) });
+    }
+
+    fn save_parts_and_design(&mut self, then: impl FnOnce(&mut Shell, bool) + 'static) {
         let parts: std::collections::BTreeSet<String> = self.dirty_parts().map(str::to_string).collect();
         if self.fp_ask_first(&parts, if self.rec.closing.is_some() { Then::Close } else { Then::All }) {
-            return false;
+            return then(self, false);
         }
         if let Err(error) = coppercraft_engine::commands::part::save_for_tab_close(&mut self.session, &parts) {
             self.messages.push(error.to_string());
-            return false;
+            self.not_saved();
+            return then(self, false);
         }
         // Save after the parts so the project manifest includes any newly written library.
-        if !self.save_design(false) {
-            self.session.dirty = true;
-            return false;
-        }
-        true
+        self.save_design(false, |shell, saved| {
+            shell.session.dirty |= !saved;
+            then(shell, saved);
+        });
+    }
+
+    /// [`Shell::save_all`] for tests: whether it saved, waited for.
+    #[cfg(test)]
+    pub(super) fn save_all_now(&mut self) -> bool {
+        let done = std::rc::Rc::new(std::cell::Cell::new(None));
+        let to = done.clone();
+        self.save_all(move |_, saved| to.set(Some(saved)));
+        done.get().expect("the save is over")
     }
 
     /// Whether `after` would lose work, so must ask first.
@@ -306,7 +326,8 @@ impl Shell {
             return;
         }
         self.rec.timer.every = super::prefs::autosave_every();
-        if let Some(Err(e)) = self.rec.timer.tick(&self.session) {
+        // A save takes the autosave away when it is done: one made meanwhile would be left behind.
+        if !self.job_writing() && let Some(Err(e)) = self.rec.timer.tick(&self.session) {
             self.messages.push(e);
         }
         if self.session.dirty {
@@ -386,17 +407,12 @@ impl Shell {
 
     /// Save, the answer to the unsaved changes question, then go on closing.
     pub(super) fn guard_save(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.rec.problem = None;
         match self.rec.closing.clone() {
-            Some(After::Tabs(docs)) => self.dt_save_before_close(&docs),
-            _ => {
-                let seen = self.messages.len();
-                if !self.save_all() {
-                    self.rec.problem = self.messages.last().filter(|_| self.messages.len() > seen).cloned();
-                    return;
-                }
-            }
+            Some(After::Tabs(docs)) => self.dt_save_before_close(&docs, move |shell| shell.finish_guard_if_ready(&ctx)),
+            _ => self.save_all(move |shell, saved| if saved { shell.finish_guard_if_ready(&ctx) }),
         }
-        self.finish_guard_if_ready(ctx);
     }
 
     /// Cancel: what was to close stays open.
@@ -561,7 +577,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cc-changed-on-disk-{}", std::process::id()));
         let file = dir.join("Work.ccprj");
         std::fs::create_dir_all(&dir).unwrap();
-        s.engine("project.save", serde_json::json!({"path": file})).unwrap();
+        s.engine_now("project.save", serde_json::json!({"path": file})).unwrap();
         let sheet = dir.join(&s.session.project.stamp.files[0]);
         let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.confirm_window(ui.ctx())).0;
         for button in ["Cancel", "Reload", "Save Over"] {
@@ -569,7 +585,7 @@ mod tests {
             std::fs::write(&sheet, &theirs).unwrap();
             s.session.dirty = true;
             s.guard(super::After::Window);
-            assert!(!s.save_all() && !s.quitting(), "the quit waits to be asked for again");
+            assert!(!s.save_all_now() && !s.quitting(), "the quit waits to be asked for again");
             assert_eq!(s.asking(), Some("Files Changed on Disk"));
             assert!(!s.rec.confirm.as_ref().unwrap().text.contains("removes"));
             frame(&mut s, vec![]);
@@ -582,15 +598,15 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&sheet).unwrap() == theirs, button != "Save Over", "{button}");
             assert_eq!(s.session.changed_on_disk().is_empty(), button != "Cancel", "{button}");
         }
-        assert!(s.save_design(false), "nothing left to ask about");
+        assert!(s.save_design_now(), "nothing left to ask about");
         // Sheets that something else added are named, as Save Over removes them.
         let mut other = coppercraft_engine::session();
         other.run("project.open", serde_json::json!({"path": file})).unwrap();
         other.run("sch.sheet.add", serde_json::json!({"name": "Theirs"})).unwrap();
         other.run("project.save", serde_json::json!({})).unwrap();
-        assert!(!s.save_design(false));
+        assert!(!s.save_design_now());
         assert!(s.rec.confirm.take().unwrap().text.contains("removes Theirs.ccsch"));
-        s.engine("project.save", serde_json::json!({"overwrite": true})).unwrap();
+        s.engine_now("project.save", serde_json::json!({"overwrite": true})).unwrap();
         assert!(!dir.join("Theirs.ccsch").exists());
         // A Reload keeps the autosave until the files have opened.
         let (autosaved, good) = (coppercraft_engine::autosave::dir_for(&file), std::fs::read_to_string(&sheet).unwrap());
@@ -616,7 +632,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cc-two-autosaves-{}", std::process::id()));
         let file = dir.join("Work.ccprj");
         std::fs::create_dir_all(&dir).unwrap();
-        s.engine("project.save", serde_json::json!({"path": file})).unwrap();
+        s.engine_now("project.save", serde_json::json!({"path": file})).unwrap();
         for left in [2, 1] {
             // Work here is lost in a crash, and the project is opened again.
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -647,7 +663,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cc-older-autosave-{}", std::process::id()));
         let file = dir.join("Work.ccprj");
         std::fs::create_dir_all(&dir).unwrap();
-        s.engine("project.save", serde_json::json!({"path": file})).unwrap();
+        s.engine_now("project.save", serde_json::json!({"path": file})).unwrap();
         s.engine("sch.sheet.add", serde_json::json!({"name": "Lost"})).unwrap();
         coppercraft_engine::autosave::write(&s.session).unwrap();
         s.session.dirty = false;
@@ -664,6 +680,135 @@ mod tests {
         let text = asked();
         assert!(text.contains("older than the saved files"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A shell on a project saved in a folder of its own, with a change not saved yet.
+    fn changed(name: &str) -> (egui::Context, Shell, std::path::PathBuf) {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-save-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine_now("project.save", serde_json::json!({"path": dir.join("Work.ccprj")})).unwrap();
+        s.session.run("sch.sheet.add", serde_json::json!({"name": "First"})).unwrap();
+        s.jobs.wait_not_at_all();
+        (ctx, s, dir)
+    }
+
+    /// Frames until the running task is over; `closing`: the window is asked to close in each.
+    fn finish(ctx: &egui::Context, s: &mut Shell, closing: bool) {
+        let start = std::time::Instant::now();
+        while s.job_running() {
+            assert!(start.elapsed().as_secs() < 60, "the save never finished");
+            let mut input = egui::RawInput::default();
+            if closing {
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            }
+            ctx.run_ui(input, |ui| {
+                s.hold_close(ui.ctx());
+                assert!(!s.rec.may_close, "the window closed while files were written");
+                s.jobs_frame(ui.ctx());
+            }).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    fn sheets_on_disk(dir: &std::path::Path) -> Vec<String> {
+        let mut disk = coppercraft_engine::session();
+        disk.run("project.open", serde_json::json!({"path": dir.join("Work.ccprj")})).unwrap();
+        disk.project.sheets.iter().map(|s| s.name.clone()).collect()
+    }
+
+    /// #652: the files hold the design as it was when Save was picked, whatever comes meanwhile,
+    /// and the design keeps what came.
+    #[test]
+    fn a_change_or_a_second_save_during_a_save_mixes_nothing() {
+        let (ctx, mut s, dir) = changed("meanwhile");
+        let first: Vec<String> = s.session.project.sheets.iter().map(|x| x.name.clone()).collect();
+        s.dispatch("app.save");
+        assert!(s.job_running(), "the window waited for the save");
+        // Neither a second Save nor an edit from a menu starts while it runs.
+        s.dispatch("app.save");
+        s.dispatch("app.new.schematic");
+        s.save_design(false, |_, _| panic!("a second save ran"));
+        assert!(s.messages.last().unwrap().contains("did not start"));
+        assert_eq!(s.session.project.sheets.len(), first.len());
+        // One that gets past that all the same is kept, unsaved.
+        s.session.run("sch.sheet.add", serde_json::json!({"name": "Later"})).unwrap();
+        finish(&ctx, &mut s, false);
+        assert_eq!(sheets_on_disk(&dir), first);
+        assert!(s.session.dirty && s.session.project.sheets.iter().any(|x| x.name == "Later"));
+        assert!(s.session.changed_on_disk().is_empty(), "the files are this window's own");
+        s.dispatch("app.save");
+        finish(&ctx, &mut s, false);
+        assert_eq!(s.asking(), None);
+        assert!(!s.session.dirty);
+        assert_eq!(sheets_on_disk(&dir).last().unwrap(), "Later");
+        s.session.undo();
+        assert_eq!(s.session.project.sheets.len(), first.len(), "undo goes on as before");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The first save of a project changed meanwhile: it still knows its file.
+    #[test]
+    fn a_first_save_with_a_change_meanwhile_keeps_the_place() {
+        let (ctx, mut s, dir) = changed("first");
+        s.session.path = None;
+        s.session.see_disk();
+        let file = dir.join("new").join("New.ccprj");
+        s.engine_start("project.save", serde_json::json!({"path": file}));
+        s.session.run("sch.sheet.add", serde_json::json!({"name": "Later"})).unwrap();
+        finish(&ctx, &mut s, false);
+        assert_eq!(s.session.path.as_deref(), Some(file.as_path()));
+        assert!(s.session.dirty && s.session.changed_on_disk().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #652: closing the window during a save waits for its files, then closes with no question.
+    #[test]
+    fn closing_the_window_waits_for_the_save() {
+        let (ctx, mut s, dir) = changed("closing");
+        let first: Vec<String> = s.session.project.sheets.iter().map(|x| x.name.clone()).collect();
+        s.dispatch("app.save");
+        assert!(s.job_writing());
+        finish(&ctx, &mut s, true);
+        assert!(s.quitting() && !s.session.dirty);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| s.finish_guard_if_ready(ctx));
+        assert!(s.rec.may_close, "it closes once the files are written");
+        assert_eq!(sheets_on_disk(&dir), first);
+        // The answer Save to the question goes the same way.
+        let (ctx, mut s, dir2) = changed("answer");
+        s.guard(super::After::Window);
+        s.guard_save(&ctx);
+        assert!(s.job_writing() && !s.rec.may_close);
+        finish(&ctx, &mut s, false);
+        assert!(s.rec.may_close && !s.session.dirty);
+        let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(dir2));
+    }
+
+    /// #652: a save that fails says so, leaves the design changed and the window open.
+    #[test]
+    fn a_failed_save_says_so_and_keeps_the_changes() {
+        let (ctx, mut s, dir) = changed("fails");
+        // A folder where the new sheet is written before it gets its name: that cannot work.
+        let blocks = ["SchDoc", "ccsch"].map(|end| dir.join(format!(".First.{end}.tmp{}", std::process::id())));
+        blocks.iter().for_each(|b| std::fs::create_dir(b).unwrap());
+        s.guard(super::After::Window);
+        s.guard_save(&ctx);
+        assert!(s.job_running());
+        finish(&ctx, &mut s, false);
+        assert!(s.session.dirty && !s.rec.may_close);
+        assert_eq!(s.notice, "Save failed: see Messages");
+        assert_eq!(s.rec.problem, s.messages.last().cloned(), "the question says why");
+        assert!(s.rec.problem.is_some() && s.rec.closing.is_some());
+        assert!(s.session.project.sheets.iter().any(|x| x.name == "First"));
+        // With the way free it saves.
+        blocks.iter().for_each(|b| std::fs::remove_dir(b).unwrap());
+        s.guard_save(&ctx);
+        finish(&ctx, &mut s, false);
+        assert!(s.rec.may_close && !s.session.dirty);
+        assert_eq!(sheets_on_disk(&dir).last().unwrap(), "First");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -711,7 +856,7 @@ mod tests {
             let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
             assert!(matches!(shell.rec.closing, Some(super::After::Example(0))));
         }
-        assert!(shell.save_all());
+        assert!(shell.save_all_now());
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
         assert_eq!(shell.session.project.name, "LED Board");
         let saved = coppercraft_parts::cclib::load(&library).unwrap();
@@ -742,7 +887,7 @@ mod tests {
             assert!(shell.needs_save(&after), "part edits are unsaved");
         }
 
-        assert!(shell.save_all());
+        assert!(shell.save_all_now());
         assert!(!shell.needs_save(&super::After::Window));
         let saved = coppercraft_parts::cclib::load(&library).unwrap();
         assert_eq!(saved.iter().find(|part| part.id == "LOCAL-R").unwrap().symbol.pins[0].name, "IN");
@@ -761,12 +906,12 @@ mod tests {
         shell.session.dirty = false;
         assert!(shell.needs_save(&super::After::Window));
 
-        assert!(!shell.save_all(), "a part with no pins cannot be saved");
+        assert!(!shell.save_all_now(), "a part with no pins cannot be saved");
         assert!(shell.messages.last().unwrap().contains("part.pin.add"), "{:?}", shell.messages.last());
         assert!(shell.needs_save(&super::After::Window));
 
         shell.session.run("part.pin.add", json!({"part": "NEW-1", "at": [0, 0], "name": "A"})).unwrap();
-        assert!(shell.save_all());
+        assert!(shell.save_all_now());
         assert!(!shell.needs_save(&super::After::Window));
         let library = shell.session.project_lib_path().unwrap();
         assert!(coppercraft_parts::cclib::load(&library).unwrap().iter().any(|part| part.id == "NEW-1"));
@@ -799,7 +944,7 @@ mod tests {
         assert!(matches!(shell.rec.closing, Some(super::After::Create)));
         assert!(!dir.join("Fresh").exists());
         assert_eq!(shell.session.path, previous);
-        assert!(shell.save_all());
+        assert!(shell.save_all_now());
         let _ = _ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
         assert_eq!(shell.session.path, Some(dir.join("Fresh").join("Fresh.ccprj")));
         let _ = std::fs::remove_dir_all(dir);

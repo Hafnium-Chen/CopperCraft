@@ -568,13 +568,13 @@ pub(super) mod tests {
         let dir = std::env::temp_dir().join(format!("cc-refused-save-{}", std::process::id()));
         let file = dir.join("x.ccprj");
         // No file yet and no path given.
-        assert!(shell.engine("project.save", serde_json::json!({})).is_none());
+        assert!(shell.engine_now("project.save", serde_json::json!({})).is_none());
         assert_eq!(shell.notice, "Save failed: see Messages");
         assert!(shell.messages.items.iter().any(|m| m.dest() == Dest::Messages && m.sev == Sev::Error && m.source == "Save"));
-        assert!(shell.engine("project.save", serde_json::json!({"path": file})).is_some());
+        assert!(shell.engine_now("project.save", serde_json::json!({"path": file})).is_some());
         assert_eq!(shell.notice, "");
         shell.transfer_failed("Gerber Files", "no outline");
-        assert!(shell.engine("project.save", serde_json::json!({})).is_some());
+        assert!(shell.engine_now("project.save", serde_json::json!({})).is_some());
         assert_eq!(shell.notice, "Gerber Files failed: see Messages");
         let _ = std::fs::remove_dir_all(dir);
     }

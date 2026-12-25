@@ -196,7 +196,7 @@ impl Shell {
         }
         match q.then {
             Then::Save => {}
-            Then::All => drop(self.save_all()),
+            Then::All => self.save_all(|_, _| {}),
             Then::Close => self.guard_save(ctx),
         }
     }

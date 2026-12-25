@@ -771,7 +771,7 @@ mod tests {
         let (note, project) = (dir.join("open.txt"), dir.join("Last.ccprj"));
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
-        shell.engine("project.save", serde_json::json!({"path": project})).unwrap();
+        shell.engine_now("project.save", serde_json::json!({"path": project})).unwrap();
 
         write_open(&note, Some(&project));
         assert_eq!(take_open(&note).as_deref(), Some(project.as_path()));

@@ -700,6 +700,22 @@ impl Session {
         }
     }
 
+    /// `saved`, a copy of this session, wrote the project's files while a change was made here: this
+    /// one keeps its change, and knows the files as they are now.
+    pub fn take_save(&mut self, saved: Session) {
+        for pin in saved.project.libraries.iter().filter(|l| l.name == "project" && l.url.is_empty()) {
+            self.project.libraries.retain(|l| l.name != pin.name || !l.url.is_empty());
+            self.project.libraries.push(pin.clone());
+        }
+        self.project.name.clone_from(&saved.project.name);
+        (self.path, self.on_disk, self.document_baseline, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.waiting);
+        (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
+        self.load_project_parts();
+        self.move_history();
+        self.dirty = true;
+        self.refresh_stamp();
+    }
+
     /// Start a new history, as after opening a file.
     pub fn reset_history(&mut self) {
         self.undo.clear();
