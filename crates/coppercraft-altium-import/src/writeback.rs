@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 mod classes;
 mod connect;
 mod copper;
+mod ends;
 mod fonts;
 mod nets;
 mod new;
