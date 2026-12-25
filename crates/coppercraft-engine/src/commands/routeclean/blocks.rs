@@ -3,7 +3,7 @@
 //! in the same block. One pass finds the blocks, and taking a vertex out only breaks up its own.
 //! After that a look round the vertex often tells before the block has to be worked out again.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 /// No block (a link that is gone), no link, or a vertex not come to yet.
 const NONE: usize = usize::MAX;
@@ -55,6 +55,18 @@ impl Blocks {
         self.at[v].iter().filter(|&&l| self.of[l] != NONE).map(move |&l| self.other(l, v))
     }
 
+    /// The vertices in a block with `v`: with two links or more between them, those on a way that
+    /// leaves `v` and comes back to it without passing anything twice.
+    pub(super) fn around(&mut self, v: usize) -> Vec<bool> {
+        for k in self.at[v].iter().map(|&l| self.of[l]).collect::<BTreeSet<_>>() {
+            if k != NONE && self.blocks[k].stale {
+                self.break_up(k);
+            }
+        }
+        let with: BTreeSet<usize> = self.at[v].iter().map(|&l| self.of[l]).filter(|k| *k != NONE).collect();
+        self.at.iter().map(|links| links.iter().any(|&l| with.contains(&self.of[l]))).collect()
+    }
+
     fn other(&self, l: usize, v: usize) -> usize {
         let [a, b] = self.links[l];
         if a == v { b } else { a }
@@ -90,18 +102,18 @@ impl Blocks {
         let mut met = None;
         let mut steps = 0;
         'search: while steps < budget {
-            for g in 0..next.len() {
-                let Some((at, i)) = next[g].pop_front() else { continue };
+            for (g, queue) in next.iter_mut().enumerate() {
+                let Some((at, i)) = queue.pop_front() else { continue };
                 steps += 1;
                 if let Some(&l) = self.at[at].get(i) {
-                    next[g].push_front((at, i + 1));
+                    queue.push_front((at, i + 1));
                     let to = self.other(l, at);
                     if self.of[l] != k || to == v {
                         continue;
                     }
                     let Some(&h) = from.get(&to) else {
                         from.insert(to, g);
-                        next[g].push_back((to, 0));
+                        queue.push_back((to, 0));
                         continue;
                     };
                     let (a, b) = (super::find(&mut group, g), super::find(&mut group, h));
@@ -110,7 +122,7 @@ impl Blocks {
                         going[b] += going[a];
                         apart -= 1;
                     }
-                } else if next[g].is_empty() {
+                } else if queue.is_empty() {
                     let a = super::find(&mut group, g);
                     going[a] -= 1;
                     if going[a] == 0 {

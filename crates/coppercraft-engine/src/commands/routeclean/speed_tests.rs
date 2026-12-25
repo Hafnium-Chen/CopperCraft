@@ -1,12 +1,13 @@
 //! Loop removal answers as it did before it was made fast (`reference`), and its work grows with
 //! the net rather than with its square or cube.
 
-use super::{Pads, auto, loops, reference, tests::WORK};
+use super::{Pads, auto, loops, opens, reference, tests::WORK};
 use coppercraft_drc::world::World;
 use coppercraft_model::geom::{Arc, BoardPlacement, Coord, Point, Polygon, pt};
 use coppercraft_model::pcb::{self, Kind, Layer};
 use coppercraft_model::{Id, Shared};
 use serde_json::json;
+use std::collections::HashSet;
 
 const NET: pcb::NetId = pcb::NetId(0);
 
@@ -93,7 +94,7 @@ fn random(b: &pcb::Board, seed: u64) -> (pcb::Board, Vec<Id>) {
     for &id in &ids[..count as usize] {
         let mut kind = r.kind(size);
         // Without areas on most boards, or few vias would be free to go.
-        while seed % 3 != 0 && matches!(kind, Kind::Fill { .. } | Kind::Region { .. } | Kind::Pour(_)) {
+        while !seed.is_multiple_of(3) && matches!(kind, Kind::Fill { .. } | Kind::Region { .. } | Kind::Pour(_)) {
             kind = r.kind(size);
         }
         let net = if r.one_in(12) { pcb::NetId(1) } else { NET };
@@ -126,10 +127,12 @@ fn random(b: &pcb::Board, seed: u64) -> (pcb::Board, Vec<Id>) {
 #[test]
 fn random_nets_lose_the_same_tracks_and_vias_as_before() {
     let boards = [board(false), board(true)];
-    let (mut replaced, mut cut, mut vias, mut looped, mut several) = (0, 0, 0, 0, 0);
+    let (mut replaced, mut cut, mut vias, mut looped, mut several, mut opened) = (0, 0, 0, 0, 0, 0);
     for seed in 1..=6000 {
         let (b, new) = random(&boards[usize::from(seed % 5 == 0)], seed);
-        let (now, was) = (auto::plan(&b, &new), reference::plan(&b, &new));
+        let plan = auto::plan(&b, &new);
+        opened += usize::from(plan.as_ref().is_some_and(|p| p.opens));
+        let (now, was) = (plan.map(|p| p.gone), reference::plan(&b, &new));
         assert_eq!(now, was, "seed {seed}: the new route {new:?} replaces something else");
         if let Some((gone, cuts)) = now {
             replaced += 1;
@@ -137,13 +140,75 @@ fn random_nets_lose_the_same_tracks_and_vias_as_before() {
             vias += usize::from(b.items.iter().any(|i| gone.contains(&i.id) && matches!(i.kind, Kind::Via(_))));
         }
         let world = World::new(&b);
-        let now = loops(&b, &world, &Pads::of(&b), NET);
+        let now = loops(&b, &world, &Pads::of(&world), NET);
+        opened += usize::from(opens(&world, NET, &now.iter().map(|id| Id(*id)).collect()));
         assert_eq!(now, reference::loops(&b, &world, NET), "seed {seed}: Remove Loops takes out something else");
         looped += usize::from(!now.is_empty());
         several += usize::from(now.len() > 3);
     }
-    println!("{replaced} routes replaced something, {cut} cut a track short, {vias} took vias along; {looped} nets had loops, {several} lost more than 3 tracks");
+    println!("{replaced} routes replaced something, {cut} cut a track short, {vias} took vias along; {looped} nets had loops, {several} lost more than 3 tracks; {opened} answers would open a net");
     assert!(replaced > 500 && cut > 100 && vias > 20 && looped > 1000 && several > 300, "{replaced} {cut} {vias} {looped} {several}: the nets test too little");
+}
+
+/// Parts and pads at any angle, of any shape: their copper is not their upright box.
+#[test]
+fn nets_with_turned_pads_stay_connected() {
+    let plain = board(false);
+    let mut s = crate::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    // A small pad on each via, so that one that is cut off counts as one more piece.
+    let probed = |b: &pcb::Board, vias: &HashSet<Id>| {
+        let mut b = b.clone();
+        let at: Vec<_> = b.items.iter().filter(|i| i.net == Some(NET) && vias.contains(&i.id)).filter_map(|i| if let Kind::Via(v) = &i.kind { Some((v.at, v.from)) } else { None }).collect();
+        b.items.extend(at.into_iter().zip(1 << 40..).map(|((at, layer), id)| item(id, NET, Kind::Pad(pcb::Pad { size: pt(100_000, 100_000), layer, ..Dice(1).pad(at) })).into()));
+        World::new(&b).pad_pieces(NET, &HashSet::new())
+    };
+    let vias = |b: &pcb::Board| b.items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).map(|i| i.id).collect::<HashSet<_>>();
+    let islands = |b: &pcb::Board| World::new(b).pad_pieces(NET, &HashSet::new());
+    let (mut lost, mut replaced, mut kept, mut unchecked, mut before) = (0, 0, 0, 0, 0);
+    for seed in 1..=3000 {
+        let (mut b, new) = random(&plain, seed);
+        let mut r = Dice(seed);
+        for i in &mut b.items {
+            let mut item = pcb::Item::clone(i);
+            if let Kind::Pad(p) = &mut item.kind {
+                p.angle = [30.0, 45.0, 337.5][r.below(3) as usize];
+                p.size.x += 600_000;
+                p.shape = [pcb::PadShape::Rect, pcb::PadShape::Round][r.below(2) as usize];
+            }
+            *i = item.into();
+        }
+        for c in &mut b.components {
+            let mut part = pcb::Component::clone(c);
+            part.placement.rotation = 45.0;
+            *c = part.into();
+        }
+        let world = World::new(&b);
+        let was = islands(&b);
+        let off = |ids: Vec<u64>| ids.into_iter().map(Id).collect::<HashSet<_>>();
+        unchecked += usize::from(opens(&world, NET, &off(loops(&b, &world, &Pads::of(&world), NET))));
+        reference::OLD_LINKS.set(true);
+        before += usize::from(opens(&world, NET, &off(reference::loops(&b, &world, NET))));
+
+        s.project.boards[0] = b.clone().into();
+        let done = s.run("pcb.route.remove_loops", json!({"board": 0})).unwrap();
+        lost += usize::from(done["removed"] != json!([]));
+        kept += usize::from(done["kept_nets"] != json!([]));
+        assert!(islands(&s.project.boards[0]) <= was, "seed {seed}: Remove Loops opened the net");
+        let stay = vias(&s.project.boards[0]);
+        assert!(probed(&s.project.boards[0], &stay) <= probed(&b, &stay), "seed {seed}: Remove Loops cut a via off");
+
+        s.project.boards[0] = b.clone().into();
+        let (gone, held) = auto::replaced(&mut s, 0, &new).unwrap();
+        replaced += usize::from(!gone.is_empty());
+        kept += usize::from(held);
+        assert!(islands(&s.project.boards[0]) <= was, "seed {seed}: the new route opened the net");
+        let stay = vias(&s.project.boards[0]);
+        assert!(probed(&s.project.boards[0], &stay) <= probed(&b, &stay), "seed {seed}: the new route cut a via off");
+    }
+    println!("{lost} nets had loops, {replaced} routes replaced something, {kept} kept by the check; Remove Loops would open {unchecked} without it, and {before} with the pads' upright boxes");
+    assert!(lost > 500 && replaced > 200 && before > 0, "{lost} {replaced} {before}: the nets test too little");
+    assert!(unchecked * 4 < before, "{unchecked} of {before} nets still open without the check");
 }
 
 /// Rows of a net's tracks with a fanout to a via at each corner, `n` in all, and a new way round one
@@ -169,6 +234,12 @@ fn fanouts(n: i64, mesh: bool) -> (pcb::Board, Vec<Id>) {
             add(track(at - pt(0, 2_000_000), at));
         }
     }
+    // Pads at both ends of every row, so that the rows are routes between pads.
+    for row in 0..(n / 2 + 39) / 40 {
+        for at in [pt(0, row), pt(39.min(n / 2 - 1 - row * 40), row)] {
+            add(Kind::Pad(pcb::Pad { size: pt(300_000, 300_000), layer: Layer::Copper(0), ..Dice(1).pad(at * 2_000_000) }));
+        }
+    }
     let (a, z) = (pt(8_000_000, 4_000_000), pt(10_000_000, 4_000_000));
     let round = [a, a - pt(0, 600_000), z - pt(0, 600_000), z];
     let new = round.windows(2).map(|w| add(track(w[0], w[1]))).collect();
@@ -181,10 +252,11 @@ fn the_work_grows_with_the_net() {
         let work = |n: i64| {
             let (b, new) = fanouts(n, mesh);
             WORK.set(0);
-            let plan = auto::plan(&b, &new);
+            let plan = auto::plan(&b, &new).map(|p| p.gone);
             if n == 500 {
                 assert_eq!(plan, reference::plan(&b, &new));
             }
+            assert!(plan.is_some(), "{n} tracks, mesh {mesh}: nothing was replaced");
             WORK.get()
         };
         let (small, big) = (work(500), work(4000));

@@ -30,6 +30,8 @@ pub struct World {
     /// Every drilled hole and slot, plated or not.
     pub holes: Vec<Drill>,
     nets: Nets,
+    /// The pads, by [`Copper::info`], whose hole is not plated: their sides are not joined.
+    unplated: HashSet<usize>,
     /// The rules DRC uses ([`effective_rules`]).
     pub rules: Vec<Rule>,
     /// Board outline and cutouts as segments.
@@ -109,13 +111,53 @@ impl World {
         let holes = cx.drills();
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
         let keepouts = keepouts(board, &cx.copper.0);
-        World { objs, holes, infos: cx.infos, edges: crate::material::Material::of(board).edges(), keepouts, ..World::rules_only(board) }
+        World { objs, holes, infos: cx.infos, unplated: cx.unplated, edges: crate::material::Material::of(board).edges(), keepouts, ..World::rules_only(board) }
     }
 
     /// The board's layers, nets and rules with none of its copper, keepouts or edges: all it takes
     /// to ask what the rules say of a net, and quick enough for each move of a drag.
     pub fn rules_only(board: &Board) -> World {
-        World { layers: shapes::Copper::of(board).0, objs: vec![], infos: vec![], holes: vec![], nets: Nets::of(board), rules: effective_rules(board), edges: Default::default(), keepouts: vec![], rule_layers: rule_layers(board), stack: board.stack.clone(), impedance: board.impedance.clone() }
+        World { layers: shapes::Copper::of(board).0, objs: vec![], infos: vec![], holes: vec![], nets: Nets::of(board), unplated: HashSet::new(), rules: effective_rules(board), edges: Default::default(), keepouts: vec![], rule_layers: rule_layers(board), stack: board.stack.clone(), impedance: board.impedance.clone() }
+    }
+
+    /// How many separate pieces of copper the pads of `net` are on once the free items `without` are
+    /// gone. DRC reports one unrouted connection less than that.
+    pub fn pad_pieces(&self, net: NetId, without: &HashSet<Id>) -> usize {
+        self.pieces(net, without).0
+    }
+
+    /// Whether pads of `net` that are joined would no longer be once the free items `without` are gone,
+    /// or a via, track or area that stays would no longer be joined to a pad. DRC does not tell of those.
+    pub fn cuts_off(&self, net: NetId, without: &HashSet<Id>) -> bool {
+        let ((was, held), (now, still)) = (self.pieces(net, &HashSet::new()), self.pieces(net, without));
+        let gone = |i: usize| matches!(&self.objs[i].key, ItemRef::Item(id) if without.contains(id));
+        now > was || held.iter().any(|i| !still.contains(i) && !gone(*i))
+    }
+
+    /// How many pieces of copper the pads of `net` are on without `without`, and the copper of those
+    /// pieces by its place in `objs`.
+    fn pieces(&self, net: NetId, without: &HashSet<Id>) -> (usize, HashSet<usize>) {
+        let (at, objs): (Vec<usize>, Vec<&Copper>) = self.objs.iter().enumerate().filter(|(_, o)| o.net == Some(net) && !matches!(&o.key, ItemRef::Item(id) if without.contains(id))).unzip();
+        let mut uf = Uf::new(objs.len());
+        let pads = objs.iter().enumerate().filter(|(_, o)| o.is_pad).map(|(i, o)| (o.info, i)).collect();
+        // The copies of one via or plated pad on several layers are one.
+        let mut first = HashMap::new();
+        for (i, o) in objs.iter().enumerate().filter(|(_, o)| self.infos[o.info].kind != ObjectKind::Polygon && !self.unplated.contains(&o.info)) {
+            uf.union(i, *first.entry(o.info).or_insert(i));
+        }
+        let mut order: Vec<usize> = (0..objs.len()).collect();
+        order.sort_by_key(|&i| (objs[i].layer, objs[i].shape.bbox.min.x));
+        for (k, &i) in order.iter().enumerate() {
+            let a = objs[i];
+            for &j in order[k + 1..].iter().take_while(|&&j| objs[j].layer == a.layer && objs[j].shape.bbox.min.x <= a.shape.bbox.max.x + 1) {
+                if a.shape.bbox.inflate(1).intersects(&objs[j].shape.bbox) && uf.find(i) != uf.find(j) && distance_within(&a.shape, &objs[j].shape, TOUCH + 1.0).is_some_and(|d| d.0 <= TOUCH) {
+                    uf.union(i, j);
+                }
+            }
+        }
+        let roots: HashSet<usize> = pad_islands(pads, &self.unplated, &mut uf).into_iter().map(|p| p.0).collect();
+        let held = (0..objs.len()).filter(|&i| roots.contains(&uf.find(i))).map(|i| at[i]).collect();
+        (roots.len(), held)
     }
 
     /// Position of a copper layer in the stack (top is 0).
