@@ -389,15 +389,21 @@ fn real_sheets_keep_every_end_on_its_step() {
             off += b.iter().filter(|p| !a.contains(p)).count();
             off_lines += lb.difference(&la).count();
             all += b.len();
-            let moved = SchDoc::read(&to.join(&path)).unwrap();
-            let (x, y) = (rejoined(&old, &new, false, false), rejoined(&old, &moved, true, false));
-            let with_hidden = (rejoined(&old, &new, false, true).len(), rejoined(&old, &moved, true, true).len());
+            // Harness objects are not moved here, as an export over the originals does not write
+            // them, so what else is on the sheet is compared without them.
+            let [bare, moved] = [f.parent().unwrap().join(&path), to.join(&path)].map(|p| {
+                let mut d = SchDoc::read(&p).unwrap();
+                d.additional = None;
+                d
+            });
+            let (x, y) = (rejoined(&old, &new, false, false), rejoined(&bare, &moved, true, false));
+            let with_hidden = (rejoined(&old, &new, false, true).len(), rejoined(&bare, &moved, true, true).len());
             let touching = joints(&old, false).0.iter().filter(|j| !j.0.is_empty() || j.1 > 1).count();
             println!("joints: project {n}, sheet {k}: {touching} touch something; other than in the original: {} new, {} moved; with the pins no part shows {with_hidden:?}", x.len(), y.len());
             (lost.0, lost.1) = (lost.0 + x.len(), lost.1 + y.len());
             x.iter().take(4).chain(y.iter().take(4)).for_each(|l| println!("joint:   {l}"));
-            on += count(&old).1;
-            on_moved += count(&SchDoc::read(&to.join(&path)).unwrap()).1;
+            on += count(&bare).1;
+            on_moved += count(&moved).1;
         }
         std::fs::remove_dir_all(to).unwrap();
         println!("ends: {all}, on a corner in the original {on}, moved {on_moved}; new and off their step: {off} ends, {off_lines} corners");
