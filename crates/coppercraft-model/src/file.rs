@@ -47,7 +47,10 @@ pub const SHEET_EXT: &str = "ccsch";
 pub const BOARD_EXT: &str = "ccpcb";
 pub const PROJECT_FORMAT: &str = "ccprj 1";
 pub const SHEET_FORMAT: &str = "ccsch 1";
-pub const BOARD_FORMAT: &str = "ccpcb 1";
+/// The newest board format. A board is written in it only when it has lines that 0.1.3 cannot read
+/// (pad and polygon classes), and in [`BOARD_FORMAT_1`] otherwise; both are read.
+pub const BOARD_FORMAT: &str = "ccpcb 2";
+const BOARD_FORMAT_1: &str = "ccpcb 1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -285,7 +288,8 @@ fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&BoardHeader { format: BOARD_FORMAT.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone() })?;
+    let format = if board.pad_classes.is_empty() && board.polygon_classes.is_empty() { BOARD_FORMAT_1 } else { BOARD_FORMAT };
+    doc.header(&BoardHeader { format: format.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone() })?;
     for l in &board.stack.layers {
         doc.line("stack", l)?;
     }
@@ -563,7 +567,7 @@ fn format_of(first: &str, path: &str) -> Result<String, Error> {
 }
 
 fn check_format(found: &str, want: &str, path: &str) -> Result<(), Error> {
-    if found == want {
+    if found == want || want == BOARD_FORMAT && found == BOARD_FORMAT_1 {
         return Ok(());
     }
     let (want_kind, want_ver) = want.split_once(' ').expect("format tags are `kind N`");

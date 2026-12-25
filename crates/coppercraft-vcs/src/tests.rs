@@ -441,6 +441,24 @@ mod merging {
         want.iter().map(|(i, n)| (*i, n.to_string())).collect()
     }
 
+    /// The first pad or polygon class raises the format of the file, which is not a change of the
+    /// board's own: it meets a new name on the other side, whichever side that is.
+    #[test]
+    fn a_first_pad_class_merges_with_a_renamed_board() {
+        use coppercraft_model::pcb::PadClass;
+        let base = board(&[], &[]);
+        let mut classed = base.clone();
+        classed.pad_classes.push(PadClass { name: "Hot".into(), pads: vec!["U1-3".into()] });
+        let renamed = Board { name: "New".into(), ..base.clone() };
+        for (ours, theirs) in [(&classed, &renamed), (&renamed, &classed)] {
+            let m = clean(&base, ours, theirs);
+            assert_eq!((m.name.as_str(), m.pad_classes.len()), ("New", 1));
+        }
+        // The last class removed on one side: the format goes back with it when the file is written.
+        let m = clean(&classed, &base, &Board { name: "New".into(), ..classed.clone() });
+        assert!(m.name == "New" && text(&m).starts_with("{\"format\":\"ccpcb 1\""));
+    }
+
     #[test]
     fn a_net_added_on_each_side_keeps_its_own_copper() {
         let base = board(&["GND", "VCC"], &[(10, "GND"), (11, "VCC")]);

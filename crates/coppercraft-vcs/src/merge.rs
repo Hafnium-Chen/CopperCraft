@@ -114,6 +114,22 @@ fn split_next_id(line: &str) -> (Option<u64>, Option<serde_json::Value>) {
     (n, Some(v))
 }
 
+/// The sides with the newest format any of them has. A file says it is of a newer one for what is in
+/// it, so that is no change of the header; writing the merged file gives it the one it needs.
+fn one_format(mut sides: [Vec<(Key, String)>; 3]) -> [Vec<(Key, String)>; 3] {
+    let tag = |line: &str| {
+        let (kind, n) = line.strip_prefix("{\"format\":\"")?.split_once('"')?.0.split_once(' ')?;
+        Some((n.parse::<u32>().ok()?, format!("{{\"format\":\"{kind} {n}\"")))
+    };
+    let newest = sides.iter().filter_map(|s| tag(&s.first()?.1)).max();
+    for (_, line) in sides.iter_mut().filter_map(|s| s.first_mut()) {
+        if let (Some((_, new)), Some((_, old))) = (&newest, tag(line)) {
+            line.replace_range(..old.len(), new);
+        }
+    }
+    sides
+}
+
 /// Headers merge like lines, except a project's `next_id` takes the larger of the two.
 fn merge_header(o: Option<&String>, a: &str, b: &str) -> Option<String> {
     let (na, va) = split_next_id(a);
@@ -326,7 +342,7 @@ pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
 
 /// Merge line by line; `after_header` goes in as it is after the first line.
 fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after_header: &str) -> Merged {
-    let (o, mut a, mut b) = (keyed(base), keyed(ours), keyed(theirs));
+    let [o, mut a, mut b] = one_format([base, ours, theirs].map(keyed));
     unlink_new_parts(&o, &mut a);
     unlink_new_parts(&o, &mut b);
     name_new_variant_parts(&o, &mut a, &mut b);

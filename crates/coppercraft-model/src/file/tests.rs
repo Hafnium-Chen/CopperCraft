@@ -674,7 +674,7 @@ fn component_classes_follow_renamed_and_deleted_parts() {
 fn pad_and_polygon_classes_are_one_stable_line_each() {
     let mut board = pcb::Board::default();
     let text = board_text(&board).unwrap();
-    assert!(!text.contains("pad_class") && !text.contains("polygon_class"));
+    assert!(!text.contains("pad_class") && !text.contains("polygon_class") && text.starts_with(r#"{"format":"ccpcb 1","#));
     board.pad_classes = vec![pcb::PadClass { name: "Hot".into(), pads: vec!["U1-3".into()] }];
     board.polygon_classes = vec![pcb::PolygonClass { name: "ToEdge".into(), polygons: vec!["edge_1".into()] }];
     let text = board_text(&board).unwrap();
@@ -684,6 +684,17 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     let back = parse_board(&text, "board.ccpcb").unwrap();
     assert_eq!((&back.pad_classes, &back.polygon_classes), (&board.pad_classes, &board.polygon_classes));
     assert_eq!(board_text(&back).unwrap(), text);
+
+    // 0.1.3 cannot read those lines, and the format tells it to say so. Either kind alone does.
+    let other = pcb::Board { polygon_classes: std::mem::take(&mut board.polygon_classes), ..Default::default() };
+    for b in [&back, &board, &other] {
+        assert!(board_text(b).unwrap().starts_with(r#"{"format":"ccpcb 2","#));
+    }
+    // A file written before the number changed still opens; one from a later version is refused.
+    let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
+    assert_eq!(board_text(&old).unwrap(), text);
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 3", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 3`") && e.contains("`ccpcb 2`"), "{e}");
 }
 
 /// The pads of a class follow their parts, also when one designator starts another (`U1`, `U1-3`).
