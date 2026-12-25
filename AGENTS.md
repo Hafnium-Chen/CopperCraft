@@ -51,7 +51,7 @@ A failed command changes nothing (the session restores its snapshot). Never leav
 
 ### 4. Check, don't trust
 Agents cannot see the board the way a person does, so give them checks:
-- `pcb.drc`, ERC and (soon) `design.check` return violations as JSON with locations and object references.
+- `pcb.drc`, `sch.erc` and `design.check` return violations as JSON with locations and object references.
 - `screenshot` renders any sheet or board to PNG for vision-capable models.
 - Netlists and diffs are available as data.
 When you add a feature, add the check that proves it worked.

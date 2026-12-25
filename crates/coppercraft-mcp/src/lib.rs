@@ -38,10 +38,10 @@ pub fn guide(topic: &str) -> Option<&'static str> {
 const INSTRUCTIONS: &str = "CopperCraft is a PCB design tool (schematic, board, fab output) that agents drive through commands. \
 Start with `skill_reference {\"topic\": \"workflow\"}`: the order of steps and a complete worked board. \
 Before drawing a schematic, board, symbol, footprint or library part read the short guide of that name. Lengths are nanometres or \
-strings with units (\"0.25mm\", \"10mil\"), points are [x, y] with Y up, pins are \"R1.2\". Every engine command is a tool \
-(`pcb.route` is `pcb_route`); `find_commands {query}` finds commands and their example params and `call_command {id, params}` runs \
-one. `run_script {steps}` runs many in order. Check your work: `pcb_drc` returns violations as JSON, `screenshot {doc: \"board:0\"}` \
-or `{doc: \"sheet:0\"}` returns a picture. Save with `project_save`.";
+strings with units (\"0.25mm\", \"10mil\"), points are [x, y] with Y up, pins are \"R1.2\". `find_commands {query}` finds \
+commands and their example params and `call_command {id, params}` runs one; unless the server runs with `--core`, each command is \
+also its own tool (`pcb.route` is `pcb_route`). `run_script {steps}` runs many in order. Check your work: the command `pcb.drc` \
+returns violations as JSON, `screenshot {doc: \"board:0\"}` or `{doc: \"sheet:0\"}` returns a picture. Save with the command `project.save`.";
 
 /// The tools the server lists in `--core` mode (every command stays reachable through them).
 pub const CORE_TOOLS: &[&str] = &["find_commands", "call_command", "run_script", "screenshot", "skill_reference"];
@@ -250,7 +250,7 @@ fn skill(a: &Value) -> Value {
     match a["topic"].as_str() {
         None | Some("") => {
             let list: Vec<String> = SKILLS.iter().map(|(t, body)| format!("- {t}: {}", body.lines().next().unwrap_or("").trim_start_matches("# "))).collect();
-            text_result(format!("Topics (skill_reference {{\"topic\": name}}):\n{}\n\n{}", list.join("\n"), SKILLS[0].1), false)
+            text_result(format!("Topics (skill_reference {{\"topic\": name}}):\n{}", list.join("\n")), false)
         }
         Some(t) => match guide(t.trim_end_matches(".md")) {
             Some(body) => text_result(body, false),
