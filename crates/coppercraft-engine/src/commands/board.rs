@@ -427,7 +427,7 @@ mod tests {
     use crate::Session;
     use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::pcb;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn board() -> Session {
         let mut s = crate::session();

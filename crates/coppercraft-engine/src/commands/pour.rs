@@ -363,7 +363,7 @@ pub(crate) fn stale_violations(s: &Session, board: usize, stale: &[u64]) -> Vec<
 mod tests {
     use coppercraft_model::{Id, pcb};
     use crate::Session;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     thread_local! {
         /// How often a report on this thread looked for blocked pours.
