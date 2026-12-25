@@ -115,7 +115,7 @@ fn in_a_gap<'c>(board: &Board, a: &Area, by: &[&Area], copper: impl Fn() -> &'c 
     }
     let s = Settings::from_board(board);
     let mut own = vec![];
-    for c in copper().iter().filter(|c| c.layer == a.layer && c.net == a.net && matches!(c.role, Role::Copper | Role::Pad | Role::Via)) {
+    for c in copper().iter().filter(|c| c.layer == a.layer && c.net == a.net && !c.drilled && matches!(c.role, Role::Copper | Role::Pad | Role::Via)) {
         if !c.item.is_some_and(|i| matches!(board.items[i].kind, Kind::Pour(_))) {
             // A rim narrower than the least width of a pour is no pour either.
             c.geo.grown(s.min_width as f64, s.tolerance.max(100) as f64, &mut own);
