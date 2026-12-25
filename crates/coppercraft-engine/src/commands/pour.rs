@@ -785,6 +785,37 @@ mod tests {
         }
     }
 
+    /// In the app a changed split refills the plane it is in and no ordinary pour, nor another
+    /// plane, though both wait for a repour; a via moved through all of them refills nothing.
+    #[test]
+    fn a_split_refills_its_own_plane_and_never_an_ordinary_pour() {
+        let (mut s, ids) = split_plane();
+        let mut others = vec![];
+        for layer in [json!("top"), json!(2)] {
+            others.push(s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": layer, "points": [[0, 0], ["60mm", 0], ["60mm", "60mm"], [0, "60mm"]]})).unwrap()["id"].as_u64().unwrap());
+        }
+        s.refill_pours = false;
+        let (was, poured) = (fills(&s), coppercraft_pour::fills_poured());
+        let via = s.project.boards[0].items.iter().find(|i| matches!(&i.kind, pcb::Kind::Via(v) if v.at == coppercraft_model::geom::pt(28_000_000, 20_000_000))).unwrap().id.0;
+        s.run("edit.move", json!({"items": [{"in": "board", "board": 0, "id": via}], "dx": "1mm", "dy": "1mm"})).unwrap();
+        assert!(fills(&s) == was && coppercraft_pour::fills_poured() == poured, "a moved via refilled a pour");
+        let waits = |s: &crate::Session| others.iter().all(|i| coppercraft_pour::stale(&s.project.boards[0]).contains(&Id(*i)));
+        assert!(waits(&s));
+        let id = add_split(&mut s, "3V3", (42, 4), (50, 12));
+        let items = json!([{"in": "board", "board": 0, "id": id}]);
+        let mut before = was;
+        for (cmd, v) in [("", json!(null)), ("edit.move", json!({"items": items, "dx": "-10mm", "dy": "5mm"})), ("edit.delete", json!({"items": items}))] {
+            if !cmd.is_empty() {
+                s.run(cmd, v).unwrap();
+            }
+            let now = fills(&s);
+            let changed: Vec<u64> = before.iter().filter(|x| now.iter().any(|n| n.0 == x.0 && n.1 != x.1)).map(|x| x.0).filter(|i| *i != id).collect();
+            assert_eq!(changed, [ids[0]], "{cmd}");
+            assert!(waits(&s), "{cmd}");
+            before = now;
+        }
+    }
+
     /// A pour that was out of date before and that the split does not reach stays so, and is named.
     #[test]
     fn a_split_leaves_a_far_pour_that_was_out_of_date_as_it_was() {
