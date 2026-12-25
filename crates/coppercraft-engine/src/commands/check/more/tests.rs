@@ -287,6 +287,12 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
             child(s);
             s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "name": "Repeat(Ch, 4, 1)", "file": "Sub.SchDoc", "entries": []})).unwrap();
         }),
+        ("duplicate_sheet_index", |s| {
+            child(s);
+            for (y, name) in [("3000mil", "Repeat(A, 1, 2)"), ("5000mil", "Repeat(B, 2, 3)")] {
+                s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", y], "name": name, "file": "Sub.SchDoc", "entries": []})).unwrap();
+            }
+        }),
         ("under_title_block", |s| {
             let (_, block) = coppercraft_model::frame::drawing_area(&s.project, &s.project.sheets[0]).unwrap();
             let at = [(block.min.x + block.max.x) / 2, (block.min.y + block.max.y) / 2];

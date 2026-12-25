@@ -93,7 +93,7 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
     let (drawing, p) = (&*masked, &*design.project);
     let drawn_names = design.drawn_names();
     let drawn = |d: &str| drawn_names.get(d).cloned().unwrap_or_else(|| d.to_string());
-    let mut out: Vec<ErcViolation> = design.issues.iter().map(|i| ErcViolation { kind: "repeated_sheet", message: i.message.clone(), fix: i.fix.clone(), at: drawing.sheets[i.sheet].items.iter().find(|x| x.id == i.id).and_then(|x| if let sch::Kind::SheetSymbol(ss) = &x.kind { Some(ss.at) } else { None }), items: vec![SchRef { sheet: i.sheet, id: i.id.0, pin: None }], ..Default::default() }).collect();
+    let mut out: Vec<ErcViolation> = design.issues.iter().map(|i| ErcViolation { kind: if i.clash { "duplicate_sheet_index" } else { "repeated_sheet" }, message: i.message.clone(), fix: i.fix.clone(), at: drawing.sheets[i.sheet].items.iter().find(|x| x.id == i.id).and_then(|x| if let sch::Kind::SheetSymbol(ss) = &x.kind { Some(ss.at) } else { None }), items: vec![SchRef { sheet: i.sheet, id: i.id.0, pin: None }], ..Default::default() }).collect();
     let netlist = coppercraft_connect::netlist_of(&design);
     let pins = pins(p);
     let pins = &pins;
