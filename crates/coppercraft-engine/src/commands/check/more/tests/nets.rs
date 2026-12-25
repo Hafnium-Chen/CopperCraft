@@ -104,6 +104,19 @@ fn half_a_pair(s: &mut Session) {
     }
 }
 
+/// The same, but the negative net is on U1 at a third pin.
+fn on_another_pin(s: &mut Session) {
+    half_a_pair(s);
+    edit(s, "U1", |c| {
+        let mut third = c.symbol.pins[1].clone();
+        (third.number, third.name) = ("3".into(), "GPIO3".into());
+        third.at.y += 1000 * MIL;
+        c.symbol.pins.push(third);
+    });
+    let at = placed(s)[&("U1".to_string(), "3".to_string())].at;
+    s.run("sch.place.net_label", json!({"sheet": 0, "at": [at.x, at.y], "text": "USB_N"})).unwrap();
+}
+
 fn frame(s: &mut Session, at: (i64, i64)) {
     s.run("sch.place.part", json!({"sheet": 0, "at": [at.0 * MIL, at.1 * MIL], "part": "RES-0603", "designator": "R1"})).unwrap();
 }
@@ -152,6 +165,7 @@ pub(super) fn waivable() -> Vec<(&'static str, Fixture)> {
             s.run("sch.place.power_port", json!({"sheet": 0, "at": [at.x, at.y], "net": "VDD"})).unwrap();
         }),
         ("diff_pair_unconnected_pin", half_a_pair),
+        ("diff_pair_wrong_pin", on_another_pin),
         ("parameter_type_conflict", |s| typed_twice(s, "Integer")),
         ("extra_mode_pin", |s| second_mode(s, &["1", "2", "3"])),
         ("missing_mode_pin", |s| second_mode(s, &["1"])),
@@ -315,6 +329,18 @@ fn a_pair_wired_to_both_pins_of_each_part_is_quiet() {
     s.run("sch.place.net_label", json!({"sheet": 0, "at": [at.x, at.y], "text": "USB_N"})).unwrap();
     let k = kinds(&mut s);
     assert!(!k.iter().any(|k| k.starts_with("diff_pair")), "{k:?}");
+}
+
+/// A net on the wrong pin of a part is not the same mistake as a net that misses the part.
+#[test]
+fn a_pair_on_a_wrong_pin_is_said_once_and_names_both_pins() {
+    let mut s = top();
+    on_another_pin(&mut s);
+    let v = violations(&mut s, "diff_pair_wrong_pin");
+    assert!(v.len() == 1 && v[0]["severity"] == "error", "{v:?}");
+    let message = v[0]["message"].as_str().unwrap();
+    assert!(message.contains("net USB_N is on U1.3") && message.contains("pin U1.2 (D-)"), "{message}");
+    assert!(violations(&mut s, "diff_pair_unconnected_pin").is_empty());
 }
 
 #[test]
