@@ -383,6 +383,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
 
     // A member of the bus on a port or sheet entry, by its node and the place in its range.
     let member = |node: usize, i: usize| (Strength::Entry, format!("{node}/{i}"));
+    let mut matched: HashSet<usize> = HashSet::new(); // the ports and entries whose bus says their nets
 
     for (si, sheet) in project.sheets.iter().enumerate() {
         let own_names = names.len();
@@ -465,6 +466,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     if global_ports || p.io == coppercraft_model::sch::PortIo::OffSheet {
                         let g = group(&mut uf, &mut global, (Strength::Port, fold(&p.name)));
                         uf.join(n, g);
+                        for i in 0..if bus_range(&p.name).is_some() { expand(&p.name).len() } else { 0 } {
+                            let shared = group(&mut uf, &mut global, (Strength::Port, format!("{}/{i}", fold(&p.name))));
+                            let own = group(&mut uf, &mut global, member(n, i));
+                            uf.join(own, shared);
+                        }
                     }
                     let ends = port_ends(p);
                     points.extend(ends.iter().map(|e| (n, *e, false)));
@@ -588,6 +594,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
         let harnessed = harness_nodes.iter().filter(|h| h.0 == si).map(|h| h.3).collect();
         let (joined, notes) = bus_ends::on_sheet(sheet, &names[own_names..], &points, [&buses_at, &contacts.wires], &harnessed, &mut uf);
+        matched.extend(joined.iter().map(|j| j.0.0).chain(notes.iter().map(|n| n.node)));
         for ((n, i), to) in joined {
             let a = group(&mut uf, &mut global, member(n, i));
             let b = group(&mut uf, &mut global, match to {
@@ -616,10 +623,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
     }
 
-    // Flat bus ports carry matching member nets across sheets even though their labels are local.
+    // Flat bus ports carry matching member nets across sheets even though their labels are local,
+    // where no bus on the port says which nets it has.
     if scope == NetScope::Flat {
         let mut bus_members = HashMap::new();
-        for (sheet, name, _, _) in &ports {
+        for (sheet, name, ..) in ports.iter().filter(|p| !matched.contains(&p.2)) {
             let name = fold(name);
             let Some((prefix, first, last, suffix)) = bus_range(&name) else { continue };
             let range = first.min(last)..=first.max(last);

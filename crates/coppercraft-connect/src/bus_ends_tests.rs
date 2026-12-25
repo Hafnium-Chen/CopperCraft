@@ -231,3 +231,34 @@ fn a_directive_on_an_unlabelled_bus_sets_the_entrys_nets() {
     let n = netlist(&project(vec![top, child("A", "TXD[0..1]"), child("B", "RXD[0..1]")]));
     assert_eq!(n.params.len(), 2, "{:?} {:?}", n.params, n.warnings);
 }
+
+/// Two sheets with no symbols: the port D[0..1] on buses of the names `a` and `b`, in `scope`.
+fn by_port(scope: &str, io: PortIo, a: &str, b: &str) -> (Vec<String>, Vec<String>) {
+    let one = |name: &str, bus: &str, parts: [&str; 2]| {
+        let nets = expand(bus);
+        let mut s = sheet(name, &[Bus(&[bus], &[(&nets[0], parts[0]), (&nets[1], parts[1])], &["D[0..1]"])]);
+        for i in &mut s.items {
+            if let Kind::Port(p) = &mut i.kind {
+                p.io = io;
+            }
+        }
+        s
+    };
+    let mut p = project(vec![one("A", a, ["a0", "a1"]), one("B", b, ["b0", "b1"])]);
+    p.params = vec![coppercraft_model::Param { name: SCOPE_PARAM.into(), value: scope.into() }];
+    read(&p)
+}
+
+#[test]
+fn ports_that_join_by_name_follow_their_buses_too() {
+    let both = (vec!["a0 b0".to_string(), "a1 b1".to_string()], vec![]);
+    for (scope, io) in [("Flat", PortIo::Bidirectional), ("Global", PortIo::Bidirectional), ("Hierarchical", PortIo::OffSheet), ("Strict Hierarchical", PortIo::OffSheet)] {
+        for (a, b) in [("D[0..1]", "D[0..1]"), ("D[0..1]", "MA[0..1]"), ("MA[0..1]", "MB[4..5]")] {
+            assert_eq!(by_port(scope, io, a, b), both, "{scope} {a} {b}");
+        }
+        let (n, w) = by_port(scope, io, "D[0..1]", "MA[0..3]");
+        assert_eq!(n, NONE, "{scope}");
+        assert!(w.len() == 1 && w[0].contains("port D[0..1] at") && w[0].contains("MA[0..3]"), "{w:?}");
+    }
+    assert_eq!(by_port("Hierarchical", PortIo::Bidirectional, "D[0..1]", "D[0..1]").0, NONE, "a port joins only its entry");
+}

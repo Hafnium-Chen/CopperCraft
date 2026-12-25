@@ -12,7 +12,7 @@ use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Kind, Sheet};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// A port or sheet entry with a range name.
+/// A port or sheet entry with a range name, of no more nets than are listed.
 struct End<'a> {
     node: usize,
     at: Point,
@@ -113,7 +113,7 @@ pub(crate) fn on_sheet(sheet: &Sheet, names: &[(usize, Strength, String, usize)]
         let range = bus_range(name).is_some();
         match (strength, at.get(n)) {
             (Strength::Label, Some((bus, _))) if range => add_once(&mut on.entry(*bus).or_default().labels, name),
-            (Strength::Port | Strength::Entry, Some(&(bus, at))) if range => {
+            (Strength::Port | Strength::Entry, Some(&(bus, at))) if range && expand(name)[0] != *name => {
                 let what = if *strength == Strength::Port { "port" } else { "sheet entry" };
                 on.entry(bus).or_default().ends.push(End { node: *n, at, name, what });
             }
@@ -134,9 +134,6 @@ impl Bus<'_> {
         let mut used = HashSet::new();
         for (k, end) in self.ends.iter().enumerate() {
             let members = expand(end.name);
-            if members.len() == 1 && members[0] == end.name {
-                continue;
-            }
             if self.harness {
                 joined.extend(members.into_iter().enumerate().map(|(i, m)| ((end.node, i), To::Label(m))));
                 continue;
