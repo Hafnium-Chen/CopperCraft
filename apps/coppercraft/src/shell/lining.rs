@@ -93,6 +93,9 @@ impl Shell {
         if (self.opts.ctrl || self.dev.ctrl) && (grid_tool || matches!(self.tool, Tool::PlacePart { .. } | Tool::Via | Tool::Edit(_))) {
             return (raw, None, vec![]);
         }
+        if let Some((at, net)) = self.own_copper(index, b, raw, tol) {
+            return (at, Some(b.net_name(net).map(str::to_string)), vec![]);
+        }
         // A drawn corner takes the middle of a pad only when it is right there: pours are drawn over pads.
         let hit = if !grid_tool {
             o.object(b, raw, tol, &seen)
@@ -103,6 +106,10 @@ impl Shell {
         };
         if let Some((at, net)) = hit {
             return (at, Some(net.and_then(|n| b.net_name(n)).map(str::to_string)), vec![]);
+        }
+        // Ctrl frees a track from the grid, but it still lands on copper.
+        if (self.opts.ctrl || self.dev.ctrl) && matches!(self.tool, Tool::Route { .. }) {
+            return (raw, None, vec![]);
         }
         let reach = if o.axes { self.lining.reach.min(o.axis_range) } else { 0 };
         let rule = |near| Rule { near, reach, grid, on_grid: false, pitch: false };
@@ -129,6 +136,35 @@ impl Shell {
             _ => rule(&look(here, true, None)).corner(raw, &corner.unwrap_or(Corner { hold: Hold::Any, ..Corner::default() })),
         };
         (at, None, guides)
+    }
+
+    /// Where the track being routed lands on copper of its own net near `raw`, which comes before any
+    /// other net's: the middle of a pad or via when anywhere over it, else a track's end, else the
+    /// closest point along a track. Only what the track's layer touches.
+    fn own_copper(&self, index: usize, b: &pcb::Board, raw: Point, tol: Coord) -> Option<(Point, pcb::NetId)> {
+        let o = super::board_props::snap();
+        let l = self.live.as_ref().filter(|l| o.objects && l.board() == index)?;
+        let (net, layer, reach) = (l.route().net()?, l.route().layer(), tol.max(o.distance));
+        let on = |x| (x == layer || x == pcb::Layer::MultiLayer) && self.can_pick(x);
+        let track = || {
+            let (at, ..) = super::tools::track_under(b, raw, reach, &|x, n| n == Some(net) && on(x))?;
+            let ends = b.items.iter().filter(|i| i.net == Some(net) && on(view::layer_of(&i.kind))).filter_map(|i| if let pcb::Kind::Track { a, b, .. } = &i.kind { Some([*a, *b]) } else { None });
+            Some(ends.flatten().filter(|p| p.distance(raw) <= reach as f64).min_by_key(|p| p.distance(raw) as i64).unwrap_or(at))
+        };
+        let cache = self.pick_cache(index, b);
+        cache.land_on(b, raw, 0, net, &on).or_else(|| cache.land_on(b, raw, reach, net, &on)).or_else(track).map(|at| (at, net))
+    }
+
+    /// The copper a click of the routing tool would start or end on, for its marker.
+    pub(super) fn route_target(&self, raw: Point, tol: Coord) -> Option<Point> {
+        let b = self.board_index().and_then(|i| self.session.project.boards.get(i)).filter(|_| matches!(self.tool, Tool::Route { .. }) && !self.opts.paused)?;
+        let (at, copper) = if self.live.is_some() {
+            self.board_snap(raw, tol)
+        } else {
+            let (at, copper, _) = super::tools::route_start(b, raw, tol, prefs::board_grid(), &|l| self.can_pick(l));
+            (at, copper)
+        };
+        copper.map(|_| at)
     }
 
     /// The boxes on board `index` near `at` to line up with, and the board's own.
