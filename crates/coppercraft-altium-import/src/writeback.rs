@@ -51,6 +51,7 @@ mod pours;
 mod sch;
 mod settings;
 mod setup;
+mod shapes;
 
 pub use new::{Models, export_library, export_new, export_new_with, render_library, render_new, render_new_with, there_and_back};
 
@@ -1444,6 +1445,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
 
     let settled = parts::adopted(board, &reference, file);
     let board = settled.as_ref().unwrap_or(board);
+    let remade = shapes::remade(board, &reference, file);
+    let board = remade.as_ref().unwrap_or(board);
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
@@ -1494,19 +1497,18 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             warn(report, format!("the solder mask or paste opening Altium makes over {} was changed here, which is not written back: change its Solder Mask or Paste Mask Expansion in Altium", crate::mask::opens(doc, key.1 as usize).map_or_else(String::new, |(s, k)| format!("{s} record {k}"))));
             continue;
         }
-        if let Kind::Region { layer, polygon, kind } = &was.kind
-            && stream != "Regions6"
-        {
-            let to = match &it.kind {
-                Kind::Region { layer: l, polygon: p, kind: k } if l == layer && k == kind && pl.is_none() => keepout::shift(p, polygon),
-                _ => None,
-            };
-            if let Some(at) = to {
-                let new = Placement { at, ..Placement::default() };
-                move_keepout(doc, &cv, stream, key.1 as usize, &Move { old: Placement::default(), new });
-                *report.changed.entry(stream.into()).or_default() += 1;
+        if matches!(was.kind, Kind::Region { .. }) {
+            let i = key.1 as usize;
+            let done = if stream == "Regions6" {
+                shapes::edit_region(doc, &cv, i, (it, was), pl, file)
+            } else if shapes::edit_keepout(doc, &cv, (stream, i), it, was, pl) {
+                Ok(())
             } else {
-                warn(report, format!("{stream} record {} is a keepout, and a change to its shape, layer or kind is not written back: the file keeps it as it was (change it in Altium)", key.1));
+                Err("a keepout can only be on copper or on the keepout layer")
+            };
+            match done {
+                Ok(()) => *report.changed.entry(stream.into()).or_default() += 1,
+                Err(why) => warn(report, format!("{stream} record {i} is a region that was changed here, and the file keeps it as it was: {why}")),
             }
             continue;
         }
@@ -1588,23 +1590,20 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         }
     }
     for (stream, n) in skipped {
-        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots and free regions are not)"));
+        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots are not)"));
     }
     // Before the deletions, while the records are where the import found them.
     let unflagged = write_pad_flags(board, &reference, doc, &cv, &cur, &old, report);
     // Deletions. A deleted part goes with all it owns, and one with another footprint loses the old
-    // one's objects. Designator and comment texts of the other parts stay, and so do regions and pours.
+    // one's objects. Designator and comment texts of the other parts stay, and so do pours.
     let kept: BTreeSet<u32> = board.components.iter().filter_map(|c| c.origin.as_ref().filter(|o| o.file == file).map(|o| o.index)).collect();
     let lost: BTreeSet<u16> = refs.keys().filter(|k| !kept.contains(k)).map(|&k| k as u16).collect();
     let mut gone: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (stream, i) in cut {
-        gone.entry(stream).or_default().push(i);
-    }
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     for (stream, i) in old.keys().filter(|k| !cur.contains_key(*k)) {
         let i = *i as usize;
         let owner = owner_of(doc, stream, i);
-        let ok = STREAMS.contains(&stream.as_str()) && !(stream == "Texts6" && owner.is_some());
+        let ok = (STREAMS.contains(&stream.as_str()) || stream == "Regions6") && !(stream == "Texts6" && owner.is_some());
         if owner.is_some_and(|c| lost.contains(&c) || swapped.contains(&c)) {
             continue; // With its part, below.
         }
@@ -1616,6 +1615,17 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         } else {
             *stuck.entry(stream.as_str()).or_default() += 1;
         }
+    }
+    if let Some(regions) = gone.get_mut("Regions6") {
+        let (copies, alone) = shapes::copies(doc, regions);
+        regions.retain(|i| !alone.contains(i));
+        if !alone.is_empty() {
+            stuck.insert("Regions6", alone.len());
+        }
+        gone.entry("ShapeBasedRegions6").or_default().extend(copies);
+    }
+    for (stream, i) in cut {
+        gone.entry(stream).or_default().push(i);
     }
     for (stream, n) in stuck {
         warn(report, format!("{n} {stream} objects deleted here are still in the Altium file (deleting these is not written back yet)"));

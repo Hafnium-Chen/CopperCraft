@@ -242,19 +242,21 @@ fn corpus_parts_are_deleted_and_swapped() {
         let below = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_dir());
         let at = std::iter::once(folder.to_path_buf()).chain(below).map(|d| d.join(&b.file)).find(|p| p.is_file()).unwrap();
         let was = PcbDoc::read(&at).unwrap();
-        // AFC v3 has two parts of the same name now and then: those stay, as a record says only the name.
+        // The name in the part's record: on a repeated sheet the board calls the part something else.
+        let name = |c: &Component| was.designator(c.origin.as_ref().unwrap().index as usize).unwrap();
+        // Two parts of one name, as in the copies of a repeated sheet, stay: a record says only the name.
         let mut named = std::collections::HashMap::<String, usize>::new();
-        b.components.iter().for_each(|c| *named.entry(c.designator.clone()).or_default() += 1);
+        b.components.iter().for_each(|c| *named.entry(name(c)).or_default() += 1);
         let mut k = 0;
         let mut gone = vec![];
         b.components.retain(|c| {
             k += 1;
-            let go = k % 3 == 0 && named[&c.designator] == 1;
-            if go { gone.push(c.designator.clone()) }
+            let go = k % 3 == 0 && named[&name(c)] == 1;
+            if go { gone.push(name(c)) }
             !go
         });
-        let swap = b.components.iter().skip(1).position(|c| named[&c.designator] == 1).unwrap() + 1;
-        let new = b.components[swap].designator.clone();
+        let swap = b.components.iter().skip(1).position(|c| named[&name(c)] == 1).unwrap() + 1;
+        let new = name(&b.components[swap]);
         b.components[swap].footprint = footprint("NEW", 3, 1 << 40);
         let (now, r) = written(&p, &prj);
         let mut of: Vec<&str> = gone.iter().map(String::as_str).collect();
