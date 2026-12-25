@@ -77,6 +77,7 @@ mod plane_note;
 mod boardtools;
 mod pair_tools;
 mod tiles;
+mod layer_tabs;
 mod flat;
 mod pointer;
 mod tune_tool;
@@ -654,6 +655,10 @@ impl Shell {
             self.docs.clear();
             self.closed_part_tabs.clear();
             self.cancel_pending_tab_close();
+            // Another revision of the open project keeps its tabs; another project starts with one.
+            if self.session.path.is_none() || self.session.path != self.pn.path {
+                self.pn_show_first();
+            }
         }
         if self.session.project_generation() != previous_generation {
             self.reset_project_references();
@@ -707,6 +712,7 @@ impl Shell {
             }
         }
         self.docs = docs;
+        self.pn.path.clone_from(&self.session.path);
         self.active = active.unwrap_or_else(|| self.after_close(self.active.min(self.docs.len().saturating_sub(1))));
     }
 
@@ -997,27 +1003,6 @@ impl Shell {
         if !self.sch_tool_props(ui) && !self.pn_place_props(ui) {
             self.tool_properties(ui);
         }
-    }
-
-    fn layer_tabs(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| ui.horizontal(|ui| {
-            for (i, l) in self.layers.iter().enumerate() {
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.fonts_mut(|f| f.layout_no_wrap(l.name.into(), FontId::proportional(12.0), Color32::WHITE).size().x) + 22.0, 20.0), Sense::click());
-                let selected = i == self.active_layer;
-                // The current layer's tab is lit and underlined in the layer's colour, as in Altium.
-                let fill = if selected { ui.visuals().selection.bg_fill } else if resp.hovered() { ui.visuals().widgets.hovered.weak_bg_fill } else { ui.visuals().widgets.inactive.bg_fill };
-                ui.painter().rect_filled(r, 2.0, fill);
-                if selected {
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 3.0), r.max), 0.0, l.color);
-                }
-                ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(5.0, 6.0), vec2(8.0, 8.0)), 1.0, l.color);
-                let text = if selected { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
-                ui.painter().text(r.min + vec2(17.0, 10.0), Align2::LEFT_CENTER, l.name, FontId::proportional(12.0), text);
-                if resp.clicked() {
-                    self.active_layer = i;
-                }
-            }
-        }));
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {

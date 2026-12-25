@@ -392,4 +392,26 @@ mod tests {
         assert!(autosave::pending(&shell.session, Some(&file)).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// A project an agent opens shows one tab, not one per document (#1109); another revision of
+    /// the project keeps the tabs that were open.
+    #[test]
+    fn a_project_an_agent_opens_has_one_tab() {
+        let (mut shell, dir) = window("tabs");
+        for name in ["Power", "Radio"] {
+            run(&mut shell, "sch.sheet.add", &json!({"name": name})).unwrap();
+        }
+        run(&mut shell, "pcb.board.add", &json!({"name": "Board"})).unwrap();
+        run(&mut shell, "project.save", &json!({})).unwrap();
+        let documents = shell.session.project.sheets.len() + shell.session.project.boards.len();
+        assert_eq!(shell.docs.len(), documents, "documents added by hand or by an agent do open");
+        let file = shell.session.path.clone().unwrap();
+        run(&mut shell, "project.open", &json!({"path": file})).unwrap();
+        assert_eq!(shell.docs.len(), documents, "the same project keeps its tabs");
+        run(&mut shell, "project.new", &json!({"name": "Other"})).unwrap();
+        run(&mut shell, "project.open", &json!({"path": file, "discard_unsaved": true})).unwrap();
+        assert_eq!(shell.docs.iter().map(|d| (d.kind, d.index)).collect::<Vec<_>>(), [(super::super::DocKind::Schematic, 0)]);
+        assert!(!shell.pn_none_open());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
