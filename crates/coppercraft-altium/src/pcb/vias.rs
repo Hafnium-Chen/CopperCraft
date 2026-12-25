@@ -7,7 +7,7 @@ use super::layer::Layer;
 use super::prim::{Primitive, i32_field, prim_type};
 use super::record::rd_i32;
 
-prim_type!(Via, super::prim::kind::VIA, 0);
+prim_type!(Via, super::prim::kind::VIA, 0, Some(203));
 
 impl Via {
     i32_field!(x, set_x, 13);
@@ -86,6 +86,15 @@ impl Via {
         self.patch(54, &v.to_le_bytes());
         if self.main().len() >= 246 {
             self.patch(242, &v.to_le_bytes());
+        }
+    }
+
+    /// Say what covers the via, after a change of its mask: Altium follows the tenting flags only of
+    /// one whose mask is its own, so a covered via that follows the rules takes over the expansion
+    /// they last gave it.
+    pub fn own_tenting(&mut self) {
+        if self.tented() != (false, false) && self.mask_from_rule() == Some(true) {
+            self.patch(66, &[2]);
         }
     }
 

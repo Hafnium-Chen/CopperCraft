@@ -117,6 +117,34 @@ fn a_screenshot_of_a_panel_with_the_wrong_layers_says_so() {
     }
 }
 
+/// A layer the board does not have is refused with the ones it has, as the commands refuse it,
+/// instead of a picture without it (#570).
+#[test]
+fn a_screenshot_of_a_layer_the_board_does_not_have_is_refused() {
+    let mut s = server(None, false).unwrap();
+    let steps = json!([
+        {"command": "pcb.board.add", "params": {"name": "B"}},
+        {"command": "pcb.outline.rect", "params": {"board": 0, "a": [0, 0], "b": ["30mm", "20mm"]}},
+        {"command": "pcb.stackup", "params": {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}},
+    ]);
+    let r = rpc(&mut s, 1, "tools/call", json!({"name": "run_script", "arguments": {"steps": steps}}));
+    assert_ne!(r["isError"], true, "{r}");
+    let mut shot = |layer: Value| rpc(&mut s, 2, "tools/call", json!({"name": "screenshot", "arguments": {"doc": "board:0", "size": 200, "layers": ["top", layer]}}));
+    for missing in [json!("copper40"), json!({"copper": 40}), json!({"plane": 9})] {
+        let r = shot(missing.clone());
+        assert_eq!(r["isError"], true, "{missing}: a picture came back");
+        let said = text(&r).as_str().unwrap().to_string();
+        assert!(said.contains("the board has no copper layer") && ["Top Layer", "GND", "PWR", "Bottom Layer"].iter().all(|n| said.contains(n)), "{missing}: {said}");
+    }
+    for unknown in ["paper", "all"] {
+        assert_eq!(shot(json!(unknown))["isError"], true, "{unknown}: a picture came back");
+    }
+    for has in [json!("bottom"), json!("Bottom Layer"), json!("copper"), json!("copper1"), json!({"copper": 3}), json!("silk"), json!("top_overlay"), json!("multi_layer"), json!("multilayer"), json!("top_solder"), json!({"mechanical": 1})] {
+        let r = shot(has.clone());
+        assert_ne!(r["isError"], true, "{has}: {r}");
+    }
+}
+
 #[test]
 fn every_command_example_passes_its_own_schema() {
     let mut t = CoppercraftTools::new(coppercraft_engine::session());

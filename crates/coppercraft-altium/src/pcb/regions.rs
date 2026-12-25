@@ -14,7 +14,7 @@ use super::prim::{Primitive, prim_type};
 use super::props::PropRecord;
 use super::record::{Record, rd_f64, rd_i32, rd_u32, wr};
 
-prim_type!(Region, super::prim::kind::REGION, 0);
+prim_type!(Region, super::prim::kind::REGION, 0, None);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {

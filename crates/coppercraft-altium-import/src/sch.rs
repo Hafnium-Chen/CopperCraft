@@ -281,21 +281,33 @@ pub(crate) fn sheet_params(objs: &[Record]) -> Vec<usize> {
 }
 
 /// A custom sheet's zone counts and margin width (Altium's X and Y Region Count and Margin
-/// Width, the latter in 10 mil units); a standard sheet keeps its template's.
+/// Width, the latter in 10 mil units); a standard sheet keeps its template's. The paper's colour,
+/// and a title block without a border, are any sheet's.
 fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
-    let Some(h) = head.filter(|h| flag(h, "USECUSTOMSHEET")) else { return Default::default() };
+    let Some(h) = head else { return Default::default() };
+    let on = |k| h.get_bool(k) == Some(true);
+    let any = coppercraft_model::sch::SheetFrame { sheet_color: own_colour(h, "AREACOLOR", PAPER_COLOR), hide_border: on("TITLEBLOCKON") && !on("BORDERON"), ..Default::default() };
+    if !flag(h, "USECUSTOMSHEET") {
+        return any;
+    }
     coppercraft_model::sch::SheetFrame {
         x_zones: int(h, "CUSTOMXZONES").clamp(0, 99) as u32,
         y_zones: int(h, "CUSTOMYZONES").clamp(0, 99) as u32,
         margin: mil(int(h, "CUSTOMMARGINWIDTH").max(0) as f64 * 10.0),
-        ..Default::default()
+        ..any
     }
 }
 
+/// Altium's usual paper, the cream [`coppercraft_model::frame::PAPER`].
+pub(crate) const PAPER_COLOR: i64 = 16_317_695;
+
 /// Bumped when the importer starts keeping something write-back would otherwise remove or move
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
-/// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]; 3: see [`NAMES_REV`]).
-pub(crate) const IMPORT_REV: u32 = NAMES_REV;
+/// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]; 3: see [`NAMES_REV`];
+/// 4: see [`PAPER_REV`]).
+pub(crate) const IMPORT_REV: u32 = PAPER_REV;
+/// The [`IMPORT_REV`] from which the paper's colour, and a title block without a border, are read.
+pub(crate) const PAPER_REV: u32 = NAMES_REV + 1;
 /// The [`IMPORT_REV`] from which a second document of the same name keeps its folder in `file`.
 pub(crate) const NAMES_REV: u32 = 3;
 /// The [`IMPORT_REV`] from which a net label's justification, a port's fill and name colour, a

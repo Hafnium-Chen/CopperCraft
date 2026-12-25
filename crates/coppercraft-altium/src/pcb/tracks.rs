@@ -5,7 +5,7 @@
 
 use super::prim::{Primitive, i32_field, prim_type};
 
-prim_type!(Track, super::prim::kind::TRACK, 0);
+prim_type!(Track, super::prim::kind::TRACK, 0, Some(41));
 
 impl Track {
     i32_field!(x1, set_x1, 13);

@@ -503,6 +503,29 @@ fn an_imported_fill_is_kept_until_copper_runs_into_it() {
     assert!(*stored(&b, ids[1]) != [drawn]);
 }
 
+/// A polygon reshaped in Altium and saved without a repour keeps copper outside its new outline.
+/// What runs into that copper makes the pour stale; what keeps clear of it, or is on its net,
+/// does not.
+#[test]
+fn copper_on_an_old_fill_outside_the_outline_makes_the_pour_stale() {
+    let mut b = plain();
+    let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(5.0), mm(5.0)));
+    let old = Polygon { outline: vec![pt(0, 0), pt(mm(15.0), 0), pt(mm(15.0), mm(5.0)), pt(0, mm(5.0))], holes: vec![] };
+    for it in &mut b.items {
+        if let Kind::Pour(p) = &mut it.kind { p.fill = vec![old.clone()].into() }
+    }
+    adopt(&mut b);
+    assert_eq!(stale(&b), []);
+    for (what, net, y, want) in [("on it", 1, 2.0, true), ("too near it", 1, 5.2, true), ("clear of it", 1, 6.0, false), ("on its net", 0, 2.0, false)] {
+        let mut b = b.clone();
+        track(&mut b, Layer::Copper(0), Some(NetId(net)), pt(mm(10.0), mm(y)), pt(mm(12.0), mm(y)), mm(0.2));
+        assert_eq!(stale(&b), if want { vec![id] } else { vec![] }, "{what}");
+        let mut other = b.clone();
+        other.items.iter_mut().for_each(|i| if let Kind::Track { layer, .. } = &mut i.kind { *layer = Layer::Copper(1) });
+        assert_eq!(stale(&other), [], "{what}, on the other layer");
+    }
+}
+
 /// Altium boards hold leftover polygons with no corners, or all of them on one line. No copper can
 /// ever fill one, so it is not waiting for a repour. A figure of eight can be filled, though the
 /// signed area of its outline is 0.
@@ -785,4 +808,26 @@ fn a_net_class_change_makes_the_plane_stale() {
         assert!(!inside(stored(&b, id), probe), "{kind:?}: the class rule applies now");
         assert!(stale(&b).is_empty(), "{kind:?}");
     }
+}
+
+#[test]
+fn copper_out_of_reach_of_a_box_is_left_out_and_nothing_in_the_box_changes() {
+    let square = |x: Coord, y: Coord, r: Coord| vec![pt(x - r, y - r), pt(x + r, y - r), pt(x + r, y + r), pt(x - r, y + r)];
+    let mut rings = vec![square(0, 0, mm(20.0))];
+    rings.extend((0..81).map(|i| square(mm(4.0) * (i % 9 - 4), mm(4.0) * (i / 9 - 4), mm(1.0))));
+    let plane = flat::Geo::Poly(rings);
+    let near = geo::bounds(&geo::ring(&square(mm(4.5), mm(4.5), mm(3.0)), true));
+    let (mut all, mut some) = (vec![], vec![]);
+    plane.grown(mm(0.25) as f64, 1000.0, &mut all);
+    plane.grown_near(mm(0.25) as f64, 1000.0, &near, &mut some);
+    assert!(some.len() * 5 < all.len(), "{} of {}", some.len(), all.len());
+    let in_box = |c: &[Contour]| geo::op(&vec![vec![near.contour()]], &geo::union(c), OverlayRule::Difference);
+    let holes = in_box(&all);
+    assert!(!holes.is_empty());
+    assert_eq!(holes, in_box(&some));
+    let (mut gone, far) = (vec![], flat::Geo::Cap(pt(mm(9.0), 0), pt(mm(9.0), mm(1.0)), mm(0.5) as f64));
+    far.grown_near(mm(0.25) as f64, 1000.0, &near, &mut gone);
+    assert!(gone.is_empty());
+    far.grown_near(mm(1.5) as f64, 1000.0, &near, &mut gone);
+    assert!(!gone.is_empty(), "grown this far it reaches the box");
 }
