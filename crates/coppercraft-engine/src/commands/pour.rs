@@ -695,7 +695,7 @@ mod tests {
         s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["60mm", "60mm"]})).unwrap();
         let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         s.project.boards[0].stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Plane(1), StackKind::Plane), sl(Layer::Copper(3), StackKind::Signal)] };
-        for (net, x, y) in [("GND", 30, 30), ("VCC", 5, 5), ("VCC", 55, 55), ("VCC", 5, 55), ("3V3", 45, 8), ("GND", 40, 8), ("GND", 20, 40)] {
+        for (net, x, y) in [("GND", 30, 30), ("VCC", 5, 5), ("VCC", 55, 55), ("VCC", 5, 55), ("3V3", 45, 8), ("GND", 40, 8), ("VCC", 28, 20)] {
             s.run("pcb.place.via", json!({"board": 0, "net": net, "at": [format!("{x}mm"), format!("{y}mm")], "diameter": "1.4mm", "hole": "1mm"})).unwrap();
         }
         let mut ids = vec![add_split(&mut s, "GND", (0, 0), (60, 60))];
@@ -763,7 +763,8 @@ mod tests {
     #[test]
     fn a_split_leaves_a_far_pour_that_was_out_of_date_as_it_was() {
         let (mut s, ids) = split_plane();
-        let far = ids[2];
+        // The last one to pour, so no other but the plane counts its fill.
+        let far = ids[1];
         for i in s.project.boards[0].items.iter_mut().filter(|i| i.id.0 == far) {
             if let pcb::Kind::Pour(p) = &mut i.kind { p.poured = 1; p.fill.clear(); }
         }

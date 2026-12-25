@@ -6,7 +6,7 @@
 
 use super::*;
 use book::Gaps;
-use coppercraft_model::geom::Rect;
+use coppercraft_model::geom::{Rect, pt};
 use coppercraft_model::pcb::{NetId, Pour};
 use coppercraft_shapes::Info;
 use flat::Geo;
@@ -262,9 +262,11 @@ pub fn resplit(board: &mut Board, was: &Board) -> Result<Vec<Id>, Error> {
         return Ok(vec![]);
     }
     let reach = reach(board, &new).max(reach(was, &old));
+    let shape = |outline: &[Point]| geo::union(&geo::polygon(&[outline.to_vec()]));
+    let changed: Vec<(Layer, Rect, Shapes)> = changed.into_iter().map(|(l, r)| (l, r.inflate(reach))).map(|(l, r)| (l, r, shape(&[r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)]))).collect();
     let (mut near, mut far) = (vec![], vec![]);
     for (id, x) in new.iter().filter(|(_, x)| changed.iter().any(|c| c.0 == x.0)) {
-        let reached = changed.iter().any(|c| c.0 == x.0 && c.1.inflate(reach).intersects(&around(x)));
+        let reached = changed.iter().any(|c| c.0 == x.0 && c.1.intersects(&around(x)) && shape(x.2).iter().any(|s| geo::overlaps(s, &c.2)));
         if reached { near.push(*id) } else { far.push(*id) }
     }
     if !far.is_empty() && only_pours_differ(board, was) {
