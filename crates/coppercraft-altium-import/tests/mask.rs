@@ -276,3 +276,22 @@ fn a_via_covered_by_an_edit_has_its_own_mask() {
     assert_eq!((v.tented(), v.mask_from_rule(), v.mask_expansion().0), ((true, true), Some(false), 30_000));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Altium stores an empty text as a length of 2 with no bytes after it, and stops reading the
+/// texts at one that has them (#1083).
+#[test]
+fn an_empty_text_is_stored_as_altium_does() {
+    let dir = folder("empty");
+    let (src, _) = save(&two_layers(), &dir);
+    let mut p = import(&src).unwrap().project;
+    for (k, text) in ["A", "", "\u{e9}", ""].into_iter().enumerate() {
+        let text = coppercraft_model::pcb::Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default() };
+        p.boards[0].items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9_000 + k as u64), origin: None, net: None, kind: Kind::Text(text) }.into());
+    }
+    let bytes = writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;
+    let raw = coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap().stream("/WideStrings6/Data").unwrap().to_vec();
+    assert_eq!(raw, [&[0, 0, 0, 0, 4, 0, 0, 0, b'A', 0, 0, 0][..], &[1, 0, 0, 0, 2, 0, 0, 0], &[2, 0, 0, 0, 4, 0, 0, 0, 0xE9, 0, 0, 0], &[3, 0, 0, 0, 2, 0, 0, 0]].concat());
+    let (doc, _) = read(&bytes, &dir);
+    assert_eq!(doc.texts().iter().map(|t| doc.text_string(t)).collect::<Vec<_>>(), ["A", "", "\u{e9}", ""]);
+    std::fs::remove_dir_all(&dir).ok();
+}
