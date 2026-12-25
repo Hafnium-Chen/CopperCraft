@@ -1,6 +1,8 @@
 //! Push Obstacles while dragging moves only what is in the way of where the drag is now, on
-//! examples/usb-hub: nothing far off, nothing left over from the way there.
+//! examples/usb-hub: nothing far off, nothing left over from the way there. And what is dragged
+//! together does not end up too close to itself.
 
+use coppercraft_drc::ItemRef;
 use coppercraft_engine::Session;
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::pcb::{Board, Kind, Layer};
@@ -9,22 +11,32 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+/// The board an example's script builds, before its outputs.
+fn built(name: &str, script: &str) -> Project {
+    let script: Value = serde_json::from_str(script).unwrap();
+    let root = std::env::temp_dir().join(format!("coppercraft-drag-needed-{name}-{}", std::process::id()));
+    let mut steps: Vec<Value> = script.as_array().unwrap().iter().filter(|s| !matches!(s["command"].as_str(), Some("project.add_template" | "outjob.run" | "pcb.drc" | "design.check"))).cloned().collect();
+    for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
+        c["params"]["path"] = json!(root.join(format!("{name}.ccprj")));
+    }
+    let mut s = coppercraft_engine::session();
+    s.run_script(&Value::Array(steps)).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    s.project
+}
+
 /// The hub board, built once.
 fn hub() -> Session {
     static HUB: OnceLock<Project> = OnceLock::new();
     let mut s = coppercraft_engine::session();
-    s.project = HUB.get_or_init(|| {
-        let script: Value = serde_json::from_str(include_str!("../../../examples/usb-hub/design.json")).unwrap();
-        let root = std::env::temp_dir().join(format!("coppercraft-drag-needed-{}", std::process::id()));
-        let mut steps: Vec<Value> = script.as_array().unwrap().iter().filter(|s| !matches!(s["command"].as_str(), Some("project.add_template" | "outjob.run" | "pcb.drc" | "design.check"))).cloned().collect();
-        for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
-            c["params"]["path"] = json!(root.join("usb-hub.ccprj"));
-        }
-        let mut s = coppercraft_engine::session();
-        s.run_script(&Value::Array(steps)).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
-        s.project
-    }).clone();
+    s.project = HUB.get_or_init(|| built("usb-hub", include_str!("../../../examples/usb-hub/design.json"))).clone();
+    s
+}
+
+/// The 4-layer USB board.
+fn four() -> Session {
+    let mut s = coppercraft_engine::session();
+    s.project = built("usb-4layer", include_str!("../../../examples/usb-4layer/design.json"));
     s
 }
 
@@ -166,4 +178,51 @@ fn whatever_a_drag_pushes_was_in_the_way() {
     eprintln!("{done} drags, {pushed} pushed something, {} moved something needless", bad.len());
     assert!(pushed > 50, "only {pushed} of {done} drags pushed anything");
     assert!(bad.is_empty(), "{} drags moved what was not in the way, such as {:?}", bad.len(), &bad[..bad.len().min(5)]);
+}
+
+/// Drag several items of board 0 at once.
+fn group(s: &mut Session, ids: &[u64], (dx, dy): (i64, i64), mode: &str) -> Result<Value, String> {
+    let items: Vec<Value> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+    s.run("pcb.drag", json!({"items": items, "dx": dx, "dy": dy, "mode": mode})).map_err(|e| e.to_string())
+}
+
+/// Clearance faults and shorts DRC finds between two tracks or vias, by id.
+fn faults(s: &Session) -> HashSet<(Id, Id)> {
+    let b = &s.project.boards[0];
+    let free = copper(b);
+    let found = coppercraft_drc::check(b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short));
+    found.filter_map(|v| if let [ItemRef::Item(p), ItemRef::Item(q)] = v.items[..] { Some((p, q)) } else { None }).filter(|(p, q)| free.contains_key(p) && free.contains_key(q)).collect()
+}
+
+/// Two tracks of two nets dragged so that one lands on what stretches with the other: refused, by
+/// name, and nothing changes. Without pushing it is still allowed.
+#[test]
+fn tracks_dragged_onto_each_other_are_refused() {
+    for (mut s, ids, d) in [(hub(), [767, 569], (350_000, 450_000)), (four(), [88, 69], (-3_000_000, 1_100_000))] {
+        assert!(faults(&s).is_empty());
+        let start = s.project.clone();
+        let why = group(&mut s, &ids, d, "shove").expect_err("two dragged tracks short");
+        assert!(why.contains("both move or stretch in this drag") && why.contains("drag less far"), "{why}");
+        assert!(s.project == start, "a refused drag changed the board");
+        group(&mut s, &ids, d, "ignore").unwrap();
+        assert!(!faults(&s).is_empty());
+    }
+}
+
+/// The same tracks a little way still go, and a short made with pushing off does not hold them:
+/// they move together as they are, and out of it.
+#[test]
+fn a_group_drag_with_room_goes_and_one_out_of_a_short_too() {
+    for (mut s, ids, d) in [(hub(), [767, 569], (350_000, 450_000)), (four(), [88, 69], (-3_000_000, 1_100_000))] {
+        let start = s.project.clone();
+        group(&mut s, &ids, (d.0 / 20, d.1 / 20), "shove").unwrap();
+        assert!(faults(&s).is_empty());
+        s.project = start;
+        group(&mut s, &ids, d, "ignore").unwrap();
+        let bad = faults(&s);
+        group(&mut s, &ids, (d.0 / 100, d.1 / 100), "shove").unwrap();
+        assert!(!faults(&s).is_empty() && faults(&s).len() <= bad.len());
+        group(&mut s, &ids, (-d.0 - d.0 / 100, -d.1 - d.1 / 100), "shove").unwrap();
+        assert!(faults(&s).is_empty(), "back where they came from is clear");
+    }
 }

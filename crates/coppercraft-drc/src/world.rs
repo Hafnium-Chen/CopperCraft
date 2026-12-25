@@ -3,6 +3,7 @@
 
 use super::*;
 pub use crate::drills::Drill;
+pub use crate::SLACK;
 pub use crate::geom::{Geo as Shape, distance, distance_within};
 use coppercraft_model::copper::rule_layers;
 use coppercraft_rules::values::LayerWidths;

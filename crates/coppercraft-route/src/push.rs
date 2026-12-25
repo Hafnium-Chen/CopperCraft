@@ -3,14 +3,14 @@
 //! now runs into are pushed aside the same way the interactive router shoves them. As in Altium,
 //! what is pushed goes ahead of the drag: the ground the dragged copper swept over stays empty.
 
-use crate::index::{Field, Key, Ob, Wall};
+use crate::index::{Field, Index, Key, Ob, Wall};
 use crate::shove::DEPTH;
 use crate::{InteractiveRoute, ItemRef, Mode, Moved, Options, Pushed, Start};
-use coppercraft_drc::world::Shape;
+use coppercraft_drc::world::{SLACK, Shape, distance};
 use coppercraft_geom::{Coord, Point, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A track or via the drag changed: its id and where its ends were before (a via's centre twice),
 /// None for a piece the drag added.
@@ -97,6 +97,56 @@ pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point) -> Result<Vec<Mov
         }
     }
     Err(last.map(|it| ItemRef::Item(board.items[it].id)))
+}
+
+/// Two of the tracks and vias `changed` (moved, added or gone) that a drag from `before` to `after`
+/// left too close to each other, or touching, and that were not before. A fault that was there and
+/// is no worse is not told of, also when it is now on the next piece of the same line.
+pub fn new_clash(before: &Board, after: &Board, changed: &HashSet<Id>) -> Option<(Id, Id)> {
+    let now = clashes(after, changed);
+    if now.is_empty() {
+        return None;
+    }
+    let was = clashes(before, changed);
+    let old: HashMap<Id, _> = before.items.iter().filter(|i| changed.contains(&i.id)).filter_map(|i| Some((i.id, ends(&i.kind)?))).collect();
+    // One piece, or two joined end to end before the drag; the drag put a new one in the line.
+    let same = |p: Piece, q: Piece| p.1 == q.1 && (p.0 == q.0 || old.get(&p.0).is_none_or(|e| old.get(&q.0).is_some_and(|f| e.iter().any(|x| f.contains(x)))));
+    now.into_iter().find(|&(a, b, d)| !was.iter().any(|&(p, q, e)| e <= d + 2.0 && ((same(a, p) && same(b, q)) || (same(a, q) && same(b, p))))).map(|(a, b, _)| (a.0, b.0))
+}
+
+/// A track or via and its net.
+type Piece = (Id, Option<pcb::NetId>);
+
+/// The pairs of the tracks and vias `ids` on different nets that DRC would call too close or
+/// touching, each with its net, and how far apart they are (0 when they touch).
+fn clashes(board: &Board, ids: &HashSet<Id>) -> Vec<(Piece, Piece, f64)> {
+    // Only those, so that a drag of a few on a large board stays quick.
+    let mut few = Board { components: vec![], ..board.clone() };
+    few.items.retain(|i| ids.contains(&i.id) && ends(&i.kind).is_some());
+    let ix = Index::new(&few);
+    let mut out = vec![];
+    for o in &ix.obs {
+        let (Some(layer), Some(info), Some(src)) = (o.layer, o.info, o.src) else { continue };
+        let width = match &few.items[src].kind {
+            pcb::Kind::Track { width, .. } => *width,
+            pcb::Kind::Via(v) => v.diameter,
+            _ => continue,
+        };
+        let Some([a, b]) = ends(&few.items[src].kind) else { continue };
+        // Each pair once.
+        let skip = |q: &Ob| q.src <= Some(src);
+        let f = Field::new(&ix, layer, width, &ix.world.infos[info], o.net, &skip, &[]);
+        for hit in f.hits(a, b) {
+            let Key::Ob(k) = hit else { continue };
+            let Some(other) = ix.obs[k].src else { continue };
+            let d = distance(&o.shape, &ix.obs[k].shape).0.max(0.0);
+            if d <= 1.0 || d + SLACK < f.gap(hit) as f64 {
+                let of = |i: usize| (few.items[i].id, few.items[i].net);
+                out.push((of(src), of(other), d));
+            }
+        }
+    }
+    out
 }
 
 /// The ends of a track, or a via's centre twice.

@@ -50,7 +50,7 @@ const TOUCH: f64 = 1.0;
 /// in). Imported coordinates are rounded to whole nanometres (Altium's unit is 2.54 nm) and arcs
 /// and rounded corners are flattened, so a gap drawn exactly at the rule can measure a hair
 /// short. Nothing a fab could see.
-const SLACK: f64 = 1000.0;
+pub const SLACK: f64 = 1000.0;
 /// How far a size may be past its limit from converting between mil and mm alone: 0.4 mm of via
 /// is 399999 nm in an Altium file.
 const ROUNDING: Coord = 10;
