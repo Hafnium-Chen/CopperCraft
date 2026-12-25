@@ -3,7 +3,7 @@
 
 use coppercraft_altium::pcb::{PcbDoc, Primitive};
 use coppercraft_model::pcb::{Board, Item, Kind, Layer, RegionKind};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The stream with the mask and paste openings of fills and regions.
 const OPENINGS: &str = "ExtendedPrimitiveInformation";
@@ -103,7 +103,8 @@ fn pcb_counts_match_the_raw_records() {
     for f in coppercraft_altium::corpus_files(&["PcbDoc"]) {
         let d = PcbDoc::read(&f).unwrap();
         let mut p = coppercraft_model::Project::new("t");
-        let b = coppercraft_altium_import::board(&mut p, &d, "x.PcbDoc", &mut vec![]);
+        let mut warnings = vec![];
+        let b = coppercraft_altium_import::board(&mut p, &d, "x.PcbDoc", &mut warnings);
         let got = counts(&b);
         let s = d.summary();
         // Every region record with an area becomes a pour fill piece, a region item or a board
@@ -114,7 +115,12 @@ fn pcb_counts_match_the_raw_records() {
             v.dedup();
             v.len()
         };
-        let regions = d.regions().iter().filter(|r| corners(r) > 2 && !(r.polygon().is_some() && matches!(r.layer(), coppercraft_altium::pcb::Layer::Plane(_)))).count();
+        // A polygon off copper (on silkscreen, say) is not imported, nor its pieces: each has a warning.
+        let skipped: BTreeSet<usize> = d.polygons().iter().enumerate().filter(|(_, q)| q.get("LAYER").and_then(|l| coppercraft_altium::pcb::Layer::from_v7_name(&l)).is_some_and(|l| !l.is_copper())).map(|(i, _)| i).collect();
+        println!("polygons off copper: skipped {}", skipped.len());
+        let said: Vec<_> = warnings.iter().filter(|w| w.ends_with("is not on a copper layer and was skipped")).cloned().collect();
+        assert_eq!(said, skipped.iter().map(|i| format!("x.PcbDoc: polygon {i} is not on a copper layer and was skipped")).collect::<Vec<_>>(), "one warning for each skipped polygon");
+        let regions = d.regions().iter().filter(|r| !r.polygon().is_some_and(|k| skipped.contains(&usize::from(k)))).filter(|r| corners(r) > 2 && !(r.polygon().is_some() && matches!(r.layer(), coppercraft_altium::pcb::Layer::Plane(_)))).count();
         // A keepout drawn on a copper layer is a keepout region here, whatever it was drawn with.
         let (tracks, arcs, fills) = (copper_keepouts(d.tracks()), copper_keepouts(d.arcs()), copper_keepouts(d.fills()));
         println!("keepouts on copper: tracks {tracks} arcs {arcs} fills {fills}");
@@ -128,7 +134,7 @@ fn pcb_counts_match_the_raw_records() {
             println!("plane: poured {} pieces {} {}", p.poured != 0, p.fill.len(), if p.fill.is_empty() { "FAIL" } else { "pass" });
             assert!(!p.fill.is_empty(), "a plane has no copper");
         }
-        let want = [("components", s.components), ("pads", s.pads), ("tracks", s.tracks - tracks), ("vias", s.vias), ("arcs", s.arcs - arcs), ("fills", s.fills - fills), ("nets", s.nets), ("polygons", s.polygons), ("regions", regions)];
+        let want = [("components", s.components), ("pads", s.pads), ("tracks", s.tracks - tracks), ("vias", s.vias), ("arcs", s.arcs - arcs), ("fills", s.fills - fills), ("nets", s.nets), ("polygons", s.polygons - skipped.len()), ("regions", regions)];
         for (k, w) in want {
             let g = got.get(k).copied().unwrap_or(0) + if k == "regions" { got.get("fill_regions").copied().unwrap_or(0) + b.cutouts.len() } else { 0 };
             println!("{k}: raw {w} imported {g} {}", if g == w { "pass" } else { "FAIL" });
@@ -179,14 +185,21 @@ fn schematic_netlist_matches_the_board() {
         let net = coppercraft_connect::netlist(p);
         let sch: HashMap<(String, String), String> = net.nets.iter().flat_map(|n| n.pins.iter().map(move |pin| ((pin.designator.clone(), pin.pin.clone()), n.name.clone()))).collect();
         let Some(b) = p.boards.first() else { continue };
+        let parts = coppercraft_connect::channels::parts(p);
+        let mut numbers: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+        for (_, c) in parts.project.sch_components() {
+            numbers.entry(&c.designator).or_default().extend(c.symbol.pins.iter().map(|q| q.number.as_str()));
+        }
         // Pins by board net; each net pair is matched by majority both ways.
         let mut pins: Vec<(Pin, Option<String>, Option<String>)> = vec![];
         for c in &b.components {
+            // The pin each pad is for, as Update PCB pairs them.
+            let of = c.footprint.pins_of_pads(numbers.get(c.designator.as_str()).into_iter().flatten().copied());
             for i in &c.footprint.items {
                 if let Kind::Pad(pad) = &i.kind
                     && !pad.name.is_empty()
                 {
-                    let key = (c.designator.clone(), pad.name.clone());
+                    let key = (c.designator.clone(), of.get(pad.name.as_str()).copied().unwrap_or(&pad.name).to_string());
                     let pcb = pad.net.and_then(|n| b.net_name(n)).map(str::to_string);
                     // A pin drawn as several pads (thermal pad copies) counts once, with any pad's net.
                     match pins.iter_mut().find(|(k, _, _)| *k == key) {
@@ -229,29 +242,36 @@ fn schematic_netlist_matches_the_board() {
     }
 }
 
+/// Whether Altium marks part `d` No BOM (a test point, say): it is placed, but never in a BOM.
+/// `parts` has the parts of a repeated sheet by their names on the board (B1A for B1).
+fn no_bom(parts: &coppercraft_connect::channels::Design, d: &str) -> bool {
+    parts.project.sch_components().any(|(_, c)| c.designator == d && !c.attrs.kind.in_bom())
+}
+
 /// Every variant's BOM and pick-and-place leave out exactly the designators the variant marks
-/// not fitted (Altium's default: not-fitted parts are excluded), and nothing else.
+/// not fitted (Altium's default: not-fitted parts are excluded), and nothing else. A No BOM part
+/// that is not fitted leaves the pick-and-place only: the BOM never had it.
 #[test]
 fn variant_bom_drops_exactly_the_not_fitted_parts() {
     for prj in projects() {
         let p = coppercraft_altium_import::import(&prj).expect("import").project;
         let Some(b) = p.boards.first() else { continue };
         let s = coppercraft_outjob::BomSettings { columns: vec!["Designator".into()], group: false, ..Default::default() };
-        let designators = |variant: Option<&str>| -> std::collections::BTreeSet<String> {
+        let parts = coppercraft_connect::channels::parts(&p);
+        let designators = |variant: Option<&str>| -> [BTreeSet<String>; 2] {
             let mut w = vec![];
-            let bom: std::collections::BTreeSet<String> = coppercraft_outjob::bom_table(&p, b, variant, &s, &mut w).unwrap().1.into_iter().map(|r| r[0].clone()).collect();
-            let pnp: std::collections::BTreeSet<String> = coppercraft_outjob::pnp_table(&p, b, variant, &coppercraft_outjob::PnpSettings::default(), &mut w).unwrap().1.into_iter().map(|r| r[0].clone()).collect();
-            // A part Altium marks No BOM (a test point, say) is still placed.
-            let no_bom = |d: &str| p.sch_components().any(|(_, c)| c.designator == d && !c.attrs.kind.in_bom());
-            assert_eq!(bom, pnp.into_iter().filter(|d| !no_bom(d)).collect(), "BOM and pick-and-place list the same parts, but for the No BOM ones");
-            bom
+            let bom: BTreeSet<String> = coppercraft_outjob::bom_table(&p, b, variant, &s, &mut w).unwrap().1.into_iter().map(|r| r[0].clone()).collect();
+            let pnp: BTreeSet<String> = coppercraft_outjob::pnp_table(&p, b, variant, &coppercraft_outjob::PnpSettings::default(), &mut w).unwrap().1.into_iter().map(|r| r[0].clone()).collect();
+            assert_eq!(bom, pnp.iter().filter(|d| !no_bom(&parts, d)).cloned().collect(), "BOM and pick-and-place list the same parts, but for the No BOM ones");
+            [bom, pnp]
         };
-        let base = designators(None);
+        let [base, base_placed] = designators(None);
         for (i, v) in p.variants.iter().enumerate() {
-            let fitted = designators(Some(&v.name));
-            let dropped: std::collections::BTreeSet<String> = base.difference(&fitted).cloned().collect();
-            let dnp: std::collections::BTreeSet<String> = coppercraft_connect::variants::view(&p, Some(&v.name), Some(b)).expect("its variant").not_fitted.into_iter().collect();
-            let ok = dropped == dnp && fitted.is_subset(&base);
+            let [fitted, placed] = designators(Some(&v.name));
+            let dropped: BTreeSet<String> = base.difference(&fitted).cloned().collect();
+            let dnp: BTreeSet<String> = coppercraft_connect::variants::view(&p, Some(&v.name), Some(b)).expect("its variant").not_fitted.into_iter().collect();
+            let ok = dropped == dnp.iter().filter(|d| !no_bom(&parts, d)).cloned().collect() && fitted.is_subset(&base)
+                && dnp == base_placed.difference(&placed).cloned().collect() && placed.is_subset(&base_placed);
             println!("variant {i}: base {} fitted {} not fitted {} dropped {} {}", base.len(), fitted.len(), dnp.len(), dropped.len(), if ok { "pass" } else { "FAIL" });
             assert!(ok);
         }
@@ -260,37 +280,49 @@ fn variant_bom_drops_exactly_the_not_fitted_parts() {
 }
 
 /// The OutJob's named variant (Altium's VariantName) builds a BOM without exactly that variant's
-/// not-fitted parts: six in the corpus's assembly variant.
+/// not-fitted parts: six in the local corpus's assembly variant. the local corpus must have such a
+/// job; another project (COPPERCRAFT_CORPUS_DRC=report) whose jobs name none of its variants is
+/// skipped, and says so.
 #[test]
 fn outjob_variant_bom_leaves_out_its_dnp_parts() {
+    let strict = std::env::var("COPPERCRAFT_CORPUS_DRC").map_or(true, |m| m != "report");
     let mut checked = 0;
     for prj in projects() {
+        let (before, mut unknown) = (checked, 0);
         let p = coppercraft_altium_import::import(&prj).expect("import").project;
         let Some(b) = p.boards.first() else { continue };
+        let parts = coppercraft_connect::channels::parts(&p);
         let dir = prj.parent().unwrap();
         let jobs: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("OutJob"))).collect();
-        for f in jobs {
-            let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).to_string();
+        for f in &jobs {
+            let text = String::from_utf8_lossy(&std::fs::read(f).unwrap()).to_string();
             let (job, _) = coppercraft_outjob::import_altium(&text);
             // Every variant an output builds: its own, or the job's.
-            let names: std::collections::BTreeSet<&String> = job.containers.iter().flat_map(|c| &c.outputs).filter_map(|o| o.variant.as_ref().or(job.variant.as_ref())).chain(&job.variant).collect();
+            let names: BTreeSet<&String> = job.containers.iter().flat_map(|c| &c.outputs).filter_map(|o| o.variant.as_ref().or(job.variant.as_ref())).chain(&job.variant).collect();
             for name in names {
-                let v = p.variants.iter().find(|v| v.name.eq_ignore_ascii_case(name)).expect("the OutJob's variant is one of the project's");
+                let Some(v) = p.variants.iter().find(|v| v.name.eq_ignore_ascii_case(name)) else {
+                    assert!(!strict, "the OutJob's variant is one of the project's");
+                    unknown += 1;
+                    continue;
+                };
                 let s = coppercraft_outjob::BomSettings { columns: vec!["Designator".into()], group: false, ..Default::default() };
                 let mut w = vec![];
                 let all = coppercraft_outjob::bom_table(&p, b, None, &s, &mut w).unwrap().1.len();
                 let fitted = coppercraft_outjob::bom_table(&p, b, Some(&v.name), &s, &mut w).unwrap().1.len();
                 let v = coppercraft_connect::variants::view(&p, Some(&v.name), Some(b)).expect("its variant");
                 println!("outjob variant: {all} parts, {fitted} fitted, {} not fitted", v.not_fitted.len());
-                assert_eq!(all - fitted, v.not_fitted.len());
-                if job.variant.as_ref() == Some(name) {
+                assert_eq!(all - fitted, v.not_fitted.iter().filter(|d| !no_bom(&parts, d)).count());
+                if strict && job.variant.as_ref() == Some(name) {
                     assert_eq!(v.not_fitted.len(), 6);
                 }
                 checked += 1;
             }
         }
+        if checked == before {
+            println!("SKIP outjob variant BOM: nothing checked, {} OutJobs beside the project name none of its {} variants ({unknown} names it does not have)", jobs.len(), p.variants.len());
+        }
     }
-    assert!(checked > 0 || coppercraft_altium::corpus_dir().is_none(), "no OutJob variant found in the corpus");
+    assert!(checked > 0 || !strict || coppercraft_altium::corpus_dir().is_none(), "no OutJob variant found in the corpus");
 }
 
 /// Designators, shown parameters and net labels of imported sheets keep clear of each other as
