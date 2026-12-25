@@ -288,26 +288,6 @@ fn label(t: &coppercraft_altium::pcb::Text) -> bool {
     m.get(40).is_some_and(|&b| b != 0) || m.get(41).is_some_and(|&b| b != 0)
 }
 
-/// A `.Designator` drawn on a mechanical layer (an assembly drawing's) is an ordinary string of the
-/// footprint, beside the label each placed part gets: write it back as the footprint spells it.
-fn keep_mechanical_labels(doc: &mut PcbDoc, fps: &[coppercraft_model::pcb::Footprint]) {
-    use coppercraft_model::pcb::{Kind, Layer};
-    let mut spelt: Vec<_> = fps
-        .iter()
-        .map(|f| f.items.iter().filter_map(|it| if let Kind::Text(t) = &it.kind { t.text.eq_ignore_ascii_case(".Designator").then_some(t) } else { None }))
-        .collect();
-    for i in 0..doc.texts().len() {
-        let t = &doc.texts()[i];
-        // The board holds a footprint's labels in the order the footprint does.
-        let Some(own) = t.component().filter(|_| t.main().get(41) == Some(&1)) else { continue };
-        let Some(was) = spelt.get_mut(usize::from(own)).and_then(Iterator::next) else { continue };
-        if matches!(was.layer, Layer::Mechanical(_)) {
-            doc.texts_mut()[i].prim_mut().sub_mut(0)[41] = 0;
-            super::super::set_text_string(doc, i, &was.text);
-        }
-    }
-}
-
 /// The primitives of `list` that belong to component `own` and pass `keep`, with no component,
 /// onto `data`.
 fn cut<P: Primitive + coppercraft_altium::pcb::record::Record + Clone>(list: &[P], own: Option<u16>, keep: impl Fn(&P) -> bool, data: &mut Vec<u8>, count: &mut u32) {
@@ -392,8 +372,7 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
     if !dropped.is_empty() {
         report.warnings.push(format!("{file}: {} 3D models were left out because their STEP files were not read (body outlines and heights are kept)", dropped.len()));
     }
-    let mut doc = PcbDoc::from_bytes(&board_doc(&b, &steps, file, &BTreeMap::new(), report)?).map_err(|e| e.to_string())?;
-    keep_mechanical_labels(&mut doc, &fps);
+    let doc = PcbDoc::from_bytes(&board_doc(&b, &steps, file, &BTreeMap::new(), report)?).map_err(|e| e.to_string())?;
     // A library keeps its models under /Library/Models, shared by every footprint.
     let shared: Vec<Stream> = doc.compound.streams.iter().filter_map(|s| s.path.strip_prefix("/Models/").map(|rest| stream(format!("/Library/Models/{rest}"), s.data.clone()))).collect();
     let mut c = Compound::default();
@@ -527,6 +506,23 @@ mod tests {
                 assert!(x.0 == y.0 && near(x.1, y.1) && near(x.2, y.2), "{} pad {}", p.id, x.0);
             }
         }
+    }
+
+    /// An assembly drawing's designator is a text of the footprint like any other, beside the one
+    /// each placed part gets.
+    #[test]
+    fn a_designator_on_a_mechanical_layer_stays_beside_the_one_on_the_overlay() {
+        use coppercraft_model::pcb::{Item, Kind, Layer, Text};
+        let mut part = coppercraft_parts::generate::chip("R", "0603").unwrap();
+        let text = Text { layer: Layer::Mechanical(15), at: Point::ZERO, text: ".designator".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default() };
+        part.footprint.items.insert(0, Item { id: Id(0), origin: None, net: None, kind: Kind::Text(text) });
+        let dir = std::env::temp_dir().join(format!("cc-libexport-labels-{}", std::process::id()));
+        export_library(&[part], &Models::new(), "L", &dir).unwrap();
+        let h = crate::library::harvest(&[dir.join("L.SchLib"), dir.join("L.PcbLib")], &[]).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let mut texts: Vec<_> = h.parts[0].footprint.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some((t.text.as_str(), t.layer)) } else { None }).collect();
+        texts.sort();
+        assert_eq!(texts, [(".Designator", Layer::TopOverlay), (".designator", Layer::Mechanical(15))]);
     }
 
     #[test]
