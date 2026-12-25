@@ -34,7 +34,7 @@ fn a_turned_parts_fills_match_the_gerber_regions() {
             unique_id: String::new(),
             locked: false,
         };
-        let drawn: Vec<_> = placed(&part, 2)
+        let drawn: Vec<_> = placed(&part, 2usize)
             .into_iter()
             .map(|k| {
                 let pcb::Kind::Fill { a, b, angle, .. } = k else { panic!("not a fill") };

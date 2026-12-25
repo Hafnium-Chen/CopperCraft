@@ -274,7 +274,7 @@ mod tests {
         is(50_000, -30_000, pt(0, 0), "Board corner");
         is(7 * MM, 20 * MM + 100_000, pt(7 * MM, 20 * MM), "Board edge");
         is(10 * MM + 20_000, 10 * MM + 20_000, pt(10 * MM, 10 * MM), "R1 origin");
-        let pad = coppercraft_render::placed(&b.components[0], 2).into_iter().find_map(|k| if let pcb::Kind::Pad(p) = k { Some(p) } else { None }).unwrap();
+        let pad = coppercraft_render::placed(&b.components[0], 2usize).into_iter().find_map(|k| if let pcb::Kind::Pad(p) = k { Some(p) } else { None }).unwrap();
         let name = format!("R1.{}", pad.name);
         is(pad.at.x + 30_000, pad.at.y, pad.at, &format!("{name} centre"));
         let h = find(&b, pt(pad.at.x, pad.at.y + pad.size.y / 2 + 40_000), 0, &o, &|_| true).unwrap();
