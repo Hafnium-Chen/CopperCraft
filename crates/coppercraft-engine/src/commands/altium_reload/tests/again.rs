@@ -71,6 +71,11 @@ fn what_the_trip_moved_is_no_change_here() {
         let b = Bench::new(if new_files { "again-quiet-new" } else { "again-quiet" });
         let mut s = b.open();
         via(&mut s, "50.123456mm");
+        // One covered on both sides, one on the bottom only: Altium has each with a mask of its own.
+        via(&mut s, "52.123456mm");
+        if let Kind::Via(v) = &mut s.project.boards[0].items.last_mut().unwrap().kind {
+            v.mask.open.top = true;
+        }
         s.run("pcb.place.footprint", json!({"board": 0, "part": "CAP-0805", "at": ["40.123456mm", "35.000001mm"], "designator": "C9", "rotation": 37.3, "bottom": true})).unwrap();
         if new_files {
             // Not written into a sheet that has no text to copy the look of, as the export says.
