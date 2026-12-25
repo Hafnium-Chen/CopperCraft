@@ -49,6 +49,21 @@ fn an_active_bar_tool_is_built_or_has_the_id_of_its_menu_item() {
     }
 }
 
+/// A board's menu has Smart Paste too, but only a sheet's works so far.
+#[test]
+fn smart_paste_is_soon_on_a_board_and_works_on_a_sheet() {
+    for (kind, soon_here) in [(DocKind::Schematic, false), (DocKind::Pcb, true)] {
+        let mut s = shell(kind);
+        assert_eq!(soon::is_built_in("edit.smart_paste", s.context()), !soon_here);
+        let listed = s.help_topics("smart paste").iter().any(|t| t.command == "edit.smart_paste");
+        assert_eq!(listed, !soon_here, "help lists what works here");
+        s.dispatch("edit.smart_paste");
+        let said: Vec<&str> = s.messages.items.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(said.iter().any(|m| m.starts_with("Smart Paste") && m.ends_with("is coming soon")), soon_here, "{said:?}");
+        assert!(!said.contains(&"command: edit.smart_paste"));
+    }
+}
+
 /// In a process of its own: it presses the snap, view and filter switches too, and those are shared
 /// by the whole program, so tests running beside it would find snapping off.
 #[test]
@@ -98,7 +113,9 @@ fn every_built_command_does_something() {
                 Err(_) => panics.push(format!("{id} ({})", if kind == DocKind::Pcb { "pcb" } else { "sch" })),
                 Ok(()) => {
                     let new: Vec<&str> = s.messages.items.iter().skip(before).map(|m| m.text.as_str()).collect();
-                    let fell = new.iter().any(|m| *m == format!("command: {id}"));
+                    // Built for the other editor only: here it has to say so.
+                    let soon_here = !soon::is_built_in(id, s.context());
+                    let fell = new.iter().any(|m| *m == format!("command: {id}")) || soon_here && !new.iter().any(|m| m.ends_with(" is coming soon"));
                     live |= !fell;
                     if fell && menu.contains(id) {
                         dead.push(format!("{id} ({})", if kind == DocKind::Pcb { "pcb" } else { "sch" }));
