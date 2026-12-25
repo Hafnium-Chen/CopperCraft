@@ -170,7 +170,8 @@ cmd!(SILKSCREEN_CUT, "reports.silkscreen_cut", "Silkscreen Cut Away", "Lists eve
         let list: Vec<Value> = cuts.iter().take(limit).map(|c| {
             let over: Vec<&str> = kinds.iter().filter(|(k, _)| c.over.contains(k)).map(|k| k.1).collect();
             let part = c.part.and_then(|k| b.components.get(k)).map(|p| &p.designator);
-            json!({"at": c.at, "side": ["top", "bottom"][c.side], "over": over, "part": part, "id": c.item.0})
+            let side = ["top", "bottom"][c.side];
+            json!({"at": c.at, "side": side, "over": over, "part": part, "id": c.item.0})
         }).collect();
         Ok(json!({"top": count(0), "bottom": count(1), "capped": list.len() < cuts.len(), "cut": list}))
     });
