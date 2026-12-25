@@ -230,6 +230,7 @@ mod tests {
     fn silkscreen_cut_over_a_via_is_listed_by_the_command_the_warning_names() {
         let dir = std::env::temp_dir().join(format!("coppercraft-silkcut-{}", std::process::id()));
         let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
         s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
         let coppercraft_model::pcb::Kind::Via(v) = &mut s.project.boards[0].items[0].kind else { panic!("no via") };
