@@ -38,19 +38,20 @@ pub(super) struct Settings {
 }
 
 /// Write the settings of `sheet` that differ from `was`, the sheet as the file has it.
-pub(super) fn write(doc: &mut SchDoc, was: &Sheet, sheet: &Sheet, ids: &mut BTreeSet<String>) -> Settings {
+pub(super) fn write(doc: &mut SchDoc, was: &Sheet, sheet: &Sheet, ids: &mut BTreeSet<String>, kept: &mut BTreeSet<String>) -> Settings {
     let mut out = Settings::default();
     let file = &sheet.file;
     let template = older::template_changed(&was.template, sheet);
+    let frame = older::frame_as_read(&was.frame, sheet, kept);
     let mut left = vec![];
     if let Some(head) = doc.objects_mut().iter_mut().find(|r| r.kind() == Some(T::Sheet)) {
         paper(head, was, sheet);
-        if template || was.frame.hide_border != sheet.frame.hide_border {
+        if template || frame.hide_border != sheet.frame.hide_border {
             set_flag(head, "BORDERON", border(sheet));
             set_flag(head, "TITLEBLOCKON", title_block(&sheet.template));
         }
-        if let Some(c) = sheet.frame.sheet_color {
-            set_int(head, "AREACOLOR", crate::sch::rgb(c.into()).into());
+        if frame.sheet_color != sheet.frame.sheet_color {
+            set_int(head, "AREACOLOR", sheet.frame.sheet_color.map_or(crate::sch::PAPER_COLOR, |c| crate::sch::rgb(c.into()).into()));
         }
         if template && !matches!(sheet.template.as_str(), "" | "Standard" | "Edge Border" | "None") {
             let shown = match (title_block(&sheet.template), border(sheet)) {

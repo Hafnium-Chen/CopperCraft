@@ -1,7 +1,7 @@
 //! What Properties shows of the objects on a sheet.
 
 use super::super::Shell;
-use super::super::panels::sch_fields;
+use super::super::panels::{sch_fields, waived};
 use super::super::prop_rows as rows;
 use super::view::{Extra, Group, Run, View};
 use super::{Ed, Field, Lists, Look, merged};
@@ -31,13 +31,14 @@ impl Shell {
             }
         }
         let one = sel.len() == 1;
+        let marked = kinds.iter().any(|k| matches!(k.2[0].kind, sch::Kind::NoErc { .. }));
         let groups = kinds.into_iter().map(|(title, items, all)| Group {
             one: title,
             items,
             rows: merged(all.into_iter().map(|i| sch_fields(i, mm, one))),
             run: Run::Sheet,
         }).collect();
-        let mut v = View { groups, ..Default::default() };
+        let mut v = View { groups, lists: Lists { waived: if marked { waived() } else { vec![] }, ..Default::default() }, ..Default::default() };
         if let [Sel::Sheet { sheet, id }] = *sel {
             self.one_on_sheet(&mut v, sheet, id);
         }

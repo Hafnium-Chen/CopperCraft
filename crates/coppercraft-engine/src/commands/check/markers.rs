@@ -12,9 +12,10 @@ use coppercraft_model::{Project, sch};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
-/// Whether a marker for `rule` covers violations of `kind`.
+/// Whether a marker for `rule` covers violations of `kind`. One for `connection_problem` also covers
+/// `similar_objects`, which was part of it.
 fn fits(rule: Option<&str>, kind: &str) -> bool {
-    rule.is_none_or(|r| r.split(',').map(str::trim).any(|r| r == kind || r == "connections" && CONNECTION_KINDS.contains(&kind)))
+    rule.is_none_or(|r| r.split(',').map(str::trim).any(|r| r == kind || r == "connections" && CONNECTION_KINDS.contains(&kind) || r == "connection_problem" && kind == "similar_objects"))
 }
 
 struct Marker<'a> {
@@ -79,7 +80,7 @@ pub(super) fn marked(sheet: &sch::Sheet, at: Point, kind: &str) -> bool {
 
 /// The `violation` a marker is stored with, from one kind, a comma-separated list or an array of
 /// them. A kind can be given by its id or by its name.
-pub(super) fn rules(v: &Value) -> Result<Option<String>, Error> {
+pub(in crate::commands) fn rules(v: &Value) -> Result<Option<String>, Error> {
     let texts: Vec<&str> = match v {
         Value::Null => vec![],
         Value::String(s) => vec![s],

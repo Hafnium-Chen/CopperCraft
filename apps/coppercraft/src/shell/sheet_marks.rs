@@ -220,15 +220,16 @@ fn size(xf: &view::Xf) -> f32 {
     (xf.zoom / 0.4).clamp(0.6, 1.6)
 }
 
-/// The wavy line of a mark, from one end to the other.
+/// The wavy line of a mark, from one end to the other, clear of the box of a selected text.
 fn wave(xf: &view::Xf, r: &Box2, upright: bool) -> (Pos2, Pos2) {
     let (k, lo, hi) = (size(xf), xf.p(r.min), xf.p(r.max));
+    let off = (7.0 * k).max(6.0);
     // On the screen, min is bottom left.
     if upright {
-        let x = hi.x + 7.0 * k;
+        let x = hi.x + off;
         return (pos2(x, hi.y), pos2(x, lo.y));
     }
-    let y = lo.y + 7.0 * k;
+    let y = lo.y + off;
     if hi.x - lo.x < 12.0 * k { (pos2((lo.x + hi.x) / 2.0 - 12.0 * k, y), pos2((lo.x + hi.x) / 2.0 + 12.0 * k, y)) } else { (pos2(lo.x, y), pos2(hi.x, y)) }
 }
 

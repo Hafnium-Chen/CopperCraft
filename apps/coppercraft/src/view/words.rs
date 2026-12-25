@@ -39,12 +39,29 @@ pub fn label_box(font: &TextFont, l: &LabelPlace) -> Rect {
     sch::label_rect_wide(l, width)
 }
 
+/// [`label_box`] with room for the tails of letters such as g, on the side of the baseline they hang from.
+pub fn tailed_box(font: &TextFont, l: &LabelPlace) -> Rect {
+    let turned = if l.flipped { l.angle + 180.0 } else { l.angle };
+    let (r, tail) = (label_box(font, l), pt(0, -(l.size as f64 * sch::EM * sch::DESCENT).round() as Coord).rotated(turned));
+    r.union(Rect::new(r.min + tail, r.max + tail))
+}
+
+/// A net label's letters as [`label_box`] takes them, without the marks for its overbars.
+fn net_label_place(l: &sch::Label) -> LabelPlace {
+    let (angle, anchor) = l.readable();
+    LabelPlace { text: sch::parse_overbar(&l.text).0, at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }
+}
+
 /// The box of a net label's letters, down to its connection point.
 pub(super) fn net_label_box(l: &sch::Label) -> Rect {
-    let (angle, anchor) = l.readable();
-    let mut r = label_box(&l.font, &LabelPlace { text: sch::parse_overbar(&l.text).0, at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false });
+    let mut r = label_box(&l.font, &net_label_place(l));
     r.add(l.at);
     r
+}
+
+/// The box a selected net label is marked by.
+pub(super) fn net_label_mark(l: &sch::Label) -> Rect {
+    net_label_box(l).union(tailed_box(&l.font, &net_label_place(l)))
 }
 
 /// Where the net name of a power port drawn as `look` stands.
@@ -69,11 +86,11 @@ pub(super) fn power_port_box(pp: &sch::PowerPort) -> Rect {
     r
 }
 
-/// The mark of a selected or pointed-at text: a box round its letters with a light fill, as strong as `color`.
+/// The mark of a selected or pointed-at text: a box a little outside `r`, its letters with their
+/// tails, with a light fill, as strong as `color`.
 pub fn text_mark(p: &egui::Painter, xf: &Xf, r: Rect, color: Color32) {
     let r = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
-    // Room for the tails of letters such as g, which hang below the box.
-    let r = r.expand(2.0 + 0.25 * r.width().min(r.height()));
+    let r = r.expand((0.08 * r.width().min(r.height())).clamp(1.0, 4.0));
     let color = color.to_srgba_unmultiplied();
     let of = |a: u8| Color32::from_rgba_unmultiplied(color[0], color[1], color[2], a);
     p.rect(r, 0.0, of(color[3] / 2), Stroke::new(1.5, of(color[3].saturating_mul(2))), egui::StrokeKind::Outside);
@@ -84,7 +101,7 @@ pub fn hovered_label(cache: &SheetCache, sheet: &sch::Sheet, q: Point, tol: Coor
     sheet.items.iter().enumerate().rev().find_map(|(i, item)| {
         let sch::Kind::Component(c) = &item.kind else { return None };
         let (d, v) = cache.labels.get(i)?.as_ref()?;
-        let on = |l: &LabelPlace, which| Some(label_box(&part_text::get(c, which).font, l)).filter(|r| !l.text.is_empty() && r.inflate(tol).contains(q));
+        let on = |l: &LabelPlace, which| (!l.text.is_empty() && label_box(&part_text::get(c, which).font, l).inflate(tol).contains(q)).then(|| tailed_box(&part_text::get(c, which).font, l));
         on(d, DESIGNATOR_TEXT).or_else(|| on(v.as_ref()?, COMMENT_TEXT))
     })
 }
@@ -176,6 +193,24 @@ mod tests {
             let (mark, letters) = (boxes[0].rect, ink(&marked));
             assert!(boxes[0].fill.a() > 0 && mark.contains_rect(letters), "{mark:?} is not round {letters:?}, {:?}", sheet.items[0].kind);
             assert!(draw(&[]).is_empty());
+        }
+    }
+
+    /// The mark stands as far out on every side, so a label on a wire is not boxed well past the wire.
+    #[test]
+    fn a_net_labels_mark_is_close_and_even() {
+        for zoom in [0.1, 0.4, 1.0, 4.0] {
+            let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::ZERO, zoom };
+            for angle in [0.0, 90.0, 180.0, 270.0] {
+                let l = sch::Label { at: pt(0, 0), text: "PWR_K".into(), angle, size: 0, justify: Default::default(), font: TextFont::Stroke };
+                let (r, mark) = (net_label_box(&l), net_label_mark(&l));
+                let shapes = crate::view::tests::scene(|p| text_mark(p, &xf, mark, Color32::BLUE));
+                let drawn = shapes.iter().find_map(|s| if let Shape::Rect(r) = s { Some(r.rect) } else { None }).unwrap();
+                let letters = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
+                let out = [letters.min.x - drawn.min.x, letters.min.y - drawn.min.y, drawn.max.x - letters.max.x, drawn.max.y - letters.max.y];
+                let even = out.iter().all(|d| (d - out[0]).abs() < 0.05);
+                assert!(even && (0.9..=4.1).contains(&out[0]), "{angle} at zoom {zoom}: {out:?}");
+            }
         }
     }
 
