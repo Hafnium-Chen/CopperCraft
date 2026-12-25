@@ -70,7 +70,7 @@ AT["U1"] += ({},)
 for j, d, _pair, y in ports:
     at(j, "USB-C-16P", 2600, y, value="USB-C")
     at(d, "USBLC6-2SC6", 4900, y - 200, value="USBLC6-2SC6")
-at("U2", "AP2112K-3.3TRG1", 11200, 10300, value="AP2112K-3.3")
+at("U2", "AP2112K-3.3TRG1", 9200, 10300, value="AP2112K-3.3")
 at("Y1", "XTAL-3225", 13400, 7600, value="24MHz")
 at("C1", "CAP-0603", 12800, 7300, 90, "18pF")
 at("C2", "CAP-0603", 14000, 7300, 90, "18pF")
@@ -91,13 +91,13 @@ at("D6", "LED-0603", 12400, 6200, 270, "green")
 at("R18", "RES-0603", 12400, 5500, 90, "470")
 at("D7", "LED-0603", 13600, 6200, 270, "yellow")
 at("R19", "RES-0603", 13600, 5500, 90, "470")
-at("D8", "LED-0603", 14800, 9200, 270, "blue")
-at("R20", "RES-0603", 14800, 8600, 90, "1k")
-at("C4", "CAP-0603", 10200, 10200, 90, "1u")
-at("C5", "CAP-0603", 12200, 10200, 90, "1u")
+at("D8", "LED-0603", 14100, 9200, 270, "blue")
+at("R20", "RES-0603", 14100, 8600, 90, "1k")
+at("C4", "CAP-0603", 8200, 10200, 90, "1u")
+at("C5", "CAP-0603", 10200, 10200, 90, "1u")
 for k in range(6):
-    at(f"C{6 + k}", "CAP-0603", 12700 + 500 * k, 10200, 90, "100n")
-at("C12", "CAP-0805", 15700, 10200, 90, "4.7u")
+    at(f"C{6 + k}", "CAP-0603", 10700 + 500 * k, 10200, 90, "100n")
+at("C12", "CAP-0805", 13700, 10200, 90, "4.7u")
 at("C13", "CAP-0603", 10000, 4300, 90, "1u")
 at("C14", "CAP-0603", 11200, 4300, 90, "1u")
 for k in range(4):
@@ -179,18 +179,18 @@ for n in ("13", "17", "19", "21", "12", "16", "18", "20"):
     noerc("U1", n)  # over-current inputs (internal pull-ups) and port power outputs: no power switches on this test board
 
 # Regulator: VBUS to 3.3 V, with the 3V3 decoupling along its output.
-rail(10400, 9900, 10200, 10500, 10700)
-power("VBUS", 9900, 10400)
-wire((10700, 10300), (10500, 10300), (10500, 10400))
-caps = [12200] + [12700 + 500 * k for k in range(6)] + [15700]
-rail(10400, 11700, 11950, *caps)
-power("+3V3", 11950, 10400)
-for x in [10200] + caps:
+rail(10400, 7900, 8200, 8500, 8700)
+power("VBUS", 7900, 10400)
+wire((8700, 10300), (8500, 10300), (8500, 10400))
+caps = [10200] + [10700 + 500 * k for k in range(6)] + [13700]
+rail(10400, 9700, 9950, *caps)
+power("+3V3", 9950, 10400)
+for x in [8200] + caps:
     gnd(x, 10000)
-wire((11200, 9900), (11200, 9800))
-gnd(11200, 9800)
+wire((9200, 9900), (9200, 9800))
+gnd(9200, 9800)
 noerc("U2", "4")
-note(12200, 9550, "C6-C11: 100n per hub supply pin")
+note(10200, 9550, "C6-C11: 100n per hub supply pin")
 # 10u on VBUS beside each downstream connector.
 rail(9200, 9900, 10400, 11000, 11600, 12200)
 power("VBUS", 9900, 9200)
@@ -198,10 +198,10 @@ for k in range(4):
     gnd(10400 + 600 * k, 8800)
 note(12600, 9000, "C15-C18: one per downstream port")
 # Power LED.
-power("+3V3", 14800, 9400)
-wire((14800, 9000), (14800, 8800))
-label("PWR_K", 14800, 8900)
-gnd(14800, 8400)
+power("+3V3", 14100, 9400)
+wire((14100, 9000), (14100, 8800))
+label("PWR_K", 14100, 8900)
+gnd(14100, 8400)
 
 # Crystal, 24 MHz with its load capacitors and a 1M across it.
 wire((12600, 7600), (12800, 7600))

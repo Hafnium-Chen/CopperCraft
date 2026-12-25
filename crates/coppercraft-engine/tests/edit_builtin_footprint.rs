@@ -262,9 +262,10 @@ fn a_part_saved_after_opening_another_project_goes_to_that_projects_library() {
 
 #[test]
 fn a_part_opened_from_another_library_file_still_saves_back_there() {
-    let dir = dir("outside");
+    // Outside the project folder: Save As copies a library inside it, and the part follows (save_as.rs).
+    let (dir, team) = (dir("outside"), dir("outside-team"));
     let mut s = design(&dir);
-    let file = dir.join("team.cclib");
+    let file = team.join("team.cclib");
     s.run("part.open", json!({"part": "RES-0603", "as": "TEAM-R"})).unwrap();
     s.run("part.save", json!({"part": "TEAM-R", "path": file})).unwrap();
     s.run("part.close", json!({"part": "TEAM-R"})).unwrap();
@@ -274,7 +275,7 @@ fn a_part_opened_from_another_library_file_still_saves_back_there() {
     s.run("project.save_as", json!({"path": dir.join("v2/d.ccprj")})).unwrap();
     let r = s.run("part.save", json!({"part": "TEAM-R"})).unwrap();
     assert_eq!(r["path"], json!(file));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&team));
 }
 
 #[test]

@@ -4,6 +4,7 @@
 
 use crate::shell::dialog::{Part, Popup, Size, button, main_button, take_enter};
 use super::len_text;
+use crate::shell::bom_table::{self, Bill};
 use crate::shell::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::Sel;
@@ -12,6 +13,7 @@ use coppercraft_model::pcb;
 use egui::{Ui, vec2};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The open Find Similar Objects window.
 pub struct Similar {
@@ -104,7 +106,7 @@ impl Shell {
     /// Menu commands the panels carry out. True when `command` was one.
     pub(in crate::shell) fn pn_command(&mut self, command: &str) -> bool {
         match command {
-            "reports.bill_of_materials" | "reports.simple_bom" => self.pn.bom_open = true,
+            "reports.bill_of_materials" | "reports.simple_bom" => self.bom_open(),
             "pcb.view.single_layer_mode" => {
                 self.pn.show.single = !self.pn.show.single;
                 self.messages.push(format!("Single layer mode {}", if self.pn.show.single { "on (Shift+S again to leave)" } else { "off" }));
@@ -376,164 +378,57 @@ impl Shell {
         }
     }
 
-    /// Reports > Bill of Materials: the window, while it is open.
-    pub(in crate::shell) fn bom_window(&mut self, ctx: &egui::Context) {
-        if !self.pn.bom_open {
-            return;
-        }
-        let mut close = false;
-        let shown = Popup { id: "bom_window", title: "Bill of Materials", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
-            Part::Body => self.pn_bom(ui),
-            Part::Buttons => close = button(ui, "Close").clicked(),
-            Part::Status => {}
-        });
-        self.pn.bom_open = !shown.close && !close;
+    /// The pick and place table, from the View list of the BOM tab.
+    pub(in crate::shell) fn pn_pick_place(&mut self) {
+        self.pn.pnp_open = true;
     }
 
-    /// The BOM, or the pick-and-place table, of the open (or first) board for the active variant,
-    /// with its not-fitted parts and CSV and Excel export.
-    fn pn_bom(&mut self, ui: &mut Ui) {
-        let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).or_else(|| (!self.session.project.boards.is_empty()).then_some(0));
-        let Some(board) = board else {
-            ui.weak("The project has no board yet: the BOM lists the parts placed on a board (Design > Update PCB)");
+    /// The pick and place table of the BOM tab's board for the active variant, while it is open.
+    pub(in crate::shell) fn pick_place_window(&mut self, ctx: &egui::Context) {
+        if !self.pn.pnp_open {
             return;
-        };
-        let mut export = false;
-        let mut export_xlsx = false;
-        if self.pn.bom_cols.is_empty() {
-            self.pn.bom_cols = ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"].map(String::from).to_vec();
-            self.pn.bom_group_by = ["Comment", "Footprint", "MPN"].map(String::from).to_vec();
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.pn.bom_pnp, false, "Bill of Materials");
-            ui.selectable_value(&mut self.pn.bom_pnp, true, "Pick and Place");
-            if !self.pn.bom_pnp {
-                let mut group = !self.pn.bom_flat;
-                if ui.checkbox(&mut group, "Group lines (see Columns and grouping)").changed() {
-                    self.pn.bom_flat = !group;
-                }
-            }
-            export = ui.button("Export CSV...").on_hover_text("Write this table to a CSV file (reports.export_csv)").clicked();
-            if !self.pn.bom_pnp {
-                export_xlsx = ui.button("Export Excel...").on_hover_text("Write this table to an .xlsx workbook (reports.export_xlsx)").clicked();
-            }
-        });
-        let variant = self.session.project.active_variant().map_or("[No Variations]: every part fitted".to_string(), |v| format!("Variant {}", v.name));
-        ui.weak(format!("{}, {variant}", self.session.project.boards[board].name));
-        ui.separator();
-        let (cmd, params) = if self.pn.bom_pnp {
-            ("reports.pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }}))
-        } else {
-            ("reports.bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}))
-        };
+        let board = self.bom_board();
+        let params = json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }});
         // Worked out again when the design or the request changes, not on every frame.
-        let key = (self.session.edits, self.session.project_replacement(), format!("{cmd} {params}"));
-        if self.pn.bom_table.as_ref().is_none_or(|(k, _)| *k != key) {
-            let r = self.session.run(cmd, params).map_err(|e| e.to_string());
-            self.pn.bom_table = Some((key, r));
+        let key = (self.session.edits, self.session.project_replacement(), params.to_string());
+        if self.pn.pnp_table.as_ref().is_none_or(|(k, _)| *k != key) {
+            let list = |v: &Value| v.as_array().into_iter().flatten().map(|v| v.as_str().unwrap_or_default().to_string()).collect::<Vec<String>>();
+            let r = self.session.run("reports.pick_place", params.clone()).map_err(|e| e.to_string());
+            let r = r.map(|v| (Rc::new(Bill::plain(list(&v["columns"]), v["rows"].as_array().into_iter().flatten().map(|r| (list(r), vec![])))), list(&v["warnings"])));
+            self.pn.pnp_table = Some((key, r));
         }
-        let v = match &self.pn.bom_table.as_ref().expect("just set").1 {
-            Ok(v) => v.clone(),
-            Err(e) => {
-                ui.weak(e.as_str());
-                return;
+        let table = self.pn.pnp_table.as_ref().expect("just set").1.as_ref();
+        let drawn = &mut self.pn.pnp_drawn;
+        let (mut close, mut export, mut pick) = (false, false, None);
+        let variant = self.session.project.active_variant().map_or("[No Variations]", |v| v.name.as_str());
+        let shown = Popup { id: "pick_place", title: "Pick and Place", subtitle: variant, size: Size::Large }.show(ctx, |ui, part| match (part, table) {
+            (Part::Body, Err(e)) => {
+                ui.label(e);
             }
-        };
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let columns: Vec<String> = v["columns"].as_array().into_iter().flatten().map(text).collect();
-        let rows: Vec<Vec<String>> = v["rows"].as_array().into_iter().flatten().map(|r| r.as_array().into_iter().flatten().map(text).collect()).collect();
-        let warnings: Vec<String> = v["warnings"].as_array().into_iter().flatten().map(text).collect();
-        let dnp: Vec<String> = v["not_fitted"].as_array().into_iter().flatten().map(text).collect();
-        if !dnp.is_empty() {
-            ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Not fitted (DNP) in this variant: {}", dnp.join(", ")));
-        }
-        if !self.pn.bom_pnp {
-            let available: Vec<String> = v["available"].as_array().into_iter().flatten().map(text).collect();
-            egui::CollapsingHeader::new("Columns and grouping").id_salt("bom_cols").show(ui, |ui| {
-                ui.weak("Tick a column to show it, use the arrows to reorder; Group By picks what makes two parts one line");
-                let mut swap: Option<(usize, usize)> = None;
-                let n = self.pn.bom_cols.len();
-                for i in 0..n {
-                    ui.horizontal(|ui| {
-                        ui.label(&self.pn.bom_cols[i]);
-                        if ui.add_enabled(i > 0, egui::Button::new("\u{25B2}").small()).on_hover_text("Move left").clicked() {
-                            swap = Some((i, i - 1));
-                        }
-                        if ui.add_enabled(i + 1 < n, egui::Button::new("\u{25BC}").small()).on_hover_text("Move right").clicked() {
-                            swap = Some((i, i + 1));
-                        }
-                        let name = self.pn.bom_cols[i].clone();
-                        let mut by = self.pn.bom_group_by.contains(&name);
-                        if ui.checkbox(&mut by, "Group By").changed() {
-                            if by { self.pn.bom_group_by.push(name.clone()) } else { self.pn.bom_group_by.retain(|g| g != &name) }
-                        }
-                        if ui.small_button("Hide").clicked() {
-                            self.pn.bom_cols.retain(|c| c != &name);
-                        }
-                    });
+            (Part::Body, Ok((bill, warnings))) => {
+                for w in warnings {
+                    ui.add(egui::Label::new(egui::RichText::new(w).color(solidcraft_theme::Tokens::get().warning)).wrap());
                 }
-                if let Some((a, b)) = swap {
-                    self.pn.bom_cols.swap(a, b);
+                if let Some(i) = drawn.show_in(ui, "rows", bom_table::rest(ui), bill, &Default::default(), &bill.cols(), None).and_then(|h| h.line) {
+                    pick = bill.lines[i].parts.first().cloned();
                 }
-                let hidden: Vec<String> = available.into_iter().filter(|a| !self.pn.bom_cols.contains(a)).collect();
-                if !hidden.is_empty() {
-                    ui.separator();
-                    ui.weak("Hidden columns and parameters");
-                    ui.horizontal_wrapped(|ui| {
-                        for h in hidden {
-                            if ui.small_button(format!("+ {h}")).clicked() {
-                                self.pn.bom_cols.push(h);
-                            }
-                        }
-                    });
-                }
-            });
-        }
-        if export_xlsx
-            && let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Excel", &["xlsx"]).set_file_name(format!("{}-BOM.xlsx", self.session.project.name)).save_file()
-        {
-            self.engine_start("reports.export_xlsx", json!({"path": path, "board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}));
-        }
-        if export {
-            let (report, extra) = if self.pn.bom_pnp { ("pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }})) } else { ("bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by})) };
-            let name = format!("{}-{}.csv", self.session.project.name, if self.pn.bom_pnp { "Pick-Place" } else { "BOM" });
-            self.export_csv(report, &name, extra);
-        }
-        let mut pick: Option<Vec<String>> = None;
-        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            ui.weak(if self.pn.bom_pnp { format!("{} placements, as Output Jobs writes them for assembly", rows.len()) } else { format!("{} lines; click one to select its parts", rows.len()) });
-            egui::Grid::new("pn_bom").striped(true).num_columns(columns.len()).spacing(vec2(14.0, 3.0)).show(ui, |ui| {
-                for c in &columns {
-                    ui.strong(c);
-                }
-                ui.end_row();
-                for r in &rows {
-                    for (i, c) in r.iter().enumerate() {
-                        if columns.get(i).is_some_and(|h| h == "Designator") {
-                            if ui.selectable_label(false, c).on_hover_text("Select on the board").clicked() {
-                                pick = Some(c.split(',').map(|d| d.trim().to_string()).collect());
-                            }
-                        } else if columns.get(i).is_some_and(|h| h.eq_ignore_ascii_case("Verified")) {
-                            let (t, color, tip) = super::project::trust_badge(Some(c));
-                            ui.label(egui::RichText::new(t).color(color)).on_hover_text(tip);
-                        } else {
-                            ui.label(c);
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
-            if !warnings.is_empty() {
-                ui.add_space(6.0);
-                for w in &warnings {
-                    ui.colored_label(solidcraft_theme::Tokens::get().warning, w);
-                }
+            }
+            (Part::Buttons, _) => {
+                close |= button(ui, "Close").clicked();
+                export |= button(ui, "Export CSV...").on_hover_text("Write this table to a CSV file (reports.export_csv)").clicked();
+            }
+            (Part::Status, _) => {
+                let n = table.map_or(0, |t| t.0.lines.len());
+                ui.label(format!("{n} placements, as Output Jobs write them. Click one to select it on the board."));
             }
         });
-        if let Some(ds) = pick
-            && let Some(b) = self.session.project.boards.get(board)
-        {
-            let items: Vec<Sel> = b.components.iter().filter(|c| ds.contains(&c.designator)).map(|c| Sel::Board { board, id: c.id.0 }).collect();
+        self.pn.pnp_open = !shown.close && !close;
+        if export {
+            self.export_csv("pick_place", &format!("{}-Pick-Place.csv", self.session.project.name), params);
+        }
+        if let (Some(d), Some(b)) = (pick, self.session.project.boards.get(board)) {
+            let items: Vec<Sel> = b.components.iter().filter(|c| c.designator == d).map(|c| Sel::Board { board, id: c.id.0 }).collect();
             self.pn_select(items);
         }
     }

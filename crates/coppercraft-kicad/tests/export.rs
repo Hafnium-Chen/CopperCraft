@@ -79,7 +79,7 @@ fn footprint() -> Footprint {
 }
 
 fn board() -> Board {
-    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None };
+    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let comp = |id, d: &str, at: Point, rot, bottom| pcb::Component { part: Default::default(),
         id: Id(id),
         origin: None,
@@ -102,10 +102,13 @@ fn board() -> Board {
         schematic_constraints: Default::default(),
         component_classes: vec![],
         pair_classes: vec![],
+        pad_classes: vec![],
+        polygon_classes: vec![],
         imported: 0,
         id: Id(50),
         name: "Main".into(),
         file: "Main.PcbDoc".into(),
+        stackup: None,
         stack: LayerStack {
             layers: vec![
                 layer(Layer::Copper(0), "Top", StackKind::Signal),
@@ -134,7 +137,7 @@ fn board() -> Board {
         items: vec![
             it(Some(0), pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(21.0), mm(10.0)), b: pt(mm(30.0), mm(10.0)), width: mm(0.25) }),
             it(Some(0), pcb::Kind::Arc { layer: Layer::Copper(0), arc: Arc::from_angles(pt(mm(30.0), mm(15.0)), mm(5.0), 270.0, 360.0), width: mm(0.25) }),
-            it(Some(0), pcb::Kind::Via(pcb::Via { at: pt(mm(35.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) })),
+            it(Some(0), pcb::Kind::Via(pcb::Via { at: pt(mm(35.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })),
             it(None, pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(25.0)), text: "HELLO".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
             it(
                 None,
@@ -173,6 +176,22 @@ fn internal_parameters_stay_out_of_the_schematic() {
     std::fs::remove_dir_all(&dir).ok();
     assert!(text.contains("\"Tolerance\""), "ordinary parameters are written");
     assert!(!text.contains("_FootprintName"), "internal ones are not");
+}
+
+#[test]
+fn hidden_directive_parameters_stay_out_of_the_schematic() {
+    let param = |name: &str, value: &str| coppercraft_model::Param { name: name.into(), value: value.into() };
+    let set = sch::ParameterSet { at: pt(mm(100.0), mm(100.0)), params: vec![param("ClassName", "Fast"), param("DifferentialPair", "True")], hidden: vec!["DifferentialPair".into()], ..Default::default() };
+    let all_hidden = sch::ParameterSet { at: pt(mm(50.0), mm(50.0)), params: vec![param("Rule", "Wide")], hidden: vec!["Rule".into()], ..Default::default() };
+    let mut p = Project::new("demo");
+    p.sheets = vec![Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![item(1, sch::Kind::ParameterSet(set)).into(), item(2, sch::Kind::ParameterSet(all_hidden)).into()], ..Default::default() }.into()];
+    let dir = temp_dir("hidden-params");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let text: String = files.schematics.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(text.contains("ClassName=Fast"), "shown parameters are written");
+    assert!(!text.contains("DifferentialPair") && !text.contains("Rule=Wide"), "hidden ones are not");
+    assert!(!text.contains("(text \"\""), "a directive with nothing to show leaves no empty text");
 }
 
 #[test]
@@ -361,7 +380,7 @@ fn pads_keep_their_own_mask_and_paste_margins() {
         if let pcb::Kind::Pad(pad) = &mut i.kind
             && pad.name == "1"
         {
-            pad.expansion = pcb::Expansion { mask: Some(mm(0.2)), paste: Some(mm(-0.05)) };
+            pad.expansion = pcb::Expansion { mask: Some(mm(0.2)), paste: Some(mm(-0.05)), tented: Default::default() };
         }
     }
     let dir = temp_dir("margins");
@@ -400,11 +419,11 @@ fn scoped_mask_and_paste_rules_are_written_on_their_pads() {
     }
     assert!(!files.unmapped_rules.iter().any(|r| r.contains("Mask") || r.contains("Paste")), "{:?}", files.unmapped_rules);
 
-    // With no rule for the whole board, R1's is still only R1's.
+    // With no rule for the whole board, R1's is still only R1's, and the rest get what our Gerbers use.
     p.boards[0].rules.retain(|r| !["Mask", "Paste"].contains(&r.name()));
     let files = coppercraft_kicad::write_project(&p, &temp_dir("scoped-margins-only"), "demo").unwrap();
     let board = std::fs::read_to_string(&files.boards[0]).unwrap();
-    assert!(board.contains("(pad_to_mask_clearance 0)") && board.contains("(pad_to_paste_clearance 0)"));
+    assert!(board.contains("(pad_to_mask_clearance 0.05)") && board.contains("(pad_to_paste_clearance 0)"));
     for head in ["solder_mask_margin", "solder_paste_margin"] {
         assert_eq!(board.matches(&format!("({head} 0.2)")).count(), pads, "{head}");
     }
@@ -415,21 +434,14 @@ fn what_cannot_be_written_is_warned_about_by_part() {
     let mut p = project();
     for c in [0, 1] {
         let items = &mut p.boards[0].components[c].footprint.items;
-        for i in items.iter_mut() {
-            if let pcb::Kind::Pad(pad) = &mut i.kind
-                && pad.name == "3"
-            {
-                pad.bottom = Some((PadShape::Rect, pt(mm(2.5), mm(2.5))));
-            }
-        }
         let item = |kind| pcb::Item { id: Id(201), origin: None, net: None, kind };
-        items.push(item(pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) })));
+        items.push(item(pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })));
         items.push(item(pcb::Kind::Pour(pcb::Pour { name: "p".into(), layer: Layer::Copper(0), outline: vec![], net: None, order: 1, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 })));
     }
     let dir = temp_dir("warnings");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let all = files.warnings.join("\n");
-    for what in ["bottom side", "via", "pour"] {
+    for what in ["via", "pour"] {
         let w = files.warnings.iter().find(|w| w.contains(what)).unwrap_or_else(|| panic!("no warning for {what}: {all}"));
         assert!(w.contains("R1, R2"), "{w}");
     }
@@ -684,4 +696,19 @@ fn kicad_never_prints_a_reference_of_its_own() {
     let references: Vec<&str> = board.split("(property \"Reference\"").skip(1).map(|s| s.split("(property").next().unwrap()).collect();
     assert_eq!(references.len(), 2);
     assert!(references.iter().all(|r| r.contains("(hide yes)")), "{references:?}");
+}
+
+/// A part's `.Designator` and `.Comment` text follow the part in KiCad too.
+#[test]
+fn special_strings_in_a_footprint_become_kicad_variables() {
+    let mut p = project();
+    let text = |k: u64, words: &str| pcb::Item { id: Id(300 + k), origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: Layer::Mechanical(13), at: pt(0, 0), text: words.into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() }) };
+    p.boards[0].components[0].footprint.items.extend([text(0, ".Designator"), text(1, ".comment"), text(2, "PLAIN")]);
+    let dir = temp_dir("fpspecial");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    for words in ["${REFERENCE}", "${VALUE}", "PLAIN"] {
+        assert!(board.contains(&format!("(fp_text user \"{words}\"")), "{words}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

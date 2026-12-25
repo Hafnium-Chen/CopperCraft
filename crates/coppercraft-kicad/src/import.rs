@@ -5,7 +5,7 @@
 use crate::sexpr::{self, Node};
 use coppercraft_model::Param;
 use coppercraft_model::geom::{Arc, Point, Polygon, mm, pt};
-use coppercraft_model::pcb::{Footprint, Hole, Item, Kind, Layer, Pad, PadShape, RegionKind};
+use coppercraft_model::pcb::{Body, Footprint, Hole, Item, Kind, Layer, ModelPlacement, Pad, PadShape, RegionKind};
 use coppercraft_model::sch::{Pin, PinType, Shape, Symbol};
 use coppercraft_model::{Id, pcb};
 use coppercraft_parts::Part;
@@ -198,6 +198,10 @@ fn symbol_pin(n: &Node) -> Pin {
     }
 }
 
+/// The most units a symbol may have. Units that are missing are made too, so one absurd number
+/// would fill the memory.
+const MAX_UNITS: u32 = 1000;
+
 /// `Name_unit_style` of a sub-symbol.
 fn unit_style(name: &str) -> Option<(u32, u32)> {
     let mut it = name.rsplitn(3, '_');
@@ -289,6 +293,9 @@ fn convert_symbol(name: &str, defs: &HashMap<&str, Def>, lib: &str) -> Result<(I
     }
     let common = units.remove(&0).unwrap_or_default();
     let n_units = units.keys().max().copied().unwrap_or(1);
+    if n_units > MAX_UNITS {
+        return Err(format!("it has a unit {n_units}, and a symbol may have {MAX_UNITS}: correct the unit's number in KiCad's symbol editor"));
+    }
     let mut built: Vec<Symbol> = vec![];
     for u in 1..=n_units {
         let mut s = common.clone();
@@ -395,7 +402,7 @@ fn footprint_margins(root: &Node, warnings: &mut Vec<String>) -> pcb::Expansion 
     if let Some(c) = value("clearance") {
         warnings.push(format!("the footprint's own clearance ({c} mm) was dropped; add a clearance rule for the part on your board"));
     }
-    pcb::Expansion { mask: value("solder_mask_margin").map(mm), paste: value("solder_paste_margin").map(mm) }
+    pcb::Expansion { mask: value("solder_mask_margin").map(mm), paste: value("solder_paste_margin").map(mm), tented: Default::default() }
 }
 
 /// A rule area (keepout zone) of the footprint: a keepout where it forbids tracks, a pour cutout
@@ -439,6 +446,60 @@ fn rule_area(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<
     items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline, holes: vec![] }, kind }));
 }
 
+/// One `(model ...)` of a footprint: its file, and where KiCad puts it: sized, then turned
+/// clockwise about X, Y and Z, then moved. None, with a warning, for one that cannot be shown.
+fn model(c: &Node, footprint: &str, warnings: &mut Vec<String>) -> Option<(String, ModelPlacement)> {
+    let path = c.arg(0).filter(|p| !p.is_empty())?.to_string();
+    let xyz = |name: &str, none: f64| c.find(name).and_then(|n| n.find("xyz")).map_or([none; 3], |n| [0, 1, 2].map(|i| num(n, i)));
+    let scale = xyz("scale", 1.0);
+    let why = if pin_hidden(c) {
+        "it is hidden in KiCad"
+    } else if path.starts_with("kicad-embed:") {
+        "it is embedded in the KiCad file, which is not read yet; export it from Embedded Files in KiCad and attach it with part.model.set"
+    } else if scale.contains(&0.0) {
+        "its scale is 0"
+    } else {
+        // `offset` is in mm; the `at` of older files is in inches.
+        let at = if c.find("offset").is_some() { xyz("offset", 0.0) } else { xyz("at", 0.0).map(|v| v * 25.4) };
+        // 0 minus the angle, so no angle is 0 and not -0.
+        return Some((path, ModelPlacement { offset: pt(mm(at[0]), mm(at[1])), angle: 0.0, rotation: xyz("rotate", 0.0).map(|v| 0.0 - v), dz: mm(at[2]), scale }));
+    };
+    warnings.push(format!("3D model {path} of footprint {footprint} was left out: {why}"));
+    None
+}
+
+/// Put `models` on a footprint: the first is the part's own model (returned), and each further
+/// one is named by the body that places it.
+fn place_models(footprint: &mut Footprint, models: Vec<(String, ModelPlacement)>) -> String {
+    for (i, (path, place)) in models.iter().enumerate() {
+        let file = if i == 0 { String::new() } else { path.clone() };
+        footprint.bodies.push(Body { file, ..Body::for_model(vec![], Some(*place)) });
+    }
+    models.into_iter().next().map(|(p, _)| p).unwrap_or_default()
+}
+
+/// Read a `.kicad_mod` file, with the model paths that KiCad takes from the project's folder
+/// (`${KIPRJMOD}/...`, or relative) made whole.
+pub fn read_footprint(path: &Path) -> Result<ParsedFootprint, String> {
+    let mut p = parse_footprint(&read(path)?)?;
+    let project = std::path::absolute(path).ok().and_then(|f| f.ancestors().skip(1).find(|d| holds_project(d)).map(Path::to_path_buf));
+    for m in std::iter::once(&mut p.model3d).chain(p.footprint.bodies.iter_mut().map(|b| &mut b.file)).filter(|m| !m.is_empty()) {
+        let own = m.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\']));
+        if own.is_none() && (m.starts_with("${") || Path::new(m.as_str()).is_absolute()) {
+            continue;
+        }
+        match &project {
+            Some(d) => *m = d.join(own.unwrap_or(m)).to_string_lossy().into_owned(),
+            None => p.warnings.push(format!("3D model {m} of footprint {} is in the folder of a KiCad project, and no folder above {} holds a .kicad_pro; attach the file with part.model.set", p.footprint.name, path.display())),
+        }
+    }
+    Ok(p)
+}
+
+fn holds_project(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|d| d.flatten().any(|f| f.path().extension().is_some_and(|e| e == "kicad_pro")))
+}
+
 pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
     let root = sexpr::parse(text).map_err(|e| format!("not a KiCad footprint: {e}"))?;
     if !matches!(root.head(), Some("footprint" | "module")) {
@@ -449,7 +510,8 @@ pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
     let mut items: Vec<Item> = vec![];
     let mut ignored = 0usize;
     let mut texts = 0usize;
-    let mut model3d = String::new();
+    let mut models = vec![];
+    let name = root.arg(0).unwrap_or("").to_string();
     let margins = footprint_margins(&root, &mut warnings);
     let Node::List(children) = &root else { unreachable!() };
     for c in children {
@@ -459,7 +521,7 @@ pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
         match h {
             "pad" => pad(c, margins, &mut ids, &mut items, &mut warnings),
             "zone" => rule_area(c, &mut ids, &mut items, &mut warnings),
-            "model" if model3d.is_empty() => model3d = c.arg(0).unwrap_or("").to_string(),
+            "model" => models.extend(model(c, &name, &mut warnings)),
             "fp_text" if c.arg(0) == Some("user") => texts += 1,
             "fp_line" | "fp_rect" | "fp_circle" | "fp_arc" | "fp_poly" | "fp_curve" => {
                 let Some(layer) = layer else {
@@ -528,9 +590,9 @@ pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
     if texts > 0 {
         warnings.push(format!("{texts} footprint text items were dropped"));
     }
-    let name = root.arg(0).unwrap_or("").to_string();
     let mut footprint = Footprint { name, description: child_text(&root, "descr").unwrap_or("").to_string(), items, bodies: vec![] };
     coppercraft_parts::tidy::finish_footprint(&mut footprint);
+    let model3d = place_models(&mut footprint, models);
     Ok(ParsedFootprint { footprint, model3d, warnings })
 }
 
@@ -590,7 +652,7 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
     }
     let angle = norm(at.2 + if turned { 90.0 } else { 0.0 });
     let margin = |n: &str| child_text(c, n).and_then(|s| s.parse::<f64>().ok()).map(mm);
-    let mut expansion = pcb::Expansion { mask: margin("solder_mask_margin").or(footprint.mask), paste: margin("solder_paste_margin").or(footprint.paste) };
+    let mut expansion = pcb::Expansion { mask: margin("solder_mask_margin").or(footprint.mask), paste: margin("solder_paste_margin").or(footprint.paste), tented: Default::default() };
     if child_text(c, "solder_paste_margin_ratio").and_then(|s| s.parse::<f64>().ok()).is_some_and(|r| r != 0.0) {
         warnings.push(format!("pad {} has a paste margin as a ratio, which was dropped; set its paste expansion in the footprint editor", c.arg(0).unwrap_or("")));
     }
@@ -601,7 +663,8 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
     // Shrinking a pad to nothing is how an opening is left off.
     let none = Some(-(size.x.min(size.y) + 1) / 2);
     // Where the pad's custom shapes go.
-    let mut on_layers = vec![Layer::Copper(0)];
+    let front_only = layer != Layer::MultiLayer || front && !back && !layers.is_empty();
+    let mut on_layers = vec![if front_only { Layer::Copper(0) } else { Layer::MultiLayer }];
     if layer != Layer::MultiLayer && !front {
         // No copper: a mask or paste opening of its own.
         on_layers.clear();
@@ -630,6 +693,9 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
     // A custom pad is its anchor plus drawn shapes, which come in the pad's own frame.
     if let Some(prims) = c.find("primitives") {
         let local = |p: (f64, f64)| origin + pt(mm(p.0), mm(-p.1)).rotated(norm(at.2));
+        if on_layers == [Layer::MultiLayer] && !layers.is_empty() && !layers.contains(&"*.Cu") {
+            warnings.push(format!("custom {who} is not on all copper layers in KiCad; its added shapes were put on every copper layer"));
+        }
         let mut shapes = 0;
         let mut dropped: Vec<&str> = vec![];
         let Node::List(v) = prims else { return };
@@ -752,7 +818,7 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
             report.skipped.push((name, format!("footprint `{reference}` was not found in the footprint folders given")));
             continue;
         };
-        let parsed = cache.entry(path.clone()).or_insert_with(|| read(&path).and_then(|t| parse_footprint(&t)));
+        let parsed = cache.entry(path.clone()).or_insert_with(|| read_footprint(&path));
         match parsed {
             Ok(p) => {
                 imp.part.footprint = p.footprint.clone();
@@ -778,7 +844,7 @@ pub fn pair(symbols: &Path, name: &str, footprint: &Path) -> Result<Imported, St
     let (all, _) = parse_symbols(&read(symbols)?, &lib)?;
     let have: Vec<String> = all.iter().map(|(i, _)| i.part.source.rsplit(':').next().unwrap_or("").to_string()).collect();
     let (mut imp, _) = all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(name)).ok_or_else(|| format!("no symbol `{name}` in {} (it has {} symbols, such as {})", symbols.display(), have.len(), have.iter().take(5).cloned().collect::<Vec<_>>().join(", ")))?;
-    let p = parse_footprint(&read(footprint)?)?;
+    let p = read_footprint(footprint)?;
     imp.part.footprint = p.footprint;
     imp.part.model3d = p.model3d;
     imp.warnings.extend(p.warnings);
@@ -788,13 +854,7 @@ pub fn pair(symbols: &Path, name: &str, footprint: &Path) -> Result<Imported, St
 
 /// Every symbol pin number must be a pad, as library.create_part insists.
 pub fn check_pairing(p: &Part) -> Result<(), String> {
-    let pads: std::collections::HashSet<&str> = p.footprint.items.iter().filter_map(|i| match &i.kind {
-        Kind::Pad(d) => Some(d.name.as_str()),
-        _ => None,
-    }).collect();
-    let mut missing: Vec<&str> = std::iter::once(&p.symbol).chain(p.units.iter()).flat_map(|s| s.pins.iter()).map(|q| q.number.as_str()).filter(|n| !pads.contains(n)).collect();
-    missing.sort();
-    missing.dedup();
+    let missing = p.footprint.pins_without_pad(std::iter::once(&p.symbol).chain(p.units.iter()).flat_map(|s| s.pins.iter()).map(|q| q.number.as_str()));
     if missing.is_empty() { Ok(()) } else { Err(format!("pins {} have no pad on footprint {}", missing.join(", "), p.footprint.name)) }
 }
 

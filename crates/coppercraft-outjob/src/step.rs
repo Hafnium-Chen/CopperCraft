@@ -380,9 +380,10 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
 /// placed from it, the others are built from their footprints. [`write`] reads the project's embedded models and the STEP files its footprints name.
 pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>, models: &dyn Models) -> Result<String, String> {
     let mut board = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi}"))?.clone();
-    crate::outputs::variant_for(&coppercraft_connect::channels::parts(project), Some(&board), variant, warnings);
-    let left_off = crate::not_fitted(project, &board, variant);
-    board.components.retain(|c| !left_off.contains(&c.designator));
+    let rows = crate::Rows::build(project, Some(&board), variant).map_err(|e| e.to_string())?;
+    rows.say(false, warnings);
+    let mut fitted = rows.by_index().into_iter().map(|l| l.fitted);
+    board.components.retain(|_| fitted.next().unwrap_or(true));
     if board.outline.is_empty() {
         return Err("the board has no outline, so there is no board body to export (draw a board shape first)".into());
     }
@@ -450,6 +451,9 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     }
     if generated > 0 {
         warnings.push(format!("{generated} component bodies are built from their footprints (no 3D model was available for them)"));
+    }
+    for (i, c) in b3.bodies.iter().zip(board.components.iter()).filter(|(i, _)| i.unread > 0 && matches!(i.source, Source::Model(_))) {
+        warnings.push(format!("{} (footprint {}): {} of its 3D models could not be read and are left out; set the folder variable its path names, or attach a STEP file to the part (part.model.set)", i.designator, c.footprint.name, i.unread));
     }
 
     // Colours: one style chain per distinct colour, a STYLED_ITEM per solid.

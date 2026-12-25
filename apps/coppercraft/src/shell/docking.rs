@@ -148,6 +148,8 @@ pub(super) struct Docking {
     /// A panel shown without a tool stays.
     restore: Option<(InstanceId, InstanceId)>,
     away: Away,
+    /// Whether Messages was in the bottom dock last frame: Log joins it when it arrives there.
+    messages_low: Option<bool>,
     /// The Altium-style right-click menu on a panel's title bar or tab: where it was opened and for which panel.
     menu: Option<(egui::Pos2, InstanceId)>,
     menu_id: egui::Id,
@@ -393,7 +395,7 @@ impl Docking {
         let mut host = WorkspacePanelHost::new(options)?;
         host.set_float_on_empty_drop(true);
         let saved_revision = runtime.layout().inspect().revision;
-        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, nodes: panels.to_vec(), save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None, away, menu: None, menu_id: egui::Id::unique("panel-menu"), held: None, clicked: None, allow: Default::default(), unmaximized: Default::default() })
+        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, nodes: panels.to_vec(), save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None, away, messages_low: None, menu: None, menu_id: egui::Id::unique("panel-menu"), held: None, clicked: None, allow: Default::default(), unmaximized: Default::default() })
     }
 
     fn apply(&mut self, models: &Models, mutations: Vec<Mutation>) -> PanelResult<LayoutReply> {
@@ -451,7 +453,7 @@ impl Docking {
     }
 
     /// The panel at the front of every group.
-    fn fronts_of_all(&self) -> Vec<InstanceId> {
+    pub(super) fn fronts_of_all(&self) -> Vec<InstanceId> {
         self.runtime.layout().layout().sections.iter().filter_map(|s| self.front_of(s.tabs.first()?)).collect()
     }
 
@@ -538,6 +540,26 @@ impl Docking {
         self.apply(models, vec![Mutation::Open { kind, instance: id.clone(), destination }]).map_err(err)?;
         self.apply(models, vec![Mutation::Activate { instance: id }]).map_err(err)?;
         Ok(())
+    }
+
+    /// Messages has just been docked at the bottom: open Log as its second tab, unless it is open.
+    fn pair_log(&mut self, models: &Models) -> PanelResult<()> {
+        let [messages, log] = ["view.panel.messages", "view.panel.log"].map(|p| instance(p).expect("a panel id"));
+        let layout = self.runtime.layout().layout();
+        let open = |id: &InstanceId| layout.instance(id).is_ok_and(|i| i.requested_open);
+        let low = layout.containing(&messages).ok().filter(|s| open(&messages) && s.location == SectionLocation::Dock { zone: Zone::Bottom }).map(|s| (s.id.clone(), s.tabs.len()));
+        let was = self.messages_low.replace(low.is_some());
+        let (Some((section, index)), Some(false)) = (low, was) else { return Ok(()) };
+        if open(&log) {
+            return Ok(());
+        }
+        let join = Destination::JoinTab { section, index };
+        let step = if layout.instance(&log).is_ok() { Mutation::Move { instance: log.clone(), destination: join } } else { Mutation::Open { kind: PanelKind::new("view.panel.log")?, instance: log.clone(), destination: Some(join) } };
+        self.apply(models, vec![step])?;
+        if !self.runtime.layout().layout().instance(&log).is_ok_and(|i| i.requested_open) {
+            self.apply(models, vec![Mutation::Open { kind: PanelKind::new("view.panel.log")?, instance: log, destination: None }])?;
+        }
+        self.apply(models, vec![Mutation::Activate { instance: messages }]).map(|_| ())
     }
 
     /// Queue the pointer events that drag `panel` by its header to `target`.
@@ -824,6 +846,9 @@ impl Shell {
             }
         }
         if let Err(e) = d.follow_editor(&models) {
+            self.messages.push(format!("panels: {e}"));
+        }
+        if let Err(e) = d.pair_log(&models) {
             self.messages.push(format!("panels: {e}"));
         }
         if idle {
@@ -1409,7 +1434,7 @@ mod tests {
 
     #[test]
     fn unbuilt_items_are_folded_under_coming_soon() {
-        for id in ["messages", "navigator", "components", "pcb", "pcb_filter"] {
+        for id in ["navigator", "components", "pcb", "pcb_filter"] {
             let ctx = egui::Context::default();
             let mut shell = Shell::new(&ctx, None);
             shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
@@ -1469,6 +1494,26 @@ mod tests {
 
     fn filled(gaps: &[f32]) -> bool {
         gaps.iter().all(|g| g.abs() < 1.0)
+    }
+
+    #[test]
+    fn log_becomes_the_second_tab_when_messages_is_docked_at_the_bottom() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        gaps_and_height(&mut shell, &ctx, 800.0, "right");
+        let [messages, log] = ["view.panel.messages", "view.panel.log"].map(|p| InstanceId::new(p).unwrap());
+        let open = |s: &Shell| s.docking.as_ref().unwrap().runtime.layout().layout().instance(&log).is_ok_and(|i| i.requested_open);
+        assert!(!open(&shell));
+        let low = Mutation::Move { instance: messages.clone(), destination: Destination::NewSection { section: section("low"), index: 0, location: SectionLocation::Dock { zone: Zone::Bottom }, size: Size { width: 900.0, height: 200.0 } } };
+        shell.docking.as_mut().unwrap().apply(&Models("sch"), vec![low]).unwrap();
+        gaps_and_height(&mut shell, &ctx, 800.0, "right");
+        let layout = shell.docking.as_ref().unwrap().runtime.layout().layout().clone();
+        let tabs = layout.containing(&messages).unwrap();
+        assert!(open(&shell) && tabs.tabs.iter().eq([&messages, &log]) && tabs.active == messages, "{tabs:?}");
+        // Closed again, it stays closed.
+        shell.docking.as_mut().unwrap().apply(&Models("sch"), vec![Mutation::Close { instance: log.clone() }]).unwrap();
+        gaps_and_height(&mut shell, &ctx, 800.0, "right");
+        assert!(!open(&shell));
     }
 
     #[test]

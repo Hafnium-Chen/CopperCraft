@@ -169,15 +169,15 @@ impl CoppercraftTools {
         let p = &self.session.project;
         let result = match kind.trim() {
             "board" | "pcb" => {
-                let Some(b) = p.boards.get(index) else {
+                if p.boards.get(index).is_none() {
                     return text_result(format!("no board {index}: the project has {} (pcb_board_add makes one)", p.boards.len()), true);
-                };
-                // A panel shows every copy of its Embedded Board Arrays.
-                let flat = match (!b.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(p, index)).transpose() {
+                }
+                // A panel shows every copy of its Embedded Board Arrays, and text what it stands for.
+                let flat = match coppercraft_model::panel::shown(p, index) {
                     Ok(f) => f,
                     Err(e) => return text_result(e, true),
                 };
-                let b = flat.as_ref().unwrap_or(b);
+                let b = &*flat;
                 let layers = match parse_layers(&a["layers"], b.stack.copper_count().max(2)) {
                     Ok(l) => l,
                     Err(e) => return text_result(e, true),
@@ -323,6 +323,7 @@ impl Tools for CoppercraftTools {
 /// `project.save` writes when it does not yet).
 pub fn server(project: Option<&Path>, core_only: bool) -> Result<Server<CoppercraftTools>, String> {
     let mut session = coppercraft_engine::session();
+    session.altium_originals = Some(coppercraft_engine::altium_originals());
     if let Some(p) = project {
         if p.exists() {
             let proj = coppercraft_model::file::open(p).map_err(|e| format!("{}: {e}", p.display()))?;

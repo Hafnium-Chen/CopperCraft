@@ -89,7 +89,7 @@ fn a_rules_table_of_object_types_sets_the_gap_by_type() {
     // 1/10000 mil: 0.4 mm to holes' pads, 0.3 mm to vias.
     rules[0].set("OBJECTCLEARANCES", "ClearanceObj_THPad-ClearanceObj_Poly:157480;ClearanceObj_Via-ClearanceObj_Poly:118110;ClearanceObj_Track-ClearanceObj_Hole:0");
     let (mut b, id) = board(rules);
-    let via = Via { at: pt(mm(20.0), mm(7.5)), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(1) };
+    let via = Via { at: pt(mm(20.0), mm(7.5)), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(1), mask: Default::default() };
     let pad = |x: f64, hole| Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), mm(7.5)), angle: 0.0, layer: if hole { Layer::MultiLayer } else { TOP }, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: hole.then_some(coppercraft_model::pcb::Hole { diameter: mm(0.5), slot: None, plated: true }), net: None });
     for (net, kind) in [(1, Kind::Via(via)), (2, pad(10.0, true)), (3, pad(30.0, false))] {
         let id = next_id(&b);
@@ -168,4 +168,33 @@ fn pours_keep_the_scoped_gap_from_each_other() {
     let near = edges(&fills[0].2).iter().flat_map(|a| edges(&fills[1].2).into_iter().map(move |c| segment_distance(a.0, a.1, c.0, c.1))).fold(f64::INFINITY, f64::min);
     assert_eq!((near / 1000.0).round() as i64, 800);
     clean(&b);
+}
+
+/// Rules by polygon class, and by whether a via goes through, hold for the pour too: two vias
+/// with one hole size but not one span keep their own gaps.
+#[test]
+fn a_polygon_class_and_through_vias_set_the_gap() {
+    let (mut b, id) = board(vec![
+        clearance("Through", 1, "0.5mm", "InPolygonClass('Ground')", "IsThruVia"),
+        clearance("Ground", 2, "0.3mm", "InPolygonClass('Ground')", "All"),
+        clearance("Everything", 3, "0.1mm", "All", "All"),
+    ]);
+    b.stack.layers = (0..4).map(|i| coppercraft_model::pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: coppercraft_model::pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None }).collect();
+    for (net, x, to) in [(1, 10.0, 1), (2, 20.0, 3)] {
+        let via = Via { at: pt(mm(x), mm(7.5)), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(to), mask: Default::default() };
+        let id = next_id(&b);
+        b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(via) }.into());
+    }
+    let gaps = |b: &Board| [kept(b, id, 1, Role::Via), kept(b, id, 2, Role::Via), kept(b, id, 3, Role::Copper)];
+    let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind else { unreachable!() };
+    p.name = "GND_1".into();
+    b.polygon_classes = vec![coppercraft_model::pcb::PolygonClass { name: "Ground".into(), polygons: vec!["gnd_1".into()] }];
+    repour_all(&mut b).unwrap();
+    assert_eq!(gaps(&b), [300, 500, 300]);
+    clean(&b);
+    // Out of the class it keeps the board-wide gap, and the fill it has is out of date.
+    b.polygon_classes[0].polygons = vec!["other".into()];
+    assert_eq!(stale(&b), [id]);
+    repour_all(&mut b).unwrap();
+    assert_eq!(gaps(&b), [100, 100, 100]);
 }

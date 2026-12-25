@@ -2,6 +2,58 @@
 //! own model, through the `KICAD10_3DMODEL_DIR` variable KiCad defines.
 
 use crate::sexpr::{Node, node};
+use crate::util::{Unique, mm, sanitize};
+use coppercraft_model::pcb::{Footprint, ModelPlacement};
+use coppercraft_model::{Id, Project};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// The STEP files of a project's embedded models as the export writes them, in a folder beside the
+/// `.kicad_pro`.
+#[derive(Default)]
+pub(crate) struct Written {
+    paths: HashMap<Id, String>,
+    pub files: Vec<PathBuf>,
+}
+
+impl Written {
+    /// Write the models the boards use to `<stem>.3dshapes` in `dir`.
+    pub fn write(project: &Project, dir: &Path, stem: &str) -> std::io::Result<Written> {
+        let used: std::collections::HashSet<Id> = project.boards.iter().flat_map(|b| &b.components).flat_map(|c| &c.footprint.bodies).filter_map(|b| b.model).collect();
+        let (mut out, mut names, folder) = (Written::default(), Unique::default(), format!("{stem}.3dshapes"));
+        for m in project.models.iter().filter(|m| used.contains(&m.id) && !m.step.is_empty()) {
+            let name = names.take(&sanitize(Path::new(&m.name).file_stem().and_then(|s| s.to_str()).unwrap_or("")));
+            let file = dir.join(&folder).join(format!("{name}.step"));
+            std::fs::create_dir_all(dir.join(&folder))?;
+            std::fs::write(&file, &m.step)?;
+            out.paths.insert(m.id, format!("${{KIPRJMOD}}/{folder}/{name}.step"));
+            out.files.push(file);
+        }
+        Ok(out)
+    }
+
+    /// The `(model ...)` nodes of a footprint: every model its bodies hold, else KiCad's stock one
+    /// for a standard chip.
+    pub fn nodes(&self, fp: &Footprint) -> Vec<Node> {
+        let held: Vec<_> = fp.bodies.iter().filter(|b| b.has_model()).collect();
+        if held.is_empty() {
+            return model_path(&fp.name).map(|p| model_node(&p, &ModelPlacement::default())).into_iter().collect();
+        }
+        held.iter().filter_map(|b| {
+            let path = b.model.map_or(Some(&b.file), |id| self.paths.get(&id))?;
+            Some(model_node(path, &b.model_place()))
+        }).collect()
+    }
+
+    /// The footprints on the boards with a model whose data the project does not have.
+    pub fn missing(&self, project: &Project) -> Vec<String> {
+        let gone = |fp: &&Footprint| fp.bodies.iter().any(|b| b.model.is_some_and(|id| !self.paths.contains_key(&id)));
+        let mut names: Vec<&str> = project.boards.iter().flat_map(|b| &b.components).map(|c| &c.footprint).filter(gone).map(|f| f.name.as_str()).collect();
+        names.sort();
+        names.dedup();
+        names.into_iter().map(|n| format!("footprint {n}: a 3D model has no STEP data in the project and is left out; attach the file to the part again (part.model.set) and run Update PCB")).collect()
+    }
+}
 
 /// Imperial size code to the metric code KiCad puts in the name.
 fn metric(imperial: &str) -> Option<&'static str> {
@@ -39,16 +91,16 @@ pub fn model_path(footprint: &str) -> Option<String> {
     Some(format!("${{KICAD10_3DMODEL_DIR}}/{dir}.3dshapes/{footprint}.step"))
 }
 
-/// The `(model ...)` node for a footprint, if it maps to a stock model.
-pub fn model_node(footprint: &str) -> Option<Node> {
-    let xyz = |v: f64| node("xyz").num(v).num(v).num(v);
-    Some(
-        node("model")
-            .str(&model_path(footprint)?)
-            .child(node("offset").child(xyz(0.0)))
-            .child(node("scale").child(xyz(1.0)))
-            .child(node("rotate").child(xyz(0.0))),
-    )
+/// The `(model ...)` node for the file `path`. KiCad turns a model clockwise about X, Y and Z,
+/// where our angles are counter-clockwise.
+fn model_node(path: &str, at: &ModelPlacement) -> Node {
+    let xyz = |v: [f64; 3]| node("xyz").num(v[0]).num(v[1]).num(v[2]);
+    let [x, y, z] = at.rotation;
+    node("model")
+        .str(path)
+        .child(node("offset").child(xyz([mm(at.offset.x), mm(at.offset.y), mm(at.dz)])))
+        .child(node("scale").child(xyz(at.scale)))
+        .child(node("rotate").child(xyz([x, y, z + at.angle].map(|v| 0.0 - v))))
 }
 
 #[cfg(test)]

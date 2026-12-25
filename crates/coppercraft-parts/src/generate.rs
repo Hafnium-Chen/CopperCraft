@@ -132,7 +132,7 @@ pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
     put(&r, &|i, _| (mils(w as f64, (y0 - 100 * i) as f64), 0.0));
     put(&t, &|i, n| (mils((tp * i - offset(n as usize, tp)) as f64, top as f64), 90.0));
     put(&b, &|i, n| (mils((bp * i - offset(n as usize, bp)) as f64, bottom as f64), 270.0));
-    let mut s = Symbol { pins: out, shapes: vec![Shape::Rect { a: mils(-w as f64, top as f64), b: mils(w as f64, bottom as f64), width: LINE, filled: false }], styles: vec![] };
+    let mut s = Symbol { pins: out, shapes: vec![Shape::Rect { a: mils(-w as f64, top as f64), b: mils(w as f64, bottom as f64), width: LINE, filled: false }], ..Default::default() };
     label(&mut s, top as f64 + if t.is_empty() { 20.0 } else { 250.0 });
     s
 }
@@ -173,7 +173,7 @@ pub(crate) fn transistor_symbol(control: (&str, &str), upper: (&str, &str), lowe
             pin(upper.1, upper.0, mils(100.0, 100.0), 90.0, mil(100.0)),
             pin(lower.1, lower.0, mils(100.0, -100.0), 270.0, mil(100.0)),
         ],
-        shapes, styles: vec![] };
+        shapes, ..Default::default() };
     s.shapes.push(Shape::Text(Text { at: mils(160.0, 0.0), text: ".Designator".into(), size: TEXT_H, angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }));
     s
 }
@@ -229,7 +229,7 @@ pub(crate) fn crystal_symbol() -> Symbol {
             Shape::Line { a: mils(-50.0, 40.0), b: mils(-50.0, -40.0), width: LINE * 2 },
             Shape::Line { a: mils(50.0, 40.0), b: mils(50.0, -40.0), width: LINE * 2 },
             Shape::Rect { a: mils(-20.0, 30.0), b: mils(20.0, -30.0), width: LINE, filled: false },
-        ], styles: vec![] };
+        ], ..Default::default() };
     label(&mut s, 120.0);
     s
 }
@@ -404,7 +404,7 @@ pub fn pin_header(rows: usize, cols: usize) -> Part {
     let symbol = if rows == 1 {
         let pins = (0..cols).map(|i| pin(&(i + 1).to_string(), &(i + 1).to_string(), mils(0.0, -100.0 * i as f64), 180.0, mil(100.0))).collect();
         let body = Shape::Rect { a: mils(0.0, 50.0), b: mils(100.0, -100.0 * (cols as f64 - 1.0) - 50.0), width: LINE, filled: false };
-        Symbol { pins, shapes: vec![body], styles: vec![] }
+        Symbol { pins, shapes: vec![body], ..Default::default() }
     } else {
         let names: Vec<String> = (1..=cols * 2).map(|i| i.to_string()).collect();
         let list: Vec<_> = names.iter().enumerate().map(|(i, s)| (s.as_str(), s.as_str(), if i % 2 == 0 { Side::Left } else { Side::Right })).collect();
@@ -479,7 +479,14 @@ pub fn usb_c_16p() -> Part {
         "front_pad_w": 0.9, "front_pad_l": 1.7, "front_drill_w": 0.6, "front_drill_l": 1.4, "front_slot_y": 4.18,
         "edge_y": 6.29, "body_w": 8.94, "body_l": 7.35, "body_front_y": 6.78, "name": "USB_C_Receptacle_HRO_TYPE-C-31-M-12"
     });
-    let (footprint, _) = crate::ipc::generate("usbc", &dims).expect("the HRO TYPE-C-31-M-12 land builds");
+    let (footprint, mut source) = crate::ipc::generate("usbc", &dims).expect("the HRO TYPE-C-31-M-12 land builds");
+    source["note"] = "HRO TYPE-C-31-M-12 drawing rev A, 2020.12.08 (LCSC C165948). \
+        From its Recommend P.C.B Layout (component side, +/-0.05 mm): contact pads 0.30 and 0.60 wide at 0.50 pitch, VBUS 4.80 and GND 6.40 apart, 1.14 long \
+        (1.64 to 0.50 behind the peg centres); pegs 0.60, 5.78 apart; shell slots 8.65 apart, rear 2.00 x 0.90 pad over 1.70 x 0.60, front 1.70 x 0.90 over 1.40 x 0.60, \
+        front ones 4.18 from the contacts' front edge; PCB edge 5.79 in front of the peg centres. \
+        From its outline views: shell 8.94 x 7.35, its front 6.28 from the pegs, so 0.49 overhangs the board edge. \
+        The rear slots have no dimension of their own in the layout: they are where it draws them, on the line of the contacts' front edge, and the side view's leg spacing agrees. \
+        The origin (middle of the shell) and the pad name S1 are ours; unverified".into();
     let pins = [
         ("VBUS", "A4B9", Side::Left),
         ("VBUS", "B4A9", Side::Left),
@@ -507,6 +514,7 @@ pub fn usb_c_16p() -> Part {
     p.datasheet = "https://www.lcsc.com/datasheet/C165948.pdf".into();
     p.datasheet_rev = "HRO drawing rev A, 2020-12-08, Recommend PCB Layout (contact numbers; the shell legs S1 are unnumbered there)".into();
     p.manufacturer = "HRO (Korean Hroparts)".into();
+    p.footprint_source = Some(source);
     p
 }
 

@@ -65,7 +65,7 @@ impl Ties {
                 for &at in &t.vias {
                     let id = ids.next().unwrap_or_default();
                     out.push(id);
-                    board.items.push(pcb::Item { id, origin: None, net: Some(t.net), kind: pcb::Kind::Via(pcb::Via { at, diameter: self.via.0, hole: self.via.1, from, to }) }.into());
+                    board.items.push(pcb::Item { id, origin: None, net: Some(t.net), kind: pcb::Kind::Via(pcb::Via { at, diameter: self.via.0, hole: self.via.1, from, to, mask: Default::default() }) }.into());
                 }
             }
         }
@@ -87,12 +87,8 @@ fn pads_on(board: &Board, layers: &[Layer], des: &str, net: NetId, layer: Layer)
         .iter()
         .filter_map(|i| match &i.kind {
             pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) => {
-                let on = match p.layer {
-                    Layer::Copper(0) if c.bottom() => layers.last().copied(),
-                    Layer::MultiLayer => None,
-                    l => Some(l),
-                };
-                on.is_none_or(|l| l == layer).then(|| PadOn { name: p.name.clone(), at: c.placement.apply(p.at), reach: p.size.x.min(p.size.y) as f64 / 2.0 })
+                let on = c.board_layer(p.layer, layers.len());
+                (on == Layer::MultiLayer || on == layer).then(|| PadOn { name: p.name.clone(), at: c.placement.apply(p.at), reach: p.size.x.min(p.size.y) as f64 / 2.0 })
             }
             _ => None,
         })

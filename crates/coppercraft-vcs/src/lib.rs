@@ -19,8 +19,8 @@ mod diff;
 pub mod merge;
 mod nets;
 mod remote;
-pub use diff::{Change, ChangeKind, Detail, diff};
-pub use remote::{FileConflict, Pulled, Pushed, REMOTE};
+pub use diff::{Change, ChangeKind, Detail, alike, diff, pcb_object, same_nets, sch_object};
+pub use remote::{FileConflict, Pulled, Pushed, REMOTE, hide, redact, shown};
 
 /// The author used when git has no `user.name` / `user.email` configured.
 pub const DEFAULT_NAME: &str = "CopperCraft user";
@@ -173,9 +173,53 @@ struct Work {
     skipped: Vec<String>,
 }
 
-/// What git would store for a file or a link: its bytes, or the link's target.
+/// A file's bytes, or a link's target.
 fn content(path: &Path) -> Result<Vec<u8>> {
     Ok(if path.is_symlink() { gix::path::into_bstr(std::fs::read_link(path)?).map_err(git)?.into_owned().into() } else { std::fs::read(path)? })
+}
+
+/// Reads files as git would store them: line endings as `.gitattributes` and git's settings
+/// (`core.autocrlf`, which Git for Windows turns on) say. Git writes a file with CRLF line endings
+/// there, and that is no change to it.
+struct Reader<'r> {
+    repo: &'r gix::Repository,
+    index: gix::worktree::Index,
+    attributes: gix::AttributeStack<'r>,
+    filter: gix::filter::plumbing::Pipeline,
+}
+
+impl<'r> Reader<'r> {
+    fn new(repo: &'r gix::Repository) -> Result<Self> {
+        let index = repo.index_or_empty().map_err(git)?;
+        let attributes = repo.attributes_only(&index, gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping).map_err(git)?;
+        let mut options = gix::filter::Pipeline::options(repo).map_err(git)?;
+        // Looking at a project must not run programs its settings name.
+        options.drivers.clear();
+        options.crlf_roundtrip_check = gix::filter::plumbing::pipeline::CrlfRoundTripCheck::Skip;
+        let filter = gix::filter::plumbing::Pipeline::new(repo.command_context().map_err(git)?, repo.object_hash(), options);
+        Ok(Reader { repo, index, attributes, filter })
+    }
+
+    /// The bytes and blob id of the file at `path`, which is `rel` in the repository and `was` in
+    /// the last revision.
+    fn read(&mut self, path: &Path, rel: &str, kind: EntryKind, was: Option<gix::ObjectId>) -> Result<(Vec<u8>, gix::ObjectId)> {
+        let bytes = content(path)?;
+        let (repo, index) = (self.repo, &self.index);
+        let blob = |bytes: &[u8]| gix::objs::compute_hash(repo.object_hash(), gix::objs::Kind::Blob, bytes).map_err(git);
+        let id = blob(&bytes)?;
+        if kind == EntryKind::Link || Some(id) == was {
+            return Ok((bytes, id));
+        }
+        let at = self.attributes.at_path(rel, None).map_err(git)?;
+        let mut indexed = |buf: &mut Vec<u8>| -> gix::Result<Option<()>> {
+            let Some(entry) = index.entry_by_path(rel.into()) else { return Ok(None) };
+            Ok(gix::objs::Find::try_find(&repo.objects, &entry.id, buf)?.filter(|o| o.kind == gix::objs::Kind::Blob).map(|_| ()))
+        };
+        let stored = self.filter.convert_to_git(&bytes[..], Path::new(rel), &mut |_, out| { at.matching_attributes(out); }, &mut indexed).map_err(git)?;
+        let Some(stored) = stored.as_bytes().map(<[u8]>::to_vec) else { return Ok((bytes, id)) };
+        let id = blob(&stored)?;
+        Ok((stored, id))
+    }
 }
 
 #[cfg(unix)]
@@ -336,6 +380,7 @@ impl Repo {
         let (links, exec_bits) = (self.setting("core.symlinks"), cfg!(unix) && self.setting("core.filemode"));
         let index = self.repo.index_or_empty().map_err(git)?;
         let mut excludes = self.repo.excludes(&index, None, Default::default()).map_err(git)?;
+        let mut reader = Reader::new(&self.repo)?;
         let (mut files, mut paths, mut skipped) = (Files::new(), BTreeMap::new(), vec![]);
         // From the root, so ignore rules above the project's folder apply, but only down to it.
         let mut stack = vec![(self.root.clone(), String::new())];
@@ -376,7 +421,7 @@ impl Repo {
                         let exec = was == Some(EntryKind::BlobExecutable);
                         if exec { EntryKind::BlobExecutable } else { EntryKind::Blob }
                     };
-                    let id = gix::objs::compute_hash(self.repo.object_hash(), gix::objs::Kind::Blob, &content(&entry.path())?).map_err(git)?;
+                    let (_, id) = reader.read(&entry.path(), &rel, kind, head.get(&rel).map(|e| e.1))?;
                     files.insert(rel.clone(), (kind, id));
                     paths.insert(rel, entry.path());
                 }
@@ -497,9 +542,12 @@ impl Repo {
         for ch in changed.iter().filter(|c| c.status == FileStatus::Deleted) {
             editor.remove(ch.path.as_str()).map_err(git)?;
         }
+        let mut reader = Reader::new(&self.repo)?;
         for ch in changed.iter().filter(|c| c.status != FileStatus::Deleted) {
-            let id = self.repo.write_blob(content(&work.paths[&ch.path])?).map_err(git)?.detach();
-            editor.upsert(ch.path.as_str(), work.files[&ch.path].0, id).map_err(git)?;
+            let kind = work.files[&ch.path].0;
+            let (bytes, _) = reader.read(&work.paths[&ch.path], &ch.path, kind, None)?;
+            let id = self.repo.write_blob(bytes).map_err(git)?.detach();
+            editor.upsert(ch.path.as_str(), kind, id).map_err(git)?;
         }
         let tree = editor.write().map_err(git)?.detach();
         let committer = self.repo.committer_or_set_fallback(DEFAULT_NAME, DEFAULT_EMAIL).map_err(git)?.to_owned().map_err(git)?;

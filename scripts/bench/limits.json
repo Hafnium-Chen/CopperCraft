@@ -119,11 +119,19 @@
   "Board: DRC": {
    "floor": 300
   },
+  "Export to KiCad": {
+   "floor": 500,
+   "budget": 3000
+  },
   "Import from Altium": {
    "floor": 500
   },
   "Peak memory, large board open": {
    "floor": 100,
+   "unit": "MB"
+  },
+  "Peak memory, large board repour": {
+   "floor": 300,
    "unit": "MB"
   },
   "Peak memory, Altium import": {

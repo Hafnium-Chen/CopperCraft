@@ -87,7 +87,7 @@ impl Shell {
             return true;
         }
         let here = self.view_point();
-        let mut j = JUMPS.lock().unwrap();
+        let mut j = JUMPS.lock().unwrap_or_else(|e| e.into_inner());
         match kind {
             "jump_to_origin" => {
                 let at = self.board_index().and_then(|b| self.session.project.boards.get(b)).and_then(|b| b.options.as_ref()).map_or(Point { x: 0, y: 0 }, |o| o.origin);
@@ -142,7 +142,7 @@ impl Shell {
     /// The Jump to Location and Jump to Net prompt.
     pub(super) fn jump_window(&mut self, ctx: &egui::Context) {
         let (kind, mut text) = {
-            let j = JUMPS.lock().unwrap();
+            let j = JUMPS.lock().unwrap_or_else(|e| e.into_inner());
             let Some(k) = j.ask else { return };
             (k, j.text.clone())
         };
@@ -161,7 +161,7 @@ impl Shell {
             }
             Part::Status => {}
         });
-        let mut j = JUMPS.lock().unwrap();
+        let mut j = JUMPS.lock().unwrap_or_else(|e| e.into_inner());
         j.text = text.clone();
         if shown.close || cancel {
             j.ask = None;
@@ -176,7 +176,7 @@ impl Shell {
         match target {
             Ok(p) => {
                 let here = self.view_point();
-                let mut j = JUMPS.lock().unwrap();
+                let mut j = JUMPS.lock().unwrap_or_else(|e| e.into_inner());
                 j.back.push((doc, here));
                 j.forward.clear();
                 drop(j);

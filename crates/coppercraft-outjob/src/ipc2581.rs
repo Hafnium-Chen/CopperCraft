@@ -350,9 +350,8 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             warnings.push(w);
         }
     }
-    let design = coppercraft_connect::channels::parts(project);
-    let view = crate::outputs::variant_for(&design, Some(board), variant, warnings);
-    let var = view.as_ref();
+    let rows = crate::Rows::build(project, Some(board), variant).map_err(|e| e.to_string())?;
+    rows.say(true, warnings);
     let step = qname(if board.name.trim().is_empty() { &project.name } else { &board.name });
     let (layers, copper, [ts, tp, tm, bm, bp, bs]) = layer_defs(board);
     let top = layers[copper[0]].name.clone();
@@ -378,15 +377,11 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
         pkg_of.insert(comp.designator.clone(), name);
     }
     // Bill of materials, grouped by value, MPN and footprint.
-    let left_off = crate::not_fitted(project, board, variant);
-    let fitted = |d: &str| !left_off.iter().any(|x| x == d);
     let mut lines: Vec<BomLine> = vec![];
     let mut index: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut part_of: BTreeMap<String, String> = BTreeMap::new();
-    let sch = crate::schematic_parts(&design.project);
-    for comp in &board.components {
-        let params = crate::built_params(&comp.designator, &comp.params, crate::schematic_part(&sch, &comp.designator), var);
-        let get = |n: &str| param(&params, n).unwrap_or("").trim().to_string();
+    for (comp, row) in board.components.iter().zip(rows.by_index()) {
+        let get = |n: &str| param(&row.params, n).unwrap_or("").trim().to_string();
         let (value, mpn) = (get("Value"), get("MPN"));
         let key = (value.clone(), mpn.clone(), comp.footprint.name.clone());
         let pads = comp.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Pad(_))).count();
@@ -403,7 +398,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             lines.push(BomLine { oem, refs: vec![], pins: pads, category: if wired { "ELECTRICAL" } else { "MECHANICAL" }, chars, mpn: mpn.clone(), maker: get("Manufacturer") });
             lines.len() - 1
         });
-        lines[i].refs.push((comp.designator.clone(), fitted(&comp.designator), comp.bottom()));
+        lines[i].refs.push((comp.designator.clone(), row.fitted, comp.bottom()));
         part_of.insert(comp.designator.clone(), lines[i].oem.clone());
     }
     // OEM numbers must differ between lines: a repeat (same MPN, different footprint) gets a suffix.
@@ -418,9 +413,9 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
         }
     }
     // A part whose Type keeps it out of the BOM stays on the board, with its part name.
-    let listed: std::collections::HashMap<&str, bool> = design.project.sch_components().map(|(_, k)| (k.designator.as_str(), k.attrs.kind.in_bom())).collect();
+    let listed: std::collections::HashMap<&str, bool> = rows.lines.iter().map(|l| (l.designator.as_str(), l.in_bom)).collect();
     for l in &mut lines {
-        l.refs.retain(|(d, _, _)| listed.get(d.as_str()).or_else(|| listed.get(coppercraft_model::panel::base_designator(d)?)).copied().unwrap_or(true));
+        l.refs.retain(|(d, _, _)| listed.get(d.as_str()).copied().unwrap_or(true));
     }
     lines.retain(|l| !l.refs.is_empty());
     let makers: Vec<String> = {

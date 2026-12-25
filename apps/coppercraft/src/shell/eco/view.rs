@@ -3,7 +3,7 @@
 
 use super::list::{Entry, List, Show};
 use super::{Act, Eco, Fix};
-use crate::shell::dialog::{Mark, Part, Popup, Size, button, chip, field, main_button, mark};
+use crate::shell::dialog::{Mark, Part, Popup, Size, button, chip, filter_field, main_button, mark};
 use egui::{Align, Align2, Color32, FontId, Label, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use solidcraft_theme::Tokens;
 use solidcraft_ui_kit::type_face::semibold;
@@ -110,11 +110,7 @@ fn chips(e: &mut Eco, ui: &mut Ui) -> bool {
             if chip(ui, text, count, e.show == show, sign).clicked() { e.show = show }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let r = field(ui, &mut e.name, 152.0);
-            if e.name.is_empty() {
-                ui.painter().text(r.rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "Filter by name", FontId::proportional(TEXT), Tokens::get().text_dim);
-            }
-            r.has_focus() || r.lost_focus()
+            filter_field(ui, &mut e.name, 152.0, "Filter by name")
         }).inner
     }).inner
 }
@@ -146,8 +142,12 @@ fn sentence(ui: &Ui, head: &str, rest: &str) -> egui::text::LayoutJob {
 
 /// The semibold face, or the regular one in a context that has none (a test's).
 pub(in crate::shell) fn bold(ui: &Ui, size: f32) -> FontId {
+    bold_font(ui.ctx(), size)
+}
+
+pub(in crate::shell) fn bold_font(ctx: &egui::Context, size: f32) -> FontId {
     let font = semibold(size);
-    if ui.fonts(|f| f.definitions().families.contains_key(&font.family)) { font } else { FontId::proportional(size) }
+    if ctx.fonts(|f| f.definitions().families.contains_key(&font.family)) { font } else { FontId::proportional(size) }
 }
 
 /// One warning in full; true when its button was pressed.

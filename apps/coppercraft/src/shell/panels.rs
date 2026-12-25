@@ -7,24 +7,29 @@ mod board;
 pub(super) mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
+mod found;
 mod fp_wizard;
+pub(super) use fp_wizard::{Wizard, draw_land};
 mod impedance;
+mod components;
 mod libfilter;
+mod libs_window;
 mod library;
 mod navigator;
 mod netprops;
-pub(super) use library::{PartDrag, footprint_preview};
+pub(super) use library::{PartDrag, footprint_preview, symbol_preview};
 mod objects;
 mod params;
 mod pcb_panel;
 pub(in crate::shell) mod part_text;
 mod query;
+mod rules_panel;
 mod schprops;
 pub(super) use params::eye;
 pub(super) use project::trust_badge;
 pub(super) use schprops::{fields as sch_fields, justify_pick};
-mod stack;
-mod stack_draw;
+pub(in crate::shell) mod stack;
+pub(in crate::shell) mod stack_draw;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool, footprint_source};
 mod project;
@@ -44,7 +49,7 @@ mod view_config;
 use super::{DocKind, Shell, panel_parts, soon};
 use crate::view;
 use coppercraft_engine::Sel;
-use coppercraft_model::geom::{Coord, Point, Rect as GRect};
+use coppercraft_model::geom::{Coord, Rect as GRect};
 use coppercraft_model::pcb;
 use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::json;
@@ -93,13 +98,6 @@ pub enum PcbMode {
     Components,
 }
 
-/// A DRC violation as the panel lists it.
-pub struct Found {
-    kind: String,
-    message: String,
-    at: Point,
-}
-
 #[derive(Default)]
 pub struct State {
     /// What Properties shows of the selection, kept while nothing changes.
@@ -123,8 +121,9 @@ pub struct State {
     /// What the PCB panel or the PCB Filter lit up on a board, besides the highlighted net.
     pub(in crate::shell) lit: Option<(usize, HashSet<view::Owner>)>,
     pub show: Show,
-    /// The last Run DRC here: the board and edit count it checked, and what it found.
-    drc: Option<((usize, u64), Vec<Found>, usize)>,
+    /// What the last design rule check found, whoever ran it, and the panel that lists it.
+    pub(in crate::shell) checked: Option<Rc<found::Checked>>,
+    pub(in crate::shell) rules: rules_panel::RulesPanel,
     explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
@@ -142,20 +141,22 @@ pub struct State {
     find: String,
     found: Option<((u64, String), Vec<project_find::Hit>)>,
     sheet_tree: Option<(u64, Vec<(usize, usize)>)>,
+    /// The question about a footprint that is being asked.
+    pub(in crate::shell) fp_ask: Option<super::footprint_tools::Ask>,
+    /// Open footprints (by id) that were opened from a part, and which.
+    pub(in crate::shell) fp_from: HashMap<String, String>,
+    /// The question before a save that changes several parts, and what it was answered for since it was opened.
+    pub(in crate::shell) fp_save: Option<super::footprint_tools::save::Question>,
+    pub(in crate::shell) fp_asked: std::collections::HashSet<String>,
     /// File names, keyed by the save path and each document's id and name.
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
     similar: Option<objects::Similar>,
-    /// The Bill of Materials window shows pick and place; one line per part instead of grouped.
-    bom_pnp: bool,
-    /// The Bill of Materials window is open.
-    bom_open: bool,
-    bom_flat: bool,
-    /// The BOM columns shown, in order, and the columns that make two parts one line.
-    bom_cols: Vec<String>,
-    bom_group_by: Vec<String>,
-    /// The last table, keyed by the edit count, the project and the request that made it.
-    bom_table: Option<((u64, u64, String), Result<serde_json::Value, String>)>,
+    /// The Pick and Place window is open.
+    pnp_open: bool,
+    /// Its table, keyed by the edit count, the project and the request that made it.
+    pnp_table: Option<((u64, u64, String), Result<(std::rc::Rc<super::bom_table::Bill>, Vec<String>), String>)>,
+    pnp_drawn: super::bom_table::Table,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
     /// The panel at the front of the bottom dock last frame, to size the dock when it changes.
@@ -164,27 +165,21 @@ pub struct State {
     lib_pick: Option<String>,
     /// The library the Components list is scoped to (empty: all of them).
     lib_scope: String,
-    /// The Libraries section of the Components panel: the add form and the last result.
+    /// Add/Remove Library: the form for a git library and the last result.
     lib_form: [String; 3],
     lib_out: Option<Result<String, String>>,
-    lib_open: bool,
-    /// The Manufacturer Part Search panel: query, last answer, picked row and last action result.
+    /// The command that waits there for a yes to the library's address, its parameters and the address.
+    lib_asked: Option<(&'static str, serde_json::Value, String)>,
+    /// The Manufacturer Part Search panel: the text typed, the running background search (its
+    /// answer arrives here) and the rest of it.
     pub(super) sup_query: String,
-    /// The pin table pasted for the picked result.
-    sup_pins: String,
-    sup_result: Option<Result<serde_json::Value, String>>,
-    sup_pick: Option<usize>,
-    /// The running background search (its answer arrives here) and the query it was started for.
     pub(super) sup_job: Option<supplier::SupplierJob>,
-    sup_asked: String,
-    sup_out: Option<Result<String, String>>,
+    sup: supplier::Panel,
     /// Tools > Footprint Manager, while it is open.
     pub fpm: Option<super::fp_manager::FpManager>,
-    /// The last Components search: (query, library size, indices into `library.parts` in display order).
-    lib_hits: Option<(String, usize, Vec<usize>)>,
-    /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).
+    /// What the Components panel worked out, and which of its folds are open.
+    comps: components::Panel,
     lib_filter: coppercraft_parts::Filter,
-    lib_dups: Option<(usize, std::collections::HashSet<String>)>,
     /// The parameter names the library's parts have, for the parameter filter (with that size too).
     lib_params: Option<(usize, Vec<String>)>,
     /// Components panel: list parts under Source / Kind folders; `lib_closed` holds the folded ones.
@@ -229,13 +224,18 @@ type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_m
 impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
-        (self.nav_cache, self.net_cache, self.bom_table, self.drc, self.lit) = (None, None, None, None, None);
+        (self.nav_cache, self.net_cache, self.pnp_table, self.checked, self.lit) = (None, None, None, None, None);
+        self.rules = Default::default();
         self.nav.forget();
         self.pcb = Default::default();
         self.lists.iter_mut().for_each(tables::List::forget);
         self.finds.iter_mut().for_each(|f| f.out = None);
         (self.found, self.sheet_tree) = (None, None);
         self.find.clear();
+        (self.libs, self.fp_ask) = Default::default();
+        self.fp_from.clear();
+        self.fp_save = None;
+        self.fp_asked.clear();
     }
 
     /// Drop the Projects panel's folds and marks: another project is open.
@@ -376,15 +376,10 @@ impl Shell {
                 p if p.starts_with("query:") => self.pn.finds[query::BOARD].set(&p[6..].replace('+', " "), true),
                 p if p.starts_with("supplier:") => {
                     self.pn.sup_query = p[9..].replace('+', " ");
-                    self.opts.search = self.pn.sup_query.clone();
                     let q = self.pn.sup_query.clone();
-                    self.pn.sup_result = Some(self.session.run("part.search.supplier", serde_json::json!({"query": q, "limit": 25})).map_err(|e| e.to_string()));
-                    self.pn.sup_pick = Some(1);
-                    if std::env::var_os("COPPERCRAFT_SUPPLIER_IN_COMPONENTS").is_some() {
-                        self.show_panel("view.panel.components");
-                    } else {
-                        self.show_panel("view.panel.manufacturer_part_search");
-                    }
+                    let found = self.session.run("part.search.supplier", serde_json::json!({"query": q, "limit": 25})).map_err(|e| e.to_string());
+                    self.supplier_show(&q, found);
+                    self.show_panel("view.panel.manufacturer_part_search");
                 }
                 p if p.starts_with("hl:") => self.set_net_hl(Some(p[3..].to_string())),
                 p if p.starts_with("be:") => self.be_dev(&p[3..]),
@@ -392,7 +387,7 @@ impl Shell {
                 p if p.starts_with("sf:") => self.sf_dev(&p[3..]),
                 "drc" => {
                     if let Some(b) = self.pn_board() {
-                        self.pn_run_drc(b);
+                        self.run_drc_then(b, false, |_, _| {});
                     }
                 }
                 p if p.starts_with("cmd:") => self.dispatch(&p[4..]),
@@ -422,6 +417,8 @@ impl Shell {
         let lines = |n: usize, extra: usize, max: f32| Some((((n + extra) as f32) * 20.0 + 48.0).clamp(160.0, max));
         match shown.as_deref()? {
             "view.panel.messages" => lines(self.messages.design_len(), 1, 320.0),
+            // The class list, or it is not worth docking at the bottom.
+            "view.panel.pcb_rules_and_violations" => Some(300.0),
             "view.panel.log" => lines(self.messages.len() - self.messages.design_len(), 1, 320.0),
             "view.panel.storage_manager" | "view.panel.differences" => Some(320.0),
             // Nothing but what it is for, until it is built.

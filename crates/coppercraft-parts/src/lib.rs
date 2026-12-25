@@ -118,6 +118,16 @@ impl Trust {
 }
 
 impl Part {
+    /// The files of its 3D models: its own, then each further one its footprint's bodies name.
+    pub fn models(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.model3d).chain(self.footprint.bodies.iter().map(|b| &b.file)).map(String::as_str).filter(|m| !m.is_empty())
+    }
+
+    /// [`Part::models`], to change.
+    pub fn models_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.model3d).chain(self.footprint.bodies.iter_mut().map(|b| &mut b.file)).filter(|m| !m.is_empty())
+    }
+
     /// How many units a placed instance is split into (1 for an ordinary part).
     pub fn unit_count(&self) -> u32 {
         self.units.len().max(1) as u32
@@ -255,7 +265,7 @@ impl Part {
 
 /// What a search is narrowed to (`library.search`, the Components panel filters). Every field
 /// that is set must hold; empty means no limit.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
     /// A word of the footprint name, any case: `0603`, `SOIC`.
     pub package: String,
@@ -446,7 +456,7 @@ fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half
     let len = mil(200.0 - half);
     // Numbers on a resistor or capacitor are clutter; a name is kept when it says more (A, K).
     let end = |i: usize, x: f64, angle| Pin { hide_number: true, hide_name: names[i] == numbers[i], ..pin(numbers[i], names[i], mils(x, 0.0), angle, len) };
-    Symbol { pins: vec![end(0, -half, 180.0), end(1, half, 0.0)], shapes, styles: vec![] }
+    Symbol { pins: vec![end(0, -half, 180.0), end(1, half, 0.0)], shapes, ..Default::default() }
 }
 
 /// The starter parts: chip resistors, capacitors and LEDs, transistors, regulators, ICs in
@@ -653,6 +663,9 @@ mod tests {
         let lib = Library::default();
         let part = lib.get("USB-C-16P").unwrap();
         assert_eq!(part.mpn, "TYPE-C-31-M-12");
+        // The part says which drawing each number came from, and stays unverified.
+        let note = part.footprint_source.as_ref().unwrap()["note"].as_str().unwrap();
+        assert!(["Recommend P.C.B Layout", "2020.12.08", "5.79", "unverified"].iter().all(|w| note.contains(w)) && !note.contains("KiCad"), "{note}");
         let got = pads("USB-C-16P");
         let contacts: Vec<_> = got.iter().take(12).collect();
         // The Recommend PCB Layout: GND 6.40 and VBUS 4.80 apart, 0.5 mm signal pitch, 1.14 mm long pads.

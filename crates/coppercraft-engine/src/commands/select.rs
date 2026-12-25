@@ -145,7 +145,7 @@ fn sheet_geo(item: &sch::Item) -> Geo {
         sch::Kind::BusEntry { a, b } => Geo::Path(vec![*a, *b], 0),
         sch::Kind::Port(p) => Geo::Boxed(Rect::new(p.at - pt(0, p.height / 2), p.at + pt(p.width, p.height / 2))),
         sch::Kind::SheetSymbol(s) => Geo::Boxed(Rect::new(s.at, s.at + pt(s.size.x, -s.size.y))),
-        sch::Kind::Text(t) => at(t.at, 1_270_000),
+        sch::Kind::Text(t) => Geo::Boxed(sch::label_rect(&t.place())),
         sch::Kind::Shape(sh) => match sh {
             sch::Shape::Line { a, b, .. } => Geo::Path(vec![*a, *b], 0),
             sch::Shape::Polyline { points, .. } => Geo::Path(points.clone(), 0),

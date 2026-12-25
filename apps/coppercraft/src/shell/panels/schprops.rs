@@ -237,10 +237,11 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             }
         }
         sch::Kind::NoErc { violation, .. } => {
-            let rule = violation.as_deref().map_or("Unconnected pins and single-pin nets", |kind| {
-                coppercraft_engine::commands::NO_ERC_RULES.iter().find(|(id, _)| *id == kind).map_or(kind, |(_, label)| *label)
+            let rule = violation.as_deref().map_or("Every violation here".to_string(), |kinds| {
+                let label = |kind| coppercraft_engine::commands::NO_ERC_RULES.iter().find(|(id, _)| *id == kind).map_or(kind, |(_, label)| *label);
+                kinds.split(',').map(|k| label(k.trim())).collect::<Vec<_>>().join(", ")
             });
-            f(g, "Violation", "violation", Ed::Info, rule.to_string());
+            f(g, "Violation", "violation", Ed::Info, rule);
         }
         sch::Kind::BusEntry { .. } | sch::Kind::Junction { .. } | sch::Kind::CompileMask { .. } => {}
     }

@@ -83,6 +83,47 @@ pub fn parse_value(s: &str, unit: char) -> Option<f64> {
     Some(num * m)
 }
 
+/// The value of a chip resistor or capacitor whose number says it, as text like `4k7` or `100n`:
+/// the Yageo RC numbers [`mpn_for`] writes, in any tolerance and reel, and the Murata ones it lists.
+pub fn value_of(mpn: &str) -> Option<String> {
+    let mpn = mpn.trim();
+    if let Some((_, pf, _)) = CAPACITORS.iter().find(|(.., m)| m.eq_ignore_ascii_case(mpn)) {
+        return Some(match *pf as f64 {
+            x if x >= 1e6 => format!("{}u", x / 1e6),
+            x if x >= 1e3 => format!("{}n", x / 1e3),
+            x => format!("{x}p"),
+        });
+    }
+    let (series, code) = mpn.strip_prefix("RC")?.split_once('-')?;
+    let size = series.get(..4).filter(|s| s.bytes().all(|b| b.is_ascii_digit()));
+    // After the reel (07, 10, 13) the value, then L for lead free.
+    let code = ["07", "10", "13"].iter().find_map(|r| code.strip_prefix(r))?.strip_suffix('L')?;
+    size.filter(|_| parse_value(code, 'r').is_some()).map(|_| code.replace('K', "k"))
+}
+
+/// The number at the start of a value such as `10k 1%`, `4.7uF/16V` or `10 kOhm`, and whether it
+/// has no letter to say how large it is.
+fn number(value: &str) -> Option<(f64, bool)> {
+    let mut words = value.split(|c: char| c.is_whitespace() || matches!(c, '/' | ',' | '_')).filter(|w| !w.is_empty());
+    let mut first = words.next()?.to_string();
+    if first.parse::<f64>().is_ok() && let Some(unit) = words.next().filter(|w| w.starts_with(char::is_alphabetic)) {
+        first.push_str(unit);
+    }
+    let end = ["ohms", "ohm", "hz"].iter().find(|e| first.is_char_boundary(first.len().saturating_sub(e.len())) && first[first.len().saturating_sub(e.len())..].eq_ignore_ascii_case(e)).map_or(0, |e| e.len());
+    let text = first[..first.len() - end].trim_end_matches(['Ω', 'Ω', 'F', 'f', 'H', 'h', 'V', 'v']);
+    Some((parse_value(text, 'Ω').filter(|n| n.is_finite())?, text.parse::<f64>().is_ok()))
+}
+
+/// Whether two values are the same number, however each is written; none when one of them is not a
+/// number, or has no unit and may be in another (`100` for `100p`).
+pub fn same_value(a: &str, b: &str) -> Option<bool> {
+    let ((a, bare_a), (b, bare_b)) = (number(a)?, number(b)?);
+    if (bare_a && b < 1e-3 && b > 0.0) || (bare_b && a < 1e-3 && a > 0.0) {
+        return None;
+    }
+    Some((a - b).abs() <= 1e-6 * a.abs().max(b.abs()))
+}
+
 /// Yageo RC series, 1 %: RC0603FR-0710KL, RC0603FR-074K7L, RC0603FR-07100RL. Zero ohm is 5 %.
 fn resistor(size: &str, v: &str) -> Option<String> {
     if !["0402", "0603", "0805", "1206"].contains(&size) {
@@ -112,29 +153,30 @@ fn resistor(size: &str, v: &str) -> Option<String> {
     Some(format!("RC{size}FR-07{code}L"))
 }
 
-/// Common Murata GRM X7R/X5R/C0G numbers by size and value.
+/// Common Murata GRM X7R/X5R/C0G numbers by size and value in picofarads.
+const CAPACITORS: [(&str, u64, &str); 17] = [
+    ("0402", 100_000, "GRM155R71C104KA88D"),
+    ("0402", 1_000_000, "GRM155R61A105KE15D"),
+    ("0402", 10_000, "GRM155R71H103KA88D"),
+    ("0402", 18, "GRM1555C1H180JA01D"),
+    ("0603", 100_000, "GRM188R71H104KA93D"),
+    ("0603", 1_000_000, "GRM188R71E105KA12D"),
+    ("0603", 4_700_000, "GRM188R61A475KE15D"),
+    ("0603", 10_000_000, "GRM188R61A106KE69D"),
+    ("0603", 10_000, "GRM188R71H103KA01D"),
+    ("0603", 22, "GRM1885C1H220JA01D"),
+    ("0603", 18, "GRM1885C1H180JA01D"),
+    ("0805", 100_000, "GRM21BR71H104KA01L"),
+    ("0805", 1_000_000, "GRM21BR71H105KA12L"),
+    ("0805", 4_700_000, "GRM21BR61E475KA12L"),
+    ("0805", 10_000_000, "GRM21BR61E106KA73L"),
+    ("1206", 10_000_000, "GRM31CR71E106KA12L"),
+    ("1206", 22_000_000, "GRM31CR61C226ME15L"),
+];
+
 fn capacitor(size: &str, v: &str) -> Option<&'static str> {
     let pf = (parse_value(v, 'f')? * 1e12).round() as u64;
-    Some(match (size, pf) {
-        ("0402", 100_000) => "GRM155R71C104KA88D",
-        ("0402", 1_000_000) => "GRM155R61A105KE15D",
-        ("0402", 10_000) => "GRM155R71H103KA88D",
-        ("0402", 18) => "GRM1555C1H180JA01D",
-        ("0603", 100_000) => "GRM188R71H104KA93D",
-        ("0603", 1_000_000) => "GRM188R71E105KA12D",
-        ("0603", 4_700_000) => "GRM188R61A475KE15D",
-        ("0603", 10_000_000) => "GRM188R61A106KE69D",
-        ("0603", 10_000) => "GRM188R71H103KA01D",
-        ("0603", 22) => "GRM1885C1H220JA01D",
-        ("0603", 18) => "GRM1885C1H180JA01D",
-        ("0805", 100_000) => "GRM21BR71H104KA01L",
-        ("0805", 1_000_000) => "GRM21BR71H105KA12L",
-        ("0805", 4_700_000) => "GRM21BR61E475KA12L",
-        ("0805", 10_000_000) => "GRM21BR61E106KA73L",
-        ("1206", 10_000_000) => "GRM31CR71E106KA12L",
-        ("1206", 22_000_000) => "GRM31CR61C226ME15L",
-        _ => return None,
-    })
+    CAPACITORS.iter().find(|(s, p, _)| *s == size && *p == pf).map(|(.., m)| *m)
 }
 
 /// Lite-On LTST chip LEDs by colour.
@@ -189,5 +231,16 @@ mod tests {
         assert_eq!(m("JST-PH-2", "").as_deref(), Some("S2B-PH-K-S"));
         assert_eq!(m("SW-TACT-6MM", "").as_deref(), Some("B3F-1000"));
         assert_eq!(m("XTAL-3225", "16M"), None);
+    }
+
+    #[test]
+    fn a_part_number_says_its_value() {
+        for (mpn, want) in [("RC0603FR-0710KL", Some("10k")), ("RC0402JR-074K7L", Some("4k7")), ("RC0603JR-070RL", Some("0R")), ("RC0805FR-131ML", Some("1M")), ("GRM21BR61E475KA12L", Some("4.7u")), ("GRM188R71H104KA93D", Some("100n")), ("RC0603FR-07L", None), ("RCA-10", None), ("LM358", None), ("", None)] {
+            assert_eq!(value_of(mpn).as_deref(), want, "{mpn}");
+        }
+        for (a, b, want) in [("10k", "10K 1%", Some(true)), ("4.7uF/16V", "4u7", Some(true)), ("10 kOhm", "10k", Some(true)), ("100n 50V", "0.1uF", Some(true)), ("10Ω", "10R", Some(true)), ("22k", "10k", Some(false)),
+            ("0", "0R", Some(true)), ("0.1", "100n", None), ("100", "100p", None), ("100", "10k", Some(false)), ("red", "10k", None), ("1N4148", "10k", None), ("ohm", "1", None), ("é", "1", None), ("", "1", None)] {
+            assert_eq!(same_value(a, b), want, "{a} {b}");
+        }
     }
 }

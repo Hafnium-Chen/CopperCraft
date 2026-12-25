@@ -16,7 +16,7 @@ fn synthetic(name: &str, shelved: &str) -> (PathBuf, Project) {
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer")]));
     doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "GND")]));
-    let mut kv = vec![("LAYER".to_string(), "TOP".to_string()), ("NET".into(), "0".into()), ("NAME".into(), "Ground".into()), ("POURINDEX".into(), "0".into()), ("SHELVED".into(), shelved.into())];
+    let mut kv = vec![("LAYER".to_string(), "TOP".to_string()), ("NET".into(), "0".into()), ("NAME".into(), "71,114,111,117,110,100".into()), ("POURINDEX".into(), "0".into()), ("SHELVED".into(), shelved.into())];
     let corners = [(0, 0), (1000, 0), (1000, 1000), (0, 1000)];
     for (k, (x, y)) in corners.iter().chain(corners.first()).enumerate() {
         kv.extend([(format!("KIND{k}"), "0".into()), (format!("VX{k}"), format!("{x}mil")), (format!("VY{k}"), format!("{y}mil"))]);
@@ -171,4 +171,20 @@ fn a_pour_whose_copper_changed_is_named_for_repouring() {
     coppercraft_pour::repour_all(&mut p.boards[0]).unwrap();
     assert!(coppercraft_pour::stale(&p.boards[0]).is_empty());
     named(&p);
+}
+
+/// Altium stores a polygon's name as character codes.
+#[test]
+fn a_polygon_name_is_read_from_its_character_codes_and_written_back_as_them() {
+    let (src, mut p) = synthetic("name", "FALSE");
+    assert_eq!(pours(&p.boards[0].items)[0].name, "Ground");
+    let raw = |d: &PcbDoc| d.polygons()[0].get("NAME").unwrap();
+    let (r, doc, _) = write_back(&p, &src);
+    assert_eq!((raw(&doc).as_str(), r.changed.get("Polygons6")), ("71,114,111,117,110,100", None));
+    let rename = |p: &mut Project, name: &str| p.boards[0].items.iter_mut().for_each(|i| if let Kind::Pour(p) = &mut i.kind { p.name = name.into() });
+    // A project imported before the codes were read has them as the name: nothing changed.
+    rename(&mut p, "71,114,111,117,110,100");
+    assert_eq!(write_back(&p, &src).0.changed.get("Polygons6"), None);
+    rename(&mut p, "5 \u{3a9}");
+    assert_eq!(raw(&write_back(&p, &src).1), "53,32,937");
 }

@@ -40,7 +40,7 @@ pub use bodies::Body;
 pub use fills::Fill;
 pub use layer::Layer;
 pub use lib::{LibFootprint, PcbLib};
-pub use models::{Model, zlib_decompress};
+pub use models::{Model, zlib_decompress, zlib_decompress_within};
 pub use pads::{Pad, PadSizeShape};
 pub use prim::{Prim, Primitive};
 pub use props::{PropRec, PropRecord, RuleRecord};
@@ -69,6 +69,7 @@ pub enum Data {
     Bodies(Records<Body>),
     WideStrings(Records<WideString>),
     Models(Records<Model>),
+    /// Rules6 and Dimensions6: properties after the `u16` kind of rule or dimension.
     Rules(Records<RuleRecord>),
     /// Every other text property stream (Board6, Components6, Nets6, Classes6, Polygons6, ...).
     Props(Records<PropRecord>),
@@ -90,7 +91,7 @@ impl Data {
             "ComponentBodies6" | "ShapeBasedComponentBodies6" => Data::Bodies(Records::decode(bytes)),
             "WideStrings6" => Data::WideStrings(Records::decode(bytes)),
             "Models" => Data::Models(Records::decode(bytes)),
-            "Rules6" => Data::Rules(Records::decode(bytes)),
+            "Rules6" | "Dimensions6" => Data::Rules(Records::decode(bytes)),
             "EmbeddedFonts6" => Data::Opaque(bytes.to_vec()),
             _ => Data::Props(Records::decode(bytes)),
         }
@@ -295,6 +296,14 @@ impl PcbDoc {
         self.board_records().first()
     }
 
+    /// The layers the board opens without: those its saved 2D view hides.
+    pub fn hidden_layers(&self) -> Vec<Layer> {
+        let all = |k: &str| self.board_records().iter().find_map(|r| r.get(k));
+        let view = all("2DCONFIGURATION");
+        let set = view.as_deref().and_then(|v| v.split('`').find_map(|p| p.strip_prefix("CFG2D.TOGGLELAYERS.SET=")));
+        Layer::hidden(set, all("TOGGLELAYERS").as_deref())
+    }
+
     /// Text of a Texts6 record: the WideStrings6 copy when present, else the narrow string.
     pub fn text_string(&self, t: &Text) -> String {
         let wide = t.wide_index().and_then(|i| self.wide_strings().iter().find(|w| w.index() == i));
@@ -306,7 +315,12 @@ impl PcbDoc {
 
     /// Decompressed STEP data of embedded model `n` (`Models/N`).
     pub fn model_step(&self, n: usize) -> Option<Vec<u8>> {
-        zlib_decompress(self.compound.stream(&format!("/Models/{n}"))?)
+        self.model_step_within(n, crate::MAX_UNPACKED)
+    }
+
+    /// [`Self::model_step`], `None` when it comes to more than `max` bytes.
+    pub fn model_step_within(&self, n: usize, max: usize) -> Option<Vec<u8>> {
+        zlib_decompress_within(self.compound.stream(&format!("/Models/{n}"))?, max)
     }
 
     /// Designator of component `i` (`SOURCEDESIGNATOR`), if set.

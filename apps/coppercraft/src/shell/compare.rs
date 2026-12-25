@@ -10,7 +10,7 @@ use coppercraft_model::Project;
 use coppercraft_model::geom::Rect as GRect;
 use coppercraft_model::{pcb, sch};
 use coppercraft_vcs::{Change, ChangeKind};
-use egui::{Color32, Painter, Shape, Stroke, Ui, pos2};
+use egui::{Color32, Painter, Shape, Stroke, Ui};
 use std::path::PathBuf;
 
 const ADDED: Color32 = Color32::from_rgb(0x3C, 0xC8, 0x5A);
@@ -133,6 +133,11 @@ impl Shell {
                 format!("the sheet {name}")
             }
         };
+        self.compare_with(label, from);
+    }
+
+    /// Compare the design with `from`, which has its ids.
+    pub(super) fn compare_with(&mut self, label: String, from: Project) {
         let changes = coppercraft_vcs::diff(&from, &self.session.project);
         self.messages.push(format!("Comparing with {label}: {} changes", changes.len()));
         self.cmp.on = Some(Compare { label, path: self.session.path.clone(), from, changes, edits: self.session.edits });
@@ -388,12 +393,7 @@ impl Shell {
         let Some((kind, index)) = target else { return };
         let Some(d) = self.docs.iter().position(|d| d.kind == kind && d.index == index) else { return };
         self.active = d;
-        let doc = &mut self.docs[d];
-        let mil = |v: i64| v as f32 / view::NM_PER_MIL;
-        let centre = r.centre();
-        doc.centre = pos2(mil(centre.x), mil(centre.y));
-        doc.zoom = (500.0 / mil(r.width().max(r.height())).max(100.0)).clamp(0.005, 50.0);
-        doc.fit = None;
+        self.docs[d].look_at(r);
     }
 }
 

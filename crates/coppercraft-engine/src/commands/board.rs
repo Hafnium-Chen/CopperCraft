@@ -3,7 +3,7 @@
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
-use coppercraft_model::{Id, part_text, pcb};
+use coppercraft_model::{Id, copper, part_text, pcb};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,7 +22,7 @@ pub(crate) enum LayerArg {
 pub(crate) fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
     let last = b.stack.copper_count().max(2) as u8 - 1;
     let s = match l {
-        LayerArg::N(n) if *n <= last => return Ok(pcb::Layer::Copper(*n)),
+        LayerArg::N(n) if *n <= last => return Ok(copper::named(&copper::layers(b), pcb::Layer::Copper(*n))),
         LayerArg::N(n) => return Err(Error::Refused(format!("the board has no copper layer {n} (0 is top, {last} is bottom)"))),
         LayerArg::S(s) => s.to_ascii_lowercase().replace([' ', '_', '-', '.'], ""),
     };
@@ -68,7 +68,7 @@ pub(crate) fn push(s: &mut Session, board: usize, net: Option<String>, kind: pcb
 // ---- outline
 
 /// Whether segments ab and cd cross or touch (collinear overlaps included).
-fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
+pub(crate) fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
     let side = |p: Point, q: Point, r: Point| (q - p).cross(r - p).signum();
     let on = |p: Point, q: Point, r: Point| r.x >= p.x.min(q.x) && r.x <= p.x.max(q.x) && r.y >= p.y.min(q.y) && r.y <= p.y.max(q.y);
     let (d1, d2, d3, d4) = (side(c, d, a), side(c, d, b), side(a, b, c), side(a, b, d));
@@ -261,7 +261,7 @@ pub(crate) fn text_width(text: &str, font: &pcb::TextFont, height: Coord) -> Coo
     }
 }
 
-cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`. `font` is `stroke` (single-line, the default unless the board's options set another) or a TrueType family (`Inter`, `JetBrains Mono`) with optional `bold` and `italic`; TrueType height is the whole letter cell, descenders included.", edits: true,
+cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`. `font` is `stroke` (single-line, the default unless the board's options set another) or a TrueType family (`Inter`, `JetBrains Mono`) with optional `bold` and `italic`; TrueType height is the whole letter cell, descenders included. The text can show values that follow the design: `{Board}`, `{Rev}`, `{Date}`, `{Layers}`, `{BoardX}`..., as pcb.panel.auto lists them, and project parameters by name.", edits: true,
     example: json!({"board": 0, "at": ["2mm", "2mm"], "text": "REV A", "layer": "top_silk", "height": "1mm", "rotation": 0, "font": "Inter", "bold": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -287,21 +287,29 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         let angle = a.rotation.rem_euclid(360.0);
         let base = b.options.as_ref().map(|o| o.text_font.clone()).unwrap_or_default();
         let font = font_arg(&base, a.font.as_deref(), a.bold, a.italic)?;
-        let width = text_width(&a.text, &font, height);
+        // A value shows as what it stands for now.
+        let values = coppercraft_model::frame::Fields::of_board(&s.project, a.board);
+        super::strip_text::check(&s.project, &values, &a.text)?;
+        let width = text_width(&values.fill_board(&a.text), &font, height);
         let at = if mirror { a.at.pt() + pt(width, 0).rotated(angle) } else { a.at.pt() };
         push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, stroke, angle, mirror, font }))
     });
 
-cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text, height, layer, rotation, position, or `font` (`stroke` or a TrueType family, with `bold` and `italic`).", edits: true,
+cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text (with values such as `{Rev}`, as pcb.place.text), height, layer, rotation, position, or `font` (`stroke` or a TrueType family, with `bold` and `italic`).", edits: true,
     example: json!({"board": 0, "id": 40, "text": "REV B", "height": "1.2mm", "font": "JetBrains Mono"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, id: u64, text: Option<String>, height: Option<Len>, layer: Option<LayerArg>, rotation: Option<f64>, at: Option<P>, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("pcb.set_text", v)?;
+        if let Some(x) = &a.text {
+            super::strip_text::check(&s.project, &coppercraft_model::frame::Fields::of_board(&s.project, a.board), x)?;
+        }
         let b = board_mut(s, a.board)?;
         let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
         let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let item = b.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no board item {} (inspect.list lists them)", a.id)))?;
+        // Text on a panel's strip keeps its anchor whichever side it is on.
+        let anchored = coppercraft_model::panel::strip_text(item).is_some();
         let pcb::Kind::Text(t) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not text", a.id))) };
         if let Some(x) = a.text { t.text = x }
         if let Some(h) = a.height {
@@ -314,7 +322,7 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
         }
         // After the other changes, so the width is that of the text as it will be. A given `at`
         // is taken as it is.
-        if let Some(l) = l { move_text(t, l, last, last, a.at.is_none()) }
+        if let Some(l) = l { move_text(t, l, last, last, a.at.is_none() && !anchored) }
         if let Some(p) = a.at { t.at = p.pt() }
         Ok(json!({}))
     });

@@ -2,6 +2,7 @@
 
 use crate::{Copper, Place};
 use coppercraft_geom::Coord;
+use coppercraft_model::copper::through;
 use coppercraft_model::pairs::scoped_pairs;
 use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId, RegionKind};
 use coppercraft_model::rules::query::{Literal, TEXT_PROPERTIES};
@@ -12,6 +13,23 @@ use std::collections::HashMap;
 const ALL_PADS: &str = "All Pads";
 /// Altium's built-in class of every differential pair.
 const ALL_PAIRS: &str = "All Differential Pairs";
+/// Altium's built-in class of every polygon pour.
+const ALL_POLYGONS: &str = "All Polygons";
+
+/// The kinds of class a board holds any of. One imported before a kind was read has none of it,
+/// so what a scope asks of that kind is not known.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Classed {
+    pub pairs: bool,
+    pub pads: bool,
+    pub polygons: bool,
+}
+
+impl Classed {
+    pub fn of(board: &Board) -> Classed {
+        Classed { pairs: !board.pair_classes.is_empty(), pads: !board.pad_classes.is_empty(), polygons: !board.polygon_classes.is_empty() }
+    }
+}
 
 /// The net classes and the differential pair of each net, by net number, and the classes of
 /// each pair.
@@ -19,8 +37,7 @@ const ALL_PAIRS: &str = "All Differential Pairs";
 pub struct Nets {
     nets: Vec<(Vec<String>, Option<String>)>,
     pair_classes: HashMap<String, Vec<String>>,
-    /// Whether the board holds differential pair classes: one imported before they were read has none.
-    classed_pairs: bool,
+    classed: Classed,
 }
 
 impl Nets {
@@ -44,7 +61,7 @@ impl Nets {
                 }
             }
         }
-        Nets { nets, pair_classes, classed_pairs: !board.pair_classes.is_empty() }
+        Nets { nets, pair_classes, classed: Classed::of(board) }
     }
 }
 
@@ -55,9 +72,9 @@ pub struct Info {
     pub net: Option<String>,
     pub classes: Vec<String>,
     pub pair: Option<String>,
-    /// The classes of that pair, and whether the board holds any pair class.
+    /// The classes of that pair.
     pub pair_classes: Vec<String>,
-    pub classed_pairs: bool,
+    pub classed: Classed,
     /// The component classes of the part this is, or belongs to.
     pub part_classes: Vec<String>,
     pub pad_classes: Vec<String>,
@@ -65,6 +82,9 @@ pub struct Info {
     pub footprint: Option<String>,
     pub layer: Option<String>,
     pub polygon: Option<String>,
+    pub polygon_classes: Vec<String>,
+    /// A via that goes right through the board.
+    pub through: bool,
     pub name: Option<String>,
     pub hole: Option<Coord>,
     pub keepout: bool,
@@ -74,15 +94,17 @@ impl Info {
     /// An object of `kind` on no net, layer or part.
     pub fn new(kind: ObjectKind) -> Info {
         let pad_classes = if kind == ObjectKind::Pad { vec![ALL_PADS.into()] } else { vec![] };
-        Info { kind, net: None, classes: vec![], pair: None, pair_classes: vec![], classed_pairs: false, part_classes: vec![], pad_classes, component: None, footprint: None, layer: None, polygon: None, name: None, hole: None, keepout: false }
+        let polygon_classes = if kind == ObjectKind::Polygon { vec![ALL_POLYGONS.into()] } else { vec![] };
+        Info { kind, polygon_classes, through: false, net: None, classes: vec![], pair: None, pair_classes: vec![], classed: Classed::default(), part_classes: vec![], pad_classes, component: None, footprint: None, layer: None, polygon: None, name: None, hole: None, keepout: false }
     }
 
     /// This object on `net`.
     pub fn on(self, board: &Board, nets: &Nets, net: Option<NetId>) -> Info {
-        let Some((n, name)) = net.and_then(|n| Some((n, board.net_name(n)?))) else { return self };
+        let classed = nets.classed;
+        let Some((n, name)) = net.and_then(|n| Some((n, board.net_name(n)?))) else { return Info { classed, ..self } };
         let (classes, pair) = nets.nets.get(n.0 as usize).cloned().unwrap_or_default();
         let pair_classes = pair.as_ref().and_then(|p| nets.pair_classes.get(p)).cloned().unwrap_or_default();
-        Info { net: Some(name.to_string()), classes, pair, pair_classes, classed_pairs: nets.classed_pairs, ..self }
+        Info { net: Some(name.to_string()), classes, pair, pair_classes, classed, ..self }
     }
 
     /// A whole part: its designator, footprint, side and component classes.
@@ -109,9 +131,15 @@ impl Info {
         };
         let mut info = Info::new(kind).on(board, nets, net);
         match &item.kind {
-            Kind::Via(v) => info.hole = Some(v.hole),
-            Kind::Pad(p) => (info.name, info.hole) = (Some(p.name.clone()), p.hole.as_ref().map(|h| h.diameter)),
-            Kind::Pour(p) => (info.name, info.polygon) = (Some(p.name.clone()), Some(p.name.clone())),
+            Kind::Via(v) => (info.hole, info.through) = (Some(v.hole), through(&copper.0, v)),
+            Kind::Pad(p) => {
+                (info.name, info.hole) = (Some(p.name.clone()), p.hole.as_ref().map(|h| h.diameter));
+                info.pad_classes.extend(comp.map_or_else(Vec::new, |c| board.pad_classes_of(&c.designator, &p.name)));
+            }
+            Kind::Pour(p) => {
+                (info.name, info.polygon) = (Some(p.name.clone()), Some(p.name.clone()));
+                info.polygon_classes.extend(board.polygon_classes_of(&p.name));
+            }
             _ => {}
         }
         info.keepout = layer == Layer::KeepOut || matches!(item.kind, Kind::Region { kind: RegionKind::KeepOut, .. });
@@ -122,20 +150,21 @@ impl Info {
         }
     }
 
-    /// Whether boards can answer `e`, one function or comparison, for every object. The model has
-    /// no pad classes or room of an object, and a board may hold no differential pair classes
-    /// (`classed_pairs`).
-    pub fn answers(e: &Expr, classed_pairs: bool) -> bool {
+    /// Whether a board that holds the kinds of class `classed` can answer `e`, one function or
+    /// comparison, for every object. The model has no room of an object.
+    pub fn answers(e: &Expr, classed: Classed) -> bool {
+        let names = |args: &[String], own: &str| args.iter().any(|a| a.trim().eq_ignore_ascii_case(own));
         match e {
             Expr::Unsupported(_) => false,
-            Expr::Call(Func::InPadClass, args) => args.iter().any(|a| a.trim().eq_ignore_ascii_case(ALL_PADS)),
-            Expr::Call(Func::InDifferentialPairClass, args) => classed_pairs || args.iter().any(|a| a.trim().eq_ignore_ascii_case(ALL_PAIRS)),
+            Expr::Call(Func::InPadClass, args) => classed.pads || names(args, ALL_PADS),
+            Expr::Call(Func::InPolygonClass, args) => classed.polygons || names(args, ALL_POLYGONS),
+            Expr::Call(Func::InDifferentialPairClass, args) => classed.pairs || names(args, ALL_PAIRS),
             Expr::Call(f, _) => !matches!(f, Func::InRoom),
             Expr::Cmp(property, _, value) => {
                 let p = property.to_ascii_lowercase();
                 match value {
                     Literal::Num(_) => matches!(p.as_str(), "holediameter" | "holesize"),
-                    Literal::Str(_) => TEXT_PROPERTIES.contains(&p.as_str()) && p != "padclass",
+                    Literal::Str(_) => TEXT_PROPERTIES.contains(&p.as_str()) && (classed.pads || p != "padclass"),
                 }
             }
             _ => true,
@@ -177,6 +206,12 @@ impl ObjectInfo for Info {
     fn pad_classes(&self) -> &[String] {
         &self.pad_classes
     }
+    fn polygon_classes(&self) -> &[String] {
+        &self.polygon_classes
+    }
+    fn is_through(&self) -> bool {
+        self.through
+    }
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -193,8 +228,9 @@ impl ObjectInfo for Info {
         }
     }
     fn unknown(&self, e: &Expr) -> bool {
-        // Only pads are in pad classes, and only pairs in pair classes.
-        !Info::answers(e, self.classed_pairs) && match e {
+        // Only pads are in pad classes, pairs in pair classes and pours in polygon classes.
+        !Info::answers(e, self.classed) && match e {
+            Expr::Call(Func::InPolygonClass, _) => self.kind == ObjectKind::Polygon,
             Expr::Call(Func::InPadClass, _) => self.kind == ObjectKind::Pad,
             Expr::Call(Func::InDifferentialPairClass, _) => self.pair.is_some(),
             _ => true,

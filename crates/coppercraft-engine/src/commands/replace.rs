@@ -3,19 +3,70 @@
 
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::Point;
-use coppercraft_model::{Param, part_text, sch};
+use coppercraft_model::{Param, part_text, pcb, sch};
 use coppercraft_parts::Part;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&REPLACE]
 }
 
-/// The hidden component parameter listing the footprint names a replaced part had, so Update PCB
-/// knows the placed footprint is to be swapped and not one chosen on the board.
-pub(super) const REPLACED: &str = "_Replaced";
+/// The hidden component parameter listing the footprints a replaced part had, so Update PCB knows
+/// the placed footprint is to be swapped and not one chosen on the board: `name`, a tab and the
+/// library part it was from (older projects have only the name), with `|` between them. It starts
+/// with [`DONE`] once every board has the new one; it stays to say the part was replaced here.
+const REPLACED: &str = "_Replaced";
+const DONE: char = '!';
+
+/// The footprints `c` had before it was replaced, while a board may still have one of them.
+pub(super) fn waiting(c: &sch::Component) -> Option<&str> {
+    coppercraft_model::param(&c.params, REPLACED).filter(|v| !v.is_empty() && !v.starts_with(DONE))
+}
+
+/// What says that a part was replaced, whether or not the boards have followed.
+pub(super) fn mark(params: &[Param]) -> Option<&str> {
+    coppercraft_model::param(params, REPLACED).map(|v| v.trim_start_matches(DONE))
+}
+
+/// The name of a footprint in the mark, and the library part it was from.
+fn entry(e: &str) -> (&str, Option<&str>) {
+    e.split_once('\t').map_or((e, None), |(name, part)| (name, Some(part)))
+}
+
+/// Whether board part `on` still has one of the footprints in `old` and not `part`'s.
+fn behind(b: &pcb::Board, on: &pcb::Component, old: &str, part: Option<&Part>) -> bool {
+    old.split('|').any(|e| entry(e).0 == on.footprint.name) && part.is_none_or(|p| super::libsync::footprint_changes(b, on, p).is_some())
+}
+
+/// After Update PCB: the parts whose footprint is up to date on every board are done with, so one
+/// chosen on a board later stays. `swapped` were just changed on `board`.
+pub(super) fn settle(s: &mut Session, board: usize, swapped: &[String]) {
+    let mut open: BTreeMap<&str, (&sch::Component, Vec<String>)> = BTreeMap::new();
+    for (_, id, c) in components(s).filter(|(_, _, c)| waiting(c).is_some()) {
+        open.entry(&c.designator).or_insert((c, vec![])).1.push(id.to_string());
+    }
+    open.retain(|d, (c, ids)| {
+        let names = coppercraft_connect::channels::names(&s.project, d);
+        let part = s.footprint_source(super::choosefp::chosen_id(c).unwrap_or(&c.lib_ref));
+        let old = waiting(c).unwrap_or_default();
+        !s.project.boards.iter().enumerate().any(|(i, b)| b.components.iter().any(|on| {
+            let its = if on.part.is_empty() { names.contains(&on.designator) } else { on.part.rsplit('/').next().is_some_and(|k| ids.iter().any(|id| id == k)) };
+            // Other pads under the new name are warned about until they are right.
+            its && !(i == board && swapped.contains(&on.designator)) && (behind(b, on, old, part) || part.is_some_and(|p| p.footprint.name == on.footprint.name && super::libsync::pads_differ(b, on, p)))
+        }))
+    });
+    let done: BTreeSet<String> = open.into_keys().map(str::to_string).collect();
+    if done.is_empty() { return }
+    for it in s.project.sheets.iter_mut().flat_map(|sh| &mut sh.items) {
+        if matches!(&it.kind, sch::Kind::Component(c) if done.contains(&c.designator) && waiting(c).is_some())
+            && let sch::Kind::Component(c) = &mut it.kind
+        {
+            c.params.iter_mut().filter(|p| p.name == REPLACED).for_each(|p| p.value.insert(0, DONE));
+        }
+    }
+}
 
 /// Parameters every placed part gets from its library part, so none of them is the user's own.
 const STANDARD: [&str; 4] = ["Value", "Verified", "Comment", "Description"];
@@ -32,8 +83,14 @@ fn lost_hidden(c: &sch::Component) -> impl Iterator<Item = &str> {
 /// Does this parameter say what to order or where its data is? Such a one never outlives its part.
 fn order_like(name: &str) -> bool {
     let n = name.to_lowercase();
-    coppercraft_model::ORDER_FIELDS.iter().any(|f| f.eq_ignore_ascii_case(name))
+    coppercraft_model::order::order_field(name).is_some()
         || ["mpn", "manufacturer", "supplier", "lcsc", "digikey", "digi-key", "mouser", "farnell", "datasheet", "componentlink", "part number", "part no", "part #"].iter().any(|w| n.contains(w))
+}
+
+/// Could this parameter, which is kept, say how the old part is ordered (`Mfr Part`, `Vendor Code`)?
+fn maybe_order(name: &str) -> bool {
+    let n = name.to_lowercase();
+    coppercraft_model::order::custom_order_number(name) || ["mfr", "mfg", "vendor", "distributor", "order", "stock"].iter().any(|w| n.contains(w))
 }
 
 fn has(params: &[Param], name: &str) -> bool {
@@ -191,16 +248,18 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
         next.params = params;
         let was_fp = c.footprints.first().cloned().unwrap_or_default();
         let fp_changed = was_fp != part.footprint.name || old.is_none_or(|o| o.footprint != part.footprint);
-        let earlier = coppercraft_model::param(&c.params, REPLACED);
-        let mut names: Vec<&str> = earlier.into_iter().flat_map(|v| v.split('|')).collect();
+        let mut names: Vec<String> = waiting(c).into_iter().flat_map(|v| v.split('|')).map(str::to_string).collect();
         // Coming back to an earlier footprint: drop its old marker, or Update PCB would reset the part's
-        // board-edited pads every time. Done before the push, so a footprint with the same name and other
-        // pads is still marked for a swap.
+        // board-edited pads every time. One of the same name from a part with another footprint stays.
         if was_fp != part.footprint.name {
-            names.retain(|n| *n != part.footprint.name);
+            names.retain(|e| {
+                let (name, from) = entry(e);
+                name != part.footprint.name || from.and_then(|id| s.footprint_source(id)).is_some_and(|p| p.footprint != part.footprint)
+            });
         }
-        if fp_changed && !was_fp.is_empty() && !names.contains(&was_fp.as_str()) {
-            names.push(&was_fp);
+        if fp_changed && !was_fp.is_empty() && !names.iter().any(|e| entry(e).0 == was_fp) {
+            let from = super::choosefp::chosen_id(c).unwrap_or(&c.lib_ref);
+            names.push(if from.is_empty() || from.contains('|') { was_fp.clone() } else { format!("{was_fp}\t{from}") });
         }
         dropped.extend(lost_hidden(c).map(str::to_string));
         if !names.is_empty() {
@@ -263,6 +322,11 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
     if value_change["old"] != value_change["new"] && value_change["old"] != "" {
         warnings.push(format!("{d}: value is now {} (was {}); change it with sch.component.set_param or in Properties if it should stay", value_change["new"], value_change["old"]));
     }
+    let mut ask: Vec<&str> = kept.iter().filter(|p| p["value"] != "").filter_map(|p| p["name"].as_str()).filter(|n| maybe_order(n)).collect();
+    ask.dedup();
+    if !ask.is_empty() {
+        warnings.push(format!("{d}: {} may still say how the old part is ordered, and was kept: check it, or clear it with sch.component.set_param", ask.join(", ")));
+    }
     warnings.extend(variants.iter().cloned());
     if !dropped.is_empty() {
         warnings.push(format!("{d}: hidden parameter(s) of the old part not carried over: {}", dropped.into_iter().collect::<Vec<_>>().join(", ")));
@@ -303,12 +367,11 @@ pub(super) fn swap_footprints(s: &mut Session, board: usize, gate: &mut super::e
     let mut todo = vec![];
     for w in super::channels::wanted(&design) {
         let c = &w.part;
-        let Some(old) = coppercraft_model::param(&c.params, REPLACED) else { continue };
+        let Some(old) = waiting(c) else { continue };
         let id = super::choosefp::chosen_id(c).unwrap_or(&c.lib_ref);
         let Some(part) = s.footprint_source(id).filter(|p| !p.symbol_only()) else { continue };
         let Some(on) = b.components.iter().find(|k| k.designator == c.designator) else { continue };
-        let name = &on.footprint.name;
-        if old.split('|').any(|n| n == name) && gate.may(KIND, &c.designator) && super::libsync::footprint_changes(b, on, part).is_some() {
+        if behind(b, on, old, Some(part)) && gate.may(KIND, &c.designator) {
             todo.push((c.designator.clone(), part.id.clone(), part.footprint.name.clone()));
         }
     }
@@ -331,6 +394,10 @@ mod tests {
 
     fn part<'a>(s: &'a Session, designator: &str) -> (u64, &'a sch::Component) {
         super::components(s).find(|c| c.2.designator == designator).map(|c| (c.1, c.2)).unwrap()
+    }
+
+    fn part_name(library: &coppercraft_parts::Library, id: &str) -> String {
+        library.get(id).unwrap().footprint.name.clone()
     }
 
     #[test]
@@ -478,9 +545,13 @@ mod tests {
             s.run("sch.component.replace", json!({"designator": "R1", "part": p})).unwrap();
         }
         s.run("pcb.update_from_schematic", json!({})).unwrap();
-        // Back on 0603: replace to 0805 and on to the wide 0603 with no update in between.
+        // Back on 0603: replace to 0805 and on to the wide 0603 with no update in between, in an
+        // older project, whose mark does not say which 0603 the board has.
         for p in ["RES-0805", "RES-0603-WIDE"] {
             s.run("sch.component.replace", json!({"designator": "R1", "part": p})).unwrap();
+        }
+        if let sch::Kind::Component(c) = &mut s.project.sheets[0].items[0].kind {
+            c.params.iter_mut().filter(|p| p.name == super::REPLACED).for_each(|p| p.value = part_name(&s.library, "RES-0805"));
         }
         for _ in 0..2 {
             let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
@@ -495,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn a_footprint_that_repeats_a_pad_number_is_not_warned_about_until_edited() {
+    fn a_footprint_that_repeats_a_pad_number_is_the_librarys_until_edited() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
@@ -506,10 +577,14 @@ mod tests {
             let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
             assert!(!u["warnings"].to_string().contains("pads on the board differ"), "{u}");
         }
+        let differ = |s: &Session| super::super::libsync::pads_differ(&s.project.boards[0], &s.project.boards[0].components[0], s.library.get("SOT-223").unwrap());
+        assert!(!differ(&s));
         let pad = s.project.boards[0].components[0].footprint.items.iter_mut().rev().find_map(|i| match &mut i.kind { coppercraft_model::pcb::Kind::Pad(p) if p.name == "2" => Some(p), _ => None }).unwrap();
         pad.size.x += 100_000;
+        assert!(differ(&s));
+        // The swap was made, so the edit is the board's own and not something to put right.
         let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
-        assert!(u["warnings"].to_string().contains("R1: its pads on the board differ"), "{u}");
+        assert!(!u["warnings"].to_string().contains("pads on the board differ"), "{u}");
     }
 
     #[test]

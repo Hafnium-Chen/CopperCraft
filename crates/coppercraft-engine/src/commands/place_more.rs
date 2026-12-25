@@ -214,6 +214,7 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
         if height < mm(0.5) {
             return Err(Error::Refused("text under 0.5 mm high will not print legibly (most fabs want 0.8 mm or more)".into()));
         }
+        super::strip_text::check(&s.project, &coppercraft_model::frame::Fields::of_board(&s.project, a.board), &a.text)?;
         let b = board_ref(s, a.board)?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("top_silk".into())))?;
         let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
@@ -239,8 +240,10 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
             }
             lines.push(cur);
         }
-        let pitch = height * 3 / 2;
-        let need = 2 * margin + height + (lines.len() as Coord - 1) * pitch;
+        // The tail of a `g` keeps clear of the line below it, and of the frame.
+        let tail = |l: &String| coppercraft_model::stroke_font::depth(l, height);
+        let pitch = height * 3 / 2 + if lines.iter().any(|l| tail(l) > 0) { height / 4 } else { 0 };
+        let need = 2 * margin + height + (lines.len() as Coord - 1) * pitch + (lines.last().map_or(0, tail) - margin / 2).max(0);
         if need > r.height() {
             return Err(Error::Refused(format!("the text needs {} lines, {:.1} mm of height, but the frame is {:.1} mm high: make it taller or the text smaller", lines.len(), need as f64 / 1e6, r.height() as f64 / 1e6)));
         }
@@ -411,16 +414,16 @@ cmd!(CONVERT_CUTOUT, "pcb.tools.convert.create_board_cutout_from_selected_primit
         Ok(json!({"id": id.0}))
     }));
 
-cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives", "Create Polygon From Selected Primitives", "Make a polygon pour from the selected tracks and arcs that form a closed loop on a copper layer (or from one selected fill or region), on the net they share, and fill it. The originals stay.", edits: true,
+cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives", "Create Polygon From Selected Primitives", "Make a polygon pour from the selected tracks and arcs that form a closed loop on a copper layer (or from one selected fill or region), on the net they share, and fill it. It goes on top of the pour order, as pcb.pour.add does. The originals stay.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| convert(s, "pcb.tools.convert.create_polygon_from_selected_primitives", v, |b, id, ring, l, net| {
         if !l.is_copper() {
             return Err(Error::Refused("a polygon pour goes on a copper layer: select objects on top, bottom or an inner copper layer".into()));
         }
-        let order = b.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pour(p) => Some(p.order + 1), _ => None }).max().unwrap_or(0);
         let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count() + b.shelved.len();
-        let pour = pcb::Pour { name: format!("Polygon {}", count + 1), layer: l, outline: ring, net, order, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
+        let pour = pcb::Pour { name: format!("Polygon {}", count + 1), layer: l, outline: ring, net, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) }.into());
+        coppercraft_pour::place(b, id);
         let set = coppercraft_pour::Settings::from_board(b);
         coppercraft_pour::repour(b, id, &set).map_err(|e| Error::Refused(e.to_string()))?;
         Ok(json!({"id": id.0}))
@@ -652,6 +655,15 @@ mod tests {
         assert!(e.contains("taller"), "{e}");
         let e = s.run("pcb.place.text_frame", json!({"a": ["2mm", "2mm"], "b": ["6mm", "14mm"], "text": "Extraordinarily", "height": "1mm"})).unwrap_err().to_string();
         assert!(e.contains("wider"), "{e}");
+        // Tails stay clear of the line below and of the frame; capitals stand as close as before.
+        for (text, pitch) in [("Type Hub", 1_750_000), ("TYPE HUB", 1_500_000)] {
+            let mut s = board();
+            s.run("pcb.place.text_frame", json!({"a": ["2mm", "2mm"], "b": ["7mm", "5.75mm"], "text": text, "height": "1mm"})).unwrap();
+            let y: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Text(t) = &i.kind { Some(t.at.y) } else { None }).collect();
+            assert_eq!((y.len(), y[0] - y[1]), (2, pitch), "{text}");
+        }
+        let e = s.run("pcb.place.text_frame", json!({"a": ["2mm", "2mm"], "b": ["22mm", "4mm"], "text": "Type", "margin": "0.5mm"})).err();
+        assert!(e.is_some_and(|e| e.to_string().contains("taller")));
     }
 
     #[test]

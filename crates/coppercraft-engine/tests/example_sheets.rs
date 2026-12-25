@@ -2,6 +2,13 @@
 
 use serde_json::{Value, json};
 
+/// The overlap checks are off until they are asked for.
+fn look_for_overlaps(s: &mut coppercraft_engine::Session) {
+    for kind in ["overlapping_text", "overlapping_objects"] {
+        s.run("sch.erc.set_level", json!({"kind": kind, "level": "Warning"})).unwrap();
+    }
+}
+
 #[test]
 fn example_sheets_have_no_overlaps() {
     let examples = [
@@ -27,6 +34,7 @@ fn example_sheets_have_no_overlaps() {
         }
         let mut s = coppercraft_engine::session();
         s.run_script(&Value::Array(steps)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        look_for_overlaps(&mut s);
         let erc = s.run("sch.erc", json!({})).unwrap();
         for v in erc["violations"].as_array().unwrap().iter().filter(|v| v["kind"].as_str().is_some_and(|k| k.starts_with("overlapping_"))) {
             failed.push_str(&format!("{name}: {} at {}\n", v["message"].as_str().unwrap_or_default(), v["at"]));
@@ -44,6 +52,7 @@ fn a_ground_symbol_on_a_wire_and_text_on_it_are_reported() {
     // A wire through the ground bars, and a note on top of them.
     s.run("sch.place.wire", json!({"sheet": 0, "points": [["600mil", "880mil"], ["1400mil", "880mil"]]})).unwrap();
     s.run("sch.place.text", json!({"sheet": 0, "at": ["950mil", "850mil"], "text": "note"})).unwrap();
+    look_for_overlaps(&mut s);
     let erc = s.run("sch.erc", json!({})).unwrap();
     let found = |kind: &str, what: &str| erc["violations"].as_array().unwrap().iter().any(|v| {
         v["kind"] == kind && v["message"].as_str().is_some_and(|m| m.contains(what)) && v["items"].as_array().is_some_and(|i| i.len() == 2) && !v["at"].is_null() && !v["fix"].as_str().unwrap_or_default().is_empty()

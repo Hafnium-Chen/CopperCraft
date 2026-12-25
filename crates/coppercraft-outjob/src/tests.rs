@@ -104,7 +104,7 @@ fn default_fab_runs_on_led_board() {
     for d in ["J1", "C1", "R1", "D1"] {
         assert!(rows.iter().any(|r| r.starts_with(d)), "{d} in {bom}");
     }
-    assert!(bom.starts_with("Designator,Value,Footprint,Quantity,MPN,Manufacturer,Verified\n"));
+    assert!(bom.starts_with("Designator,Comment,Description,Footprint,Quantity,Manufacturer,MPN,Supplier,Supplier PN\n"));
 
     let pnp_rep = &rep.outputs[6];
     let pnp = std::fs::read_to_string(pnp_rep.path.join(&pnp_rep.files[0])).unwrap();
@@ -119,7 +119,7 @@ fn default_fab_runs_on_led_board() {
         assert!(r[4].ends_with("mm") && (n(4) - x).abs() < 1e-3 && (n(5) - y).abs() < 1e-3 && (n(6) - rot).abs() < 1e-3, "{d}: {r:?}");
         assert_eq!(r[2], "TopLayer");
     };
-    check("J1", 4.0, 8.77, 0.0);
+    check("J1", 4.0, 7.5, 0.0); // the middle of its two pins, not pin 1
     check("C1", 9.0, 4.0, 90.0);
     check("R1", 13.0, 10.0, 0.0);
     check("D1", 19.0, 10.0, 180.0);
@@ -269,6 +269,9 @@ fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
     s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
     s.run("pcb.update_from_schematic", json!({})).unwrap();
     for c in &mut s.project.boards[0].components { c.params.retain(|p| p.name != "MPN") }
+    for i in &mut s.project.sheets[0].items {
+        if let Item::Component(c) = &mut i.kind { c.params.retain(|p| p.name != "MPN") }
+    }
     let id = s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, Item::Component(c) if c.designator == "R2")).unwrap().id;
     let settings = BomSettings { format: BomFormat::Csv, columns: vec!["Designator".into(), "Quantity".into()], include_not_fitted: true, ..Default::default() };
     for kind in PartType::ALL {
@@ -279,9 +282,9 @@ fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
             let csv = String::from_utf8(crate::outputs::bom(&s.project, from, None, &settings, &mut vec![]).unwrap()).unwrap();
             assert!(csv.contains("R1") && csv.contains("R2") == listed, "{kind:?}: {csv}");
         }
-        let (_, rows) = crate::pnp_table(&s.project, board, None, &Default::default(), &mut vec![]);
+        let (_, rows) = crate::pnp_table(&s.project, board, None, &Default::default(), &mut vec![]).unwrap();
         assert_eq!(rows.len(), 2, "{kind:?}");
-        assert!(crate::not_fitted(&s.project, board, None).is_empty(), "{kind:?}");
+        assert!(crate::Rows::build(&s.project, Some(board), None).unwrap().not_fitted().is_empty(), "{kind:?}");
         // Nobody orders it, so the design check does not ask for its part number.
         let check = s.run("design.check", json!({})).unwrap();
         let mpn = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap_or_else(|| panic!("{check}")).to_string();
@@ -319,7 +322,7 @@ fn altium_import_maps_types() {
     let b = &job.containers[1];
     let kinds: Vec<&str> = b.outputs.iter().map(|o| o.kind.id()).collect();
     assert_eq!(kinds, ["bom", "pick_and_place", "assembly_pdf", "step", "schematic_pdf", "ipc2581"]);
-    assert_eq!((b.outputs[0].variant.as_deref(), b.outputs[1].variant.as_deref()), (Some("Lite"), None));
+    assert_eq!((b.outputs[0].variant.as_deref(), b.outputs[1].variant.as_deref()), (Some("Lite"), Some("")));
     assert!(warnings.iter().any(|w| w.contains("Test Point Report")));
     // The imported job survives a save and load.
     assert_eq!(OutJob::parse(&job.to_text()).unwrap(), job);
@@ -339,20 +342,23 @@ fn altium_import_reads_the_variant_an_output_group_names() {
     // Groups that differ keep their own, and one that names none stays on the base design.
     let text = bom(1, "VariantName=Lite\n") + &bom(2, "VariantName=Full\n") + &bom(3, "VariantName=[No Variations]\n") + &bom(4, "VariantName=Lite\nOutputVariantName1=Full\n");
     let (job, warnings) = import_altium(&text);
-    assert_eq!((job.variant.clone(), outputs(&job)), (None, vec![some("Lite"), some("Full"), None, some("Full")]));
+    assert_eq!((job.variant.clone(), outputs(&job)), (None, vec![some("Lite"), some("Full"), some(""), some("Full")]));
     assert!(warnings.iter().any(|w| w.contains("different variants")), "{warnings:?}");
     assert!(warnings.iter().any(|w| w.starts_with("G4 / Bill of Materials:") && w.contains("check it")), "{warnings:?}");
 
     // An output set to the base design in a group that names a variant is reported.
     let text = bom(1, "VariantName=Lite\nOutputVariantName1=[No Variations]\n") + &bom(2, "VariantName=Full\n");
     let (job, warnings) = import_altium(&text);
-    assert_eq!(outputs(&job), vec![None, some("Full")]);
+    assert_eq!(outputs(&job), vec![some(""), some("Full")]);
     assert!(warnings.iter().any(|w| w.starts_with("G1 / Bill of Materials:") && w.contains("check it")), "{warnings:?}");
 
-    // The file's own variant still wins, and an output set to the base design is called out.
+    // An output set to the base design is held there over the file's variant, and called out.
     let (job, warnings) = import_altium(&("[OutputJobFile]\nVariantName=Full\n".to_string() + &bom(1, "VariantName=Lite\nOutputVariantName1=[No Variations]\n")));
-    assert_eq!(job.variant, some("Full"));
-    assert!(warnings.iter().any(|w| w.contains("set to the base design")), "{warnings:?}");
+    assert_eq!((job.variant.clone(), outputs(&job)), (some("Full"), vec![some("")]));
+    assert!(warnings.iter().any(|w| w.contains("builds the base design")), "{warnings:?}");
+    // One that names none anywhere builds the current variant, and [No Variations] the base design.
+    assert_eq!(import_altium(&bom(1, "")).0.variant, None);
+    assert_eq!(import_altium(&bom(1, "VariantName=[No Variations]\n")).0.variant, some(""));
 }
 
 #[test]
@@ -466,7 +472,9 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
 
     // Sibling sheets can have independent ports with the same name. Off-sheet connectors
     // join across the hierarchy even when no component pin is attached to that connection.
+    // The symbols have no entries, which Automatic scope would read as Flat.
     s.project = p;
+    s.project.params.push(coppercraft_model::Param { name: coppercraft_connect::SCOPE_PARAM.into(), value: "Hierarchical".into() });
     for sheet in [0, 2] {
         s.run("sch.place.port", json!({"sheet":sheet, "name":"RESET", "at":["500mil","500mil"]})).unwrap();
         s.run("sch.place.port", json!({"sheet":sheet, "name":"SYNC", "io":"off_sheet", "vertical":true, "at":["900mil","500mil"]})).unwrap();
@@ -596,6 +604,36 @@ fn schematic_pdf_carries_component_and_net_hover_notes() {
     assert!(pdf.contains("/C [] /BS << /W 0 >>") && !pdf.contains("/AP"), "a note would change the rendered page");
     // The bookmark tree has Components and Nets under each sheet.
     assert!(pdf.contains(r"/Title (Components \(") && pdf.contains(r"/Title (Nets \("));
+}
+
+#[test]
+fn hover_notes_on_a_repeated_sheet_name_the_net_of_every_channel() {
+    use serde_json::json;
+    let mut s = coppercraft_engine::session();
+    for (id, p) in [
+        ("sch.sheet.add", json!({"name": "Main"})),
+        ("sch.sheet.add", json!({"name": "Channel"})),
+        ("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})),
+        ("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["3000mil", "2000mil"], "designator": "R2"})),
+        ("sch.place.wire", json!({"sheet": 1, "points": [["2200mil", "2000mil"], ["2800mil", "2000mil"]]})),
+        ("sch.place.net_label", json!({"sheet": 1, "at": ["2500mil", "2000mil"], "text": "MID"})),
+        ("sch.place.power_port", json!({"sheet": 1, "at": ["3200mil", "2000mil"], "net": "GND"})),
+        ("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Ch, 1, 2)", "file": "Channel", "entries": []})),
+        // Automatic would join the labels of all channels, as the symbol has no entries.
+        ("sch.set_net_scope", json!({"scope": "Hierarchical"})),
+    ] {
+        s.run(id, p).unwrap();
+    }
+    let settings = SchematicPdfSettings { include_hover_notes: true, ..Default::default() };
+    let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&s.project, "2026-12-25", settings).unwrap());
+    let count = |t: &str| pdf.matches(t).count();
+    // The wire, the label and a pin of R1 and of R2, each with one note for both channels.
+    assert_eq!((count("/T (Nets MID.1, MID.2)"), count("/T (Net MID.")), (4, 0));
+    assert!(pdf.contains("MID.1: R1.1-2, R2.1-1") && pdf.contains("MID.2: R1.2-2, R2.2-1"));
+    // A net that all channels share is named once: the pin of R2 and the port.
+    assert_eq!(count("/T (Net GND)"), 2);
+    // Both are among the bookmarks.
+    assert!(pdf.contains("/Title (MID.1)") && pdf.contains("/Title (MID.2)"));
 }
 
 #[test]
@@ -785,6 +823,22 @@ fn a_no_bom_part_stays_on_the_ipc2581_board_but_not_in_its_bom() {
 }
 
 #[test]
+fn the_schematic_pdf_shows_the_values_and_alternates_of_the_variant() {
+    let mut p = led_project();
+    let set = |name: &str, value: &str| ("R1".to_string(), coppercraft_model::Param { name: name.into(), value: value.into() });
+    let variant = |name: &str, overrides| coppercraft_model::Variant { name: name.into(), overrides, ..Default::default() }.into();
+    p.variants = vec![variant("Lite", vec![set("Value", "4k7")]), variant("Other", vec![set("LibReference", "RES-ALT"), set("Value", "9k1")]), variant("Order", vec![set("MPN", "INVENTED-1")])];
+    coppercraft_connect::variants::load(&mut p);
+    let text = |v| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(&p, "2026-12-24", Default::default(), Some(v)).unwrap());
+    let marked = |t: &str| t.contains("/Type /OCG /Name (Variant)");
+    let (base, lite, other) = (text(""), text("Lite"), text("Other"));
+    assert!(!base.contains("(4k7) Tj") && !marked(&base));
+    assert!(lite.contains("(4k7) Tj") && marked(&lite) && !lite.contains("(alternate) Tj"));
+    assert!(other.contains("(9k1) Tj") && other.contains("(alternate) Tj"));
+    assert!(!marked(&text("Order")), "nothing that is drawn changed");
+}
+
+#[test]
 fn ipc2581_of_a_v_scored_panel_says_to_send_the_score_gerber() {
     use coppercraft_geom::{mm, pt};
     use coppercraft_model::pcb::{Kind, Layer};
@@ -923,7 +977,7 @@ fn pick_and_place_is_measured_from_the_user_origin_like_the_gerbers() {
     let mut p = led_project();
     let s = PnpSettings::default();
     let x = |p: &coppercraft_model::Project| {
-        let (head, rows) = crate::outputs::pnp_table(p, &p.boards[0], None, &s, &mut vec![]);
+        let (head, rows) = crate::outputs::pnp_table(p, &p.boards[0], None, &s, &mut vec![]).unwrap();
         let i = head.iter().position(|h| h.to_ascii_lowercase().contains('x')).expect("an X column");
         rows[0][i].trim_end_matches(char::is_alphabetic).parse::<f64>().unwrap()
     };

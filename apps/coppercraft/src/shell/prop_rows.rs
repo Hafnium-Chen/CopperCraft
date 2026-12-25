@@ -127,6 +127,43 @@ pub fn button(ui: &mut Ui, text: &str, size: f32) -> Response {
     button_in(ui, text, size, if size < 14.0 { 32.0 } else { CONTROL })
 }
 
+/// The one filled button of a panel: what is most often done next. True when it was clicked.
+pub fn primary(ui: &mut Ui, text: &str, tip: &str) -> bool {
+    let t = Tokens::get();
+    filled(ui, text, tip, t.accent, t.on_accent)
+}
+
+/// A band across the panel, with a bar at its left, that says what is wrong and holds the fixes.
+pub fn warning(ui: &mut Ui, colour: Color32, head: &str, text: &str, fixes: impl FnOnce(&mut Ui)) {
+    let under = ui.painter().add(egui::Shape::Noop);
+    let top = ui.cursor().top();
+    rows(ui, 14.0, 14.0, GAP, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.add(egui::Label::new(RichText::new(head).font(bold(ui, 14.0)).strong()).wrap());
+            ui.add(egui::Label::new(RichText::new(text).size(13.0)).wrap());
+        });
+        ui.horizontal_wrapped(fixes);
+    });
+    // The panel shows less than all of the padding.
+    let across = ui.max_rect().x_range().expand(PAD).intersection(ui.clip_rect().x_range());
+    let band = Rect::from_x_y_ranges(across, top..=ui.cursor().top());
+    ui.painter().set(under, egui::Shape::rect_filled(band, 0.0, colour.gamma_multiply(0.08)));
+    ui.painter().rect_filled(band.with_max_x(across.min + 4.0), 0.0, colour);
+}
+
+/// A button filled with `fill`. True when it was clicked.
+pub fn filled(ui: &mut Ui, text: &str, tip: &str, fill: Color32, ink: Color32) -> bool {
+    let galley = ui.painter().layout_no_wrap(text.into(), bold(ui, 14.0), ink);
+    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 32.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
+    let lit = r.hovered() || r.has_focus();
+    ui.painter().rect_filled(rect, 6.0, if lit { fill.gamma_multiply(0.85) } else { fill });
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
+    let r = r.on_hover_cursor(CursorIcon::PointingHand);
+    if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() }
+}
+
 /// A [`button`] of a set height.
 pub fn button_in(ui: &mut Ui, text: &str, size: f32, height: f32) -> Response {
     ui.scope(|ui| {
@@ -238,12 +275,17 @@ pub fn link(ui: &mut Ui, text: &str) -> bool {
 
 /// An action at the right of an open [`fold`]. True when it was clicked.
 pub fn fold_link(ui: &Ui, fold: &Response, text: &str) -> bool {
+    fold_link_tip(ui, fold, text, "")
+}
+
+/// A [`fold_link`] that says what it does when the pointer rests on it.
+pub fn fold_link_tip(ui: &Ui, fold: &Response, text: &str, tip: &str) -> bool {
     let galley = elided(ui, text, 13.0, Tokens::get().accent, fold.rect.width());
     let at = Rect::from_min_size(pos2(fold.rect.right() - galley.size().x, fold.rect.center().y - galley.size().y / 2.0), galley.size());
     let r = ui.interact(at.expand(6.0), fold.id.with("link"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, text));
     ui.painter().galley(at.min, galley, Tokens::get().accent);
-    r.clicked()
+    if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() }
 }
 
 fn box_frame(focused: bool, wrong: bool, right: i8) -> egui::Frame {
@@ -351,6 +393,21 @@ fn arrow(name: &str) -> Option<egui::Vec2> {
     })
 }
 
+fn paint_arrow(ui: &Ui, at: egui::Pos2, to: egui::Vec2, color: egui::Color32) {
+    let (tip, side) = (at + to * 5.5, to.rot90() * 4.0);
+    ui.painter().line_segment([at - to * 5.5, tip], Stroke::new(1.5, color));
+    ui.painter().line(vec![tip - to * 4.0 + side, tip, tip - to * 4.0 - side], Stroke::new(1.5, color));
+}
+
+/// A small button that is one arrow, which `tip` says in words.
+pub fn arrow_button(ui: &mut Ui, enabled: bool, name: &str, tip: &str) -> egui::Response {
+    let r = ui.add_enabled(enabled, egui::Button::new("").min_size(vec2(26.0, 24.0))).on_hover_text(tip);
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, tip));
+    let t = Tokens::get();
+    paint_arrow(ui, r.rect.center(), arrow(name).unwrap_or_default(), if enabled { t.text } else { t.text_dim.gamma_multiply(0.5) });
+    r
+}
+
 /// Either/or in one box, the chosen one filled. Each choice is its value, name and hover text. A
 /// name that is one arrow is drawn as one.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, width: f32, now: T, choices: &[(T, &str, &str)]) -> Option<T> {
@@ -378,11 +435,7 @@ pub fn segmented_in<T: PartialEq + Copy>(ui: &mut Ui, size: egui::Vec2, now: T, 
         }
         let c = if on || r.hovered() { t.text } else { t.text.lerp_to_gamma(t.text_dim, 0.4) };
         match arrow(name) {
-            Some(to) => {
-                let (tip, side) = (at.center() + to * 5.5, to.rot90() * 4.0);
-                ui.painter().line_segment([at.center() - to * 5.5, tip], Stroke::new(1.5, c));
-                ui.painter().line(vec![tip - to * 4.0 + side, tip, tip - to * 4.0 - side], Stroke::new(1.5, c));
-            }
+            Some(to) => paint_arrow(ui, at.center(), to, c),
             None => {
                 ui.painter().text(at.center(), Align2::CENTER_CENTER, name, FontId::proportional(font_of(size.y)), c);
             }
@@ -429,6 +482,11 @@ pub fn toggle_in(ui: &mut Ui, height: f32, label: &str, tip: &str, on: impl Into
 
 /// A pill that is lit while it is on. Put them in `horizontal_wrapped`.
 pub fn chip(ui: &mut Ui, label: &str, tip: &str, on: bool) -> bool {
+    chip_in(ui, label, tip, on).clicked()
+}
+
+/// A [`chip`] to hang a menu on.
+pub fn chip_in(ui: &mut Ui, label: &str, tip: &str, on: bool) -> Response {
     let t = Tokens::get();
     let c = if on { t.text } else { t.text_dim };
     let galley = ui.painter().layout_no_wrap(label.into(), FontId::proportional(13.0), c);
@@ -437,5 +495,5 @@ pub fn chip(ui: &mut Ui, label: &str, tip: &str, on: bool) -> bool {
     let edge = if on || r.hovered() || r.has_focus() { t.accent } else { t.control_border };
     ui.painter().rect(rect, 14.0, if on { t.accent_soft } else { Color32::TRANSPARENT }, Stroke::new(1.0, edge), StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c);
-    r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked()
+    r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip)
 }

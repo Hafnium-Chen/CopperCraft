@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use coppercraft_model::geom::{Point, mm, pt};
+use coppercraft_model::geom::{Placement, Point, mm, pt};
 use coppercraft_model::sch::{self, Kind, PortIo, Sheet};
 use coppercraft_model::{Id, Param, Project};
 use serde_json::{Value, json};
@@ -127,6 +127,19 @@ fn flat() -> Project {
     project(vec![a, b])
 }
 
+/// The same, with every name on the second sheet in small letters.
+fn spelled() -> Project {
+    let mut p = flat();
+    for i in &mut p.sheets[1].items {
+        match &mut i.kind {
+            Kind::Port(x) => x.name = x.name.to_lowercase(),
+            Kind::NetLabel(l) => l.text = l.text.to_lowercase(),
+            _ => {}
+        }
+    }
+    p
+}
+
 /// Two children that both have a port SIG and a label LOC, each a net of its own.
 fn children() -> Project {
     let mut top = Draw::new(1, "Top");
@@ -152,6 +165,7 @@ fn kicad_reads_the_same_netlist() {
     let designs = [
         ("flat", flat()),
         ("flat-scope", scoped(flat(), "Flat")),
+        ("spelled", spelled()),
         ("children", children()),
         ("children-global", scoped(children(), "Global")),
     ];
@@ -195,6 +209,118 @@ fn kicad_reads_the_examples_netlists() {
         s.run_script(&json!(steps)).unwrap_or_else(|e| panic!("{name}: {e}"));
         wrong += &differences(&cli, &s.project, name).unwrap_or_default();
         std::fs::remove_dir_all(&dir).ok();
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// The pins joined on a one-sheet schematic by KiCad's rule: only what is on the same point, in
+/// whole steps of 100 nm, and what a junction or a label is on.
+fn joined_on_sheet(file: &Path) -> Groups {
+    use coppercraft_kicad::sexpr::{Node, parse};
+    type At = (i64, i64);
+    let step = |n: &Node, k: usize| (n.arg(k).unwrap().parse::<f64>().unwrap() * 1e4).round() as i64;
+    let xy = |n: &Node, k: usize| (step(n, k), step(n, k + 1));
+    let on = |p: At, w: &[At]| (w[1].0 - w[0].0) * (p.1 - w[0].1) == (w[1].1 - w[0].1) * (p.0 - w[0].0) && (p.0 - w[0].0) * (p.0 - w[1].0) + (p.1 - w[0].1) * (p.1 - w[1].1) <= 0;
+    let root = parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+    // Sets of what is joined: points, names (at no point) and pins.
+    let mut sets: Vec<(BTreeSet<At>, BTreeSet<String>, BTreeSet<String>)> = vec![];
+    let wires: Vec<Vec<At>> = root.find_all("wire").map(|w| w.find("pts").unwrap().find_all("xy").map(|p| xy(p, 0)).collect()).collect();
+    sets.extend(wires.iter().map(|w| (w.iter().copied().collect(), Default::default(), Default::default())));
+    let touched = |p: At| wires.iter().filter(|w| on(p, w)).flatten().copied().chain([p]).collect::<BTreeSet<At>>();
+    sets.extend(root.find_all("junction").map(|j| (touched(xy(j.find("at").unwrap(), 0)), Default::default(), Default::default())));
+    for l in ["label", "global_label", "hierarchical_label"].iter().flat_map(|k| root.find_all(k)) {
+        sets.push((touched(xy(l.find("at").unwrap(), 0)), [l.arg(0).unwrap().to_string()].into(), Default::default()));
+    }
+    let word = |n: &Node, k: &str| n.find(k).and_then(|x| x.arg(0)).unwrap_or("").to_string();
+    for s in root.find_all("symbol") {
+        let (at, name) = (s.find("at").unwrap(), word(s, "lib_id"));
+        let reference = s.find_all("property").find(|p| p.arg(0) == Some("Reference")).and_then(|p| p.arg(1)).unwrap().to_string();
+        let turn = Placement { rotation: at.arg(2).unwrap().parse().unwrap(), ..Default::default() };
+        let lib = root.find("lib_symbols").unwrap().find_all("symbol").find(|l| l.arg(0) == Some(&name)).unwrap();
+        for p in lib.find_all("symbol").flat_map(|u| u.find_all("pin")) {
+            let (local, here) = (xy(p.find("at").unwrap(), 0), xy(at, 0));
+            let d = turn.apply(pt(local.0, local.1));
+            let pin = if reference.starts_with('#') { (Default::default(), [word(p, "name")].into()) } else { ([format!("{reference}.{}", word(p, "number"))].into(), Default::default()) };
+            sets.push(([(here.0 + d.x, here.1 - d.y)].into(), pin.1, pin.0));
+        }
+    }
+    let mut done: Vec<(BTreeSet<At>, BTreeSet<String>, BTreeSet<String>)> = vec![];
+    for mut s in sets {
+        let (meet, apart): (Vec<_>, Vec<_>) = done.into_iter().partition(|d| !d.0.is_disjoint(&s.0) || !d.1.is_disjoint(&s.1));
+        for m in meet {
+            s.0.extend(m.0);
+            s.1.extend(m.1);
+            s.2.extend(m.2);
+        }
+        done = apart;
+        done.push(s);
+    }
+    done.into_iter().map(|d| d.2).filter(|g| g.len() > 1).collect()
+}
+
+/// A mil, less than the 2 mil in which things on a sheet still join.
+const OFF: f64 = 0.0254;
+
+/// Things joined though they are a little off each other, each beside what it must not join.
+fn a_little_off() -> Vec<(&'static str, Project)> {
+    let draw = |f: &dyn Fn(&mut Draw)| {
+        let mut d = Draw::new(1, "A");
+        f(&mut d);
+        project(vec![d])
+    };
+    let pair = |d: &mut Draw, x: f64| {
+        d.r("R1", 100.0, 100.0).r("R2", 150.0, 100.0).wire(&[(105.08, 100.0), (x, 100.0)]);
+    };
+    vec![
+        ("end-pin", draw(&|d| { pair(d, 144.92 - OFF); })),
+        ("end-pin-label", draw(&|d| { d.r("R3", 100.0, 60.0).label(105.08, 60.0, "SIG"); pair(d, 144.92 - OFF); d.label(144.92 - OFF, 100.0, "SIG"); })),
+        ("end-side", draw(&|d| { pair(d, 144.92); d.r("R3", 100.0, 80.0).wire(&[(105.08, 80.0), (120.0, 80.0), (120.0, 100.0 - OFF)]); })),
+        // The label on the slanted wire's middle is off the straight line to the pin.
+        ("slanted", draw(&|d| { d.r("R1", 100.0, 100.0).r("R2", 150.0, 90.0).wire(&[(105.08, 100.0), (144.92 - OFF, 90.0)]).label(125.0, 95.0, "SIG").r("R3", 100.0, 60.0).label(105.08, 60.0, "SIG"); })),
+        // A corner on the wire's side joins nothing, also when the wire's end moves.
+        ("corner-near", draw(&|d| { pair(d, 144.92 - OFF); d.r("R3", 100.0, 80.0).r("R4", 140.0, 80.0).wire(&[(105.08, 80.0), (115.0, 80.0), (120.0, 100.0), (125.0, 80.0), (134.92, 80.0)]); })),
+        ("label-side", draw(&|d| { pair(d, 144.92); d.label(120.0, 100.0 + OFF, "SIG").r("R3", 100.0, 60.0).label(105.08, 60.0 + OFF, "SIG"); })),
+        // The short wire to it needs its dot on the long wire, whichever side the label is.
+        ("label-below", draw(&|d| { pair(d, 144.92); d.label(120.0, 100.0 - OFF, "SIG").r("R3", 100.0, 60.0).label(105.08, 60.0, "SIG"); })),
+        // A dot KiCad rounds off the wire must not bend the wire off the pin of R3.
+        ("dot-off", draw(&|d| {
+            d.r("R1", 100.0, 100.0).r("R2", 100.0, 60.0).r("R3", 100.0, 80.0).wire(&[(105.08, 100.0), (105.08, 60.0)]);
+            d.add(item(d.next(), Kind::Junction { at: pt(mm(105.07994), mm(80.0)) }));
+        })),
+        ("power", draw(&|d| { pair(d, 144.92); d.ground(120.0, 100.0 - OFF).r("R3", 100.0, 60.0).ground(105.08 + OFF, 60.0); })),
+        ("port", draw(&|d| { d.r("R1", 100.0, 100.0).wire(&[(70.0 + OFF, 100.0), (94.92, 100.0)]).port(60.0, 100.0, "SIG").r("R3", 100.0, 60.0).port(105.08, 60.0 + OFF, "SIG"); })),
+        ("pin-pin", draw(&|d| { d.r("R1", 100.0, 100.0).r("R2", 110.16 + OFF, 100.0); })),
+        // Two ends that meet nothing else.
+        ("end-end", draw(&|d| { pair(d, 120.0); d.wire(&[(120.0 + OFF, 100.0), (144.92, 100.0)]); })),
+        // On our grid of nanometres KiCad rounds the part and its pin apart: 0.00006 + 0.00006.
+        ("rounded", draw(&|d| {
+            for (r, x) in [("R1", 100.00006), ("R2", 150.00006)] {
+                d.r(r, x, 100.00006);
+                if let Kind::Component(c) = &mut d.0.items.last_mut().unwrap().kind {
+                    (c.symbol.pins[0].at.x, c.symbol.pins[1].at.x) = (mm(-2.54006), mm(2.54006));
+                }
+            }
+            d.wire(&[(105.08012, 100.00006), (144.92, 100.00006)]).label(120.0, 100.00006, "SIG").r("R3", 100.0, 60.0).label(105.08, 60.0, "SIG");
+        })),
+    ]
+}
+
+#[test]
+fn things_a_little_off_each_other_are_written_on_one_point() {
+    let cli = kicad_cli();
+    let mut wrong = String::new();
+    for (tag, p) in a_little_off() {
+        let before = p.clone();
+        let ours: Groups = coppercraft_connect::netlist(&p).nets.iter().map(|n| n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect::<BTreeSet<_>>()).filter(|g| g.len() > 1).collect();
+        assert!(!ours.is_empty(), "{tag}: nothing is joined");
+        let dir = temp_dir(tag);
+        let written = joined_on_sheet(&coppercraft_kicad::write_project(&p, &dir, "demo").unwrap().root_sheet);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(p, before, "{tag}: the project itself stays as it is");
+        if ours != written {
+            wrong += &format!("{tag}\n  ours:    {ours:?}\n  written: {written:?}\n");
+        }
+        wrong += &cli.as_ref().and_then(|c| differences(c, &p, tag)).unwrap_or_default();
     }
     assert!(wrong.is_empty(), "{wrong}");
 }
@@ -391,6 +517,29 @@ fn kicad_reads_shared_pins_and_leaves_masked_parts_out() {
 }
 
 #[test]
+fn a_part_marked_as_not_on_the_board_is_left_off_in_kicad_too() {
+    use coppercraft_model::sch::PartType;
+    let mut a = Draw::new(1, "A");
+    a.r("R1", 100.0, 100.0).r("R2", 100.0, 80.0).r("R3", 100.0, 60.0);
+    let mut p = project(vec![a]);
+    for item in p.sheets.iter_mut().flat_map(|s| &mut s.items) {
+        if let Kind::Component(c) = &mut item.kind {
+            c.attrs.kind = match c.designator.as_str() { "R2" => PartType::Graphical, "R3" => PartType::Mechanical, _ => PartType::Standard };
+        }
+    }
+    let dir = temp_dir("marked");
+    coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let mut marks: Vec<(String, String)> = symbols(&dir, "demo.kicad_sch").into_iter().map(|s| (s.2[0].clone(), s.1)).collect();
+    let text = std::fs::read_to_string(dir.join("demo.kicad_sch")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    marks.sort();
+    assert_eq!(marks, [("R1", "yes"), ("R2", "no"), ("R3", "no")].map(|(r, on)| (r.to_string(), on.to_string())));
+    // A logo is not bought; a mechanical part is.
+    assert_eq!(text.matches("(in_bom no)").count(), text.matches("(in_bom ").count() - text.matches("(in_bom yes)").count());
+    assert!(text.contains("(in_bom no)"));
+}
+
+#[test]
 fn a_part_not_fitted_in_only_some_channels_is_warned_about() {
     let variant = |off: &[&str]| {
         let mut p = repeated();
@@ -455,6 +604,21 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
             },
         )
     };
+    // One connector, and labels that name its harness and a signal of it.
+    let signals = || {
+        two(
+            &|d| {
+                d.connector(150.0, 100.0, sch::Side::Right);
+                d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(180.0), mm(90.0))], name: "SPI".into() }));
+                d.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]).r("R2", 100.0, 90.0).wire(&[(105.08, 90.0), (150.0, 90.0)]);
+                d.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]).label(215.0, 95.0, "SPI.SCK");
+                d.r("R4", 230.0, 90.0).wire(&[(210.0, 90.0), (224.92, 90.0)]).label(215.0, 90.0, "SPI.MOSI");
+            },
+            &|d| {
+                d.r("R9", 100.0, 100.0);
+            },
+        )
+    };
     let powers = || two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); }, &|d| { d.pair("R3", "R4", 100.0).power(120.0, 100.0, "VCC"); });
     // SIG names one net by a port and another by a label.
     let same = || two(&|d| { d.pair("R1", "R2", 100.0).port(120.0, 100.0, "SIG"); d.pair("R3", "R4", 60.0).label(120.0, 60.0, "SIG"); }, &|d| { d.r("R9", 100.0, 100.0); });
@@ -487,6 +651,7 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
     vec![
         ("harness", harness(false), vec!["signal harness", "R1.2 to R3.1", "R2.2 to R4.1"]),
         ("harness-labelled", harness(true), vec![]),
+        ("harness-signals", signals(), vec!["signal harness", "R3.1 to R1.2", "R4.1 to R2.2"]),
         // Power ports that stay on their sheets are written as net labels, which do too.
         ("strict", scoped(powers(), "Strict Hierarchical"), vec![]),
         ("not-strict", scoped(powers(), "Hierarchical"), vec![]),

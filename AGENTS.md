@@ -9,7 +9,7 @@ Guidance for AI agents working in this repository, and the rules that keep Coppe
 
 ## Working in this repo
 
-Use a separate worktree and branch per task, merged into `staging`. `staging` goes to `main` in one merge request with an independent review and passing CI checks. See [the agent workflow](docs/agent-workflow.md).
+Use a separate worktree and branch per task, merged into `staging`. `staging` goes to `main` in one merge request with an independent review and passing CI checks. See [the agent workflow](docs/agent-workflow.md). Skills for landing a branch, cutting a beta and the release audit are in `.claude/skills/`.
 
 ```sh
 cargo build                       # whole workspace
@@ -22,6 +22,7 @@ cargo clippy --workspace --all-targets
 - Rust 2024, `unsafe_code = "forbid"`, workspace lints. Keep code compact and match the style around it.
 - Units are integer nanometres, Y up, angles in degrees counter-clockwise. Never store floats for positions.
 - The desktop app takes headless screenshots for checking UI work: `COPPERCRAFT_SHOT=out.png [COPPERCRAFT_DOC=1] [COPPERCRAFT_KEYS="P,W"] [COPPERCRAFT_CLICKS="x,y;r"] ./target/debug/coppercraft <project or script>`. Look at the picture before saying a UI change works. A `COPPERCRAFT_CLICKS` step the runner cannot read stops the run before any step, prints the fix and exits with status 2. Automated runs (any of those variables, or `COPPERCRAFT_NO_PROMPT=1`) skip autosave, crash recovery and the unsaved-changes prompt.
+- To build, test and picture a branch on a real Windows PC, use `scripts/agents/windows.sh`: see [Windows](docs/agent-workflow.md#windows).
 - Commit messages describe the change. Do not add AI attribution lines.
 - Look for an existing function before writing one, and share code instead of copying it. CI checks size, copies, structure and Clippy: see [code health](docs/code-health.md).
 - Customer design files used as a test corpus (`COPPERCRAFT_CORPUS`) never go into the repo, and tests print only counts and pass/fail, never their contents.

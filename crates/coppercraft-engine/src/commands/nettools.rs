@@ -5,7 +5,7 @@ use super::board::{LayerArg, layer};
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::Coord;
-use coppercraft_model::pcb;
+use coppercraft_model::{copper, pcb};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -19,10 +19,18 @@ fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
 }
 
 /// A layer given by name or number (`"top"`, `1`, `"mechanical1"`) or as the file format writes
-/// it (`{"copper": 2}`, `"top_overlay"`), which is how the app passes its current layer.
+/// it (`{"copper": 2}`, `"top_overlay"`), which is how the app passes its current layer. Copper the
+/// board does not have is refused.
 pub(crate) fn layer_of(b: &pcb::Board, v: &Value) -> Result<pcb::Layer> {
     if let Ok(l) = serde_json::from_value::<pcb::Layer>(v.clone()) {
-        return Ok(l);
+        if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) {
+            return Ok(l);
+        }
+        let layers = copper::layers(b);
+        return copper::position(&layers, l).map(|p| layers[p]).ok_or_else(|| {
+            let has: Vec<_> = layers.iter().map(|l| layer_label(b, *l)).collect();
+            Error::Refused(format!("the board has no copper layer {v}: it has {}", has.join(", ")))
+        });
     }
     let arg: LayerArg = serde_json::from_value(v.clone()).map_err(|_| Error::Refused(format!("{v} is not a layer (use top, bottom, a copper number or a layer name)")))?;
     layer(b, &arg)
@@ -34,11 +42,8 @@ pub(crate) fn layer_label(b: &pcb::Board, l: pcb::Layer) -> String {
 }
 
 /// The layers a via joins, top to bottom.
-fn via_spans(v: &pcb::Via, l: pcb::Layer) -> bool {
-    let n = |l: pcb::Layer| match l {
-        pcb::Layer::Copper(n) | pcb::Layer::Plane(n) => Some(n),
-        _ => None,
-    };
+fn via_spans(layers: &[pcb::Layer], v: &pcb::Via, l: pcb::Layer) -> bool {
+    let n = |l: pcb::Layer| copper::position(layers, l);
     match (n(v.from), n(v.to), n(l)) {
         (Some(a), Some(b), Some(x)) => a.min(b) <= x && x <= a.max(b),
         _ => false,
@@ -92,12 +97,13 @@ cmd!(SELECT_NET_BY_LAYER, "pcb.tools.select_net_by_layer", "Select Net By Layer"
         if !l.is_copper() || l == pcb::Layer::MultiLayer {
             return Err(Error::Refused(format!("{} is not a copper layer: nets live on top, bottom and the inner layers", layer_label(b, l))));
         }
+        let layers = copper::layers(b);
         let ids: Vec<u64> = b.items.iter().filter(|i| {
             let on = match &i.kind {
                 pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => *layer == l,
                 pcb::Kind::Pour(p) => p.layer == l,
                 pcb::Kind::Pad(p) => p.layer == l || p.layer == pcb::Layer::MultiLayer,
-                pcb::Kind::Via(v) => via_spans(v, l),
+                pcb::Kind::Via(v) => via_spans(&layers, v, l),
                 pcb::Kind::Text(_) | pcb::Kind::Dimension(_) => false,
             };
             on && (i.net == Some(net) || matches!(&i.kind, pcb::Kind::Pad(p) if p.net == Some(net)) || matches!(&i.kind, pcb::Kind::Pour(p) if p.net == Some(net)))
@@ -146,7 +152,7 @@ fn length_rows(b: &pcb::Board, only: &[String]) -> Vec<Value> {
     out.into_iter().map(|(_, v)| v).collect()
 }
 
-cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A table of routed length per net, longest first: the total in mm, how much of it runs on each layer, and its tracks, arcs and vias. Only nets with routing are listed; give `nets` to list some of them. The length counts tracks and arcs, not via barrels or pad-to-pad gaps.", edits: false, effect: Reads,
+cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A table of routed length per net, longest first: the total in mm, how much of it runs on each layer, and its tracks, arcs and vias. Only nets with routing are listed; give `nets` to list some of them. The length adds up every track and arc. Length and Matched Lengths rules measure something else: the shortest way along the copper from pad to pad, via heights included, so loops and loose ends count here but not there.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -174,7 +180,7 @@ cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengt
         let mut lens: Vec<(String, Coord)> = vec![];
         for n in &names {
             let id = b.net(n).ok_or_else(|| Error::Refused(format!("no net {n} on the board (net names are case sensitive)")))?;
-            let l = coppercraft_route::net_length(b, id);
+            let l = coppercraft_drc::net_length(b, id);
             if l == 0 {
                 return Err(Error::Refused(format!("{n} has no routing: route every net first, then equalize")));
             }
@@ -271,6 +277,22 @@ mod tests {
         s.selection = vec![Sel::Board { board: 0, id: via }];
         let gnd = s.run("pcb.tools.select_net_by_layer", json!({"layer": "bottom"})).unwrap();
         assert_eq!(gnd["net"], "GND");
+    }
+
+    #[test]
+    fn a_layer_the_board_does_not_have_is_refused_with_the_ones_it_has() {
+        let mut s = usb_led();
+        let track = s.project.boards[0].items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Track { .. })).unwrap().id.0;
+        for missing in [json!({"copper": 40}), json!({"plane": 9})] {
+            for (command, params) in [
+                ("pcb.tools.select_net_by_layer", json!({"net": "VBUS", "layer": missing})),
+                ("pcb.tools.convert.convert_selected_lines_to_tracks", json!({"items": [track], "layer": missing})),
+            ] {
+                let e = s.run(command, params).unwrap_err().to_string();
+                let names: Vec<_> = s.project.boards[0].stack.layers.iter().filter(|l| l.kind == coppercraft_model::pcb::StackKind::Signal).map(|l| l.name.clone()).collect();
+                assert!(e.contains("the board has no") && names.iter().all(|n| e.contains(n)), "{command} {missing}: {e}");
+            }
+        }
     }
 
     #[test]

@@ -73,19 +73,19 @@ fn inner_layers_take_the_pads_middle_size() {
     p.mid = Some((PadShape::Round, pt(600_000, 600_000)));
     let sizes = |p: &Pad, place| copper.pad(p, place).map(|o| (o.at, o.shape, o.size.x)).collect::<Vec<_>>();
     // No bottom of its own: the bottom side is the top's shape, the two inner layers the middle's.
-    assert_eq!(sizes(&p, Place(None)), [(0, PadShape::Rect, 900_000), (1, PadShape::Round, 600_000), (2, PadShape::Round, 600_000), (3, PadShape::Rect, 900_000)]);
+    assert_eq!(sizes(&p, Place::FREE), [(0, PadShape::Rect, 900_000), (1, PadShape::Round, 600_000), (2, PadShape::Round, 600_000), (3, PadShape::Rect, 900_000)]);
     p.bottom = Some((PadShape::Octagon, pt(700_000, 700_000)));
     assert_eq!(sizes(&p, Place::of(&bottom_part(vec![]))), [(3, PadShape::Rect, 900_000), (2, PadShape::Round, 600_000), (1, PadShape::Round, 600_000), (0, PadShape::Octagon, 700_000)]);
     // On a two layer board there is no inner layer to use it.
     let two = Copper(FOUR[..2].to_vec());
-    assert!(two.pad(&p, Place(None)).all(|o| o.shape != PadShape::Round));
+    assert!(two.pad(&p, Place::FREE).all(|o| o.shape != PadShape::Round));
 }
 
 #[test]
 fn a_plane_keeps_its_copper_number() {
     let copper = Copper(vec![Layer::Copper(0), Layer::Plane(0), Layer::Copper(2), Layer::Copper(3)]);
     assert_eq!((copper.pos(Layer::Plane(0)), copper.pos(Layer::Copper(1)), copper.pos(Layer::Copper(4))), (Some(1), Some(1), None));
-    let via = |from, to| Via { at: Point::ZERO, diameter: 2, hole: 1, from, to };
+    let via = |from, to| Via { at: Point::ZERO, diameter: 2, hole: 1, from, to, mask: Default::default() };
     assert_eq!(copper.blind(&via(Layer::Copper(3), Layer::Copper(0)), Place::FREE), None);
     assert_eq!(copper.blind(&via(Layer::Copper(1), Layer::Copper(0)), Place::FREE), Some((0, 1)));
     assert_eq!(copper.via(&via(Layer::Copper(0), Layer::Copper(9)), Place::FREE), None);
@@ -93,8 +93,8 @@ fn a_plane_keeps_its_copper_number() {
 
 #[test]
 fn a_blind_via_in_a_bottom_part_starts_at_the_bottom() {
-    let via = |from, to| Kind::Via(Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from, to });
-    let four = |l: &Layer| StackLayer { name: String::new(), kind: StackKind::Signal, layer: Some(*l), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None };
+    let via = |from, to| Kind::Via(Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from, to, mask: Default::default() });
+    let four = |l: &Layer| StackLayer { name: String::new(), kind: StackKind::Signal, layer: Some(*l), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None, altium: None };
     let board = Board {
         stack: LayerStack { layers: FOUR.iter().map(four).collect() },
         items: vec![item(1, via(FOUR[0], FOUR[1])).into()],
@@ -124,7 +124,7 @@ fn drills_and_cutouts_include_those_in_parts() {
     let cut = || Kind::Region { layer: Layer::MultiLayer, polygon: coppercraft_geom::Polygon::new(square.clone()), kind: RegionKind::BoardCutout };
     let mut p = pad("1", Layer::MultiLayer, pt(1_500_000, 500_000), Some(slot));
     p.angle = 0.0;
-    let via = Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from: FOUR[0], to: FOUR[1] };
+    let via = Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from: FOUR[0], to: FOUR[1], mask: Default::default() };
     let board = Board {
         items: vec![item(1, Kind::Via(via)).into(), item(2, cut()).into()],
         components: vec![bottom_part(vec![item(3, Kind::Pad(p)), item(4, cut())]).into()],
@@ -160,4 +160,26 @@ fn a_board_less_its_cuts_is_open_where_they_are() {
     turned.reverse();
     let joined = less(board(), &[rect(2, 2, 4, 8), turned]);
     assert_eq!((joined.len(), joined[0].holes.len(), area(&joined)), (1, 1, 182.0));
+}
+
+/// What a rule scope can ask of pads, vias and pours: their classes, and whether a via is through.
+#[test]
+fn scopes_know_pad_and_polygon_classes_and_through_vias() {
+    let says = |b: &Board, item: &Item, part: Option<&Component>, q: &str| coppercraft_model::rules::Query::parse(q).unwrap().matches(&Info::item(b, &Nets::of(b), &Copper(FOUR.to_vec()), item, part));
+    let pin = item(1, Kind::Pad(pad("3", FOUR[0], pt(1, 1), None)));
+    let part = bottom_part(vec![pin.clone()]);
+    let mut b = Board { pad_classes: vec![PadClass { name: "Hot".into(), pads: vec!["u1-3".into()] }], ..Default::default() };
+    for q in ["InPadClass('hot')", "PadClass = 'Hot'", "InPadClass('All Pads')", "not InPadClass('Cold')", "not InPolygonClass('All Polygons')"] {
+        assert!(says(&b, &pin, Some(&part), q), "{q}");
+    }
+    // A free pad has no part to be named by.
+    assert!(!says(&b, &pin, None, "InPadClass('Hot')") && says(&b, &pin, None, "InPadClass('All Pads')"));
+    let via = |from, to| item(2, Kind::Via(Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from, to, mask: Default::default() }));
+    for (from, to, through) in [(0, 3, true), (3, 0, true), (0, 1, false), (1, 2, false), (2, 3, false)] {
+        assert_eq!(says(&b, &via(FOUR[from], FOUR[to]), None, "IsThruVia"), through, "{from} to {to}");
+    }
+    assert!(!says(&b, &pin, Some(&part), "IsThruVia"));
+    let pour = item(4, Kind::Pour(Pour { name: "Edge_1".into(), layer: FOUR[0], outline: vec![], net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 }));
+    b.polygon_classes = vec![PolygonClass { name: "ToEdge".into(), polygons: vec!["edge_1".into()] }];
+    assert!(says(&b, &pour, None, "InPolygonClass('ToEdge') and InPolygonClass('All Polygons') and not InPolygonClass('Other')"));
 }

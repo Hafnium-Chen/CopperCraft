@@ -170,13 +170,14 @@ fn a_sheet_picture_keeps_lower_case() {
 /// or a server.
 const READ_ONLY: &[&str] = &[
     "design_check", "design_netlist", "edit_copy", "edit_copy_as_text", "edit_history", "find_commands", "footprint_list", "inspect_list",
-    "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users", "part_get", "part_item_copy",
-    "pcb_board_regions", "pcb_component_links", "pcb_drc", "pcb_impedance", "pcb_pour_list", "pcb_stackup_presets", "pcb_table_list",
-    "pcb_tools_net_length_report", "project_change_orders", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
+    "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users",
+    "part_get", "part_item_copy",
+    "pcb_board_regions", "pcb_component_links", "pcb_drc", "pcb_impedance", "pcb_pour_list", "pcb_stackup_presets", "pcb_stackup_preview", "pcb_table_list",
+    "pcb_tools_net_length_report", "project_altium_changes", "project_change_orders", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
     "reports_board_information", "reports_component_cross_reference", "reports_fab_files", "reports_measure_distance",
     "reports_measure_selected_objects", "reports_net_connectivity", "reports_net_status_list", "reports_pick_place", "reports_report_duplicate_net_names",
     "reports_report_project_hierarchy", "reports_report_project_statistics", "reports_report_single_pin_nets", "reports_routing_status",
-    "rules_list", "sch_design_sheet_sync_preview", "sch_erc", "sch_erc_options", "sch_navigator_net", "sch_parameters_table", "sch_sheet_frame",
+    "rules_list", "sch_blanket_nets", "sch_design_sheet_sync_preview", "sch_erc", "sch_erc_options", "sch_navigator_net", "sch_parameters_table", "sch_sheet_frame",
     "sch_sheet_template_list", "sch_tools_component_management", "sch_tools_component_rule_check", "sch_tools_footprint_manager", "sch_tools_footprint_manager_candidates",
     "sch_tools_generate_footprint_report",
     "screenshot", "skill_reference", "vcs_diff", "vcs_log", "vcs_releases", "vcs_status",

@@ -3,18 +3,21 @@
 //! marker at that point waives it.
 
 use super::{ErcViolation, PinInfo, SchRef};
-use coppercraft_connect::Meeting;
-use coppercraft_connect::directives::WIRE_REACH;
-use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level};
-use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, to_mm};
+use coppercraft_connect::erc_options::{ErcOptions, KINDS};
+use coppercraft_model::contact::{Lines, Meeting};
+use coppercraft_model::geom::{Point, distance_to_segment, to_mm};
 use coppercraft_model::{Project, sch};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::LazyLock;
 
 mod bus;
+mod drive;
 mod floating;
+mod grid;
 mod harness;
 mod hierarchy;
 pub(super) mod library;
+mod nets;
 mod pairs;
 mod ports;
 mod symbols;
@@ -28,72 +31,25 @@ pub(super) struct Ctx<'a> {
     /// The sheets as drawn, without what compile masks cover. A drawn sheet has the index of its
     /// first use in `p`, which is how `netlist` knows it.
     pub drawing: &'a Project,
+    /// The project itself, with the sheets that are not under its top sheet.
+    pub whole: &'a Project,
     pub design: &'a coppercraft_connect::channels::Design<'a>,
     pub netlist: &'a coppercraft_connect::Netlist,
     pub pins: &'a BTreeMap<(String, String), PinInfo>,
     pub opts: &'a ErcOptions,
+    /// The nets with a power port on them.
+    pub powered: &'a HashSet<&'a str>,
 }
 
-/// Electrical violations a No ERC marker can be told to waive, with the name shown for each.
-pub const NO_ERC_RULES: &[(&str, &str)] = &[
-    ("unconnected_pin", "Unconnected pin"),
-    ("single_pin_net", "Single-pin net"),
-    ("undriven_input", "Undriven input"),
-    ("power_without_source", "Power without a source"),
-    ("output_conflict", "Conflicting outputs"),
-    ("pin_conflict", "Incompatible pin types"),
-    ("wire_through_pin", "Wire across a part"),
-    ("wire_over_pin", "Wire over a pin it does not end on"),
-    ("sheet_entry_no_port", "Sheet entry without a port"),
-    ("bus_width_mismatch", "Bus width mismatch"),
-    ("connections", "All connection violations"),
-    ("unconnected_wire", "Wire end on nothing"),
-    ("floating_net_label", "Net label on nothing"),
-    ("floating_power_object", "Power port on nothing"),
-    ("floating_directive", "Directive on no net"),
-    ("net_parameter_no_name", "Net parameter with no name"),
-    ("net_parameter_no_value", "Net parameter with no value"),
-    ("parameter_value_conflict", "Net parameter with two values"),
-    ("diff_pair_missing_positive", "Differential pair with no positive net"),
-    ("diff_pair_missing_negative", "Differential pair with no negative net"),
-    ("diff_pair_polarity_inverted", "Differential pair wired the wrong way round"),
-    ("diff_pair_multiple", "Net in two differential pairs"),
-    ("bus_range_syntax", "Bus range written wrongly"),
-    ("bus_illegal_range", "Bus range with a negative index"),
-    ("bus_ordering", "Bus ranges running opposite ways"),
-    ("bus_index_out_of_range", "Bus index outside the bus range"),
-    ("bus_wire_mismatch", "Wire ending on a bus"),
-    ("missing_child_sheet", "Sheet symbol with no sheet"),
-    ("ambiguous_sheet_path", "Sheet symbol file fitting several sheets"),
-    ("sheet_name_clash", "Sheet symbols with one name"),
-    ("sheet_symbol_duplicate_entry", "Sheet entry repeated"),
-    ("port_not_linked", "Port with no sheet entry above"),
-    ("duplicate_ports", "Port repeated on a sheet"),
-    ("component_duplicate_pins", "Symbol with a pin number twice"),
-    ("pin_visibility_mismatch", "Pin hidden on one unit only"),
-    ("harness_missing_type", "Harness connector with no type"),
-    ("harness_unknown_type", "Harness connector of an unknown type"),
-    ("harness_on_wire", "Wire ending on a signal harness"),
-    ("bus_on_harness", "Bus ending on a signal harness"),
-    ("harness_on_bus", "Signal harness ending on a bus"),
-    ("harness_invalid_connection", "Wire on a harness connector's exit"),
-    ("harness_unconnected_entry", "Harness entry connected to nothing"),
-    ("port_no_match", "Port name used once"),
-    ("unconnected_object", "Port or sheet entry wired to nothing"),
-    ("connection_problem", "Port type against what shares its net"),
-    ("invalid_pin_mapping", "Pin with no pad on the footprint"),
-];
+/// What a No ERC marker can be told to waive, with the name shown for each.
+pub static NO_ERC_RULES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| std::iter::once(("connections", "All connection violations")).chain(KINDS.iter().filter(|k| k.waivable).map(|k| (k.id, k.name))).collect());
 
 /// What a `connections` marker covers: the pin and wiring violations.
-pub(super) const CONNECTION_KINDS: &[&str] = &["unconnected_pin", "single_pin_net", "undriven_input", "power_without_source", "output_conflict", "pin_conflict", "bus_width_mismatch", "wire_through_pin", "wire_over_pin", "unconnected_wire"];
+pub(super) const CONNECTION_KINDS: &[&str] = &["unconnected_pin", "single_pin_net", "undriven_input", "power_without_source", "output_conflict", "pin_conflict", "bus_width_mismatch", "wire_through_pin", "wire_over_pin", "unconnected_wire", "no_driving_source", "no_load", "net_short"];
 
-/// The name of a kind of violation in plain words, as Project Options lists it.
-pub fn title(kind: &str) -> &str {
-    KINDS.iter().find(|k| k.0 == kind).map_or(kind, |k| k.1)
-}
-
-fn default_level(kind: &str) -> Option<Level> {
-    KINDS.iter().find(|k| k.0 == kind).and_then(|k| k.2)
+/// The name of a kind of violation, as Project Options lists it: Altium's where it has one.
+pub fn title(id: &str) -> &str {
+    coppercraft_connect::erc_options::kind(id).map_or(id, |k| k.name)
 }
 
 /// One object on a sheet and the point a violation is at.
@@ -110,10 +66,9 @@ impl Spot {
     }
 }
 
-/// Add a violation of `kind` at its built-in level.
+/// Add a violation of `kind`.
 pub(super) fn report(out: &mut Vec<ErcViolation>, kind: &'static str, spot: Spot, message: String, fix: impl Into<String>) {
-    let severity = default_level(kind).and_then(Level::report_code).unwrap_or("warning");
-    out.push(ErcViolation { kind, severity, message, fix: fix.into(), at: Some(spot.at), items: vec![spot.item()] });
+    out.push(ErcViolation { kind, message, fix: fix.into(), at: Some(spot.at), items: vec![spot.item()], ..Default::default() });
 }
 
 /// Whether `at` is on the line through `points`.
@@ -125,38 +80,13 @@ pub(super) fn loc(p: Point) -> String {
     format!("({:.2}mm, {:.2}mm)", to_mm(p.x), to_mm(p.y))
 }
 
-/// The segments of a sheet's wires (or buses, or signal harnesses) in a grid, so a point is tested
-/// against the segments near it.
-pub(super) struct Segs {
-    segs: Vec<(u64, Point, Point)>,
-    grid: RectGrid,
-}
-
-impl Segs {
-    fn new(lines: &[(u64, &[Point])]) -> Segs {
-        let segs: Vec<(u64, Point, Point)> = lines.iter().flat_map(|(id, points)| points.windows(2).map(|w| (*id, w[0], w[1]))).collect();
-        let grid = RectGrid::from_entries(10_160_000, segs.iter().enumerate().map(|(i, s)| (i, Rect::new(s.1, s.2).inflate(WIRE_REACH as i64))).collect());
-        Segs { segs, grid }
-    }
-
-    /// The lines with a segment through `at` or a rounding error off it, by item id: once for each
-    /// such segment.
-    pub(super) fn through(&self, at: Point) -> impl Iterator<Item = u64> + '_ {
-        self.grid.candidates_at(at).map(|i| self.segs[i]).filter(move |s| distance_to_segment(at, s.1, s.2) <= WIRE_REACH).map(|s| s.0)
-    }
-
-    pub(super) fn hit(&self, at: Point) -> bool {
-        self.through(at).next().is_some()
-    }
-}
-
 /// One drawn sheet, sorted into what the checks ask about.
 pub(super) struct View<'a> {
     pub si: usize,
     pub sheet: &'a sch::Sheet,
-    pub wires: Segs,
-    pub buses: Segs,
-    pub harnesses: Segs,
+    pub wires: Lines<u64>,
+    pub buses: Lines<u64>,
+    pub harnesses: Lines<u64>,
     /// Pin ends, port ends, sheet entries and harness entries: where a wire or power port connects.
     pub anchors: Meeting<()>,
     /// Both ends of every bus entry.
@@ -187,9 +117,9 @@ impl<'a> View<'a> {
                 _ => {}
             }
         }
-        let wires = Segs::new(&wires);
-        let named_wires = names.iter().flat_map(|at| wires.through(*at)).collect();
-        View { si, sheet, wires, buses: Segs::new(&buses), harnesses: Segs::new(&harnesses), anchors: anchors.into_iter().map(|p| ((), p)).collect(), bus_entries, named_wires }
+        let wires = Lines::new(wires);
+        let named_wires = names.iter().flat_map(|at| wires.joined(*at, None)).collect();
+        View { si, sheet, wires, buses: Lines::new(buses), harnesses: Lines::new(harnesses), anchors: anchors.into_iter().map(|p| ((), p)).collect(), bus_entries, named_wires }
     }
 
     pub(super) fn spot(&self, item: &sch::Item, at: Point) -> Spot {
@@ -204,32 +134,31 @@ pub(super) struct Directive<'a> {
     pub net: &'a str,
 }
 
-/// Every directive on a net, in sheet order.
+/// Every directive on a net, in sheet order; one on a bus once for each of its nets.
 fn directives<'a>(c: &'a Ctx) -> Vec<Directive<'a>> {
     let mut out = vec![];
     for (si, sheet) in c.drawing.sheets.iter().enumerate() {
         for item in &sheet.items {
             if let sch::Kind::ParameterSet(set) = &item.kind
-                && let Some(net) = c.netlist.directives.get(&(si, item.id))
             {
-                out.push(Directive { spot: Spot { sheet: si, id: item.id.0, at: set.at }, set, net });
+                let (at, spot) = ((si, item.id), Spot { sheet: si, id: item.id.0, at: set.at });
+                let nets = c.netlist.directives.get(&at).into_iter().chain(c.netlist.bus_directives.get(&at).into_iter().flatten());
+                out.extend(nets.map(|net| Directive { spot, set, net }));
             }
         }
     }
     out
 }
 
-/// What the netlist compiler says that no check here says with a place to jump to.
-fn netlist_warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
-    const LOCATED: [(&str, &str); 3] = [("sheet entry ", " has no port "), ("sheet symbol ", ": no sheet to open"), ("a parameter set (", " touches no net")];
-    for w in c.netlist.warnings.iter().filter(|w| !c.design.issues.iter().any(|i| i.message == **w)) {
-        if LOCATED.iter().any(|(start, part)| w.starts_with(start) && w.contains(part)) {
-            continue;
+/// Wires with a corner on the side of another net's wire. Altium's own boards do not show whether it
+/// joins those, so say so instead of guessing.
+fn corners(c: &Ctx, out: &mut Vec<ErcViolation>) {
+    for u in &c.netlist.unsure {
+        let message = format!("a wire turns on the side of another wire on {} at {}, but the two do not join", c.p.sheets[u.sheet].name, loc(u.at));
+        report(out, "corner_on_wire", Spot { sheet: u.sheet, id: u.corner.0, at: u.at }, message, "to join them, put a junction there (sch.place.manual_junction) or end the wire there; to keep them apart, move the corner off the other wire (sch.wire.vertex)");
+        if let Some(v) = out.last_mut() {
+            v.items.push(SchRef { sheet: u.sheet, id: u.side.0, pin: None });
         }
-        let split = w.starts_with("pin ") && w.contains(" but it is one pin ");
-        let short = split || w.starts_with("net ") && w.contains(" also named ");
-        let fix = if split { "wire the pin the same on every unit (sch.connect)" } else { "give each net one name" };
-        out.push(ErcViolation { kind: if short { "net_short" } else { "netlist" }, severity: if short { "error" } else { "warning" }, message: w.clone(), fix: fix.into(), at: None, items: vec![] });
     }
 }
 
@@ -238,7 +167,9 @@ pub(super) fn run(c: &Ctx) -> Vec<ErcViolation> {
     let mut out = vec![];
     harness::issues(c, &mut out);
     hierarchy::entries(c, &mut out);
-    netlist_warnings(c, &mut out);
+    nets::check(c, &mut out);
+    drive::check(c, &mut out);
+    corners(c, &mut out);
     let port_names = ports::names(c);
     for (si, sheet) in c.drawing.sheets.iter().enumerate() {
         let v = View::new(si, sheet);
@@ -248,21 +179,21 @@ pub(super) fn run(c: &Ctx) -> Vec<ErcViolation> {
         harness::check(c, &v, &mut out);
         hierarchy::symbols(c, &v, &mut out);
         symbols::pins(&v, &mut out);
+        symbols::modes(&v, &mut out);
+        grid::check(&v, &mut out);
     }
     floating::parameters(c, &mut out);
     pairs::check(c, &mut out);
     symbols::visibility(c, &mut out);
     hierarchy::documents(c, &mut out);
     harness::types(c, &mut out);
-    // A kind that is off unless asked for is reported only once a level is set for it.
-    out.retain(|v| default_level(v.kind) != Some(Level::NoReport) || c.opts.levels.contains_key(v.kind));
     out
 }
 
 /// Every violation with `true` for the ones a No ERC marker waives, which [`super::erc`] leaves out.
 pub fn erc_with_suppressed(p: &Project) -> Vec<(ErcViolation, bool)> {
     let live: Vec<(&'static str, Option<Point>, String)> = super::erc(p).into_iter().map(|v| (v.kind, v.at, v.message)).collect();
-    super::erc_marked(p, false).into_iter().map(|v| {
+    super::erc_marked(p, &ErcOptions::from_params(&p.params), false).into_iter().map(|v| {
         let suppressed = !live.iter().any(|(k, at, m)| *k == v.kind && *at == v.at && *m == v.message);
         (v, suppressed)
     }).collect()

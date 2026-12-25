@@ -4,14 +4,19 @@ use coppercraft_model::pcb::{Component, Text};
 /// Where an object's own coordinates land on the board: a footprint's under its part's placement,
 /// a free object's as they are.
 #[derive(Clone, Copy)]
-pub struct Place(pub Option<Placement>);
+pub struct Place<'a>(pub Option<Placement>, Option<&'a Component>);
 
-impl Place {
+impl<'a> Place<'a> {
     /// For objects placed straight on the board.
-    pub const FREE: Place = Place(None);
+    pub const FREE: Place<'static> = Place(None, None);
 
-    pub fn of(comp: &Component) -> Place {
-        Place(Some(comp.placement.xf()))
+    /// For the objects of a part placed at `p`.
+    pub fn at(p: Placement) -> Self {
+        Place(Some(p), None)
+    }
+
+    pub fn of(comp: &'a Component) -> Self {
+        Place(Some(comp.placement.xf()), Some(comp))
     }
 
     pub fn p(&self, p: Point) -> Point {
@@ -42,8 +47,15 @@ impl Place {
         Polygon { outline: self.ring(&g.outline), holes: g.holes.iter().map(|h| self.ring(h)).collect() }
     }
 
-    /// The text as it lands, still on its own layer (see [`crate::font::placed_text`]).
+    /// The text with a part's special strings as their values ([`coppercraft_model::part_text::special`]),
+    /// still in its own coordinates.
+    pub fn words(&self, t: &Text) -> Text {
+        Text { text: self.1.map_or_else(|| t.text.clone(), |c| coppercraft_model::part_text::special(c, &t.text)), ..t.clone() }
+    }
+
+    /// The words of the text as they land, still on its own layer (see [`crate::font::placed_text`]).
     pub fn text(&self, t: &Text) -> Text {
-        self.0.map_or_else(|| t.clone(), |pl| crate::font::placed_text(t, &pl))
+        let t = self.words(t);
+        self.0.map_or_else(|| t.clone(), |pl| crate::font::placed_text(&t, &pl))
     }
 }

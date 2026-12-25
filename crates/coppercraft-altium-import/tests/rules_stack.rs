@@ -6,6 +6,7 @@ use coppercraft_altium::pcb::{PcbDoc, PropRecord, Record, RuleRecord};
 use coppercraft_altium_import::writeback::{Report, export};
 use coppercraft_altium_import::{Imported, import};
 use coppercraft_model::pcb::{Layer, Ply, StackKind, StackLayer};
+use coppercraft_model::rules::{Rule, RuleKind};
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "Board.PcbDoc";
@@ -121,6 +122,23 @@ fn named(imp: &mut Imported, name: &str) -> usize {
 type Seen = Vec<(String, StackKind, i64, String, Option<f64>, Option<Ply>)>;
 fn seen(imp: &Imported) -> Seen {
     imp.project.boards[0].stack.layers.iter().map(|l| (l.name.clone(), l.kind, l.thickness, l.material.clone(), l.dielectric_constant, l.ply)).collect()
+}
+
+#[test]
+fn copper_layers_keep_altiums_numbers_and_an_import_without_them_still_exports_unchanged() {
+    let d = Dir::new("numbers");
+    for keys in [both(), current(), older()] {
+        write(&d.source(), &keys);
+        let mut imp = import(&d.source()).unwrap();
+        let ids: Vec<u8> = stack(&mut imp).iter().filter_map(|l| l.altium).collect();
+        assert_eq!(ids, [1, 2, 32]);
+        // A project imported before the numbers were kept: that they are missing is no edit.
+        let (_, now, _) = d.out(&imp, "now");
+        stack(&mut imp).iter_mut().for_each(|l| l.altium = None);
+        let (r, before, _) = d.out(&imp, "before");
+        assert!(r.warnings.is_empty() && r.changed.is_empty(), "{r:?}");
+        assert_eq!(before, now);
+    }
 }
 
 #[test]
@@ -277,4 +295,62 @@ fn stack_edits_the_file_has_no_place_for_are_named() {
     let named: Vec<_> = r.unwritten.iter().map(|u| (u.object.as_str(), u.what.as_str())).collect();
     assert_eq!(named, [("Inner", "1 dielectrics below it, where the file has 2"), ("Inner", "kind (signal or plane)")]);
     assert!(bytes == original);
+}
+
+#[test]
+fn a_changed_clearance_leaves_no_old_value_in_its_rule() {
+    let d = Dir::new("generic");
+    write(&d.source(), &both());
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    let rec = &mut doc.rules_mut()[0];
+    let gap = rec.get("GAP").unwrap();
+    rec.set("GENERICCLEARANCE", &gap);
+    doc.write(&d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    let k = named(&mut imp, "Clearance");
+    let rules = &mut imp.project.boards[0].rules;
+    // A project edited before rules.set kept the two in step, and a new rule with `GAP` only.
+    rules[k].set("GAP", "9mil");
+    let mut new = Rule::new(RuleKind::Clearance, "New", 1);
+    new.set("GAP", "0.2mm");
+    rules.push(new);
+    let (r, _, file) = d.out(&imp, "out");
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let doc = PcbDoc::read(&file).unwrap();
+    for name in ["Clearance", "New"] {
+        let r = doc.rules().iter().find(|r| r.get("NAME").as_deref() == Some(name)).unwrap();
+        assert!(r.get("GAP").is_some() && r.get("GAP") == r.get("GENERICCLEARANCE"), "{name}: {:?} {:?}", r.get("GAP"), r.get("GENERICCLEARANCE"));
+    }
+}
+
+/// Altium has a key for the gaps by object type in every Clearance rule, empty when there are none.
+#[test]
+fn a_new_clearance_empties_the_table_by_object_type_in_its_place() {
+    let d = Dir::new("table");
+    write(&d.source(), &both());
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    for (key, v) in [("GENERICCLEARANCE", "6mil"), ("OBJECTCLEARANCES", "ClearanceObj_Via-ClearanceObj_Via:72835"), ("LASTKEY", "1")] {
+        doc.rules_mut()[0].set(key, v);
+    }
+    doc.write(&d.source()).unwrap();
+    let was = PcbDoc::read(&d.source()).unwrap().rules()[0].pairs();
+    // As `set_gap` leaves it, and as it did before: without the key.
+    for (dir, old) in [("now", false), ("before", true)] {
+        let mut imp = import(&d.source()).unwrap();
+        let k = named(&mut imp, "Clearance");
+        let rules = &mut imp.project.boards[0].rules;
+        rules[k].set_gap("9mil");
+        if old {
+            rules[k].remove("OBJECTCLEARANCES");
+        }
+        let mut new = Rule::new(RuleKind::Clearance, "New", 1);
+        new.set_gap("0.2mm");
+        rules.push(new);
+        let (_, _, file) = d.out(&imp, dir);
+        let doc = PcbDoc::read(&file).unwrap();
+        let of = |name: &str| doc.rules().iter().find(|r| r.get("NAME").as_deref() == Some(name)).unwrap();
+        let want: Vec<_> = was.iter().map(|(k, v)| (k.clone(), match k.as_str() { "GAP" | "GENERICCLEARANCE" => "9mil".into(), "OBJECTCLEARANCES" => String::new(), _ => v.clone() })).collect();
+        assert_eq!(of("Clearance").pairs(), want, "{dir}");
+        assert_eq!(of("New").get("OBJECTCLEARANCES").as_deref(), Some(""), "{dir}");
+    }
 }

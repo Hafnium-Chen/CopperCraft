@@ -2,7 +2,8 @@
 //! reported at (Project Options, Error Reporting and Connection Matrix tabs).
 //!
 //! The matrix is stored in the project as the parameter `ErcMatrix` (17 rows joined by `|`) and
-//! each level as `ErcLevel.<kind>`; a project with neither has Altium's defaults.
+//! each level as `ErcLevel.<kind>`; a project with neither has the defaults, which are Altium's but
+//! for an unwired supply pin ([`DEFAULT_MATRIX`]).
 
 use coppercraft_model::sch::PinType;
 use coppercraft_model::{Param, param};
@@ -10,7 +11,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 /// How a violation is reported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     NoReport,
@@ -51,7 +52,7 @@ impl Level {
         matches!(self, Level::Error | Level::Fatal)
     }
 
-    fn letter(self) -> char {
+    pub fn letter(self) -> char {
         match self {
             Level::NoReport => 'N',
             Level::Warning => 'W',
@@ -67,16 +68,20 @@ const ALTIUM_SLOTS: usize = 17;
 /// Altium's matrix plus CopperCraft's Power Output pin, which is the last row and column.
 pub const SLOTS: usize = ALTIUM_SLOTS + 1;
 
-/// Altium's default connection matrix, as its documentation draws it (the "Connection Matrix"
+/// The default connection matrix: Altium's, as its documentation draws it (the "Connection Matrix"
 /// tab of Project Options, <https://www.altium.com/documentation/altium-designer/project-options-connection-matrix>,
 /// where the colours are the default levels: green No Report, yellow Warning, orange Error).
 /// Rows and columns, in the documentation's order: Input Pin, IO Pin, Output Pin, Open Collector
 /// Pin, Passive Pin, HiZ Pin, Open Emitter Pin, Power Pin, Input Port, Output Port, Bidirectional
 /// Port, Unspecified Port, Input Sheet Entry, Output Sheet Entry, Bidirectional Sheet Entry,
-/// Unspecified Sheet Entry, Unconnected. Only the pin slots are checked so far.
+/// Unspecified Sheet Entry, Unconnected.
+///
+/// One cell differs on purpose: Altium says nothing of a Power pin wired to nothing, and we warn,
+/// because a part with an open supply pin does not work. [`altium_default_rows`] has Altium's own.
 ///
 /// The last row and column, Power Output, are CopperCraft's: an output that may feed Power pins,
-/// and clashes with another Output or Power Output.
+/// and clashes with another Output or Power Output. A supply leaves a sheet through an Unspecified
+/// port: Altium's matrix reports every other type of port on Power pins.
 pub const DEFAULT_MATRIX: [&str; SLOTS] = [
     "NNNNNNNNNNNWNNNWWN",
     "NNWNNNNWWWNWNWNWNW",
@@ -85,18 +90,24 @@ pub const DEFAULT_MATRIX: [&str; SLOTS] = [
     "NNNNNNNNNNNNNNNNNN",
     "NNENNNNEENNWNENWNE",
     "NNEWNNWEENNWNENWNE",
-    "NWEENEENEEENNEENNN",
+    "NWEENEENEEENNEENWN",
     "NWEENEEEENEWNEEWWE",
     "NWNNNNNENNEWNNEWNN",
     "NNENNNNEEENWNENWNE",
-    "WWWWNWWNWWWNWWWNNW",
+    "WWWWNWWNWWWNWWWNNN",
     "NNNNNNNNNNNWNNNWWN",
     "NWEENEEEENEWNEEWWE",
     "NNENNNNEEENWNENWWE",
-    "WWWWNWWNWWWNWWWNWW",
-    "WNNNNNNNWNNNWWWWNN",
-    "NWEENEENENEWNEEWNE",
+    "WWWWNWWNWWWNWWWNWN",
+    "WNNNNNNWWNNNWWWWNN",
+    "NWEENEENENENNEENNE",
 ];
+
+/// The 17 rows a .PrjPcb nobody has changed holds.
+pub fn altium_default_rows() -> [String; ALTIUM_SLOTS] {
+    let power = slot(PinType::Power);
+    std::array::from_fn(|i| DEFAULT_MATRIX[i].char_indices().take(ALTIUM_SLOTS).map(|(j, c)| if (i, j) == (power, UNCONNECTED) || (j, i) == (power, UNCONNECTED) { 'N' } else { c }).collect())
+}
 
 /// The matrix slot of a pin type.
 pub fn slot(t: PinType) -> usize {
@@ -113,91 +124,41 @@ pub fn slot(t: PinType) -> usize {
     }
 }
 
-/// Every kind of violation the check reports: its id, its name in plain words and the level it has
-/// unless one is set for it. `None`: the level comes from the connection matrix. A kind whose own
-/// level is No Report is not checked until a level is set for it.
-pub const KINDS: &[(&str, &str, Option<Level>)] = &[
-    ("unannotated", "Part not numbered", Some(Level::Error)),
-    ("duplicate_designator", "Two parts with the same designator", Some(Level::Error)),
-    ("missing_unit", "Unit of a multi-part component not placed", Some(Level::Warning)),
-    ("no_footprint", "Part with no footprint", Some(Level::Warning)),
-    ("unconnected_pin", "Pin not connected to anything", Some(Level::Error)),
-    ("single_pin_net", "Net with only one pin", Some(Level::Error)),
-    ("undriven_input", "Inputs with nothing driving them", Some(Level::Error)),
-    ("power_without_source", "Power pins with no source", Some(Level::Error)),
-    ("output_conflict", "Outputs driving each other", None),
-    ("pin_conflict", "Pin types that should not share a net", None),
-    ("wire_through_pin", "Wire running across both ends of a part", Some(Level::Warning)),
-    ("wire_over_pin", "Wire running over a pin without ending on it", Some(Level::Warning)),
-    ("net_short", "One net with two names", Some(Level::Error)),
-    ("netlist", "Other net naming problems", Some(Level::Warning)),
-    ("bus_width_mismatch", "Bus widths differ between sheet entry and port", Some(Level::Error)),
-    ("sheet_entry_no_port", "Sheet entry with no matching port", Some(Level::Warning)),
-    ("repeated_sheet", "Repeated sheet set up wrongly", Some(Level::Error)),
-    ("harness_entry_unmatched", "Harness entry with no partner", Some(Level::Warning)),
-    ("harness_type_mismatch", "Mixed harness types", Some(Level::Warning)),
-    ("harness_dangling", "Harness connector left unconnected", Some(Level::Warning)),
-    ("overlapping_text", "Text overlapping something", Some(Level::Warning)),
-    ("overlapping_objects", "Objects overlapping", Some(Level::Warning)),
-    ("outside_sheet", "Object outside the sheet border", Some(Level::Warning)),
-    ("under_title_block", "Object under the title block", Some(Level::Warning)),
-    ("duplicate_sub_parts", "One unit of a part placed twice", Some(Level::Error)),
-    ("unconnected_wire", "Wire end on nothing", Some(Level::Warning)),
-    ("floating_net_label", "Net label on nothing", Some(Level::Warning)),
-    ("floating_power_object", "Power port on nothing", Some(Level::Warning)),
-    ("floating_directive", "Directive on no net", Some(Level::Warning)),
-    ("net_parameter_no_name", "Net parameter with no name", Some(Level::Warning)),
-    ("net_parameter_no_value", "Net parameter with no value", Some(Level::Warning)),
-    ("parameter_value_conflict", "Net parameter with two values", Some(Level::Warning)),
-    ("diff_pair_missing_positive", "Differential pair with no positive net", Some(Level::Error)),
-    ("diff_pair_missing_negative", "Differential pair with no negative net", Some(Level::Error)),
-    ("diff_pair_polarity_inverted", "Differential pair wired the wrong way round", Some(Level::Warning)),
-    ("diff_pair_multiple", "Net in two differential pairs", Some(Level::Error)),
-    ("bus_range_syntax", "Bus range written wrongly", Some(Level::Warning)),
-    ("bus_illegal_range", "Bus range with a negative index", Some(Level::Warning)),
-    ("bus_ordering", "Bus ranges running opposite ways", Some(Level::Warning)),
-    ("bus_index_out_of_range", "Bus index outside the bus range", Some(Level::Warning)),
-    ("bus_wire_mismatch", "Wire ending on a bus", Some(Level::Warning)),
-    ("missing_child_sheet", "Sheet symbol with no sheet", Some(Level::Error)),
-    ("ambiguous_sheet_path", "Sheet symbol file fitting several sheets", Some(Level::Warning)),
-    ("sheet_name_clash", "Sheet symbols with one name", Some(Level::Warning)),
-    ("sheet_symbol_duplicate_entry", "Sheet entry repeated", Some(Level::Warning)),
-    ("port_not_linked", "Port with no sheet entry above", Some(Level::Warning)),
-    ("duplicate_ports", "Port repeated on a sheet", Some(Level::NoReport)),
-    ("multiple_top_level", "More than one top sheet", Some(Level::Warning)),
-    ("duplicate_project_files", "Two sheets stored as one file", Some(Level::Warning)),
-    ("component_duplicate_pins", "Symbol with a pin number twice", Some(Level::Warning)),
-    ("pin_visibility_mismatch", "Pin hidden on one unit only", Some(Level::Warning)),
-    ("harness_missing_type", "Harness connector with no type", Some(Level::Warning)),
-    ("harness_unknown_type", "Harness connector of an unknown type", Some(Level::Warning)),
-    ("harness_conflicting_definition", "Harness type defined twice", Some(Level::Warning)),
-    ("harness_on_wire", "Wire ending on a signal harness", Some(Level::Warning)),
-    ("bus_on_harness", "Bus ending on a signal harness", Some(Level::Warning)),
-    ("harness_on_bus", "Signal harness ending on a bus", Some(Level::Warning)),
-    ("harness_invalid_connection", "Wire on a harness connector's exit", Some(Level::Warning)),
-    ("harness_unconnected_entry", "Harness entry connected to nothing", Some(Level::Warning)),
-    ("port_no_match", "Port name used once", Some(Level::Warning)),
-    ("unconnected_object", "Port or sheet entry wired to nothing", None),
-    ("connection_problem", "Port type against what shares its net", Some(Level::NoReport)),
-    ("invalid_pin_mapping", "Pin with no pad on the footprint", Some(Level::Error)),
+pub use crate::erc_kinds::{Check, KINDS, kind};
+
+/// The matrix slot names, in slot order.
+pub const SLOT_NAMES: [&str; SLOTS] = [
+    "Input Pin", "IO Pin", "Output Pin", "Open Collector Pin", "Passive Pin", "HiZ Pin", "Open Emitter Pin", "Power Pin",
+    "Input Port", "Output Port", "Bidirectional Port", "Unspecified Port",
+    "Input Sheet Entry", "Output Sheet Entry", "Bidirectional Sheet Entry", "Unspecified Sheet Entry",
+    "Unconnected", "Power Output Pin",
 ];
 
-/// The matrix slot a name means: a pin type (`Input`, `IO`, `Open Collector`, `Power Output`...),
-/// a port or sheet entry type (`Input Port`, `Unspecified Sheet Entry`) or `Unconnected`.
-/// Spaces, case and `_ / -` do not matter.
+/// The matrix slot of "nothing connected".
+pub const UNCONNECTED: usize = 16;
+
+/// The matrix slot a name means: a pin type (`Input`, `IO`, `Open Collector`, `Power Output`...,
+/// with or without `Pin` after it), a port or sheet entry type (`Input Port`, `Unspecified Sheet
+/// Entry`) or `Unconnected`. Spaces, case and `_ / -` do not matter.
 pub fn slot_named(name: &str) -> Option<usize> {
-    const NAMES: [&str; SLOTS] = ["input", "io", "output", "opencollector", "passive", "hiz", "openemitter", "power", "inputport", "outputport", "bidirectionalport", "unspecifiedport", "inputsheetentry", "outputsheetentry", "bidirectionalsheetentry", "unspecifiedsheetentry", "unconnected", "poweroutput"];
-    let n = name.trim().to_ascii_lowercase().replace([' ', '_', '/', '-'], "");
-    let n = match n.as_str() {
+    let plain = |s: &str| s.trim().to_ascii_lowercase().replace([' ', '_', '/', '-'], "");
+    let n = plain(name);
+    let n = match n.strip_suffix("pin").unwrap_or(&n) {
         "bidirectional" => "io",
         "powerout" => "poweroutput",
         n => n,
     };
-    NAMES.iter().position(|x| *x == n)
+    SLOT_NAMES.iter().position(|x| plain(x).trim_end_matches("pin") == n)
 }
 
 pub const MATRIX_PARAM: &str = "ErcMatrix";
 pub const LEVEL_PREFIX: &str = "ErcLevel.";
+
+/// Whether a project parameter holds an ERC option.
+pub fn is_option(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == MATRIX_PARAM.to_ascii_lowercase() || name.starts_with(&LEVEL_PREFIX.to_ascii_lowercase())
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ErcOptions {
@@ -253,7 +214,7 @@ impl ErcOptions {
 
     /// Writes the options into a project's parameters, leaving out what is at its default.
     pub fn store(&self, params: &mut Vec<Param>) {
-        params.retain(|p| !p.name.eq_ignore_ascii_case(MATRIX_PARAM) && !p.name.to_ascii_lowercase().starts_with(&LEVEL_PREFIX.to_ascii_lowercase()));
+        params.retain(|p| !is_option(&p.name));
         let mut rows: Vec<String> = self.matrix.iter().map(|r| r.iter().map(|l| l.letter()).collect()).collect();
         if rows.iter().map(String::as_str).ne(DEFAULT_MATRIX) {
             // With Power Output untouched, keep Altium's 17 x 17 form.
@@ -267,6 +228,43 @@ impl ErcOptions {
         for (k, l) in &self.levels {
             params.push(Param { name: format!("{LEVEL_PREFIX}{k}"), value: l.name().into() });
         }
+    }
+
+    /// Takes the levels of a .PrjPcb: `level(n)` is its `TypeN=` value and `rows` its `L1=` to
+    /// `L17=`. What is at our default is not stored, and a value nobody knows is left out. For a kind
+    /// the matrix decides, Altium's own default is Error and means the same.
+    pub fn read_altium(&mut self, level: impl Fn(u16) -> Option<Level>, rows: &[String]) {
+        for k in KINDS.iter().filter(|k| k.altium > 0) {
+            match level(k.altium) {
+                Some(l) if l == k.level.unwrap_or(Level::Error) => self.levels.remove(k.id),
+                Some(l) => self.levels.insert(k.id.to_string(), l),
+                None => None,
+            };
+        }
+        if let Some(o) = ErcOptions::from_rows(rows) {
+            for (mine, row) in self.matrix.iter_mut().zip(&o.matrix[..ALTIUM_SLOTS]) {
+                mine[..ALTIUM_SLOTS].copy_from_slice(&row[..ALTIUM_SLOTS]);
+            }
+        }
+    }
+
+    /// Altium's 17 rows of the matrix, as `L1=` to `L17=` hold them.
+    pub fn altium_rows(&self) -> Vec<String> {
+        self.matrix[..ALTIUM_SLOTS].iter().map(|r| r[..ALTIUM_SLOTS].iter().map(|l| l.letter()).collect()).collect()
+    }
+
+    /// The level `kind` is reported at: the one set for it, else its own. `None`: the matrix says.
+    pub fn level_of(&self, kind: &str) -> Option<Level> {
+        self.levels.get(kind).copied().or_else(|| crate::erc_kinds::kind(kind)?.level)
+    }
+
+    /// The same with everything at No Report raised to Warning, so each check looks.
+    pub fn all_reported(&self) -> ErcOptions {
+        let mut o = self.clone();
+        let quiet = KINDS.iter().filter(|k| self.level_of(k.id) == Some(Level::NoReport)).map(|k| (k.id.to_string(), Level::Warning));
+        o.levels.extend(quiet);
+        o.matrix.iter_mut().flatten().filter(|l| **l == Level::NoReport).for_each(|l| *l = Level::Warning);
+        o
     }
 
     /// What two pin types on one net are reported as.
@@ -285,11 +283,6 @@ impl ErcOptions {
         self.matrix[a][b] = l;
         self.matrix[b][a] = l;
     }
-
-    /// The level a kind of violation is reported at: the one set for it, else `default`.
-    pub fn level(&self, kind: &str, default: Level) -> Level {
-        self.levels.get(kind).copied().unwrap_or(default)
-    }
 }
 
 #[cfg(test)]
@@ -297,7 +290,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_matrix_is_symmetric_and_altiums() {
+    fn the_default_matrix_is_symmetric_and_altiums_but_for_open_supply_pins() {
         let o = ErcOptions::default();
         for i in 0..SLOTS {
             for j in 0..SLOTS {
@@ -312,6 +305,12 @@ mod tests {
         assert_eq!(o.pins(PinType::Output, PinType::Io), Level::Warning);
         assert_eq!(o.pins(PinType::Input, PinType::Output), Level::NoReport);
         assert_eq!(o.pins(PinType::Passive, PinType::Output), Level::NoReport);
+        let open = |t| o.matrix[slot(t)][UNCONNECTED];
+        assert_eq!((open(PinType::Power), open(PinType::Input)), (Level::Warning, Level::Warning));
+        assert_eq!([PinType::PowerOutput, PinType::Passive, PinType::Output, PinType::Io].map(open), [Level::NoReport; 4]);
+        let altium = altium_default_rows();
+        assert_eq!((altium[7].as_str(), altium[16].as_str()), ("NWEENEENEEENNEENN", "WNNNNNNNWNNNWWWWN"));
+        assert_eq!((0..ALTIUM_SLOTS).filter(|i| altium[*i] != DEFAULT_MATRIX[*i][..ALTIUM_SLOTS]).collect::<Vec<_>>(), [7, 16]);
     }
 
     #[test]
@@ -326,8 +325,8 @@ mod tests {
         let back = ErcOptions::from_params(&params);
         assert_eq!(back, o);
         assert_eq!(back.pins(PinType::Power, PinType::Output), Level::NoReport);
-        assert_eq!(back.level("unconnected_pin", Level::Error), Level::Warning);
-        assert_eq!(back.level("single_pin_net", Level::Error), Level::Error);
+        assert_eq!(back.level_of("unconnected_pin"), Some(Level::Warning));
+        assert_eq!(back.level_of("single_pin_net"), Some(Level::NoReport));
         assert_eq!(params[0].value.split('|').count(), ALTIUM_SLOTS);
         o.set_pins(PinType::PowerOutput, PinType::Power, Level::Warning);
         o.store(&mut params);

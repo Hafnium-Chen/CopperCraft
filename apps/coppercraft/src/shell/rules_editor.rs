@@ -4,7 +4,7 @@
 //! edits a copy; Apply and OK send it to the board with `rules.replace` (one undo step), and
 //! Import / Export use `rules.import` / `rules.export`.
 
-mod kinds;
+pub(super) mod kinds;
 mod pane;
 mod scope;
 #[cfg(test)]
@@ -76,21 +76,10 @@ fn read_len(text: &str, mm: bool) -> Option<i64> {
 
 /// Set `key` and keep Altium's twin keys in step (the generic clearance, per-layer widths).
 fn set_value(r: &mut Rule, key: &str, value: String) {
-    r.set(key, value.clone());
-    let twin = match key {
-        "MINLIMIT" => "_MINWIDTH",
-        "PREFEREDWIDTH" => "_PREFWIDTH",
-        "MAXLIMIT" => "_MAXWIDTH",
-        _ => "",
-    };
     if r.kind() == RuleKind::Clearance && key == "GAP" {
-        r.set("GENERICCLEARANCE", value.clone());
-    }
-    if r.kind() == RuleKind::Width && !twin.is_empty() {
-        let keys: Vec<String> = r.props().iter().map(|(k, _)| k.clone()).filter(|k| k.ends_with(twin)).collect();
-        for k in keys {
-            r.set(&k, value.clone());
-        }
+        r.set_gap(&value);
+    } else {
+        r.set_everywhere(key, &value);
     }
 }
 
@@ -262,6 +251,27 @@ impl Shell {
         let folds = ["Electrical", "Routing"].map(String::from).into();
         self.rules_ed = RulesEditor { open: true, board, base: rules.clone(), draft: rules, folds, ..Default::default() };
         self.rules_ed.select(first);
+    }
+
+    /// Open the editor at a rule, or at a kind when the board has no such rule. One that is already
+    /// open on the board keeps what was changed in it.
+    pub(super) fn open_rules_editor_at(&mut self, board: usize, kind: Option<RuleKind>, rule: Option<&str>) {
+        if !self.rules_ed.open || self.rules_ed.board != board {
+            self.open_rules_editor(board);
+        }
+        let at = rule.and_then(|name| self.rules_ed.draft.iter().position(|r| r.name() == name)).map(Sel::Rule).or(kind.map(Sel::Kind));
+        if let Some(at) = at {
+            self.rules_ed.select(at);
+        }
+    }
+
+    /// The rule the open editor shows.
+    #[cfg(test)]
+    pub(super) fn rules_open_at(&self) -> Option<String> {
+        match self.rules_ed.sel {
+            Sel::Rule(i) if self.rules_ed.open => Some(self.rules_ed.draft[i].name().into()),
+            _ => None,
+        }
     }
 
     /// Send the dialog's copy to the board (one undo step). False if it was refused.

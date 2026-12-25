@@ -191,7 +191,7 @@ fn menu_events(ctx: &egui::Context) -> Vec<muda::MenuEvent> {
             ctx.request_repaint();
         }));
         Mutex::new(receiver)
-    }).lock().unwrap().try_iter().take(64).collect()
+    }).lock().unwrap_or_else(|e| e.into_inner()).try_iter().take(64).collect()
 }
 
 /// The system menu bar while it lives, and the document type it was built for.

@@ -220,6 +220,33 @@ fn deleting_a_sheet_removes_only_its_file() {
     assert_eq!(open(&header).unwrap(), p);
 }
 
+/// A project opens without the file of a 3D model, and a save neither forgets the model nor
+/// removes its file once it is back (#851).
+#[test]
+fn a_missing_model_file_leaves_the_project_open_and_the_model_listed() {
+    let dir = scratch("missing-model");
+    let p = sample();
+    let header = save(&p, &dir).unwrap();
+    let file = dir.join(format!("models/{}.step", p.models[0].sha256()));
+    std::fs::remove_file(&file).unwrap();
+    let open_bare = || open(&header).unwrap();
+    let mut bare = open_bare();
+    assert!(bare.models[0].missing() && !p.models[0].missing());
+    assert_eq!((&bare.models[0].name, bare.models[0].sha256()), (&p.models[0].name, p.models[0].sha256()));
+    bare.sheets[0].name = "Renamed".into();
+    save(&bare, &header).unwrap();
+    assert!(!file.exists(), "an empty file would hide that it is missing");
+    let bare = open_bare();
+    assert_eq!(bare.models[0].sha256(), p.models[0].sha256());
+    std::fs::write(&file, &p.models[0].step).unwrap();
+    save(&bare, &header).unwrap();
+    assert_eq!(open_bare().models, p.models);
+    // Any other document it names is still needed.
+    let sheet = tree(&dir).into_keys().find(|f| f.ends_with(".ccsch")).unwrap();
+    std::fs::remove_file(dir.join(&sheet)).unwrap();
+    assert!(open(&header).unwrap_err().to_string().contains(&sheet));
+}
+
 #[test]
 fn a_hand_edited_project_cannot_make_save_delete_other_files() {
     let dir = scratch("guard");
@@ -229,6 +256,29 @@ fn a_hand_edited_project_cannot_make_save_delete_other_files() {
     assert!(dir.join("keep.txt").exists());
     std::fs::write(dir.join("y.ccprj"), "{\"format\":\"ccprj 1\",\"name\":\"y\",\"next_id\":1}\n{\"sheet\":{\"id\":1,\"path\":\"/etc/hosts\"}}\n").unwrap();
     assert!(open(&dir.join("y.ccprj")).is_err());
+}
+
+/// A project may use a sheet of another folder, but that sheet is not its own to delete.
+#[test]
+fn a_save_deletes_nothing_outside_the_project_folder() {
+    let root = scratch("outside");
+    let dir = root.join("mine");
+    std::fs::create_dir_all(root.join("theirs")).unwrap();
+    let sheet = sch::Sheet { id: Id(1), name: "Main".into(), ..Default::default() };
+    std::fs::write(root.join("theirs/Main.ccsch"), write_sheet(&sheet).unwrap()).unwrap();
+    std::fs::write(root.join("theirs/box.step"), "mine\n").unwrap();
+    let header = save(&Project::new("x"), &dir.join("x.ccprj")).unwrap();
+    let lines = "{\"sheet\":{\"id\":1,\"path\":\"../theirs/Main.ccsch\"}}\n{\"model\":{\"id\":2,\"name\":\"box\",\"path\":\"models/../../theirs/box.step\"}}\n";
+    std::fs::write(&header, std::fs::read_to_string(&header).unwrap() + lines).unwrap();
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    let mut p = open(&header).unwrap();
+    assert_eq!((p.sheets.len(), p.models.len()), (1, 1));
+    p.sheets.clear();
+    p.models.clear();
+    assert!(removed_by_save(&p, &header).is_empty(), "nor does it say so");
+    save(&p, &header).unwrap();
+    assert!(open(&header).unwrap().sheets.is_empty());
+    assert!(root.join("theirs/Main.ccsch").is_file() && root.join("theirs/box.step").is_file(), "{:?}", tree(&root).keys());
 }
 
 /// Two branches that each draw on a sheet of their own hand out the same item ids.
@@ -362,6 +412,14 @@ fn seen_names_only_the_files_that_changed() {
     assert!(seen.changed().is_empty(), "saving the same project changes nothing");
     let sheet = header.with_file_name("Main.ccsch");
     std::fs::write(&sheet, "changed").unwrap();
+    assert_eq!(seen.changed(), std::slice::from_ref(&sheet));
+    // A file longer than one read, and one letter near its end.
+    let mut long = vec![b'a'; 700_000];
+    std::fs::write(&sheet, &long).unwrap();
+    let seen = Seen::now(&header);
+    assert!(seen.changed().is_empty());
+    long[699_000] = b'b';
+    std::fs::write(&sheet, &long).unwrap();
     assert_eq!(seen.changed(), std::slice::from_ref(&sheet));
     std::fs::remove_file(&sheet).unwrap();
     assert!(seen.changed().is_empty(), "a file that is gone has nothing to lose");
@@ -611,6 +669,40 @@ fn component_classes_follow_renamed_and_deleted_parts() {
     assert_eq!(after.component_classes_of("r1"), ["B"]);
 }
 
+/// Pad and polygon classes are a line each, and only when a board has some.
+#[test]
+fn pad_and_polygon_classes_are_one_stable_line_each() {
+    let mut board = pcb::Board::default();
+    let text = board_text(&board).unwrap();
+    assert!(!text.contains("pad_class") && !text.contains("polygon_class"));
+    board.pad_classes = vec![pcb::PadClass { name: "Hot".into(), pads: vec!["U1-3".into()] }];
+    board.polygon_classes = vec![pcb::PolygonClass { name: "ToEdge".into(), polygons: vec!["edge_1".into()] }];
+    let text = board_text(&board).unwrap();
+    for line in [r#"{"pad_class":{"name":"Hot","pads":["U1-3"]}}"#, r#"{"polygon_class":{"name":"ToEdge","polygons":["edge_1"]}}"#] {
+        assert!(text.lines().any(|l| l == line), "{text}");
+    }
+    let back = parse_board(&text, "board.ccpcb").unwrap();
+    assert_eq!((&back.pad_classes, &back.polygon_classes), (&board.pad_classes, &board.polygon_classes));
+    assert_eq!(board_text(&back).unwrap(), text);
+}
+
+/// The pads of a class follow their parts, also when one designator starts another (`U1`, `U1-3`).
+#[test]
+fn pad_classes_follow_renamed_and_deleted_parts() {
+    let before = pcb::Board {
+        components: vec![part(1, "U1"), part(2, "U2"), part(3, "U10"), part(4, "J1")],
+        pad_classes: vec![pcb::PadClass { name: "Hot".into(), pads: ["U1-3", "u2-A-1", "U10-3", "J1-1"].map(String::from).into() }],
+        ..Default::default()
+    };
+    assert_eq!((before.pad_classes_of("u1", "3"), before.pad_classes_of("U2", "a-1")), (vec!["Hot".to_string()], vec!["Hot".to_string()]));
+    assert!(before.pad_classes_of("U1", "4").is_empty() && before.pad_classes_of("U", "1-3").is_empty());
+    // U1 and U2 swap, and J1 is deleted.
+    let mut after = before.clone();
+    after.components = vec![part(1, "U2"), part(2, "U1"), part(3, "U10")];
+    after.follow_components(&before);
+    assert_eq!(after.pad_classes[0].pads, ["U2-3", "U1-A-1", "U10-3"]);
+}
+
 /// A class in the order Altium wrote it stays as it is when a part outside it is renamed, and
 /// keeps its order when one of its own is.
 #[test]
@@ -724,8 +816,10 @@ fn a_lone_document_that_would_lose_project_data_is_refused() {
         assert!(e.contains(what) && e.contains(".ccprj"), "{what}: {e}");
         assert_eq!(std::fs::read(&file).unwrap(), before, "{what}");
     }
-    // The project library the save itself writes beside the file is not a loss.
+    // The project library the save itself writes beside the file is not a loss, and the link to the
+    // Altium files is one that project.save tells of.
     let mut own = sheet.clone();
+    own.altium = Some(Default::default());
     own.libraries.push(crate::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: "s.cclib".into() });
     save(&own, &file).unwrap();
 }
@@ -748,4 +842,17 @@ fn replacing_another_project_takes_none_of_its_file_names() {
     names.sort();
     assert_eq!(names, ["Mine.ccsch", "demo.ccprj"]);
     assert_eq!(open(&file).unwrap().sheets[0].name, "Mine");
+}
+
+/// An item is read through its `type` tag, which cannot read a map whose keys are numbers.
+#[test]
+fn a_part_whose_display_modes_disagree_opens_again() {
+    let modes = sch::DisplayModes { shown: 0, others: [(1, vec!["1".to_string(), "2".into()]), (2, vec![])].into() };
+    let part = sch::Component {
+        designator: "U1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { modes: Some(modes), ..Default::default() }, lib_ref: "CLK".into(), description: String::new(), params: vec![], footprints: vec![],
+        unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
+    let mut sheet = sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() };
+    sheet.items.push(sch::Item { id: Id(10), origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
+    assert_eq!(parse_sheet(&sheet_text(&sheet).unwrap(), "").unwrap(), sheet);
 }

@@ -198,13 +198,14 @@ impl Flat<'_> {
             }
             Kind::Pad(p) => self.pad(item.id, p, net, xf, comp, idx),
             Kind::Text(t) if t.layer.is_copper() => {
+                let t = &xf.words(t);
                 // The box of what is plotted: an outline font can be much wider than the stroke font.
                 let (lo, hi, s) = match &t.font {
                     TextFont::Stroke | TextFont::StrokeAltium => {
                         let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing());
                         let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
                         // Strokes reach half their width past the glyph box.
-                        (pt(x0, 0), pt(x1, t.height), t.stroke as f64 / 2.0)
+                        (pt(x0, -coppercraft_model::stroke_font::depth(&t.text, t.height)), pt(x1, t.height), t.stroke as f64 / 2.0)
                     }
                     TextFont::TrueType { family, bold, italic } => {
                         let drawn = coppercraft_shapes::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
@@ -242,10 +243,11 @@ impl Flat<'_> {
         let at = xf.p(pad.at);
         let angle = xf.angle(pad.angle);
         let net = pad.net.or(item_net);
-        // Without a pad on a layer, only the plated barrel (pushed below) is there.
-        let bare = if pad.hole.as_ref().is_some_and(|h| h.plated) { self.removed.pad(id, comp, &pad.name) } else { &[] };
+        // Without a pad on a layer, only its hole (pushed below) is there. A plane's fill passes over
+        // the pads listed on it, but they stay part of its stamp: saved planes are still up to date.
+        let removed = self.removed.pad(id, comp, &pad.name);
         for on in self.copper.pad(pad, xf).filter(|on| on.here) {
-            if bare.contains(&self.copper.0[on.at]) {
+            if !matches!(self.copper.0[on.at], Layer::Plane(_)) && !self.copper.has_pad(pad, &on, removed) {
                 continue;
             }
             if let Some(geo) = pad_geo(at, angle, on.shape, on.size) {

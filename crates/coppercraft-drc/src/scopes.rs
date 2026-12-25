@@ -1,30 +1,52 @@
 //! Rule scopes DRC cannot evaluate.
 
 use super::*;
-use coppercraft_model::rules::Expr;
+use coppercraft_model::rules::{Expr, Func};
 
 impl Ctx<'_> {
     /// One warning for each enabled rule whose scope uses something that cannot be evaluated: an
     /// Altium function or property CopperCraft does not have, or a scope that does not parse.
     /// That part counts as false, so the rule may match nothing, and `not` of it everything.
     pub(crate) fn unsupported_scopes(&mut self) {
-        let classed_pairs = !self.board.pair_classes.is_empty();
+        let classed = coppercraft_shapes::Classed::of(self.board);
         for rule in self.rules.iter().filter(|r| used(r)) {
+            // Mask and paste expansions ask pads that do not know their differential pair.
+            let pairs = !matches!(rule.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion);
             let (a, b) = rule.queries();
             let mut odd = vec![];
             for q in [a, b] {
-                q.expr.each(&mut |e| odd.extend(unsupported(e, classed_pairs)));
+                q.expr.each(&mut |e| odd.extend(unsupported(e, classed, pairs)));
             }
             odd.sort();
             odd.dedup();
             if odd.is_empty() {
                 continue;
             }
-            let again = if self.board.imported > 0 && odd.iter().any(|o| o == "InDifferentialPairClass") { " (if the Altium board has differential pair classes, import it again to bring them in)" } else { "" };
+            let again = if self.board.imported > 0 && odd.iter().any(|o| ["InDifferentialPairClass", "InPadClass", "InPolygonClass"].contains(&o.as_str())) { " (if the Altium board has classes of that kind, import it again to bring them in)" } else { "" };
             let message = format!(
                 "{}: the scope uses {}, which CopperCraft cannot evaluate, so that part counts as false and the rule may match nothing, or with `not` everything; rewrite the scope with nets, net classes, parts, layers or object kinds (rules.set {{\"name\": \"{}\", \"scope1\": \"InNet('GND') or InComponent('U1')\"}}){again}",
                 label(rule, ""), odd.join(", "), rule.name()
             );
+            self.out.push(Violation { kind: Kind::UncheckedScope, message, at: pt(0, 0), items: vec![] });
+        }
+    }
+
+    /// One warning on a board imported before Altium's layer numbers were kept, when a rule has
+    /// values by layer: which inner layer they are for is not known, so they are not used there.
+    pub(crate) fn unknown_layers(&mut self) {
+        let by_layer = |r: &&Rule| match r.values() {
+            RuleValues::Width(w) => w.layers.iter().any(|l| routing::layer_key(&l.0).starts_with("MID")),
+            RuleValues::DiffPairsRouting(d) => d.layers.iter().any(|l| routing::layer_key(&l.0).starts_with("MID")),
+            RuleValues::RoutingLayers(l) => l.layers.iter().any(|(l, on)| !on && routing::layer_key(l).starts_with("MID")),
+            _ => false,
+        };
+        let numbered = self.board.stack.layers.iter().any(|l| l.altium.is_some());
+        if self.board.imported == 0 || numbered || self.copper.count() < 3 {
+            return;
+        }
+        let rules: Vec<&str> = self.rules.iter().filter(|r| used(r)).filter(by_layer).map(Rule::name).collect();
+        if !rules.is_empty() {
+            let message = format!("{}: these rules give values for single inner layers, but this board was imported by an older CopperCraft, which did not keep which layer is which, so they are not checked on the inner layers; import the Altium board again to check them", rules.join(", "));
             self.out.push(Violation { kind: Kind::UncheckedScope, message, at: pt(0, 0), items: vec![] });
         }
     }
@@ -35,9 +57,15 @@ pub(crate) fn used(r: &Rule) -> bool {
     r.enabled() && (checks(&r.kind()) || matches!(r.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion))
 }
 
-/// What `e` itself asks that DRC cannot answer.
-fn unsupported(e: &Expr, classed_pairs: bool) -> Option<String> {
-    if Info::answers(e, classed_pairs) {
+/// What `e` itself asks that DRC cannot answer. `pairs`: the rule is checked on objects that know
+/// their differential pair.
+fn unsupported(e: &Expr, classed: coppercraft_shapes::Classed, pairs: bool) -> Option<String> {
+    let of_pair = match e {
+        Expr::Call(f, _) => matches!(f, Func::InDifferentialPair | Func::InAnyDifferentialPair | Func::InDifferentialPairClass),
+        Expr::Cmp(property, ..) => property.eq_ignore_ascii_case("DifferentialPair"),
+        _ => false,
+    };
+    if Info::answers(e, classed) && (pairs || !of_pair) {
         return None;
     }
     match e {
@@ -70,6 +98,7 @@ mod tests {
             ("InNet('A') and IsBGA", "All", "IsBGA"),
             ("not IsBGA", "IsLCC or IsBGA", "IsBGA, IsLCC"),
             ("InPadClass('Thermal')", "All", "InPadClass"),
+            ("not InPolygonClass('ToEdge')", "All", "InPolygonClass"),
             ("All", "InRoom('Radio')", "InRoom"),
             ("InDifferentialPairClass('USB')", "All", "InDifferentialPairClass"),
             ("Colour = 'red'", "All", "Colour"),
@@ -83,7 +112,7 @@ mod tests {
             assert!(w[0].contains("rules.set {\"name\": \"Odd\", \"scope1\": "), "{}", w[0]);
         }
         // Scopes it can evaluate, and a disabled rule, say nothing.
-        for scope in ["All", "", "InNet('A') or InNetClass('P')", "HoleDiameter > 10mil", "Net Like 'A*' and OnLayer('Top Layer')", "IsVia and not InComponent('U1')", "InAnyDifferentialPair and OnMid", "inPoly or IsThruPin or iswire", "IsKeepOut", "InPadClass('All Pads')"] {
+        for scope in ["All", "", "InNet('A') or InNetClass('P')", "HoleDiameter > 10mil", "Net Like 'A*' and OnLayer('Top Layer')", "IsVia and not InComponent('U1')", "InAnyDifferentialPair and OnMid", "inPoly or IsThruPin or iswire", "IsKeepOut", "InPadClass('All Pads')", "InPolygonClass('All Polygons') or IsThruVia"] {
             assert!(warnings(vec![rule("Fine", scope, "All")]).is_empty(), "{scope}");
         }
         let mut off = rule("Off", "IsBGA", "All");
@@ -96,9 +125,17 @@ mod tests {
         let classed = Board { rules: vec![rule("USB", "InDifferentialPairClass('USB')", "All")], pair_classes: vec![coppercraft_model::pcb::PairClass { name: "USB".into(), pairs: vec![] }], ..Default::default() };
         assert!(!check(&classed).iter().any(|v| v.kind == Kind::UncheckedScope));
         assert!(warnings(vec![rule("Fine", "InDifferentialPairClass('All Differential Pairs')", "All")]).is_empty());
+        // So are pad and polygon classes.
+        let classed = Board {
+            rules: vec![rule("Pads", "InPadClass('Hot') or PadClass = 'Hot'", "All"), rule("Edge", "not InPolygonClass('ToEdge')", "All")],
+            pad_classes: vec![coppercraft_model::pcb::PadClass { name: "Hot".into(), pads: vec![] }],
+            polygon_classes: vec![coppercraft_model::pcb::PolygonClass { name: "ToEdge".into(), polygons: vec![] }],
+            ..Default::default()
+        };
+        assert!(!check(&classed).iter().any(|v| v.kind == Kind::UncheckedScope));
         // Mask and paste expansion rules are applied when Gerbers are made: theirs count too.
         let mut mask = Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1);
-        mask.set_scope1("IsBGA");
+        mask.set_scope1("IsBGA or InDifferentialPair('USB')");
         assert_eq!(warnings(vec![mask.clone()]).len(), 1);
         // So does a component class the board does not have.
         mask.set_scope1("InComponentClass('Fine')");

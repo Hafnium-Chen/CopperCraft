@@ -51,14 +51,16 @@ cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill f
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.nc_drill", v)?;
+        super::needs::ready(s)?;
         let p = document_project(s);
         one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(coppercraft_outjob::GerberSettings { absolute: a.absolute, ..Default::default() }))
     });
 
-cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false, effect: Files,
+cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y (the middle of its pad centres, as Altium writes them) from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;
+        super::needs::ready(s)?;
         let mut set = coppercraft_outjob::PnpSettings { absolute: a.absolute, ..Default::default() };
         set.units = match a.units.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None | Some("mm") => coppercraft_outjob::Units::Mm,
@@ -95,6 +97,7 @@ cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("reports.test_point_report", v)?;
+        super::needs::ready(s)?;
         let p = document_project(s);
         let flat = coppercraft_model::panel::flatten_project(&p, a.board).map_err(Error::Refused)?;
         let b = flat.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("the project has no board {}", a.board)))?;

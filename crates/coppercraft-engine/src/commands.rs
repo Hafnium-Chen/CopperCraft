@@ -53,10 +53,11 @@ impl P {
 }
 
 mod altium;
+pub mod altium_reload;
 mod dimension_more;
 mod fab_table;
 mod impedance;
-mod areas;
+pub(crate) mod areas;
 pub(crate) mod align;
 mod trackedit;
 mod selmore;
@@ -65,6 +66,8 @@ mod planning;
 mod routeclean;
 pub mod libupdate;
 pub mod choosefp;
+pub mod contribute;
+pub mod needs;
 mod stdlib;
 mod fanout_more;
 mod nettools;
@@ -79,18 +82,22 @@ mod paste_special;
 mod backanno;
 pub mod eco;
 mod back_annotate;
-mod board;
+pub(crate) mod board;
 mod channels;
+mod bom_checks;
 mod check;
 pub use check::NO_ERC_RULES;
+pub use blanket::{Plan as BlanketPlan, plan_at as blanket_at};
 pub use netparams::{NetInfo, NetValue, net_info};
 pub(crate) mod classes;
 mod editmenu;
 mod sheetfiles;
 mod comp_params;
 mod design;
+pub use bom_checks::{export_problems, unconfirmed_footprints};
 pub use design::{next_unit, schematic_part_params};
 pub mod drc_report;
+mod drc_waive;
 mod templates;
 mod outjob_edit;
 mod designators;
@@ -127,6 +134,7 @@ pub mod supplier;
 pub mod library;
 mod net;
 mod objects;
+mod variant_update;
 pub(crate) mod variants;
 mod paste;
 mod turn;
@@ -135,6 +143,7 @@ pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
 pub mod footprint;
 pub mod part_fp;
+pub mod fp_saving;
 pub mod part_clip;
 pub mod part_items;
 mod part_lib;
@@ -147,18 +156,22 @@ pub mod pour_manage;
 mod recover;
 mod history;
 mod save_as;
-mod add_existing;
+pub(crate) mod add_existing;
 pub mod pcb_route;
 mod ipc2581;
 mod step;
 mod fab_outputs;
+mod panel_fiducials;
 mod panelize;
-pub use panelize::panel_name;
+mod strip_text;
+pub use panel_fiducials::Fiducials;
+pub use panelize::{fiducial_lengths, panel_lengths, panel_name};
 mod pdf;
 mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+mod top_sheet;
 mod break_wire;
 pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
 pub mod sheet_sync;
@@ -166,9 +179,11 @@ mod select;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
 pub mod stackup;
+pub mod stackup_apply;
 mod stitch;
 mod stack_layer;
 mod board_edit;
+pub mod polygon_vertex;
 pub mod pad_array;
 pub mod vcs;
 
@@ -184,6 +199,7 @@ pub fn all() -> Vec<&'static Command> {
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(altium::all());
+    v.extend(altium_reload::all());
     v.extend(fab_outputs::all());
     v.extend(areas::all());
     v.extend(align::all());
@@ -194,6 +210,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(routeclean::all());
     v.extend(libupdate::all());
     v.extend(choosefp::all());
+    v.extend(needs::all());
     v.extend(stdlib::all());
     v.extend(fanout_more::all());
     v.extend(nettools::all());
@@ -236,6 +253,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(kicad::all());
     v.extend(library::all());
     v.extend(libs::all());
+    v.extend(contribute::all());
     v.extend(supplier::all());
     v.extend(bom::all());
     v.extend(labels::all());
@@ -247,6 +265,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(paste::all());
     v.extend(netreports::all());
     v.extend(variants::all());
+    v.extend(variant_update::all());
     v.extend(part::all());
     v.extend(footprint::all());
     v.extend(part_fp::all());
@@ -261,6 +280,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(stitch::all());
     v.extend(pdf::all());
     v.extend(drc_report::all());
+    v.extend(drc_waive::all());
     v.extend(ipc2581::all());
     v.extend(step::all());
     v.extend(panelize::all());
@@ -273,6 +293,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(save_as::all());
     v.extend(add_existing::all());
     v.extend(sheets::all());
+    v.extend(top_sheet::all());
     v.extend(guides::all());
     v.extend(break_wire::all());
     v.extend(sheet_sync::all());
@@ -283,8 +304,10 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(frames::all());
     v.extend(harness::all());
     v.extend(stackup::all());
+    v.extend(stackup_apply::all());
     v.extend(stack_layer::all());
     v.extend(board_edit::all());
+    v.extend(polygon_vertex::all());
     v.extend(pad_array::all());
     v
 }
@@ -309,7 +332,7 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the project's files is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved after that work, by another window or git, and may have newer work. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -317,12 +340,20 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let a: A = params("project.open", v)?;
         let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         let unmatched = coppercraft_connect::variants::load(&mut p);
-        let recovery = crate::autosave::pending(s, Some(&a.path));
+        let recovery = crate::autosave::on_open(s, &a.path);
         let closed = close_parts(s);
-        s.replace(p, Some(a.path));
+        crate::autosave::let_go(s);
+        s.replace(p, Some(a.path.clone()));
+        if let (Some(link), Some(store)) = (&s.project.altium, &s.altium_originals) {
+            link.used(store);
+        }
+        if let Some(found) = &recovery {
+            crate::autosave::wait_for(s, &a.path, found);
+        }
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
             .chain(s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| coppercraft_model::change_order::load(&f).err().map(|e| format!("cannot read the change orders: {e}. The design is open without them: mend {} or move it elsewhere", coppercraft_model::change_order::path_of(&f).display()))))
             .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
+            .chain(s.project.models.iter().filter(|m| m.missing()).map(|m| format!("the file of 3D model {} is missing (models/{}.step in the project's folder): its parts are drawn with a plain body. Put the file back and open the project again, or give the parts another model", m.name, m.sha256())))
             .collect();
         let mut out = json!({"recovery": recovery, "warnings": warnings});
         if !closed.is_empty() {
@@ -331,7 +362,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`.", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -356,8 +387,10 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         }
         let path = save_as::save_to(s, &path)?;
         s.path = Some(path.clone());
-        save_project_lib(s, &path)?;
+        let lib = save_project_lib(s, &path);
+        // The design files are written, whatever became of the library.
         s.see_disk();
+        lib?;
         let repo = if first {
             vcs::ensure_repo(&path)?
         } else {
@@ -365,9 +398,14 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             None
         };
         s.dirty = false;
-        crate::autosave::saved(s, old.as_deref());
+        let waiting = crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
-        Ok(json!({"path": path, "new_repository": repo}))
+        let mut out = json!({"path": path, "new_repository": repo, "warnings": save_as::not_saved(s, &path)});
+        if let Some(waiting) = waiting {
+            out["recovery"] = json!(waiting);
+            out["next"] = json!(crate::autosave::get_back(s));
+        }
+        Ok(out)
     });
 
 /// After a save: write `<project>.cclib` with the parts the design uses, and list it in the
@@ -905,8 +943,8 @@ cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board,
         struct A { name: String }
         let a: A = params("pcb.board.add", v)?;
         let id = s.project.new_id();
-        let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None };
-        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5), ply: None };
+        let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None };
+        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5), ply: None, altium: None };
         s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() }.into());
         Ok(json!({"board": s.project.boards.len() - 1}))
     });
@@ -960,7 +998,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
                 }
             },
         };
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) }.into());
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
         let pours = pour::touch(b, coppercraft_pour::stale(b), refill)?;
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });

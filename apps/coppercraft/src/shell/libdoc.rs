@@ -1,18 +1,19 @@
 //! Library editing around the part editor's document tabs (panels/partedit.rs), shared by its
 //! symbol and footprint sides: opening a part at the right tab, and what happens after a save.
-//! A part is the unit of a library (its symbol and footprint live in the project's .cclib), so a
-//! library "document" here is always a part open in `Session::editing`.
+//! A library "document" here is a part open in `Session::editing`, or a footprint open there on
+//! its own (footprint_tools.rs).
 //!
 //! The footprint side, as Altium's PCB library editor: File > New > Library > PCB Library, Edit
 //! Footprint on a board component or a footprint double-clicked in Components, the PCB chords in
 //! a footprint tab (P,P pad, P,L line, P,A arc, E,F,C / E,F,1 / E,F,L Set Reference), Tab while
-//! placing, the shared-footprint warning and Update From Library for placed copies after a save.
+//! placing, and Update From Library for placed copies after a save.
 
 use super::dialog::{Part, Popup, Size, button, main_button};
+use super::footprint_tools::save::Then;
 use super::{DocKind, Fit, Shell, panels::PART_DOC, prop_rows as rows, tools::Tool};
-use coppercraft_engine::commands::{libupdate::{part_to_edit, saved_users}, part_fp};
+use coppercraft_engine::commands::{footprint, libupdate::{part_to_edit, saved_users}, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
-use egui::{Color32, RichText, Ui, vec2};
+use egui::{RichText, Ui, vec2};
 use solidcraft_theme::Tokens;
 use serde_json::json;
 use std::sync::Mutex;
@@ -20,8 +21,8 @@ use std::sync::Mutex;
 /// What a save offers to bring up to date.
 #[derive(Clone)]
 struct Prompt {
-    /// The saved library part, and its footprint's name.
-    part: String,
+    /// The saved library part (None: a footprint saved on its own), and the footprint's name.
+    part: Option<String>,
     footprint: String,
     /// The board parts to update (board, designator).
     placed: Vec<(usize, String)>,
@@ -30,6 +31,11 @@ struct Prompt {
 }
 
 impl Prompt {
+    /// What was saved, as in "the saved footprint of X".
+    fn saved(&self) -> String {
+        self.part.as_ref().map_or_else(|| format!("footprint {}", self.footprint), |p| format!("footprint of {p}"))
+    }
+
     /// Whether that is all of them.
     fn scope(&self) -> String {
         match self.others.is_empty() {
@@ -104,8 +110,16 @@ impl Shell {
         }
     }
 
-    /// Open library part `id` in the editor at its footprint (a built-in opens as an editable copy).
+    /// Open the footprint library part `id` links to, or the part at its own footprint tab (a
+    /// built-in opens as an editable copy).
     pub(super) fn lib_edit_footprint(&mut self, id: &str) {
+        if self.fp_open_linked(id) {
+            return;
+        }
+        // An open part may be in no library yet.
+        if self.session.editing.iter().any(|p| p.id == id) {
+            return self.lib_open_part(id, DocKind::Pcb);
+        }
         if let Some(v) = self.engine("part.open", json!({"part": id}))
             && let Some(open) = v["part"].as_str()
         {
@@ -142,23 +156,38 @@ impl Shell {
     fn lib_save(&mut self, id: &str) {
         // A new part in an unsaved project has nowhere to go: ask where the project goes, then save.
         if self.session.path.is_none() && !self.session.part_files.contains_key(id) {
-            self.messages.push(format!("{id} is kept in the project's library, so first choose where to save the project"));
+            let name = footprint::bare(id);
+            self.messages.push(format!("{name} is kept in the project's library, so first choose where to save the project"));
             if !self.save_design(false) {
-                self.messages.push(format!("{id} is not saved: the project needs a place first (Save again to choose one)"));
+                self.messages.push(format!("{name} is not saved: the project needs a place first (Save again to choose one)"));
                 return;
             }
         }
-        let Some(v) = self.engine("part.save", json!({"part": id})) else { return };
+        if !self.fp_ask_first([&id.to_string()], Then::Save) {
+            self.lib_save_now(id);
+        }
+    }
+
+    /// Save it with no question. False when it is refused.
+    pub(super) fn lib_save_now(&mut self, id: &str) -> bool {
+        self.engine("part.save", json!({"part": id})).inspect(|v| self.lib_saved(id, v)).is_some()
+    }
+
+    /// After part `id` was saved: say which others took its footprint too, and offer it to the
+    /// placed ones. `v` is the answer of part.save.
+    pub(super) fn lib_saved(&mut self, id: &str, v: &serde_json::Value) {
         let fp = v["footprint"].as_str().unwrap_or_default().to_string();
-        if let Some(shared) = v["shared_updated"].as_array().filter(|a| !a.is_empty()) {
-            let ids: Vec<&str> = shared.iter().filter_map(|x| x.as_str()).collect();
+        let ids: Vec<&str> = ["shared_updated", "parts_updated"].iter().filter_map(|k| v[k].as_array()).flatten().filter_map(|x| x.as_str()).collect();
+        if !ids.is_empty() {
             self.messages.push(format!("Footprint {fp} is shared, so {} took the saved copy too; they are unverified until checked against their datasheets", ids.join(", ")));
         }
-        let placed = saved_users(&self.session, id);
+        let part = (!footprint::is_footprint(id)).then(|| id.to_string());
+        // Each component then takes it from its own part, so parts from another library keep theirs.
+        let placed = if part.is_some() { saved_users(&self.session, id) } else { part_fp::placed(&self.session, &fp) };
         let others = part_fp::placed(&self.session, &fp).into_iter().filter(|p| !placed.contains(p)).map(|p| p.1).collect();
-        let prompt = (!placed.is_empty()).then(|| Prompt { part: id.into(), footprint: fp, placed, others });
+        let prompt = (!placed.is_empty()).then_some(Prompt { part, footprint: fp, placed, others });
         if let Some(p) = &prompt {
-            self.messages.push(format!("Update From Library gives {} the saved footprint of {id} ({})", p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "), p.scope()));
+            self.messages.push(format!("Update From Library gives {} the saved {} ({})", p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "), p.saved(), p.scope()));
         }
         state(|s| s.prompt = prompt);
     }
@@ -167,22 +196,15 @@ impl Shell {
     /// the saved part's footprint.
     fn lib_update_placed(&mut self) {
         let Some(p) = state(|s| s.prompt.take()) else { return };
-        self.open_eco_library(super::update_symbols::Job::Footprints { part: Some(p.part), placed: p.placed });
+        self.open_eco_library(super::update_symbols::Job::Footprints { part: p.part, placed: p.placed });
     }
 
     /// The library editor's commands, run before the part editor's own (pe_command). True when handled.
     pub(super) fn lib_command(&mut self, command: &str) -> bool {
         match command {
-            // File > New > Library > PCB Library: a new part in the project's .cclib, shown at its
-            // footprint, named PCBComponent_1 (then _2...) as Altium names a new library footprint.
+            // File > New > Library > PCB Library: a new footprint in the project's .cclib.
             "app.new.library.pcb_library" | "project.add_new_to_project.pcb_library" => {
-                let taken = |id: &str| self.session.library.get(id).is_some() || self.session.editing.iter().any(|p| p.id.eq_ignore_ascii_case(id));
-                let id = (1..).map(|n| format!("PCBComponent_{n}")).find(|id| !taken(id)).expect("a free name");
-                if self.engine("part.new", json!({"id": id, "prefix": "U"})).is_some() {
-                    self.lib_show(&id, DocKind::Pcb);
-                    self.pe_command("part.tool.pad");
-                    self.messages.push(format!("New footprint {id}: place pads (P,P), overlay lines (P,L) and arcs (P,A), set the reference (E,F,C), then Save to the project library; its symbol is the other tab"));
-                }
+                self.fp_new(None);
                 return true;
             }
             "app.library.add_existing" => {
@@ -331,20 +353,13 @@ impl Shell {
         v
     }
 
-    /// Over a part canvas: in a footprint tab, the shared-footprint warning and Set Reference's
-    /// hint; in either, the Update From Library offer after a save.
-    pub(super) fn lib_overlay(&mut self, ui: &mut Ui, canvas: egui::Rect, part: &coppercraft_parts::Part, symbol: bool) {
-        let shared = if symbol { vec![] } else { self.lib_shared(part) };
+    /// Over a part canvas: in a footprint tab, Set Reference's hint; in either, the Update From Library offer after a save.
+    pub(super) fn lib_overlay(&mut self, ui: &mut Ui, canvas: egui::Rect, symbol: bool) {
         let pick = !symbol && state(|s| s.origin_pick);
-        if !shared.is_empty() || pick {
+        if pick {
             egui::Area::new(egui::Id::unique("lib_fp_note")).fixed_pos(canvas.left_bottom() + vec2(12.0, -40.0)).order(egui::Order::Foreground).fade_in(false).show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(6.0).show(ui, |ui| {
-                    if pick {
-                        ui.label("Set Reference: click the point that becomes the origin (Esc cancels)");
-                    }
-                    if !shared.is_empty() {
-                        ui.label(RichText::new(format!("Footprint {} is shared with {}: saving changes all of them (rename it in Properties to change this part only)", part.footprint.name, shared.join(", "))).color(Color32::from_rgb(0xE8, 0xA0, 0x30)));
-                    }
+                    ui.label("Set Reference: click the point that becomes the origin (Esc cancels)");
                 });
             });
         }
@@ -352,7 +367,7 @@ impl Shell {
         let mut choice = None;
         let shown = Popup { id: "update_from_library", title: "Update From Library", subtitle: "", size: Size::Small }.show(ui.ctx(), |ui, part| match part {
             Part::Body => {
-                ui.label(format!("Give {} component{} the saved footprint of {}?", p.placed.len(), if p.placed.len() == 1 { "" } else { "s" }, p.part));
+                ui.label(format!("Give {} component{} the saved {}?", p.placed.len(), if p.placed.len() == 1 { "" } else { "s" }, p.saved()));
                 ui.strong(p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
                 ui.label(match p.others.is_empty() {
                     true => format!("This is {}. Their pads keep their nets.", p.scope()),
@@ -383,7 +398,7 @@ impl Shell {
     pub(super) fn lib_fp_info(&mut self, ui: &mut Ui, part: &coppercraft_parts::Part) {
         let shared = self.lib_shared(part);
         let placed = part_fp::placed(&self.session, &part.footprint.name);
-        rows::row(ui, "Shared with", "Parts in the same library naming this footprint: saving changes them too. Rename the footprint to change this part only.", |ui| {
+        rows::row(ui, "Shared with", "Parts in the same library naming this footprint: saving changes them too. The button above the drawing makes a copy for this part only.", |ui| {
             let colour = if shared.is_empty() { Tokens::get().text } else { Tokens::get().warning };
             ui.add(egui::Label::new(RichText::new(if shared.is_empty() { "No other part".into() } else { shared.join(", ") }).color(colour)).wrap());
         });
@@ -449,11 +464,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pcb_library_opens_a_new_part_at_its_footprint_and_the_chords_draw() {
+    fn a_pcb_library_starts_a_footprint_on_its_own_and_the_chords_draw() {
         let mut s = shell();
         s.dispatch("app.new.library.pcb_library");
         assert!(fp_tab(&s), "File > New > Library > PCB Library shows the footprint tab");
-        assert_eq!(s.pe_active().unwrap().0.id, "PCBComponent_1");
+        assert_eq!(s.pe_active().unwrap().0.id, "footprint:PCBComponent_1");
         // P,P, then two clicks: two pads, numbered 1 and 2.
         s.dispatch("pcb.place.pad");
         assert_eq!(s.pn.pe.tool, super::super::panels::PeTool::Pad);

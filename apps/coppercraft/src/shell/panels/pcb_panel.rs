@@ -125,6 +125,20 @@ fn high(rows: usize, most: usize) -> f32 {
     (rows.clamp(1, most) + 1) as f32 * ROW
 }
 
+/// What picking a row does, as chips.
+pub(super) fn pick_chips(ui: &mut Ui, picks: &mut query::Picks) {
+    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+    for (on, name, tip) in [
+        (&mut picks.select, "Select", "Picking a row selects it on the board"),
+        (&mut picks.zoom, "Zoom", "Picking a row zooms to it"),
+        (&mut picks.clear, "Clear existing", "Let go of what was picked before; off adds to it"),
+    ] {
+        if chip(ui, name, None, tip, *on) {
+            *on = !*on;
+        }
+    }
+}
+
 impl Shell {
     pub(super) fn pn_pcb(&mut self, ui: &mut Ui) {
         let Some(bi) = self.pn_board() else {
@@ -209,18 +223,7 @@ impl Shell {
             }
         });
         let picks = &mut self.pn.picks.0[query::BOARD];
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-            for (on, name, tip) in [
-                (&mut picks.select, "Select", "Picking a row selects it on the board"),
-                (&mut picks.zoom, "Zoom", "Picking a row zooms to it"),
-                (&mut picks.clear, "Clear existing", "Let go of what was picked before; off adds to it"),
-            ] {
-                if chip(ui, name, None, tip, *on) {
-                    *on = !*on;
-                }
-            }
-        });
+        ui.horizontal_wrapped(|ui| pick_chips(ui, picks));
         field(ui, "Others", "How everything that was not picked is drawn", |ui, width| picks.others.choose(ui, width));
         ui.add_space(4.0);
     }
@@ -332,7 +335,7 @@ impl Shell {
     }
 
     /// Select `items` and zoom to `ids`, as ticked.
-    fn pcb_go(&mut self, bi: usize, items: Vec<Sel>, ids: &HashSet<Owner>) {
+    pub(super) fn pcb_go(&mut self, bi: usize, items: Vec<Sel>, ids: &HashSet<Owner>) {
         let picks = self.pn.picks.0[query::BOARD];
         if picks.select {
             self.pn_pick(items, picks.clear);
@@ -397,17 +400,17 @@ mod tests {
         assert!(!all.iter().any(|t| t.starts_with("Primitives in")));
         s.pn.pcb.class = Some("Power".into());
         texts(&mut s, &ctx);
-        assert_eq!(s.pn.pcb.shown.get_kept().unwrap().len(), 2);
+        assert_eq!(s.pn.pcb.shown.now().unwrap().len(), 2);
         s.pn.pcb.search = "vin".into();
         texts(&mut s, &ctx);
-        assert_eq!(s.pn.pcb.shown.get_kept().unwrap().len(), 1);
+        assert_eq!(s.pn.pcb.shown.now().unwrap().len(), 1);
         let vin = s.session.project.boards[0].net("VIN").unwrap();
         s.pcb_pick_net(0, vin);
         texts(&mut s, &ctx);
         let shown = texts(&mut s, &ctx);
         assert!(has(&shown, "Primitives in VIN") && shown.iter().any(|t| t.starts_with("Pad ")), "{shown:?}");
         // Idle frames keep every list.
-        let kept = |s: &Shell| (Rc::as_ptr(s.pn.pcb.nets.get_kept().unwrap()), Rc::as_ptr(s.pn.pcb.primitives.get_kept().unwrap()));
+        let kept = |s: &Shell| (Rc::as_ptr(s.pn.pcb.nets.now().unwrap()), Rc::as_ptr(s.pn.pcb.primitives.now().unwrap()));
         let before = kept(&s);
         texts(&mut s, &ctx);
         assert_eq!(kept(&s), before);
