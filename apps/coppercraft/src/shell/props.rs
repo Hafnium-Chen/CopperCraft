@@ -59,6 +59,8 @@ pub enum Of {
     Drawing,
     Boards,
     Order,
+    /// What a No ERC marker waives.
+    Waived,
 }
 
 /// What the lists of the panel offer: the name and the value a command takes.
@@ -71,6 +73,7 @@ pub struct Lists {
     pub boards: Vec<(String, Value)>,
     /// The places in the pour order.
     pub order: Vec<(String, Value)>,
+    pub waived: Vec<(String, Value)>,
 }
 
 /// One row: its section, label, the property it sets, editor and current value (text for Text, Len
@@ -344,6 +347,7 @@ impl Look<'_> {
                     Of::Drawing => &self.lists.drawing,
                     Of::Boards => &self.lists.boards,
                     Of::Order => &self.lists.order,
+                    Of::Waived => &self.lists.waived,
                 };
                 let shown = if mixed { "Mixed" } else { &f.now };
                 if let Some(v) = rows::row(ui, label, tip, |ui| choose(ui, ui.available_width(), shown, list.iter().map(|(n, v)| (n.as_str(), *n == f.now, v)))) {
@@ -401,6 +405,7 @@ fn hint(prop: &str) -> &'static str {
         "connect" => "How pads on the net join the pour",
         "colour" | "border_colour" | "fill_colour" | "text_colour" | "border_color" | "fill_color" => "As #RRGGBB. Empty for the usual colour.",
         "mirror" => "Flip left to right",
+        "violation" => "What this marker keeps out of the electrical check",
         "locked" => "Clicks and drags leave it alone",
         "plated" => "Copper goes through the hole",
         _ => "",
