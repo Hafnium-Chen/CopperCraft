@@ -39,6 +39,9 @@ pub struct Cu {
     pub angle: f64,
     /// The board item index for free items, to skip the pour itself.
     pub item: Option<usize>,
+    /// A pad its own non-plated hole takes all of. It is no copper, but it is still part of the
+    /// stamp of a pour, which clears the hole anyway: saved fills stay up to date.
+    pub drilled: bool,
     /// Owning component and source item indexes for footprint primitives.
     pub footprint_item: Option<(usize, usize)>,
 }
@@ -140,7 +143,7 @@ pub fn fill(item: &Item, idx: Option<usize>, layer: usize, fill: &[Polygon]) -> 
     let Kind::Pour(p) = &item.kind else { return vec![] };
     fill.iter().map(|g| {
         let rings = std::iter::once(&g.outline).chain(&g.holes).cloned().collect();
-        Cu { layer, net: p.net.or(item.net), geo: Geo::Poly(rings), role: Role::Copper, at: Point::ZERO, angle: 0.0, item: idx, footprint_item: None }
+        Cu { layer, net: p.net.or(item.net), geo: Geo::Poly(rings), role: Role::Copper, at: Point::ZERO, angle: 0.0, item: idx, drilled: false, footprint_item: None }
     }).collect()
 }
 
@@ -156,7 +159,7 @@ impl Flat<'_> {
         // The KeepOut layer keeps pours off every copper layer.
         let (l, role) = if l == Layer::KeepOut { (Layer::MultiLayer, Role::KeepOut) } else { (l, role) };
         for layer in self.copper.targets(l, xf.mirror()) {
-            self.out.push(Cu { layer, net, geo: geo.clone(), role, at: Point::ZERO, angle: 0.0, item, footprint_item: None });
+            self.out.push(Cu { layer, net, geo: geo.clone(), role, at: Point::ZERO, angle: 0.0, item, drilled: false, footprint_item: None });
         }
     }
 
@@ -189,11 +192,11 @@ impl Flat<'_> {
                     let bare = self.removed.item(item.id);
                     for layer in a..=b {
                         let size = if bare.contains(&self.copper.0[layer]) { v.hole } else { v.diameter };
-                        self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, size as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx, footprint_item: None });
+                        self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, size as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx, drilled: false, footprint_item: None });
                     }
                 }
                 for layer in 0..self.copper.count() {
-                    self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.hole as f64 / 2.0), role: Role::Hole(true), at, angle: 0.0, item: idx, footprint_item: None });
+                    self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.hole as f64 / 2.0), role: Role::Hole(true), at, angle: 0.0, item: idx, drilled: false, footprint_item: None });
                 }
             }
             Kind::Pad(p) => self.pad(item.id, p, net, xf, comp, idx),
@@ -245,19 +248,22 @@ impl Flat<'_> {
         let net = pad.net.or(item_net);
         // Without a pad on a layer, only its hole (pushed below) is there. A plane's fill passes over
         // the pads listed on it, but they stay part of its stamp: saved planes are still up to date.
+        // So do the pads that a non-plated hole takes all of ([`Cu::drilled`]).
         let removed = self.removed.pad(id, comp, &pad.name);
         for on in self.copper.pad(pad, xf).filter(|on| on.here) {
-            if !matches!(self.copper.0[on.at], Layer::Plane(_)) && !self.copper.has_pad(pad, &on, removed) {
+            let plane = matches!(self.copper.0[on.at], Layer::Plane(_));
+            let drilled = !plane && !self.copper.has_pad(pad, &on, &[]);
+            if !plane && !drilled && !self.copper.has_pad(pad, &on, removed) {
                 continue;
             }
             if let Some(geo) = pad_geo(at, angle, on.shape, on.size) {
-                self.out.push(Cu { layer: on.at, net, geo, role: Role::Pad, at, angle, item: idx, footprint_item: None });
+                self.out.push(Cu { layer: on.at, net, geo, role: Role::Pad, at, angle, item: idx, drilled, footprint_item: None });
             }
         }
         if let Some(h) = &pad.hole {
             let (a, b) = hole_ends(at, angle, h);
             for layer in 0..self.copper.count() {
-                self.out.push(Cu { layer, net, geo: Geo::Cap(a, b, h.diameter as f64 / 2.0), role: Role::Hole(h.plated), at, angle, item: idx, footprint_item: None });
+                self.out.push(Cu { layer, net, geo: Geo::Cap(a, b, h.diameter as f64 / 2.0), role: Role::Hole(h.plated), at, angle, item: idx, drilled: false, footprint_item: None });
             }
         }
     }
