@@ -8,6 +8,7 @@ use cad_mesh::Mesh;
 use coppercraft_geom::{Coord, Point, pt};
 use coppercraft_model::expansion::{self, MASK_GROWTH};
 use coppercraft_model::pcb::{self, Kind, Layer, RegionKind};
+use coppercraft_shapes::{Copper, Place};
 use solidcraft_viewport::Rgb;
 
 use crate::geo::{self, Builder, Contour, Shapes, mm};
@@ -188,6 +189,7 @@ impl Flat {
         let copper = b.stack.copper_count().max(2);
         let last = (copper - 1) as u8;
         let prims = coppercraft_render::primitives(&expansion::applied(b));
+        let stack = Copper::of(b);
         let mut holes = vec![];
         let mut cu: [Vec<Contour>; 2] = [vec![], vec![]];
         let mut open: [Vec<Contour>; 2] = [vec![], vec![]];
@@ -208,20 +210,13 @@ impl Flat {
                         Layer::BottomSolder => contours(k, true, 0, &mut open[1]),
                         _ => {}
                     }
-                    let sides: &[usize] = match p.layer {
-                        Layer::MultiLayer => &[0, 1],
-                        l => match side_of(l) {
-                            Some(0) => &[0],
-                            Some(_) => &[1],
-                            None => &[],
-                        },
-                    };
-                    for &s in sides {
-                        if p.size.x > 0 && p.size.y > 0 {
+                    for on in stack.pad(p, Place::FREE).filter(|on| on.here && on.size.x > 0 && on.size.y > 0) {
+                        let Some(s) = stack.side(on.at) else { continue };
+                        if stack.has_pad(p, &on, &[]) {
                             contours(k, s == 1, 0, &mut cu[s]);
-                            if !p.expansion.tented.on(s, false) {
-                                contours(k, s == 1, p.expansion.mask.unwrap_or(MASK_GROWTH), &mut open[s]);
-                            }
+                        }
+                        if !p.expansion.tented.on(s, false) {
+                            contours(k, s == 1, p.expansion.mask.unwrap_or(MASK_GROWTH), &mut open[s]);
                         }
                     }
                 }

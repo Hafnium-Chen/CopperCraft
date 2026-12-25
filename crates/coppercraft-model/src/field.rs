@@ -29,6 +29,9 @@ pub(crate) struct Section {
     pub gap: Option<f64>,
 }
 
+/// What each cross-section came to, by its numbers: the impedance and the effective Dk.
+type Known = HashMap<[u64; 9], (f64, f64)>;
+
 /// How finely it is cut: pieces over half a track's width, and over its thickness.
 #[derive(Clone, Copy)]
 struct Mesh(usize, usize);
@@ -191,29 +194,41 @@ impl Section {
         v
     }
 
-    fn solved(&self, m: Mesh) -> f64 {
+    /// The impedance, and the effective Dk: how many times more charge it holds than in air.
+    fn solved(&self, m: Mesh) -> (f64, f64) {
         let (odd, top) = (self.gap.is_some(), self.top.map(|t| self.h + self.t + t.0));
         let c = |faces| capacitance(&self.pieces(m, faces), odd, top);
-        ETA0 / (c(false) * c(true)).sqrt() * if odd { 2.0 } else { 1.0 }
+        let (air, real) = (c(false), c(true));
+        (ETA0 / (air * real).sqrt() * if odd { 2.0 } else { 1.0 }, real / air)
     }
 
-    /// The impedance in ohms: of the track, or with a gap the differential one of the pair. The
-    /// window and the checks ask for the same few again and again, so they are remembered.
+    /// The impedance in ohms: of the track, or with a gap the differential one of the pair.
     pub fn z(&self) -> f64 {
-        static KNOWN: LazyLock<Mutex<HashMap<[u64; 9], f64>>> = LazyLock::new(Mutex::default);
+        self.line().0
+    }
+
+    /// The Dk of one material all round that would carry a signal as fast.
+    pub fn effective_dk(&self) -> f64 {
+        self.line().1
+    }
+
+    /// [`Self::solved`]. The window and the checks ask for the same few again and again, so they
+    /// are remembered.
+    fn line(&self) -> (f64, f64) {
+        static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
         let (t, m) = (self.top.unwrap_or_default(), self.mask.unwrap_or_default());
         let key = [self.w, self.t, self.h, self.er, t.0, t.1, m.0, m.1, self.gap.unwrap_or(-1.0)].map(f64::to_bits);
         let known = || KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(z) = known().get(&key) {
-            return *z;
+        if let Some(line) = known().get(&key) {
+            return *line;
         }
-        let z = self.solved(MESH);
+        let line = self.solved(MESH);
         let mut known = known();
         if known.len() > 20_000 {
             known.clear();
         }
-        known.insert(key, z);
-        z
+        known.insert(key, line);
+        line
     }
 }
 
@@ -277,7 +292,7 @@ mod tests {
                 for (top, mask) in [(None, None), (None, Some((0.02, 3.5))), (Some((0.2, 4.6)), None)] {
                     for (w, gap) in [(0.1, None), (0.5, None), (0.1, Some(0.1)), (0.5, Some(0.2))] {
                         let s = Section { w, t, h, er: 4.2, top, mask, gap };
-                        let fine = s.solved(Mesh(24, 14));
+                        let fine = s.solved(Mesh(24, 14)).0;
                         assert!(off(s.z(), fine) < 0.01, "{s:?}: {} vs {fine}", s.z());
                     }
                 }

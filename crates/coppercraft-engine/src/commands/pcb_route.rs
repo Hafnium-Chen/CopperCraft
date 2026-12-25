@@ -661,6 +661,32 @@ cmd!(PCB_ROUTE_DIFF_PAIRS_ALL, "pcb.route.diff_pairs_all", "Route Differential P
         }
     });
 
+/// The length net `n` must reach under `g`, when the group has it.
+fn goal_in(g: &coppercraft_drc::LengthGroup, n: pcb::NetId) -> Result<Option<Coord>> {
+    let refused = |e| Error::Refused(format!("rule {} matches nets by delay, which is not known on this board: {e}; or give a `target` length", g.rule));
+    g.net(n).map(|x| x.target.clone().map_err(refused)).transpose()
+}
+
+/// What net `n` of `pr` must reach under the rules in delay units: a length of its own.
+fn timed_goal(groups: &[coppercraft_drc::LengthGroup], pr: &coppercraft_route::Pair, n: pcb::NetId) -> Result<Option<Coord>> {
+    let timed = groups.iter().filter(|g| g.by_delay && g.pair.as_ref().is_none_or(|p| *p == pr.name));
+    Ok(timed.filter_map(|g| goal_in(g, n).transpose()).collect::<Result<Vec<_>>>()?.into_iter().max())
+}
+
+/// The longest net of the group rules by length over either net of `pr`, 0 without one.
+fn group_goal(groups: &[coppercraft_drc::LengthGroup], pr: &coppercraft_route::Pair) -> Result<Coord> {
+    let by_length = groups.iter().filter(|g| !g.by_delay && g.pair.is_none());
+    let goals = by_length.flat_map(|g| [pr.pos, pr.neg].map(|n| goal_in(g, n).transpose())).flatten();
+    Ok(goals.collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0))
+}
+
+/// A pair's skew as the tuning commands report it.
+fn pair_skew(b: &pcb::Board, pr: &coppercraft_route::Pair) -> Value {
+    let mut out = json!(coppercraft_route::skew(b, pr));
+    out["pair"] = json!(pr.name);
+    out
+}
+
 cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (square bumps), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (triangles).", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion"}),
     run: |s, v| {
@@ -693,7 +719,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         let opts = |target| coppercraft_route::TuneOptions { target, amplitude: a.amplitude.map(|x| x.0), spacing: a.spacing.map(|x| x.0), style, along };
         let all = coppercraft_route::pairs(b);
         let groups = coppercraft_drc::length_groups(b);
-        let group_target = |n: pcb::NetId| groups.iter().find(|g| g.nets.iter().any(|x| x.0 == n)).map(|g| g.target());
+        let group_target = |n: pcb::NetId| groups.iter().find_map(|g| goal_in(g, n).transpose()).transpose();
         let mut jobs: Vec<(pcb::NetId, Coord)> = vec![];
         let pair;
         let net_arg = match (item_net, &a.net) {
@@ -711,7 +737,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             }
             let target = match a.target.as_ref() {
                 Some(t) => t.0,
-                None => group_target(pr.pos).or(group_target(pr.neg)).ok_or_else(|| Error::Refused(format!("give a `target` length for pair {} (or put its nets under a MatchedLengths rule with the nets to match)", pr.name)))?,
+                None => group_target(pr.pos)?.or(group_target(pr.neg)?).ok_or_else(|| Error::Refused(format!("give a `target` length for pair {} (or put its nets under a MatchedLengths rule with the nets to match)", pr.name)))?,
             };
             together = Some((pr, target));
         }
@@ -721,10 +747,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             for t in t {
                 done.push(apply_tuned(s, a.board, &t)?);
             }
-            let b = &s.project.boards[a.board];
-            let m = (coppercraft_drc::net_length(b, pr.pos) - coppercraft_drc::net_length(b, pr.neg)).abs();
-            let tol = coppercraft_route::pair_rules(b, &pr, None).tolerance;
-            return Ok(json!({"tuned": done, "pair": {"pair": pr.name, "mismatch": m, "tolerance": tol, "matched": tol.map(|t| m <= t)}}));
+            return Ok(json!({"tuned": done, "pair": pair_skew(&s.project.boards[a.board], &pr)}));
         }
         match (&pair_arg, &net_arg) {
             (Some(q), _) => {
@@ -738,9 +761,11 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                         }
                         // Up to the longer of the two, or to the longest net of a group rule over
                         // several pairs (all USB ports matched) when that is longer still.
-                        let group = [pr.pos, pr.neg].into_iter().filter_map(|n| groups.iter().find(|g| g.pair.is_none() && g.nets.iter().any(|x| x.0 == n)).map(|g| g.target())).max().unwrap_or(0);
-                        let target = lp.max(ln).max(group);
-                        jobs.extend([(pr.pos, target), (pr.neg, target)].into_iter().filter(|&(n, t)| len(n) < t));
+                        let group = group_goal(&groups, &pr)?;
+                        for n in [pr.pos, pr.neg] {
+                            let goal = timed_goal(&groups, &pr, n)?.unwrap_or(lp.max(ln)).max(group);
+                            jobs.extend((len(n) < goal).then_some((n, goal)));
+                        }
                     }
                 }
                 pair = Some(pr);
@@ -752,7 +777,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                 let target = match (a.target, &a.match_to) {
                     (Some(t), _) => t.0,
                     (None, Some(m)) => len(id(m)?),
-                    (None, None) => match (group_target(net), partner) {
+                    (None, None) => match (group_target(net)?, partner) {
                         (Some(t), _) => t,
                         (None, Some(pr)) => len(if pr.pos == net { pr.neg } else { pr.pos }),
                         (None, None) => return Err(Error::Refused(format!("give a `target` length or a net to `match_to` for {n} (or put it under a MatchedLengths rule)"))),
@@ -769,10 +794,6 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             done.push(apply_tuned(s, a.board, &t)?);
         }
         let b = &s.project.boards[a.board];
-        let matched = pair.map(|pr| {
-            let m = (coppercraft_drc::net_length(b, pr.pos) - coppercraft_drc::net_length(b, pr.neg)).abs();
-            let tol = coppercraft_route::pair_rules(b, &pr, None).tolerance;
-            json!({"pair": pr.name, "mismatch": m, "tolerance": tol, "matched": tol.map(|t| m <= t)})
-        });
+        let matched = pair.map(|pr| pair_skew(b, &pr));
         Ok(json!({"tuned": done, "pair": matched}))
     });

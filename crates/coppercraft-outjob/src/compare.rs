@@ -995,8 +995,11 @@ mod tests {
 
     #[test]
     fn pdf_pixels_compare_when_poppler_is_installed() {
-        if std::process::Command::new("pdftoppm").arg("-v").output().is_err() {
-            return;
+        for program in ["pdfinfo", "pdftoppm"] {
+            if std::process::Command::new(program).arg("-v").output().is_err() {
+                eprintln!("{program} (poppler) not found, skipping");
+                return;
+            }
         }
         let page = |x: f64| {
             let mut d = coppercraft_render::pdf::Doc::new("t");

@@ -660,11 +660,10 @@ pub fn chip(ui: &mut egui::Ui, text: &str, count: usize, on: bool, kind: Option<
 }
 
 /// A progress bar across the width; `None` when the total is unknown, which slides a block along.
-#[allow(dead_code, reason = "the progress popup uses this next")]
-pub fn bar(ui: &mut egui::Ui, fraction: Option<f32>) {
+pub fn bar(ui: &mut egui::Ui, height: f32, fraction: Option<f32>) {
     let t = solidcraft_theme::Tokens::get();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 4, t.field);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    ui.painter().rect_filled(rect, height / 2.0, t.field);
     let (from, to) = match fraction {
         Some(f) => (0.0, f.clamp(0.0, 1.0)),
         None => {
@@ -675,7 +674,7 @@ pub fn bar(ui: &mut egui::Ui, fraction: Option<f32>) {
     };
     if to > from {
         let part = egui::Rect::from_x_y_ranges(rect.left() + rect.width() * from..=rect.left() + rect.width() * to, rect.y_range());
-        ui.painter().rect_filled(part, 4, t.accent);
+        ui.painter().rect_filled(part, height / 2.0, t.accent);
     }
 }
 
