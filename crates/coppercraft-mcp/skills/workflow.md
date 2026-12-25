@@ -512,8 +512,9 @@ A project imported by an older version keeps the pin's own name: import it again
     USB-C board: Sig/GND/PWR/Sig, the USB pair routed with `pcb.route.diff_pair` and tuned, ready for design.check.
     One layer at a time (Design > Layer Stack Manager): `pcb.stackup.layer {"board": 0}` lists the rows, then
     `pcb.stackup.layer {"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6, "material": "FR-4"}` sets a
-    dielectric (by name or row number; `dk` is for impedance; `"kind": "core"` or `"prepreg"` sets its type), and `{"layer": 0, "thickness": "2oz", "kind": "plane"}` a
-    copper layer. Controlled impedance (the panel's Impedance tab): `pcb.impedance.profile {"board": 0, "name": "50R", "target": 50}`
+    dielectric (by name or row number; `dk` is for impedance; `"kind": "core"` or `"prepreg"` sets its type), and `{"layer": 2, "thickness": "2oz", "kind": "plane"}` a
+    copper layer. To route on an internal plane make it a signal layer first, with `"kind": "signal"`: its polygons stay, as
+    ordinary ones to repour after routing. Controlled impedance (the panel's Impedance tab): `pcb.impedance.profile {"board": 0, "name": "50R", "target": 50}`
     or `{"name": "90R USB", "target": "90R", "differential": true}` (the pair is solved at a 0.15 mm gap; `"gap": "0.2mm"`
     fixes another, `"gap_ratio": 2` makes it twice the solved width, null goes back to the default) solves the track width, and gap, on every signal layer from the stack's dielectric heights, Dk and copper:
     a field solution of the cross-section, to 1 % in impedance for the values given: microstrip on outer layers (bare copper; `"solder_mask": true` puts them under the stack's mask, 10 um of Dk 3.5 where the stack does not say, which takes 5 to 8 % off the width), stripline between two planes. The fab's own spread in height and Dk is larger, so have it confirm the width. References default to the nearest plane above

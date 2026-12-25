@@ -50,6 +50,8 @@ pub enum Error {
     ReimportClasses(String),
     #[error("board {board} has {now} copper layers and {file} has {was}: writing back keeps the original's copper layers, so copper would land on the wrong layers (nothing was written); set the board back to {was} copper layers (pcb.stackup), or to keep {now} write new Altium files instead: save the project (project.save), open it again (project.open) and run export.altium without `source`")]
     LayerCount { board: String, now: usize, file: String, was: usize },
+    #[error("{layer} is a signal layer on board {board} and an internal plane in {file}: writing back keeps the original's layers, and Altium would read copper drawn there as gaps in the plane (nothing was written); make {layer} a plane again (pcb.stackup.layer), or to keep it write new Altium files instead: save the project (project.save), open it again (project.open) and run export.altium without `source`")]
+    PlaneMadeSignal { board: String, layer: String, file: String },
 }
 
 /// An imported project, and what could not be brought across.

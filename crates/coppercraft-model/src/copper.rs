@@ -1,6 +1,6 @@
 //! A board's copper layers by position, top to bottom, and the names rule scopes know them by.
 
-use crate::pcb::{Board, Layer, StackKind, Via};
+use crate::pcb::{Board, Item, Layer, StackKind, Via};
 
 /// The copper layers, top to bottom, never none: a board with no stack has two.
 pub fn layers(board: &Board) -> Vec<Layer> {
@@ -29,6 +29,48 @@ pub fn plane(board: &Board, l: Layer) -> Option<&str> {
     let copper: Vec<_> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane) && l.layer.is_some()).collect();
     let p = position(&layers(board), l).filter(|p| (1..copper.len().saturating_sub(1)).contains(p))?;
     (copper[p].kind == StackKind::Plane).then_some(&copper[p].name)
+}
+
+/// Altium's number for the first internal plane; the others follow it.
+const FIRST_PLANE: u8 = 39;
+
+/// Make copper layer `p` from the top an internal plane or a signal layer, with all that is on it.
+/// An imported plane has a number of its own ([`Layer::Plane`]), which nothing can be routed on: as
+/// a signal layer it is numbered with the rest of the copper, and it gets its number back when it is
+/// made a plane again.
+pub fn set_plane(b: &mut Board, p: usize, plane: bool) {
+    let Some(l) = b.stack.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).nth(p) else { return };
+    l.kind = if plane { StackKind::Plane } else { StackKind::Signal };
+    let Some(old) = l.layer else { return };
+    let own = l.altium.and_then(|id| id.checked_sub(FIRST_PLANE)).map(Layer::Plane);
+    let new = match old {
+        Layer::Plane(_) if !plane => Layer::Copper(p as u8),
+        Layer::Copper(_) if plane => own.unwrap_or(old),
+        _ => old,
+    };
+    if new == old {
+        return;
+    }
+    l.layer = Some(new);
+    let to = |l: &mut Layer| {
+        if *l == old {
+            *l = new;
+        }
+    };
+    // Items and parts are shared: copy only those on the layer.
+    let on = |it: &Item| it.kind.layers().contains(&Some(old));
+    for it in b.items.iter_mut().chain(&mut b.shelved).filter(|it| on(it)) {
+        it.kind.layers_mut().into_iter().for_each(to);
+    }
+    for c in b.components.iter_mut().filter(|c| c.footprint.items.iter().any(on)) {
+        c.footprint.items.iter_mut().for_each(|it| it.kind.layers_mut().into_iter().for_each(to));
+    }
+    for x in b.impedance.iter_mut().flat_map(|p| &mut p.layers) {
+        to(&mut x.layer);
+        x.top_ref.iter_mut().chain(&mut x.bottom_ref).for_each(to);
+    }
+    b.stripped.iter_mut().flat_map(|s| &mut s.layers).for_each(to);
+    b.options.iter_mut().flat_map(|o| &mut o.hidden_layers).for_each(to);
 }
 
 /// Whether a via goes right through the board, from the first copper layer to the last. One that

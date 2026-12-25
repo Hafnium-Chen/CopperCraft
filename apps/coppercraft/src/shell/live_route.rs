@@ -49,6 +49,15 @@ impl Live {
         &self.r
     }
 
+    pub(super) fn board(&self) -> usize {
+        self.board
+    }
+
+    /// Nothing is kept of it yet: it is only a start.
+    pub(super) fn unmoved(&self) -> bool {
+        self.stops.is_empty()
+    }
+
     /// Where the head ends.
     pub(super) fn end(&self) -> Point {
         self.prop.end
@@ -113,10 +122,11 @@ impl Shell {
         let here = copper::position(&layers, now.id).unwrap_or(0);
         let near = layers.iter().enumerate().filter_map(|(i, l)| if let pcb::Layer::Copper(n) = l && copper::plane(b, *l).is_none() { Some((i.abs_diff(here), *n)) } else { None });
         let n = near.min_by_key(|(far, _)| *far).map_or(0, |(_, n)| n);
-        let from = now.name;
+        let (from, plane) = (now.name, now.id);
         if let Some(i) = self.layers.iter().position(|l| l.id == pcb::Layer::Copper(n)) {
             self.active_layer = i;
             self.messages.push(format!("{from} is an internal plane, which cannot be routed on: routing on {}, the nearest signal layer", self.layers[i].name));
+            self.plane_noted(board, plane, Some(self.layers[i].name));
         }
         n
     }
@@ -167,6 +177,7 @@ impl Shell {
 
     /// Commit what was kept as one engine command and wait for the next start.
     pub(super) fn live_finish(&mut self) {
+        self.plane_note = None;
         if let Some(l) = self.live.take() && l.stops.iter().any(|s| s != "flip" && !is_size(s)) {
             let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true});
             if l.flip0 {
@@ -212,7 +223,9 @@ impl Shell {
         match l.r.switch_to(pcb::Layer::Copper(next)) {
             Ok(_) => l.stops.push(json!(format!("via:{next}"))),
             Err(e) => {
+                let board = l.board;
                 self.messages.push(e);
+                self.plane_noted(board, pcb::Layer::Copper(next), None);
                 return;
             }
         }
@@ -220,6 +233,25 @@ impl Shell {
         l.cursor = None;
         if let Some(i) = self.layers.iter().position(|x| x.id == pcb::Layer::Copper(next)) {
             self.active_layer = i;
+        }
+    }
+
+    /// Start the route again on copper layer `n`, from the same place.
+    pub(super) fn live_restart(&mut self, n: u8) {
+        let Some(old) = self.live.take() else { return };
+        self.live = self.live_begin(old.board, old.from, n, old.width0, old.via0);
+        if self.live.is_some() {
+            self.tool = Tool::Route { points: vec![old.from], net: None, layer: n };
+            self.active_layer = self.layers.iter().position(|l| l.id == pcb::Layer::Copper(n)).unwrap_or(self.active_layer);
+        }
+    }
+
+    /// Carry on from the last kept click on the board as it is now.
+    pub(super) fn live_again(&mut self) {
+        if let Some(l) = &mut self.live {
+            l.cursor = None;
+            let stops = l.stops.clone();
+            self.live_replay(stops);
         }
     }
 

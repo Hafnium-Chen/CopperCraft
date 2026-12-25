@@ -73,6 +73,7 @@ mod panel_parts;
 mod panel_rows;
 mod part_rows;
 mod pause;
+mod plane_note;
 mod boardtools;
 mod pair_tools;
 mod tiles;
@@ -357,6 +358,7 @@ pub struct Shell {
     rats: board_open::Rats,
     stale_pours: stale_pours::StalePours,
     blocked: blocked_pours::BlockedPours,
+    plane_note: Option<plane_note::PlaneNote>,
     board_open: board_open::BoardOpen,
     layer_views: LayerViews,
     /// Violation markers from the last Design Rule Check, by board.
@@ -485,6 +487,7 @@ impl Shell {
             rats: None,
             stale_pours: Default::default(),
             blocked: Default::default(),
+            plane_note: None,
             board_open: Default::default(),
             layer_views: Default::default(),
             drc: None,
@@ -1181,6 +1184,7 @@ impl Shell {
         }
         self.pause_overlay(ui, rect);
         self.active_bar_overlay(ui, rect);
+        self.plane_note_overlay(ui.ctx(), rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);
     }
