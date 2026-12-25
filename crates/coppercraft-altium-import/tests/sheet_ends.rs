@@ -282,11 +282,13 @@ fn real_sheets_keep_every_end_on_its_step() {
         let mut moved = was.clone();
         moved.sheets.iter_mut().for_each(|s| move_all(s, pt(MM, 3 * MM)));
         let to = folder(&format!("corpus{n}"));
-        export(&moved, &f, &to).unwrap();
+        let written = export(&moved, &f, &to).unwrap().files;
         let (mut all, mut on, mut on_moved, mut off, mut off_lines) = (0, 0, 0, 0, 0);
         for s in &was.sheets {
             let name = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_ascii_lowercase();
-            let old = SchDoc::read(&f.parent().unwrap().join(s.file.replace('\\', "/"))).unwrap();
+            // With its folder, which the sheet's own name does not hold.
+            let path = written.iter().find(|x| name(x) == name(&s.file)).unwrap().replace('\\', "/");
+            let old = SchDoc::read(&f.parent().unwrap().join(&path)).unwrap();
             let new = files.iter().find(|x| name(&x.0) == name(&s.file)).unwrap();
             let new = SchDoc::from_compound(Compound::from_bytes(&new.1).unwrap()).unwrap();
             let ((a, la), (b, lb)) = (ends(&old), ends(&new));
@@ -295,7 +297,7 @@ fn real_sheets_keep_every_end_on_its_step() {
             off_lines += lb.difference(&la).count();
             all += b.len();
             on += count(&old).1;
-            on_moved += count(&SchDoc::read(&to.join(s.file.replace('\\', "/"))).unwrap()).1;
+            on_moved += count(&SchDoc::read(&to.join(&path)).unwrap()).1;
         }
         std::fs::remove_dir_all(to).unwrap();
         println!("ends: {all}, on a corner in the original {on}, moved {on_moved}; new and off their step: {off} ends, {off_lines} corners");
