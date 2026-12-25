@@ -115,12 +115,20 @@ fn pcb_counts_match_the_raw_records() {
             v.dedup();
             v.len()
         };
-        // A polygon off copper (on silkscreen, say) is not imported, nor its pieces: each has a warning.
+        // A polygon off copper (on silkscreen, say) is no pour here: its pieces are kept as shapes, but
+        // for a shelved one's. Each has a warning that says what became of it.
         let skipped: BTreeSet<usize> = d.polygons().iter().enumerate().filter(|(_, q)| q.get("LAYER").and_then(|l| coppercraft_altium::pcb::Layer::from_v7_name(&l)).is_some_and(|l| !l.is_copper())).map(|(i, _)| i).collect();
         println!("polygons off copper: skipped {}", skipped.len());
-        let said: Vec<_> = warnings.iter().filter(|w| w.ends_with("is not on a copper layer and was skipped")).cloned().collect();
-        assert_eq!(said, skipped.iter().map(|i| format!("x.PcbDoc: polygon {i} is not on a copper layer and was skipped")).collect::<Vec<_>>(), "one warning for each skipped polygon");
-        let regions = d.regions().iter().filter(|r| !r.polygon().is_some_and(|k| skipped.contains(&usize::from(k)))).filter(|r| corners(r) > 2 && !(r.polygon().is_some() && matches!(r.layer(), coppercraft_altium::pcb::Layer::Plane(_)))).count();
+        let said: Vec<_> = warnings.iter().filter(|w| w.starts_with("x.PcbDoc: polygon ") && w.contains("not on a copper layer")).collect();
+        assert_eq!(said.len(), skipped.len(), "one warning for each polygon off copper: {said:?}");
+        for (w, &i) in said.iter().zip(&skipped) {
+            let q = &d.polygons()[i];
+            let pieces = d.regions().iter().any(|r| r.polygon().map(usize::from) == Some(i) && corners(r) > 2);
+            let what = if q.get_bool("SHELVED") == Some(true) { "is shelved" } else if pieces { "kept as a plain shape" } else { "" };
+            assert!(w.contains(&*q.get("LAYER").unwrap()) && w.contains(what), "{w}");
+        }
+        let left_out = |k: u16| skipped.contains(&usize::from(k)) && d.polygons()[usize::from(k)].get_bool("SHELVED") == Some(true);
+        let regions = d.regions().iter().filter(|r| !r.polygon().is_some_and(left_out)).filter(|r| corners(r) > 2 && !(r.polygon().is_some() && matches!(r.layer(), coppercraft_altium::pcb::Layer::Plane(_)))).count();
         // A keepout drawn on a copper layer is a keepout region here, whatever it was drawn with.
         let (tracks, arcs, fills) = (copper_keepouts(d.tracks()), copper_keepouts(d.arcs()), copper_keepouts(d.fills()));
         println!("keepouts on copper: tracks {tracks} arcs {arcs} fills {fills}");

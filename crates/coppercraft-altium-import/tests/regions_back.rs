@@ -5,7 +5,7 @@
 use coppercraft_altium::pcb::{PcbDoc, Primitive, Record, Region, nm_to_units};
 use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::{Report, export_new, render};
-use coppercraft_model::geom::{Point, Polygon, pt};
+use coppercraft_model::geom::{Point, Polygon, distance_to_segment, pt};
 use coppercraft_model::pcb::{Board, Item, Kind, Layer, RegionKind};
 use coppercraft_model::{Id, Project};
 use std::path::{Path, PathBuf};
@@ -72,7 +72,10 @@ fn edited(name: &str, edit: impl Fn(&mut Project)) -> (Vec<(Layer, Polygon, Regi
 
 fn same(got: &[(Layer, Polygon, RegionKind)], want: &[(Layer, Polygon, RegionKind)]) {
     assert_eq!(got.len(), want.len());
-    let near = |a: &[Point], b: &[Point]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 5.0);
+    // Corners less than a file unit (2.54 nm) apart can become one when written, so a real outline
+    // may have fewer: then every corner of each must lie on the other, as closely as one by one.
+    let on = |a: &[Point], b: &[Point]| a.iter().all(|&q| b.iter().zip(b.iter().cycle().skip(1)).any(|(&s, &e)| distance_to_segment(q, s, e) < 5.0));
+    let near = |a: &[Point], b: &[Point]| if a.len() == b.len() { a.iter().zip(b).all(|(a, b)| a.distance(*b) < 5.0) } else { on(a, b) && on(b, a) };
     for (a, b) in got.iter().zip(want) {
         assert!((a.0, a.2) == (b.0, b.2) && near(&a.1.outline, &b.1.outline) && a.1.holes.len() == b.1.holes.len() && a.1.holes.iter().zip(&b.1.holes).all(|(a, b)| near(a, b)), "{a:?}\n{b:?}");
     }
