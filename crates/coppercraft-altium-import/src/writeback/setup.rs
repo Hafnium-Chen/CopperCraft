@@ -223,6 +223,9 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
             follow(&mut r, &mut unwritten);
         }
         OURS.iter().for_each(|k| r.remove(k));
+        // One the import had added is numbered over all kinds: Altium wants no number past the last of its kind.
+        let last = rules.iter().filter(|o| o.kind() == r.kind()).count() as i64;
+        r.set_priority(r.priority().min(last));
         if r.unique_id().is_empty() || ids.contains(r.unique_id()) {
             let id = (0..).map(|k| letters(&format!("{file}/rule/{i}/{}", r.name()), k)).find(|id| !ids.contains(id)).unwrap_or_default();
             r.set_unique_id(&id);
