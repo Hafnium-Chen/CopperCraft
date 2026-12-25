@@ -497,3 +497,43 @@ fn the_wire_that_joins_two_named_nets_is_named() {
     let v = short(&mut s);
     assert!(!v.fix.contains("delete that wire"), "{v:?}");
 }
+
+/// Two ports of one type have a kind and a level of their own, and older markers still cover them.
+#[test]
+fn two_input_ports_on_one_net_are_similar_objects() {
+    let mut s = top();
+    for (x, name) in [(1000, "A"), (2000, "B")] {
+        port(&mut s, x, "input", name);
+    }
+    wire(&mut s, (900, 1000), (2500, 1000));
+    let v = violations(&mut s, "similar_objects");
+    assert_eq!((v.len(), &v[0]["types"], v[0]["items"].as_array().unwrap().len()), (1, &json!(["Input Port", "Input Port"]), 2), "{v:?}");
+    assert!(violations(&mut s, "connection_problem").is_empty());
+    s.run("sch.erc.set_level", json!({"kind": "similar_objects", "level": "Fatal Error"})).unwrap();
+    assert_eq!(violations(&mut s, "similar_objects")[0]["severity"], "fatal");
+    s.run("sch.place.no_erc", json!({"sheet": 0, "at": [v[0]["at"]["x"], v[0]["at"]["y"]], "violation": "connection_problem"})).unwrap();
+    assert!(violations(&mut s, "similar_objects").is_empty());
+}
+
+/// Only the power ports wired to a port on their sheet, however the wires go, and not where power
+/// ports stay on their sheet anyway.
+#[test]
+fn a_power_port_wired_to_a_port_is_named_with_it() {
+    let mut s = top();
+    port(&mut s, 1000, "unspecified", "VIN");
+    for (a, b) in [((1000, 1000), (500, 1000)), ((500, 500), (500, 1500)), ((3000, 1000), (3000, 1500))] {
+        wire(&mut s, a, b);
+    }
+    for (x, y) in [(500, 1500), (500, 500), (3000, 1500)] {
+        s.run("sch.place.power_port", json!({"sheet": 0, "at": [x * MIL, y * MIL], "net": "VCC"})).unwrap();
+    }
+    // Nothing comes apart until a sheet has the supply by a power port alone.
+    assert!(violations(&mut s, "power_scope").is_empty());
+    s.run("sch.sheet.add", json!({"name": "Other"})).unwrap();
+    s.run("sch.place.power_port", json!({"sheet": 1, "at": [500 * MIL, 500 * MIL], "net": "VCC"})).unwrap();
+    let v = violations(&mut s, "power_scope");
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert!(v.iter().all(|v| v["severity"] == "warning" && v["at"]["x"] == 500 * MIL && v["message"].as_str().unwrap().contains("port VIN")), "{v:?}");
+    s.run("sch.set_net_scope", json!({"scope": "StrictHierarchical"})).unwrap();
+    assert!(violations(&mut s, "power_scope").is_empty());
+}

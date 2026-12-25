@@ -277,6 +277,19 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
         ("port_no_match", |s| port(s, 3000, "input", "LONE")),
         ("unconnected_object", |s| port(s, 3000, "input", "LONE")),
         ("connection_problem", two_ports),
+        ("similar_objects", |s| {
+            port(s, 1000, "input", "A");
+            port(s, 2000, "input", "B");
+            wire(s, (900, 1000), (2500, 1000));
+        }),
+        ("power_scope", |s| {
+            port(s, 1000, "unspecified", "VIN");
+            wire(s, (1000, 1000), (500, 1000));
+            wire(s, (500, 1000), (500, 1500));
+            s.run("sch.place.power_port", json!({"sheet": 0, "at": ["500mil", "1500mil"], "net": "VCC"})).unwrap();
+            s.run("sch.sheet.add", json!({"name": "Other"})).unwrap();
+            s.run("sch.place.power_port", json!({"sheet": 1, "at": ["500mil", "1500mil"], "net": "VCC"})).unwrap();
+        }),
         ("invalid_pin_mapping", no_pad_2),
         ("harness_entry_unmatched", two_connectors),
         ("harness_type_mismatch", two_connectors),

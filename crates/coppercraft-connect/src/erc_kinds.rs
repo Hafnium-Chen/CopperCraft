@@ -42,6 +42,8 @@ pub const KINDS: &[Check] = &[
     check("Nets", "output_conflict", "Conflicting outputs", "Outputs driving each other", None, 0, true),
     check("Nets", "pin_conflict", "Conflicting pin types", "Pin types that should not share a net", None, 0, true),
     check("Nets", "connection_problem", "Nets with possible connection problems", "A port or sheet entry against what shares its net", None, 12, true),
+    check("Nets", "similar_objects", "Nets containing multiple similar objects", "Ports or sheet entries of one type on one net", None, 13, true),
+    check("Nets", "power_scope", "Global Power-Object scope changes", "A power port on the net of a port, where Altium stops it reaching other sheets", Some(Warning), 0, true),
     check("Nets", "unconnected_object", "Unconnected objects in net", "A port or sheet entry wired to nothing", None, 0, true),
     check("Nets", "net_short", "Nets with multiple names", "One net with two names", Some(Warning), 14, true),
     check("Nets", "net_name_spelling", "Net names that differ only in capital letters", "One net with its name spelled two ways", Some(Warning), 0, true),
