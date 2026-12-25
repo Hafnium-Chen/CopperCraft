@@ -500,6 +500,8 @@ A project imported by an older version keeps the pin's own name: import it again
     `export.gerbers`, `export.ipc2581`, `export.kicad` and an output job's Gerber or IPC-2581 outputs are refused, writing nothing, while a
     polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
     `pcb.pour.repour {"board": 0}` (Tools > Polygon Pours > Repour All) fixes it.
+    The fab exports and output jobs warn, in `warnings`, of text and footprint objects drawn on an internal plane from Altium: they are
+    copper in these files, while Altium cuts them out of the plane.
     Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium),
     so they line up with Altium's own Gerbers; `{"absolute": true}` (or `absolute` in an outjob) writes them from absolute zero.
     A part's X/Y in a pick and place file is the middle of its pad centres (Altium's Center-X/Y), not the footprint's origin; a part with no pads gets its origin.
