@@ -172,18 +172,12 @@ const MFG_DEFAULTS: &[(RuleKind, &str, Coord)] = &[
 /// The rules a run checks: [`effective_rules`] that are enabled and that the checker reads, as
 /// (rule kind, rule name). Empty only when the board turned every one of them off.
 pub fn evaluated_rules(board: &Board) -> Vec<(RuleKind, String)> {
-    effective_rules(board).iter().filter(|r| r.enabled() && !silent(r) && !by_template(r) && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
+    effective_rules(board).iter().filter(|r| r.enabled() && !silent(r) && !vias::by_template(r) && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
 }
 
 /// The rule guides routing, but DRC reports nothing under it.
 fn silent(r: &Rule) -> bool {
     r.get("DRCCHECK") == Some("FALSE")
-}
-
-/// A RoutingVias rule that allows certain via templates. The smallest and largest sizes stored
-/// beside them are not in use, and the import does not read the templates, so it checks nothing.
-fn by_template(r: &Rule) -> bool {
-    r.kind() == RuleKind::RoutingVias && r.get("USEVIATEMPLATES").is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
 }
 
 /// The violation kind a rule of `kind` reports, when it has one.
@@ -646,7 +640,7 @@ impl<'a> Ctx<'a> {
 
     /// RoutingVias: the via's diameter and hole within the rule's min..max, unless it goes by template.
     fn via_size(&mut self, owner: usize, v: &Via, key: &ItemRef, at: Point) {
-        let Some(r) = applicable(self.rules, &RuleKind::RoutingVias, &self.infos[owner], None).filter(|r| !by_template(r)) else { return };
+        let Some(r) = applicable(self.rules, &RuleKind::RoutingVias, &self.infos[owner], None).filter(|r| !vias::by_template(r)) else { return };
         let RuleValues::RoutingVias(rv) = r.values() else { return };
         let checks = [("diameter", v.diameter, rv.min_width.map(|l| l.0), rv.max_width.map(|l| l.0)), ("hole", v.hole, rv.min_hole.map(|l| l.0), rv.max_hole.map(|l| l.0))];
         for (what, size, min, max) in checks {
