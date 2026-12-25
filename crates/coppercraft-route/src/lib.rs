@@ -283,7 +283,7 @@ pub struct InteractiveRoute {
 }
 
 /// Refuse an internal plane, which cannot be routed on.
-fn signal(board: &Board, l: Layer) -> Result<(), String> {
+pub fn signal(board: &Board, l: Layer) -> Result<(), String> {
     coppercraft_model::copper::plane(board, l).map_or(Ok(()), |name| Err(format!("{name} is an internal plane, which cannot be routed on: pick a signal layer, or make {name} one in the layer stack")))
 }
 

@@ -221,7 +221,7 @@ fn on_planes(board: &Board) -> BTreeMap<Id, Placed<'_>> {
     board.items.iter().filter_map(|it| {
         let Kind::Pour(p) = &it.kind else { return None };
         let layer = layers.0[layers.pos(p.layer)?];
-        matches!(layer, Layer::Plane(_)).then(|| (it.id, (layer, p.net.or(it.net).and_then(|n| board.net_name(n)), &p.outline[..])))
+        coppercraft_model::copper::plane(board, layer).map(|_| (it.id, (layer, p.net.or(it.net).and_then(|n| board.net_name(n)), &p.outline[..])))
     }).collect()
 }
 
@@ -275,7 +275,9 @@ pub fn resplit(board: &mut Board, was: &Board) -> Result<Vec<Id>, Error> {
     let changed: Vec<(Layer, Rect, Shapes)> = changed.into_iter().map(|(l, r)| (l, r.inflate(reach))).map(|(l, r)| (l, r, shape(&[r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)]))).collect();
     let (mut near, mut far) = (vec![], vec![]);
     for (id, x) in new.iter().filter(|(_, x)| changed.iter().any(|c| c.0 == x.0)) {
-        let reached = changed.iter().any(|c| c.0 == x.0 && c.1.intersects(&around(x)) && shape(x.2).iter().any(|s| geo::overlaps(s, &c.2)));
+        // A plane that is a numbered copper layer fills as a pour does, where a cut can also drop
+        // an island far from it.
+        let reached = !matches!(x.0, Layer::Plane(_)) || changed.iter().any(|c| c.0 == x.0 && c.1.intersects(&around(x)) && shape(x.2).iter().any(|s| geo::overlaps(s, &c.2)));
         if reached { near.push(*id) } else { far.push(*id) }
     }
     if !far.is_empty() && only_pours_differ(board, was) {

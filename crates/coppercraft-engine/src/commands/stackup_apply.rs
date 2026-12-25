@@ -443,6 +443,7 @@ mod tests {
         let e = s.run("pcb.stackup.apply", json!({"board": 0, "stackup": "Simple 2-layer"})).unwrap_err().to_string();
         assert!(e.contains("GND has Polygon 1 and PWR has Polygon 2") && e.contains("4 or more layers"), "{e}");
         assert_eq!(s.project, before);
+        s.run("pcb.stackup.layer", json!({"board": 0, "layer": "GND", "kind": "signal"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "width": "0.2mm", "points": [["12mm", "1mm"], ["15mm", "1mm"], ["15mm", "5mm"]]})).unwrap();
         s.run("edit.delete", json!({"items": ids.map(sel)})).unwrap();
         let v = s.run("pcb.stackup.preview", json!({"board": 0, "stackup": "Simple 2-layer"})).unwrap();

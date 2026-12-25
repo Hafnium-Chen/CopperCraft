@@ -960,20 +960,22 @@ fn net_of(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
     }))
 }
 
-cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a copper layer (0 = top).", edits: true,
+cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a copper signal `layer`: a number (0 = top) or its name. Internal planes take no tracks.", edits: true,
     example: json!({"board": 0, "layer": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]], "width": "10mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { board: usize, layer: u8, points: Vec<P>, width: Len, net: Option<String> }
+        struct A { board: usize, layer: board::LayerArg, points: Vec<P>, width: Len, net: Option<String> }
         let a: A = params("pcb.place.line", v)?;
         if a.points.len() < 2 {
             return Err(Error::Refused("a track needs two points".into()));
         }
         let ids: Vec<Id> = (1..a.points.len()).map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
+        let layer = board::copper_layer(b, &a.layer)?;
+        coppercraft_route::signal(b, layer).map_err(Error::Refused)?;
         let net = net_of(b, a.net);
         for (w, id) in a.points.windows(2).zip(&ids) {
-            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(a.layer), a: w[0].pt(), b: w[1].pt(), width: a.width.0 } }.into());
+            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0].pt(), b: w[1].pt(), width: a.width.0 } }.into());
         }
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });

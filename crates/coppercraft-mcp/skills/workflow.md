@@ -288,7 +288,8 @@ A project imported by an older version keeps the pin's own name: import it again
    inside the outline; Gerbers draw it on the edge layer and DRC keeps copper its edge clearance away). A cutout that came
    with an imported board has no id: `pcb.board.cutout {"board": 0}` lists those, and with `"index": 0` one of
    `"by": [dx, dy]`, `"points": [..]` or `"delete": true` moves, reshapes or deletes one. A keepout line is
-   `pcb.place.keepout_track {"board": 0, "points": [..], "width": "0.25mm"}`. Layer names: top, bottom, inner1..,
+   `pcb.place.keepout_track {"board": 0, "points": [..], "width": "0.25mm"}`. Layer names: top, bottom, a copper number
+   (0 = top) or the layer's own name in the stack (`"GND"`),
    top_overlay, top_paste, top_solder, mechanical1..32, keepout, multilayer (and the bottom_ ones).
    Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd; a bottom-side part's shows on Mechanical 16, or as the layer pairs of an imported Altium board have it) and silk
    that stays 0.15 mm clear of each pad's mask opening (the starter SilkToSolderMaskClearance) (LEDs keep a cathode bar beside pad 1). Place connectors a cable plugs into (USB, barrel jack, RJ45, card edge) with the
@@ -518,8 +519,9 @@ A project imported by an older version keeps the pin's own name: import it again
     their width: set new widths or run `pcb.drc`. If a smaller stackup is refused, `blocked` in the preview lists the objects
     on the layers that would go; delete or move them, or keep the layers. For controlled impedance use the fab's own stackup
     and check assumed Dk values with the fab; portable ones are for a first layout. `pcb.stackup {"preset": "JLC04161H-7628"}`
-    does the same as apply. Pour the inner planes with `pcb.pour.add {"layer": 1, ...}`
-    and drop pads to them with vias (`pcb.fanout {"net": "GND"}`). `examples/usb-4layer/design.json` is a complete 4-layer
+    does the same as apply. Pour the inner planes with `pcb.pour.add {"layer": "GND", ...}` (its name in the stack, or 1);
+    a split added, changed or removed there refills the plane at once. Tracks do not go on a plane (`pcb.place.line` refuses);
+    drop pads to them with vias (`pcb.fanout {"net": "GND"}`). `examples/usb-4layer/design.json` is a complete 4-layer
     USB-C board: Sig/GND/PWR/Sig, the USB pair routed with `pcb.route.diff_pair` and tuned, ready for design.check.
     One layer at a time (Design > Layer Stack Manager): `pcb.stackup.layer {"board": 0}` lists the rows, then
     `pcb.stackup.layer {"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6, "material": "FR-4"}` sets a
