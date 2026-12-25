@@ -1600,8 +1600,8 @@ pub struct BoardCache {
     shape: Tess,
     edges: Vec<Vec<Point>>,
     shown: Vec<bool>,
-    /// The parts of tracks no pad or via covers, by primitive: where their names can go.
-    free: std::cell::RefCell<std::collections::HashMap<usize, Vec<track_names::Span>>>,
+    /// Where names on tracks and pads can go, by primitive.
+    free: std::cell::RefCell<std::collections::HashMap<usize, track_names::Covers>>,
 }
 
 /// Board-space bounds of a primitive, with its tessellation when it has one.
@@ -1814,7 +1814,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
     let bright = |i: usize| (i, lit.fade(cache.owners[i], cache.prims[i].2));
     let dim = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map_or(1.0, |x| x.dim);
     let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { dim(l) * f32::from(color(l).a()) / 255.0 };
-    for l in order {
+    for (n, &l) in order.iter().enumerate() {
         if !visible(l) {
             continue;
         }
@@ -1827,6 +1827,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
         let Some((_, indices)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
         let pads_start = indices.partition_point(|&i| !matches!(cache.prims[i].1, pcb::Kind::Pad(_) | pcb::Kind::Via(_)));
         let (traces, pads) = indices.split_at(pads_start);
+        let later: Vec<pcb::Layer> = order[n + 1..].iter().copied().filter(|l| visible(*l)).collect();
         for group in [traces, pads] {
             let shown = || group.iter().copied().filter(|&i| cache.shown[i]);
             for i in shown() {
@@ -1840,7 +1841,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
             sink.flush(p);
             // Later layers and pads cover text just as they cover traces.
             let labels = shown().filter(|&i| !show_holes || drill(&cache.prims[i].1).is_none()).map(bright);
-            net_labels(p, xf, b, cache, labels, &label_alpha);
+            net_labels(p, xf, b, cache, labels, &later, &label_alpha);
         }
     }
     // 3D bodies as Altium draws them in 2D: each body's outline on its mechanical layer.
@@ -1869,7 +1870,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
             }
         }
         sink.flush(p);
-        net_labels(p, xf, b, cache, drilled().map(bright), &label_alpha);
+        net_labels(p, xf, b, cache, drilled().map(bright), &[], &label_alpha);
     }
 }
 
@@ -1886,8 +1887,8 @@ const PAD_TEXT_MAX: f64 = 500_000.0;
 
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
 /// inside vias, each only when it is big enough on screen to read. Each of `prims` (by its place in
-/// `cache`) comes with how bright it is.
-fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, prims: impl Iterator<Item = (usize, f32)>, layer_alpha: &dyn Fn(pcb::Layer) -> f32) {
+/// `cache`) comes with how bright it is; the layers in `over` are drawn over them.
+fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, prims: impl Iterator<Item = (usize, f32)>, over: &[pcb::Layer], layer_alpha: &dyn Fn(pcb::Layer) -> f32) {
     let on = |f: &std::sync::atomic::AtomicBool| f.load(std::sync::atomic::Ordering::Relaxed);
     let numbers = on(&SHOW_PAD_NUMBERS);
     let name = |n: Option<pcb::NetId>, k: &pcb::Kind| {
@@ -1925,8 +1926,14 @@ fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, pr
                 // Capped, as Altium does, so a big pad (a mounting hole) gets small text in its
                 // middle rather than letters as big as the pad.
                 let size = lines.iter().map(|s| fit(s, long * room)).fold((short * room * 0.7 / n.max(1.0)).min(PAD_TEXT_MAX), f64::min);
+                let mut middle = Some(pad.at);
+                if over.contains(&pcb::Layer::MultiLayer) {
+                    let widest = lines.iter().map(|s| s.chars().count()).max().unwrap_or(0) as f64 * 0.6 * size;
+                    middle = cache.pad_spot(i, pad.at, angle, (long * room, short * room), (widest, n * size * 1.1));
+                }
+                let Some(middle) = middle else { continue };
                 for (i, s) in lines.iter().enumerate() {
-                    let at = Point::polar(pad.at, (((n - 1.0) / 2.0 - i as f64) * size * 1.1) as Coord, angle + 90.0);
+                    let at = Point::polar(middle, (((n - 1.0) / 2.0 - i as f64) * size * 1.1) as Coord, angle + 90.0);
                     text(p, xf, at, s, size as Coord, Align2::CENTER_CENTER, angle, col);
                 }
             }
@@ -1945,7 +1952,9 @@ fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, pr
                 }
                 let angle = upright(((e.y - a.y) as f64).atan2((e.x - a.x) as f64).to_degrees());
                 let half = vec2(xf.len(label as Coord), xf.len(size as Coord)) / 2.0;
-                let (places, mut left) = track_names::places(&cache.free_spans(i), label, track_names::in_view(xf, *a, *e, p.clip_rect()));
+                let view = track_names::in_view(xf, *a, *e, p.clip_rect());
+                let [clear, free] = cache.free_spans(i, over).map(|free| track_names::places(&free, label, view));
+                let (places, mut left) = if clear.0.is_empty() { free } else { clear };
                 for along in places {
                     let t = along / length;
                     let at = Point { x: a.x + ((e.x - a.x) as f64 * t) as Coord, y: a.y + ((e.y - a.y) as f64 * t) as Coord };

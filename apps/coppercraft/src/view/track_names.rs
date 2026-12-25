@@ -1,4 +1,4 @@
-//! Where the net name goes along a track: in the parts that no pad, via or other name covers.
+//! Where net names go on tracks and pads, so that nothing drawn later covers them.
 
 use super::{BoardCache, Xf, drill, shape};
 use coppercraft_model::geom::{Coord, Point, Rect};
@@ -16,19 +16,91 @@ pub(super) fn height(width: Coord) -> f64 {
 /// How much longer than its name a stretch must be to take it.
 pub(super) const ROOM: f64 = 1.3;
 
+/// What is worked out the first time a name is drawn on a track or pad.
+pub(super) enum Covers {
+    /// The stretches covered, each with the layer of what covers it (MultiLayer for all that is drilled).
+    Track(Vec<(pcb::Layer, Span)>),
+    /// The size of the text on the pad, and where its middle goes.
+    Pad(Span, Option<Point>),
+}
+
+/// Silkscreen, mechanical drawing and the like. Masks and paste are see-through, and lie on every pad.
+fn drawing(l: pcb::Layer) -> bool {
+    use pcb::Layer::{BottomPaste, BottomSolder, Copper, MultiLayer, Plane, TopPaste, TopSolder};
+    !matches!(l, Copper(_) | Plane(_) | MultiLayer | TopSolder | BottomSolder | TopPaste | BottomPaste)
+}
+
+fn rings(k: &pcb::Kind) -> Vec<Vec<Point>> {
+    if let pcb::Kind::Text(t) = k {
+        let r = super::text_box(t);
+        return vec![vec![r.min, Point { x: r.max.x, y: r.min.y }, r.max, Point { x: r.min.x, y: r.max.y }]];
+    }
+    shape::item_rings(k, 0).unwrap_or_default()
+}
+
 impl BoardCache {
-    /// The parts of track `i` that no pad or via covers, worked out the first time its name is drawn.
-    pub(super) fn free_spans(&self, i: usize) -> Vec<Span> {
-        let (layer, pcb::Kind::Track { a, b, width, .. }, _) = &self.prims[i] else { return vec![] };
-        let work = || {
-            let half = height(*width) / 2.0;
-            let r = Rect::new(*a, *b).inflate(half as Coord + 1);
-            let near = self.tree.locate_in_envelope_intersecting(&rstar::AABB::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y]));
-            let covers = near.map(|e| &self.prims[e.data]).filter(|(l, k, _)| drill(k).is_some() || (l == layer || *l == pcb::Layer::MultiLayer) && matches!(k, pcb::Kind::Pad(_)));
-            let covered = covers.filter_map(|(_, k, _)| shape::item_rings(k, 0)).flatten().filter_map(|ring| covered(&ring, *a, *b, half)).collect();
-            free(covered, a.distance(*b))
+    fn near(&self, i: usize, r: Rect) -> impl Iterator<Item = &super::Prim> {
+        self.tree.locate_in_envelope_intersecting(&rstar::AABB::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y])).filter(move |e| e.data != i).map(|e| &self.prims[e.data])
+    }
+
+    fn track_covers(&self, i: usize) -> Covers {
+        let (layer, pcb::Kind::Track { a, b, width, .. }, _) = &self.prims[i] else { return Covers::Track(vec![]) };
+        let half = height(*width) / 2.0;
+        let on = |(l, k, _): &super::Prim| match k {
+            _ if drill(k).is_some() => Some(pcb::Layer::MultiLayer),
+            pcb::Kind::Pad(_) if l == layer || *l == pcb::Layer::MultiLayer => Some(*l),
+            pcb::Kind::Pad(_) | pcb::Kind::Pour(_) => None,
+            _ => Some(*l).filter(|l| drawing(*l)),
         };
-        self.free.borrow_mut().entry(i).or_insert_with(work).clone()
+        let found = self.near(i, Rect::new(*a, *b).inflate(half as Coord + 1)).filter_map(|x| Some((on(x)?, rings(&x.1))));
+        Covers::Track(found.flat_map(|(l, rings)| rings.into_iter().filter_map(move |ring| Some((l, covered(&ring, *a, *b, half)?)))).collect())
+    }
+
+    /// The parts of track `i` that nothing on the layers in `over` covers, and those that no pad or via covers.
+    pub(super) fn free_spans(&self, i: usize, over: &[pcb::Layer]) -> [Vec<Span>; 2] {
+        let (layer, pcb::Kind::Track { a, b, .. }, _) = &self.prims[i] else { return Default::default() };
+        let mut known = self.free.borrow_mut();
+        let Covers::Track(covers) = known.entry(i).or_insert_with(|| self.track_covers(i)) else { return Default::default() };
+        let seen = |drawings: bool| covers.iter().filter(|(l, _)| l == layer || over.contains(l) && (drawings || !drawing(*l))).map(|c| c.1).collect();
+        [true, false].map(|drawings| free(seen(drawings), a.distance(*b)))
+    }
+
+    /// The middle of the text on pad `i`: the pad's, or when a via covers that, the longest free part of
+    /// the pad along its middle or either side. `room` is the space for the text along `angle` and across
+    /// it, `text` its size. None when it fits nowhere.
+    pub(super) fn pad_spot(&self, i: usize, at: Point, angle: f64, room: Span, text: Span) -> Option<Point> {
+        let mut known = self.free.borrow_mut();
+        if let Some(Covers::Pad(size, spot)) = known.get(&i)
+            && *size == text
+        {
+            return *spot;
+        }
+        let spot = self.find_pad_spot(i, at, angle, room, text);
+        known.insert(i, Covers::Pad(text, spot));
+        spot
+    }
+
+    fn find_pad_spot(&self, i: usize, at: Point, angle: f64, room: Span, text: Span) -> Option<Point> {
+        let vias: Vec<_> = self.near(i, super::bounds(&self.prims[i].1, None)).filter(|x| drill(&x.1).is_some()).flat_map(|x| rings(&x.1)).collect();
+        if vias.is_empty() {
+            return Some(at);
+        }
+        let aside = ((room.1 - text.1) / 2.0).max(0.0);
+        let (mut best, mut spot) = (text.0 * 1.1, None);
+        for row in [0.0, aside, -aside] {
+            let mid = Point::polar(at, row as Coord, angle + 90.0);
+            let [a, b] = [-0.5, 0.5].map(|t| Point::polar(mid, (room.0 * t) as Coord, angle));
+            let spans = free(vias.iter().filter_map(|ring| covered(ring, a, b, text.1 / 2.0)).collect(), a.distance(b));
+            if row == 0.0 && spans.iter().any(|(s, e)| *s <= (room.0 - text.0) / 2.0 && *e >= (room.0 + text.0) / 2.0) {
+                return Some(at);
+            }
+            for (s, e) in spans {
+                if e - s > best {
+                    (best, spot) = (e - s, Some(Point::polar(a, ((s + e) / 2.0) as Coord, angle)));
+                }
+            }
+        }
+        spot
     }
 }
 
@@ -162,22 +234,53 @@ mod tests {
         }))
     }
 
-    /// The middles of the names written on tracks of net PLLFILT, in mm: pads and vias are too small on
-    /// screen to have one, or are left out by their place.
-    fn names(items: Vec<pcb::Item>) -> Vec<[f32; 2]> {
+    /// The texts on a board of net PLLFILT, with their middles and heights in mm.
+    fn texts(items: Vec<pcb::Item>) -> Vec<(String, [f32; 2], f32)> {
         let b = pcb::Board { nets: ["PLLFILT"].map(|name| pcb::Net { name: name.into() }).into(), items: items.into_iter().map(Into::into).collect(), ..Default::default() };
         let xf = Xf { screen: egui::pos2(400.0, 400.0), centre: Pos2::ZERO, zoom: 1.0 };
-        let looks = [pcb::Layer::Copper(0), pcb::Layer::MultiLayer].map(|l| LayerLook::new(l, rgb(0xFF0000), true));
+        let looks = [pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopOverlay].map(|l| LayerLook::new(l, rgb(0xFF0000), true));
         let mm = |p: Pos2| [(p.x - 400.0) * 0.0254, (400.0 - p.y) * 0.0254];
-        let mut out: Vec<[f32; 2]> = scene(|p| board(p, &xf, &b, &looks, pcb::Layer::Copper(0), None))
+        scene(|p| board(p, &xf, &b, &looks, pcb::Layer::Copper(0), None))
             .iter()
             .filter_map(|s| match s {
-                Shape::Text(t) if t.galley.job.text == "PLLFILT" && (t.galley.size().y * 0.0254) > 0.38 => Some(mm(t.pos + egui::emath::Rot2::from_angle(t.angle) * (t.galley.size() / 2.0))),
+                Shape::Text(t) => Some((t.galley.job.text.clone(), mm(t.pos + egui::emath::Rot2::from_angle(t.angle) * (t.galley.size() / 2.0)), t.galley.size().y * 0.0254)),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// The middles of the names on tracks: those on pads and vias are smaller.
+    fn names(items: Vec<pcb::Item>) -> Vec<[f32; 2]> {
+        let mut out: Vec<_> = texts(items).into_iter().filter(|t| t.0 == "PLLFILT" && t.2 > 0.38).map(|t| t.1).collect();
         out.sort_by(|a, b| a.partial_cmp(b).unwrap());
         out
+    }
+
+    fn via(id: u64, at: Point, diameter: Coord) -> pcb::Item {
+        item(id, pcb::Kind::Via(pcb::Via { at, diameter, hole: diameter / 2, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() }))
+    }
+
+    #[test]
+    fn the_text_of_a_pad_keeps_clear_of_a_via_in_it() {
+        let long = pad(1, pt(0, 0), pt(8 * MM, MM));
+        let at = |items| texts(items).into_iter().map(|t| t.1).collect::<Vec<_>>();
+        let alone = at(vec![long.clone()]);
+        assert!(alone.len() == 1 && alone[0][0].abs() < 0.05, "in the middle: {alone:?}");
+        let aside = at(vec![long.clone(), via(2, pt(MM * 27 / 10, 0), MM * 6 / 10)]);
+        assert!(aside.iter().any(|q| q[0].abs() < 0.05), "a via clear of the middle does not move it: {aside:?}");
+        let moved = at(vec![long, via(2, pt(0, 0), MM)]);
+        assert!(moved.len() == 2 && moved.iter().any(|q| q[0].abs() > 1.2), "beside the via, which has its own: {moved:?}");
+        assert_eq!(at(vec![pad(1, pt(0, 0), pt(MM, MM)), via(2, pt(0, 0), MM * 6 / 10)]).len(), 1, "no room: only the via's");
+    }
+
+    #[test]
+    fn a_name_keeps_clear_of_silkscreen_when_it_can() {
+        let silk = |a, b| item(9, pcb::Kind::Track { layer: pcb::Layer::TopOverlay, a, b, width: MM / 5 });
+        let t = track(1, pt(0, 0), pt(5 * MM, 0));
+        let at = names(vec![t.clone(), silk(pt(5 * MM / 2, -MM), pt(5 * MM / 2, MM))]);
+        assert!(at.len() == 1 && (at[0][0] - 2.5).abs() > 1.0, "beside the line: {at:?}");
+        let at = names(vec![t, silk(pt(-MM, 0), pt(6 * MM, 0))]);
+        assert!(at.len() == 1 && (at[0][0] - 2.5).abs() < 0.1, "under it all along: where it was: {at:?}");
     }
 
     /// A USB hub: the track ends in a long pad, which cut its name off.
@@ -189,7 +292,7 @@ mod tests {
         let at = names(vec![t.clone(), pad(2, pt(4 * MM, 0), pt(3 * MM, MM / 2))]);
         assert!(at.len() == 1 && (at[0][0] - 1.25).abs() < 0.1, "in the middle of what the pad leaves: {at:?}");
         // A via over the middle leaves two halves too short for the name: it is left out.
-        let via = item(3, pcb::Kind::Via(pcb::Via { at: pt(5 * MM / 2, 0), diameter: 2 * MM, hole: MM, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() }));
+        let via = via(3, pt(5 * MM / 2, 0), 2 * MM);
         assert!(names(vec![t, via]).iter().all(|q| q[0] > 1.6 && q[0] < 3.4), "only the via's own name");
     }
 
