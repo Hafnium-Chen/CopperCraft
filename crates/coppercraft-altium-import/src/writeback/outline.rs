@@ -90,8 +90,8 @@ fn shape(edges: &[Edge], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     }
 }
 
-/// Set the vertices of a Board6 record. One that was there keeps its text to the letter.
-fn put(rec: &mut PropRecord, now: &[OutlineVertex], was: &[OutlineVertex]) {
+/// Set the vertices of a Board6 or Polygons6 record. One that was there keeps its text to the letter.
+pub(super) fn put(rec: &mut PropRecord, now: &[OutlineVertex], was: &[OutlineVertex]) {
     let old: Vec<[Option<String>; 8]> = (0..was.len()).map(|k| VERTEX_KEYS.map(|key| rec.get(&format!("{key}{k}")))).collect();
     let angle = |v: f64| fmt_float(v, old.first().and_then(|o| o[5].as_deref()).unwrap_or_default());
     for (k, v) in now.iter().enumerate() {

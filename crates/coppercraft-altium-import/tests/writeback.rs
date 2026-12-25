@@ -491,7 +491,8 @@ fn corpus_component_flip_round_trips() {
     let ci = (0..b.components.len()).filter(|&c| has_pads(&b.components[c])).max_by_key(|&c| extra(c as u16)).unwrap();
     b.components[ci].placement.mirror = true;
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
-    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    // Copper under the part changed, so the pours there are named for repouring; the same below.
+    assert!(r.warnings.iter().all(|w| w.contains("no longer suits")), "{} warnings", r.warnings.len());
     assert_eq!(r.changed.get("Components6"), Some(&1));
     let bytes = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1;
     let doc = PcbDoc::from_bytes(bytes).unwrap();
@@ -508,9 +509,21 @@ fn corpus_component_flip_round_trips() {
             }
         }
     }
-    let top = |l: coppercraft_altium::pcb::Layer| matches!(l, coppercraft_altium::pcb::Layer::Top | coppercraft_altium::pcb::Layer::TopOverlay | coppercraft_altium::pcb::Layer::TopPaste | coppercraft_altium::pcb::Layer::TopSolder);
-    let on_top = |d: &PcbDoc| d.pads().iter().filter(|p| p.component() == mine && top(p.layer())).count() + d.texts().iter().filter(|t| t.component() == mine && top(t.layer())).count() + d.tracks().iter().filter(|t| t.component() == mine && top(t.layer())).count();
-    assert!(on_top(&orig) > 0 && on_top(&doc) == 0, "nothing of the flipped part is left on a top layer");
+    use coppercraft_altium::pcb::Layer as AL;
+    let top = |l: AL| match l {
+        AL::Top | AL::TopOverlay | AL::TopPaste | AL::TopSolder => Some(true),
+        AL::Bottom | AL::BottomOverlay | AL::BottomPaste | AL::BottomSolder => Some(false),
+        _ => None,
+    };
+    let sides = |d: &PcbDoc| -> Vec<Option<bool>> {
+        let pads = d.pads().iter().filter(|p| p.component() == mine).map(|p| top(p.layer()));
+        let texts = d.texts().iter().filter(|t| t.component() == mine).map(|t| top(t.layer()));
+        pads.chain(texts).chain(d.tracks().iter().filter(|t| t.component() == mine).map(|t| top(t.layer()))).collect()
+    };
+    // A part can draw on both sides, so each object is looked at by itself.
+    let (was, now) = (sides(&orig), sides(&doc));
+    assert!(was.contains(&Some(true)), "the part has something on a top layer");
+    assert!(was.len() == now.len() && was.iter().zip(&now).all(|(a, b)| a.map(|t| !t) == *b), "every object of the flipped part is on the other side");
     // Re-import: the same placement, and the footprint unchanged in its own frame.
     let back = coppercraft_altium_import::board(&mut coppercraft_model::Project::new("back"), &doc, &file, &mut vec![]);
     let (want, got) = (&imp.project.boards[bi].components[ci], &back.components[ci]);
@@ -580,7 +593,7 @@ fn corpus_delete_round_trips() {
     let pi = c.footprint.items.iter().position(|i| matches!(i.kind, Kind::Pad(_))).unwrap();
     let p = c.footprint.items.remove(pi).origin.unwrap().index;
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
-    assert!(r.warnings.is_empty() && r.changed.is_empty() && r.added.is_empty(), "{} warnings", r.warnings.len());
+    assert!(r.warnings.iter().all(|w| w.contains("no longer suits")) && r.changed.is_empty() && r.added.is_empty(), "{} warnings", r.warnings.len());
     assert_eq!((r.deleted.get("Tracks6"), r.deleted.get("Pads6")), (Some(&1), Some(&1)));
     let doc = PcbDoc::from_bytes(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1).unwrap();
 
@@ -683,7 +696,7 @@ fn corpus_pad_and_text_edits_round_trip() {
         want_text = Some((idx, t.clone()));
     }
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
-    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    assert!(r.warnings.iter().all(|w| w.contains("no longer suits")), "{} warnings", r.warnings.len());
     assert_eq!(r.changed.get("Pads6"), Some(&1));
     assert_eq!(r.changed.get("Texts6").copied(), want_text.as_ref().map(|_| 1));
     let doc = PcbDoc::from_bytes(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1).unwrap();
