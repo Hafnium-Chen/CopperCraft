@@ -89,9 +89,12 @@ fn options(s: &GerberSettings) -> Options {
     Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm), mechanical: s.mechanical.clone(), absolute: s.absolute }
 }
 
+/// A board by its place in the project, the settings it was drawn with, and its files.
+type DrawnBoard = (usize, GerberSettings, Rc<Vec<Plot>>);
+
 /// The Gerber and drill files of a run, each board drawn once for all outputs with the same settings.
 #[derive(Default)]
-struct Drawn(RefCell<Vec<(usize, GerberSettings, Rc<Vec<Plot>>)>>);
+struct Drawn(RefCell<Vec<DrawnBoard>>);
 
 impl Drawn {
     fn of(&self, board: &Board, bi: usize, s: &GerberSettings) -> Rc<Vec<Plot>> {
