@@ -162,6 +162,8 @@ pub enum Fit {
     Objects,
     /// The board shape (the whole board when it has none), as Altium's Fit Board.
     Board,
+    /// This part of it, with some of what is round it.
+    Area(coppercraft_model::geom::Rect),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -7,7 +7,7 @@ use crate::shell::panel_parts::{self as parts, CONTROL};
 use crate::shell::panel_rows::TEXT;
 use crate::shell::prop_rows::dropdown_in;
 use crate::shell::storage::history::{today, when_in};
-use crate::shell::{DocKind, Shell};
+use crate::shell::{DocKind, Fit, Shell};
 use coppercraft_engine::Sel;
 use coppercraft_model::{Project, geom::Rect as GRect};
 use coppercraft_vcs::ChangeKind;
@@ -300,9 +300,8 @@ impl Shell {
         // Selecting changes nothing in the design, so it is not logged in Messages.
         let _ = self.session.run("edit.select", json!({"items": items}));
         if let Some(r) = boxes.into_iter().map(|b| b.1).reduce(GRect::union) {
-            self.pn_zoom_to(r);
             if let Some(d) = self.docs.get_mut(self.active) {
-                d.fit = None;
+                d.fit = Some(Fit::Area(r));
             }
         }
     }

@@ -8,7 +8,7 @@ use crate::shell::jobs::Job;
 use crate::shell::panel_parts::{self as parts, CONTROL};
 use crate::shell::panel_rows::{Glyph, ROW, TEXT, line_text};
 use crate::shell::recovery::After;
-use crate::shell::{DocKind, Shell};
+use crate::shell::{DocKind, Fit, Shell};
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::eco::heading;
 use coppercraft_engine::commands::vcs::Release;
@@ -407,8 +407,8 @@ impl Shell {
             self.set_net_hl(net);
         }
         let _ = self.session.run("edit.select", serde_json::json!({"items": items}));
-        if let Some(r) = room {
-            self.pn_zoom_to(r);
+        if let Some((r, d)) = room.zip(self.docs.get_mut(self.active)) {
+            d.fit = Some(Fit::Area(r));
         }
     }
 

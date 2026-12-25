@@ -77,8 +77,9 @@ fn places(layout: Layout, area: Rect, n: usize) -> Vec<Rect> {
 pub(super) fn fit(doc: &mut Doc, project: &coppercraft_model::Project, rect: Rect, free: Rect, how: Fit) {
     let mil = |c: i64| c as f32 / view::NM_PER_MIL;
     let corners = |r: coppercraft_model::geom::Rect| (pos2(mil(r.min.x), mil(r.min.y)), pos2(mil(r.max.x), mil(r.max.y)));
-    let (min, max) = match doc.kind {
-        DocKind::Schematic => {
+    let (min, max) = match (doc.kind, how) {
+        (_, Fit::Area(r)) => corners(r.inflate(5_000_000)),
+        (DocKind::Schematic, _) => {
             let sheet = project.sheets.get(doc.index);
             let size = sheet.map_or(coppercraft_model::geom::pt(279_400_000, 215_900_000), |s| s.size);
             match sheet.map(|s| view::sheet_extent(s)).filter(|r| !r.is_empty() && how == Fit::Objects) {
@@ -86,7 +87,7 @@ pub(super) fn fit(doc: &mut Doc, project: &coppercraft_model::Project, rect: Rec
                 None => (pos2(0.0, 0.0), pos2(mil(size.x), mil(size.y))),
             }
         }
-        DocKind::Pcb => {
+        (DocKind::Pcb, _) => {
             let outline = |b: &pcb::Board| -> coppercraft_model::geom::Rect { view::outline_points(b).into_iter().collect() };
             let board = project.boards.get(doc.index).map(|b| &**b);
             let shape = board.map(outline).filter(|r| how == Fit::Board && !r.is_empty());
@@ -366,6 +367,17 @@ impl Shell {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_place_to_look_at_lands_clear_of_the_panels() {
+        let (canvas, free) = (Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0)), Rect::from_min_size(pos2(300.0, 60.0), vec2(500.0, 300.0)));
+        let via = coppercraft_model::geom::pt(20_000_000, 30_000_000);
+        let place = coppercraft_model::geom::Rect::new(via, via).inflate(300_000);
+        let mut s = Shell::new(&egui::Context::default(), None);
+        fit(&mut s.docs[0], &s.session.project, canvas, free, Fit::Area(place));
+        let at = s.docs[0].to_screen(canvas, pos2(20_000_000.0 / view::NM_PER_MIL, 30_000_000.0 / view::NM_PER_MIL));
+        assert!(at.distance(free.center()) < 1.0 && s.docs[0].fit.is_none(), "{at:?} is not in the middle of {free:?}");
+    }
 
     #[test]
     fn tiles_fill_the_area_without_overlapping() {
