@@ -48,12 +48,7 @@ impl Known {
 /// `false` when the file has no such layer or the shape is one a new region cannot say yet: a
 /// board cutout, or a keepout that is on neither copper nor the keepout layer.
 pub(super) fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, polygon: &Polygon, kind: RegionKind, net: Option<f64>, file: &str) -> bool {
-    let code = match kind {
-        RegionKind::Copper | RegionKind::Teardrop => "0",
-        RegionKind::KeepOut if layer == Layer::KeepOut || layer.is_copper() => "0",
-        RegionKind::Cutout => "1",
-        _ => return false,
-    };
+    let Some(code) = super::shapes::code(kind, layer) else { return false };
     let pl = owner.map(|o| o.c.placement.xf()).unwrap_or_default();
     let Some(on) = footprint_layer(doc, file, pl, layer) else { return false };
     push(doc, &on, code, -1, polygon, |p| pl.apply(p), |region| {

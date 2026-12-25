@@ -277,6 +277,14 @@ impl Region {
         self.0.replace_sub(0, &out);
     }
 
+    /// Give the region another outline and other holes; its properties stay.
+    pub fn set_shape(&mut self, shape_based: bool, outline: &[super::OutlineVertex], holes: &[Vec<(i32, i32)>]) {
+        let new = super::build::region_with_holes(self.layer_id(), &self.props(), outline, holes, shape_based);
+        let mut out = new.main().to_vec();
+        out[..14].copy_from_slice(&self.main()[..14]);
+        self.0.replace_sub(0, &out);
+    }
+
     /// Move outline vertex `i` in place. Returns false if `i` is out of range.
     pub fn set_vertex(&mut self, shape_based: bool, i: usize, x: f64, y: f64) -> bool {
         patch_vertex(self.0.sub_mut(0), shape_based, i, x, y)

@@ -177,11 +177,14 @@ fn cutouts(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, repor
     was.iter().flat_map(|&(i, _)| [Some(("Regions6", i)), twin(doc, i).map(|k| ("ShapeBasedRegions6", k))]).flatten().collect()
 }
 
-/// The ShapeBasedRegions6 record of the cutout in Regions6 record `i`: the one that starts at the
-/// same point.
-fn twin(doc: &PcbDoc, i: usize) -> Option<usize> {
+/// The ShapeBasedRegions6 record of the region in Regions6 record `i`: the one like it that starts
+/// at the same point. Of several there, the one that is as many along.
+pub(super) fn twin(doc: &PcbDoc, i: usize) -> Option<usize> {
     let r = doc.regions().get(i)?;
     let at = *r.outline(false).first()?;
-    let near = |r: &ap::Region| r.outline(true).first().is_some_and(|v| (v.x - at.x).abs() < 20.0 && (v.y - at.y).abs() < 20.0);
-    doc.shape_regions().iter().position(|s| crate::pcb::is_cutout(s) && s.component() == r.component() && near(s))
+    let like = |s: &ap::Region, shape| {
+        s.component() == r.component() && s.polygon() == r.polygon() && s.layer_id() == r.layer_id() && crate::pcb::is_cutout(s) == crate::pcb::is_cutout(r) && s.kind() == r.kind() && s.outline(shape).first().is_some_and(|v| (v.x - at.x).abs() < 20.0 && (v.y - at.y).abs() < 20.0)
+    };
+    let before = doc.regions()[..i].iter().filter(|s| like(s, false)).count();
+    doc.shape_regions().iter().enumerate().filter(|(_, s)| like(s, true)).nth(before).map(|(k, _)| k)
 }

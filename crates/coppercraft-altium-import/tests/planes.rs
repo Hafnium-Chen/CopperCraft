@@ -4,7 +4,7 @@
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{Layer as AL, OutlineVertex, PcbDoc, Primitive, PropRecord, Record, build};
 use coppercraft_altium_import::writeback::export;
-use coppercraft_model::geom::{Point, pt};
+use coppercraft_model::geom::{Point, Polygon, pt};
 use coppercraft_model::pcb::{Item, Kind, Layer, RegionKind};
 use std::path::{Path, PathBuf};
 
@@ -90,25 +90,53 @@ fn a_fill_and_a_region_on_a_plane_are_voids_and_stay_as_they_were_in_altium() {
 }
 
 #[test]
-fn moving_or_deleting_a_void_is_named_and_leaves_the_record() {
+fn moving_or_deleting_a_void_from_a_fill_is_named_and_leaves_the_record() {
     let (dir, src) = synthetic("edited", |_| {});
     let p = coppercraft_altium_import::import(&src).unwrap().project;
-    for stream in ["Fills6", "Regions6"] {
-        for delete in [false, true] {
-            let mut p = p.clone();
-            let items = &mut p.boards[0].items;
-            let k = items.iter().position(|i| i.origin.as_ref().is_some_and(|o| o.stream == stream)).unwrap();
-            if delete {
-                items.remove(k);
-            } else if let Kind::Region { polygon, .. } = &mut items[k].kind {
-                polygon.outline.iter_mut().for_each(|q| q.x += nm(100));
-            }
-            let out = dir.join(format!("{stream}-{delete}"));
-            let r = export(&p, &src, &out).unwrap();
-            assert!(r.warnings.iter().any(|w| w.contains(stream)), "{stream} delete={delete}: {:?}", r.warnings);
-            assert!(records(&out.join("Board.PcbDoc")) == records(&src));
-        }
+    for delete in [false, true] {
+        let mut p = p.clone();
+        edit_void(&mut p, "Fills6", delete, |polygon, _| polygon.outline.iter_mut().for_each(|q| q.x += nm(100)));
+        let out = dir.join(delete.to_string());
+        let r = export(&p, &src, &out).unwrap();
+        assert!(r.warnings.iter().any(|w| w.contains("Fills6")), "delete={delete}: {:?}", r.warnings);
+        assert!(records(&out.join("Board.PcbDoc")) == records(&src));
     }
+}
+
+/// Delete the void read from `stream`, or do `f` to it.
+fn edit_void(p: &mut coppercraft_model::Project, stream: &str, delete: bool, f: impl Fn(&mut Polygon, &mut Layer)) {
+    let items = &mut p.boards[0].items;
+    let k = items.iter().position(|i| i.origin.as_ref().is_some_and(|o| o.stream == stream)).unwrap();
+    if delete {
+        items.remove(k);
+    } else if let Kind::Region { polygon, layer, .. } = &mut items[k].kind {
+        f(polygon, layer);
+    }
+}
+
+#[test]
+fn a_void_from_a_region_is_moved_deleted_and_put_on_a_copper_layer() {
+    let (dir, src) = synthetic("region-void", |_| {});
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    let written = |name: &str, delete: bool, f: &dyn Fn(&mut Polygon, &mut Layer)| {
+        let mut p = p.clone();
+        edit_void(&mut p, "Regions6", delete, f);
+        let out = dir.join(name);
+        let r = export(&p, &src, &out).unwrap();
+        assert!(r.warnings.is_empty(), "{name}: {:?}", r.warnings);
+        let to = out.join("Board.PcbDoc");
+        assert!(records(&to).0 == records(&src).0, "the fill is left alone");
+        (PcbDoc::read(&to).unwrap(), coppercraft_altium_import::import(&to).unwrap().project)
+    };
+    let (d, back) = written("moved", false, &|q, _| q.outline.iter_mut().for_each(|q| q.x += nm(1000)));
+    assert_eq!((d.regions()[0].kind().unwrap_or(0), cutouts(&back.boards[0].items)), (0, 2));
+    assert!(plane_copper(&back.boards[0], pt(nm(1200), nm(2000))) && !plane_copper(&back.boards[0], pt(nm(2200), nm(2000))));
+    let (d, back) = written("deleted", true, &|_, _| {});
+    assert_eq!((d.regions().len(), cutouts(&back.boards[0].items)), (0, 1));
+    // On copper it still cuts, and is not copper itself.
+    let (d, back) = written("copper", false, &|_, l| *l = Layer::Copper(0));
+    assert_eq!((d.regions()[0].kind(), d.regions()[0].v7_layer()), (Some(1), Some(AL::Top)));
+    assert!(back.boards[0].items.iter().any(|i| matches!(i.kind, Kind::Region { layer: Layer::Copper(0), kind: RegionKind::Cutout, .. })));
 }
 
 #[test]

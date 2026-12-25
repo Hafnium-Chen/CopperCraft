@@ -177,8 +177,19 @@ fn keepouts_are_written_back_as_keepouts() {
     }
 }
 
+/// The free keepout track of `d`, 30 mil wide.
+fn got_wide(d: &PcbDoc) -> Polygon {
+    let mut d = d.clone();
+    d.tracks_mut()[1].set_width(30 * MIL);
+    let (_, got) = saved("wide", &d);
+    got.project.boards[0].items.iter().find_map(|i| match &i.kind {
+        Kind::Region { polygon, .. } if i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6" && o.index == 1) => Some(polygon.clone()),
+        _ => None,
+    }).unwrap()
+}
+
 #[test]
-fn an_edited_keepout_is_written_or_named() {
+fn an_edited_keepout_is_written() {
     let d = doc(FLAG);
     let (src, got) = saved("edit", &d);
     let p = got.project;
@@ -197,11 +208,30 @@ fn an_edited_keepout_is_written_or_named() {
     assert_eq!(flagged(&now), flagged(&d));
     assert_eq!([now.tracks()[1].x1() - d.tracks()[1].x1(), now.arcs()[2].cx() - d.arcs()[2].cx(), now.arcs()[3].cx() - d.arcs()[3].cx(), now.fills()[1].x2() - d.fills()[1].x2()], [100 * MIL; 4]);
     assert_eq!((now.arcs()[3].start_angle(), now.arcs()[3].end_angle()), (0.0, 360.0));
-    // A new shape, another layer, or copper instead: said, and the file keeps its keepouts.
-    for f in [&(|p: &mut Polygon, _: &mut Layer, _: &mut RegionKind| p.outline[0].x += 1_000_000) as &dyn Fn(&mut Polygon, &mut Layer, &mut RegionKind), &|_, l, _| *l = Layer::Copper(1), &|_, _, k| *k = RegionKind::Copper] {
-        let (r, now) = edit(f);
-        assert_eq!(r.warnings.iter().filter(|w| w.contains("is a keepout")).count(), 4, "{:?}", r.warnings);
-        assert_eq!((flagged(&now), r.deleted.is_empty()), (flagged(&d), true));
+    // On another layer each is still what it was drawn as, and nothing else of it changes.
+    let (r, now) = edit(&|_, l, _| *l = Layer::Copper(1));
+    assert!(r.warnings.is_empty() && r.deleted.is_empty() && r.added.is_empty(), "{:?}", r.warnings);
+    let want: Vec<_> = flagged(&d).into_iter().enumerate().map(|(k, (s, i, l))| (s, i, if s != "region" && [0, 2, 3, 6].contains(&k) { 32 } else { l })).collect();
+    assert_eq!(flagged(&now), want);
+    assert_eq!((now.tracks()[1].x1(), now.arcs()[2].radius(), now.fills()[1].rotation()), (d.tracks()[1].x1(), d.arcs()[2].radius(), d.fills()[1].rotation()));
+    // A wider track is a track still.
+    let mut q = p.clone();
+    let wide = q.boards[0].items.iter_mut().find(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6" && o.index == 1)).unwrap();
+    let Kind::Region { polygon, .. } = &mut wide.kind else { unreachable!() };
+    *polygon = got_wide(&d);
+    let (r, now) = back(&q, &src);
+    assert!(r.warnings.is_empty() && r.deleted.is_empty() && r.added.is_empty(), "{:?}", r.warnings);
+    assert_eq!(flagged(&now), flagged(&d));
+    assert!((now.tracks()[1].width() - 30 * MIL).abs() < 10 && (now.tracks()[1].x1() - d.tracks()[1].x1()).abs() < 10);
+    // One with a shape those cannot have is a region from then on, and copper is copper.
+    for (kind, keepouts) in [(RegionKind::KeepOut, 10), (RegionKind::Copper, 6)] {
+        let (r, now) = edit(&|p, _, k| {
+            p.outline[0].x += 1_000_000;
+            *k = kind;
+        });
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!((r.deleted.values().sum::<usize>(), r.added.get("Regions6")), (4, Some(&4)));
+        assert_eq!((flagged(&now).len(), now.regions().len() - d.regions().len()), (keepouts, 4));
     }
     // Deleted here is deleted there.
     let mut q = p.clone();
