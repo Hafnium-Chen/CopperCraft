@@ -65,6 +65,7 @@ pub const KINDS: &[Check] = &[
     check("Nets", "diff_pair_multiple", "Same Net used in Multiple Differential Pairs", "A net in two differential pairs", Some(Error), 72, true),
     check("Nets", "diff_pair_polarity_inverted", "Differential Pair Net Connection Polarity Inversed", "A differential pair wired the wrong way round", Some(Warning), 74, true),
     check("Nets", "diff_pair_unconnected_pin", "Differential Pair Net Unconnected To Differential Pair Pin", "One side of a pair misses its pin on a part the other side reaches", Some(Error), 75, true),
+    check("Nets", "diff_pair_wrong_pin", "Differential Pair Unproperly Connected to Device", "One side of a pair is on another pin of the part than the pair's own", Some(Error), 0, true),
     check("Buses", "bus_type_mismatch", "Mismatched electrical types on bus", "A bus is an input at its sheet entry and an output at its port, or the like", Some(Warning), 23, true),
     check("Buses", "bus_index_out_of_range", "Bus indices out of range", "A bus index outside the bus range", Some(Warning), 24, true),
     check("Buses", "bus_range_syntax", "Bus range syntax errors", "A bus range written wrongly", Some(Error), 25, true),
