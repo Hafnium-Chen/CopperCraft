@@ -7,7 +7,7 @@
 //! label, then a power port, a port, a sheet entry, or the first pin.
 
 pub mod built;
-mod bus_ends;
+pub mod bus_ends;
 pub mod channel_names;
 pub mod channels;
 pub mod directives;
@@ -593,7 +593,8 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             }
         }
         let harnessed = harness_nodes.iter().filter(|h| h.0 == si).map(|h| h.3).collect();
-        let (joined, notes) = bus_ends::on_sheet(sheet, &names[own_names..], &points, [&buses_at, &contacts.wires], &harnessed, &mut uf);
+        let opens = sheet_entries.iter().map(|e| (e.0, project.sheets[e.1].name.as_str())).collect();
+        let (joined, notes) = bus_ends::on_sheet(sheet, &opens, &names[own_names..], &points, [&buses_at, &contacts.wires], &harnessed, &mut uf);
         matched.extend(joined.iter().map(|j| j.0.0).chain(notes.iter().map(|n| n.node)));
         for ((n, i), to) in joined {
             let a = group(&mut uf, &mut global, member(n, i));

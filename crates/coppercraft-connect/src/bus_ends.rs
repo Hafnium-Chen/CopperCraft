@@ -1,9 +1,10 @@
 //! Buses on ports and sheet entries: which nets the members of `D[0..7]` are on a sheet.
 //!
-//! The bus drawn on the port or entry says it, not the name alone. Members go to those of the bus's
-//! net label: by index when both have one name, otherwise by their place in the range. On a bus with
-//! no such label, the ports and entries on it go to each other the same way. What cannot be matched
-//! is said, and joins nothing.
+//! The bus drawn on the port or entry says it, not the name. Members go to those of the bus's net
+//! label by their place in the two ranges, first to first, whatever the names and numbers: Altium
+//! 25.8 does so (`tests/bus_entries` of coppercraft-altium-import). On a bus with several labels, or
+//! with none and so between its ports and entries, Altium's rule is not known: there nets of one name
+//! go by number and others by place. What cannot be matched is said, and joins nothing.
 
 use crate::spelling::{fold, same};
 use crate::{MAX_BUS, Strength, Uf, at_mm, bus_range, expand};
@@ -11,6 +12,9 @@ use coppercraft_model::contact::Lines;
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Kind, Sheet};
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// How a message says that nets join by their place in the two ranges.
+pub const BY_PLACE: &str = "in the order of the two ranges, not by number";
 
 /// A port or sheet entry with a range name, of no more nets than are listed.
 struct End<'a> {
@@ -51,7 +55,8 @@ pub(crate) struct Note {
 /// What each member (an end's node, the place in its range) joins, and what could not be joined.
 type Joined = (Vec<((usize, usize), To)>, Vec<Note>);
 
-/// The members of `a` and `b` that are one net, by their places in the two ranges.
+/// The members of `a` and `b` that are one net, by their places in the two ranges, where neither is
+/// the only net label of the bus.
 fn pairs(a: &str, b: &str) -> Vec<(usize, usize)> {
     let range = |n| bus_range(n).filter(|r| r.1.abs_diff(r.2) < MAX_BUS);
     let (Some(x), Some(y)) = (range(a), range(b)) else { return vec![] };
@@ -75,8 +80,8 @@ fn add_once<'a>(list: &mut Vec<&'a str>, name: &'a str) {
 }
 
 /// The joins on one sheet. `names` and `points` are the sheet's own, with their nodes; `harness`
-/// are the nodes of its harness entries.
-pub(crate) fn on_sheet(sheet: &Sheet, names: &[(usize, Strength, String, usize)], points: &[(usize, Point, bool)], [buses, wires]: [&Lines<usize>; 2], harness: &HashSet<usize>, uf: &mut Uf) -> Joined {
+/// are the nodes of its harness entries, and `opens` the sheet below each sheet entry.
+pub(crate) fn on_sheet(sheet: &Sheet, opens: &HashMap<usize, &str>, names: &[(usize, Strength, String, usize)], points: &[(usize, Point, bool)], [buses, wires]: [&Lines<usize>; 2], harness: &HashSet<usize>, uf: &mut Uf) -> Joined {
     let mut out: Joined = (vec![], vec![]);
     if !names.iter().any(|n| matches!(n.1, Strength::Port | Strength::Entry) && bus_range(&n.2).is_some()) {
         return out;
@@ -124,18 +129,37 @@ pub(crate) fn on_sheet(sheet: &Sheet, names: &[(usize, Strength, String, usize)]
             _ => {}
         }
     }
-    on.values().for_each(|bus| bus.join(&sheet.name, &apart, &mut out));
+    on.values().for_each(|bus| bus.join(&sheet.name, opens, &apart, &mut out));
     out
 }
 
 impl Bus<'_> {
-    fn join(&self, sheet: &str, apart: &HashSet<String>, (joined, notes): &mut Joined) {
+    fn join(&self, sheet: &str, opens: &HashMap<usize, &str>, apart: &HashSet<String>, (joined, notes): &mut Joined) {
         let wires: HashSet<String> = self.wires.iter().map(|w| fold(w)).collect();
         let mut used = HashSet::new();
         for (k, end) in self.ends.iter().enumerate() {
             let members = expand(end.name);
             if self.harness {
                 joined.extend(members.into_iter().enumerate().map(|(i, m)| ((end.node, i), To::Label(m))));
+                continue;
+            }
+            if let [label] = self.labels[..] {
+                let below = opens.get(&end.node).map(|s| format!(" (opens {s})")).unwrap_or_default();
+                let nets = if bus_range(label).is_some_and(|r| r.1.abs_diff(r.2) < MAX_BUS) { expand(label) } else { vec![] };
+                let mut say = |what: String| notes.push(Note { at: end.at, node: end.node, message: format!("{} {} at {} on {sheet}{below} {what}", end.what, end.name, at_mm(end.at)) });
+                joined.extend(nets.iter().take(members.len()).enumerate().map(|(i, net)| ((end.node, i), To::Label(net.clone()))));
+                let moved = members.iter().zip(&nets).find(|(m, n)| one_name(label, end.name) && !same(m, n));
+                if let Some((m, n)) = moved {
+                    say(format!("is on a bus labelled {label}, and their nets join {BY_PLACE}, so {m} of the {} joins {n} of the bus", end.what));
+                }
+                let (from, open) = if members.len() > nets.len() { (end.what, &members[nets.len()..]) } else { ("bus", &nets[members.len()..]) };
+                // A part of a bus on an entry of the same nets is as meant.
+                if let (Some(first), Some(last)) = (open.first(), open.last())
+                    && (from != "bus" || moved.is_some() || !one_name(label, end.name))
+                {
+                    let which = if open.len() == 1 { format!("{first} of the {from} joins nothing") } else { format!("{} nets of the {from} ({first} to {last}) join nothing", open.len()) };
+                    say(format!("has {} nets and is on a bus labelled {label} of {}, so {which}", members.len(), nets.len()));
+                }
                 continue;
             }
             let named: Vec<&str> = self.labels.iter().copied().filter(|l| one_name(l, end.name)).collect();

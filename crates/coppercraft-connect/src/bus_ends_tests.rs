@@ -127,33 +127,51 @@ fn a_bus_with_no_label_joins_its_entries_by_place() {
     assert_eq!((n, w), (vec!["a0 c0".into(), "a1 c1".into(), "b0 c2".into(), "b1 c3".into()], vec![]));
 }
 
+/// Altium's rule (see tests/bus_entries of coppercraft-altium-import), for equal names too.
 #[test]
-fn a_label_of_another_name_goes_by_place_and_of_the_same_name_by_index() {
-    for (label, entry, want) in [
-        ("MA[0..1]", "D[0..1]", ["a0 t0", "a1 t1"]),
-        ("MA[8..9]", "D[0..1]", ["a0 t0", "a1 t1"]),
-        ("MA[1..0]", "D[0..1]", ["a0 t0", "a1 t1"]),
-        ("D[1..0]", "D[0..1]", ["a0 t1", "a1 t0"]),
-        ("d[0..1]", "D[0..1]", ["a0 t0", "a1 t1"]),
-        ("D[0..3]", "D[2..3]", ["a0 t2", "a1 t3"]),
+fn nets_go_to_those_of_the_label_by_place() {
+    for (label, entry, moved) in [
+        ("MA[0..1]", "D[0..1]", None),
+        ("MA[8..9]", "D[0..1]", None),
+        ("MA[1..0]", "D[0..1]", None),
+        ("d[0..1]", "D[0..1]", None),
+        ("D[1..0]", "D[0..1]", Some("D0 of the sheet entry joins D1 of the bus")),
+        ("D[0..1]", "D[8..9]", Some("D8 of the sheet entry joins D0 of the bus")),
     ] {
         let (n, w) = below(label, entry);
-        assert_eq!(n, want, "{label} {entry}");
-        assert!(w.iter().all(|w| w.contains("is also spelled")), "{w:?}");
+        assert_eq!(n, ["a0 t0", "a1 t1"], "{label} {entry}");
+        let w: Vec<_> = w.iter().filter(|w| !w.contains("is also spelled")).collect();
+        assert_eq!(w.len(), moved.is_some() as usize, "{w:?}");
+        assert!(moved.is_none_or(|m| w[0].contains(m) && w[0].contains(&format!("sheet entry {entry} at")) && w[0].contains("on Top (opens A)") && w[0].contains(label)), "{w:?}");
     }
     assert_eq!(below("MA[3..3]", "D[0..0]"), (vec!["a0 t0".into()], vec![]));
 }
 
 #[test]
-fn what_cannot_be_matched_is_said_and_joins_nothing() {
-    for (label, entry) in [("MA[0..1]", "D[0..3]"), ("MA[0..3]", "D[0..1]"), ("D[0..1]", "D[8..9]")] {
+fn nets_left_over_are_said() {
+    for (label, entry, open) in [
+        ("MA[0..1]", "D[0..3]", "has 4 nets and is on a bus labelled MA[0..1] of 2, so 2 nets of the sheet entry (D2 to D3) join nothing"),
+        ("D[0..1]", "D[0..3]", "2 nets of the sheet entry (D2 to D3) join nothing"),
+        ("MA[0..2]", "D[0..1]", "MA2 of the bus joins nothing"),
+        ("D[0..3]", "D[2..3]", "2 nets of the bus (D2 to D3) join nothing"),
+    ] {
         let (n, w) = below(label, entry);
-        assert_eq!(n, NONE, "{label} {entry}");
-        assert!(w.len() == 1 && w[0].contains(&format!("sheet entry {entry} at")) && w[0].contains(label) && w[0].contains("on Top"), "{w:?}");
+        assert_eq!(n, ["a0 t0", "a1 t1"], "{label} {entry}");
+        assert!(w.last().is_some_and(|w| w.contains(open)), "{w:?}");
+        assert_eq!(w.len(), 1 + (entry == "D[2..3]") as usize, "{w:?}");
     }
-    let (n, w) = below("D[0..1]", "D[0..3]");
-    assert_eq!(n, ["a0 t0", "a1 t1"]);
-    assert!(w.len() == 1 && w[0].contains("2 of its nets (D2 to D3) join nothing"), "{w:?}");
+    assert_eq!(below("D[0..3]", "D[0..1]"), (vec!["a0 t0".into(), "a1 t1".into()], vec![]), "a part of the bus with its own numbers");
+}
+
+/// What the warning says to do: a piece of bus with the entry's range joins by number.
+#[test]
+fn a_piece_of_bus_of_its_own_joins_by_number() {
+    let top = sheet("Top", &[Bus(&["D[0..3]"], &[("D0", "t0"), ("D1", "t1"), ("D2", "t2"), ("D3", "t3")], &[]), Bus(&["D[2..3]"], &[], &["A:D[2..3]"])]);
+    assert_eq!(nets(vec![top, child("A", "D[2..3]")]), (vec!["a0 t2".into(), "a1 t3".into()], vec![]));
+}
+
+#[test]
+fn a_bus_with_several_other_names_joins_nothing() {
     // Two names of the right width, neither the entry's.
     let two = |labels: &[&str]| nets(vec![sheet("Top", &[Bus(labels, &[("MA0", "t0"), ("MB1", "t1")], &["A:D[0..1]"])]), child("A", "D[0..1]")]);
     let (n, w) = two(&["MA[0..1]", "MB[0..1]"]);
@@ -257,7 +275,7 @@ fn ports_that_join_by_name_follow_their_buses_too() {
             assert_eq!(by_port(scope, io, a, b), both, "{scope} {a} {b}");
         }
         let (n, w) = by_port(scope, io, "D[0..1]", "MA[0..3]");
-        assert_eq!(n, NONE, "{scope}");
+        assert_eq!(n, both.0, "{scope}");
         assert!(w.len() == 1 && w[0].contains("port D[0..1] at") && w[0].contains("MA[0..3]"), "{w:?}");
     }
     assert_eq!(by_port("Hierarchical", PortIo::Bidirectional, "D[0..1]", "D[0..1]").0, NONE, "a port joins only its entry");
