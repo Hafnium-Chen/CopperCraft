@@ -86,9 +86,8 @@ macro_rules! cmd {
 pub struct Hooks {
     /// After an edit: give a via or pad that copper has come to join its pad back.
     pub restore_joined_pads: fn(&Project, &mut Project),
-    /// After an edit: keep the variants in step, and note it in the result. The flag is
-    /// [`Session::refill_pours`].
-    pub after_edit: fn(&Project, &mut Project, bool, &mut Value),
+    /// After an edit: keep the variants in step, and note it in the result.
+    pub after_edit: fn(&Project, &mut Project, &mut Value),
     /// The revision and date that title blocks show, for the project at this path (unsaved or not).
     pub stamp: fn(Option<&std::path::Path>, bool) -> coppercraft_model::frame::Stamp,
 }
@@ -577,7 +576,7 @@ impl Session {
                 if self.project_replacement == replacement {
                     // A via or pad that copper has come to join gets its pad back, however the copper came.
                     (self.hooks.restore_joined_pads)(&before, &mut self.project);
-                    (self.hooks.after_edit)(&before, &mut self.project, self.refill_pours, &mut v);
+                    (self.hooks.after_edit)(&before, &mut self.project, &mut v);
                 }
                 if self.project != before || self.editing != parts {
                     self.dirty |= self.project != before || self.part_edited_since(&parts);
