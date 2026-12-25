@@ -181,9 +181,12 @@ fn cutouts(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, repor
 /// at the same point. Of several there, the one that is as many along.
 pub(super) fn twin(doc: &PcbDoc, i: usize) -> Option<usize> {
     let r = doc.regions().get(i)?;
-    let at = *r.outline(false).first()?;
+    let at = r.start(false)?;
+    // Where it starts first: that is quick to read, and rules out nearly all of them.
     let like = |s: &ap::Region, shape| {
-        s.component() == r.component() && s.polygon() == r.polygon() && s.layer_id() == r.layer_id() && crate::pcb::is_cutout(s) == crate::pcb::is_cutout(r) && s.kind() == r.kind() && s.outline(shape).first().is_some_and(|v| (v.x - at.x).abs() < 20.0 && (v.y - at.y).abs() < 20.0)
+        s.start(shape).is_some_and(|v| (v.x - at.x).abs() < 20.0 && (v.y - at.y).abs() < 20.0)
+            && (s.component(), s.polygon(), s.layer_id(), s.kind()) == (r.component(), r.polygon(), r.layer_id(), r.kind())
+            && crate::pcb::is_cutout(s) == crate::pcb::is_cutout(r)
     };
     let before = doc.regions()[..i].iter().filter(|s| like(s, false)).count();
     doc.shape_regions().iter().enumerate().filter(|(_, s)| like(s, true)).nth(before).map(|(k, _)| k)
