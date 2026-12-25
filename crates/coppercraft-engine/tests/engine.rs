@@ -12,6 +12,7 @@ mod add_existing;
 mod altium_free_pads;
 mod altium_from_scratch;
 mod altium_public_library;
+mod altium_sheet_unit;
 mod altium_usb_hub;
 mod altium_writeback_warnings;
 mod bare_copper;

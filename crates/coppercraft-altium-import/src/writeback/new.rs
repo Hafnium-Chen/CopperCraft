@@ -1082,7 +1082,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("CUSTOMXZONES", settings::zones(sheet.frame.x_zones, settings::ZONES.0))
         .s("CUSTOMYZONES", settings::zones(sheet.frame.y_zones, settings::ZONES.1))
         .s("CUSTOMMARGINWIDTH", settings::margin(sheet))
-        .s("DISPLAY_UNIT", 4);
+        .s("DISPLAY_UNIT", sheet.display_unit.unwrap_or_else(|| display_unit(&w.recs)));
     w.recs[1] = sh.done();
     w.recs[0] = R(vec![("HEADER".into(), HEADER.to_vec())]).s("WEIGHT", w.recs.len() - 1).done();
     let extra = harness::stream(&mut w, sheet, file);
@@ -1097,6 +1097,15 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         c.streams.push(coppercraft_altium::ole::Stream { path: "/Additional".into(), data: extra.encode()? });
     }
     c.to_bytes()
+}
+
+/// The unit for a sheet that has none of its own: mm (1) when something that connects is off the
+/// 5 mil grid, else Altium's default (4). With the default, Altium leaves a wire that ends a few
+/// nanometres from its pin unconnected, as they do on a sheet drawn in mm.
+fn display_unit(recs: &[Record]) -> u8 {
+    let connects = |r: &&Record| matches!(r.kind(), Some(T::Wire | T::Bus | T::BusEntry | T::Junction | T::Pin | T::PowerPort | T::NetLabel | T::Port | T::SheetSymbol));
+    let off = |r: &Record| r.fields().iter().any(|(k, v)| k.ends_with("_FRAC") && v != b"50000");
+    if recs.iter().filter(connects).any(off) { 1 } else { 4 }
 }
 
 /// A compile mask's record, with the fields AltiumSharp names for it.
