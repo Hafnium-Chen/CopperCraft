@@ -249,6 +249,29 @@ fn parts_turned_mirrored_and_added_end_where_their_wires_are() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A part copied here from one that is moved in the same export goes where it was put. It was
+/// written from the record as already moved, so it landed off by the same move.
+#[test]
+fn a_part_copied_from_one_moved_in_the_same_export_goes_where_it_was_put() {
+    let dir = folder("copied");
+    let (mut p, src) = altium(&dir.join("in"));
+    let s = &mut p.sheets[0];
+    let (at, by) = (pt(200 * MM, 100 * MM), pt(10 * MM, 30 * MM));
+    let mut c = s.items.iter().find_map(|i| if let Kind::Component(c) = &i.kind { Some(c.clone()) } else { None }).unwrap();
+    (c.designator, c.placement.at) = ("U99".into(), at);
+    c.unique_id.clear();
+    move_all(s, by);
+    put(s, Kind::Component(c));
+    let to = dir.join("out");
+    export(&p, &src, &to).unwrap();
+    let back = import(&to.join(src.file_name().unwrap())).unwrap().project;
+    let got: Vec<Point> = back.sheets[0].items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { (c.designator == "U99").then_some(c.placement.at) } else { None }).collect();
+    assert_eq!(got.len(), 1);
+    let off = got[0].distance(at);
+    assert!(off < 3.0, "U99 is {off} nm from where it was put");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The sheets of a real project: written new, everything ends on the step it ends on in Altium's
 /// own file; moved by a millimetre, as many ends are on their wires.
 #[test]
