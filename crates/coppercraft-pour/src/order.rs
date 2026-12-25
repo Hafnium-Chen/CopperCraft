@@ -276,9 +276,11 @@ pub fn set_orders(board: &mut Board, new: &[(Id, u32)]) {
     let s = Settings::from_board(board);
     let cu = flat::flatten(board, s.tolerance.max(100));
     let book = Book::of(board);
+    let was = apart::before(board);
+    let was = was.as_ref().map(Before::of);
     let fresh: Vec<(usize, u64)> = changed.iter().filter_map(|&(i, old)| {
         let Kind::Pour(p) = &board.items[i].kind else { return None };
-        (p.poured != 0 && stamp_as(&book, i, old, &p.fill, &s, &cu) == Some(p.poured)).then(|| Some((i, stamp(&book, i, &p.fill, &s, &cu)?)))?
+        (p.poured != 0 && (stamp_as(&book, i, old, &p.fill, &s, &cu) == Some(p.poured) || was.as_ref().is_some_and(|w| w.holds(&book, i, old, &s, &cu)))).then(|| Some((i, stamp(&book, i, &p.fill, &s, &cu)?)))?
     }).collect();
     for (i, h) in fresh {
         if let Kind::Pour(p) = &mut board.items[i].kind {

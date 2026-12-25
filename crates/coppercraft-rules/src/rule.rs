@@ -136,6 +136,28 @@ impl Rule {
         self.compiled = OnceLock::new();
     }
 
+    /// What goes before the keys of a connect rule's values for pads and vias apart.
+    fn apart(&self) -> &'static [&'static str] {
+        match self.kind() {
+            RuleKind::PlaneConnect => crate::values::PlaneConnect::APART,
+            RuleKind::PolygonConnect => crate::values::PolygonConnect::APART,
+            _ => &[],
+        }
+    }
+
+    /// Whether this is a connect rule with values for pads and vias apart.
+    pub fn is_apart(&self) -> bool {
+        self.props.iter().any(|(k, _)| self.apart().iter().any(|p| k.starts_with(p)))
+    }
+
+    /// This rule without its values for pads and vias apart.
+    pub fn plain(&self) -> Rule {
+        let mut r = self.clone();
+        r.props.retain(|(k, _)| !self.apart().iter().any(|p| k.starts_with(p)));
+        r.compiled = OnceLock::new();
+        r
+    }
+
     /// Set `key`. One of a Width rule's overall limits is for every layer, so the rule's own
     /// widths for single layers take it too. Returns those it replaces that were neither the old
     /// limit nor the new one, by key. A plane or polygon connect rule's values for pads and
@@ -144,12 +166,7 @@ impl Rule {
         let nm = |v: &str| crate::units::parse_length(v);
         let same = [self.get(key).and_then(nm), nm(value)];
         self.set(key, value);
-        let apart = match self.kind() {
-            RuleKind::PlaneConnect => crate::values::PlaneConnect::APART,
-            RuleKind::PolygonConnect => crate::values::PolygonConnect::APART,
-            _ => &[],
-        };
-        for own in apart.iter().map(|p| format!("{p}{key}")) {
+        for own in self.apart().iter().map(|p| format!("{p}{key}")) {
             if self.get(&own).is_some() {
                 self.set(&own, value);
             }

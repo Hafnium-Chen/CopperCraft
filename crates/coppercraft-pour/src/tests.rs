@@ -926,3 +926,34 @@ fn copper_out_of_reach_of_a_box_is_left_out_and_nothing_in_the_box_changes() {
     far.grown_near(mm(1.5) as f64, 1000.0, &near, &mut gone);
     assert!(!gone.is_empty(), "grown this far it reaches the box");
 }
+
+/// Moving or deleting a split fills only the planes it reaches. A via's own relief can reach further
+/// than a pad's, and counts; a direct via stays direct.
+#[test]
+fn a_partial_refill_keeps_to_the_values_for_vias() {
+    for via in [&[("VIA.PLANECONNECTSTYLE", "Direct")][..], &[("VIA.PLANECONNECTSTYLE", "Relief"), ("VIA.RELIEFEXPANSION", "4mm")]] {
+        let mut b = plane_board();
+        let left = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(5.0), mm(10.0)));
+        let split = add_pour(&mut b, Layer::Plane(0), Some(NetId(1)), pt(mm(7.0), 0), pt(mm(9.5), mm(10.0)));
+        add_via(&mut b, 2.0, 0);
+        add_via(&mut b, 7.3, 0);
+        let mut r = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+        r.set("PAD.PLANECONNECTSTYLE", "Relief");
+        via.iter().for_each(|(k, v)| r.set(k, *v));
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        assert!(inside(stored(&b, left), pt(mm(2.78), mm(5.0))), "{via:?}: copper where a pad's relief would have its gap");
+        for net in [Some(NetId(0)), Some(NetId(1)), None] {
+            let was = b.clone();
+            match net {
+                Some(_) => b.items.iter_mut().filter(|i| i.id == split).for_each(|i| if let Kind::Pour(p) = &mut i.kind { p.net = net }),
+                None => b.items.retain(|i| i.id != split),
+            }
+            resplit(&mut b, &was).unwrap();
+            let mut all = b.clone();
+            repour_all(&mut all).unwrap();
+            assert!(stored(&b, left) == stored(&all, left), "{via:?} {net:?}: a full repour changes the plane beside it");
+            assert_eq!(stale(&b), [], "{via:?} {net:?}");
+        }
+    }
+}

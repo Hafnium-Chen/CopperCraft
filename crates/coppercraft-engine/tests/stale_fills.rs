@@ -1,5 +1,6 @@
 //! With `Session::refill_pours` off, as in the app, no edit changes a fill: the commands that would
-//! have refilled a pour name it in `stale_pours`, and only a repour brings it up to date.
+//! have refilled a pour name it in `stale_pours`, and only a repour brings it up to date. (Only an
+//! internal plane follows its splits at once: the tests of commands/pour.rs.)
 
 use coppercraft_engine::Session;
 use coppercraft_model::Id;
@@ -96,6 +97,26 @@ fn no_command_that_adds_copper_changes_a_fill() {
 }
 
 #[test]
+fn moving_or_deleting_a_track_a_via_or_a_part_refills_nothing() {
+    let clean = board();
+    let b = &clean.project.boards[0];
+    let first = |is: fn(&Kind) -> bool| b.items.iter().find(|i| is(&i.kind)).unwrap().id.0;
+    let edited = [("track", first(|k| matches!(k, Kind::Track { .. }))), ("via", first(|k| matches!(k, Kind::Via(_)))), ("part", b.components[0].id.0)];
+    for (what, id) in edited {
+        let items = json!([{"in": "board", "board": 0, "id": id}]);
+        for (cmd, params) in [("edit.move", json!({"items": items, "dx": "0.5mm", "dy": "0.5mm"})), ("edit.delete", json!({"items": items}))] {
+            let mut s = clean.clone();
+            s.refill_pours = false;
+            let (before, poured) = (fills(&s), coppercraft_pour::fills_poured());
+            s.run(cmd, params).unwrap_or_else(|e| panic!("{cmd} {what}: {e}"));
+            assert!(s.project != clean.project, "{cmd} {what} changed nothing");
+            assert_eq!(coppercraft_pour::fills_poured(), poured, "{cmd} {what} filled a pour");
+            assert!(fills(&s) == before, "{cmd} {what} changed a fill");
+        }
+    }
+}
+
+#[test]
 fn routing_and_fan_out_leave_the_fills_to_the_user() {
     let mut s = super::stale_export::session();
     s.refill_pours = false;
@@ -145,4 +166,51 @@ fn fills_saved_by_0_1_3_round_unplated_holes_are_current_until_a_hole_changes() 
     }
     added.project.boards[0].items.push(hole);
     assert_eq!(stale(&added).len(), 2);
+}
+
+/// Rules that join pads and vias apart, on a board saved by versions that read only the values for
+/// both: 0.1.3, and the last one before that was mended. The plane, and the polygon poured here,
+/// have the wrong joins and say so. The polygon whose copper came from Altium is right, and nothing
+/// changed since, so it stays up to date.
+#[test]
+fn fills_saved_with_pads_and_vias_joined_alike_are_out_of_date_but_altiums_own_is_not() {
+    use coppercraft_model::geom::pt;
+    for file in ["joins-0.1.3.ccpcb", "joins-before-split-values.ccpcb"] {
+        let mut s = coppercraft_engine::session();
+        s.run("project.open", json!({"path": format!("{}/tests/saved/{file}", env!("CARGO_MANIFEST_DIR"))})).unwrap();
+        s.refill_pours = false;
+        let id = |s: &Session, name: &str| s.project.boards[0].items.iter().find(|i| matches!(&i.kind, Kind::Pour(p) if p.name == name)).unwrap().id;
+        let (altium, ours, plane) = (id(&s, "Altium"), id(&s, "Poured here"), id(&s, "Plane"));
+        // 0.78 mm from the hole's middle is the air gap of the plane's relief, 0.45 mm that of a polygon's.
+        let copper = |s: &Session, pour: Id, x: f64, y: f64| s.project.boards[0].items.iter().any(|i| i.id == pour && matches!(&i.kind, Kind::Pour(p) if p.fill.iter().any(|f| f.contains(pt((x * 1e6) as i64, (y * 1e6) as i64)))));
+        let on_plane = |s: &Session| [5.0, 8.0, 11.0, 25.0, 28.0, 31.0].map(|x| copper(s, plane, x + 0.78, 10.0));
+        assert_eq!(on_plane(&s), [false; 6], "{file}: it was saved with its vias cut off");
+        assert_eq!(stale(&s), [ours.0, plane.0], "{file}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let refused = s.run("export.gerbers", json!({"dir": dir.path()})).unwrap_err().to_string();
+        assert!(refused.contains("\"Poured here\", \"Plane\"") && !refused.contains("Altium") && refused.contains("pcb.pour.repour"), "{file}: {refused}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{file}");
+
+        // Its place in the pour order may change without a word, and what is really changed still counts.
+        let mut other = coppercraft_engine::session_with(s.project.clone());
+        coppercraft_pour::set_orders(&mut other.project.boards[0], &[(altium, 9)]);
+        assert_eq!(stale(&other), [ours.0, plane.0], "{file}");
+        let via = other.project.boards[0].items.iter().position(|i| matches!(&i.kind, Kind::Via(v) if v.at.x == 8_000_000)).unwrap();
+        if let Kind::Via(v) = &mut other.project.boards[0].items[via].kind {
+            v.at.y += 500_000;
+        }
+        assert!(stale(&other).contains(&altium.0), "{file}");
+
+        let before = fills(&s);
+        let r = s.run("pcb.tools.polygon_pours.repour_modified", json!({"board": 0})).unwrap();
+        assert!(!r["repoured"].as_array().unwrap().contains(&json!(altium.0)), "{file}: {r}");
+        let kept = |f: &[(Id, String)]| f.iter().find(|x| x.0 == altium).unwrap().1.clone();
+        assert!(kept(&before) == kept(&fills(&s)), "{file}: Altium's copper was poured again");
+        assert_eq!(on_plane(&s), [true; 6], "{file}: a via joins the plane directly");
+        assert!(!copper(&s, plane, 5.0 + 1.03, 5.0), "{file}: a pad keeps its relief");
+        assert!(copper(&s, ours, 25.0 + 0.9, 5.0) && copper(&s, ours, 25.6, 5.75), "{file}: a pad joins the polygon directly");
+        assert_eq!(stale(&s), [0; 0], "{file}");
+        s.run("export.gerbers", json!({"dir": dir.path()})).unwrap();
+    }
 }

@@ -242,11 +242,6 @@ impl PlaneConnect {
     pub fn of(r: &Rule, what: Joins) -> Self {
         Self::read_own(r, Self::APART[usize::from(what == Joins::Via)])
     }
-
-    /// Whether `r` has values for pads and vias apart.
-    pub fn is_apart(r: &Rule) -> bool {
-        r.props().iter().any(|(k, _)| Self::APART.iter().any(|p| k.starts_with(p)))
-    }
 }
 values!(PlaneClearance { clearance: Length = "CLEARANCE" });
 values!(
