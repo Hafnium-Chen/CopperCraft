@@ -1169,6 +1169,24 @@ pub struct LayerLook {
     pub layer: pcb::Layer,
     pub color: Color32,
     pub visible: bool,
+    /// How strongly the layer is drawn: less than 1 fades it.
+    pub dim: f32,
+}
+
+impl LayerLook {
+    pub fn new(layer: pcb::Layer, color: Color32, visible: bool) -> Self {
+        Self { layer, color, visible, dim: 1.0 }
+    }
+
+    /// `color` as strong as `dim`: see-through, and opaque as it would look over the grey `ground`. Tracks,
+    /// pads and text take the second, so where two of them overlap (every corner of a track) the layer
+    /// stays one even colour. A pour is one shape, so it can stay see-through and show the layers under it.
+    fn dimmed(color: Color32, dim: f32, ground: u8) -> (Color32, Color32) {
+        let c = color.gamma_multiply(dim);
+        let rest = f32::from(ground) * (1.0 - dim) * f32::from(color.a()) / 255.0;
+        let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| v.saturating_add(rest.round() as u8));
+        (c, Color32::from_rgba_premultiplied(r, g, b, color.a()))
+    }
 }
 
 /// The colour layer `l` is drawn in: the user's (Preferences > Layer Colors), else the default.
@@ -1740,6 +1758,10 @@ pub struct Lit<'a> {
     pub rest: f32,
 }
 
+/// The grey a dimmed layer fades into: about what the pours of the other layers add up to, so dimmed
+/// tracks read as faded and not as dark holes in them.
+const DIM_GROUND: u8 = 0x48;
+
 /// How bright the rest is while it is only dimmed.
 pub const DIMMED: f32 = 0.22;
 
@@ -1787,14 +1809,18 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
     let from_below = bottom(active) || outer_copper(active, &order) == Some(true);
     let show_holes = visible(pcb::Layer::MultiLayer);
     let bright = |i: usize| (&cache.prims[i], lit.fade(cache.owners[i], cache.prims[i].2));
-    let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { f32::from(color(l).a()) / 255.0 };
+    let dim = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map_or(1.0, |x| x.dim);
+    let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { dim(l) * f32::from(color(l).a()) / 255.0 };
     for l in order {
         if !visible(l) {
             continue;
         }
         // Bottom overlay, paste, mask and courtyards read dimmed through the board while working from the
         // top, as in Altium, so the far side's silk does not mix with top copper into a red ghost.
-        let c = if bottom(l) && !from_below { color(l).gamma_multiply(0.35) } else { color(l) };
+        let far = bottom(l) && !from_below;
+        let (sheer, solid) = LayerLook::dimmed(color(l), dim(l) * if far { 0.35 } else { 1.0 }, if far { 0 } else { DIM_GROUND });
+        // Masks and paste lie over the copper of their side, which has to show through them.
+        let over = matches!(l, pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste);
         let Some((_, indices)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
         let pads_start = indices.partition_point(|&i| !matches!(cache.prims[i].1, pcb::Kind::Pad(_) | pcb::Kind::Via(_)));
         let (traces, pads) = indices.split_at(pads_start);
@@ -1804,6 +1830,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
                 let (_, k, net) = &cache.prims[i];
                 let a = opacity(k);
                 if a > 0.0 {
+                    let c = if over || matches!(k, pcb::Kind::Pour(_)) { sheer } else { solid };
                     prim(&mut sink, xf, k, cache.tess[i].as_ref(), c, lit.fade(cache.owners[i], *net) * a);
                 }
             }
@@ -3103,6 +3130,33 @@ mod tests {
         }
     }
 
+    /// A faded layer has one even colour: its tracks and pads are opaque in a faded colour, so they do not
+    /// add up where they overlap. A pour, one shape, stays see-through for the layers under it.
+    #[test]
+    fn a_dimmed_layer_does_not_brighten_where_its_copper_overlaps() {
+        let (l, mm) = (pcb::Layer::Copper(1), 1_000_000);
+        let track = |a, b| pcb::Kind::Track { layer: l, a, b, width: mm / 4 };
+        let square = vec![pt(0, 0), pt(mm, 0), pt(mm, mm), pt(0, mm)];
+        let pour = pcb::Kind::Pour(pcb::Pour {
+            name: "P".into(), layer: l, fill: vec![coppercraft_model::geom::Polygon::new(square.clone())].into(),
+            outline: square, net: None, order: 0, remove_islands: false, settings: Default::default(), poured: 0,
+        });
+        let kinds = [track(pt(0, 0), pt(mm, 0)), track(pt(mm, 0), pt(mm, mm)), pour];
+        let items = kinds.into_iter().zip(1..).map(|(kind, id)| pcb::Item { id: coppercraft_model::Id(id), origin: None, net: None, kind }.into()).collect();
+        let b = pcb::Board { items, ..Default::default() };
+        let xf = Xf { screen: Pos2::new(350.0, 350.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let looks = [LayerLook { dim: 0.4, ..LayerLook::new(l, rgb(0x0000FF), true) }];
+        let shapes = scene(|p| board(p, &xf, &b, &looks, pcb::Layer::Copper(0), None));
+        let copper: Vec<Color32> = shapes.iter().filter_map(|s| match s {
+            Shape::Circle(c) => Some(c.fill),
+            _ => None,
+        }).collect();
+        let want = rgb(0x0000FF).gamma_multiply(0.4);
+        let grey = (0.6 * f32::from(DIM_GROUND)).round() as u8;
+        assert_eq!(copper, [Color32::from_rgb(grey, grey, want.b() + grey); 4]);
+        assert!(shapes.iter().any(|s| matches!(s, Shape::Mesh(m) if m.vertices.iter().any(|v| v.color.a() == want.a()))));
+    }
+
     /// An internal plane covers the whole board, so it is painted at its own depth in the stack:
     /// under the copper, silk and drawings above it, whichever layer is active.
     #[test]
@@ -3168,7 +3222,7 @@ mod tests {
     fn three_d_bodies_draw_their_outline_and_hide_with_the_view_option() {
         let b = bodied();
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
-        let mech = |visible: bool| [LayerLook { layer: pcb::Layer::Mechanical(13), color: rgb(0xFF00FF), visible }];
+        let mech = |visible: bool| [LayerLook::new(pcb::Layer::Mechanical(13), rgb(0xFF00FF), visible)];
         let paths = |looks: &[LayerLook]| scene(|p| board(p, &xf, &b, looks, pcb::Layer::Copper(0), None)).iter().filter(|s| matches!(s, Shape::Path(_))).count();
         assert_eq!(paths(&mech(true)), 1, "the body's outline");
         assert_eq!(paths(&mech(false)), 0, "hidden with its layer");
@@ -3320,10 +3374,10 @@ mod tests {
         let xf = Xf { screen: Pos2::new(350.0, 350.0), centre: Pos2::ZERO, zoom: 1.0 };
         let shapes = |active, inner_visible| {
             let looks = [
-                LayerLook { layer: top, color: rgb(0xFF0000), visible: true },
-                LayerLook { layer: inner, color: rgb(0x0000FF), visible: inner_visible },
-                LayerLook { layer: multi, color: rgb(0xC0C0C0), visible: true },
-                LayerLook { layer: pcb::Layer::TopSolder, color: rgb(0x00FF00), visible: true },
+                LayerLook::new(top, rgb(0xFF0000), true),
+                LayerLook::new(inner, rgb(0x0000FF), inner_visible),
+                LayerLook::new(multi, rgb(0xC0C0C0), true),
+                LayerLook::new(pcb::Layer::TopSolder, rgb(0x00FF00), true),
             ];
             scene(|p| board(p, &xf, &b, &looks, active, None))
         };
