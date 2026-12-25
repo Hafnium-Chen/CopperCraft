@@ -207,9 +207,12 @@ fn any_part_of_a_change_order_can_be_left_out_and_made_later() {
         if s.history().0.len() > steps {
             let made = s.project.clone();
             s.undo();
-            // The change order itself stays in the project's history, marked undone.
+            // The change order itself stays in the project's history, marked undone. A step that made
+            // none of the listed changes is no order.
+            let made_some = all.iter().any(|c| !left.contains(c) && !stuck.contains(c));
             let orders = s.project.change_orders.clone();
-            assert!(orders.len() == before.change_orders.len() + 1 && orders.last().unwrap().undone, "seed {seed}: the undone order is kept");
+            assert_eq!(orders.len(), before.change_orders.len() + usize::from(made_some), "seed {seed}: an order for what was made; asked for {asked:?} of {list:#}");
+            assert!(!made_some || orders.last().unwrap().undone, "seed {seed}: the undone order is kept");
             assert!(s.project == Project { change_orders: orders, ..before }, "seed {seed}: one undo takes it all back");
             s.redo();
             assert!(s.project == made, "seed {seed}: redo makes it again");
