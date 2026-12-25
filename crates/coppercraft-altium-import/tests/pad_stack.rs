@@ -235,3 +235,32 @@ fn a_pad_that_differs_on_the_first_inner_layer_alone_is_named() {
     assert_eq!(said([("LAYER1NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]), [""; 0]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Its inner sizes stay in the file when the pad is edited here, and a new inner size is refused, but
+/// not on a board without that layer, where the odd size is not used.
+#[test]
+fn a_pad_that_differs_on_the_first_inner_layer_alone_keeps_its_inner_sizes() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-first-back-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("Board.PcbDoc");
+    let edited = |has_first: bool, change: &dyn Fn(&mut Pad)| {
+        let mut d = full_stack(&[&|_| 800_000]);
+        d.pads_mut()[0].set_mid_size_x(500_000);
+        d.pads_mut()[0].set_mid_size_y(500_000);
+        if !has_first {
+            *d.board_records_mut() = vec![PropRecord::from_pairs(&[("LAYER1NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")])];
+        }
+        d.to_compound().write(&src).unwrap();
+        let mut q = coppercraft_altium_import::import(&src).unwrap().project;
+        edit(&mut q, 0, change);
+        let (files, report) = coppercraft_altium_import::writeback::render(&q, &src).unwrap();
+        let d = PcbDoc::from_bytes(&files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+        let (a, s) = (&d.pads()[0], d.pads()[0].size_and_shape().unwrap());
+        ((a.top_size_x(), a.mid_size_x(), a.mid_size_y(), s.size_x(0), s.size_x(28)), report.warnings.iter().any(|w| w.contains("inner size of pad 1 was not written back")))
+    };
+    let top = |p: &mut Pad| p.size = pt(2_540_000, 2_540_000);
+    let inner = |p: &mut Pad| p.mid = Some((PadShape::Round, pt(1_016_000, 1_016_000)));
+    let got = [edited(true, &top), edited(true, &inner), edited(false, &inner)];
+    assert_eq!(got, [((1_000_000, 500_000, 500_000, 800_000, 800_000), false), ((800_000, 500_000, 500_000, 800_000, 800_000), true), ((800_000, 400_000, 400_000, 400_000, 400_000), false)]);
+    std::fs::remove_dir_all(&dir).ok();
+}

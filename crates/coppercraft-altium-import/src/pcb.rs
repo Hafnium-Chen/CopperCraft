@@ -172,12 +172,18 @@ pub(crate) fn uneven_pads(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String
     }
     let n = d.components().len();
     let name = |a: &ap::Pad| owner(a.component(), n).map_or_else(|| format!("free pad {}", a.name()), |c| format!("{}.{}", part(c), a.name()));
-    // Mid-Layer 1 is not in the block that [`inner`] reads for a stack with a size for each layer.
-    let first = |a: &ap::Pad| a.stack_mode() == 2 && (copper.len() < 2 || copper.iter().any(|l| l.id == 2)) && a.size_and_shape().is_some_and(|s| (s.size_x(0), s.size_y(0), s.shape(0)) != (a.mid_size_x(), a.mid_size_y(), a.mid_shape()));
-    let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && (inner(a).is_err() || first(a))).map(name).collect();
+    let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && (inner(a).is_err() || first_apart(d, a))).map(name).collect();
     names.dedup();
     let (count, names) = some_of(&names)?;
     Some(format!("{file}: {count} with different sizes or shapes on the inner layers, or not all of them in the file: {names}. CopperCraft keeps one inner size for a pad, so the inner copper at these pads can be wrong here and in Gerbers, and can short to pours and tracks: do not make fab files from this board in CopperCraft yet"))
+}
+
+/// Whether pad `a` has another size or shape on Mid-Layer 1, on a board that has it, than on the layer
+/// after: it is not in the block that [`inner`] reads for a stack with a size for each layer.
+pub(crate) fn first_apart(d: &PcbDoc, a: &ap::Pad) -> bool {
+    let apart = a.stack_mode() == 2 && a.size_and_shape().is_some_and(|s| (s.size_x(0), s.size_y(0), s.shape(0)) != (a.mid_size_x(), a.mid_size_y(), a.mid_shape()));
+    let on_board = || { let copper = d.copper_layers(); copper.len() < 2 || copper.iter().any(|l| l.id == 2) };
+    apart && on_board()
 }
 
 /// How many pads `names` are, and the first few of them; None for none.

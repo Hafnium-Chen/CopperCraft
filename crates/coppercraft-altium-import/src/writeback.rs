@@ -1301,10 +1301,12 @@ fn inner_unread(a: &ap::Pad, then: &Pad) -> bool {
     }
 }
 
-/// Write the inner layers and corner radius of pad `t`, whose edit from `b` to `a` its middle fields
+/// Write the inner layers and corner radius of pad `i`, whose edit from `b` to `a` its middle fields
 /// cannot take: it has a size for each layer, or inner copper the project never read. False, with
 /// nothing done, for any other pad.
-fn write_inner(t: &mut ap::Pad, a: &Pad, b: &Pad, pl: Option<Placement>, any: &mut bool, report: &mut Report, file: &str) -> bool {
+fn write_inner((doc, i): (&mut PcbDoc, usize), a: &Pad, b: &Pad, pl: Option<Placement>, any: &mut bool, report: &mut Report, file: &str) -> bool {
+    let first = crate::pcb::first_apart(doc, &doc.pads()[i]);
+    let t = &mut doc.pads_mut()[i];
     let unread = inner_unread(t, b);
     let layers = t.stack_mode() == 2;
     // A pad whose unread inner size was set since is written like any other.
@@ -1318,7 +1320,7 @@ fn write_inner(t: &mut ap::Pad, a: &Pad, b: &Pad, pl: Option<Placement>, any: &m
         t.patch_size_shape(595, &[top(a) as u8]);
         *any = true;
     }
-    let uneven = layers && crate::pcb::inner(t).is_err();
+    let uneven = first || layers && crate::pcb::inner(t).is_err();
     if uneven && a.mid != b.mid {
         report.warnings.push(format!("{file}: the new inner size of pad {} was not written back: its inner layers have a size each in Altium, which are not read, so change them there", a.name));
     } else if !uneven && mid(a) != mid(b) && (!unread || a.mid != b.mid) {
@@ -1613,7 +1615,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             }
         }
         // Most pads' inner layers are the record's middle fields (16 to 18); the others are written here.
-        let inner = if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind) { write_inner(&mut doc.pads_mut()[i], a, b, pl, &mut any, report, file) } else { false };
+        let inner = if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind) { write_inner((doc, i), a, b, pl, &mut any, report, file) } else { false };
         // A via its rule covers has no flag for it: one opened here needs a mask of its own. A
         // board from before the rules were read was compared with the flags alone.
         if stream == "Vias6" && board.imported >= crate::pcb::TENT_REV && now[7..9] != then[7..9] {
