@@ -41,7 +41,8 @@ pub fn grown_by(copper: &Kind, opening: &Kind) -> Option<f64> {
 }
 
 /// The openings on `board` over the region or fill `copper` of it. One read from Altium goes with
-/// copper read from Altium, and one made here with copper made here.
+/// copper read from Altium, and one made here with copper made here. One that fits two pieces of
+/// copper goes with neither: its shape does not say which it is for.
 pub fn openings<'a>(board: &'a Board, copper: &'a Item) -> impl Iterator<Item = &'a Item> {
     let last = board.stack.copper_count().max(2) as u8 - 1;
     let on = match shape(&copper.kind) {
@@ -51,7 +52,9 @@ pub fn openings<'a>(board: &'a Board, copper: &'a Item) -> impl Iterator<Item = 
     };
     on.into_iter().flat_map(move |on| {
         board.items.iter().map(|i| &**i).filter(move |i| {
-            matches!(&i.kind, Kind::Region { layer, .. } if on.contains(layer)) && i.origin.is_some() == copper.origin.is_some() && grown_by(&copper.kind, &i.kind).is_some()
+            let fits = |c: &Item| i.origin.is_some() == c.origin.is_some() && grown_by(&c.kind, &i.kind).is_some();
+            let twin = |c: &Item| c.id != copper.id && shape(&c.kind).map(|s| s.0) == shape(&copper.kind).map(|s| s.0) && fits(c);
+            matches!(&i.kind, Kind::Region { layer, .. } if on.contains(layer)) && fits(copper) && !board.items.iter().any(|c| twin(c))
         })
     })
 }

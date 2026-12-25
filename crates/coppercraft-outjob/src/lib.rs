@@ -31,7 +31,7 @@ pub use rows::{Finding, Line, ONLY_ON_BOARD, Parts, Rows, behind, built_params, 
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
     xlsx::workbook(sheet, header, rows, &["Quantity", "Qty", "Item #", "Item"])
 }
-pub use run::{bills, variants_exist, Made, OutputReport, Report, date_from_epoch_days, run, run_with, today};
+pub use run::{bills, variants_exist, Made, OpenNets, OutputReport, Report, date_from_epoch_days, run, run_with, today};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -105,3 +105,18 @@ fn a_copy_has_openings_of_its_own() {
     }
     assert_eq!(kind(&s, 9_003), first);
 }
+
+/// Two pieces of copper of one shape: nothing says which of them an opening is for.
+#[test]
+fn an_opening_that_fits_two_pieces_of_copper_follows_neither() {
+    let mut s = board(true);
+    let mut twin = Item::clone(s.project.boards[0].items.iter().find(|i| i.id == Id(REGION)).unwrap());
+    (twin.id, twin.origin.as_mut().unwrap().index) = (Id(9_007), 1);
+    s.project.boards[0].items.push(twin.into());
+    let was = [9_003, 9_004].map(|id| kind(&s, id));
+    for picked in [&[REGION][..], &[9_007], &[REGION, 9_007]] {
+        s.run("edit.move", json!({"items": sel(picked), "dx": "3mm", "dy": 0})).unwrap();
+        assert_eq!([9_003, 9_004].map(|id| kind(&s, id)), was, "{picked:?}");
+        s.undo().unwrap();
+    }
+}
