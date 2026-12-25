@@ -49,7 +49,7 @@ mod sch;
 mod settings;
 mod setup;
 
-pub use new::{Models, export_library, export_new, render_library, render_new, there_and_back};
+pub use new::{Models, export_library, export_new, export_new_with, render_library, render_new, render_new_with, there_and_back};
 
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]
@@ -87,6 +87,11 @@ impl Report {
     }
 }
 
+/// The file with the symbols of the alternate parts that the project file `prj`, `text`, fits.
+pub(crate) fn alternates_beside(prj: &Path, text: &[u8]) -> Option<PathBuf> {
+    new::alternates::beside(prj).filter(|_| new::alternates::any(text))
+}
+
 fn ext(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
@@ -99,11 +104,16 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
 /// `.PrjPcb` with its documents, or one `.PcbDoc`/`.SchDoc`). Files whose design was not edited
 /// are copied unchanged byte for byte. Refuses to write over `source`.
 pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Error> {
+    export_with(project, &[], source, dir)
+}
+
+/// [`export`] with the library's `parts`, for the symbols of the alternates that variants fit.
+pub fn export_with(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path) -> Result<Report, Error> {
     let src_dir = folder_of(source);
     if std::fs::canonicalize(dir).ok().is_some_and(|d| std::fs::canonicalize(src_dir).ok() == Some(d)) {
         return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() });
     }
-    let (files, report) = render(project, source)?;
+    let (files, report) = render_with(project, parts, source)?;
     put_files(&files, dir)?;
     Ok(report)
 }
@@ -155,6 +165,11 @@ pub type Rendered = (Vec<(String, Vec<u8>)>, Report);
 
 /// [`export`] in memory: each file's path relative to the output folder and its bytes.
 pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
+    render_with(project, &[], source)
+}
+
+/// [`render`] with the library's `parts`.
+pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source: &Path) -> Result<Rendered, Error> {
     let src_dir = folder_of(source).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = vec![];
@@ -333,7 +348,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             let now = crate::variants::build(project, &project.variants, path);
             let (with, left) = crate::variants::patch(prj, &was, &now);
             *prj = with;
-            report.warnings.extend(crate::variants::warnings(&file_name(source), &was, &now, &left));
+            report.warnings.extend(crate::variants::warning(&file_name(source), &left));
         }
         *prj = crate::prj::with_documents(prj, &new.iter().map(|f| f.0.clone()).collect::<Vec<_>>());
     }
@@ -342,7 +357,9 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let place = |f: &str| rel.iter().position(|r| r.to_string_lossy().replace('\\', "/") == f).unwrap_or(rel.len());
     files.sort_by_key(|f| place(&f.0));
     report.files = files.iter().map(|f| f.0.clone()).collect();
-    Ok((files, report))
+    let mut out = (files, report);
+    new::alternates::finish(project, Some(source), parts, &mut out)?;
+    Ok(out)
 }
 
 /// With a lone document as `source`, name the sheets or boards that it is not (a project gets them

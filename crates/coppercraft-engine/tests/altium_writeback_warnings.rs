@@ -42,17 +42,17 @@ fn what_is_not_written_back_is_warned_about() {
     // Unedited: no warnings.
     assert_eq!(export(&mut s, &root.join("same"), Some(&prj)), Vec::<String>::new());
 
-    // Variants are written, and an alternate part has to be found in Altium's libraries.
+    // Variants are written, and an alternate part with its symbol, so nothing is left to do.
     s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
     s.run("project.variant.alternate", json!({"designator": "R1", "part": "CAP-0603"})).unwrap();
-    let w = export(&mut s, &root.join("variants"), Some(&prj));
-    assert!(w.len() == 1 && w[0].contains("the alternate part of R1 in Lite"), "{w:?}");
+    assert_eq!(export(&mut s, &root.join("variants"), Some(&prj)), Vec::<String>::new());
     s.project.altium = None;
-    assert!(export(&mut s, &root.join("variants-new"), None).iter().any(|w| w.contains("the alternate part of R1 in Lite")));
+    assert!(!export(&mut s, &root.join("variants-new"), None).iter().any(|w| w.contains("alternate")));
     for dir in ["variants", "variants-new"] {
         let back = coppercraft_altium_import::import(&root.join(dir).join("W.PrjPcb")).unwrap().project;
         let v = coppercraft_connect::variants::view(&back, Some("Lite"), None).unwrap();
         assert!(v.alternate("R1").is_some(), "{dir}: {v:?}");
+        assert!(root.join(dir).join("W.PrjPcbVariants").is_file(), "{dir}");
     }
     s.project.variants.clear();
 

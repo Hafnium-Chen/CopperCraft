@@ -110,7 +110,7 @@ pub fn build(project: &Project, of: &[StoredVariant], path: impl Fn(&str, &str) 
 }
 
 /// The fields of a line, `Designator=R1|Kind=1`.
-fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split('|').filter_map(|f| f.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
 }
 
@@ -124,8 +124,13 @@ fn with(line: &str, name: &str, value: &str) -> String {
     out.join("|")
 }
 
+/// `line` without what it says of the alternate part's library, which is of the one before.
+fn unlinked(line: &str) -> String {
+    line.split('|').filter(|f| !f.starts_with("AltLibLink_")).collect::<Vec<_>>().join("|")
+}
+
 /// The number of a key such as `Variation12`.
-fn number(key: &str, prefix: &str) -> Option<usize> {
+pub(crate) fn number(key: &str, prefix: &str) -> Option<usize> {
     key.strip_prefix(prefix)?.parse().ok()
 }
 
@@ -212,7 +217,7 @@ impl Section {
         if (was.off, &was.alternate) != (new.off, &new.alternate) {
             match at {
                 Some(at) if kind == "0" => drop(self.parts.remove(at)),
-                Some(at) => (self.parts[at].text, self.parts[at].done) = (with(&with(&with(&self.parts[at].text, "Designator", name), "Kind", kind), "AlternatePart", alternate), true),
+                Some(at) => (self.parts[at].text, self.parts[at].done) = (with(&with(&with(&unlinked(&self.parts[at].text), "Designator", name), "Kind", kind), "AlternatePart", alternate), true),
                 None if kind == "0" => {}
                 None => self.parts.push(Line { text: format!("Designator={name}|UniqueId={}|Kind={kind}|AlternatePart={alternate}", if id.starts_with('\\') { id } else { "" }), of: None, done: true }),
             }
@@ -346,16 +351,7 @@ pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>
     (bytes, left)
 }
 
-/// What to say of the variants that were written: what a line cannot hold, and new alternate parts.
-pub fn warnings(file: &str, was: &[Built], now: &[Built], left: &[String]) -> Vec<String> {
-    let had = |v: &str, id: &str, alt: &str| was.iter().any(|w| w.name == v && w.parts.get(id).is_some_and(|p| p.alternate == alt));
-    let new: Vec<String> = now.iter().flat_map(|v| v.parts.iter().filter(|(id, p)| !p.off && !p.alternate.is_empty() && !had(&v.name, id, &p.alternate)).map(|(_, p)| format!("{} in {} ({})", p.designator, v.name, p.alternate))).collect();
-    let mut out = vec![];
-    if !left.is_empty() {
-        out.push(format!("{file}: {} not written, as a variant's line in the .PrjPcb cannot hold it: set it in Altium under Project > Variants", left.join(", ")));
-    }
-    if !new.is_empty() {
-        out.push(format!("{file}: the alternate part of {} is written by its name only: check under Project > Variants that Altium finds it in its libraries, and choose it there if not", new.join(", ")));
-    }
-    out
+/// What to say of the variants that were written: what a line cannot hold.
+pub fn warning(file: &str, left: &[String]) -> Option<String> {
+    (!left.is_empty()).then(|| format!("{file}: {} not written, as a variant's line in the .PrjPcb cannot hold it: set it in Altium under Project > Variants", left.join(", ")))
 }
