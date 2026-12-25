@@ -286,18 +286,20 @@ pub(super) fn left_off(b: &pcb::Board, wiring: &[usize], lands: &[&Port], but: &
     lost.chain(on).max_by(|p, q| far.distance(*p).total_cmp(&far.distance(*q)))
 }
 
-cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way.", edits: true,
+cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round.", edits: true,
     example: json!({"dx": "0.5mm", "dy": 0}),
     run: |s, v| {
         let a: DragArgs = params("pcb.drag", v)?;
         let d = pt(a.dx.0, a.dy.0);
         let items = super::bare::with_openings(s, targets(s, a.t)?);
         let boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| if let Sel::Board { board, .. } = i { Some(*board) } else { None }).collect();
-        let before: Vec<_> = if a.mode == Some(coppercraft_route::Mode::Shove) { boards.iter().map(|&b| (b, super::drag_push::snapshot(s, b))).collect() } else { vec![] };
+        let before: Vec<_> = if a.mode == Some(coppercraft_route::Mode::Shove) { boards.iter().filter_map(|&b| Some((b, s.project.boards.get(b)?.clone()))).collect() } else { vec![] };
         let mut out = drag_board(s, &items, d, a.pair)?;
         let mut pushed = 0;
-        for (b, snap) in &before {
-            pushed += super::drag_push::push_changed(s, *b, snap, d)?;
+        for (b, was) in &before {
+            // Tracks that stretch with a part may cross: a part is often put down before it is routed.
+            let apart = items.iter().any(|i| matches!(i, Sel::Board { board, id } if board == b && was.items.iter().any(|t| t.id == Id(*id))));
+            pushed += super::drag_push::push_changed(s, *b, was, d, apart)?;
         }
         if !before.is_empty() {
             out["pushed"] = json!(pushed);
