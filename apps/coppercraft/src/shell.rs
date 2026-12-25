@@ -147,7 +147,7 @@ mod updates;
 use crate::view;
 use coppercraft_engine::Session;
 use coppercraft_model::pcb;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
