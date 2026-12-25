@@ -797,7 +797,7 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
                 c.outputs.retain(|o| o.kind.category() == "Validation"
                     && checks_only.is_none_or(|name| c.name.eq_ignore_ascii_case(name) || o.name.eq_ignore_ascii_case(name)));
             }
-            let details = match coppercraft_outjob::run_with(&checks, project, a.board, &dir, None, &made) {
+            let details = match coppercraft_outjob::run_with(&checks, project, a.board, &dir, None, &made, &coppercraft_drc::open_nets) {
                 Ok(report) => {
                     let paths = report.outputs.iter().map(|o| o.path.display().to_string()).collect::<std::collections::BTreeSet<_>>();
                     format!(" (reports in {})", paths.into_iter().collect::<Vec<_>>().join(", "))
@@ -818,7 +818,7 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
         }
         super::bom_checks::stop(&problems, a.export_anyway)?;
         warnings.extend(problems.iter().map(coppercraft_outjob::Finding::text));
-        let report = coppercraft_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made).map_err(|e| Error::Refused(e.to_string()))?;
+        let report = coppercraft_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made, &coppercraft_drc::open_nets).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));
         // The BOM and the assembly drawing find the same problems: say each once.
         let mut seen = std::collections::HashSet::new();

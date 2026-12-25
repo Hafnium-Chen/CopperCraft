@@ -42,7 +42,7 @@ fn out_dir(s: &Session, dir: Option<PathBuf>) -> PathBuf {
 fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercraft_outjob::Kind) -> Result<Value> {
     let mut job = OutJob::new(&project.name);
     job.containers.push(Container { name: name.into(), folder: String::new(), zip: false, outputs: vec![Output::new(name, kind)], extra: Default::default() });
-    let report = coppercraft_outjob::run(&job, project, board, &dir, None).map_err(|e| Error::Refused(e.to_string()))?;
+    let report = coppercraft_outjob::run_with(&job, project, board, &dir, None, &|_, _| None, &coppercraft_drc::open_nets).map_err(|e| Error::Refused(e.to_string()))?;
     let files: Vec<PathBuf> = report.outputs.iter().flat_map(|o| o.files.iter().map(|f| o.path.join(f))).collect();
     let warnings: Vec<&str> = report.warnings().collect();
     Ok(json!({"dir": dir, "files": files, "warnings": warnings}))

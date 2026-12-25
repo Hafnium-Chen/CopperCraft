@@ -1082,7 +1082,6 @@ dependencies = [
  "cad-mesh",
  "coppercraft-3d",
  "coppercraft-connect",
- "coppercraft-drc",
  "coppercraft-engine",
  "coppercraft-geom",
  "coppercraft-gerber",
