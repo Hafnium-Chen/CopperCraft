@@ -1,0 +1,228 @@
+//! Push Obstacles while dragging moves only what is in the way of where the drag is now, on
+//! examples/usb-hub: nothing far off, nothing left over from the way there. And what is dragged
+//! together does not end up too close to itself.
+
+use coppercraft_drc::ItemRef;
+use coppercraft_engine::Session;
+use coppercraft_model::geom::{Coord, Point, pt};
+use coppercraft_model::pcb::{Board, Kind, Layer};
+use coppercraft_model::{Id, Project};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+/// The board an example's script builds, before its outputs.
+fn built(name: &str, script: &str) -> Project {
+    let script: Value = serde_json::from_str(script).unwrap();
+    let root = std::env::temp_dir().join(format!("coppercraft-drag-needed-{name}-{}", std::process::id()));
+    let mut steps: Vec<Value> = script.as_array().unwrap().iter().filter(|s| !matches!(s["command"].as_str(), Some("project.add_template" | "outjob.run" | "pcb.drc" | "design.check"))).cloned().collect();
+    for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
+        c["params"]["path"] = json!(root.join(format!("{name}.ccprj")));
+    }
+    let mut s = coppercraft_engine::session();
+    s.run_script(&Value::Array(steps)).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    s.project
+}
+
+/// The hub board, built once.
+fn hub() -> Session {
+    static HUB: OnceLock<Project> = OnceLock::new();
+    let mut s = coppercraft_engine::session();
+    s.project = HUB.get_or_init(|| built("usb-hub", include_str!("../../../examples/usb-hub/design.json"))).clone();
+    s
+}
+
+/// The 4-layer USB board.
+fn four() -> Session {
+    let mut s = coppercraft_engine::session();
+    s.project = built("usb-4layer", include_str!("../../../examples/usb-4layer/design.json"));
+    s
+}
+
+/// What the board looks like while `id` is dragged by `d`, as the app asks for it.
+fn dragged(s: &mut Session, id: Id, d: Point, mode: &str) -> Result<Board, String> {
+    let p = s.preview("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id.0}], "dx": d.x, "dy": d.y, "mode": mode})).map_err(|e| e.to_string())?;
+    Ok((*p.boards[0]).clone())
+}
+
+fn copper(b: &Board) -> HashMap<Id, (Option<u32>, Kind)> {
+    b.items.iter().filter(|i| matches!(i.kind, Kind::Track { .. } | Kind::Via(_))).map(|i| (i.id, (i.net.map(|n| n.0), i.kind.clone()))).collect()
+}
+
+/// Layer (None: all of them), ends and width of a track or via.
+fn line(k: &Kind) -> (Option<Layer>, Point, Point, Coord) {
+    match k {
+        Kind::Track { layer, a, b, width } => (Some(*layer), *a, *b, *width),
+        Kind::Via(v) => (None, v.at, v.at, v.diameter),
+        _ => unreachable!("tracks and vias only"),
+    }
+}
+
+fn from_line(q: Point, a: Point, b: Point) -> f64 {
+    let (d, v) = (b - a, q - a);
+    let len2 = d.dot(d) as f64;
+    let t = if len2 == 0.0 { 0.0 } else { (v.dot(d) as f64 / len2).clamp(0.0, 1.0) };
+    (v.x as f64 - d.x as f64 * t).hypot(v.y as f64 - d.y as f64 * t)
+}
+
+/// Whether two pieces of copper of different nets are closer than the board's 0.15 mm clearance.
+fn clash(p: &(Option<u32>, Kind), q: &(Option<u32>, Kind)) -> bool {
+    let ((lp, a, b, w), (lq, c, d, v)) = (line(&p.1), line(&q.1));
+    if p.0 == q.0 || (lp.is_some() && lq.is_some() && lp != lq) {
+        return false;
+    }
+    let side = |p: Point, q: Point, r: Point| (q - p).cross(r - p).signum();
+    let cross = side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+    let gap = [from_line(a, c, d), from_line(b, c, d), from_line(c, a, b), from_line(d, a, b)].into_iter().fold(f64::MAX, f64::min);
+    cross || gap - ((w + v) as f64 / 2.0) < 150_002.0
+}
+
+/// The tracks and vias the push moved that had no need to: where they were is clear of all that was
+/// dragged and all else that moved. A line (tracks joined end to end) moves as one, and with a via.
+fn needless(s: &mut Session, id: Id, d: Point) -> Result<(usize, Vec<Id>), String> {
+    let pushed = copper(&dragged(s, id, d, "shove")?);
+    let before = copper(&dragged(s, id, d, "ignore")?);
+    let start = copper(&s.project.boards[0]);
+    let moved: Vec<Id> = before.iter().filter(|(i, k)| pushed.get(i) != Some(k)).map(|(i, _)| *i).collect();
+    let new: Vec<_> = pushed.iter().filter(|(i, k)| start.get(i) != Some(k)).map(|(_, k)| k).collect();
+    let mut ok: HashSet<Id> = moved.iter().copied().filter(|i| new.iter().any(|n| clash(&before[i], n))).collect();
+    loop {
+        let more: Vec<Id> = moved.iter().copied().filter(|i| !ok.contains(i) && matches!(before[i].1, Kind::Track { .. })).filter(|i| {
+            let (_, a, b, _) = line(&before[i].1);
+            ok.iter().any(|j| {
+                let (_, c, d, _) = line(&before[j].1);
+                before[j].0 == before[i].0 && [a, b].iter().any(|q| *q == c || *q == d)
+            })
+        }).collect();
+        if more.is_empty() {
+            break;
+        }
+        ok.extend(more);
+    }
+    Ok((moved.len(), moved.into_iter().filter(|i| !ok.contains(i)).collect()))
+}
+
+/// The via beside LED D6 where HS_IND comes up to it.
+fn led_via(s: &Session) -> (Id, Point) {
+    let b = &s.project.boards[0];
+    let net = b.nets.iter().position(|n| n.name == "HS_IND").unwrap() as u32;
+    let led = b.components.iter().find(|c| c.designator == "D6").unwrap().placement.at;
+    b.items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind && i.net.is_some_and(|n| n.0 == net) { Some((i.id, v.at)) } else { None }).min_by_key(|v| v.1.distance(led) as i64).unwrap()
+}
+
+/// The HS_IND via beside D6 dragged about: the GND vias of C3 and R17, millimetres away, went along.
+#[test]
+fn a_dragged_via_leaves_far_vias_alone() {
+    let mut s = hub();
+    let (id, _) = led_via(&s);
+    let vias = |b: &Board| copper(b).into_iter().filter(|(i, (_, k))| *i != id && matches!(k, Kind::Via(_))).collect::<HashMap<_, _>>();
+    let was = vias(&s.project.boards[0]);
+    // Left, up and to the left, and down and to the left, with nothing there.
+    for (x, y) in [(-10, 0), (-10, 10), (-24, 10), (-24, -10)] {
+        for k in 1..=10 {
+            let d = pt(x * k * 10_000, y * k * 10_000);
+            assert!(vias(&dragged(&mut s, id, d, "shove").unwrap()) == was, "a via moved when dragged by {d:?}");
+        }
+    }
+    // Down and to the right it is a pad that stops it, not a via far away.
+    let why = dragged(&mut s, id, pt(989_949, -989_949), "shove").err().unwrap_or_default();
+    assert!(!why.contains("via"), "{why}");
+}
+
+/// Out in small steps and back the same way: each place looks the same both times, the way there
+/// does not show in where it ends, and back at the start nothing has moved.
+#[test]
+fn a_drag_out_and_back_restores_everything() {
+    let mut s = hub();
+    let (id, _) = led_via(&s);
+    let start = s.project.clone();
+    let mut pushes = 0;
+    for (x, y) in [(1, 1), (1, -1), (2, 1)] {
+        let places: Vec<Point> = (1..=20).map(|k| pt(x * k * 100_000, y * k * 100_000)).collect();
+        let out: Vec<_> = places.iter().map(|&d| dragged(&mut s, id, d, "shove")).collect();
+        pushes += out.iter().flatten().filter(|b| copper(b).iter().any(|(i, k)| k.0 != start.boards[0].items.iter().find(|q| q.id == id).unwrap().net.map(|n| n.0) && copper(&start.boards[0]).get(i) != Some(k))).count();
+        for (&d, was) in places.iter().zip(&out).rev() {
+            assert!(dragged(&mut s, id, d, "shove") == *was, "not the same on the way back at {d:?}");
+        }
+        assert!(s.project == start, "back at the start something has moved");
+    }
+    assert!(pushes > 5, "only {pushes} places pushed anything");
+}
+
+/// Any via or track of the board dragged any way: whatever is pushed was in the way.
+#[test]
+fn whatever_a_drag_pushes_was_in_the_way() {
+    let mut s = hub();
+    let items: Vec<Id> = s.project.boards[0].items.iter().filter(|i| i.net.is_some() && matches!(i.kind, Kind::Track { .. } | Kind::Via(_))).map(|i| i.id).collect();
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let (mut done, mut pushed, mut bad) = (0, 0, vec![]);
+    for _ in 0..1500 {
+        let id = items[random(items.len() as u64) as usize];
+        let mut by = || random(61) as i64 * 50_000 - 1_500_000;
+        let d = pt(by(), by());
+        if let Ok((n, extra)) = needless(&mut s, id, d) {
+            done += 1;
+            pushed += usize::from(n > 0);
+            if !extra.is_empty() {
+                bad.push((id, d, extra));
+            }
+        }
+    }
+    eprintln!("{done} drags, {pushed} pushed something, {} moved something needless", bad.len());
+    assert!(pushed > 50, "only {pushed} of {done} drags pushed anything");
+    assert!(bad.is_empty(), "{} drags moved what was not in the way, such as {:?}", bad.len(), &bad[..bad.len().min(5)]);
+}
+
+/// Drag several items of board 0 at once.
+fn group(s: &mut Session, ids: &[u64], (dx, dy): (i64, i64), mode: &str) -> Result<Value, String> {
+    let items: Vec<Value> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+    s.run("pcb.drag", json!({"items": items, "dx": dx, "dy": dy, "mode": mode})).map_err(|e| e.to_string())
+}
+
+/// Clearance faults and shorts DRC finds between two tracks or vias, by id.
+fn faults(s: &Session) -> HashSet<(Id, Id)> {
+    let b = &s.project.boards[0];
+    let free = copper(b);
+    let found = coppercraft_drc::check(b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short));
+    found.filter_map(|v| if let [ItemRef::Item(p), ItemRef::Item(q)] = v.items[..] { Some((p, q)) } else { None }).filter(|(p, q)| free.contains_key(p) && free.contains_key(q)).collect()
+}
+
+/// Two tracks of two nets dragged so that one lands on what stretches with the other: refused, by
+/// name, and nothing changes. Without pushing it is still allowed.
+#[test]
+fn tracks_dragged_onto_each_other_are_refused() {
+    for (mut s, ids, d) in [(hub(), [767, 569], (350_000, 450_000)), (four(), [88, 69], (-3_000_000, 1_100_000))] {
+        assert!(faults(&s).is_empty());
+        let start = s.project.clone();
+        let why = group(&mut s, &ids, d, "shove").expect_err("two dragged tracks short");
+        assert!(why.contains("both move or stretch in this drag") && why.contains("drag less far"), "{why}");
+        assert!(s.project == start, "a refused drag changed the board");
+        group(&mut s, &ids, d, "ignore").unwrap();
+        assert!(!faults(&s).is_empty());
+    }
+}
+
+/// The same tracks a little way still go, and a short made with pushing off does not hold them:
+/// they move together as they are, and out of it.
+#[test]
+fn a_group_drag_with_room_goes_and_one_out_of_a_short_too() {
+    for (mut s, ids, d) in [(hub(), [767, 569], (350_000, 450_000)), (four(), [88, 69], (-3_000_000, 1_100_000))] {
+        let start = s.project.clone();
+        group(&mut s, &ids, (d.0 / 20, d.1 / 20), "shove").unwrap();
+        assert!(faults(&s).is_empty());
+        s.project = start;
+        group(&mut s, &ids, d, "ignore").unwrap();
+        let bad = faults(&s);
+        group(&mut s, &ids, (d.0 / 100, d.1 / 100), "shove").unwrap();
+        assert!(!faults(&s).is_empty() && faults(&s).len() <= bad.len());
+        group(&mut s, &ids, (-d.0 - d.0 / 100, -d.1 - d.1 / 100), "shove").unwrap();
+        assert!(faults(&s).is_empty(), "back where they came from is clear");
+    }
+}

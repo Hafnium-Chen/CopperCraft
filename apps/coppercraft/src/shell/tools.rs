@@ -1605,6 +1605,70 @@ mod tests {
         assert!(b.items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == start + delta || b == start + delta)));
     }
 
+    /// Push Obstacles: a via pushed on the way is back in its place when the pointer goes back, and
+    /// the drop is the same whichever way the pointer came.
+    #[test]
+    fn a_pushed_via_comes_back_when_the_pointer_does() {
+        let mm = |x: i64, y: i64| pt(x * 1_000_000, y * 1_000_000);
+        let drop_by = |way: &[Point]| {
+            let mut s = Shell::new(&egui::Context::default(), None);
+            s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+            s.opts.route_mode = 1;
+            let board = s.board_index().unwrap();
+            for (at, net) in [(mm(10, 10), "A"), (mm(12, 10), "B")] {
+                s.session.run("pcb.place.via", json!({"board": board, "at": [at.x, at.y], "diameter": "0.6mm", "hole": "0.3mm", "net": net})).unwrap();
+            }
+            let vias = |p: &coppercraft_model::Project| p.boards[board].items.iter().filter_map(|i| if let pcb::Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect::<Vec<_>>();
+            s.drag_begin(mm(10, 10), 150_000);
+            let seen: Vec<_> = way.iter().map(|&q| {
+                s.drag_preview(q);
+                vias(s.drag_view.as_ref().map_or(&s.session.project, |v| &v.1))
+            }).collect();
+            s.drag_end(way[way.len() - 1]);
+            (seen, vias(&s.session.project))
+        };
+        let (seen, end) = drop_by(&[mm(12, 10), mm(10, 10), mm(10, 12)]);
+        assert_ne!(seen[0][1], mm(12, 10), "pushed out of the way");
+        assert_eq!(seen[1], [mm(10, 10), mm(12, 10)], "back at the start");
+        assert_eq!(end, [mm(10, 12), mm(12, 10)], "dropped clear of it");
+        assert_eq!(end, drop_by(&[mm(10, 12)]).1);
+        // Right past it: it was never in the way of where the drag ended.
+        assert_eq!(drop_by(&[mm(12, 10), mm(14, 10)]).1, [mm(14, 10), mm(12, 10)]);
+    }
+
+    /// Two vias dragged together, one with a track that crosses the other on the way: the picture
+    /// waits at the last good place, goes on past the bad one, and a drop there lands where it waits.
+    #[test]
+    fn a_group_drag_passes_a_place_where_it_would_short_itself() {
+        let mm = |x: i64, y: i64| pt(x * 1_000_000, y * 1_000_000);
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        s.opts.route_mode = 1;
+        let board = s.board_index().unwrap();
+        let mut ids = vec![];
+        for (at, net) in [(mm(10, 20), "A"), (mm(14, 20), "B"), (mm(12, 16), "B")] {
+            s.session.run("pcb.place.via", json!({"board": board, "at": [at.x, at.y], "diameter": "0.6mm", "hole": "0.3mm", "net": net})).unwrap();
+            ids.push(s.session.project.boards[board].items.last().unwrap().id);
+        }
+        s.session.run("pcb.place.line", json!({"board": board, "layer": 0, "points": [["14mm", "20mm"], ["12mm", "16mm"]], "width": "0.25mm", "net": "B"})).unwrap();
+        let start = s.session.project.clone();
+        s.session.run("edit.select", json!({"items": ids[..2].iter().map(|&id| Sel::Board { board, id: id.0 }).collect::<Vec<_>>()})).unwrap();
+        s.drag_begin(mm(10, 20), 150_000);
+        let mut shown = |q: Point| {
+            s.drag_preview(q);
+            (s.drag_view.as_ref().map(|v| v.0), s.opts.drag_refused)
+        };
+        assert_eq!(shown(mm(10, 19)), (Some(mm(0, -1)), None));
+        assert_eq!(shown(mm(13, 16)), (Some(mm(0, -1)), Some(mm(3, -4))), "B's track would cross A");
+        assert_eq!(shown(mm(13, 14)), (Some(mm(3, -6)), None), "past it");
+        assert_eq!(shown(mm(13, 16)), (Some(mm(3, -6)), Some(mm(3, -4))));
+        s.drag_end(mm(13, 16));
+        let at = |p: &coppercraft_model::Project, id| p.boards[board].items.iter().find_map(|i| if let pcb::Kind::Via(v) = &i.kind && i.id == id { Some(v.at) } else { None });
+        assert_eq!(at(&s.session.project, ids[0]), Some(mm(13, 14)), "dropped where it was shown");
+        s.session.undo();
+        assert!(s.session.project.boards[board] == start.boards[board], "undo is exact");
+    }
+
     #[test]
     fn a_designator_over_its_part_drags_alone_until_the_part_is_selected() {
         let (mut s, board, part) = board_with_covered_designator();
