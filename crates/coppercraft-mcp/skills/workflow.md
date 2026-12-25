@@ -658,7 +658,8 @@ A project imported by an older version keeps the pin's own name: import it again
     project, so each board after the first gets its own `<name>_<board>.kicad_pro` with its net classes and rules (open that one to work on it).
     Exporting into a folder that has a KiCad project keeps the libraries its tables list.
     For Altium users, a design made here: `export.altium {"dir": "altium"}` writes a new Altium project. Plane layers are
-    written as signal layers with their pours (Altium's internal planes cannot hold pours). Every pour is written with the copper it has here, so repour
+    written as Altium's internal planes, with the net, splits and pullback of their pours, and a rule that joins vias to them directly. A plane Altium cannot have (an outer
+    layer, more than 16, or one with tracks, arcs, fills, texts or copper regions drawn on it) is written as a signal layer with its pours, and `warnings` names it. Every pour is written with the copper it has here, so repour
     first: `warnings` names a pour that is out of date or empty.
     Altium keeps the pins of every unit under each placed unit of a multi-unit part, so place all its units on the sheets
     before the export: `warnings` names the parts with a unit that is on no sheet.

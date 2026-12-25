@@ -47,6 +47,7 @@ fn words(field: &str) -> String {
         "frame" => "frame settings",
         "guides" => "guide lines",
         "impedance" => "impedance profiles",
+        "keepout_kinds" => "what keepouts keep out",
         "options" => "board options",
         "params" => "parameters",
         "pairs" => "differential pairs",
@@ -141,6 +142,7 @@ impl Rest {
             b.arrays.sort_by_key(|x| x.id);
             b.unions.sort_by_key(|x| x.id);
             b.tables.sort_by_key(|x| x.id);
+            b.keepout_kinds.sort_by_key(|x| x.id);
             b.stripped.sort_by(|x, y| (x.id, &x.pad).cmp(&(y.id, &y.pad)));
             b
         };
@@ -248,6 +250,7 @@ mod tests {
             arrays: one(json!({"id": 30, "child": "D", "at": pt(0, 0), "rows": 1, "cols": 1, "spacing": pt(1, 1)})),
             unions: vec![pcb::Union { id: Id(31), members: vec![Id(10), Id(20)] }],
             stripped: vec![pcb::Stripped { id: Id(20), pad: None, layers: vec![Layer::Copper(1)] }],
+            keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via] }],
             shelved: vec![pad(22).into()],
             tables: vec![pcb::FabTable { id: Id(32), kind: pcb::TableKind::Drill, layer: Layer::Mechanical(1), at: pt(0, 0), height: 1 }],
             impedance: vec![ImpedanceProfile::default()],

@@ -4,7 +4,7 @@
 //! suffixed by copy number (`R1_1`, `R1_2`...), counted row by row from the bottom-left, and so
 //! do their nets (`GND_1`).
 
-use crate::pcb::{Board, Edge, EmbeddedBoard, Item, Kind, NetId, Stripped};
+use crate::pcb::{Board, Edge, EmbeddedBoard, Item, KeepOutKinds, Kind, NetId, Stripped};
 use crate::frame::Fields;
 use crate::{Id, Origin, PartRef, Project};
 use coppercraft_geom::{Arc, Placement, Point, Polygon, Rect, pt};
@@ -341,8 +341,8 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 c.placement.at = xf.apply(c.placement.at);
                 c.placement.rotation = (c.placement.rotation + xf.rotation).rem_euclid(360.0);
                 for it in &mut c.footprint.items {
-                    // A via with removed pads inside a part: its record follows it to the copy.
-                    if child.stripped.iter().any(|s| s.id == it.id && s.pad.is_none()) {
+                    // A via with removed pads inside a part, or a keepout for some kinds: its record follows it to the copy.
+                    if child.stripped.iter().any(|s| s.id == it.id && s.pad.is_none()) || child.keepout_kinds.iter().any(|k| k.id == it.id) {
                         let new = id();
                         ids.insert(it.id, new);
                         it.id = new;
@@ -359,6 +359,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 out.items.push(Item { id: new, origin: it.origin.clone(), net: it.net.map(net), kind }.into());
             }
             // Inner pads removed on the board stay removed on its copies.
+            out.keepout_kinds.extend(child.keepout_kinds.iter().filter_map(|k| Some(KeepOutKinds { id: *ids.get(&k.id)?, ..k.clone() })));
             out.stripped.extend(child.stripped.iter().filter_map(|s| Some(Stripped { id: *ids.get(&s.id)?, ..s.clone() })));
         }
     }

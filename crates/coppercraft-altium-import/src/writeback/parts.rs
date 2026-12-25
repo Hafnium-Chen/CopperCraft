@@ -1,6 +1,6 @@
 //! Parts deleted here, or given another footprint, in the Altium file they came from.
 
-use super::{set_bool, shows};
+use super::{copper::Known, part_texts::shows, set_bool};
 use coppercraft_altium::pcb::{Data, PcbDoc, Primitive};
 use coppercraft_model::pcb::{Board, Component, Item, Kind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,8 +46,8 @@ pub(super) fn name_footprint(doc: &mut PcbDoc, i: usize, c: &Component) {
     super::setup::set_text(rec, "PATTERN", &c.footprint.name);
     super::setup::set_text(rec, "FOOTPRINTDESCRIPTION", &c.footprint.description);
     rec.remove("SOURCEFOOTPRINTLIBRARY");
-    set_bool(rec, "NAMEON", shows(c, true));
-    set_bool(rec, "COMMENTON", shows(c, false));
+    set_bool(rec, "NAMEON", shows(c, true, &Known::default()));
+    set_bool(rec, "COMMENTON", shows(c, false, &Known::default()));
 }
 
 /// Run `$do` on the records of a stream whose objects can belong to a part, as `$r`.

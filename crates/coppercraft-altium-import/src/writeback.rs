@@ -44,7 +44,9 @@ mod nets;
 mod new;
 mod older;
 mod outline;
+mod part_texts;
 mod parts;
+mod planes;
 mod sch;
 mod settings;
 mod setup;
@@ -1893,11 +1895,14 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
     let mut regions = 0;
     let mut unflagged = vec![];
     let rules = connect::Rules::of(board);
-    let mut fresh = Fresh::new(doc, &known.keepouts);
+    let mut fresh = Fresh::new(doc, known);
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report),
-            Kind::Region { layer, polygon, kind } if copper::add_region(doc, None, *layer, polygon, *kind, cv.net(it.net), file) => *report.added.entry("Regions6".into()).or_default() += 1,
+            Kind::Region { layer, polygon, kind } if copper::add_region(doc, None, *layer, polygon, *kind, cv.net(it.net), file) => {
+                known.keep_out(doc, it);
+                *report.added.entry("Regions6".into()).or_default() += 1;
+            }
             Kind::Region { .. } => regions += 1,
             _ => {
                 match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file, &mut fresh) {
@@ -1935,12 +1940,13 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
             }
         };
         let owner = Owner { index: ci as u16, c };
-        let hidden: Vec<Item> = hidden_texts(c).filter(|_| redrawn).collect();
+        let hidden: Vec<Item> = part_texts::hidden(c, known).filter(|_| redrawn).collect();
         for it in c.footprint.items.iter().filter(|it| c.origin.is_none() || it.origin.is_none()).chain(&hidden) {
             // Filled shapes go with the part: a pin 1 mark, a thermal pad's paste windows, copper, a pour cutout.
             if let Kind::Region { layer, polygon, kind } = &it.kind
                 && copper::add_region(doc, Some(owner), *layer, polygon, *kind, cv.net(it.net), file)
             {
+                known.keep_out(doc, it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
                 continue;
             }
@@ -1999,40 +2005,15 @@ fn kind_name(k: &Kind) -> &'static str {
     }
 }
 
-/// The string and role of a new text: in a footprint, `.Designator` (or the designator itself)
-/// is the component's designator text and `.Comment` its comment text.
-fn text_role(t: &coppercraft_model::pcb::Text, owner: Option<Owner>) -> (String, Option<bool>) {
-    match owner {
-        Some(o) if t.text.eq_ignore_ascii_case(".Designator") || t.text == o.c.designator => (o.c.designator.clone(), Some(true)),
-        Some(o) if t.text.eq_ignore_ascii_case(".Comment") => (param(o.c, "Comment").unwrap_or_default().to_string(), Some(false)),
-        _ => (t.text.clone(), None),
-    }
-}
-
-/// Whether the footprint has a text for the component's designator (`true`) or comment to be shown.
-fn shows(c: &coppercraft_model::pcb::Component, designator: bool) -> bool {
-    let of = Owner { index: 0, c };
-    c.footprint.items.iter().any(|it| matches!(&it.kind, Kind::Text(t) if text_role(t, Some(of)).1 == Some(designator)))
-}
-
-/// The designator and comment texts of `c` that its footprint does not show. Altium keeps them
-/// hidden in the part, and takes the part's name and comment from them.
-fn hidden_texts(c: &coppercraft_model::pcb::Component) -> impl Iterator<Item = Item> + '_ {
-    let comment = param(c, "Comment").is_some_and(|v| !v.is_empty());
-    [(true, true, ".Designator"), (false, comment, ".Comment")].into_iter().filter(|&(d, has, _)| has && !shows(c, d)).map(|(_, _, text)| {
-        let text = coppercraft_model::pcb::Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_524_000, stroke: 254_000, angle: 0.0, mirror: false, font: Default::default() };
-        Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: Kind::Text(text) }
-    })
-}
-
 /// Append one primitive. Free tracks, arcs and vias copy a free record of the file when it has
 /// one (so flags we do not model keep the file's habits); everything else is built from scratch.
 /// On the keepout layer everything is a keepout; `fresh` knows those on a copper layer.
 fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: &[Layer], file: &str, fresh: &mut Fresh) -> Result<bool, String> {
     use ap::build;
-    let keepout = fresh.keepouts.contains(&it.id);
+    let keepout = fresh.known.keepouts.contains(&it.id);
+    let kinds = fresh.known.kinds(it.id);
     let pl = owner.map(|o| o.c.placement.xf());
-    if let Some(e) = on_plane(&it.kind) {
+    if let Some(e) = on_plane(&it.kind).filter(|_| !fresh.known.negative) {
         return Err(e);
     }
     let f = fields(cv, it, pl)?;
@@ -2066,7 +2047,7 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
             doc.fills().len() - 1
         }
         Kind::Text(t) => {
-            let (s, role) = text_role(t, owner);
+            let (s, role) = part_texts::role(it, t, owner.map(|o| o.c), fresh.known);
             let wide = fresh.wide;
             fresh.wide += 1;
             doc.wide_strings_mut().push(build::wide_string(wide, &s));
@@ -2117,22 +2098,13 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
                 build::set_pad_slot(t, ap::nm_to_units(slot), 0.0);
             }
         }
-        Kind::Track { layer, .. } => copper_or_keepout(&mut doc.tracks_mut()[n], keepout || *layer == Layer::KeepOut, 45),
-        Kind::Arc { layer, .. } => copper_or_keepout(&mut doc.arcs_mut()[n], keepout || *layer == Layer::KeepOut, 56),
-        Kind::Fill { layer, .. } => copper_or_keepout(&mut doc.fills_mut()[n], keepout || *layer == Layer::KeepOut, 46),
+        Kind::Track { layer, .. } => keepout::set(&mut doc.tracks_mut()[n], keepout || *layer == Layer::KeepOut, keepout::TRACK, kinds),
+        Kind::Arc { layer, .. } => keepout::set(&mut doc.arcs_mut()[n], keepout || *layer == Layer::KeepOut, keepout::ARC, kinds),
+        Kind::Fill { layer, .. } => keepout::set(&mut doc.fills_mut()[n], keepout || *layer == Layer::KeepOut, keepout::FILL, kinds),
         _ => {}
     }
     fresh.give_unique_id(doc, stream, n, file);
     Ok(flagged)
-}
-
-/// Flag a new record as a keepout of everything, or not at all. A record long enough says at
-/// `kinds` which objects it keeps out.
-fn copper_or_keepout<P: Primitive>(p: &mut P, keepout: bool, kinds: usize) {
-    p.set_keepout(keepout);
-    if keepout && p.main().len() > kinds {
-        p.patch(kinds, &[keepout::ALL as u8]);
-    }
 }
 
 /// A Components6 record for a new component. Its unique id links it to the schematic part with
@@ -2155,8 +2127,8 @@ fn component_record(fresh: &mut Fresh, c: &coppercraft_model::pcb::Component, fi
         ("X", fmt_mil(ap::nm_to_units(pl.at.x))),
         ("Y", fmt_mil(ap::nm_to_units(pl.at.y))),
         ("PATTERN", c.footprint.name.clone()),
-        ("NAMEON", tf(shows(c, true)).into()),
-        ("COMMENTON", tf(shows(c, false)).into()),
+        ("NAMEON", tf(part_texts::shows(c, true, fresh.known)).into()),
+        ("COMMENTON", tf(part_texts::shows(c, false, fresh.known)).into()),
         ("GROUPNUM", "0".into()),
         ("COUNT", "0".into()),
         ("ROTATION", fmt_float(norm(pl.rotation), "E")),
@@ -2220,12 +2192,7 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Op
     if net >= 0.0 {
         kv.insert(1, ("NET".into(), (net as u32).to_string()));
     }
-    // Altium repeats the first vertex at the end.
-    for (k, q) in p.outline.iter().chain(p.outline.first()).enumerate() {
-        for (key, v) in [("KIND", "0".to_string()), ("VX", fmt_mil(ap::nm_to_units(q.x))), ("VY", fmt_mil(ap::nm_to_units(q.y))), ("CX", "0mil".into()), ("CY", "0mil".into()), ("SA", fmt_float(0.0, "E")), ("EA", fmt_float(0.0, "E")), ("R", "0mil".into())] {
-            kv.push((format!("{key}{k}"), v));
-        }
-    }
+    corners(&p.outline, &mut kv);
     doc.polygons_mut().push(PropRecord::from_pairs(&kv));
     *report.added.entry("Polygons6".into()).or_default() += 1;
     let Some(stale) = stale else { return };
@@ -2238,6 +2205,15 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Op
     }
 }
 
+/// The corners of a polygon record. Altium repeats the first one at the end.
+fn corners(outline: &[Point], kv: &mut Vec<(String, String)>) {
+    for (k, q) in outline.iter().chain(outline.first()).enumerate() {
+        for (key, v) in [("KIND", "0".to_string()), ("VX", fmt_mil(ap::nm_to_units(q.x))), ("VY", fmt_mil(ap::nm_to_units(q.y))), ("CX", "0mil".into()), ("CY", "0mil".into()), ("SA", fmt_float(0.0, "E")), ("EA", fmt_float(0.0, "E")), ("R", "0mil".into())] {
+            kv.push((format!("{key}{k}"), v));
+        }
+    }
+}
+
 /// What new records must not repeat, read from the file once: a big board adds 100,000 of them.
 struct Fresh<'a> {
     /// Every unique id in the document (primitives and components).
@@ -2246,17 +2222,16 @@ struct Fresh<'a> {
     entries: BTreeMap<&'static str, PropRecord>,
     /// The next free number in the wide string table.
     wide: u32,
-    /// Tracks, arcs and fills that are keepouts on a copper layer.
-    keepouts: &'a BTreeSet<coppercraft_model::Id>,
+    known: &'a copper::Known,
 }
 
 impl<'a> Fresh<'a> {
-    fn new(doc: &PcbDoc, keepouts: &'a BTreeSet<coppercraft_model::Id>) -> Self {
+    fn new(doc: &PcbDoc, known: &'a copper::Known) -> Self {
         let mut ids: std::collections::HashSet<String> = doc.components().iter().filter_map(|c| c.get("UNIQUEID")).collect();
         if let Some(ap::Data::Props(r)) = doc.streams.get("UniqueIDPrimitiveInformation") {
             ids.extend(r.items.iter().filter_map(|p| p.get("UNIQUEID")));
         }
-        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0), keepouts }
+        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0), known }
     }
 
     /// An unused unique id made from `seed`.
