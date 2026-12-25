@@ -98,6 +98,18 @@ impl Layer {
         }
     }
 
+    /// The byte a record has for this layer: Mechanical 17 to 32 share that of 16, and the record's
+    /// V7 id or `V7_LAYER` name tells them apart.
+    pub fn byte(self) -> u8 {
+        self.id().unwrap_or(72)
+    }
+
+    /// One number for any layer, which [`Layer::from_v7_id`] reads: the one byte id, or the V7 id
+    /// of a layer without its own.
+    pub fn number(self) -> Option<u32> {
+        self.id().map(u32::from).or_else(|| self.v7_id())
+    }
+
     /// The V7 layer id, as [`Layer::from_v7_id`] reads it; none for a layer this codec does not know.
     pub fn v7_id(self) -> Option<u32> {
         let id = |l: Layer| l.id().map(u32::from);
@@ -222,6 +234,7 @@ mod tests {
         assert_eq!(Layer::from_id(74), Layer::MultiLayer);
         assert_eq!(Layer::Mechanical(20).id(), None);
         assert_eq!(Layer::Mechanical(20).v7_id(), Some(0x0102_0014));
+        assert_eq!((Layer::Mechanical(20).byte(), Layer::Mechanical(20).number().map(Layer::from_v7_id)), (72, Some(Layer::Mechanical(20))));
         assert_eq!((Layer::Mid(1).v7_id(), Layer::BottomOverlay.v7_id(), Layer::Unknown(0).v7_id()), (Some(0x0100_0002), Some(0x0103_0007), None));
     }
 
