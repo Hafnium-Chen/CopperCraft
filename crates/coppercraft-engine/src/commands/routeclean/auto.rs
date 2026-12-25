@@ -23,13 +23,19 @@ pub(super) struct Plan {
     pub(super) gone: (BTreeSet<Id>, Cuts),
     /// That would cut pads of the net off from each other.
     pub(super) opens: bool,
+    /// The net has fewer than two pads, so that `opens` cannot tell what matters.
+    pub(super) unjoined: bool,
 }
 
 /// Take out of board `board` the older routing the route `new` replaces. Returns the ids of the
 /// tracks, arcs and vias removed or cut short, and whether they were all kept because the net would
-/// have been left with more unrouted connections.
+/// have been left with more unrouted connections. A net with fewer than two
+/// pads loses nothing.
 pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -> Result<(Vec<u64>, bool)> {
     let Some(plan) = s.project.boards.get(board).and_then(|b| plan(b, new)) else { return Ok((vec![], false)) };
+    if plan.unjoined {
+        return Ok((vec![], false));
+    }
     if plan.opens {
         return Ok((vec![], true));
     }
@@ -107,7 +113,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     }
     out.extend(cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0));
     cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
-    Some(Plan { gone: (out, cuts), opens })
+    Some(Plan { gone: (out, cuts), opens, unjoined: !pads.nets().contains(&net) })
 }
 
 /// Split the older tracks of `net` where another track, a via or a pad of it joins them part-way,
