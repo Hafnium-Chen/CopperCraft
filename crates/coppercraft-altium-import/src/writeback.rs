@@ -2071,6 +2071,9 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
             doc.wide_strings_mut().push(build::wide_string(wide, &s));
             let mut x = build::text(&s, wide, role);
             x.set_true_type(true_type(t));
+            if let Some(b) = &t.text_box {
+                x.set_text_box(ap::nm_to_units(b.width), ap::nm_to_units(b.height), b.justify);
+            }
             doc.texts_mut().push(x);
             doc.texts().len() - 1
         }

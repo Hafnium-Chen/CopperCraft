@@ -2,17 +2,17 @@
 //! other texts (#1060), special strings and long texts (#1062). Hand-made boards, and the corpus
 //! when there is one.
 
-use coppercraft_altium::pcb::{PcbDoc, Primitive};
+use coppercraft_altium::pcb::{PcbDoc, Primitive, nm_to_units};
 use coppercraft_altium_import::{import, writeback::render_new};
 use coppercraft_model::geom::{BoardPlacement, Point, pt};
-use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer, Text};
+use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer, Text, TextBox};
 use coppercraft_model::{Id, Origin, Param, Project};
 use std::collections::BTreeMap;
 
 const ASSEMBLY: Layer = Layer::Mechanical(13);
 
 fn text(id: u64, layer: Layer, text: &str) -> Item {
-    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default() };
+    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     Item { id: Id(id), origin: None, net: None, kind: Kind::Text(text) }
 }
 
@@ -113,6 +113,25 @@ fn special_strings_and_long_texts_are_marked_as_altium_does() {
         assert_eq!((m[225], &m[226..230], m[132]), (1, &t.layer().v7_id().unwrap().to_le_bytes()[..], 3));
     }
     assert_eq!(texts(&back.boards[0]), texts(&p.boards[0]));
+}
+
+/// Byte 230 says that a text has a box. Altium wraps a text only in one, and only there shows special
+/// strings that stand among other words or on several lines.
+#[test]
+fn a_text_keeps_its_box() {
+    let boxed = |id, words: &str, justify| {
+        let mut it = text(id, Layer::TopOverlay, words);
+        let Kind::Text(t) = &mut it.kind else { unreachable!() };
+        t.text_box = Some(TextBox { width: 12_700_000, height: 2_540_000, justify });
+        it
+    };
+    let p = project(vec![], vec![boxed(1, ".project_title\r\n.revision1", 3), boxed(2, "Keep this side of the module clear", 5), text(3, Layer::TopOverlay, "Plain")]);
+    let (doc, back) = there_and_back("boxes", &p);
+    let boxes: Vec<_> = doc.texts().iter().map(|t| t.text_box()).collect();
+    let (w, h) = (nm_to_units(12_700_000), nm_to_units(2_540_000));
+    assert_eq!(boxes, [Some((w, h, 3)), Some((w, h, 5)), None]);
+    let kept = |p: &Project| p.boards[0].items.iter().map(|i| if let Kind::Text(t) = &i.kind { (t.text.clone(), t.text_box) } else { unreachable!() }).collect::<Vec<_>>();
+    assert_eq!(kept(&back), kept(&p));
 }
 
 /// Boards from the corpus have the same texts in a new file.

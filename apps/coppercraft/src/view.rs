@@ -2738,7 +2738,7 @@ pub(crate) mod tests {
         let w = coppercraft_model::stroke_font::width_spaced("R12", H, false);
         // Degrees and side of the part, then which way its text runs and which way is up.
         for (rotation, bottom, along, up) in [(0.0, false, (1, 0), (0, 1)), (90.0, false, (0, 1), (-1, 0)), (180.0, false, (-1, 0), (0, -1)), (0.0, true, (1, 0), (0, -1))] {
-            let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: H, stroke: H / 10, angle: 0.0, mirror: false, font: Default::default() };
+            let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: H, stroke: H / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
             let item = pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: pcb::Kind::Text(text) };
             let at = pt(10 * H, 10 * H);
             let part = pcb::Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "R12".into(), placement: BoardPlacement { at, rotation, mirror: bottom }, footprint: pcb::Footprint { items: vec![item], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false };
@@ -3343,7 +3343,7 @@ pub(crate) mod tests {
         assert_eq!(pick_board(&board, pt(fb.min.x, fb.max.y), 50_000), None);
         assert_eq!(pick_board(&board, c.placement.at, 50_000), Some(5));
         // A turned text outlines as its turned box.
-        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, stroke: mm / 10, angle: 23.0, mirror: false, font: Default::default() };
+        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, stroke: mm / 10, angle: 23.0, mirror: false, font: Default::default(), text_box: None };
         let r = text_ring(&t);
         let d = r[1] - r[0];
         assert!((((d.y as f64).atan2(d.x as f64).to_degrees()) - 23.0).abs() < 0.01, "{r:?}");
@@ -3418,7 +3418,7 @@ pub(crate) mod tests {
     fn cached_picking_obeys_the_filter_and_tracks_edits() {
         let text = pcb::Text {
             layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "TEST".into(),
-            height: 1_000_000, stroke: 100_000, angle: 30.0, mirror: false, font: Default::default(),
+            height: 1_000_000, stroke: 100_000, angle: 30.0, mirror: false, font: Default::default(), text_box: None,
         };
         let mut board = pcb::Board {
             items: vec![pcb::Item { id: coppercraft_model::Id(11), origin: None, net: None, kind: pcb::Kind::Text(text) }.into()],
@@ -3616,7 +3616,7 @@ pub(crate) mod tests {
         // Free text at several angles, mirrored or not: the app's hit and selection box is the
         // stroke extent the Gerber plots, grown by half the stroke, never the old centred guess.
         for (angle, mirror) in [(0.0, false), (90.0, false), (180.0, false), (270.0, true), (30.0, true)] {
-            let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, stroke: 150_000, angle, mirror, font: Default::default() };
+            let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, stroke: 150_000, angle, mirror, font: Default::default(), text_box: None };
             let g: coppercraft_model::geom::Rect = coppercraft_gerber::font::board_text(&t).into_iter().flat_map(|(a, b)| [a, b]).collect();
             let want = g.inflate(75_001);
             assert_eq!(text_box(&t), want, "{angle} {mirror}");
@@ -3624,7 +3624,7 @@ pub(crate) mod tests {
             let b = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(7), origin: None, net: None, kind: pcb::Kind::Text(t) }].into_iter().map(Into::into).collect(), ..Default::default() };
             assert_eq!(board_item_box(&b, 7), Some(want));
         }
-        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, stroke: 0, angle: 0.0, mirror: false, font: Default::default() };
+        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, stroke: 0, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         // It starts at the anchor and is one glyph height tall; three glyphs run past two cells.
         let r = text_box(&t);
         assert_eq!((r.min, r.max.y), (pt(-1, -1), 600_001));

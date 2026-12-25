@@ -68,7 +68,7 @@ mod tests {
         use coppercraft_model::pcb::{Layer, Text, TextFont};
         let text = "R1.1 +3V3 USB_DD";
         let plotted = |font| {
-            let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_200_000, stroke: 150_000, angle: 0.0, mirror: false, font };
+            let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_200_000, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None };
             let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
             assert_eq!(r.min.x, 2_000_000);
             r.max.x - r.min.x
@@ -83,7 +83,7 @@ mod tests {
     fn bottom_text_is_mirrored_and_plots_the_same_placed_or_free() {
         use coppercraft_geom::Placement;
         use coppercraft_model::pcb::{Layer, Text};
-        let t = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 0), text: "AB".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: true, font: Default::default() };
+        let t = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 0), text: "AB".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: true, font: Default::default(), text_box: None };
         let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
         // Mirrored text runs left from `at`, and its first glyph (A) is at the right.
         assert!(r.max.x <= 10_000_000 && r.min.x < 9_000_000, "{r:?}");
