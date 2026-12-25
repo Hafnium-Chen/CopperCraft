@@ -132,6 +132,43 @@ mod tests {
     }
 
     #[test]
+    fn areas_and_toggle_on_a_board() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        let mm = 1_000_000;
+        for (x, layer) in [(5, 0), (30, 0), (12, 1)] {
+            s.session.run("pcb.place.line", json!({"board": 0, "layer": layer, "points": [[x * mm, 5 * mm], [(x + 5) * mm, 5 * mm]], "width": "0.25mm"})).unwrap();
+        }
+        let ids: Vec<u64> = s.session.project.boards[0].items.iter().rev().take(3).rev().map(|i| i.id.0).collect();
+        let boxed = |s: &mut Shell, command: &str| {
+            s.dispatch(command);
+            s.tool_click(pt(0, 0), Click::Left, mm / 10);
+            s.tool_click(pt(20 * mm, 20 * mm), Click::Left, mm / 10);
+            assert_eq!(s.tool, Tool::Select, "{command}");
+            let mut on: Vec<usize> = s.session.selection.iter().filter_map(|x| ids.iter().position(|i| matches!(x, coppercraft_engine::Sel::Board { id, .. } if id == i))).collect();
+            on.sort();
+            on
+        };
+        s.session.selection.clear();
+        assert_eq!(boxed(&mut s, "edit.select.inside_area"), [0, 2]);
+        assert_eq!(boxed(&mut s, "edit.select.outside_area"), [0, 1, 2]);
+        assert_eq!(boxed(&mut s, "edit.deselect.inside_area"), [1]);
+        assert_eq!(boxed(&mut s, "edit.deselect.outside_area"), [0usize; 0]);
+        // What is on a hidden layer is left alone.
+        let bottom = s.layers.iter().position(|l| l.id == coppercraft_model::pcb::Layer::Copper(1)).unwrap();
+        s.layers[bottom].visible = false;
+        assert_eq!(boxed(&mut s, "edit.select.inside_area"), [0]);
+        // Toggle takes one object after another until Esc.
+        s.dispatch("edit.select.toggle_selection");
+        for (x, left) in [(7, 0), (32, 1), (32, 0)] {
+            s.tool_click(pt(x * mm, 5 * mm), Click::Left, mm / 10);
+            assert_eq!(s.session.selection.len(), left);
+        }
+        s.tool_click(pt(0, 0), Click::Right, mm / 10);
+        assert_eq!(s.tool, Tool::Select);
+    }
+
+    #[test]
     fn lasso_on_a_sheet() {
         let mut s = Shell::new(&egui::Context::default(), None);
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();

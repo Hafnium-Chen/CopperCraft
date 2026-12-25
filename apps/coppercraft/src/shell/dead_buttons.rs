@@ -77,14 +77,17 @@ fn every_built_command_does_something() {
             }
         }
     });
+    let ui = Ui::load();
+    let shown = [(DocKind::Schematic, [&ui.sch_menus, &ui.sch_bar]), (DocKind::Pcb, [&ui.pcb_menus, &ui.pcb_bar])].map(|(kind, nodes)| (kind, nodes.map(|n| commands(n)).concat()));
     let mut dead = Vec::new();
     let mut silent = Vec::new();
     let mut panics = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         AT.store(i, Ordering::Relaxed);
-        // Dead only when it does nothing on a schematic and on a board.
+        // Dead when an editor that shows it does nothing with it, or neither editor does anything.
         let (mut live, mut traced) = (false, false);
-        for kind in [DocKind::Schematic, DocKind::Pcb] {
+        for (kind, menu) in &shown {
+            let kind = *kind;
             let mut s = shell(kind);
             let (before, docs) = (s.messages.len(), s.docs.len());
             dialog::take_log();
@@ -94,28 +97,20 @@ fn every_built_command_does_something() {
                     let new: Vec<&str> = s.messages.items.iter().skip(before).map(|m| m.text.as_str()).collect();
                     let fell = new.iter().any(|m| *m == format!("command: {id}"));
                     live |= !fell;
+                    if fell && menu.contains(id) {
+                        dead.push(format!("{id} ({})", if kind == DocKind::Pcb { "pcb" } else { "sch" }));
+                    }
                     traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.quitting() || s.asking().is_some() || s.docs.len() != docs);
                 }
             }
         }
         if !live {
-            dead.push(*id);
+            dead.push(id.to_string());
         } else if OUTWARD.contains(id) && !traced {
             silent.push(*id);
         }
     }
     AT.store(usize::MAX, Ordering::Relaxed);
-    // An Active Bar tool works in the editor that shows it, not only in the other one.
-    let ui = Ui::load();
-    for (kind, bar) in [(DocKind::Schematic, &ui.sch_bar), (DocKind::Pcb, &ui.pcb_bar)] {
-        for tool in commands(bar).into_iter().filter(|t| soon::is_built(t)) {
-            let mut s = shell(kind);
-            s.dispatch(tool);
-            if s.messages.items.iter().any(|m| m.text == format!("command: {tool}")) {
-                dead.push(tool);
-            }
-        }
-    }
     assert!(
         dead.is_empty() && silent.is_empty() && panics.is_empty(),
         "dead buttons ({}): {dead:?}\nfile, print or launch commands that left no trace ({}): {silent:?}\npanics ({}): {panics:?}",
