@@ -2677,7 +2677,7 @@ impl BoardGhost {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The outline of the part or object `id`.
@@ -2744,7 +2744,7 @@ mod tests {
     }
 
     /// The shapes one frame of `draw` adds, flattened.
-    pub(super) fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
+    pub(crate) fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
         fn flat(s: Shape, out: &mut Vec<Shape>) {
             match s {
                 Shape::Vec(v) => v.into_iter().for_each(|s| flat(s, out)),

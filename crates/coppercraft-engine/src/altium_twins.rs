@@ -5,6 +5,7 @@
 use crate::altium_merge::{Nets, Obj, Sides, board_pairs, hash, match_up, sheet_pairs};
 use crate::commands::add_existing::each_id;
 use coppercraft_altium_import::{on_grid, writeback::there_and_back};
+use coppercraft_model::expansion::Expansions;
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::sch::{self, Sheet};
 use coppercraft_model::{Id, Param, Project, Shared, param};
@@ -138,13 +139,32 @@ fn json(v: &impl Serialize) -> Value {
     serde_json::to_value(v).unwrap_or_default()
 }
 
-/// Without where it was read from, and for a pour without its fill, which Altium works out itself.
+/// Without where it was read from, for a pour without its fill, which Altium works out itself, and
+/// for a covered via without its mask expansion: it has no opening, and Altium's files give it one.
 fn bare(i: &pcb::Item) -> pcb::Item {
     let mut i = pcb::Item { origin: None, ..i.clone() };
-    if let pcb::Kind::Pour(p) = &mut i.kind {
-        (p.fill, p.poured) = Default::default();
+    match &mut i.kind {
+        pcb::Kind::Pour(p) => (p.fill, p.poured) = Default::default(),
+        pcb::Kind::Via(v) if v.mask.open.is_none() => v.mask.expansion = None,
+        _ => {}
     }
     i
+}
+
+/// The vias of `b` covered on one side that follow the mask rules, as Altium's files have them:
+/// with the expansion the rules give, for its own.
+fn half_covered(b: &Board) -> HashMap<Id, pcb::Item> {
+    let rules = Expansions::of(b);
+    let one = |i: &Shared<pcb::Item>| {
+        let mut own = (**i).clone();
+        let pcb::Kind::Via(v) = &mut own.kind else { return None };
+        if v.mask.expansion.is_some() || v.mask.open.top == v.mask.open.bottom {
+            return None;
+        }
+        v.mask.expansion = Some(rules.of_item(i, None).mask.unwrap_or(101_600).max(-v.diameter));
+        Some((i.id, own))
+    };
+    b.items.iter().filter_map(one).collect()
 }
 
 /// Whether the footprints of two parts have the same objects, whatever their ids and nets.
@@ -350,11 +370,13 @@ fn settled(base: &Project, ours: &Project, theirs: &Project) -> (Project, Projec
             b
         };
         let names = b.nets.clone();
+        let half = half_covered(o);
         let (mut b, o) = (as_theirs(b, 1 << 30), as_theirs(o, 1 << 31));
         let head = |b: &Board| Board { items: vec![], shelved: vec![], components: vec![], ..b.clone() };
         let same = |x: &pcb::Item, y: &pcb::Item| near(&json(&bare(x)), &json(&bare(y)));
         let (mut items, mut shelved, mut components) = (t.items.clone(), t.shelved.clone(), t.components.clone());
-        objects(&mut b.items, &o.items, &mut items, |i| i.id, same, same, &mut differ);
+        let twin = |x: &pcb::Item, y: &pcb::Item| same(x, y) || half.get(&x.id).is_some_and(|h| same(&pcb::Item { net: x.net, ..h.clone() }, y));
+        objects(&mut b.items, &o.items, &mut items, |i| i.id, same, twin, &mut differ);
         objects(&mut b.shelved, &o.shelved, &mut shelved, |i| i.id, same, same, &mut differ);
         objects(&mut b.components, &o.components, &mut components, |c| c.id, same_part, same_part, &mut differ);
         let new = Board { items, shelved, components, nets: t.nets.clone(), ..settings(&head(&b), &head(&o), head(t)) };

@@ -54,7 +54,7 @@ pub(super) fn as_read(was: &Item, now: &Item, r: &Record, kept: &mut BTreeSet<St
 /// The frame `was` of a sheet from before [`crate::sch::PAPER_REV`] as that import read it, to
 /// compare `sheet` with. What the project does not have of it is added to `kept`.
 pub(super) fn frame_as_read(was: &SheetFrame, sheet: &Sheet, kept: &mut BTreeSet<String>) -> SheetFrame {
-    let mut was = was.clone();
+    let mut was = *was;
     if sheet.imported < crate::sch::PAPER_REV {
         let hidden = [("the sheet's colour", unread(&mut was.sheet_color, &sheet.frame.sheet_color)), ("its title block without a border", unread(&mut was.hide_border, &sheet.frame.hide_border))];
         kept.extend(hidden.iter().filter(|h| h.1).map(|h| h.0.to_string()));
