@@ -5,6 +5,7 @@ use crate::Session;
 use coppercraft_model::sch;
 use serde_json::{Value, json};
 
+mod harness;
 mod nets;
 
 const MIL: i64 = 25_400;
