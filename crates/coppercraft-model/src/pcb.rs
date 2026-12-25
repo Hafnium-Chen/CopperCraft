@@ -509,7 +509,7 @@ pub struct Text {
 pub enum TextFont {
     #[default]
     Stroke,
-    /// The Stroke font with Altium's spacing, one text height a character, so that text
+    /// The Stroke font with Altium's spacing, about one text height a character, so that text
     /// imported from Altium covers what it did there.
     StrokeAltium,
     TrueType {

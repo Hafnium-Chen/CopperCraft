@@ -118,13 +118,14 @@ fn usb_hub_goes_to_altium_and_back() {
     // Poured again, it passes the design rules as the original does.
     let errors = |s: &mut Session| {
         let r = s.run("pcb.drc", json!({"board": 0})).unwrap();
-        // Silk text comes back in Altium's stroke font, whose glyphs differ from ours, so the
-        // silk clearances may differ: everything electrical and mechanical must not.
-        r["violations"].as_array().unwrap().iter().filter(|v| v["severity"] == "error" && !v["message"].as_str().is_some_and(|m| m.starts_with("SilkToSolderMaskClearance") || (m.starts_with("SilkToSilkClearance") && m.matches(" Text ").count() == 2))).map(|v| v["message"].to_string()).collect::<Vec<_>>()
+        r["violations"].as_array().unwrap().iter().filter(|v| v["severity"] == "error").map(|v| v["message"].to_string()).collect::<Vec<_>>()
     };
     assert_eq!(errors(&mut s), Vec::<String>::new());
     back.run("pcb.pour.repour", json!({})).unwrap();
-    assert_eq!(errors(&mut back), Vec::<String>::new());
+    // Altium's stroke font is wider than ours, so there C13's name does reach over its own pads'
+    // mask openings. Nothing else may differ.
+    let new = errors(&mut back);
+    assert!(new.len() <= 2 && new.iter().all(|m| m.contains("silkscreen C13 Text") && m.contains("mask opening of Pad C13-")), "{new:?}");
 
     // The blanket on the schematic, with its parameters.
     let blankets = |p: &coppercraft_model::Project| {
