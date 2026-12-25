@@ -4,7 +4,7 @@
 
 use super::prim::{Primitive, f64_field, i32_field, prim_type};
 
-prim_type!(Fill, super::prim::kind::FILL, 0);
+prim_type!(Fill, super::prim::kind::FILL, 0, Some(42));
 
 impl Fill {
     i32_field!(x1, set_x1, 13);
