@@ -739,7 +739,7 @@ impl Shell {
             let area = egui::Area::new(egui::Id::unique("chord_hint")).fixed_pos(pos).constrain(true).order(egui::Order::Tooltip).fade_in(false);
             let r = area.show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| match menu {
-                    Some(rows) => super::show_entries(ui, rows, &mut chosen, &|c, p| keys.column(c, context, p)),
+                    Some(rows) => super::show_entries(ui, rows, &mut chosen, keys, context),
                     None => {
                         ui.set_min_width(220.0);
                         ui.strong(format!("{typed} ..."));
