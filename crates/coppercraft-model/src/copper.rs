@@ -32,7 +32,7 @@ pub fn plane(board: &Board, l: Layer) -> Option<&str> {
 }
 
 /// Altium's number for the first internal plane; the others follow it.
-const FIRST_PLANE: u8 = 39;
+pub const FIRST_PLANE: u8 = 39;
 
 /// Make copper layer `p` from the top an internal plane or a signal layer, with all that is on it.
 /// An imported plane has a number of its own ([`Layer::Plane`]), which nothing can be routed on: as

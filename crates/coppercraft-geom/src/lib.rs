@@ -239,10 +239,8 @@ impl Arc {
     /// From Altium/KiCad style start and end angles, drawn counter-clockwise from start to end.
     pub fn from_angles(centre: Point, radius: Coord, start: f64, end: f64) -> Arc {
         let mut sweep = (end - start).rem_euclid(360.0);
-        if sweep == 0.0 && start != end {
-            sweep = 360.0;
-        }
-        if sweep == 0.0 {
+        // A full turn, which worked out from its start is often a hair over or under 360.
+        if sweep.min(360.0 - sweep) < 1e-6 {
             sweep = 360.0;
         }
         Arc { centre, radius, start, sweep }
@@ -425,6 +423,12 @@ mod tests {
         assert_eq!(wrap.sweep, 180.0);
         assert!(wrap.covers(0.0) && !wrap.covers(180.0));
         assert!(Arc::from_angles(Point::ZERO, 5, 0.0, 360.0).is_circle());
+        // A full turn a hair long or short, as worked out angles are.
+        for off in [-1e-9, -6e-14, 6e-14, 1e-9] {
+            assert!(Arc::from_angles(Point::ZERO, 5, 0.000_056_6, 360.000_056_6 + off).is_circle(), "{off}");
+        }
+        assert!(Arc::from_angles(Point::ZERO, 5, 175.761_731_291_733_6, 175.761_731_291_733_6 + 360.0).is_circle());
+        assert!(!Arc::from_angles(Point::ZERO, 5, 0.0, 359.999).is_circle());
         let pts = a.flatten(10);
         assert!(pts.iter().all(|p| (p.length() - 1000.0).abs() < 2.0));
     }

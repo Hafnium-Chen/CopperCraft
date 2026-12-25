@@ -8,7 +8,7 @@ use super::project_libs::{self, Lib, LibDo, Made};
 use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, fold_all, tree};
 use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, TEXT, heading, tool};
 use crate::shell::footprint_tools::{What as FpAsk, parts_text};
-use crate::shell::{DocKind, Shell, outjob_doc, panel_fields, soon};
+use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc, panel_fields, soon};
 use coppercraft_engine::commands::footprint;
 use egui::{Align2, FontId, Id, Key, Modifiers, Response, Stroke, Ui, vec2};
 use serde_json::json;
@@ -26,6 +26,8 @@ enum Do {
     /// What changed in the Altium files.
     Altium,
     OutJob(PathBuf),
+    /// A file with no row of its own above.
+    File(PathBuf),
     Command(&'static str),
     /// Make a variant active (None: the base design, every part fitted).
     Variant(Option<String>),
@@ -124,6 +126,14 @@ impl Panel {
     }
 }
 
+impl Panel {
+    /// Open the project and the files in its folder that are not part of it.
+    pub(in crate::shell) fn show_files(&mut self) {
+        self.folds.extend([("project".to_string(), true), ("files".to_string(), true)]);
+        self.folded += 1;
+    }
+}
+
 type Renaming = Option<(DocKind, usize, String)>;
 
 /// How much is not saved, in words.
@@ -163,7 +173,7 @@ impl Shell {
         let unsaved = docs + libs.iter().filter(|l| l.dirty()).count();
         // A change to neither, such as a variant, is in the project file itself.
         let own = unsaved == 0 && self.session.dirty && path.is_some();
-        let facts = Facts { names: &names, order: &order, changed: &changed, libs, jobs, dir: dir.as_deref(), dirty: own || path.is_none(), checks: &self.pn.marks.checks(&self.session), git: self.pn.marks.git(), outside: self.pn.marks.outside() };
+        let facts = Facts { names: &names, order: &order, changed: &changed, libs, jobs, dir: dir.as_deref(), dirty: own || path.is_none(), checks: &self.pn.marks.checks(&self.session), git: self.pn.marks.git(), folder: &self.pn.marks.folder(), outside: self.pn.marks.outside() };
         let nodes = Rc::new(tree(p, &facts));
         // The project's own file first: the rest are mostly in its folder.
         let files = dir.iter().flat_map(|d| [&names.project].into_iter().chain(&names.sheets).chain(&names.boards).map(|f| d.join(f))).chain(jobs.iter().cloned()).chain(libs.iter().filter_map(|l| l.path.clone()));
@@ -253,6 +263,9 @@ impl Shell {
             Do::Altium => self.altium_ask(),
             Do::SaveAll => drop(self.save_all()),
             Do::OutJob(job) => self.open_outjob(job),
+            // One this app has no tab for is shown in its folder, not started: a project from
+            // someone else can hold a program.
+            Do::File(path) => if gerber_doc::is_fab(&path) { self.gv_open(path) } else { outjob_doc::reveal(&path) },
             Do::Command(id) => self.dispatch(id),
             Do::Variant(v) => drop(self.engine("project.variant.set_active", json!({"variant": v}))),
             Do::Lib(what) => self.pn_lib_do(what),
@@ -454,6 +467,9 @@ impl List<'_> {
             What::Variant(_) => format!("{}{}", n.file, if n.note.is_empty() { "\nClick to make current" } else { "" }),
             What::Outputs => "The project's Output Job files, which write the Gerber, drill and assembly files".into(),
             What::Job(_) => format!("{}\nClick to open it, where Run All writes the fab files", n.file),
+            What::Files => "What else is in the project's folder".into(),
+            What::Dir(_) => n.file.clone(),
+            What::File(_) => format!("{}\nClick to open it. A file this app cannot open is shown in its folder", n.file),
         }
     }
 
@@ -462,6 +478,7 @@ impl List<'_> {
             What::Doc(kind, i) if !arrow => Some(Do::Open(*kind, *i)),
             What::Variant(v) => n.note.is_empty().then(|| Do::Variant(v.clone())),
             What::Job(j) => Some(Do::OutJob(j.clone())),
+            What::File(f) => Some(Do::File(f.clone())),
             // A search shows everything open.
             _ if fold == Fold::Leaf || !self.shell.pn.find.trim().is_empty() => None,
             _ => Some(Do::Fold(n.key.clone(), fold == Fold::Shut)),
@@ -482,6 +499,13 @@ impl List<'_> {
             What::Lib(i) => project_libs::lib_menu(ui, &self.libs[*i], &mut ask),
             What::Variants | What::Variant(_) => entry(ui, "Variant Management...", "", "project.variants", self.todo),
             What::Outputs | What::Job(_) => entry(ui, "New Output Job File", "", "app.new.output_job_file", self.todo),
+            What::Files => {}
+            What::Dir(p) | What::File(p) => {
+                if ui.button("Show in Folder").clicked() {
+                    outjob_doc::reveal(p);
+                    ui.close();
+                }
+            }
         }
         if let Some(what) = ask {
             *self.todo = Some(Do::Lib(what));

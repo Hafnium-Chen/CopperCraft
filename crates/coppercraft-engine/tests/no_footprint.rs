@@ -185,6 +185,30 @@ fn every_way_to_make_fabrication_files_waits_for_the_footprint() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A part on the board whose footprint is only a 3D body (a heat sink, a spacer) is waited for no
+/// longer: it has a footprint, though nothing of it is copper.
+#[test]
+fn a_part_on_the_board_with_only_a_3d_body_has_its_footprint() {
+    use coppercraft_model::{geom::pt, pcb::Body};
+    let (mut s, dir) = finished("body");
+    let sheets = s.project.sheets.clone();
+    let name = s.library.get("RES-0603").unwrap().footprint.name.clone();
+    run(&mut s, "sch.tools.footprint_manager.set", json!({"designators": ["U1"], "footprint": name}));
+    run(&mut s, "pcb.update_from_schematic", json!({}));
+    run(&mut s, "pcb.component.place", json!({"board": 0, "designator": "U1", "at": ["20mm", "10mm"]}));
+    // The library names no footprint, as with an imported board; the one there is on the board.
+    s.project.sheets = sheets;
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
+    c.footprint.items.clear();
+    assert_eq!(needs(&s), ["U1"], "a footprint with nothing in it is none");
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
+    let mm = 1_000_000;
+    c.footprint.bodies = vec![Body::for_model(vec![pt(0, 0), pt(mm, 0), pt(mm, mm), pt(0, mm)], None)];
+    assert!(needs(&s).is_empty());
+    run(&mut s, "export.gerbers", json!({"dir": dir.join("g")}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_part_marked_as_not_on_the_board_needs_no_footprint() {
     let (mut s, dir) = finished("mark");

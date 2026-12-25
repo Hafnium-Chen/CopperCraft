@@ -160,7 +160,10 @@ fn core_mode_lists_five_tools_and_skills_load() {
     t.core_only = true;
     assert_eq!(t.list().len(), CORE_TOOLS.len());
     assert!(text(&t.call("skill_reference", &json!({"topic": "units"}))).as_str().unwrap().contains("nanometres"));
-    assert!(text(&t.call("skill_reference", &json!({}))).as_str().unwrap().contains("workflow"));
+    let topics = text(&t.call("skill_reference", &json!({})));
+    let topics = topics.as_str().unwrap();
+    assert!(SKILLS.iter().all(|(name, _)| topics.contains(&format!("- {name}: "))));
+    assert_eq!(topics.lines().count(), SKILLS.len() + 1, "only the list, not a guide");
     // The rules the Agents panel sends are the ones any other agent reads.
     for (topic, rule) in [("symbol", "always filled"), ("symbol", "100 mil grid"), ("footprint", "from memory"), ("library", "verified"), ("schematic", "sch.erc"), ("board", "pcb.drc")] {
         assert!(text(&t.call("skill_reference", &json!({"topic": topic}))).as_str().unwrap().contains(rule), "{topic}: {rule}");
@@ -201,7 +204,7 @@ const READ_ONLY: &[&str] = &[
     "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users",
     "part_get", "part_item_copy",
     "pcb_board_regions", "pcb_component_links", "pcb_drc", "pcb_impedance", "pcb_pour_list", "pcb_stackup_presets", "pcb_stackup_preview", "pcb_table_list",
-    "pcb_tools_net_length_report", "project_altium_changes", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
+    "pcb_tools_net_length_report", "project_altium_changes", "project_change_orders", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
     "reports_board_information", "reports_component_cross_reference", "reports_fab_files", "reports_measure_distance",
     "reports_measure_selected_objects", "reports_net_connectivity", "reports_net_status_list", "reports_pick_place", "reports_report_duplicate_net_names",
     "reports_report_project_hierarchy", "reports_report_project_statistics", "reports_report_single_pin_nets", "reports_routing_status",
@@ -220,7 +223,7 @@ fn only_the_listed_tools_are_marked_read_only() {
     let mut marked: Vec<&str> = tools.iter().filter(|t| t["annotations"]["readOnlyHint"] == true).filter_map(|t| t["name"].as_str()).collect();
     marked.sort_unstable();
     assert_eq!(marked, READ_ONLY);
-    for name in ["vcs_discard", "vcs_pull", "project_recover", "project_save_as", "project_save_copy", "part_save", "library_import_kicad", "library_import_altium", "export_step", "library_remove"] {
+    for name in ["vcs_discard", "vcs_open", "vcs_pull", "project_recover", "project_save_as", "project_save_copy", "part_save", "library_import_kicad", "library_import_altium", "export_step", "library_remove"] {
         let h = hints(name);
         assert_eq!((&h["readOnlyHint"], &h["destructiveHint"], &h["idempotentHint"]), (&json!(false), &json!(true), &json!(false)), "{name}");
     }

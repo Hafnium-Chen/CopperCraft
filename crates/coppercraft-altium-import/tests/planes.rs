@@ -292,8 +292,13 @@ fn a_plane_made_a_signal_layer_is_refused_over_the_original() {
     let mut p = coppercraft_altium_import::import(&src).unwrap().project;
     set_plane(&mut p.boards[0], 1, false);
     let e = export(&p, &src, &dir.join("signal")).unwrap_err().to_string();
-    assert!(e.contains("Internal Plane 1") && e.contains("Board.PcbDoc"), "{e}");
+    assert!(e.contains("Internal Plane 1") && e.contains("Board.PcbDoc") && e.contains("export.altium with \"new_files\": true"), "{e}");
     assert!(!dir.join("signal/Board.PcbDoc").exists(), "nothing is written");
+    // The way out the message gives.
+    let new = coppercraft_altium_import::writeback::export_new(&p, &dir.join("new")).unwrap();
+    let board = new.files.iter().find(|f| f.ends_with(".PcbDoc")).unwrap();
+    let back = coppercraft_altium_import::import(&dir.join("new").join(board)).unwrap().project;
+    assert!(back.boards[0].stack.copper_count() == p.boards[0].stack.copper_count() && !back.boards[0].stack.layers.iter().any(|l| l.kind == coppercraft_model::pcb::StackKind::Plane));
     set_plane(&mut p.boards[0], 1, true);
     export(&p, &src, &dir.join("plane")).unwrap();
     assert!(records(&dir.join("plane/Board.PcbDoc")) == records(&src));

@@ -7,4 +7,5 @@ Claude Code (one line, from the project folder):
 
     claude mcp add coppercraft -s project -- <path>/coppercraft-cli mcp --project design.ccprj
 
-`--core` lists only the five core tools, for clients with a tool limit.
+`--core` lists only the five core tools; every command still runs through `call_command`. Use it unless the client
+loads tools on demand, as Claude Code does: the full list is over 400 tools.

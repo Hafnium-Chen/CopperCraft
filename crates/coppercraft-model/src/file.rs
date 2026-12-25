@@ -33,7 +33,7 @@
 //! has. Files it never listed are never touched. A lone `.ccsch` or `.ccpcb` opens as a project of that one document and saves back to it.
 
 use crate::variant::key_names;
-use crate::{Id, LibraryPin, Model, Param, Project, StepHash, StoredVariant, pcb, sch};
+use crate::{Id, LibraryPin, Model, Param, Project, StepHash, StoredVariant, change_order, pcb, sch};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -47,7 +47,10 @@ pub const SHEET_EXT: &str = "ccsch";
 pub const BOARD_EXT: &str = "ccpcb";
 pub const PROJECT_FORMAT: &str = "ccprj 1";
 pub const SHEET_FORMAT: &str = "ccsch 1";
-pub const BOARD_FORMAT: &str = "ccpcb 1";
+/// The newest board format. A board is written in it only when it has lines that 0.1.3 cannot read
+/// (pad and polygon classes), and in [`BOARD_FORMAT_1`] otherwise; both are read.
+pub const BOARD_FORMAT: &str = "ccpcb 2";
+const BOARD_FORMAT_1: &str = "ccpcb 1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -231,6 +234,7 @@ enum BoardLine {
     Room(OldRoom),
     Union(pcb::Union),
     Stripped(pcb::Stripped),
+    KeepoutKinds(pcb::KeepOutKinds),
     Shelved(pcb::Item),
     Table(pcb::FabTable),
     Impedance(crate::impedance::ImpedanceProfile),
@@ -257,7 +261,7 @@ impl Doc {
     }
 
     /// Append `{"key":value}`.
-    fn line<T: Serialize>(&mut self, key: &str, v: &T) -> Result<(), Error> {
+    pub(crate) fn line<T: Serialize>(&mut self, key: &str, v: &T) -> Result<(), Error> {
         self.0.push_str("{\"");
         self.0.push_str(key);
         self.0.push_str("\":");
@@ -285,7 +289,8 @@ fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&BoardHeader { format: BOARD_FORMAT.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone() })?;
+    let format = if board.pad_classes.is_empty() && board.polygon_classes.is_empty() { BOARD_FORMAT_1 } else { BOARD_FORMAT };
+    doc.header(&BoardHeader { format: format.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone() })?;
     for l in &board.stack.layers {
         doc.line("stack", l)?;
     }
@@ -349,6 +354,11 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     stripped.sort_by(|a, b| (a.id, &a.pad).cmp(&(b.id, &b.pad)));
     for x in stripped {
         doc.line("stripped", x)?;
+    }
+    let mut kinds: Vec<&pcb::KeepOutKinds> = board.keepout_kinds.iter().collect();
+    kinds.sort_by_key(|k| k.id);
+    for k in kinds {
+        doc.line("keepout_kinds", k)?;
     }
     let mut shelved: Vec<&pcb::Item> = board.shelved.iter().map(|x| &**x).collect();
     shelved.sort_by_key(|i| i.id);
@@ -563,7 +573,7 @@ fn format_of(first: &str, path: &str) -> Result<String, Error> {
 }
 
 fn check_format(found: &str, want: &str, path: &str) -> Result<(), Error> {
-    if found == want {
+    if found == want || want == BOARD_FORMAT && found == BOARD_FORMAT_1 {
         return Ok(());
     }
     let (want_kind, want_ver) = want.split_once(' ').expect("format tags are `kind N`");
@@ -638,6 +648,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Room(v) => old_rooms.push(v),
             BoardLine::Union(v) => b.unions.push(v),
             BoardLine::Stripped(v) => b.stripped.push(v),
+            BoardLine::KeepoutKinds(v) => b.keepout_kinds.push(v),
             BoardLine::Shelved(v) => b.shelved.push(v.into()),
             BoardLine::Table(v) => b.tables.push(v),
             BoardLine::Impedance(v) => b.impedance.push(v),
@@ -815,6 +826,7 @@ pub fn canonical(text: &str) -> Result<String, Error> {
     match format_of(first, "")?.split_once(' ').map(|(k, _)| k) {
         Some("ccsch") => parse_merged_sheet(text, "").and_then(|(s, was)| merged_sheet_text(&s, &was)),
         Some("ccpcb") => board_text(&parse_board(text, "")?),
+        Some(change_order::EXT) => change_order::text(&change_order::parse(text, "")?),
         _ => Ok(text.to_string()),
     }
 }
@@ -923,6 +935,7 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
     let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
     let fresh = Previous::default();
     let rendered = render(project, if keep_names { &prev } else { &fresh }, &prev.files, &dir)?;
+    let orders = change_order::to_save(&header, &project.change_orders, keep_names)?;
     // Where names ignore case (macOS, Windows), `Main` and `main` are one file: rename it to the
     // new spelling first.
     for old in &prev.files {
@@ -935,6 +948,11 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
         write_atomic(&dir.join(relative(rel)?), bytes)?;
     }
     write_atomic(&header, rendered.header.as_bytes())?;
+    match orders {
+        Some(text) => change_order::write(&header, &text)?,
+        None if !keep_names => remove_if_present(&change_order::path_of(&header))?,
+        None => {}
+    }
     // Only our own kinds of file in the project's own folder: a hand-edited `.ccprj`, or one from
     // somebody else, cannot make a save delete anything else.
     let ours = |p: &str| in_folder(p) && (has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png")));
@@ -963,6 +981,7 @@ fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
         ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
         ("a logo", !project.logo.is_empty()),
         ("images", !project.images.is_empty()),
+        ("change orders", !project.change_orders.is_empty()),
     ].into_iter().filter_map(|(what, there)| there.then_some(what)).collect();
     if !lost.is_empty() {
         return Err(format_err(format!("{} holds only one document and would lose this project's {}; nothing was saved. Save it as a project (.{PROJECT_EXT})", path.display(), lost.join(", "))));
@@ -1041,7 +1060,12 @@ pub fn open_with(file: &Path, read: Read) -> Result<Project, Error> {
     let mut p = match tag.split_once(' ').map(|(k, _)| k) {
         Some("ccsch") => Project { name: stem, sheets: vec![parse_sheet(&text, &name)?.into()], ..Default::default() },
         Some("ccpcb") => Project { name: stem, boards: vec![parse_board(&text, &name)?.into()], ..Default::default() },
-        _ => return parse_project(read, &dir_of(file), &text, &name),
+        _ => {
+            let mut p = parse_project(read, &dir_of(file), &text, &name)?;
+            // One that cannot be read does not keep the design from opening: `project.open` warns.
+            p.change_orders = change_order::load_with(file, read).unwrap_or_default().into();
+            return Ok(p);
+        }
     };
     p.next_id = max_id(&p) + 1;
     Ok(p)

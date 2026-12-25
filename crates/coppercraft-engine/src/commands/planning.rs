@@ -141,6 +141,17 @@ cmd!(REGIONS, "pcb.board.regions", "Board Regions", "List the board's regions (t
         Ok(json!({"regions": (0..regions.len()).map(|i| region_json(b, &regions, i)).collect::<Vec<_>>(), "split_lines": splits}))
     });
 
+/// Move a piece of the board's edge by `d`.
+pub(super) fn shift(e: &mut pcb::Edge, d: Point) {
+    match e {
+        pcb::Edge::Line { a, b } => {
+            *a = *a + d;
+            *b = *b + d;
+        }
+        pcb::Edge::Arc { arc } => arc.centre = arc.centre + d,
+    }
+}
+
 cmd!(MOVE_SHAPE, "pcb.design.board_shape.move_board_shape", "Move Board Shape", "Move the board shape (with its cutouts and split lines) by `by` = [dx, dy], leaving the parts and copper where they are.", edits: true,
     example: json!({"board": 0, "by": ["5mm", 0]}),
     run: |s, v| {
@@ -152,15 +163,7 @@ cmd!(MOVE_SHAPE, "pcb.design.board_shape.move_board_shape", "Move Board Shape", 
         if b.outline.is_empty() {
             return Err(no_shape());
         }
-        let mv = |e: &mut pcb::Edge| match e {
-            pcb::Edge::Line { a, b } => {
-                *a = *a + d;
-                *b = *b + d;
-            }
-            pcb::Edge::Arc { arc } => arc.centre = arc.centre + d,
-        };
-        b.outline.iter_mut().for_each(mv);
-        b.cutouts.iter_mut().flatten().for_each(mv);
+        b.outline.iter_mut().chain(b.cutouts.iter_mut().flatten()).for_each(|e| shift(e, d));
         if let Some(o) = b.options.as_mut() {
             for x in &mut o.splits {
                 x.a = x.a + d;

@@ -48,9 +48,9 @@ pub enum Error {
     ReimportVias(String),
     #[error("board {0} was imported by an older CopperCraft, which did not read the Altium file's component classes, so writing back the component classes made here would delete the file's own; import it again first, or delete the ones made here (pcb.component_class.delete) to keep the file's as they are (nothing was written)")]
     ReimportClasses(String),
-    #[error("board {board} has {now} copper layers and {file} has {was}: writing back keeps the original's copper layers, so copper would land on the wrong layers (nothing was written); set the board back to {was} copper layers (pcb.stackup), or to keep {now} write new Altium files instead: save the project (project.save), open it again (project.open) and run export.altium without `source`")]
+    #[error("board {board} has {now} copper layers and {file} has {was}: writing back keeps the original's copper layers, so copper would land on the wrong layers (nothing was written); set the board back to {was} copper layers (pcb.stackup), or to keep {now} write new Altium files instead: run export.altium with \"new_files\": true")]
     LayerCount { board: String, now: usize, file: String, was: usize },
-    #[error("{layer} is a signal layer on board {board} and an internal plane in {file}: writing back keeps the original's layers, and Altium would read copper drawn there as gaps in the plane (nothing was written); make {layer} a plane again (pcb.stackup.layer), or to keep it write new Altium files instead: save the project (project.save), open it again (project.open) and run export.altium without `source`")]
+    #[error("{layer} is a signal layer on board {board} and an internal plane in {file}: writing back keeps the original's layers, and Altium would read copper drawn there as gaps in the plane (nothing was written); make {layer} a plane again (pcb.stackup.layer), or to keep it write new Altium files instead: run export.altium with \"new_files\": true")]
     PlaneMadeSignal { board: String, layer: String, file: String },
 }
 
@@ -214,12 +214,15 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
     let mut out = Imported { project: Project::new(&stem), ..Imported::default() };
     let mut unique_ids = std::collections::BTreeMap::new();
+    // The file with the symbols of the alternate parts goes with the project file.
+    let mut symbols = None;
     let docs: Vec<PathBuf> = match ext(path).as_str() {
         "prjpcb" => {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
             let prj = prj::Prj::parse(&String::from_utf8_lossy(&text));
             prj.apply(&mut out.project);
             unique_ids = prj.unique_ids();
+            symbols = writeback::alternates_beside(path, &text);
             out.warnings.extend(prj.scope_warning(&out.project));
             out.warnings.extend(prj.alternate_warning(&out.project));
             let dir = path.parent().unwrap_or(Path::new("."));
@@ -240,7 +243,9 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         "schdoc" | "pcbdoc" => vec![path.to_path_buf()],
         _ => return Err(Error::NotAltium(file_name(path))),
     };
-    out.project.altium = Some(coppercraft_model::AltiumLink::now(path, &docs));
+    let mut linked = docs.clone();
+    linked.extend(symbols);
+    out.project.altium = Some(coppercraft_model::AltiumLink::now(path, &linked));
     // COPPERCRAFT_TIMING: how long reading and mapping each kind of document took, in total.
     let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
     let mut spent = [std::time::Duration::ZERO; 4];

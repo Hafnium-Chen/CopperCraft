@@ -120,6 +120,7 @@ fn board() -> Board {
         cutouts: vec![],
         unions: vec![],
         stripped: vec![],
+        keepout_kinds: vec![],
         fab: None,
         arrays: vec![],
         shelved: vec![],

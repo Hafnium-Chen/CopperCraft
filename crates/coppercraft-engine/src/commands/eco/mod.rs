@@ -4,10 +4,13 @@
 //! that is left out (a pad's net without its part) is left out with it.
 
 mod forward;
+mod record;
 #[cfg(test)]
 mod tests;
 
-pub(super) use forward::{describe, drop_nets, settle};
+pub(super) use forward::{describe, settle};
+pub(super) use record::{Of, command};
+pub use record::{heading, kinds};
 use crate::{Error, Result, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -139,10 +142,6 @@ pub(super) struct Gate {
 }
 
 impl Gate {
-    pub fn all(&self) -> bool {
-        !self.listing && self.only.is_none()
-    }
-
     pub fn listing(&self) -> bool {
         self.listing
     }
@@ -194,17 +193,28 @@ fn resolve(changes: &[Change], leave_out: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// The order changes are listed in: by kind, then by object.
+fn sort(changes: &mut [Change]) {
+    changes.sort_by_cached_key(|c| (c.kind, sort_key(&c.object), c.id.clone()));
+}
+
 /// Run `update` as `options` ask: all of it, only for the list, or without the changes left out.
-pub(super) fn run(s: &mut Session, options: &Options, mut update: impl FnMut(&mut Session, &mut Gate) -> Result<Value>) -> Result<Value> {
+/// What it made is kept as a change order of `of`.
+pub(super) fn run(s: &mut Session, options: &Options, of: Of, mut update: impl FnMut(&mut Session, &mut Gate) -> Result<Value>) -> Result<Value> {
     if !options.preview && options.leave_out.is_none() {
-        return update(s, &mut Gate::default());
+        let mut gate = Gate::default();
+        let mut out = update(s, &mut gate)?;
+        sort(&mut gate.changes);
+        record::record(s, of, &gate.changes, vec![], &mut out);
+        return Ok(out);
     }
     let before = s.project.clone();
     let mut gate = Gate { listing: true, ..Gate::default() };
     let mut out = update(s, &mut gate)?;
     gate.note_problems();
     let mut changes = gate.changes;
-    changes.sort_by_cached_key(|c| (c.kind, sort_key(&c.object), c.id.clone()));
+    sort(&mut changes);
+    let mut left_out = vec![];
     if let Some(leave_out) = &options.leave_out {
         let left = with_dependents(&changes, resolve(&changes, leave_out)?);
         let only = changes.iter().map(|c| c.id.clone()).filter(|id| !left.contains(id)).collect();
@@ -213,7 +223,8 @@ pub(super) fn run(s: &mut Session, options: &Options, mut update: impl FnMut(&mu
         out = update(s, &mut gate)?;
         let made: HashSet<&str> = gate.changes.iter().map(|c| c.id.as_str()).collect();
         let (did, not): (Vec<Change>, Vec<Change>) = changes.into_iter().partition(|c| made.contains(c.id.as_str()));
-        out["left_out"] = json!(not.iter().map(|c| &c.id).collect::<Vec<_>>());
+        left_out = not.into_iter().map(|c| c.id).collect();
+        out["left_out"] = json!(left_out);
         changes = did;
     }
     if options.preview {
@@ -223,6 +234,8 @@ pub(super) fn run(s: &mut Session, options: &Options, mut update: impl FnMut(&mu
             1 => "Preview: 1 change, not made".to_string(),
             n => format!("Preview: {n} changes, not made"),
         });
+    } else {
+        record::record(s, of, &changes, left_out, &mut out);
     }
     out["changes"] = json!(changes);
     Ok(out)

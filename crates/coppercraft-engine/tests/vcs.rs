@@ -72,6 +72,11 @@ fn commit_move_r1_and_the_diff_says_so() {
     assert_eq!(x_of(&s, "R1"), x0 + 2_000_000, "discard reopens the last revision");
     let d = s.run("vcs.diff", json!({"from": "v1"})).unwrap();
     assert!(summaries(&d).is_empty());
+
+    let files = || std::fs::read_dir(&dir).unwrap().count();
+    let before = files();
+    s.run("vcs.open", json!({"rev": "HEAD~1"})).unwrap();
+    assert_eq!((x_of(&s, "R1"), s.path.clone(), s.dirty, files()), (x0, None, true, before), "an old revision opens as a new project");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

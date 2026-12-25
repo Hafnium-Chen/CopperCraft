@@ -47,6 +47,7 @@ fn words(field: &str) -> String {
         "frame" => "frame settings",
         "guides" => "guide lines",
         "impedance" => "impedance profiles",
+        "keepout_kinds" => "what keepouts keep out",
         "options" => "board options",
         "params" => "parameters",
         "pairs" => "differential pairs",
@@ -86,7 +87,7 @@ struct Rest {
 
 impl Rest {
     fn push(&mut self, on: &'static str, doc: Option<Id>, object: &'static str, id: Option<Id>, summary: String) {
-        self.out.push(Change { change: ChangeKind::Changed, object, on, doc, id, summary });
+        self.out.push(Change { change: ChangeKind::Changed, object, on, doc, id, name: summary.clone(), summary, details: vec![] });
     }
 
     fn told(&self, on: &'static str, doc: Option<Id>, field: &str) -> bool {
@@ -141,6 +142,7 @@ impl Rest {
             b.arrays.sort_by_key(|x| x.id);
             b.unions.sort_by_key(|x| x.id);
             b.tables.sort_by_key(|x| x.id);
+            b.keepout_kinds.sort_by_key(|x| x.id);
             b.stripped.sort_by(|x, y| (x.id, &x.pad).cmp(&(y.id, &y.pad)));
             b
         };
@@ -248,6 +250,7 @@ mod tests {
             arrays: one(json!({"id": 30, "child": "D", "at": pt(0, 0), "rows": 1, "cols": 1, "spacing": pt(1, 1)})),
             unions: vec![pcb::Union { id: Id(31), members: vec![Id(10), Id(20)] }],
             stripped: vec![pcb::Stripped { id: Id(20), pad: None, layers: vec![Layer::Copper(1)] }],
+            keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via] }],
             shelved: vec![pad(22).into()],
             tables: vec![pcb::FabTable { id: Id(32), kind: pcb::TableKind::Drill, layer: Layer::Mechanical(1), at: pt(0, 0), height: 1 }],
             impedance: vec![ImpedanceProfile::default()],
@@ -313,10 +316,11 @@ mod tests {
             libraries: vec![LibraryPin { name: "L".into(), url: String::new(), rev: String::new(), path: String::new() }],
             harness_types: vec![sch::HarnessType { name: "H".into(), signals: vec![] }],
             models: vec![Model::new(Id(40), "M".into(), vec![])].into(),
-            // These four are not in the `.ccprj`: a load keeps ours, and a picture shown on a
+            // These five are not in the `.ccprj`: a load keeps ours, and a picture shown on a
             // sheet is told of by the object that shows it.
             logo: Default::default(),
             images: Default::default(),
+            change_orders: Default::default(),
             templates: Default::default(),
             stamp: Default::default(),
             next_id: 9,

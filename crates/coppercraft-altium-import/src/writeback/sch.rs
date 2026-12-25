@@ -755,7 +755,6 @@ fn pattern(t: &Kind, k: &Kind) -> bool {
 /// Why [`add`] can find nothing on the sheet to copy: such an object is written as on a new sheet.
 const UNLIKE: [&str; 4] = ["new parts unlike every part already on the sheet", "parts with binary records", "new objects of a kind or look the sheet has none of to copy", "new objects of this kind"];
 
-/// Append new item `it` as a copy of a like object already on the sheet.
 /// Pictures added to a sheet: their `Storage` blocks, and the file name each hash went under.
 #[derive(Default)]
 struct Pictures {
@@ -763,8 +762,10 @@ struct Pictures {
     named: BTreeMap<String, String>,
 }
 
+/// Append new item `it` as a copy of a like object that is on the sheet, from its record in `old`:
+/// the file's objects before this export changed any.
 #[allow(clippy::too_many_arguments)]
-fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str, images: &BTreeMap<String, Vec<u8>>, pics: &mut Pictures) -> Result<(), &'static str> {
+fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str, images: &BTreeMap<String, Vec<u8>>, pics: &mut Pictures) -> Result<(), &'static str> {
     if let Kind::Image(m) = it {
         let png = images.get(&m.hash).ok_or("pictures missing from the project")?;
         let name = super::new::picture_name(&m.hash);
@@ -783,7 +784,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
         return Ok(());
     }
     let like = |want: Option<T>| {
-        refs.iter().find(|(i, t)| pattern(&t.kind, it) && doc.objects()[*i].is_text() && want.is_none_or(|w| doc.objects()[*i].kind() == Some(w))).map(|(i, _)| *i)
+        refs.iter().find(|(i, t)| pattern(&t.kind, it) && old[*i].is_text() && want.is_none_or(|w| old[*i].kind() == Some(w))).map(|(i, _)| *i)
     };
     if let Kind::Component(c) = it {
         let (ti, tc) = refs
@@ -795,15 +796,15 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             .ok_or(UNLIKE[0])?;
         let mut tree = vec![ti];
         tree.extend(descendants(kids, ti));
-        if tree.iter().any(|&k| !doc.objects()[k].is_text()) {
+        if tree.iter().any(|&k| !old[k].is_text()) {
             return Err(UNLIKE[1]);
         }
         let base = doc.objects().len();
         let at: BTreeMap<usize, usize> = tree.iter().enumerate().map(|(k, &o)| (o, base + k)).collect();
-        let o = Frame5::of(&doc.objects()[ti], tc.placement.rotation, tc.placement.mirror)?;
+        let o = Frame5::of(&old[ti], tc.placement.rotation, tc.placement.mirror)?;
         let n = o.moved(c.placement.at - tc.placement.at, c.placement.rotation, c.placement.mirror)?;
         for (k, &src) in tree.iter().enumerate() {
-            let mut r = doc.objects()[src].clone();
+            let mut r = old[src].clone();
             if let Some(&m) = r.owner_index().and_then(|w| at.get(&w)) {
                 r.set("OWNERINDEX", m.to_string());
             }
@@ -832,7 +833,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
     }
     let want = matches!(it, Kind::Text(_)).then_some(T::Label);
     let ti = like(want).ok_or(UNLIKE[2])?;
-    let mut r = doc.objects()[ti].clone();
+    let mut r = old[ti].clone();
     clear_points(&mut r);
     match it {
         Kind::Wire { points, style } | Kind::Bus { points, style } => {
@@ -985,7 +986,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         let Some(k) = key(it) else {
             if it.origin.is_none() {
                 let snapshot = doc.header.records.len();
-                match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
+                match add(doc, &before[1..], &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
                     Ok(()) => {
                         added += doc.header.records.len() - snapshot;
                         // It may be a copy of one with other fonts.

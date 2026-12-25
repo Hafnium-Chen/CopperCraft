@@ -152,7 +152,7 @@ fn corpus_shapes_are_all_written() {
     fn count<T: Primitive>(out: &mut Counts, at: usize, what: &str, of: &[T], kind: impl Fn(&T) -> i64) {
         for p in of {
             let owner = if p.polygon().is_some() { "pour" } else if p.component().is_some() { "part" } else { "free" };
-            // Ours are signal layers, so a shape that cuts a plane is a cutout of its pour.
+            // What cuts a plane is told apart from copper.
             let plane = if (39..55).contains(&p.layer_id()) { " on a plane" } else { "" };
             out.entry(format!("{what} {owner} kind {}{}{plane}", kind(p), if p.is_keepout() { " keepout" } else { "" })).or_default()[at] += 1;
         }

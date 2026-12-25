@@ -16,10 +16,6 @@ pub struct State {
     pub guide: bool,
     /// Help > CopperCraft Help is open, with what is typed in Find.
     pub help: Option<String>,
-    /// Storage Manager > Remote (shell/remote.rs).
-    pub remote: super::remote::State,
-    /// Storage Manager > Releases (shell/release.rs).
-    pub release: super::release::State,
     /// The control channel agents attach to (shell/control.rs).
     pub control: super::control::State,
     /// The recent list the Recent Projects menus were last built from.

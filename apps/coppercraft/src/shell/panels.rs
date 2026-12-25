@@ -6,7 +6,6 @@ pub(super) mod arrays;
 mod board;
 pub(super) mod dimprops;
 pub(super) use board::layer_looks;
-mod files;
 mod found;
 mod fp_wizard;
 pub(super) use fp_wizard::{Wizard, draw_land};
@@ -124,12 +123,12 @@ pub struct State {
     /// What the last design rule check found, whoever ran it, and the panel that lists it.
     pub(in crate::shell) checked: Option<Rc<found::Checked>>,
     pub(in crate::shell) rules: rules_panel::RulesPanel,
-    explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
-    git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
     pub(super) cells: HashMap<String, String>,
     /// Sheets and boards (by Id) whose tabs the user closed.
     closed: std::collections::HashSet<u64>,
+    /// The project file the tabs are of.
+    pub(super) path: Option<std::path::PathBuf>,
     /// The document being renamed in the Projects tree, and the name typed so far.
     renaming: Option<(DocKind, usize, String)>,
     /// The Projects panel: its tree, the libraries in it, the results of the last checks and of
@@ -286,7 +285,6 @@ impl State {
 /// One line saying what a panel that is not built yet will do.
 fn about(id: &str) -> &'static str {
     match id {
-        "view.panel.differences" => "Compare two revisions of a document or the schematic against the board, and list what changed.",
         "view.panel.snippets" => "Save a selection as a reusable snippet and place it into any sheet or board.",
         "view.panel.todo" => "Notes and tasks pinned to the project, ticked off as the design moves along.",
         _ => "This panel is on the way.",
@@ -305,8 +303,7 @@ impl Shell {
             "view.panel.pcb_filter" => self.pn_filter(ui),
             "view.panel.sch_filter" => self.pn_sch_filter(ui),
             "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),
-            "view.panel.explorer" => self.pn_explorer(ui),
-            "view.panel.storage_manager" => self.pn_storage(ui),
+            "view.panel.storage_manager" => self.store_panel(ui),
             "view.panel.differences" => self.compare_panel(ui),
             _ => panel_parts::unbuilt(ui, label, about(id)),
         }
@@ -444,7 +441,7 @@ impl Shell {
         serde_json::from_value::<coppercraft_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
     }
 
-    fn pn_select(&mut self, items: Vec<Sel>) {
+    pub(super) fn pn_select(&mut self, items: Vec<Sel>) {
         // Selecting changes nothing in the design, so it is not logged in Messages.
         let _ = self.session.run("edit.select", json!({"items": items}));
     }

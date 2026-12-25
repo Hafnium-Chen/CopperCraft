@@ -5,7 +5,7 @@
 use super::{Rendered, Report, altium_id, copper::Known, letters, settings, write_board};
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
-use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_to_units};
+use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, nm_to_units};
 use coppercraft_altium::sch::{Record, RecordType as T};
 use coppercraft_model::{Param, Project};
 use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
@@ -17,7 +17,12 @@ use std::path::Path;
 
 /// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
 pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
-    let (files, report) = render_new(project)?;
+    export_new_with(project, &[], dir)
+}
+
+/// [`export_new`] with the library's `parts`, for the symbols of the alternates that variants fit.
+pub fn export_new_with(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path) -> Result<Report, Error> {
+    let (files, report) = render_new_with(project, parts)?;
     // Written from scratch, a file holds only what CopperCraft models: never over an existing one.
     if let Some(to) = files.iter().map(|(rel, _)| dir.join(rel)).find(|to| to.symlink_metadata().is_ok()) {
         return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() });
@@ -52,6 +57,11 @@ fn written_as(renamed: &BTreeMap<String, String>, file: &str) -> String {
 
 /// [`export_new`] in memory: each file's name and bytes.
 pub fn render_new(project: &Project) -> Result<Rendered, Error> {
+    render_new_with(project, &[])
+}
+
+/// [`render_new`] with the library's `parts`.
+pub fn render_new_with(project: &Project, parts: &[coppercraft_parts::Part]) -> Result<Rendered, Error> {
     let mut report = Report::default();
     let mut files = vec![];
     let mut taken = BTreeSet::new();
@@ -70,6 +80,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         files.extend(new);
     }
     report.warnings.extend(links.unit_warning(&prj));
+    report.warnings.extend(compile::warnings(project, &prj));
     for (board, file) in project.boards.iter().zip(&board_files) {
         files.push((file.clone(), added::board(project, board, file, &links, &mut report)?));
     }
@@ -81,11 +92,12 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         text.push_str(&crate::prj::document(k + 1, f));
     }
     if !project.variants.is_empty() {
-        let path = |key: &str, own: &str| links.path(key).map(|p| p.0).or_else(|| own.starts_with('\\').then(|| own.to_string()));
+        let paths = links::Paths::new(project, &links);
+        let path = |key: &str, own: &str| paths.of(key, own).map(|p| p.0).or_else(|| own.starts_with('\\').then(|| own.to_string()));
         let variants = crate::variants::build(project, &project.variants, path);
         let (with, left) = crate::variants::patch(text.as_bytes(), &[], &variants);
         text = String::from_utf8_lossy(&with).trim_start_matches('\u{feff}').to_string();
-        report.warnings.extend(crate::variants::warnings(&prj, &[], &variants, &left));
+        report.warnings.extend(crate::variants::warning(&prj, &left));
     }
     // The net options have their own lines above and the check levels sections of their own; only what those
     // cannot hold is a parameter. Altium has the parameters first.
@@ -103,7 +115,9 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     }
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
-    Ok((files, report))
+    let mut out = (files, report);
+    alternates::finish(project, None, parts, &mut out)?;
+    Ok(out)
 }
 
 /// `sheet` as it comes back from a new Altium file: with the fonts and colours Altium spells out,
@@ -124,7 +138,7 @@ fn colour(c: Option<u32>, usual: i64) -> i64 {
 
 /// The Altium id of each inner copper layer of `was` (its places in the stack are `inner`). A signal
 /// layer keeps the one its file gave it, since the per-layer keys of the rules go by it; the others
-/// take the first free ones, planes last: they were no signal layer, so no rule speaks of them.
+/// take the first free ones, those that were planes last: no rule speaks of them.
 fn mid_ids(was: &Board, inner: &[usize]) -> Result<BTreeMap<usize, u8>, String> {
     let ls = &was.stack.layers;
     let mut ids = BTreeMap::new();
@@ -141,14 +155,16 @@ fn mid_ids(was: &Board, inner: &[usize]) -> Result<BTreeMap<usize, u8>, String> 
 }
 
 /// The copper layers of the stack `ls` as Altium layers: the first is Top (1), the last Bottom (32)
-/// and those between them mid layers. `was` is the board before [`planes_to_signal`].
+/// and those between them mid layers or planes. `was` is the board before [`super::planes::prepare`].
 fn copper(ls: &[StackLayer], was: &Board, joined: &mut Vec<String>) -> Result<Vec<CopperLayer>, String> {
     let cu: Vec<usize> = (0..ls.len()).filter(|&i| matches!(ls[i].kind, StackKind::Signal | StackKind::Plane)).collect();
     let [first, inner @ .., last] = &cu[..] else {
         let side = |id, name: &str| CopperLayer { id, name: name.into(), thickness: nm_to_units(35_000), dielectric: Dielectric { height: nm_to_units(1_500_000), ..Default::default() } };
         return Ok(vec![side(1, "Top Layer"), side(32, "Bottom Layer")]);
     };
-    let mut ids = mid_ids(was, inner)?;
+    let plane = |i: usize| ls[i].altium.filter(|_| ls[i].kind == StackKind::Plane);
+    let mut ids = mid_ids(was, &inner.iter().copied().filter(|&i| plane(i).is_none()).collect::<Vec<_>>())?;
+    ids.extend(inner.iter().filter_map(|&i| Some((i, plane(i)?))));
     ids.extend([(*first, 1), (*last, 32)]);
     let mut out = vec![];
     for (i, id) in ids {
@@ -167,18 +183,6 @@ fn copper(ls: &[StackLayer], was: &Board, joined: &mut Vec<String>) -> Result<Ve
         out.push(CopperLayer { id, name: l.name.clone(), thickness: nm_to_units(l.thickness), dielectric });
     }
     Ok(out)
-}
-
-/// Altium's internal planes are negative layers: they cannot hold the pours and tracks ours do.
-/// So a plane layer is written as a signal layer, with everything on it, and the report says so.
-fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
-    let planes: Vec<(usize, String)> = b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate().filter(|(_, l)| l.kind == StackKind::Plane).map(|(p, l)| (p, l.name.clone())).collect();
-    if planes.is_empty() {
-        return;
-    }
-    planes.iter().for_each(|(p, _)| coppercraft_model::copper::set_plane(b, *p, false));
-    let names: Vec<_> = planes.into_iter().map(|p| p.1).collect();
-    report.warnings.push(format!("{file}: {} written as signal layers with their copper poured: Altium's internal plane layers cannot hold pours", names.join(", ")));
 }
 
 pub(super) fn norm(a: f64) -> f64 {
@@ -213,7 +217,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     // Every object is new: the board's own origins (if it was imported) point at another file.
     let mut nb = b.clone();
     nb.file = file.into();
-    planes_to_signal(&mut nb, file, report);
+    let planes = super::planes::prepare(&mut nb, file, report);
     let mut joined = vec![];
     let mut record = build::board_record(&copper(&nb.stack.layers, b, &mut joined)?, &outline(&b.outline));
     if !joined.is_empty() {
@@ -223,13 +227,15 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     crate::impedance::write_profiles(&mut record, &b.impedance);
     let mut doc = PcbDoc::blank(record);
     for c in &b.cutouts {
-        cutout(c, &mut doc, report);
+        cutout(c, None, &mut doc);
+        *report.added.entry("Regions6".into()).or_default() += 1;
     }
     classes(b, &mut doc, file);
-    rules(b, &mut doc, file, report);
-    // Compared before the planes become signal layers, which their pours were not poured on.
-    let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), ..Known::forget(&mut nb) };
+    rules(b, &nb.rules, &mut doc, file, report);
+    // Compared before a plane becomes a signal layer, which its pours were not poured on.
+    let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), negative: true, ..Known::forget(&mut nb) };
     write_board(&nb, &known, &[], None, &mut doc, file, report);
+    planes.finish(&mut doc, &known, file, report);
     // Every part is new, so the records are in the board's order.
     for (rec, c) in doc.components_mut().iter_mut().zip(&nb.components) {
         rec.set("SOURCELIBREFERENCE", lib_refs.get(&c.id).map_or("", String::as_str));
@@ -394,8 +400,8 @@ fn model_guid(step: &[u8], seed: u64) -> String {
 }
 
 /// A board cutout: a multi-layer region marked ISBOARDCUTOUT, written both ways Altium keeps
-/// regions (Regions6 points, ShapeBasedRegions6 arcs).
-pub(super) fn cutout(c: &[Edge], doc: &mut PcbDoc, report: &mut Report) {
+/// regions (Regions6 points, ShapeBasedRegions6 arcs). `part` is the component it belongs to.
+pub(super) fn cutout(c: &[Edge], part: Option<u16>, doc: &mut PcbDoc) {
     if c.len() < 2 && !matches!(c.first(), Some(Edge::Arc { .. })) {
         return;
     }
@@ -414,10 +420,12 @@ pub(super) fn cutout(c: &[Edge], doc: &mut PcbDoc, report: &mut Report) {
             ("ISSHAPEBASED", "FALSE"),
             ("CAVITYHEIGHT", "0mil"),
         ]);
-        let reg = build::region(74, &props, &verts, shape);
+        let mut reg = build::region(74, &props, &verts, shape);
+        if part.is_some() {
+            reg.set_component(part);
+        }
         if shape { doc.shape_regions_mut() } else { doc.regions_mut() }.push(reg);
     }
-    *report.added.entry("Regions6".into()).or_default() += 1;
 }
 
 /// Classes6: Altium's superclasses (every net, component, pad, layer...) and the board's net
@@ -475,10 +483,11 @@ fn mask_rule(b: &Board) -> Option<Rule> {
 }
 
 /// Rules6: every rule as its own ordered properties after its 2 byte kind. Kinds with no known
-/// Altium number (signal integrity, ours) are left out and named in a warning.
-fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+/// Altium number (signal integrity, ours) are left out and named in a warning. `rules` are those
+/// of `b`, with any the planes need.
+fn rules(b: &Board, rules: &[Rule], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
-    let mut all = b.rules.clone();
+    let mut all = rules.to_vec();
     let mut unwritten: Vec<(String, String)> = all.iter().filter_map(|r| Some((r.name().into(), super::setup::stale_sizes(r, b)?))).collect();
     if let Some(r) = mask_rule(b) {
         report.warnings.push(format!("{file}: no rule of the board gives some pads or open vias their solder mask expansion, so the rule {} was added with the {} mm our Gerbers use", r.name(), to_mm(MASK_GROWTH)));
@@ -793,14 +802,9 @@ impl W {
     fn component(&mut self, id: coppercraft_model::Id, c: &Component, room: &LabelRoom, seed: &str) {
         let pl = Placement { at: c.placement.at, rotation: quarter(c.placement.rotation) as f64 * 90.0, mirror: c.placement.mirror };
         let f = Frame(pl);
-        // Parts of one multi-part component share their unique id, as in Altium.
-        let uid = match self.links.parts.get(&c.designator) {
-            _ if !c.unique_id.is_empty() => altium_id(&c.unique_id),
-            Some(u) if c.part_count > 1 => u.clone(),
-            _ => self.unique("", seed),
-        };
+        // Each unit of a part has an id of its own, as in Altium.
+        let uid = if c.unique_id.is_empty() { self.unique("", seed) } else { altium_id(&c.unique_id) };
         self.links.items.insert(id, (uid.clone(), c.lib_ref.clone()));
-        self.links.parts.entry(c.designator.clone()).or_insert_with(|| uid.clone());
         let me = self.recs.len() - 1; // OWNERINDEX counts objects after the header record
         let r = R::new(T::Component)
             .text("LIBREFERENCE", &c.lib_ref)
@@ -1081,6 +1085,8 @@ pub(super) fn mask_record(a: Point, b: Point) -> Record {
 }
 
 pub(super) mod added;
+pub(super) mod alternates;
+mod compile;
 mod harness;
 mod libs;
 mod links;
@@ -1136,20 +1142,6 @@ mod tests {
         b.extend([0; 24]);
         b.extend([0, 0, 255, 255, 0, 0, 0, 0]);
         b
-    }
-
-    #[test]
-    fn an_imported_internal_plane_is_written_as_a_signal_layer() {
-        use coppercraft_model::pcb::{LayerStack, RegionKind};
-        let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
-        let region = coppercraft_model::pcb::Item { id: Default::default(), origin: None, net: None, kind: PcbKind::Region { layer: Layer::Plane(0), polygon: Default::default(), kind: RegionKind::Copper } };
-        let stack = LayerStack { layers: vec![layer(Layer::Copper(0), StackKind::Signal), layer(Layer::Plane(0), StackKind::Plane), layer(Layer::Copper(2), StackKind::Signal)] };
-        let mut b = Board { stack, items: vec![region.into()], ..Default::default() };
-        let mut report = Report::default();
-        planes_to_signal(&mut b, "t", &mut report);
-        assert_eq!((b.stack.layers[1].layer, b.stack.layers[1].kind), (Some(Layer::Copper(1)), StackKind::Signal));
-        assert!(matches!(b.items[0].kind, PcbKind::Region { layer: Layer::Copper(1), .. }));
-        assert_eq!(report.warnings.len(), 1);
     }
 
     #[test]

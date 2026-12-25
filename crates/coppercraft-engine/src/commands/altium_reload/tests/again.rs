@@ -186,3 +186,21 @@ fn a_via_that_may_have_been_moved_is_asked_about() {
         assert_eq!(count(&s)["via"], was + vias);
     }
 }
+
+/// The change orders made here are history: loading Altium's version, with or without the changes
+/// made here, keeps them.
+#[test]
+fn change_orders_stay_when_altium_is_loaded() {
+    let b = Bench::new("again-orders");
+    let mut s = b.open();
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["4000mil", "1000mil"], "designator": "R4"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+    let was = s.project.change_orders.clone();
+    assert_eq!(was.len(), 1);
+    b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+    for keep in [true, false] {
+        s.run("project.reload_altium", json!({"keep": keep})).unwrap();
+        assert_eq!(s.project.change_orders, was, "keep: {keep}");
+        s.run("edit.undo", json!({})).unwrap();
+    }
+}

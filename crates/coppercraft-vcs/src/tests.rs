@@ -441,6 +441,24 @@ mod merging {
         want.iter().map(|(i, n)| (*i, n.to_string())).collect()
     }
 
+    /// The first pad or polygon class raises the format of the file, which is not a change of the
+    /// board's own: it meets a new name on the other side, whichever side that is.
+    #[test]
+    fn a_first_pad_class_merges_with_a_renamed_board() {
+        use coppercraft_model::pcb::PadClass;
+        let base = board(&[], &[]);
+        let mut classed = base.clone();
+        classed.pad_classes.push(PadClass { name: "Hot".into(), pads: vec!["U1-3".into()] });
+        let renamed = Board { name: "New".into(), ..base.clone() };
+        for (ours, theirs) in [(&classed, &renamed), (&renamed, &classed)] {
+            let m = clean(&base, ours, theirs);
+            assert_eq!((m.name.as_str(), m.pad_classes.len()), ("New", 1));
+        }
+        // The last class removed on one side: the format goes back with it when the file is written.
+        let m = clean(&classed, &base, &Board { name: "New".into(), ..classed.clone() });
+        assert!(m.name == "New" && text(&m).starts_with("{\"format\":\"ccpcb 1\""));
+    }
+
     #[test]
     fn a_net_added_on_each_side_keeps_its_own_copper() {
         let base = board(&["GND", "VCC"], &[(10, "GND"), (11, "VCC")]);
@@ -749,6 +767,22 @@ fn a_fill_that_only_turned_says_so() {
     assert!(changes.len() == 1 && changes[0].summary.contains("rotated"), "{:?}", changes.iter().map(|c| &c.summary).collect::<Vec<_>>());
 }
 
+/// The Differences panel's Before and After come from `details`.
+#[test]
+fn a_change_says_what_it_was_and_is_now() {
+    use coppercraft_model::{Id, Param, Project, pcb};
+    let part = |id, name: &str, footprint: &str, value: &str| {
+        let mut c = pcb::Component { id: Id(id), origin: None, designator: name.into(), placement: Default::default(), footprint: Default::default(), params: vec![Param { name: "Value".into(), value: value.into() }], unique_id: String::new(), locked: false, part: String::new() };
+        c.footprint.name = footprint.into();
+        c
+    };
+    let of = |parts: Vec<pcb::Component>| Project { boards: vec![pcb::Board { components: parts.into_iter().map(Into::into).collect::<Vec<_>>().into(), ..Default::default() }.into()], ..Default::default() };
+    let changes = diff(&of(vec![part(1, "C5", "0402", "1u"), part(2, "R1", "0402", "10k")]), &of(vec![part(1, "C5", "0603", "100n"), part(3, "R9", "0402", "1k")]));
+    let rows: Vec<_> = changes.iter().flat_map(|c| c.details.iter().map(|d| (c.name.as_str(), d.what.as_str(), d.from.as_str(), d.to.as_str()))).collect();
+    assert_eq!(rows, [("C5", "footprint", "0402", "0603"), ("C5", "Value", "1u", "100n"), ("R1", "", "10k, 0402", ""), ("R9", "", "", "1k, 0402")]);
+    assert_eq!(changes[0].summary, "C5 footprint 0402 to 0603, Value 1u to 100n");
+}
+
 /// A sheet's header says which of its objects came from a device sheet's file. An object that gets
 /// a new id in the merge keeps its entry, and ours with the old id does not take it over.
 #[test]
@@ -765,4 +799,15 @@ fn what_a_device_sheet_had_follows_an_object_to_its_new_id() {
     let held = &lines[0]["device_items"];
     assert_eq!((&held["3"]["id"], &held[id("theirs")]["id"]), (&9.into(), &12.into()), "{held}");
     assert!(held.get(id("ours")).is_none(), "{held}");
+}
+
+/// Two people's first change orders, and later ones, are all kept, in order of time.
+#[test]
+fn change_orders_made_on_two_branches_are_both_kept() {
+    let file = |ids: &[u64]| std::iter::once("{\"format\":\"cceco 1\"}\n".to_string()).chain(ids.iter().map(|id| format!("{{\"order\":{{\"id\":{id},\"date\":\"\",\"by\":\"\",\"direction\":\"to_board\",\"board\":1,\"board_name\":\"\",\"changes\":[]}}}}\n"))).collect::<String>();
+    for (base, ours, theirs, want) in [("".to_string(), file(&[10, 30]), file(&[20]), file(&[10, 20, 30])), (file(&[10]), file(&[10, 30]), file(&[10, 20]), file(&[10, 20, 30]))] {
+        let m = crate::merge::merge(&base, &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(coppercraft_model::file::canonical(&m.text).unwrap(), want);
+    }
 }

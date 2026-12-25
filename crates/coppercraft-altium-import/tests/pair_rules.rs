@@ -90,9 +90,8 @@ fn widths_per_layer_stay_with_their_layer() {
     let was = [(1, "Top"), (39, "Ground"), (3, "Fast"), (2, "Slow"), (40, "Power"), (32, "Bottom")];
     let width: [(u16, &[(&str, &str)]); 1] = [(2, &[("RULEKIND", "Width"), ("NAME", "Pair"), ("UNIQUEID", "AAAAAAAA"), ("MIDLAYER1_MAXWIDTH", "6mil"), ("MIDLAYER2_MAXWIDTH", "10mil")])];
     let (d, mut imp) = board("widths", &was, &width, 0);
-    let now = [(1, "Top"), (4, "Ground"), (3, "Fast"), (2, "Slow"), (5, "Power"), (32, "Bottom")];
     let (doc, _) = fresh(&d, &imp);
-    assert_eq!(stack(&doc), text(&now), "MidLayer 1 is Slow and MidLayer 2 is Fast, as they were");
+    assert_eq!(stack(&doc), text(&was), "MidLayer 1 is Slow and MidLayer 2 is Fast, as they were");
     let r = doc.rules().iter().find(|r| r.get("NAME").as_deref() == Some("Pair")).unwrap();
     assert_eq!((r.get("MIDLAYER1_MAXWIDTH").as_deref(), r.get("MIDLAYER2_MAXWIDTH").as_deref()), (Some("6mil"), Some("10mil")));
 
@@ -116,7 +115,7 @@ fn a_board_drawn_here_numbers_its_mid_layers_in_order() {
     let b = &mut imp.project.boards[0];
     b.stack.layers.iter_mut().for_each(|l| l.altium = None);
     assert_eq!(b.stack.layers.iter().filter(|l| l.kind == StackKind::Plane).count(), 1);
-    assert_eq!(stack(&fresh(&d, &imp).0), text(&[(1, "Top"), (4, "Ground"), (2, "A"), (3, "B"), (32, "Bottom")]));
+    assert_eq!(stack(&fresh(&d, &imp).0), text(&[(1, "Top"), (39, "Ground"), (2, "A"), (3, "B"), (32, "Bottom")]));
 }
 
 #[test]

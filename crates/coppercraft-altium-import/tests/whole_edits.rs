@@ -177,3 +177,25 @@ fn a_refused_export_leaves_the_files_that_were_there() {
     assert!(std::fs::read(to.join("Top.SchDoc")).unwrap() != was);
     assert_eq!(std::fs::read_dir(&to).unwrap().count(), 3);
 }
+
+/// A part copied here from one that is moved, turned and renamed in the same export goes where it was put,
+/// as it was put. It was written from the record as already edited, so it landed off by the same move.
+#[test]
+fn a_part_copied_from_one_edited_in_the_same_export_goes_where_it_was_put() {
+    let dir = folder("copied");
+    let (mut p, src) = original(&dir.join("in"));
+    let mut new = part(&mut p, 0).clone();
+    let at = new.placement.at + pt(50_800_000, 25_400_000);
+    (new.designator, new.placement.at) = ("R2".into(), at);
+    new.unique_id.clear();
+    let old = part(&mut p, 0);
+    old.placement.at = old.placement.at + pt(25_400_000, 76_200_000);
+    old.placement.rotation = 90.0;
+    set(old, "Value", "22k");
+    p.sheets[0].items.push(Item { id: Id(900), origin: None, style: Default::default(), kind: Kind::Component(new) }.into());
+    export(&p, &src, &dir.join("out")).unwrap();
+    let back = import(&dir.join("out/P.PrjPcb")).unwrap().project;
+    let got: Vec<_> = back.sheets[0].items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { (c.designator == "R2").then(|| (c.placement.at, c.placement.rotation, value(c, "Value"))) } else { None }).collect();
+    assert_eq!(got, [(at, 0.0, "10k".to_string())]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

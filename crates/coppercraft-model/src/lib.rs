@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 mod altium_link;
+pub mod change_order;
 mod classes;
 pub mod contact;
 pub mod copper;
@@ -242,6 +243,9 @@ pub struct Project {
     /// Pictures placed on sheets (PNG bytes by SHA-256 hex), saved as `images/<hash>.png`.
     #[serde(skip)]
     pub images: Shared<std::collections::BTreeMap<String, Vec<u8>>>,
+    /// The change orders made, oldest first, saved as `<project>.cceco`.
+    #[serde(skip)]
+    pub change_orders: Shared<Vec<change_order::ChangeOrder>>,
     /// Sheet templates from the project folder's `templates/`, read on open, never saved.
     #[serde(skip)]
     pub templates: Shared<Vec<frame::Template>>,
