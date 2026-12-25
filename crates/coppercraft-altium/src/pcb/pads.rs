@@ -21,6 +21,8 @@ pub mod shape {
 
 /// Where the size-and-shape block has its removed pad flags.
 const UNUSED: usize = 596;
+/// Where it has how far the copper is from the pad's own place: 32 X, then 32 Y, from the top (id 1).
+const OFFSETS: usize = 275;
 
 impl Pad {
     i32_field!(x, set_x, 13);
@@ -107,6 +109,39 @@ impl Pad {
     pub fn set_unused_layer_ids(&mut self, ids: &[u8]) -> bool {
         let flags: [u8; 30] = std::array::from_fn(|k| u8::from(ids.contains(&(k as u8 + 2))));
         self.patch_size_shape(UNUSED + 1, &flags) || !flags.contains(&1)
+    }
+
+    /// How far the copper of a pad without a hole is from the pad's own place ([`Self::x`],
+    /// [`Self::y`]), turned as the pad is. None is an offset that no single place stands for:
+    /// the pad has a hole, which stays where the pad is, or its layers differ.
+    pub fn copper_offset(&self) -> Option<(i32, i32)> {
+        let Some(b) = self.0.sub(5).get(OFFSETS..OFFSETS + 256) else { return Some((0, 0)) };
+        let at = |id: usize| (rd_i32(b, 4 * (id - 1)), rd_i32(b, 128 + 4 * (id - 1)));
+        let through = self.layer().id().is_none_or(|id| !(1..=32).contains(&id));
+        let (x, y) = if through { at(1) } else { at(usize::from(self.layer().id().unwrap_or(1))) };
+        if (self.hole() > 0 && (1..=32).any(|id| at(id) != (0, 0))) || (through && (2..=32).any(|id| at(id) != (x, y))) {
+            return None;
+        }
+        let (sin, cos) = self.rotation().to_radians().sin_cos();
+        let (x, y) = (f64::from(x), f64::from(y));
+        Some(((x * cos - y * sin).round() as i32, (x * sin + y * cos).round() as i32))
+    }
+
+    /// The furthest the copper is from the pad's own place on any layer.
+    pub fn furthest_offset(&self) -> f64 {
+        let Some(b) = self.0.sub(5).get(OFFSETS..OFFSETS + 256) else { return 0.0 };
+        (0..32).map(|k| f64::from(rd_i32(b, 4 * k)).hypot(f64::from(rd_i32(b, 128 + 4 * k)))).fold(0.0, f64::max)
+    }
+
+    /// Put the copper of a pad without a hole at (`x`, `y`), and the pad its offset away from there.
+    /// An offset [`Self::copper_offset`] cannot give, as after a hole was added, is taken out.
+    pub fn set_copper_at(&mut self, x: i32, y: i32) {
+        let (dx, dy) = self.copper_offset().unwrap_or_else(|| {
+            self.patch_size_shape(OFFSETS, &[0; 256]);
+            (0, 0)
+        });
+        self.set_x(x - dx);
+        self.set_y(y - dy);
     }
 
     /// Give every inner layer of a pad with a size for each layer (stack mode 2) the same `size`,
