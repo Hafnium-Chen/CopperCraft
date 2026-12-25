@@ -72,6 +72,21 @@ fn routes_around_a_blocking_pad() {
 }
 
 #[test]
+fn routing_a_connection_again_keeps_the_old_way_unless_asked() {
+    for on in [false, true] {
+        let mut s = session();
+        let old = track(&mut s, 0, &[p(5.0, 10.0), p(5.0, 14.0), p(25.0, 14.0), p(25.0, 10.0)]);
+        let mut a = json!({"from": "R1.1", "to": "R2.1", "width": "0.25mm"});
+        if on {
+            a["remove_loops"] = json!(true);
+        }
+        let r = s.run("pcb.route", a).unwrap();
+        assert_eq!(r["replaced"].as_array().unwrap().len(), if on { old.len() } else { 0 }, "{r}");
+        assert_eq!(s.project.boards[0].items.iter().filter(|i| old.contains(&i.id.0)).count(), if on { 0 } else { old.len() });
+    }
+}
+
+#[test]
 fn stop_mode_refuses_naming_the_blocker_and_changes_nothing() {
     let mut s = session();
     part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);

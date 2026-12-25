@@ -242,7 +242,7 @@ mod tests {
     }
 
     fn route(s: &mut Session, pts: &[[i64; 2]]) -> Value {
-        s.run("pcb.route.interactive", json!({"from": um(pts[0]), "layer": 0, "width": "0.25mm", "to_points": pts[1..].iter().map(|p| um(*p)).collect::<Vec<_>>()})).unwrap()
+        s.run("pcb.route.interactive", json!({"from": um(pts[0]), "layer": 0, "width": "0.25mm", "to_points": pts[1..].iter().map(|p| um(*p)).collect::<Vec<_>>(), "remove_loops": true})).unwrap()
     }
 
     fn unrouted(s: &mut Session) -> usize {
@@ -348,9 +348,15 @@ mod tests {
         let chord = [[15000, 20000], [12000, 17000], [12000, 14000], [10000, 12000]];
         let r = route(&mut s, &chord);
         assert_eq!(copper(&s) - long(&chord), long(&ring), "{r}");
-        // Turned off, both routes stay.
-        let mut s = board(&HIGH);
-        s.run("pcb.route.interactive", json!({"from": um(LOW[0]), "layer": 0, "width": "0.25mm", "to_points": LOW[1..].iter().map(|p| um(*p)).collect::<Vec<_>>(), "remove_loops": false})).unwrap();
-        assert_eq!(copper(&s), long(&HIGH) + long(&LOW));
+        // Turned off, both routes stay; left out, it is off.
+        let (from, to): (_, Vec<_>) = (um(LOW[0]), LOW[1..].iter().map(|p| um(*p)).collect());
+        for off in [json!({"remove_loops": false}), json!({})] {
+            let mut p = json!({"from": from, "layer": 0, "width": "0.25mm", "to_points": to});
+            p.as_object_mut().unwrap().extend(off.as_object().unwrap().clone());
+            let mut s = board(&HIGH);
+            let r = s.run("pcb.route.interactive", p).unwrap();
+            assert_eq!(copper(&s), long(&HIGH) + long(&LOW), "{r}");
+            assert_eq!(r["replaced"], json!([]));
+        }
     }
 }
