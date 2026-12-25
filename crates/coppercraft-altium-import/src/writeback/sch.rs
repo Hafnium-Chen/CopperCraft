@@ -369,6 +369,9 @@ fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
     if differs("_Footprint") || differs("_FootprintName") {
         out.push("the footprint chosen for it");
     }
+    if a.is_none() && b.attrs.locked {
+        out.push("its lock");
+    }
     out
 }
 
@@ -440,18 +443,29 @@ fn put_part_type(r: &mut Record, kind: coppercraft_model::sch::PartType) -> Resu
     Ok(())
 }
 
+/// Write the Design Item ID and Type of `b` on record `r` of part `a`. `new` is a part Altium has not
+/// seen, on a sheet whose import read both: none set is then its library reference, and Standard.
+fn part_data(r: &mut Record, a: &Component, b: &Component, new: bool) -> Vec<&'static str> {
+    let mut left = vec![];
+    // An empty ID leaves the record's own alone: a sheet imported before the ID was read has none,
+    // and must not wipe Altium's.
+    if (new || !b.attrs.design_item_id.is_empty()) && b.design_item_id() != a.design_item_id() {
+        left.extend(put_text(r, "DESIGNITEMID", b.design_item_id()).err());
+    }
+    if a.attrs.kind != b.attrs.kind {
+        if new && b.attrs.kind == Default::default() {
+            crate::part_type::FIELDS.iter().for_each(|f| r.remove(f));
+        } else {
+            left.extend(put_part_type(r, b.attrs.kind).err());
+        }
+    }
+    left
+}
+
 /// Write what changed of part `i` from `a` to `b`: all that can be, as its wires are written where
 /// they now are. Returns what could not be written, and whether the part is where `b` has it.
 pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component, ends: &Ends) -> (Vec<&'static str>, bool) {
-    let mut left = vec![];
-    // A Design Item ID set on the part is written. An empty one leaves the record's own alone:
-    // a sheet imported before the ID was read has none, and must not wipe Altium's.
-    if !b.attrs.design_item_id.is_empty() && b.design_item_id() != a.design_item_id() {
-        left.extend(put_text(&mut doc.objects_mut()[i], "DESIGNITEMID", b.design_item_id()).err());
-    }
-    if a.attrs.kind != b.attrs.kind {
-        left.extend(put_part_type(&mut doc.objects_mut()[i], b.attrs.kind).err());
-    }
+    let mut left = part_data(&mut doc.objects_mut()[i], a, b, false);
     let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, ..a.attrs.clone() };
     if same != b.attrs {
         left.push("part locks (unlock them, or edit the SchDoc in Altium)");
@@ -780,9 +794,10 @@ struct Pictures {
 }
 
 /// Append new item `it` as a copy of a like object that is on the sheet, from its record in `old`:
-/// the file's objects before this export changed any.
+/// the file's objects before this export changed any. `read` is false on a sheet imported before
+/// part Types were read.
 #[allow(clippy::too_many_arguments)]
-fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str, images: &BTreeMap<String, Vec<u8>>, pics: &mut Pictures, ends: &Ends) -> Result<(), &'static str> {
+fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str, images: &BTreeMap<String, Vec<u8>>, pics: &mut Pictures, ends: &Ends, read: bool) -> Result<(), &'static str> {
     if let Kind::Image(m) = it {
         let png = images.get(&m.hash).ok_or("pictures missing from the project")?;
         let name = super::new::picture_name(&m.hash);
@@ -804,11 +819,17 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
         refs.iter().find(|(i, t)| pattern(&t.kind, it) && old[*i].is_text() && want.is_none_or(|w| old[*i].kind() == Some(w))).map(|(i, _)| *i)
     };
     if let Kind::Component(c) = it {
+        // The most alike, as its record also has what is not read, such as the library it is from.
+        let differs = |set: bool, same: bool| (read || set) && !same;
         let (ti, tc) = refs
             .iter()
-            .find_map(|(i, t)| match &t.kind {
+            .filter_map(|(i, t)| match &t.kind {
                 Kind::Component(tc) if same_part(tc, c) => Some((*i, tc)),
                 _ => None,
+            })
+            .min_by_key(|(_, tc)| {
+                let (id, kind) = (tc.design_item_id() == c.design_item_id(), tc.attrs.kind == c.attrs.kind);
+                (!names(tc).eq(names(c)), differs(!c.attrs.design_item_id.is_empty(), id), differs(c.attrs.kind != Default::default(), kind), tc.params != c.params)
             })
             .ok_or(UNLIKE[0])?;
         let mut tree = vec![ti];
@@ -841,8 +862,12 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
             }
             doc.header.records.push(r);
         }
-        let mut left = vec![];
-        part_texts(doc, base, tc, c, &mut left);
+        let mut tc = tc.clone();
+        if !read {
+            older::unread(&mut tc.attrs.kind, &c.attrs.kind);
+        }
+        let mut left = part_data(&mut doc.objects_mut()[base], &tc, c, read);
+        part_texts(doc, base, &tc, c, &mut left);
         return left.first().map_or(Ok(()), |what| Err(*what));
     }
     if matches!(it, Kind::PowerPort(p) if p.label != Point::default()) {
@@ -1004,7 +1029,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         let Some(k) = key(it) else {
             if it.origin.is_none() {
                 let snapshot = doc.header.records.len();
-                match add(doc, &before[1..], &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics, &ends) {
+                match add(doc, &before[1..], &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics, &ends, sheet.imported >= crate::sch::LOOKS_REV) {
                     Ok(()) => {
                         added += doc.header.records.len() - snapshot;
                         // It may be a copy of one with other fonts.
