@@ -5,12 +5,21 @@
 use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::{render, render_new, render_new_with, render_with};
 use coppercraft_connect::variants::view;
-use coppercraft_model::sch::{Component, Item, Kind, Sheet};
+use coppercraft_model::geom::{NM_PER_MIL, Placement, Point};
+use coppercraft_model::sch::{Component, Item, Kind, Label, Pin, Sheet, Symbol};
 use coppercraft_model::{Id, Param, PartRef, Project, StoredVariant, Variant};
 use std::path::{Path, PathBuf};
 
+fn mil(x: i64, y: i64) -> Point {
+    Point { x: x * NM_PER_MIL, y: y * NM_PER_MIL }
+}
+
 fn part(id: u64, designator: &str) -> Item {
-    let c = Component { designator: designator.into(), part: 1, part_count: 1, placement: Default::default(), symbol: Default::default(), lib_ref: "Res".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
+    let placement = Placement { at: mil(1000 * id as i64, 1000), ..Default::default() };
+    // The pins of the library's part, drawn 200 mil to the right of where the library has them.
+    let mut symbol = Symbol { pins: part_of_the_library(if id == 14 { "CAP-0603" } else { "RES-0603" }).symbol.pins, ..Default::default() };
+    symbol.pins.iter_mut().for_each(|p| p.at = p.at + mil(200, 0));
+    let c = Component { designator: designator.into(), part: 1, part_count: 1, placement, symbol, lib_ref: "Res".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
     Item { id: Id(id), origin: None, style: Default::default(), kind: Kind::Component(c) }
 }
 
@@ -266,20 +275,146 @@ fn an_alternate_has_its_library_and_its_symbol() {
     assert!(!std::fs::read_to_string(&to).unwrap().contains("AltLibLink_"));
 }
 
+/// The ends of the pins of a library's symbol, by number, in the frame of the symbol.
+fn library_pins(bytes: &[u8], id: &str) -> Vec<(String, Point)> {
+    use coppercraft_altium::{ole::Compound, sch::RecordStream};
+    let c = Compound::from_bytes(bytes).unwrap();
+    let records = RecordStream::decode(c.stream(&format!("/{id}/Data")).unwrap()).records;
+    let ends = records.iter().filter(|r| r.binary_record_id() == Some(2)).map(|r| {
+        let d = r.payload();
+        let k = 13 + d[12] as usize;
+        let int = |k: usize| i64::from(i16::from_le_bytes([d[k], d[k + 1]]));
+        let (way, long, x, y) = (d[k + 2] & 3, int(k + 3), int(k + 5), int(k + 7));
+        let name = k + 13;
+        let number = name + 1 + d[name] as usize;
+        let to = [(long, 0), (0, long), (-long, 0), (0, -long)][way as usize];
+        (String::from_utf8(d[number + 1..number + 1 + d[number] as usize].to_vec()).unwrap(), mil((x + to.0) * 10, (y + to.1) * 10))
+    });
+    let mut ends: Vec<_> = ends.collect();
+    ends.sort_by(|a, b| a.0.cmp(&b.0));
+    ends
+}
+
+/// The design with a wire at each pin of R3 (a net to each), R3 turned and mirrored as given, and
+/// RES-0603 as its alternate in `Lite`.
+fn wired(rotation: f64, mirror: bool) -> Project {
+    let mut p = design();
+    p.variants[0].overrides.iter_mut().find(|(_, q)| q.name == "LibReference").unwrap().1.value = "RES-0603".into();
+    let mut r3 = (*p.sheets[0].items[2]).clone();
+    let Kind::Component(c) = &mut r3.kind else { panic!() };
+    (c.placement.rotation, c.placement.mirror) = (rotation, mirror);
+    let ends: Vec<Point> = c.symbol.pins.iter().map(|q| c.placement.apply(q.hot())).collect();
+    p.sheets[0].items[2] = r3.into();
+    for (k, at) in ends.into_iter().enumerate() {
+        let far = at + mil(0, 300);
+        let label = Label { at: far, text: format!("NET{k}"), angle: 0.0, size: 0, font: Default::default(), justify: Default::default() };
+        for (id, kind) in [(20, Kind::Wire { points: vec![at, far], style: Default::default() }), (30, Kind::NetLabel(label))] {
+            p.sheets[0].items.push(Item { id: Id(id + k as u64), origin: None, style: Default::default(), kind }.into());
+        }
+    }
+    p
+}
+
+/// The net of each pin of R3, of the part itself and of the alternate as Altium draws it: from its
+/// library, where R3 is, turned and mirrored as R3.
+fn nets(prj: &Path) -> [Vec<(String, String)>; 2] {
+    let mut p = import(prj).unwrap().project;
+    let of = |p: &Project| {
+        let all = coppercraft_connect::netlist(p);
+        let mut out: Vec<_> = all.nets.iter().flat_map(|n| n.pins.iter().filter(|q| q.designator == "R3").map(|q| (q.pin.clone(), n.name.clone()))).collect();
+        out.sort();
+        out
+    };
+    let own = of(&p);
+    let library = library_pins(&std::fs::read(prj.with_extension("PrjPcbVariants")).unwrap(), "RES-0603");
+    for i in &mut p.sheets[0].items {
+        let mut it = (**i).clone();
+        if let Kind::Component(c) = &mut it.kind && c.designator == "R3" {
+            for (q, (number, end)) in c.symbol.pins.iter_mut().zip(&library) {
+                (q.number, q.at, q.length) = (number.clone(), *end, 0);
+            }
+        }
+        *i = it.into();
+    }
+    [own, of(&p)]
+}
+
+/// Altium puts an alternate where the part itself is and says nothing when its pins miss the wires,
+/// so each pin has to end where the part's does, in a new project and over the originals.
+#[test]
+fn the_pins_of_an_alternate_are_on_the_wires_of_the_part() {
+    let parts = [part_of_the_library("RES-0603")];
+    for (k, (rotation, mirror)) in [(0.0, false), (0.0, true), (90.0, false), (270.0, true)].into_iter().enumerate() {
+        let p = wired(rotation, mirror);
+        let (files, report) = render_new_with(&p, &parts).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let [own, new] = nets(&save(files, &folder(&format!("wires-{k}"))));
+        assert!(own == [("1", "NET0"), ("2", "NET1")].map(|(a, b)| (a.to_string(), b.to_string())) && own == new, "new, {rotation} {mirror}: {own:?} {new:?}");
+
+        // Over the originals, which have no alternate.
+        let mut plain = p.clone();
+        plain.variants[0].overrides.retain(|(_, q)| q.name != "LibReference");
+        let src = save(render_new(&plain).unwrap().0, &folder(&format!("wires-from-{k}")));
+        let mut p = import(&src).unwrap().project;
+        p.variants[0].overrides.insert(0, set("R3", "LibReference", "RES-0603"));
+        coppercraft_connect::variants::load(&mut p);
+        let (files, report) = render_with(&p, &parts, &src).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let [own, new] = nets(&save(files, &folder(&format!("wires-over-{k}"))));
+        assert!(own == [("1", "NET0"), ("2", "NET1")].map(|(a, b)| (a.to_string(), b.to_string())) && own == new, "over, {rotation} {mirror}: {own:?} {new:?}");
+    }
+}
+
+/// The pins of the resistor are 400 mil apart: one of the library with its pins elsewhere is left
+/// out by name, the part itself stays fitted, and the other lines are counted again.
+#[test]
+fn an_alternate_that_misses_the_wires_is_left_out() {
+    let mut wide = part_of_the_library("RES-0603");
+    wide.symbol.pins[0].at.x -= 100 * NM_PER_MIL;
+    let p = wired(0.0, false);
+    let check = |(files, report): (Vec<(String, Vec<u8>)>, coppercraft_altium_import::writeback::Report), name: &str| {
+        let w: Vec<_> = report.warnings.iter().filter(|w| w.contains("R3 in Lite (RES-0603) is left out") && w.contains("Project > Variants")).collect();
+        assert!(w.len() == 1 && report.warnings.len() == 1, "{:?}", report.warnings);
+        assert!(!files.iter().any(|f| f.0.ends_with("PrjPcbVariants")));
+        let l = lines(&save(files, &folder(name)));
+        assert!(!l.iter().any(|l| l.contains("Designator=R3|") || l.contains("Kind=2")), "{l:#?}");
+        assert!(l.contains(&"VariationCount=2".to_string()) && l.iter().any(|l| l.starts_with("Variation2=Designator=R2|")), "{l:#?}");
+        assert!(l.contains(&"ParamVariationCount=2".to_string()) && l.contains(&"ParamDesignator1=R3".to_string()), "{l:#?}");
+    };
+    check(render_new_with(&p, std::slice::from_ref(&wide)).unwrap(), "misses");
+    let mut plain = p.clone();
+    plain.variants[0].overrides.retain(|(_, q)| q.name != "LibReference");
+    let src = save(render_new(&plain).unwrap().0, &folder("misses-from"));
+    let mut p = import(&src).unwrap().project;
+    p.variants[0].overrides.insert(0, set("R3", "LibReference", "RES-0603"));
+    coppercraft_connect::variants::load(&mut p);
+    check(render_with(&p, &[wide], &src).unwrap(), "misses-over");
+}
+
 /// Public projects: an alternate in a new variant adds its line, its parameters and its symbol, and
 /// every sheet, board and symbol that was there stays as it was. Only counts are printed.
 #[test]
 fn corpus_alternates_are_added() {
-    let parts = [part_of_the_library("RES-0603")];
     for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
         let mut p = import(&prj).unwrap().project;
-        let Some(d) = p.sch_components().map(|(_, c)| c.designator.clone()).find(|d| d.starts_with('R')) else { continue };
+        // The alternate is drawn as the part is, but turned and moved: it always has a place.
+        let on_grid = |c: &Component| c.symbol.pins.iter().flat_map(|q| [q.at, q.hot()]).all(|q| q.x % (10 * NM_PER_MIL) == 0 && q.y % (10 * NM_PER_MIL) == 0);
+        let Some(c) = p.sch_components().map(|(_, c)| c.clone()).find(|c| c.designator.starts_with('R') && c.part_count == 1 && on_grid(c)) else { println!("no resistor on the grid"); continue };
+        let d = c.designator.clone();
+        let mut other = part_of_the_library("RES-0603");
+        let moved = Placement { at: mil(150, -70), rotation: 90.0, mirror: false };
+        other.symbol = Symbol { pins: c.symbol.pins.iter().map(|q| Pin { at: moved.apply(q.at), angle: q.angle + 90.0, ..q.clone() }).collect(), ..Default::default() };
+        let parts = [other];
         let was = render_with(&p, &parts, &prj).unwrap().0;
         p.variants.push(StoredVariant { name: "One more".into(), overrides: vec![set(&d, "LibReference", "RES-0603"), set(&d, "Value", "22k")], ..Default::default() });
         coppercraft_connect::variants::load(&mut p);
         let (now, report) = render_with(&p, &parts, &prj).unwrap();
         assert!(!report.warnings.iter().any(|w| w.contains("by its name only")), "{:?}", report.warnings.len());
+        assert!(!report.warnings.iter().any(|w| w.contains("is left out")), "an alternate that fits was left out");
         let of = |files: &[(String, Vec<u8>)], ext: &str| files.iter().find(|f| f.0.to_lowercase().ends_with(&ext.to_lowercase())).map(|f| f.1.clone());
+        let ends = library_pins(&of(&now, ".PrjPcbVariants").unwrap(), "RES-0603");
+        let drawn = p.sch_components().find(|(_, c)| c.designator == d).unwrap().1;
+        assert!(ends.len() == drawn.symbol.pins.len() && ends.iter().all(|(n, at)| drawn.symbol.pins.iter().any(|q| q.number == *n && q.hot() == *at)), "a pin of the alternate is off its wire");
         let docs = |files: &[(String, Vec<u8>)]| files.iter().filter(|f| f.0.to_lowercase().ends_with("doc")).cloned().collect::<Vec<_>>();
         assert!(docs(&was) == docs(&now), "a document changed");
         // Altium also writes these names with capitals: `X.PrjPCB` and `X.PrjPCBVariants`.

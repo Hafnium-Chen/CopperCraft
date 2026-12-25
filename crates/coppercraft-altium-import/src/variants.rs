@@ -134,6 +134,28 @@ pub(crate) fn number(key: &str, prefix: &str) -> Option<usize> {
     key.strip_prefix(prefix)?.parse().ok()
 }
 
+/// `text` without its lines `gone` (counted from 0), which are of parts: the others of their
+/// variant are numbered and counted again, and every other byte stays.
+pub(crate) fn without(text: &str, gone: &BTreeSet<usize>) -> String {
+    let mut sections: Vec<usize> = vec![];
+    for l in text.split_inclusive('\n') {
+        sections.push(sections.last().copied().unwrap_or(0) + usize::from(l.starts_with('[')));
+    }
+    let less = |of: usize, before: usize| gone.range(..before).filter(|k| sections[**k] == of).count();
+    let mut out = String::with_capacity(text.len());
+    for (k, l) in text.split_inclusive('\n').enumerate().filter(|(k, _)| !gone.contains(k)) {
+        let new = l.split_once('=').and_then(|(key, value)| {
+            if key == "VariationCount" {
+                let end = &value[value.trim_end().len()..];
+                return Some(format!("{key}={}{end}", value.trim().parse::<usize>().ok()?.saturating_sub(less(sections[k], usize::MAX))));
+            }
+            Some(format!("Variation{}={value}", number(key, "Variation")?.saturating_sub(less(sections[k], k))))
+        });
+        out.push_str(new.as_deref().unwrap_or(l));
+    }
+    out
+}
+
 /// A variant's section, its lines by what they are for.
 #[derive(Default)]
 struct Section {

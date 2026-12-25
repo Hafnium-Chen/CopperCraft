@@ -2,9 +2,10 @@
 //! from, and `<project>.PrjPcbVariants` beside it, laid out as a SchLib, holds its symbol with its
 //! parameters: Altium shows the alternate from there, as it has no library of ours to look in.
 
+use super::fit::{Fit, Places};
 use super::libs::{schlib, storage_name, stream};
 use super::{BTreeSet, Rendered, Report, T, safe};
-use crate::variants::{field, number};
+use crate::variants::{field, number, without};
 use crate::Error;
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::sch::{Record, RecordStream};
@@ -23,7 +24,8 @@ pub fn beside(prj: &Path) -> Option<PathBuf> {
 struct Fitted<'a> {
     variant: &'a str,
     line: &'a str,
-    /// Where the line ends in the file.
+    /// Which line of the file it is, and where it ends.
+    nth: usize,
     end: usize,
 }
 
@@ -42,7 +44,7 @@ impl<'a> Fitted<'a> {
 /// The lines of a project file that fit an alternate.
 fn fitted(text: &str) -> Vec<Fitted<'_>> {
     let (mut variant, mut out, mut next) = ("", vec![], 0);
-    for raw in text.split_inclusive('\n') {
+    for (nth, raw) in text.split_inclusive('\n').enumerate() {
         let l = raw.trim_end_matches(['\r', '\n']);
         let end = next + l.len();
         next += raw.len();
@@ -53,7 +55,7 @@ fn fitted(text: &str) -> Vec<Fitted<'_>> {
         if key == "Description" {
             variant = line;
         } else if number(key, "Variation").is_some() && field(line, "Kind") == Some("2") {
-            out.push(Fitted { variant, line, end });
+            out.push(Fitted { variant, line, nth, end });
         }
     }
     out
@@ -73,29 +75,46 @@ fn footprint<'a>(p: &'a Project, designator: &str) -> Option<&'a str> {
 
 /// Finish an export: `out` starts with the project file, written over `source` when that is given.
 /// An alternate that is new in it and one of `parts` gets its library and its symbol. The others
-/// have their name only, which a warning says. The file with the symbols goes along with the rest.
+/// have their name only, which a warning says. One whose pins would miss the wires is left out: Altium
+/// says nothing of it, and the pins would be on nets of their own. The file with the symbols goes along with the rest.
 pub(in crate::writeback) fn finish(project: &Project, source: Option<&Path>, parts: &[Part], (files, report): &mut Rendered) -> Result<(), Error> {
-    let Some((name, prj)) = files.first_mut().filter(|f| super::super::ext(Path::new(&f.0)) == "prjpcb") else { return Ok(()) };
+    let Some(((name, prj), docs)) = files.split_first_mut().filter(|(f, _)| super::super::ext(Path::new(&f.0)) == "prjpcb") else { return Ok(()) };
     if !any(prj) {
         return Ok(());
     }
+    let old = source.and_then(beside);
+    let to = match &old {
+        Some(f) => crate::file_name(f),
+        None => Path::new(name.as_str()).with_extension("PrjPcbVariants").to_string_lossy().into_owned(),
+    };
+    let err = |e: String| Error::Read { path: to.clone(), msg: e };
+    let was = old.as_ref().map(|f| std::fs::read(f).map_err(|e| err(e.to_string()))).transpose()?;
     let before = source.and_then(|s| std::fs::read(s).ok()).unwrap_or_default();
     let before = String::from_utf8_lossy(&before);
     let before: BTreeSet<[&str; 3]> = fitted(&before).iter().map(Fitted::says).collect();
     let lib = format!("{}.SchLib", safe(&project.name, "Parts"));
     // A pin of a library holds ASCII only, and a line cannot have a `|` in a field.
     let whole = |p: &&Part| !p.id.contains('|') && (1..=p.unit_count()).flat_map(|u| p.unit(u).pins).all(|q| q.name.is_ascii() && q.number.is_ascii());
-    let (mut used, mut unknown): (Vec<Part>, Vec<String>) = (vec![], vec![]);
+    let (mut used, mut unknown, mut missed): (Vec<Part>, Vec<String>, Vec<String>) = (vec![], vec![], vec![]);
+    let mut places = Places::new();
     // Only a file in UTF-8 is changed further: ours is, and Altium's is unless it is an old one.
     if let Ok(text) = std::str::from_utf8(prj) {
         let mut with = text.to_string();
+        let new: Vec<Fitted> = fitted(text).into_iter().filter(|f| !before.contains(&f.says()) && field(f.line, "AltLibLink_DesignItemID").is_none()).collect();
+        let mut fit = if new.is_empty() { Fit::default() } else { Fit::new(docs, was.as_deref()).map_err(|e| err(e.to_string()))? };
+        let mut gone = BTreeSet::new();
         // From the last one up, so the places of those before it stay.
-        for f in fitted(text).iter().rev().filter(|f| !before.contains(&f.says()) && field(f.line, "AltLibLink_DesignItemID").is_none()) {
+        for f in new.iter().rev() {
             let (designator, id) = (f.get("Designator"), f.get("AlternatePart"));
             let Some(p) = parts.iter().find(|p| p.id == id).filter(whole) else {
                 unknown.push(format!("{designator} in {} ({id})", f.variant));
                 continue;
             };
+            if !fit.takes(f.get("UniqueId"), designator, p) {
+                missed.push(format!("{designator} in {} ({id})", f.variant));
+                gone.insert(f.nth);
+                continue;
+            }
             let same = if footprint(project, designator) == Some(p.footprint.name.as_str()) { "True" } else { "False" };
             let link = format!(
                 "|AltLibLink_LibIdentifierKind=Library Full Path|AltLibLink_LibraryIdentifier={lib}|AltLibLink_SymbolReference= |AltLibLink_DesignItemID={id}|AltLibLink_UseLibraryName=True|AltLibLink_SourceLibraryName={lib}|AltLibLink_UseDBTableName=False|AltLibLink_DatabaseTableName= |AltLibLink_VaultGUID= |AltLibLink_ItemGUID= |AltLibLink_RevisionGUID= |AltLibLink_Footprint={}|AltLibLink_IsSameFootprint={same}",
@@ -106,31 +125,32 @@ pub(in crate::writeback) fn finish(project: &Project, source: Option<&Path>, par
                 used.push(p.clone());
             }
         }
+        if !gone.is_empty() {
+            with = without(&with, &gone);
+        }
         *prj = with.into_bytes();
+        places = fit.places;
     }
     unknown.reverse();
     if !unknown.is_empty() {
         report.warnings.push(format!("{name}: the alternate part of {} is written by its name only: check under Project > Variants that Altium finds it in its libraries, and choose it there if not", unknown.join(", ")));
     }
-    let old = source.and_then(beside);
-    let name = match &old {
-        Some(f) => crate::file_name(f),
-        None => Path::new(name.as_str()).with_extension("PrjPcbVariants").to_string_lossy().into_owned(),
-    };
-    let err = |e: String| Error::Read { path: name.clone(), msg: e };
-    let was = old.as_ref().map(|f| std::fs::read(f).map_err(|e| err(e.to_string()))).transpose()?;
+    missed.reverse();
+    if !missed.is_empty() {
+        report.warnings.push(format!("{name}: the alternate part of {} is left out, so the part itself is fitted there: Altium draws an alternate where the part is, and its pins would miss the wires. Give the alternate a symbol with its pins in the same places as the part's, under the same numbers, or choose one in Altium under Project > Variants", missed.join(", ")));
+    }
     let bytes = match (used.is_empty(), was) {
         (true, None) => return Ok(()),
         (true, Some(was)) => was,
-        (false, was) => symbols(was, &used, &lib, &name, report).map_err(|e| err(e.to_string()))?,
+        (false, was) => symbols(was, &used, &places, &lib, &to, report).map_err(|e| err(e.to_string()))?,
     };
-    files.push((name.clone(), bytes));
+    files.push((to.clone(), bytes));
     report.files = files.iter().map(|f| f.0.clone()).collect();
     Ok(())
 }
 
 /// The file `was` with the symbols of those of `parts` that it does not have, or a new one.
-fn symbols(was: Option<Vec<u8>>, parts: &[Part], lib: &str, file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
+fn symbols(was: Option<Vec<u8>>, parts: &[Part], places: &Places, lib: &str, file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
     let read = |c: &Compound, path: &str| RecordStream::decode(c.stream(path).unwrap_or_default());
     let mut out = was.as_deref().map(Compound::from_bytes).transpose()?;
     let mut has = BTreeSet::new();
@@ -144,7 +164,7 @@ fn symbols(was: Option<Vec<u8>>, parts: &[Part], lib: &str, file: &str, report: 
     if let Some(was) = was.filter(|_| parts.is_empty()) {
         return Ok(was);
     }
-    let mut new = Compound::from_bytes(&schlib(&parts, file, report)?)?;
+    let mut new = Compound::from_bytes(&schlib(&parts, places, file, report)?)?;
     let fonts = out.as_ref().and_then(|c| read(c, "/FileHeader").records.first().map(|r| r.count("FONTIDCOUNT"))).unwrap_or(0);
     for s in new.streams.iter_mut().filter(|s| s.path.ends_with("/Data")) {
         let mut r = RecordStream::decode(&s.data);

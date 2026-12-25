@@ -5,7 +5,7 @@
 //! component record and its children (no OwnerIndex on direct children, pins as binary records),
 //! each footprint a storage whose `Data` holds its name and its primitives with no component.
 
-use super::{BTreeMap, BTreeSet, Component, Frame, LabelRoom, PinType, Placement, R, Report, SHEET_FRAME, T, W, board_doc, quarter};
+use super::{BTreeMap, BTreeSet, Component, Frame, LabelRoom, PinType, Placement, R, Report, T, W, board_doc, quarter};
 use crate::Error;
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::record::Record as _;
@@ -83,7 +83,7 @@ pub fn render_library(parts: &[Part], models: &Models, name: &str) -> Result<sup
     check_pin_text(parts)?;
     let base = super::safe(name, "Library");
     let (sch, pcb) = (format!("{base}.SchLib"), format!("{base}.PcbLib"));
-    let s = schlib(parts, &sch, &mut report).map_err(|e| Error::Read { path: sch.clone(), msg: e.to_string() })?;
+    let s = schlib(parts, &BTreeMap::new(), &sch, &mut report).map_err(|e| Error::Read { path: sch.clone(), msg: e.to_string() })?;
     let p = pcblib(parts, models, &pcb, &mut report).map_err(|msg| Error::Read { path: pcb.clone(), msg })?;
     report.files = vec![sch.clone(), pcb.clone()];
     Ok((vec![(sch, s), (pcb, p)], report))
@@ -157,7 +157,9 @@ fn binary_pin(r: &Record) -> Option<Record> {
     Some(Record::from_payload(FLAG_BINARY, d))
 }
 
-pub(super) fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
+/// `places` is where the units of a part go in the frame of its symbol, by part and unit: a unit
+/// that is not in it stays as it is drawn.
+pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
     let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: Default::default(), pictures: vec![], named: BTreeMap::new(), ends: Default::default() };
     let room = LabelRoom::new(&Default::default());
     let mut c = Compound::default();
@@ -174,11 +176,12 @@ pub(super) fn schlib(parts: &[Part], file: &str, report: &mut Report) -> copperc
             s.pins.iter_mut().for_each(|pin| pin.hidden_net = None);
             s
         };
+        let place = |u: u32| places.get(&(p.id.clone(), u)).copied().unwrap_or_default();
         let comp = Component {
             designator: format!("{}?", if p.prefix.is_empty() { "U" } else { &p.prefix }),
             part: 1,
             part_count: units,
-            placement: Placement::default(),
+            placement: place(1),
             symbol: symbol(1),
             lib_ref: p.id.clone(),
             description: p.description.clone(),
@@ -190,7 +193,7 @@ pub(super) fn schlib(parts: &[Part], file: &str, report: &mut Report) -> copperc
         };
         w.component(Id::default(), &comp, &room, &format!("{file}/{}", p.id));
         for u in 2..=units {
-            w.unit(0, &symbol(u), u, true, &SHEET_FRAME);
+            w.unit(0, &symbol(u), u, true, &Frame(place(u)));
         }
         for pin in (1..=units).flat_map(|u| p.unit(u).pins) {
             sized += usize::from(pin.number_size > 0 || pin.name_size > 0);
@@ -198,6 +201,12 @@ pub(super) fn schlib(parts: &[Part], file: &str, report: &mut Report) -> copperc
             nets += usize::from(pin.hidden && pin.hidden_net.is_some_and(|n| n != pin.name));
         }
         let mut recs: Vec<Record> = w.recs.drain(1..).collect();
+        // The symbol itself is at the origin of the library, whatever its first unit is moved by.
+        if place(1) != Placement::default() && let Some(r) = recs.first_mut() {
+            for k in ["LOCATION.X", "LOCATION.Y", "LOCATION.X_FRAC", "LOCATION.Y_FRAC", "ORIENTATION", "ISMIRRORED"] {
+                r.remove(k);
+            }
+        }
         for r in recs.iter_mut().skip(1) {
             if r.owner_index() == Some(0) {
                 r.remove("OWNERINDEX");
