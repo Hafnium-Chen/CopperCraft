@@ -12,7 +12,7 @@ mod order;
 mod plane;
 pub use geo::added;
 pub use order::{Blocked, arrange, blocked, place, place_at, set_orders, smallest_first, touched, unblock};
-pub use plane::plane_relief;
+pub use plane::{plane_relief, resplit};
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
 use coppercraft_model::{Id, Project};

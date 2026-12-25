@@ -4,10 +4,11 @@
 
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_model::{Id, copper, pcb};
+use coppercraft_model::{Id, Project, Shared, copper, pcb};
 use coppercraft_pour::{Connect, Settings};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::cell::LazyCell;
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PCB_POUR_ADD, &PCB_POUR_REPOUR, &PCB_POUR_SET, &PCB_POUR_REMOVE]
@@ -84,7 +85,7 @@ fn apply(b: &pcb::Board, cur: &pcb::PourSettings, a: &SettingsArg) -> Result<pcb
 fn fill(b: &mut pcb::Board, id: Id) -> Result<Value> {
     let s = Settings::from_board(b);
     coppercraft_pour::repour(b, id, &s).map_err(|e| Error::Refused(e.to_string()))?;
-    Ok(summary(b, id))
+    Ok(summaries(b, &[id]).remove(0))
 }
 
 /// What a command's change did to the pours: which were repoured, and which it left out of date.
@@ -106,13 +107,17 @@ pub(super) fn touch(b: &mut pcb::Board, ids: Vec<Id>, refill: bool) -> Result<To
     Ok(Touched { repoured: said, ..Default::default() })
 }
 
-/// The pours `stale` that are on the internal plane at one of the stack's places `on`. A plane is
-/// not poured in Altium: it follows its splits at once, so a command that changes one refills it.
-fn split_planes(b: &pcb::Board, stale: &[Id], on: &[pcb::Layer]) -> Vec<Id> {
-    let layers = copper::layers(b);
-    let on: Vec<_> = on.iter().map(|l| copper::named(&layers, *l)).filter(|l| matches!(l, pcb::Layer::Plane(_))).collect();
-    let split = |id: &Id| b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if on.contains(&copper::named(&layers, p.layer))));
-    stale.iter().copied().filter(split).collect()
+/// After an edit, the internal planes whose splits it changed follow them, as in Altium, also
+/// where the fills wait for the user: those pours leave the `stale_pours` of the `result`.
+pub(super) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
+    for b in &mut after.boards {
+        let Some(old) = before.boards.iter().find(|o| o.id == b.id && !Shared::same(o, b)) else { continue };
+        // Cancelled, or a pour that cannot be filled: they stay out of date, and are named so.
+        let Ok(done) = coppercraft_pour::resplit(b, old) else { continue };
+        if let Some(stale) = result.get_mut("stale_pours").and_then(Value::as_array_mut) {
+            stale.retain(|id| !done.iter().any(|d| id.as_u64() == Some(d.0)));
+        }
+    }
 }
 
 /// The filled area of `p` in square millimetres, to three decimals.
@@ -121,12 +126,22 @@ pub(super) fn area_mm2(p: &pcb::Pour) -> f64 {
     (p.fill.iter().map(|g| g.area()).sum::<f64>() / 1e9).round() / 1000.0 + 0.0
 }
 
-fn summary(b: &pcb::Board, id: Id) -> Value {
+/// What to say of each of the pours `ids`. Which pours are blocked is a check of the whole board,
+/// made once for all of them, and only if one of them asks.
+fn summaries(b: &pcb::Board, ids: &[Id]) -> Vec<Value> {
+    let blocked = Blocked::new(Box::new(|| coppercraft_pour::blocked(b)));
+    ids.iter().map(|id| summary(b, *id, &blocked)).collect()
+}
+
+/// [`coppercraft_pour::blocked`], worked out when it is first needed.
+type Blocked<'a> = LazyCell<Vec<coppercraft_pour::Blocked>, Box<dyn FnOnce() -> Vec<coppercraft_pour::Blocked> + 'a>>;
+
+fn summary(b: &pcb::Board, id: Id, blocked: &Blocked) -> Value {
     let Some(pcb::Kind::Pour(p)) = b.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { return json!({"id": id.0}) };
     let mut v = json!({"id": id.0, "name": p.name, "area_mm2": area_mm2(p), "islands": p.fill.len()});
     if p.fill.is_empty() {
-        v["warning"] = json!(empty_reason(b, id, p));
-    } else if area_mm2(p) * 1e13 < coppercraft_model::geom::ring_area(&p.outline).abs() && let Some(why) = blocked_reason(b, id, p) {
+        v["warning"] = json!(empty_reason(b, id, p, blocked));
+    } else if area_mm2(p) * 1e13 < coppercraft_model::geom::ring_area(&p.outline).abs() && let Some(why) = blocked_reason(b, id, p, blocked) {
         // Only dots over the pads and vias of its own net.
         v["warning"] = json!(why);
     }
@@ -134,17 +149,17 @@ fn summary(b: &pcb::Board, id: Id) -> Value {
 }
 
 /// Why pour `id` can never fill where it is in the pour order, if it cannot.
-fn blocked_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> Option<String> {
-    let x = coppercraft_pour::blocked(b).into_iter().find(|x| x.id == id)?;
+fn blocked_reason(b: &pcb::Board, id: Id, p: &pcb::Pour, blocked: &Blocked) -> Option<String> {
+    let x = blocked.iter().find(|x| x.id == id)?;
     Some(format!("pour {} will never pour: {} above it in the pour order covers all of it. Move it up with pcb.pour.unblock, then repour", p.name, super::pour_manage::labels(b, &x.by)))
 }
 
 /// Why pour `id` came out empty: islands all removed for want of copper on its net, or no room at all.
-fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> String {
+fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour, blocked: &Blocked) -> String {
     if coppercraft_model::geom::on_one_line(&p.outline) {
         return format!("pour {} is empty: its outline encloses no area, so nothing can fill it. Delete it, or give it an outline with pcb.pour.set `points`", p.name);
     }
-    if let Some(why) = blocked_reason(b, id, p) {
+    if let Some(why) = blocked_reason(b, id, p, blocked) {
         return why;
     }
     let net = p.net.and_then(|n| b.nets.get(n.0 as usize)).map(|n| n.name.as_str());
@@ -215,13 +230,7 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
             None => coppercraft_pour::place(b, id),
         }
         let mut said = fill(b, id)?;
-        let mut stale = coppercraft_pour::stale(b);
-        let planes = split_planes(b, &stale, &[layer]);
-        if !planes.is_empty() {
-            touch(b, planes, true)?;
-            stale = coppercraft_pour::stale(b);
-        }
-        said["stale_pours"] = json!(stale.iter().map(|i| i.0).collect::<Vec<_>>());
+        said["stale_pours"] = json!(coppercraft_pour::stale(b).iter().map(|i| i.0).collect::<Vec<_>>());
         Ok(said)
     });
 
@@ -253,8 +262,7 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
                 coppercraft_pour::pour_ids(b)
             }
         };
-        let pours: Vec<Value> = ids.iter().map(|id| summary(b, *id)).collect();
-        Ok(json!({"pours": pours}))
+        Ok(json!({"pours": summaries(b, &ids)}))
     });
 
 cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or several with `ids` (all but `points`): its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour. A new `order` never refills anything: `stale_pours` lists the pours it put out of date, for pcb.pour.repour.", edits: true,
@@ -301,7 +309,8 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
         }
         let out_of_date = if refill { ids.iter().map(|i| Id(*i)).collect() } else { coppercraft_pour::stale(b) };
         let stale = touch(b, out_of_date, refill)?.stale;
-        let mut said = if let [id] = ids[..] { summary(b, Id(id)) } else { json!({"pours": ids.iter().map(|i| summary(b, Id(*i))).collect::<Vec<_>>()}) };
+        let mut pours = summaries(b, &ids.iter().map(|i| Id(*i)).collect::<Vec<_>>());
+        let mut said = if ids.len() == 1 { pours.remove(0) } else { json!({"pours": pours}) };
         said["stale_pours"] = json!(stale);
         Ok(said)
     });
@@ -369,6 +378,7 @@ pub(crate) fn stale_violations(s: &Session, board: usize, stale: &[u64]) -> Vec<
 
 #[cfg(test)]
 mod tests {
+    use coppercraft_model::{Id, pcb};
     use crate::Session;
     use serde_json::json;
 
@@ -675,5 +685,101 @@ mod tests {
             assert_eq!(cu.dark_at(q), on.contains(&true), "the Gerber and the fills disagree at {q:?}");
         }
         assert!(fills[1].iter().any(|g| g.contains(pt(mm(7.5), mm(2.0)))) && fills[0].iter().any(|g| g.contains(pt(mm(2.0), mm(2.0)))));
+    }
+
+    /// A board with an internal plane of GND, a VCC split in each of three corners of it, and vias.
+    fn split_plane() -> (crate::Session, Vec<u64>) {
+        use coppercraft_model::pcb::{Layer, LayerStack, StackKind, StackLayer};
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["60mm", "60mm"]})).unwrap();
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        s.project.boards[0].stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Plane(1), StackKind::Plane), sl(Layer::Copper(3), StackKind::Signal)] };
+        for (net, x, y) in [("GND", 30, 30), ("VCC", 5, 5), ("VCC", 55, 55), ("VCC", 5, 55), ("3V3", 45, 8), ("GND", 40, 8), ("GND", 20, 40)] {
+            s.run("pcb.place.via", json!({"board": 0, "net": net, "at": [format!("{x}mm"), format!("{y}mm")], "diameter": "1.4mm", "hole": "1mm"})).unwrap();
+        }
+        let mut ids = vec![add_split(&mut s, "GND", (0, 0), (60, 60))];
+        for (x, y) in [(2, 2), (50, 50), (2, 50)] {
+            ids.push(add_split(&mut s, "VCC", (x, y), (x + 8, y + 8)));
+        }
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
+        (s, ids)
+    }
+
+    fn add_split(s: &mut crate::Session, net: &str, a: (u32, u32), b: (u32, u32)) -> u64 {
+        let q = |x: u32, y: u32| [format!("{x}mm"), format!("{y}mm")];
+        s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": 1, "points": [q(a.0, a.1), q(b.0, a.1), q(b.0, b.1), q(a.0, b.1)]})).unwrap()["id"].as_u64().unwrap()
+    }
+
+    /// Each pour's fill, by id.
+    fn fills(s: &crate::Session) -> Vec<(u64, Vec<coppercraft_model::geom::Polygon>)> {
+        s.project.boards[0].items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pour(p) => Some((i.id.0, p.fill.to_vec())), _ => None }).collect()
+    }
+
+    /// Every fill is what a repour of the whole board gives.
+    fn as_repoured(s: &crate::Session, why: &str) {
+        let mut all = s.clone();
+        all.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        assert!(fills(&all) == fills(s), "{why}: a full repour changes a fill");
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty(), "{why}");
+    }
+
+    /// A plane follows a split that is added, moved, reshaped or deleted, in the app as in a
+    /// script, where the split was and where it is; the splits it does not reach are not filled
+    /// again (#839).
+    #[test]
+    fn a_plane_follows_its_splits_and_leaves_the_far_ones_alone() {
+        for refill in [true, false] {
+            let (mut s, _) = split_plane();
+            s.refill_pours = refill;
+            let before = coppercraft_pour::fills_poured();
+            let id = add_split(&mut s, "3V3", (42, 4), (50, 12));
+            // The new split, and the plane round it.
+            assert!(coppercraft_pour::fills_poured() - before <= 3, "{} fills", coppercraft_pour::fills_poured() - before);
+            as_repoured(&s, "added");
+            let items = json!([{"in": "board", "board": 0, "id": id}]);
+            for (cmd, v) in [
+                ("edit.move", json!({"items": items, "dx": "-20mm", "dy": "25mm"})),
+                ("edit.rotate", json!({"items": items, "angle": 30})),
+                ("pcb.pour.set", json!({"board": 0, "id": id, "points": [["15mm", "15mm"], ["35mm", "15mm"], ["35mm", "35mm"]]})),
+                ("pcb.polygon.vertex", json!({"board": 0, "id": id, "index": 0, "to": ["18mm", "12mm"]})),
+                ("pcb.pour.set", json!({"board": 0, "id": id, "net": "VCC"})),
+                ("edit.delete", json!({"items": items})),
+            ] {
+                let was = fills(&s);
+                let r = s.run(cmd, v).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+                assert!(r.get("stale_pours").is_none_or(|v| *v == json!([])), "{cmd}: {r}");
+                assert!(fills(&s) != was, "{cmd} changed no fill");
+                as_repoured(&s, cmd);
+            }
+            s.undo();
+            as_repoured(&s, "undo of the delete");
+            s.run("pcb.pour.remove", json!({"board": 0, "id": id})).unwrap();
+            as_repoured(&s, "removed");
+        }
+    }
+
+    /// A pour that was out of date before and that the split does not reach stays so, and is named.
+    #[test]
+    fn a_split_leaves_a_far_pour_that_was_out_of_date_as_it_was() {
+        let (mut s, ids) = split_plane();
+        let far = ids[2];
+        for i in s.project.boards[0].items.iter_mut().filter(|i| i.id.0 == far) {
+            if let pcb::Kind::Pour(p) = &mut i.kind { p.poured = 1; p.fill.clear(); }
+        }
+        let r = s.run("pcb.pour.add", json!({"board": 0, "net": "3V3", "layer": 1, "points": [["42mm", "4mm"], ["50mm", "4mm"], ["50mm", "12mm"]]})).unwrap();
+        assert_eq!(r["stale_pours"], json!([far]), "{r}");
+        assert_eq!(coppercraft_pour::stale(&s.project.boards[0]), [Id(far)]);
+        assert!(fills(&s).iter().any(|(id, f)| *id == far && f.is_empty()));
+    }
+
+    /// Copper deleted along with a split may change a far pour: that one is out of date, not hidden.
+    #[test]
+    fn a_far_pour_changed_by_the_same_edit_is_not_called_current() {
+        let (mut s, ids) = split_plane();
+        let split = add_split(&mut s, "3V3", (42, 4), (50, 12));
+        let via = s.project.boards[0].items.iter().find(|i| matches!(&i.kind, pcb::Kind::Via(v) if v.at == coppercraft_model::geom::pt(55_000_000, 55_000_000))).unwrap().id.0;
+        s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": split}, {"in": "board", "board": 0, "id": via}]})).unwrap();
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).contains(&Id(ids[2])));
     }
 }

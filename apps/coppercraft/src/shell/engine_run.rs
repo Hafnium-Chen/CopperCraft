@@ -12,7 +12,7 @@ type Outcome = Result<Value, Error>;
 /// Commands that can take more than about 0.2 s on a large board: the window never waits for these.
 const SLOW: &[&str] = &[
     "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.bom", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
-    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "project.altium_changes", "project.reload_altium", "sch.update_from_pcb",
+    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.add", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "project.altium_changes", "project.reload_altium", "sch.update_from_pcb",
 ];
 
 /// The session as it was when a job took its copy.
