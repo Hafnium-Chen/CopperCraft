@@ -272,7 +272,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
             if !b.component_classes.is_empty() && classes::unread(b, &doc) {
                 return Err(Error::ReimportClasses(b.name.clone()));
             }
-            let reference = crate::pcb::board(&mut Project::new("reference"), &doc, &b.file, &mut vec![]);
+            let reference = crate::pcb::unpoured(&mut Project::new("reference"), &doc, &b.file, &mut vec![], crate::pcb::BOARD_REV).0;
             if b.imported < VIA_REV && blind_in_bottom_part(&reference) {
                 return Err(Error::ReimportVias(b.name.clone()));
             }
@@ -1386,11 +1386,17 @@ fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -
         return vec![];
     }
     // Stamp the reference's pours, then ask which of those stamps the board's pours still match.
-    let mut stamped = reference.clone();
+    // A pour's stamp depends on its own layer only, so the slow ones, of planes, are left out.
+    let no_planes = |b: &Board| {
+        let mut b = b.clone();
+        b.items.retain(|it| !matches!(&it.kind, Kind::Pour(p) if matches!(p.layer, Layer::Plane(_))));
+        b
+    };
+    let mut stamped = no_planes(reference);
     let ids: Vec<_> = stamped.items.iter().filter(|it| of(it, file).is_some()).map(|it| it.id).collect();
     coppercraft_pour::restamp(&mut stamped, &ids);
     let stamps: BTreeMap<u32, u64> = stamped.items.iter().filter_map(|it| of(it, file)).map(|(i, p)| (i, p.poured)).collect();
-    let mut now = board.clone();
+    let mut now = no_planes(board);
     for it in &mut now.items {
         let Some(&stamp) = of(it, file).and_then(|(i, _)| stamps.get(&i)) else { continue };
         if let Kind::Pour(p) = &mut it.kind {
@@ -1426,17 +1432,27 @@ fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &
     out
 }
 
+/// `kind` without what [`write_pour`] never writes, a pour's fill and hash. An untouched pour must
+/// not get there: opening its record for writing encodes the file anew.
+fn as_written(kind: &Kind) -> std::borrow::Cow<'_, Kind> {
+    match kind {
+        Kind::Pour(p) => std::borrow::Cow::Owned(Kind::Pour(Pour { fill: Default::default(), poured: 0, ..p.clone() })),
+        _ => std::borrow::Cow::Borrowed(kind),
+    }
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`. `original` has the
 /// project's 3D models when `doc` is the file the board is from. One written from scratch gets
 /// its design rules, layer stack and 3D bodies elsewhere.
 fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], original: Option<&[coppercraft_model::Model]>, doc: &mut PcbDoc, file: &str, report: &mut Report) {
-    let mut scratch = Project::new("reference");
-    let mut reference = crate::pcb::board_as(&mut scratch, doc, file, &mut vec![], board.imported, board.layer_pairs.clone());
+    // Nothing here looks at the fill of a plane, or at a pour's hash: see [`as_written`] and
+    // [`pours_to_repour`].
+    let read = |doc: &PcbDoc| crate::pcb::unpoured(&mut Project::new("reference"), doc, file, &mut vec![], board.imported, board.layer_pairs.clone()).0;
+    let mut reference = read(doc);
     // Renumber first, so what follows compares like with like.
     let plan = nets::plan(board, &reference, file);
     nets::apply(&plan, board, doc, file, report);
-    scratch = Project::new("reference");
-    reference = crate::pcb::board_as(&mut scratch, doc, file, &mut vec![], board.imported, board.layer_pairs.clone());
+    reference = read(doc);
     crate::params_from_schematic(sheets, &mut reference);
     if board.imported < crate::pcb::LAYERS_REV {
         forget_mids(&mut reference, doc, board.imported);
@@ -1494,7 +1510,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let mut written_pours = BTreeSet::new();
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
-        if it.kind == was.kind && it.net == was.net && pl == wpl {
+        if as_written(&it.kind) == as_written(&was.kind) && it.net == was.net && pl == wpl {
             continue;
         }
         let stream = key.0.as_str();
