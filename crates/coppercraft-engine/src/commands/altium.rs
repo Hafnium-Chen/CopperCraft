@@ -508,7 +508,9 @@ mod tests {
         let out = std::env::temp_dir().join(format!("coppercraft-rename-{}", std::process::id()));
         std::fs::remove_dir_all(&out).ok();
         let r = s.run("export.altium", json!({"dir": out})).unwrap();
-        assert!(r["warnings"].as_array().unwrap().is_empty(), "{} warnings", r["warnings"].as_array().unwrap().len());
+        let warnings = r["warnings"].as_array().unwrap();
+        // The part may move over a pour, whose copper in the file is then the one before the move.
+        assert!(matches!(&warnings[..], []) || matches!(&warnings[..], [w] if w.as_str().unwrap().contains("still what Altium poured") && w.as_str().unwrap().contains("repour in Altium")), "{} warnings", warnings.len());
         assert_eq!(r["changed"]["Components6"], json!(1));
         assert_eq!((r["added"].clone(), r["deleted"].clone()), (json!({}), json!({})));
         let file = s.project.boards[board].file.clone();
