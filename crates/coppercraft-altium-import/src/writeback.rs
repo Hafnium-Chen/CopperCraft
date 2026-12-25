@@ -1302,10 +1302,12 @@ fn inner_unread(a: &ap::Pad, then: &Pad) -> bool {
     }
 }
 
-/// Write the inner layers and corner radius of pad `t`, whose edit from `b` to `a` its middle fields
+/// Write the inner layers and corner radius of pad `i`, whose edit from `b` to `a` its middle fields
 /// cannot take: it has a size for each layer, or inner copper the project never read. False, with
 /// nothing done, for any other pad.
-fn write_inner(t: &mut ap::Pad, a: &Pad, b: &Pad, pl: Option<Placement>, any: &mut bool, report: &mut Report, file: &str) -> bool {
+fn write_inner((doc, i): (&mut PcbDoc, usize), a: &Pad, b: &Pad, pl: Option<Placement>, any: &mut bool, report: &mut Report, file: &str) -> bool {
+    let first = crate::pcb::first_apart(doc, &doc.pads()[i]);
+    let t = &mut doc.pads_mut()[i];
     let unread = inner_unread(t, b);
     let layers = t.stack_mode() == 2;
     // A pad whose unread inner size was set since is written like any other.
@@ -1319,7 +1321,7 @@ fn write_inner(t: &mut ap::Pad, a: &Pad, b: &Pad, pl: Option<Placement>, any: &m
         t.patch_size_shape(595, &[top(a) as u8]);
         *any = true;
     }
-    let uneven = layers && crate::pcb::inner(t).is_err();
+    let uneven = first || layers && crate::pcb::inner(t).is_err();
     if uneven && a.mid != b.mid {
         report.warnings.push(format!("{file}: the new inner size of pad {} was not written back: its inner layers have a size each in Altium, which are not read, so change them there", a.name));
     } else if !uneven && mid(a) != mid(b) && (!unread || a.mid != b.mid) {
@@ -1480,6 +1482,10 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let board = remade.as_ref().unwrap_or(board);
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
+    // While the records are as the import found them.
+    if let Some(w) = shapes::old_polygons(doc, board, &reference, file) {
+        warn(report, w);
+    }
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
 
     // Components first: their records, then their primitives follow through the comparison below
@@ -1610,7 +1616,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             }
         }
         // Most pads' inner layers are the record's middle fields (16 to 18); the others are written here.
-        let inner = if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind) { write_inner(&mut doc.pads_mut()[i], a, b, pl, &mut any, report, file) } else { false };
+        let inner = if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind) { write_inner((doc, i), a, b, pl, &mut any, report, file) } else { false };
         // A via its rule covers has no flag for it: one opened here needs a mask of its own. A
         // board from before the rules were read was compared with the flags alone.
         if stream == "Vias6" && board.imported >= crate::pcb::TENT_REV && now[7..9] != then[7..9] {
@@ -1620,15 +1626,17 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
                 v.own_mask();
             }
         }
-        // A pad with copper off its own place is where that copper is here.
-        let off = stream == "Pads6" && board.imported >= crate::pcb::PADS_REV && doc.pads()[i].copper_offset().is_some_and(|o| o != (0, 0));
+        // A pad is here where its copper is. Its offset may count only after the edit: one with a hole
+        // is drawn on the hole, and a part turned over has its pads on another layer.
+        let offset = stream == "Pads6" && board.imported >= crate::pcb::PADS_REV && doc.pads()[i].furthest_offset() > 0.0;
+        let placed = offset && (doc.pads()[i].copper_offset().is_some() || then[12] != 0.0 && now[12] == 0.0);
         for (k, (a, b)) in now.iter().zip(&then).enumerate().filter(|(k, _)| !(inner && matches!(k, 8 | 16..=18))) {
             if a != b {
                 put(doc, stream, i, k, *a);
                 any = true;
             }
         }
-        if off && [0, 1, 2, 4, 12].iter().any(|k| now[*k] != then[*k]) {
+        if offset && (placed || doc.pads()[i].copper_offset().is_some()) && [0, 1, 2, 4, 12].iter().any(|k| now[*k] != then[*k]) {
             doc.pads_mut()[i].set_copper_at(now[0] as i32, now[1] as i32);
         }
         // Altium reads the middle and bottom sizes only in a top, middle, bottom stack.
