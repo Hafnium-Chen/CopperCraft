@@ -79,7 +79,7 @@ fn pads_and_vias_have_the_values_of_the_rules_that_apply_to_them() {
     // The mask rule takes no more than the via's 16 mil off it.
     assert_eq!(via_values(vias[0]), [9, 4, 8, 7, 13, -16]);
     assert_eq!(via_values(vias[1]), [9, 4, 8, 7, 30, -16]);
-    assert_eq!((vias[0][31], &vias[0][59..67]), (2, &[0, 1, 1, 1, 1, 1, 0, 1][..]));
+    assert_eq!((vias[0][31], &vias[0][59..67]), (2, &[0, 1, 1, 1, 1, 1, 0, 2][..]), "a covered via takes the rule's mask as its own");
     // A mask of the via's own stays.
     assert_eq!((via_values(vias[2]), vias[2][66]), ([9, 4, 8, 7, 13, 2], 2));
 }
