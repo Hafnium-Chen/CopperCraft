@@ -116,6 +116,9 @@ pub trait Primitive: Sized {
     const KIND: u8;
     /// Index of the subrecord holding the header and geometry.
     const MAIN: usize = 0;
+    /// Where the main subrecord has the layer's V7 id, which is the one Altium goes by. Regions and
+    /// bodies have `V7_LAYER` in their properties instead.
+    const V7_ID: Option<usize> = None;
     fn prim(&self) -> &Prim;
     fn prim_mut(&mut self) -> &mut Prim;
 
@@ -131,23 +134,31 @@ pub trait Primitive: Sized {
         self.main().first().copied().unwrap_or(0)
     }
 
+    /// The layer. Mechanical 17 to 32 have the byte of 16, and only their V7 id tells them apart.
     fn layer(&self) -> Layer {
-        Layer::from_id(self.layer_id())
+        let l = Layer::from_id(self.layer_id());
+        let full = || Self::V7_ID.filter(|at| at + 4 <= self.main().len()).map(|at| Layer::from_v7_id(rd_u32(self.main(), at)));
+        if l == Layer::Mechanical(16) && let Some(high @ Layer::Mechanical(17..)) = full() { high } else { l }
     }
 
+    /// Set the layer by its one byte id, and the V7 id with it.
     fn set_layer_id(&mut self, id: u8) {
         self.patch(0, &[id]);
+        if let (Some(at), Some(v7)) = (Self::V7_ID, Layer::from_id(id).v7_id()) {
+            self.patch(at, &v7.to_le_bytes());
+        }
     }
 
-    /// Set the layer; returns false (and changes nothing) if it has no one byte id.
+    /// Set the layer; returns false (and changes nothing) if this record cannot name it.
     fn set_layer(&mut self, layer: Layer) -> bool {
-        match layer.id() {
-            Some(id) => {
-                self.set_layer_id(id);
-                true
-            }
-            None => false,
+        if let Some(id) = layer.id() {
+            self.set_layer_id(id);
+            return true;
         }
+        let (Some(at), Some(v7)) = (Self::V7_ID.filter(|at| at + 4 <= self.main().len()), layer.v7_id()) else { return false };
+        self.patch(0, &[layer.byte()]);
+        self.patch(at, &v7.to_le_bytes());
+        true
     }
 
     fn flags(&self) -> u16 {
@@ -199,7 +210,7 @@ pub trait Primitive: Sized {
 
 /// Define a typed wrapper around [`Prim`] with `Record` and `Primitive` impls.
 macro_rules! prim_type {
-    ($(#[$m:meta])* $name:ident, $kind:expr, $main:expr) => {
+    ($(#[$m:meta])* $name:ident, $kind:expr, $main:expr, $v7_id:expr) => {
         $(#[$m])*
         #[derive(Debug, Clone, PartialEq)]
         pub struct $name(pub(crate) $crate::pcb::prim::Prim);
@@ -222,6 +233,7 @@ macro_rules! prim_type {
         impl $crate::pcb::prim::Primitive for $name {
             const KIND: u8 = $kind;
             const MAIN: usize = $main;
+            const V7_ID: Option<usize> = $v7_id;
             fn prim(&self) -> &$crate::pcb::prim::Prim {
                 &self.0
             }

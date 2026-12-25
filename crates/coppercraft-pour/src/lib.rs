@@ -23,7 +23,7 @@ use book::Book;
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 /// How a same-net pad or via joins the pour.
@@ -532,9 +532,43 @@ impl Near {
     }
 }
 
+/// The part of a pour's `fill` outside the box of its `outline`: copper from before the outline
+/// was changed elsewhere, such as a polygon reshaped in Altium and not repoured.
+struct Stray {
+    fill: geo::Pieces,
+    bounds: geo::Bounds,
+}
+
+impl Stray {
+    /// None for a fill inside the box, as every fill poured here is.
+    fn of(outline: &[Point], fill: &[Polygon]) -> Option<Stray> {
+        let around = |pts: &mut dyn Iterator<Item = &Point>| geo::bounds(&pts.map(|p| geo::ip(*p)).collect::<Vec<_>>());
+        let own = around(&mut outline.iter());
+        let bounds = around(&mut fill.iter().flat_map(|f| &f.outline));
+        if fill.is_empty() || own.has(bounds.lo) && own.has(bounds.hi) {
+            return None;
+        }
+        let rings = |f: &Polygon| geo::polygon(&std::iter::once(f.outline.clone()).chain(f.holes.iter().cloned()).collect::<Vec<_>>());
+        Some(Stray { fill: geo::Pieces::new(fill.iter().flat_map(rings).collect()), bounds })
+    }
+
+    /// Whether `c`, which must keep `gap` from the fill, comes nearer. Copper at the gap itself
+    /// does not, give or take the tolerance, so a pour that suits its board stays current.
+    fn meets(&self, c: &Cu, gap: Coord, tol: Coord) -> bool {
+        let (lo, hi) = c.geo.bounds();
+        if !self.bounds.grow(gap).meets(&geo::bounds(&[geo::ip(lo), geo::ip(hi)])) {
+            return false;
+        }
+        let mut grown = vec![];
+        c.geo.grown((gap - 2 * tol - 1000).max(0) as f64, tol as f64, &mut grown);
+        geo::union(&grown).iter().any(|sh| self.fill.overlap(sh))
+    }
+}
+
 /// The hash of everything the fill of the pour at item index `idx` is poured from, and of its
 /// `fill`: the pour itself, its settings over `s`, the board edge and cutouts, and the
-/// copper on its layer (earlier pours' fills included) that reaches near its outline, and on a
+/// copper on its layer (earlier pours' fills included) that reaches near its outline, or runs into
+/// a fill left outside that ([`Stray`]), and on a
 /// plane its rules and the outlines and nets of the pours that split it. `cu` is
 /// the flattened board. None for a pour not on a copper layer. Never 0.
 fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
@@ -596,15 +630,16 @@ fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings,
         }
     }
     let near = Near::new(&p.outline, &s, gaps.reach(), &book.connect);
+    let stray = Stray::of(&p.outline, fill).filter(|_| !plane);
     let key = (p.order, idx);
     let later = |i: usize| matches!(&board.items[i].kind, Kind::Pour(q) if (q.order, i) >= key);
     for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))) {
         // A plane's antipads and reliefs come from its own rules, so all its layer's copper counts.
-        if !plane && !near.holds(&c.geo) {
+        let same = c.net.is_some() && c.net == p.net.or(item.net);
+        if !plane && !near.holds(&c.geo) && (same || !stray.as_ref().is_some_and(|x| x.meets(c, gaps.to(c), tol))) {
             continue;
         }
         c.hash_into(&mut h);
-        let same = c.net.is_some() && c.net == p.net.or(item.net);
         let mut apart = !same;
         if same && matches!(c.role, Role::Pad | Role::Via) {
             let connection = connection_for(book, c, &s, &p.settings);
