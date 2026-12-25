@@ -51,14 +51,18 @@ fn connector(w: &mut W, c: &HarnessConnector, seed: &str, out: &mut Vec<Record>)
     let side = |s: Side| SIDES.iter().position(|&x| x == s).unwrap_or(0) as i64;
     let me = out.len() as i64;
     let half = if matches!(c.side, Side::Left | Side::Right) { c.size.y / 2 } else { c.size.x / 2 };
-    let r = R::new(T::HarnessConnector).s("OWNERPARTID", -1).at(c.at).c("XSIZE", c.size.x).c("YSIZE", c.size.y).s("LINEWIDTH", 1).s("COLOR", EDGE).s("AREACOLOR", FILL);
-    let r = r.c("PRIMARYCONNECTIONPOSITION", c.exit.unwrap_or(half)).int("HARNESSCONNECTORSIDE", side(c.side));
+    // The connection of the harness itself, then those of its signals.
+    let of = coppercraft_connect::harness::entry_side(c);
+    let places: Vec<(Side, i64)> = std::iter::once((c.side, c.exit.unwrap_or(half))).chain(c.entries.iter().map(|e| (of, e.offset))).collect();
+    let (size, down) = w.ends.edges(c.at, c.size, &places);
+    let r = R::new(T::HarnessConnector).s("OWNERPARTID", -1).at(c.at).steps("XSIZE", size.0).steps("YSIZE", size.1).s("LINEWIDTH", 1).s("COLOR", EDGE).s("AREACOLOR", FILL);
+    let r = r.steps("PRIMARYCONNECTIONPOSITION", down[0]).int("HARNESSCONNECTORSIDE", side(c.side));
     out.push(r.s("UNIQUEID", w.unique("", seed)).done());
     // Altium leaves out an owner or an index of 0.
     let below = |t: T, index: i64| R::new(t).s("OWNERINDEXADDITIONALLIST", "T").int("OWNERINDEX", me).int("INDEXINSHEET", index).s("OWNERPARTID", -1);
-    for (k, e) in c.entries.iter().enumerate() {
-        let r = below(T::HarnessEntry, k as i64).int("SIDE", side(coppercraft_connect::harness::entry_side(c)));
-        let r = super::from_top(r, e.offset).s("COLOR", ENTRY).s("AREACOLOR", ENTRY_FILL).s("TEXTCOLOR", ENTRY).s("TEXTFONTID", 1).s("TEXTSTYLE", "Full").text("NAME", &e.name);
+    for (k, (e, &down)) in c.entries.iter().zip(&down[1..]).enumerate() {
+        let r = below(T::HarnessEntry, k as i64).int("SIDE", side(of));
+        let r = super::from_top(r, down).s("COLOR", ENTRY).s("AREACOLOR", ENTRY_FILL).s("TEXTCOLOR", ENTRY).s("TEXTFONTID", 1).s("TEXTSTYLE", "Full").text("NAME", &e.name);
         out.push(r.s("UNIQUEID", w.unique("", &format!("{seed}/{k}"))).done());
     }
     out.push(below(T::HarnessType, -1).at(c.at).s("COLOR", TYPE).s("FONTID", 1).text("TEXT", &c.type_name).done());

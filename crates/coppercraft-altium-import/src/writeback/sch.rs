@@ -10,21 +10,16 @@
 //! kind already on the sheet (a new part copies a part with the same symbol) with fresh unique
 //! ids, or written as on a new sheet when there is none; deleted objects go with everything they own, and OWNERINDEX is renumbered.
 
+use super::ends::{Ends, e5, from_top, way};
 use super::new::added::{Added, fits};
 use super::{Report, fmt_float, fonts, letters, older};
-use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
+use coppercraft_altium::sch::{Record, RecordType as T, SchDoc, mil_e5_to_nm};
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Component, Item, Kind, PortIo, PowerStyle, SheetSymbol, Side, Sheet};
 use coppercraft_model::{Origin, Param, Project};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Nanometres to Altium's 1/100000 mil, rounded.
-pub(crate) fn e5(nm: i64) -> i64 {
-    let n = nm as i128 * 2000;
-    ((n + if n >= 0 { 254 } else { -254 }) / 508) as i64
-}
-
-/// Write coordinate `name` (with `name_FRAC`) as `v` in 1/100000 mil, leaving out zero parts
+/// Write coordinate `name` (with `name_FRAC`) as `v` in 1/100000 mil, whole steps as from [`e5`], leaving out zero parts
 /// that were not there, as Altium does.
 pub(super) fn set_coord(r: &mut Record, name: &str, v: i64) {
     let (units, frac) = (v.div_euclid(1_000_000), v.rem_euclid(1_000_000) / 10);
@@ -39,16 +34,30 @@ pub(super) fn set_coord(r: &mut Record, name: &str, v: i64) {
     }
 }
 
+/// Write `name` as `v`, when that is not what it has.
+fn put_coord(r: &mut Record, name: &str, v: i64) {
+    if r.coord(name).unwrap_or(0) != v {
+        set_coord(r, name, v);
+    }
+}
+
+/// A stored point in nanometres, as the import reads it.
+fn point(r: &Record, x: &str, y: &str) -> Point {
+    let c = |k: &str| r.coord(k).map_or(0, mil_e5_to_nm);
+    Point { x: c(x), y: c(y) }
+}
+
+/// Move `name` by `by` nanometres, to the step anything else at that place is written on.
 fn shift(r: &mut Record, name: &str, by: i64) {
     if by != 0 {
-        let v = r.coord(name).unwrap_or(0);
-        set_coord(r, name, v + by);
+        let v = r.coord(name).map_or(0, mil_e5_to_nm);
+        set_coord(r, name, e5(v + by));
     }
 }
 
 fn move_pair(r: &mut Record, x: &str, y: &str, d: Point) {
-    shift(r, x, e5(d.x));
-    shift(r, y, e5(d.y));
+    shift(r, x, d.x);
+    shift(r, y, d.y);
 }
 
 fn move_at(r: &mut Record, d: Point) {
@@ -202,37 +211,37 @@ fn descendants(kids: &[Vec<usize>], i: usize) -> Vec<usize> {
     out
 }
 
-/// A part's placement in 1/100000 mil: mirror left to right, then quarter turns, then move.
+/// A part's placement: mirror left to right, then quarter turns, then move.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Frame5 {
-    at: (i64, i64),
+struct Frame {
+    at: Point,
     q: i64,
     mirror: bool,
 }
 
-fn turn((x, y): (i64, i64), q: i64) -> (i64, i64) {
-    match q.rem_euclid(4) {
-        0 => (x, y),
-        1 => (-y, x),
-        2 => (-x, -y),
-        _ => (y, -x),
-    }
+fn turn(p: Point, q: i64) -> Point {
+    let (x, y) = match q.rem_euclid(4) {
+        0 => (p.x, p.y),
+        1 => (-p.y, p.x),
+        2 => (-p.x, -p.y),
+        _ => (p.y, -p.x),
+    };
+    Point { x, y }
 }
 
-impl Frame5 {
-    fn of(r: &Record, rotation: f64, mirror: bool) -> Result<Frame5, &'static str> {
-        Ok(Frame5 { at: (r.coord("LOCATION.X").unwrap_or(0), r.coord("LOCATION.Y").unwrap_or(0)), q: quarter(rotation)?, mirror })
+impl Frame {
+    fn of(r: &Record, rotation: f64, mirror: bool) -> Result<Frame, &'static str> {
+        Ok(Frame { at: point(r, "LOCATION.X", "LOCATION.Y"), q: quarter(rotation)?, mirror })
     }
-    fn moved(&self, d: Point, rotation: f64, mirror: bool) -> Result<Frame5, &'static str> {
-        Ok(Frame5 { at: (self.at.0 + e5(d.x), self.at.1 + e5(d.y)), q: quarter(rotation)?, mirror })
+    fn moved(&self, d: Point, rotation: f64, mirror: bool) -> Result<Frame, &'static str> {
+        Ok(Frame { at: self.at + d, q: quarter(rotation)?, mirror })
     }
-    fn unapply(&self, p: (i64, i64)) -> (i64, i64) {
-        let (x, y) = turn((p.0 - self.at.0, p.1 - self.at.1), -self.q);
-        if self.mirror { (-x, y) } else { (x, y) }
+    fn unapply(&self, p: Point) -> Point {
+        let p = turn(p - self.at, -self.q);
+        if self.mirror { Point { x: -p.x, ..p } } else { p }
     }
-    fn apply(&self, p: (i64, i64)) -> (i64, i64) {
-        let (x, y) = turn(if self.mirror { (-p.0, p.1) } else { p }, self.q);
-        (x + self.at.0, y + self.at.1)
+    fn apply(&self, p: Point) -> Point {
+        turn(if self.mirror { Point { x: -p.x, ..p } } else { p }, self.q) + self.at
     }
     /// A sheet angle in the part's own frame, as the import reads it.
     fn to_frame(&self, a: f64) -> f64 {
@@ -256,18 +265,29 @@ fn swap_coords(r: &mut Record, a: &str, b: &str, b_defaults_to_a: bool) {
     }
 }
 
+/// Re-place a pin, by its end: that is what a wire meets. Its length stays.
+fn place_pin(r: &mut Record, to: impl Fn(Point) -> Point, turned: impl Fn(i64) -> i64, ends: &Ends) {
+    let c = r.get_i64("PINCONGLOMERATE").unwrap_or(0);
+    let (length, was, now) = (r.coord("PINLENGTH").unwrap_or(0), way(c), way(turned(c & 3)));
+    let far = mil_e5_to_nm(length);
+    let end = ends.e5(to(point(r, "LOCATION.X", "LOCATION.Y") + Point { x: was.0 * far, y: was.1 * far }));
+    put_coord(r, "LOCATION.X", end.0 - now.0 * length);
+    put_coord(r, "LOCATION.Y", end.1 - now.1 * length);
+    set_int(r, "PINCONGLOMERATE", (c & !3) | turned(c & 3));
+}
+
 /// Re-place one record of a part (stored in sheet space) from part frame `o` to `n`.
-fn place(r: &mut Record, o: &Frame5, n: &Frame5) {
+fn place(r: &mut Record, o: &Frame, n: &Frame, ends: &Ends) {
     let k = r.kind();
+    let t = |a: f64| n.to_sheet(o.to_frame(a));
+    let tq = |q: i64| (t(q as f64 * 90.0) / 90.0).round().rem_euclid(4.0) as i64;
+    if k == Some(T::Pin) {
+        return place_pin(r, |p| n.apply(o.unapply(p)), tq, ends);
+    }
     let map = |r: &mut Record, x: &str, y: &str| {
-        let p = (r.coord(x).unwrap_or(0), r.coord(y).unwrap_or(0));
-        let q = n.apply(o.unapply(p));
-        if q.0 != p.0 {
-            set_coord(r, x, q.0);
-        }
-        if q.1 != p.1 {
-            set_coord(r, y, q.1);
-        }
+        let q = n.apply(o.unapply(point(r, x, y)));
+        put_coord(r, x, e5(q.x));
+        put_coord(r, y, e5(q.y));
     };
     for (x, y, always) in [("LOCATION.X", "LOCATION.Y", has_at(k)), ("CORNER.X", "CORNER.Y", has_corner(k))] {
         if always || r.coord(x).is_some() || r.coord(y).is_some() {
@@ -280,13 +300,7 @@ fn place(r: &mut Record, o: &Frame5, n: &Frame5) {
     if (o.q, o.mirror) == (n.q, n.mirror) {
         return;
     }
-    let t = |a: f64| n.to_sheet(o.to_frame(a));
-    let tq = |q: i64| (t(q as f64 * 90.0) / 90.0).round().rem_euclid(4.0) as i64;
     match k {
-        Some(T::Pin) => {
-            let c = r.get_i64("PINCONGLOMERATE").unwrap_or(0);
-            set_int(r, "PINCONGLOMERATE", (c & !3) | tq(c & 3));
-        }
         Some(T::Designator | T::Parameter) => {
             let q = r.get_i64("ORIENTATION").unwrap_or(0);
             set_int(r, "ORIENTATION", tq(q));
@@ -315,7 +329,7 @@ fn place(r: &mut Record, o: &Frame5, n: &Frame5) {
 }
 
 /// Re-place part `i` and every record it owns; false when it has binary records.
-fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame5, n: &Frame5) -> Result<(), &'static str> {
+fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame, n: &Frame, ends: &Ends) -> Result<(), &'static str> {
     if o == n {
         return Ok(());
     }
@@ -325,7 +339,7 @@ fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame5, n: &F
     }
     owned.push(i);
     for k in owned {
-        place(&mut doc.objects_mut()[k], o, n);
+        place(&mut doc.objects_mut()[k], o, n, ends);
     }
     let r = &mut doc.objects_mut()[i];
     set_int(r, "ORIENTATION", n.q);
@@ -428,7 +442,7 @@ fn put_part_type(r: &mut Record, kind: coppercraft_model::sch::PartType) -> Resu
 
 /// Write what changed of part `i` from `a` to `b`: all that can be, as its wires are written where
 /// they now are. Returns what could not be written, and whether the part is where `b` has it.
-pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> (Vec<&'static str>, bool) {
+pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component, ends: &Ends) -> (Vec<&'static str>, bool) {
     let mut left = vec![];
     // A Design Item ID set on the part is written. An empty one leaves the record's own alone:
     // a sheet imported before the ID was read has none, and must not wipe Altium's.
@@ -445,8 +459,8 @@ pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Com
     if !same_part(a, b) {
         left.push("part symbols, footprints and descriptions");
     }
-    let o = Frame5::of(&doc.objects()[i], a.placement.rotation, a.placement.mirror);
-    let placed = o.and_then(|o| place_part(doc, kids, i, &o, &o.moved(b.placement.at - a.placement.at, b.placement.rotation, b.placement.mirror)?));
+    let o = Frame::of(&doc.objects()[i], a.placement.rotation, a.placement.mirror);
+    let placed = o.and_then(|o| place_part(doc, kids, i, &o, &o.moved(b.placement.at - a.placement.at, b.placement.rotation, b.placement.mirror)?, ends));
     let there = placed.is_ok() || a.placement == b.placement;
     if a.placement != b.placement {
         left.extend(placed.err());
@@ -464,7 +478,7 @@ fn index_of<X: PartialEq>(all: &[X], x: &X) -> i64 {
     all.iter().position(|y| y == x).unwrap_or(0) as i64
 }
 
-fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol, b: &SheetSymbol) -> Result<(), &'static str> {
+fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol, b: &SheetSymbol, ends: &Ends) -> Result<(), &'static str> {
     if a.entries.len() != b.entries.len() {
         return Err("added or removed sheet entries");
     }
@@ -479,10 +493,6 @@ fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol
             move_all(&mut doc.objects_mut()[k], d);
         }
     }
-    let r = &mut doc.objects_mut()[i];
-    for (key, was, now) in [("XSIZE", a.size.x, b.size.x), ("YSIZE", a.size.y, b.size.y)] {
-        shift(r, key, e5(now) - e5(was));
-    }
     let child = |doc: &SchDoc, t: T| kids[i].iter().copied().find(|&k| doc.objects()[k].kind() == Some(t));
     for (t, was, now) in [(T::SheetName, &a.name, &b.name), (T::FileName, &a.file, &b.file)] {
         if was != now {
@@ -491,7 +501,14 @@ fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol
         }
     }
     let entries: Vec<usize> = kids[i].iter().copied().filter(|&k| doc.objects()[k].kind() == Some(T::SheetEntry)).collect();
-    for ((&k, p), q) in entries.iter().zip(&a.entries).zip(&b.entries) {
+    // An entry left where it was on its side has the exact distance in the file, the model not.
+    let was = |k: usize| mil_e5_to_nm(doc.objects()[k].get_i64("DISTANCEFROMTOP").unwrap_or(0) * 10_000_000 + doc.objects()[k].get_i64("DISTANCEFROMTOP_FRAC1").unwrap_or(0) * 10);
+    let places: Vec<(Side, i64)> = entries.iter().zip(&a.entries).zip(&b.entries).map(|((&k, p), q)| (q.side, if p.offset == q.offset { was(k) } else { q.offset })).collect();
+    let (size, down) = ends.edges(b.at, b.size, &places);
+    let r = &mut doc.objects_mut()[i];
+    put_coord(r, "XSIZE", size.0);
+    put_coord(r, "YSIZE", size.1);
+    for (((&k, p), q), down) in entries.iter().zip(&a.entries).zip(&b.entries).zip(down) {
         let r = &mut doc.objects_mut()[k];
         set_text(r, "NAME", &p.name, &q.name)?;
         if p.io != q.io {
@@ -500,12 +517,9 @@ fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol
         if p.side != q.side {
             set_int(r, "SIDE", index_of(&SIDES, &q.side));
         }
-        if p.offset != q.offset {
-            // 100 mil steps and millionths of a step.
-            const STEP: i64 = 2_540_000;
-            set_int(r, "DISTANCEFROMTOP", q.offset.div_euclid(STEP));
-            set_int(r, "DISTANCEFROMTOP_FRAC1", (q.offset.rem_euclid(STEP) * 100 + 127) / 254);
-        }
+        let (steps, rest) = from_top(down);
+        set_int(r, "DISTANCEFROMTOP", steps);
+        set_int(r, "DISTANCEFROMTOP_FRAC1", rest);
     }
     Ok(())
 }
@@ -595,9 +609,9 @@ fn text_frame(r: &mut Record, a: &coppercraft_model::sch::TextFrame, b: &copperc
 }
 
 /// Write one item's changes into record `i`; the error names what could not be written.
-pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
+pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind, ends: &Ends) -> Result<(), &'static str> {
     if let (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) = (was, now) {
-        return sheet_symbol(doc, kids, i, a, b);
+        return sheet_symbol(doc, kids, i, a, b, ends);
     }
     let r = &mut doc.objects_mut()[i];
     if !r.is_text() {
@@ -648,6 +662,9 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
                 return Err("port sizes and styles");
             }
             move_at(r, b.at - a.at);
+            if a.at != b.at {
+                put_coord(r, "WIDTH", ends.width(b));
+            }
             set_text(r, "NAME", &a.name, &b.name)?;
             if a.io != b.io {
                 set_int(r, "IOTYPE", index_of(&IO, &b.io));
@@ -755,7 +772,6 @@ fn pattern(t: &Kind, k: &Kind) -> bool {
 /// Why [`add`] can find nothing on the sheet to copy: such an object is written as on a new sheet.
 const UNLIKE: [&str; 4] = ["new parts unlike every part already on the sheet", "parts with binary records", "new objects of a kind or look the sheet has none of to copy", "new objects of this kind"];
 
-/// Append new item `it` as a copy of a like object already on the sheet.
 /// Pictures added to a sheet: their `Storage` blocks, and the file name each hash went under.
 #[derive(Default)]
 struct Pictures {
@@ -763,8 +779,10 @@ struct Pictures {
     named: BTreeMap<String, String>,
 }
 
+/// Append new item `it` as a copy of a like object that is on the sheet, from its record in `old`:
+/// the file's objects before this export changed any.
 #[allow(clippy::too_many_arguments)]
-fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str, images: &BTreeMap<String, Vec<u8>>, pics: &mut Pictures) -> Result<(), &'static str> {
+fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str, images: &BTreeMap<String, Vec<u8>>, pics: &mut Pictures, ends: &Ends) -> Result<(), &'static str> {
     if let Kind::Image(m) = it {
         let png = images.get(&m.hash).ok_or("pictures missing from the project")?;
         let name = super::new::picture_name(&m.hash);
@@ -783,7 +801,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
         return Ok(());
     }
     let like = |want: Option<T>| {
-        refs.iter().find(|(i, t)| pattern(&t.kind, it) && doc.objects()[*i].is_text() && want.is_none_or(|w| doc.objects()[*i].kind() == Some(w))).map(|(i, _)| *i)
+        refs.iter().find(|(i, t)| pattern(&t.kind, it) && old[*i].is_text() && want.is_none_or(|w| old[*i].kind() == Some(w))).map(|(i, _)| *i)
     };
     if let Kind::Component(c) = it {
         let (ti, tc) = refs
@@ -795,19 +813,19 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             .ok_or(UNLIKE[0])?;
         let mut tree = vec![ti];
         tree.extend(descendants(kids, ti));
-        if tree.iter().any(|&k| !doc.objects()[k].is_text()) {
+        if tree.iter().any(|&k| !old[k].is_text()) {
             return Err(UNLIKE[1]);
         }
         let base = doc.objects().len();
         let at: BTreeMap<usize, usize> = tree.iter().enumerate().map(|(k, &o)| (o, base + k)).collect();
-        let o = Frame5::of(&doc.objects()[ti], tc.placement.rotation, tc.placement.mirror)?;
+        let o = Frame::of(&old[ti], tc.placement.rotation, tc.placement.mirror)?;
         let n = o.moved(c.placement.at - tc.placement.at, c.placement.rotation, c.placement.mirror)?;
         for (k, &src) in tree.iter().enumerate() {
-            let mut r = doc.objects()[src].clone();
+            let mut r = old[src].clone();
             if let Some(&m) = r.owner_index().and_then(|w| at.get(&w)) {
                 r.set("OWNERINDEX", m.to_string());
             }
-            place(&mut r, &o, &n);
+            place(&mut r, &o, &n, ends);
             if k == 0 {
                 set_int(&mut r, "ORIENTATION", n.q);
                 set_flag(&mut r, "ISMIRRORED", n.mirror);
@@ -832,7 +850,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
     }
     let want = matches!(it, Kind::Text(_)).then_some(T::Label);
     let ti = like(want).ok_or(UNLIKE[2])?;
-    let mut r = doc.objects()[ti].clone();
+    let mut r = old[ti].clone();
     clear_points(&mut r);
     match it {
         Kind::Wire { points, style } | Kind::Bus { points, style } => {
@@ -871,7 +889,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             set_int(&mut r, "STYLE", p.style_code());
             set_int(&mut r, "ALIGNMENT", p.align.code());
             set_int(&mut r, "TEXTCOLOR", port_text(p));
-            set_coord(&mut r, "WIDTH", e5(p.width));
+            set_coord(&mut r, "WIDTH", ends.width(p));
             set_coord(&mut r, "HEIGHT", e5(p.height));
         }
         Kind::Text(t) => {
@@ -979,13 +997,14 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     report.warnings.extend(settings.warnings);
     let mut added = settings.added;
     let mut pics = Pictures::default();
+    let ends = Ends::new(sheet);
     // New items that nothing on the sheet is like.
     let mut alone = vec![];
     for (n, it) in sheet.items.iter().enumerate() {
         let Some(k) = key(it) else {
             if it.origin.is_none() {
                 let snapshot = doc.header.records.len();
-                match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
+                match add(doc, &before[1..], &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics, &ends) {
                     Ok(()) => {
                         added += doc.header.records.len() - snapshot;
                         // It may be a copy of one with other fonts.
@@ -1058,7 +1077,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             continue;
         }
         if let (Kind::Component(a), Kind::Component(b)) = (&was.kind, &it.kind) {
-            let (left, there) = component(doc, &kids, k.1, a, b);
+            let (left, there) = component(doc, &kids, k.1, a, b, &ends);
             report.warnings.extend(left_out(file, b, &unwritten(Some(a), b)));
             if !left.is_empty() {
                 let moved = if there { "" } else { ". It was moved, and its wires are written where it now is, so they may no longer meet it: check it in Altium" };
@@ -1067,7 +1086,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             continue;
         }
         let snapshot = doc.header.records.clone();
-        if let Err(what) = write_item(doc, &kids, k.1, &was.kind, &it.kind) {
+        if let Err(what) = write_item(doc, &kids, k.1, &was.kind, &it.kind, &ends) {
             doc.header.records = snapshot;
             *stuck.entry(what).or_default() += 1;
         }
@@ -1168,11 +1187,11 @@ mod tests {
     #[test]
     fn part_frames_match_the_model_placement() {
         for (q, mirror) in [(0, false), (1, false), (2, true), (3, true)] {
-            let f = Frame5 { at: (5, 7), q, mirror };
+            let f = Frame { at: pt(5, 7), q, mirror };
             let pl = Placement { at: pt(5, 7), rotation: q as f64 * 90.0, mirror };
-            let p = f.apply((3, 1));
-            assert_eq!(pt(p.0, p.1), pl.apply(pt(3, 1)));
-            assert_eq!(f.unapply(p), (3, 1));
+            let p = f.apply(pt(3, 1));
+            assert_eq!(p, pl.apply(pt(3, 1)));
+            assert_eq!(f.unapply(p), pt(3, 1));
             assert!((norm(f.to_sheet(f.to_frame(30.0))) - 30.0).abs() < 1e-9);
         }
     }

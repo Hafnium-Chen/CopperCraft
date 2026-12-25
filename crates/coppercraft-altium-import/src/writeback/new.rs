@@ -2,6 +2,7 @@
 //! per sheet and one PcbDoc per board. Boards go through the same writer as an edited board
 //! (every object is new), sheets are written record by record here.
 
+use super::ends::{Ends, e5};
 use super::{Rendered, Report, altium_id, copper::Known, letters, settings, write_board};
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
@@ -504,11 +505,6 @@ fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
 // ---------------------------------------------------------------------------------------------
 // SchDoc
 
-/// Nanometres in Altium's 1/100000 mil.
-fn e5(nm: i64) -> i64 {
-    super::sch::e5(nm)
-}
-
 /// The file name a picture goes under in a SchDoc's `Storage`.
 pub(super) fn picture_name(hash: &str) -> String {
     format!("picture-{}.png", &hash[..hash.len().min(12)])
@@ -584,7 +580,10 @@ impl R {
     }
     /// A length or coordinate: whole 10 mil units, and the rest in `_FRAC`.
     fn c(self, k: &str, nm: i64) -> R {
-        let v = e5(nm);
+        self.steps(k, e5(nm))
+    }
+    /// [`R::c`] of a length in 1/100000 mil, whole steps as from [`e5`].
+    fn steps(self, k: &str, v: i64) -> R {
         let (units, frac) = (v.div_euclid(1_000_000), v.rem_euclid(1_000_000) / 10);
         let r = self.s(k, units);
         if frac != 0 { r.s(&format!("{k}_FRAC"), frac) } else { r }
@@ -663,11 +662,11 @@ const SHEET_FRAME: Frame = Frame(Placement { at: Point::ZERO, rotation: 0.0, mir
 /// The first field of every sheet stream.
 const HEADER: &[u8] = b"Protel for Windows - Schematic Capture Binary File Version 5.0";
 
-/// How far an entry sits from the top (or left end) of its box, in 100 mil steps, with `FRAC1` a
-/// millionth of a step. Altium leaves out either when it is 0.
-fn from_top(r: R, offset: i64) -> R {
-    let step = 2_540_000;
-    r.int("DISTANCEFROMTOP", offset.div_euclid(step)).int("DISTANCEFROMTOP_FRAC1", offset.rem_euclid(step) * 100 / 254)
+/// How far an entry sits from the top (or left end) of its box, in 1/100000 mil. Altium leaves out
+/// either field when it is 0.
+fn from_top(r: R, down: i64) -> R {
+    let (steps, rest) = super::ends::from_top(down);
+    r.int("DISTANCEFROMTOP", steps).int("DISTANCEFROMTOP_FRAC1", rest)
 }
 
 /// The writer of one sheet: records in order and the font table they use.
@@ -681,6 +680,7 @@ struct W {
     /// `Storage` blocks for the pictures written so far, and the file name each hash went under.
     pictures: Vec<Vec<u8>>,
     named: BTreeMap<String, String>,
+    ends: Ends,
 }
 
 impl W {
@@ -889,7 +889,7 @@ fn io_type(io: PortIo) -> i64 {
 }
 
 fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, renamed: &BTreeMap<String, String>, links: &mut Links, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![], ids: std::mem::take(&mut links.ids), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new() };
+    let mut w = W { recs: vec![], fonts: vec![], ids: std::mem::take(&mut links.ids), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new(), ends: Ends::new(sheet) };
     // Font 1 is the system font, which pins and everything without a font of its own use.
     w.font(sheet.system_font.height());
     // The header record, then the sheet record (object 0), filled in once the fonts are known.
@@ -942,7 +942,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 .int("STYLE", p.style_code())
                 .int("IOTYPE", io_type(p.io))
                 .int("ALIGNMENT", p.align.code())
-                .c("WIDTH", p.width)
+                .steps("WIDTH", w.ends.width(p))
                 .c("HEIGHT", p.height)
                 .int("AREACOLOR", ink(it.style.fill, super::PORT_FILL))
                 .int("COLOR", ink(it.style.color, LINE))
@@ -955,15 +955,17 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 let me = w.recs.len() - 1;
                 let unique = w.unique("", &seed);
                 w.links.items.insert(it.id, (unique.clone(), String::new()));
-                w.push(R::new(T::SheetSymbol).s("OWNERPARTID", -1).at(s.at).c("XSIZE", s.size.x).c("YSIZE", s.size.y).s("COLOR", LINE).s("AREACOLOR", BODY).flag("ISSOLID", true).s("UNIQUEID", unique).done());
+                let places: Vec<(Side, i64)> = s.entries.iter().map(|e| (e.side, e.offset)).collect();
+                let (size, down) = w.ends.edges(s.at, s.size, &places);
+                w.push(R::new(T::SheetSymbol).s("OWNERPARTID", -1).at(s.at).steps("XSIZE", size.0).steps("YSIZE", size.1).s("COLOR", LINE).s("AREACOLOR", BODY).flag("ISSOLID", true).s("UNIQUEID", unique).done());
                 let (font, file_font) = (w.own_font(&s.name_font), w.own_font(&s.file_font));
                 let below = Point { x: s.at.x, y: s.at.y - s.size.y - 1_270_000 };
                 w.push(R::new(T::SheetName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", font).at(Point { x: s.at.x, y: s.at.y + 500_000 }).text("TEXT", &s.name).done());
                 let child = renamed.get(&s.file.to_ascii_lowercase()).cloned().unwrap_or_else(|| s.file.clone());
                 w.push(R::new(T::FileName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", file_font).at(below).text("TEXT", &child).done());
-                for (k, e) in s.entries.iter().enumerate() {
+                for (k, (e, down)) in s.entries.iter().zip(down).enumerate() {
                     let side = [Side::Left, Side::Right, Side::Top, Side::Bottom].iter().position(|&x| x == e.side).unwrap_or(0);
-                    let r = from_top(R::new(T::SheetEntry).s("OWNERINDEX", me).s("OWNERPARTID", -1).int("SIDE", side as i64), e.offset).int("IOTYPE", io_type(e.io)).s("STYLE", 3).s("COLOR", LINE).s("AREACOLOR", BODY).s("TEXTCOLOR", LINE).text("NAME", &e.name);
+                    let r = from_top(R::new(T::SheetEntry).s("OWNERINDEX", me).s("OWNERPARTID", -1).int("SIDE", side as i64), down).int("IOTYPE", io_type(e.io)).s("STYLE", 3).s("COLOR", LINE).s("AREACOLOR", BODY).s("TEXTCOLOR", LINE).text("NAME", &e.name);
                     let r = if e.font.is_default() { r } else { r.s("TEXTFONTID", w.own_font(&e.font)) };
                     w.push(harness::typed(r, w.links.carried.get(&(n, k))).done());
                 }
@@ -1314,11 +1316,11 @@ mod tests {
         // Moved, attributes as imported: written.
         let mut moved = part();
         moved.placement = Placement { at: moved.placement.at + pt(2_540_000, 0), ..moved.placement };
-        assert_eq!(super::super::sch::component(&mut doc, &kids, at, &was, &moved), (vec![], true));
+        assert_eq!(super::super::sch::component(&mut doc, &kids, at, &was, &moved, &Ends::default()), (vec![], true));
         // Lock changed by the user: refused, naming what could not be written.
         let mut locked = part();
         locked.attrs.locked = true;
-        let (left, there) = super::super::sch::component(&mut doc, &kids, at, &was, &locked);
+        let (left, there) = super::super::sch::component(&mut doc, &kids, at, &was, &locked, &Ends::default());
         assert!(there && left.len() == 1 && left[0].contains("lock"), "{left:?}");
     }
 
