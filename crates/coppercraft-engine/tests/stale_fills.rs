@@ -55,6 +55,17 @@ fn deleting_a_track_leaves_every_fill_and_repour_modified_catches_up() {
 }
 
 #[test]
+fn dragging_a_track_leaves_every_fill() {
+    let mut s = crossed();
+    let id = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1"})).unwrap()["ids"][0].as_u64().unwrap();
+    let before = fills(&s);
+    s.selection = vec![coppercraft_engine::Sel::Board { board: 0, id }];
+    // On in scripts too: a drag refills nothing either way.
+    s.run("pcb.drag", json!({"dx": 0, "dy": "0.5mm"})).unwrap();
+    assert!(fills(&s) == before && !stale(&s).is_empty());
+}
+
+#[test]
 fn no_command_that_adds_copper_changes_a_fill() {
     let clean = board();
     let b = &clean.project.boards[0];

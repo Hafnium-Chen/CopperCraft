@@ -94,7 +94,13 @@ impl World {
         let cx = Ctx::flatten(board, &[]);
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
         let keepouts = keepouts(board, &cx.copper.0);
-        World { layers: cx.copper.0, objs, infos: cx.infos, nets: cx.nets, rules: effective_rules(board), edges: crate::material::Material::of(board).edges(), keepouts, rule_layers: rule_layers(board), stack: board.stack.clone(), impedance: board.impedance.clone() }
+        World { objs, infos: cx.infos, edges: crate::material::Material::of(board).edges(), keepouts, ..World::rules_only(board) }
+    }
+
+    /// The board's layers, nets and rules with none of its copper, keepouts or edges: all it takes
+    /// to ask what the rules say of a net, and quick enough for each move of a drag.
+    pub fn rules_only(board: &Board) -> World {
+        World { layers: shapes::Copper::of(board).0, objs: vec![], infos: vec![], nets: Nets::of(board), rules: effective_rules(board), edges: Default::default(), keepouts: vec![], rule_layers: rule_layers(board), stack: board.stack.clone(), impedance: board.impedance.clone() }
     }
 
     /// Position of a copper layer in the stack (top is 0).
