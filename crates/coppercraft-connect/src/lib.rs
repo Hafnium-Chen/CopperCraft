@@ -295,6 +295,21 @@ fn effective_scope(project: &Project) -> NetScope {
     }
 }
 
+/// Whether the sheets have ports and no sheet symbols, where Altium's Automatic is Flat and ours is Global.
+pub fn ports_alone(project: &Project) -> bool {
+    let compiled = compiled(project);
+    let any = |f: fn(&Kind) -> bool| compiled.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
+    compiled.sheets.len() > 1 && any(|k| matches!(k, Kind::Port(_))) && !any(|k| matches!(k, Kind::SheetSymbol(_)))
+}
+
+/// The scope a project file for Altium says, so that Altium joins the sheets as we do.
+pub fn altium_scope(project: &Project) -> NetScope {
+    match net_scope(project) {
+        NetScope::Automatic if ports_alone(project) => NetScope::Global,
+        scope => scope,
+    }
+}
+
 /// Whether net labels stay on their sheet.
 pub fn hierarchical(project: &Project) -> bool {
     effective_scope(project) != NetScope::Global

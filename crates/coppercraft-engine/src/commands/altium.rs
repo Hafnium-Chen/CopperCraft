@@ -623,6 +623,42 @@ mod tests {
         std::fs::remove_dir_all(&out).ok();
     }
 
+    /// Two sheets with ports and no sheet symbols: Altium's Automatic is Flat there and ours Global.
+    #[test]
+    fn ports_without_sheet_symbols_join_the_same_nets_in_altium() {
+        let out = std::env::temp_dir().join(format!("coppercraft-portscope-{}", std::process::id()));
+        std::fs::remove_dir_all(&out).ok();
+        let mut s = crate::session();
+        for (k, (name, part)) in [("One", "R1"), ("Two", "R2")].into_iter().enumerate() {
+            s.run("sch.sheet.add", json!({"name": name})).unwrap();
+            s.run("sch.place.part", json!({"sheet": k, "part": "RES-0603", "designator": part, "at": ["1000mil", "1000mil"]})).unwrap();
+            s.run("sch.place.wire", json!({"sheet": k, "points": [["1200mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap();
+            s.run("sch.place.net_label", json!({"sheet": k, "text": "LOC", "at": ["1500mil", "1000mil"]})).unwrap();
+            s.run("sch.place.port", json!({"sheet": k, "at": ["3000mil", "3000mil"], "name": "P", "io": "input"})).unwrap();
+        }
+        let joined = |s: &Session| coppercraft_connect::netlist(&s.project).nets.iter().any(|n| n.pins.len() == 2);
+        let line = |dir: &str, s: &mut Session| {
+            let r = s.run("export.altium", json!({"dir": out.join(dir)})).unwrap();
+            assert!(!r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
+            let file = out.join(dir).join(r["files"].as_array().unwrap().iter().filter_map(|f| f.as_str()).find(|f| f.ends_with(".PrjPcb")).unwrap());
+            let text = std::fs::read_to_string(&file).unwrap();
+            (file, text.lines().find(|l| l.starts_with("HierarchyMode")).unwrap().to_string(), text)
+        };
+        assert!(joined(&s), "a project made here keeps its nets");
+        let (file, mode, text) = line("made", &mut s);
+        assert_eq!(mode, "HierarchyMode=3");
+        std::fs::write(&file, text.replace("HierarchyMode=3", "HierarchyMode=0")).unwrap();
+        let mut back = crate::session();
+        back.run("project.import_altium", json!({"path": file})).unwrap();
+        assert_eq!(coppercraft_connect::net_scope(&back.project), coppercraft_connect::NetScope::Flat);
+        assert!(!joined(&back), "Altium keeps the labels on their sheets");
+        assert_eq!(line("same", &mut back).1, "HierarchyMode=0", "Altium reads that as Flat already");
+        back.run("sch.set_net_scope", json!({"scope": "Automatic"})).unwrap();
+        assert!(joined(&back));
+        assert_eq!(line("wide", &mut back).1, "HierarchyMode=3");
+        std::fs::remove_dir_all(&out).ok();
+    }
+
     /// Our own export writes one [ParameterN] section per project parameter.
     #[test]
     fn project_parameters_survive_an_export_and_reopen() {
