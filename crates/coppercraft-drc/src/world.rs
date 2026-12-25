@@ -2,7 +2,7 @@
 //! with DRC exactly (the interactive router).
 
 use super::*;
-pub use crate::geom::{Geo as Shape, distance};
+pub use crate::geom::{Geo as Shape, distance, distance_within};
 use coppercraft_model::copper::rule_layers;
 use coppercraft_rules::values::LayerWidths;
 pub use shapes::Info;
