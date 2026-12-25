@@ -543,6 +543,24 @@ mod merging {
         assert!(twice.text.contains("{\"item\":{\"id\":5,\"kind\":\"theirs\",\"was\":[3,4]}}"), "{}", twice.text);
     }
 
+    /// The format number follows from what a file holds (#936): a side that needs a higher one
+    /// does not conflict with a renamed board, and no side takes it from what the other added.
+    #[test]
+    fn the_higher_format_number_is_kept_without_a_conflict() {
+        let head = |format: u32, name: &str| format!("{{\"format\":\"ccpcb {format}\",\"id\":1,\"name\":\"{name}\"}}\n");
+        for (base, ours, theirs, name) in [
+            (head(1, "A"), head(1, "B"), head(2, "A"), "B"),
+            (head(1, "A"), head(2, "A"), head(1, "B"), "B"),
+            (head(2, "A"), head(1, "A"), head(2, "A"), "A"),
+        ] {
+            let m = merge(&base, &ours, &theirs);
+            assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+            assert_eq!(m.text, head(2, name));
+        }
+        // Two names are still a conflict.
+        assert_eq!(merge(&head(1, "A"), &head(1, "B"), &head(2, "C")).conflicts.len(), 1);
+    }
+
     /// Deleting a net moves the number of every net after it.
     #[test]
     fn a_deleted_net_does_not_move_the_other_sides_copper() {
