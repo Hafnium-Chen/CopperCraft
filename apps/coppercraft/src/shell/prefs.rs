@@ -34,6 +34,8 @@ pub struct Prefs {
     pub board_grid: Coord,
     /// Whether schematic sheets draw their grid lines (snapping works either way). Off for new users.
     pub sheet_grid_visible: bool,
+    /// The layer tabs under a board say `TL`, not `Top Layer`.
+    pub short_layer_names: bool,
     /// The electrical grid: schematic tools jump to a pin end, wire or port within `elec_range`.
     pub elec_grid: bool,
     pub elec_range: Coord,
@@ -85,6 +87,7 @@ impl Default for Prefs {
             sheet_grid: 635_000,
             board_grid: 100_000,
             sheet_grid_visible: false,
+            short_layer_names: false,
             elec_grid: true,
             elec_range: 40 * 25_400,
             hot_spot: true,
@@ -249,6 +252,18 @@ pub fn set_sheet_grid_visible(on: bool) -> Result<(), String> {
     store(&p)
 }
 
+/// Whether the layer tabs under a board have short names.
+pub fn short_layer_names() -> bool {
+    get().short_layer_names
+}
+
+/// Give the layer tabs short or long names, and remember it.
+pub fn set_short_layer_names(on: bool) -> Result<(), String> {
+    let mut p = get();
+    p.short_layer_names = on;
+    store(&p)
+}
+
 pub fn board_grid() -> Coord {
     super::board_edit::grid().unwrap_or_else(|| get().board_grid)
 }
@@ -334,6 +349,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         sheet_grid: step("sheet_grid_nm", d.sheet_grid),
         board_grid: pick("board_grid_nm", &BOARD_GRIDS.map(|g| g.0), d.board_grid),
         sheet_grid_visible: flag("sheet_grid_visible", d.sheet_grid_visible),
+        short_layer_names: flag("short_layer_names", d.short_layer_names),
         elec_grid: flag("electrical_grid", d.elec_grid),
         elec_range: step("electrical_grid_range_nm", d.elec_range),
         hot_spot: flag("electrical_hot_spot", d.hot_spot),
@@ -370,6 +386,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
         "sheet_grid_visible": p.sheet_grid_visible,
+        "short_layer_names": p.short_layer_names,
         "electrical_grid": p.elec_grid,
         "electrical_grid_range_nm": p.elec_range,
         "electrical_hot_spot": p.hot_spot,
@@ -1099,6 +1116,7 @@ mod tests {
             sheet_grid: 1_270_000,
             board_grid: 127_000,
             sheet_grid_visible: true,
+            short_layer_names: true,
             elec_grid: false,
             elec_range: 1_524_000,
             hot_spot: false,

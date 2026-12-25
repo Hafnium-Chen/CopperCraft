@@ -410,4 +410,32 @@ mod tests {
         }
         assert!(s.tool == Tool::Select && !s.opts.paused);
     }
+
+    #[test]
+    fn tab_on_a_differential_pair_selects_both_tracks() {
+        let mut s = shell();
+        let mm = |m: f64| (m * 1e6) as i64;
+        for (net, y) in [("USB_P", 70.0), ("USB_N", 70.4), ("OTHER", 70.8)] {
+            s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[mm(10.0), mm(y)], [mm(20.0), mm(y)], [mm(25.0), mm(y + 5.0)]], "width": "0.2mm", "net": net})).unwrap();
+        }
+        let b = &s.session.project.boards[0];
+        let on = |net: &str| -> Vec<u64> {
+            let n = b.net(net);
+            b.items.iter().filter(|i| i.net == n && matches!(i.kind, pcb::Kind::Track { .. })).map(|i| i.id.0).collect()
+        };
+        let (pos, neg) = (on("USB_P"), on("USB_N"));
+        let mut both: Vec<u64> = pos.iter().chain(&neg).copied().collect();
+        both.sort_unstable();
+        // One half picked, the other half picked, and both picked: always the whole pair.
+        for picked in [vec![pos[0]], vec![neg[1]], vec![pos[0], neg[0]]] {
+            let items: Vec<_> = picked.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+            s.session.run("edit.select", json!({"items": items})).unwrap();
+            for _ in 0..4 {
+                s.key_command("edit.properties");
+                let mut got: Vec<u64> = s.session.selection.iter().map(|x| match x { coppercraft_engine::Sel::Board { id, .. } => *id, _ => 0 }).collect();
+                got.sort_unstable();
+                assert_eq!(got, both, "picked {picked:?}");
+            }
+        }
+    }
 }

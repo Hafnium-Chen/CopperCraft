@@ -147,9 +147,7 @@ impl Shell {
     pub(super) fn np_use(&mut self, s: Session, note: String) {
         self.replace_project_session(s);
         self.pn = Default::default();
-        self.docs.clear();
-        self.rebuild_docs();
-        self.active = self.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap_or(0);
+        self.pn_show_first();
         self.tool = super::tools::Tool::Select;
         self.home.active = false;
         self.messages.push(note);
