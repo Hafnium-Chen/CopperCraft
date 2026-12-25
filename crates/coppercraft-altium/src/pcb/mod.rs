@@ -340,25 +340,7 @@ impl PcbDoc {
 
     /// The board outline: vertices with optional arc data, from Board6 `VXn/VYn/KINDn`.
     pub fn board_outline(&self) -> Vec<OutlineVertex> {
-        let Some(b) = self.board() else { return vec![] };
-        let len = |k: &str| units::parse_length(&b.get(k).unwrap_or_default());
-        let n = b.pairs().iter().filter(|(k, _)| k.strip_prefix("VX").is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).count();
-        (0..n)
-            .map(|i| {
-                let is_arc = b.get_i64(&format!("KIND{i}")) == Some(1);
-                OutlineVertex {
-                    x: len(&format!("VX{i}")).unwrap_or(0),
-                    y: len(&format!("VY{i}")).unwrap_or(0),
-                    arc: is_arc.then(|| OutlineArc {
-                        cx: len(&format!("CX{i}")).unwrap_or(0),
-                        cy: len(&format!("CY{i}")).unwrap_or(0),
-                        radius: len(&format!("R{i}")).unwrap_or(0),
-                        start_angle: b.get_f64(&format!("SA{i}")).unwrap_or(0.0),
-                        end_angle: b.get_f64(&format!("EA{i}")).unwrap_or(0.0),
-                    }),
-                }
-            })
-            .collect()
+        self.board().map(PropRecord::outline).unwrap_or_default()
     }
 
     /// The layer stack of the Board6 record, empty when it gives none.

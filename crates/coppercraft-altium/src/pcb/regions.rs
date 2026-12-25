@@ -71,21 +71,20 @@ impl OutlineView<'_> {
     }
 
     pub fn vertices(&self, shape_based: bool) -> Vec<Vertex> {
-        let at = self.verts_at();
         let n = self.vertex_count();
-        if self.0.len() < at + n * if shape_based { SHAPE_STRIDE } else { 16 } {
+        if self.0.len() < self.verts_at() + n * if shape_based { SHAPE_STRIDE } else { 16 } {
             return vec![];
         }
-        (0..n)
-            .map(|i| {
-                if shape_based {
-                    let o = at + i * SHAPE_STRIDE;
-                    Vertex { x: f64::from(rd_i32(self.0, o + 1)), y: f64::from(rd_i32(self.0, o + 5)) }
-                } else {
-                    Vertex { x: rd_f64(self.0, at + i * 16), y: rd_f64(self.0, at + i * 16 + 8) }
-                }
-            })
-            .collect()
+        (0..n).filter_map(|i| self.vertex(shape_based, i)).collect()
+    }
+
+    /// Vertex `i` of the outline.
+    fn vertex(&self, shape_based: bool, i: usize) -> Option<Vertex> {
+        let o = self.vertex_at(shape_based, i);
+        if i >= self.vertex_count() || self.0.len() < o + if shape_based { 8 } else { 16 } {
+            return None;
+        }
+        Some(if shape_based { Vertex { x: f64::from(rd_i32(self.0, o)), y: f64::from(rd_i32(self.0, o + 4)) } } else { Vertex { x: rd_f64(self.0, o), y: rd_f64(self.0, o + 8) } })
     }
 
     pub fn shape_vertices(&self) -> Vec<ShapeVertex> {
@@ -255,6 +254,11 @@ impl Region {
         Layer::from_v7_name(&self.props().get("V7_LAYER")?)
     }
 
+    /// The first vertex of [`Self::outline`], without reading the others.
+    pub fn start(&self, shape_based: bool) -> Option<Vertex> {
+        self.view().vertex(shape_based, 0)
+    }
+
     /// Outline vertices in Altium units. `shape_based` selects the ShapeBasedRegions6 encoding.
     pub fn outline(&self, shape_based: bool) -> Vec<Vertex> {
         self.view().vertices(shape_based)
@@ -274,6 +278,14 @@ impl Region {
         let mut out = sub[..v.count_at()].to_vec();
         out.extend(super::build::vertices(outline, shape_based));
         out.extend_from_slice(sub.get(v.holes_at(shape_based)..).unwrap_or(&[]));
+        self.0.replace_sub(0, &out);
+    }
+
+    /// Give the region another outline and other holes; its properties stay.
+    pub fn set_shape(&mut self, shape_based: bool, outline: &[super::OutlineVertex], holes: &[Vec<(i32, i32)>]) {
+        let new = super::build::region_with_holes(self.layer_id(), &self.props(), outline, holes, shape_based);
+        let mut out = new.main().to_vec();
+        out[..14].copy_from_slice(&self.main()[..14]);
         self.0.replace_sub(0, &out);
     }
 

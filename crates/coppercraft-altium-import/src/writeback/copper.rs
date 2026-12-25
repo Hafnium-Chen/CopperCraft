@@ -96,12 +96,7 @@ pub(super) fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, p
         }
         return ok;
     }
-    let code = match kind {
-        RegionKind::Copper | RegionKind::Teardrop => "0",
-        RegionKind::KeepOut if layer == Layer::KeepOut || layer.is_copper() => "0",
-        RegionKind::Cutout => "1",
-        _ => return false,
-    };
+    let Some(code) = super::shapes::code(kind, layer) else { return false };
     let flip = owner.filter(|o| o.c.bottom()).map(|o| o.flip);
     let Some(on) = footprint_layer(doc, file, flip, layer) else { return false };
     push(doc, &on, code, -1, polygon, |p| pl.apply(p), |region| {
