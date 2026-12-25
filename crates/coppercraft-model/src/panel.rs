@@ -2,12 +2,15 @@
 //! [`flatten`] stamps each copy into one plain board so every output (Gerbers, drill, BOM, PnP,
 //! drawings) and check sees the whole panel. Copies keep their net names and get designators
 //! suffixed by copy number (`R1_1`, `R1_2`...), counted row by row from the bottom-left, and so
-//! do their nets (`GND_1`).
+//! do their nets (`GND_1`). Their board's classes, pairs and rule scopes still mean them.
 
-use crate::pcb::{Board, Edge, EmbeddedBoard, Item, Kind, NetId, Stripped};
+use crate::classes::pad_part;
+use crate::pairs::scoped_pairs;
+use crate::pcb::{Board, ComponentClass, DiffPair, Edge, EmbeddedBoard, Item, Kind, NetClass, NetId, PadClass, PairClass, PolygonClass, Stripped};
 use crate::frame::Fields;
 use crate::{Id, Origin, PartRef, Project};
 use coppercraft_geom::{Arc, Placement, Point, Polygon, Rect, pt};
+use std::collections::HashMap;
 
 /// What `pcb.panel.auto` made carries this origin (with the preset's name), so running it again
 /// replaces exactly those objects and leaves what was added by hand.
@@ -241,6 +244,51 @@ fn edge(e: &Edge, xf: &Placement) -> Edge {
     }
 }
 
+/// The nets and parts of a flattened panel that are copies, each with its name on its own board
+/// (`GND_2` is `GND`), so a rule scoped to a net or part holds on its copies.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Copied {
+    pub nets: HashMap<String, String>,
+    pub parts: HashMap<String, String>,
+}
+
+/// Copy `n` of `child` in the panel's classes and pairs: a class of the board holds the copies of
+/// what it held, beside what the panel's class of that name has. A pair keeps its name, which
+/// scopes ask for.
+fn classes(out: &mut Board, child: &Board, n: u32) {
+    /// The class `is` finds in `list`, or a new one.
+    fn class<T>(list: &mut Vec<T>, is: impl Fn(&T) -> bool, new: T) -> &mut T {
+        let i = list.iter().position(is).unwrap_or(list.len());
+        if i == list.len() {
+            list.push(new);
+        }
+        &mut list[i]
+    }
+    let copy = |name: &String| format!("{name}_{n}");
+    for c in &child.classes {
+        class(&mut out.classes, |x| x.name == c.name, NetClass { name: c.name.clone(), nets: vec![] }).nets.extend(c.nets.iter().map(copy));
+    }
+    for c in &child.component_classes {
+        let to = class(&mut out.component_classes, |x| x.name == c.name, ComponentClass { name: c.name.clone(), components: vec![] });
+        to.components.extend(c.components.iter().map(copy));
+    }
+    for c in &child.pad_classes {
+        let pads = c.pads.iter().filter_map(|m| child.components.iter().find_map(|p| Some(format!("{}_{n}-{}", p.designator, pad_part(m, &p.designator)?))));
+        class(&mut out.pad_classes, |x| x.name == c.name, PadClass { name: c.name.clone(), pads: vec![] }).pads.extend(pads);
+    }
+    // Pours and pairs keep their names, so one entry stands for every copy.
+    for c in &child.polygon_classes {
+        let to = class(&mut out.polygon_classes, |x| x.name == c.name, PolygonClass { name: c.name.clone(), polygons: vec![] });
+        to.polygons.extend(c.polygons.iter().filter(|m| !to.polygons.contains(m)).cloned().collect::<Vec<_>>());
+    }
+    for c in &child.pair_classes {
+        let to = class(&mut out.pair_classes, |x| x.name == c.name, PairClass { name: c.name.clone(), pairs: vec![] });
+        to.pairs.extend(c.pairs.iter().filter(|m| !to.pairs.contains(m)).cloned().collect::<Vec<_>>());
+    }
+    let net = |i: NetId| child.net_name(i).map(|name| format!("{name}_{n}"));
+    out.pairs.extend(scoped_pairs(child).into_iter().filter_map(|p| Some(DiffPair { positive: net(p.pos)?, negative: net(p.neg)?, name: p.name })));
+}
+
 /// A board primitive moved and turned by `xf` (no mirror), its nets renamed through `net`.
 fn kind(k: &Kind, xf: &Placement, net: &impl Fn(NetId) -> NetId) -> Kind {
     let mut k = k.clone();
@@ -322,6 +370,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 .iter()
                 .map(|nt| {
                     let name = format!("{}_{n}", nt.name);
+                    out.copied.nets.insert(name.clone(), nt.name.clone());
                     out.net(&name).unwrap_or_else(|| {
                         out.nets.push(crate::pcb::Net { name });
                         NetId(out.nets.len() as u32 - 1)
@@ -329,6 +378,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 })
                 .collect();
             let net = |i: NetId| map.get(i.0 as usize).copied().unwrap_or(i);
+            classes(&mut out, child, n);
             for c in &child.cutouts {
                 out.cutouts.push(c.iter().map(|e| edge(e, &xf)).collect());
             }
@@ -337,7 +387,9 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 let mut c = c.clone();
                 let old = std::mem::replace(&mut c.id, id());
                 ids.insert(old, c.id);
-                c.designator = format!("{}_{n}", c.designator);
+                let was = std::mem::take(&mut c.designator);
+                c.designator = format!("{was}_{n}");
+                out.copied.parts.insert(c.designator.clone(), was);
                 c.placement.at = xf.apply(c.placement.at);
                 c.placement.rotation = (c.placement.rotation + xf.rotation).rem_euclid(360.0);
                 for it in &mut c.footprint.items {

@@ -922,6 +922,9 @@ pub struct Board {
     /// Embedded board arrays: this board is a panel of copies of other boards ([`crate::panel`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrays: Vec<EmbeddedBoard>,
+    /// On a flattened panel, which nets and parts are copies. Never saved.
+    #[serde(skip)]
+    pub copied: crate::panel::Copied,
     /// Unions (Tools > Convert > Create Union): objects that are selected and moved together.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unions: Vec<Union>,
