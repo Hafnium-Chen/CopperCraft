@@ -547,6 +547,25 @@ mod tests {
         assert!(r["can_keep"] == false && why.contains("repeated sheets") && why.contains("(R1)") && why.contains("import it again"), "{r}");
     }
 
+    /// Before revision 13 a pad was read at its own place, not where its copper is. Only the files
+    /// tell, so the kept copy of them is asked.
+    #[test]
+    fn an_older_import_with_pads_off_their_centre_is_to_be_imported_again() {
+        let b = Bench::new("pad-offset");
+        let file = b.prj.with_file_name("Board.PcbDoc");
+        let mut doc = PcbDoc::read(&file).unwrap();
+        assert!(doc.pads_mut()[0].patch_size_shape(275, &100_000i32.to_le_bytes().repeat(32)));
+        doc.to_compound().write(&file).unwrap();
+        let (mut now, mut older) = (b.open(), b.open());
+        older.project.boards[0].imported = 12;
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut now);
+        assert!(r["can_keep"] == true && r["here"] == json!([]), "{r}");
+        let r = changes(&mut older);
+        let why = r["why"].as_str().unwrap_or_default();
+        assert!(r["can_keep"] == false && why.contains("wrong place on Board") && why.contains("import it again"), "{r}");
+    }
+
     /// One part moved on both sides is named and never merged; dropping the changes here gives
     /// Altium's files.
     #[test]

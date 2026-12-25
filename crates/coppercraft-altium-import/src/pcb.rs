@@ -193,28 +193,25 @@ pub(crate) fn not_held(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String) -
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let vias = d.vias().iter().filter(|v| v.uneven(copper.iter().copied())).count();
     let said: Vec<String> = [
-        some_of(&d.pads().iter().filter(|a| a.copper_offset().is_err()).map(off).collect::<Vec<_>>()).map(|(count, names)| format!("{count} with copper that is not centred on the hole, or not in the same place on every layer ({names}): it is drawn centred here, so the copper, solder mask and paste are off by that much")),
+        some_of(&d.pads().iter().filter(|a| a.copper_offset().is_none()).map(off).collect::<Vec<_>>()).map(|(count, names)| format!("{count} with copper that is not centred on the hole, or not in the same place on every layer ({names}): it is drawn centred here, so the copper, solder mask and paste are off by that much")),
         some_of(&d.pads().iter().filter(square).map(name).collect::<Vec<_>>()).map(|(count, names)| format!("{count} with a square hole ({names}): it is round here, so a square pin may not fit")),
         (vias > 0).then(|| format!("{vias} via{} with different diameters on different layers: one diameter is used on all of them here, so the copper can short or be too thin", if vias == 1 { "" } else { "s" })),
     ].into_iter().flatten().collect();
     (!said.is_empty()).then(|| format!("{file}: {}. Do not make fab files from a board with them in CopperCraft yet", said.join("; ")))
 }
 
-/// What a board read before [`PADS_REV`] has in another place, that only the file tells: pads with
-/// copper off their own place, and what is on a mechanical layer pair counted from 0 in bottom parts.
+/// What a board read before [`PADS_REV`] has otherwise, that only the file tells: pads with copper
+/// off their own place, and a mechanical layer pair counted from 0, which was left out.
 pub(crate) fn misplaced(d: &PcbDoc, b: &Board) -> Option<String> {
-    let why = if d.pads().iter().any(|a| a.copper_offset().is_ok_and(|o| o != (0, 0))) {
-        "put pads whose copper is off their centre in the wrong place"
+    let layer = |k: &str| d.board()?.get(k)?.trim().strip_prefix("MECHANICAL")?.parse::<u8>().ok();
+    let why = if d.pads().iter().any(|a| a.copper_offset().is_some_and(|o| o != (0, 0))) {
+        "put pads whose copper is off their centre in the wrong place on"
+    } else if layer("MECHPAIR0L1").zip(layer("MECHPAIR0L2")).is_some_and(|first| b.layer_pairs.first() == Some(&first)) {
+        "left out the first pair of mechanical layers of"
     } else {
-        let layer = |k: &str| d.board()?.get(k)?.trim().strip_prefix("MECHANICAL")?.parse::<u8>().ok();
-        let first = (layer("MECHPAIR0L1")?, layer("MECHPAIR0L2")?);
-        let on = |i: &Item| i.kind.layers().iter().flatten().any(|l| matches!(l, Layer::Mechanical(m) if *m == first.0 || *m == first.1));
-        if b.layer_pairs.first() != Some(&first) || !b.components.iter().any(|c| c.bottom() && c.footprint.items.iter().any(on)) {
-            return None;
-        }
-        "did not swap the first pair of mechanical layers in parts on the bottom"
+        return None;
     };
-    Some(format!("this design was imported by an older CopperCraft, which {why} on {}; import it again", b.name))
+    Some(format!("this design was imported by an older CopperCraft, which {why} {}; import it again", b.name))
 }
 
 /// The pad, with its copper `off` its own place.
@@ -731,7 +728,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     let mut pins = BTreeMap::<(Id, Option<String>), Vec<Layer>>::new();
     for (i, a) in d.pads().iter().enumerate() {
         let comp = owner(a.component(), n);
-        let mut pd = pad(&cx, a, a.copper_offset().ok().filter(|_| rev >= PADS_REV).unwrap_or_default());
+        let mut pd = pad(&cx, a, a.copper_offset().filter(|_| rev >= PADS_REV).unwrap_or_default());
         if rev >= MASK_REV {
             let (top, bottom) = a.tented();
             // Only the sides the pad is on: Altium flags the other side of some SMD pads too.
@@ -1297,6 +1294,7 @@ mod tests {
 
 #[cfg(test)]
 mod font_tests {
+    use super::{Board, PcbDoc, PropRecord, misplaced};
     use coppercraft_model::pcb::TextFont;
 
     #[test]
@@ -1336,5 +1334,18 @@ mod font_tests {
         let w = said(&[("POUROVER", "FALSE")]);
         assert!(w.len() == 1 && w[0].contains("nothing of its own net"), "{w:?}");
         assert_eq!(said(&[("HATCHSTYLE", "90Degree"), ("POUROVERSTYLE", "0")]).len(), 2);
+    }
+
+    /// Only a board that has the pair in its file and now has it here is to be read again for it.
+    #[test]
+    fn a_first_mechanical_pair_left_out_before_is_said() {
+        let read = |keys: &[(&str, &str)], pairs: Vec<(u8, u8)>| {
+            let mut d = PcbDoc::from_compound(Default::default());
+            d.board_records_mut().push(PropRecord::from_pairs(keys));
+            misplaced(&d, &Board { layer_pairs: pairs, ..Default::default() })
+        };
+        let first = [("MECHPAIR0L1", "MECHANICAL2"), ("MECHPAIR0L2", "MECHANICAL3")];
+        assert!(read(&first, vec![(2, 3)]).is_some_and(|w| w.contains("first pair of mechanical layers")));
+        assert_eq!((read(&first, vec![]), read(&[("MECHPAIR1L1", "MECHANICAL2"), ("MECHPAIR1L2", "MECHANICAL3")], vec![(2, 3)])), (None, None));
     }
 }

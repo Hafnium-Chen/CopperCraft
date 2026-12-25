@@ -1620,7 +1620,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             }
         }
         // A pad with copper off its own place is where that copper is here.
-        let off = stream == "Pads6" && board.imported >= crate::pcb::PADS_REV && doc.pads()[i].copper_offset().is_ok_and(|o| o != (0, 0));
+        let off = stream == "Pads6" && board.imported >= crate::pcb::PADS_REV && doc.pads()[i].copper_offset().is_some_and(|o| o != (0, 0));
         for (k, (a, b)) in now.iter().zip(&then).enumerate().filter(|(k, _)| !(inner && matches!(k, 8 | 16..=18))) {
             if a != b {
                 put(doc, stream, i, k, *a);

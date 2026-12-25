@@ -33,7 +33,8 @@ fn doc() -> PcbDoc {
         let mut p = build::pad(&(k + 1).to_string());
         p.set_layer_id(layer);
         p.set_component(part);
-        (p.set_x(2_000_000 * (k as i32 + 1)), p.set_y(1_000_000));
+        p.set_x(2_000_000 * (k as i32 + 1));
+        p.set_y(1_000_000);
         p.set_shapes(1, 1, 1);
         for set in [coppercraft_altium::pcb::Pad::set_top_size_x, coppercraft_altium::pcb::Pad::set_top_size_y, coppercraft_altium::pcb::Pad::set_mid_size_x, coppercraft_altium::pcb::Pad::set_mid_size_y, coppercraft_altium::pcb::Pad::set_bottom_size_x, coppercraft_altium::pcb::Pad::set_bottom_size_y] {
             set(&mut p, 500_000);
@@ -61,7 +62,7 @@ fn places(b: &Board) -> Vec<(String, Point)> {
     let free = b.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.at)) } else { None });
     let parts = b.components.iter().flat_map(|c| c.footprint.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some((p.name.clone(), c.placement.xf().apply(p.at))) } else { None }));
     let mut v: Vec<_> = free.chain(parts).collect();
-    v.sort();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
     v
 }
 
@@ -158,7 +159,9 @@ fn square_holes_and_vias_with_a_size_for_each_layer_are_named() {
         d.board_records_mut()[0] = PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "32"), ("LAYER32NEXT", "0")]);
         d.pads_mut().iter_mut().for_each(|p| assert!(p.patch_size_shape(275, &[0; 256]) && p.patch_size_shape(262, &[u8::from(square && p.hole() > 0)])));
         let mut v = build::via();
-        (v.set_diameter(240_000), v.set_hole(120_000), v.set_layers(1, 32));
+        v.set_diameter(240_000);
+        v.set_hole(120_000);
+        v.set_layers(1, 32);
         let main = v.prim_mut().sub_mut(0);
         assert!(main.len() >= 203, "{}", main.len());
         main[74] = mode;

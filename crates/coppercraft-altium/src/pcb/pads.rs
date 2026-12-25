@@ -112,19 +112,19 @@ impl Pad {
     }
 
     /// How far the copper of a pad without a hole is from the pad's own place ([`Self::x`],
-    /// [`Self::y`]), turned as the pad is. The error is an offset that no single place stands for:
+    /// [`Self::y`]), turned as the pad is. None is an offset that no single place stands for:
     /// the pad has a hole, which stays where the pad is, or its layers differ.
-    pub fn copper_offset(&self) -> Result<(i32, i32), ()> {
-        let Some(b) = self.0.sub(5).get(OFFSETS..OFFSETS + 256) else { return Ok((0, 0)) };
+    pub fn copper_offset(&self) -> Option<(i32, i32)> {
+        let Some(b) = self.0.sub(5).get(OFFSETS..OFFSETS + 256) else { return Some((0, 0)) };
         let at = |id: usize| (rd_i32(b, 4 * (id - 1)), rd_i32(b, 128 + 4 * (id - 1)));
         let through = self.layer().id().is_none_or(|id| !(1..=32).contains(&id));
         let (x, y) = if through { at(1) } else { at(usize::from(self.layer().id().unwrap_or(1))) };
         if (self.hole() > 0 && (1..=32).any(|id| at(id) != (0, 0))) || (through && (2..=32).any(|id| at(id) != (x, y))) {
-            return Err(());
+            return None;
         }
         let (sin, cos) = self.rotation().to_radians().sin_cos();
         let (x, y) = (f64::from(x), f64::from(y));
-        Ok(((x * cos - y * sin).round() as i32, (x * sin + y * cos).round() as i32))
+        Some(((x * cos - y * sin).round() as i32, (x * sin + y * cos).round() as i32))
     }
 
     /// The furthest the copper is from the pad's own place on any layer.
@@ -136,7 +136,7 @@ impl Pad {
     /// Put the copper of a pad without a hole at (`x`, `y`), and the pad its offset away from there.
     /// An offset [`Self::copper_offset`] cannot give, as after a hole was added, is taken out.
     pub fn set_copper_at(&mut self, x: i32, y: i32) {
-        let (dx, dy) = self.copper_offset().unwrap_or_else(|()| {
+        let (dx, dy) = self.copper_offset().unwrap_or_else(|| {
             self.patch_size_shape(OFFSETS, &[0; 256]);
             (0, 0)
         });
