@@ -467,7 +467,8 @@ impl Shell {
     /// Make the part the form describes, in a project saved first if it never was.
     pub(super) fn wizard_create(&mut self) {
         if self.session.path.is_some() {
-            return drop(self.wizard_make());
+            self.wizard_make();
+            return;
         }
         self.save_design(false, |shell, saved| {
             if saved {
