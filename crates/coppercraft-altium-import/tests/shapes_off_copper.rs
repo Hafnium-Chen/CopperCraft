@@ -3,7 +3,7 @@
 
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Record, Region, build};
-use coppercraft_altium_import::writeback::{render, render_new};
+use coppercraft_altium_import::writeback::{Report, render, render_new};
 use coppercraft_altium_import::{Imported, import};
 use coppercraft_model::Project;
 use coppercraft_model::pcb::{Kind, Layer, RegionKind};
@@ -90,7 +90,8 @@ fn a_fill_off_the_copper_is_a_shape_on_its_layer_and_is_plotted() {
     let plots = coppercraft_gerber::render(b, &coppercraft_gerber::Options::default());
     let regions = |end: &str| plots.iter().find(|p| p.0.ends_with(end)).unwrap().1.matches("G36*").count();
     assert_eq!((regions("F_Silkscreen.gbr"), regions("B_Mask.gbr"), regions("F_Paste.gbr"), regions("F_Mask.gbr"), regions("B_Silkscreen.gbr")), (1, 1, 1, 0, 0));
-    assert!(pcb(render(&got.project, &src).unwrap().0) == bytes, "an untouched board changed");
+    let untouched = render(&got.project, &src).unwrap();
+    assert!(pcb(untouched.0) == bytes && untouched.1.warnings.is_empty(), "an untouched board changed: {:?}", untouched.1.warnings);
     // A new file has them as shapes of their own.
     let out = src.with_file_name("New.PcbDoc");
     std::fs::write(&out, pcb(render_new(&got.project).unwrap().0)).unwrap();
@@ -106,12 +107,15 @@ fn a_kept_shape_can_be_moved_and_deleted_in_the_original_file() {
         if let Kind::Region { polygon, .. } = &mut i.kind { polygon.outline.iter_mut().for_each(|q| q.y += 2_540_000) }
     }
     let (files, r) = render(&p, &src).unwrap();
-    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let said = |r: &Report| matches!(&r.warnings[..], [w] if w.contains("a repour there brings the old shapes back") && w.contains("move or delete these polygons in Altium too: P1 on TOPOVERLAY at 63.500, 12.700 mm"));
+    assert!(said(&r), "{:?}", r.warnings);
     let d = PcbDoc::from_bytes(&pcb(files)).unwrap();
     let low = |r: &Region, shape| r.outline(shape).iter().map(|v| v.y).fold(f64::MAX, f64::min).round();
     assert_eq!((low(&d.regions()[1], false), low(&d.shape_regions()[1], true), low(&d.regions()[0], false)), (1_000_000.0, 1_000_000.0, 0.0));
     p.boards[0].items.retain(|i| !matches!(i.kind, Kind::Region { .. }));
-    let d = PcbDoc::from_bytes(&pcb(render(&p, &src).unwrap().0)).unwrap();
+    let (files, r) = render(&p, &src).unwrap();
+    assert!(said(&r), "{:?}", r.warnings);
+    let d = PcbDoc::from_bytes(&pcb(files)).unwrap();
     assert_eq!((d.regions().len(), d.shape_regions().len()), (1, 1));
     clean(&src);
 }

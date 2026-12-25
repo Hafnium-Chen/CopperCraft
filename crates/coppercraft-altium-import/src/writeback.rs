@@ -1479,6 +1479,10 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let board = remade.as_ref().unwrap_or(board);
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
+    // While the records are as the import found them.
+    if let Some(w) = shapes::old_polygons(doc, board, &reference, file) {
+        warn(report, w);
+    }
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
 
     // Components first: their records, then their primitives follow through the comparison below
