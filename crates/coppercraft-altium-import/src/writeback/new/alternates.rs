@@ -27,6 +27,8 @@ struct Fitted<'a> {
     /// Which line of the file it is, and where it ends.
     nth: usize,
     end: usize,
+    /// The last line of the parameters that go with it, itself when there are none.
+    last: usize,
 }
 
 impl<'a> Fitted<'a> {
@@ -52,10 +54,12 @@ fn fitted(text: &str) -> Vec<Fitted<'_>> {
             variant = "";
             continue;
         };
-        if key == "Description" {
+        if number(key, "ParamVariation").or(number(key, "ParamDesignator")).is_some() {
+            out.iter_mut().rev().take(1).filter(|f: &&mut Fitted| f.last + 1 == nth).for_each(|f| f.last = nth);
+        } else if key == "Description" {
             variant = line;
         } else if number(key, "Variation").is_some() && field(line, "Kind") == Some("2") {
-            out.push(Fitted { variant, line, nth, end });
+            out.push(Fitted { variant, line, nth, end, last: nth });
         }
     }
     out
@@ -113,7 +117,8 @@ pub(in crate::writeback) fn finish(project: &Project, source: Option<&Path>, par
             };
             if !fit.takes(f.get("UniqueId"), designator, p) {
                 missed.push(format!("{designator} in {} ({id})", f.variant));
-                gone.insert(f.nth);
+                // Its values go too: on the part itself they would be those of another.
+                gone.extend(f.nth..=f.last);
                 continue;
             }
             let same = if footprint(project, designator) == Some(p.footprint.name.as_str()) { "True" } else { "False" };
@@ -134,11 +139,11 @@ pub(in crate::writeback) fn finish(project: &Project, source: Option<&Path>, par
     }
     unknown.reverse();
     if !unknown.is_empty() {
-        report.warnings.push(format!("{name}: the alternate part of {} is written by its name only: check under Project > Variants that Altium finds it in its libraries, and choose it there if not", unknown.join(", ")));
+        report.warnings.push(format!("{name}: the alternate part of {} is written by its name only, so Altium shows the original part there, which can be a different part from the one the variant names, with the value and order number of either. Before you order, choose the alternate again in Altium under Project > Variants", unknown.join(", ")));
     }
     missed.reverse();
     if !missed.is_empty() {
-        report.warnings.push(format!("{name}: the alternate part of {} is left out, so the part itself is fitted there: Altium draws an alternate where the part is, and its pins would miss wires or leave some without one. Give the alternate a symbol with its pins in the same places as the part's, under the same numbers, or choose one in Altium under Project > Variants. Until then the variant's value and order number still name the alternate, so Altium's bill of materials lists it while the sheet keeps the original part: do not order from that list before the alternate is fitted, or go back to the original part here (project.variant.alternate with an empty `part`) and export again", missed.join(", ")));
+        report.warnings.push(format!("{name}: the alternate part of {} is left out, so the part itself is fitted there, with its own value and order number: Altium draws an alternate where the part is, and its pins would miss wires or leave some without one. Give the alternate a symbol with its pins in the same places as the part's, under the same numbers, or choose one in Altium under Project > Variants. The alternate is not in the Altium file, so check the parts list for that variant before you order, or go back to the original part here (project.variant.alternate with an empty `part`) and export again", missed.join(", ")));
     }
     let bytes = match (used.is_empty(), was) {
         (true, None) => return Ok(()),

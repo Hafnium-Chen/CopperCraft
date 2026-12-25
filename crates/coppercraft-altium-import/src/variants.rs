@@ -1,5 +1,8 @@
 //! Design variants in the .PrjPcb: a `[ProjectVariantN]` section each, with a line for each part
-//! that is not fitted or has another part in its place, and a line for each parameter it changes.
+//! that it changes, and a line for each parameter that is another. Altium gives a parameter to
+//! the part whose line is the last above it, whatever `ParamDesignator` says, and reads none after
+//! their count. So each goes right after the line of its own part, `Kind=0` for one that stays
+//! fitted, and the count after all of them. One without such a line would land on another part.
 //! Only the lines of parts that changed are touched, so what Altium keeps beside them stays.
 
 use coppercraft_connect::channels;
@@ -129,27 +132,38 @@ fn unlinked(line: &str) -> String {
     line.split('|').filter(|f| !f.starts_with("AltLibLink_")).collect::<Vec<_>>().join("|")
 }
 
+/// Whether `line` is of the part `id`, called `name`.
+fn is_of(line: &str, id: &str, name: &str) -> bool {
+    let named = field(line, "Designator") == Some(name);
+    field(line, "UniqueId").filter(|u| !u.is_empty()).map_or(named, |u| u == id || !id.starts_with('\\') && named)
+}
+
 /// The number of a key such as `Variation12`.
 pub(crate) fn number(key: &str, prefix: &str) -> Option<usize> {
     key.strip_prefix(prefix)?.parse().ok()
 }
 
-/// `text` without its lines `gone` (counted from 0), which are of parts: the others of their
-/// variant are numbered and counted again, and every other byte stays.
+/// `text` without its lines `gone` (counted from 0), which are of parts and their parameters: the
+/// others of their variant are numbered and counted again, and every other byte stays.
 pub(crate) fn without(text: &str, gone: &BTreeSet<usize>) -> String {
-    let mut sections: Vec<usize> = vec![];
+    let lists = ["Variation", "ParamVariation", "ParamDesignator"];
+    // The section of each line, and the list it is in.
+    let mut of: Vec<(usize, Option<&str>)> = vec![];
     for l in text.split_inclusive('\n') {
-        sections.push(sections.last().copied().unwrap_or(0) + usize::from(l.starts_with('[')));
+        let section = of.last().map_or(0, |o| o.0) + usize::from(l.starts_with('['));
+        let key = l.split('=').next().unwrap_or_default();
+        of.push((section, lists.into_iter().find(|p| number(key, p).is_some() || key.strip_suffix("Count") == Some(p))));
     }
-    let less = |of: usize, before: usize| gone.range(..before).filter(|k| sections[**k] == of).count();
+    let less = |k: usize, before: usize| gone.range(..before).filter(|g| of[**g] == of[k]).count();
     let mut out = String::with_capacity(text.len());
     for (k, l) in text.split_inclusive('\n').enumerate().filter(|(k, _)| !gone.contains(k)) {
         let new = l.split_once('=').and_then(|(key, value)| {
-            if key == "VariationCount" {
+            let list = of[k].1?;
+            if key.ends_with("Count") {
                 let end = &value[value.trim_end().len()..];
-                return Some(format!("{key}={}{end}", value.trim().parse::<usize>().ok()?.saturating_sub(less(sections[k], usize::MAX))));
+                return Some(format!("{key}={}{end}", value.trim().parse::<usize>().ok()?.saturating_sub(less(k, usize::MAX))));
             }
-            Some(format!("Variation{}={value}", number(key, "Variation")?.saturating_sub(less(sections[k], k))))
+            Some(format!("{list}{}={value}", number(key, list)?.saturating_sub(less(k, k))))
         });
         out.push_str(new.as_deref().unwrap_or(l));
     }
@@ -173,6 +187,9 @@ struct Line {
     of: Option<String>,
     /// It says what it should now: a part that takes the name of another must not find that one's.
     done: bool,
+    /// Which line of a part it is, and for a parameter the one it is after, when that is its own.
+    /// 0 for a new one.
+    nth: usize,
 }
 
 impl Section {
@@ -185,15 +202,35 @@ impl Section {
             if let Some(n) = number(key, "ParamDesignator") {
                 of.insert(n, value.into());
             } else if let Some(n) = number(key, "ParamVariation") {
-                params.push((n, value.to_string()));
+                params.push((n, value.to_string(), s.parts.len()));
             } else if number(key, "Variation").is_some() {
-                s.parts.push(Line { text: value.into(), ..Line::default() });
+                s.parts.push(Line { text: value.into(), nth: s.parts.len() + 1, ..Line::default() });
             } else {
                 s.head.push(l.clone());
             }
         }
-        s.params = params.into_iter().map(|(n, text)| Line { text, of: of.remove(&n), done: false }).collect();
+        let params = params.into_iter().map(|(n, text, nth)| {
+            let above = nth.checked_sub(1).and_then(|k| field(&s.parts[k].text, "Designator"));
+            let of = of.remove(&n).or_else(|| above.filter(|_| field(&text, "Designator").is_none()).map(str::to_string));
+            let own = above.is_some() && above == of.as_deref().or(field(&text, "Designator"));
+            Line { nth: if own { nth } else { 0 }, text, of, done: false }
+        });
+        s.params = params.collect();
         s
+    }
+
+    /// Which line is of the part of the parameter `l`.
+    fn part_of(&self, l: &Line) -> Option<usize> {
+        let after = self.parts.iter().position(|p| l.nth > 0 && p.nth == l.nth);
+        after.or_else(|| self.parts.iter().position(|p| field(&p.text, "Designator") == l.of.as_deref().or(field(&l.text, "Designator"))))
+    }
+
+    /// Take out the parameters of parts that have no line and give their names: Altium would give
+    /// them to another part.
+    fn without_part(&mut self) -> Vec<String> {
+        let (own, lost): (Vec<Line>, Vec<Line>) = std::mem::take(&mut self.params).into_iter().partition(|l| self.part_of(l).is_some());
+        self.params = own;
+        lost.iter().map(|l| format!("{} of {}", field(&l.text, "ParameterName").unwrap_or("a parameter"), l.of.as_deref().or(field(&l.text, "Designator")).unwrap_or("a part"))).collect()
     }
 
     fn new(name: &str) -> Section {
@@ -202,28 +239,40 @@ impl Section {
     }
 
     fn lines(self) -> Vec<String> {
-        let parts = || std::iter::once(format!("VariationCount={}", self.parts.len())).chain(self.parts.iter().enumerate().map(|(k, l)| format!("Variation{}={}", k + 1, l.text)));
-        let params = || std::iter::once(format!("ParamVariationCount={}", self.params.len())).chain(self.params.iter().enumerate().flat_map(|(k, l)| std::iter::once(format!("ParamVariation{}={}", k + 1, l.text)).chain(l.of.iter().map(move |d| format!("ParamDesignator{}={d}", k + 1)))));
+        let mut after = vec![vec![]; self.parts.len()];
+        self.params.iter().filter_map(|l| Some((self.part_of(l)?, l))).for_each(|(k, l)| after[k].push(l));
+        let (mut parts, mut n) = (vec![format!("VariationCount={}", self.parts.len())], 0);
+        for (k, l) in self.parts.iter().enumerate() {
+            parts.push(format!("Variation{}={}", k + 1, l.text));
+            for q in &after[k] {
+                n += 1;
+                parts.push(format!("ParamVariation{n}={}", q.text));
+                parts.extend(q.of.iter().map(|d| format!("ParamDesignator{n}={d}")));
+            }
+        }
         let mut out: Vec<String> = vec![];
-        let (mut parts_done, mut params_done) = (false, false);
+        let (mut parts, mut params) = (Some(parts), Some(vec![format!("ParamVariationCount={n}")]));
         for l in &self.head {
             match l.split('=').next() {
-                Some("VariationCount") => (parts_done, _) = (true, out.extend(parts())),
-                Some("ParamVariationCount") => (params_done, _) = (true, out.extend(params())),
+                Some("VariationCount") => out.extend(parts.take().into_iter().flatten()),
+                Some("ParamVariationCount") => out.extend(params.take().into_iter().flatten()),
                 _ => out.push(l.clone()),
             }
         }
         // A section without the counts gets them before the empty line it ends in.
         let end = out.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
-        let mut more = vec![];
-        if !parts_done {
-            more.extend(parts());
+        out.splice(end..end, parts.into_iter().chain(params).flatten().collect::<Vec<_>>());
+        // The count goes after them all, also where an older export of ours has it first.
+        let last = out.iter().rposition(|l| l.starts_with("Variation") || l.starts_with("Param"));
+        if let (Some(at), Some(last)) = (out.iter().position(|l| l.starts_with("ParamVariationCount=")), last) && at < last {
+            out[at..=last].rotate_left(1);
         }
-        if !params_done {
-            more.extend(params());
-        }
-        out.splice(end..end, more);
         out
+    }
+
+    /// Whether the part `id`, called `name`, has a line.
+    fn has(&self, id: &str, name: &str) -> bool {
+        self.parts.iter().any(|l| is_of(&l.text, id, name))
     }
 
     /// Make the lines of the part `id` say what `now` does with it. `was` is what they said.
@@ -231,17 +280,18 @@ impl Section {
         let none = Part::default();
         let (was, new) = (was.unwrap_or(&none), now.unwrap_or(&none));
         let old = if was.designator.is_empty() { &new.designator } else { &was.designator };
-        let is = |l: &str| field(l, "UniqueId").filter(|u| !u.is_empty()).map_or(field(l, "Designator") == Some(old.as_str()), |u| u == id || !id.starts_with('\\') && field(l, "Designator") == Some(old.as_str()));
         let name = if new.designator.is_empty() { old } else { &new.designator };
-        let at = self.parts.iter().position(|l| !l.done && is(&l.text));
+        let at = self.parts.iter().position(|l| !l.done && is_of(&l.text, id, old));
         // Altium writes a space where there is no alternate part.
         let (kind, alternate) = if new.off { ("1", " ") } else if new.alternate.is_empty() { ("0", " ") } else { ("2", new.alternate.as_str()) };
-        if (was.off, &was.alternate) != (new.off, &new.alternate) {
+        // A part that stays fitted needs a line too when it has parameters: they go after it.
+        let plain = kind == "0" && new.params.is_empty();
+        if (was.off, &was.alternate) != (new.off, &new.alternate) || at.is_none() || plain {
             match at {
-                Some(at) if kind == "0" => drop(self.parts.remove(at)),
+                Some(at) if plain => drop(self.parts.remove(at)),
                 Some(at) => (self.parts[at].text, self.parts[at].done) = (with(&with(&with(&unlinked(&self.parts[at].text), "Designator", name), "Kind", kind), "AlternatePart", alternate), true),
-                None if kind == "0" => {}
-                None => self.parts.push(Line { text: format!("Designator={name}|UniqueId={}|Kind={kind}|AlternatePart={alternate}", if id.starts_with('\\') { id } else { "" }), of: None, done: true }),
+                None if plain => {}
+                None => self.parts.push(Line { text: format!("Designator={name}|UniqueId={}|Kind={kind}|AlternatePart={alternate}", if id.starts_with('\\') { id } else { "" }), done: true, ..Line::default() }),
             }
         } else if let Some(at) = at && was.designator != new.designator {
             (self.parts[at].text, self.parts[at].done) = (with(&self.parts[at].text, "Designator", name), true);
@@ -252,7 +302,7 @@ impl Section {
         for (n, v) in &new.params {
             match self.params[..there].iter().position(|l| of(l) && field(&l.text, "ParameterName") == Some(n)) {
                 Some(i) => self.params[i].text = with(&self.params[i].text, "VariantValue", v),
-                None => self.params.push(Line { text: format!("ParameterName={n}|VariantValue={v}"), of: Some(name.clone()), done: true }),
+                None => self.params.push(Line { text: format!("ParameterName={n}|VariantValue={v}"), of: Some(name.clone()), done: true, nth: 0 }),
             }
         }
         for l in self.params.iter_mut().filter(|l| of(l)) {
@@ -311,7 +361,8 @@ pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>
                 ids.sort_by_cached_key(|id| place(id));
                 for id in ids {
                     let (w, mut p) = (before.get(id), n.parts.get(id).cloned());
-                    if w == p.as_ref() {
+                    // An older export of ours has no line for one that stays fitted with parameters.
+                    if w == p.as_ref() && p.as_ref().is_none_or(|p| p.params.is_empty() || s.has(id, &p.designator)) {
                         continue;
                     }
                     if let Some(p) = &mut p {
@@ -328,6 +379,7 @@ pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>
                     }
                     s.part(id, w, p.as_ref());
                 }
+                left.extend(s.without_part().into_iter().map(|q| format!("{q} in variant {} (the design has no such part)", n.name)));
                 for l in &mut s.head {
                     if l.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("Description")) {
                         *l = format!("Description={}", n.name);
@@ -375,5 +427,5 @@ pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>
 
 /// What to say of the variants that were written: what a line cannot hold.
 pub fn warning(file: &str, left: &[String]) -> Option<String> {
-    (!left.is_empty()).then(|| format!("{file}: {} not written, as a variant's line in the .PrjPcb cannot hold it: set it in Altium under Project > Variants", left.join(", ")))
+    (!left.is_empty()).then(|| format!("{file}: {} not written, as the .PrjPcb has no line that can hold it: set it in Altium under Project > Variants if you need it", left.join(", ")))
 }
