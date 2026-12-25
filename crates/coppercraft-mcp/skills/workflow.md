@@ -465,7 +465,8 @@ A project imported by an older version keeps the pin's own name: import it again
     a pad's own expansion first, else the best priority rule whose scope matches the pad
     (`rules.set {"name": "U1Mask", "kind": "SolderMaskExpansion", "scope1": "InComponent('U1')", "values": {"EXPANSION": "0.02mm"}}`),
     else the default (mask 0.05 mm, paste 0), which `export.kicad` writes too, and a new Altium board gets as the rule SolderMaskDefault.
-    `export.gerbers` also clears silk off exposed copper the way a fab would and lists each spot in `warnings`. Look at `screenshot {"doc": "board:0"}` and
+    `export.gerbers` also clears silk off exposed copper the way a fab would and says in `warnings` how much was over pads and how much over vias;
+    `reports.silkscreen_cut {"board": 0}` lists each place with what drew it. `pcb.drc` can pass such a board: its rule may be off or measure to the copper. Look at `screenshot {"doc": "board:0"}` and
     `screenshot {"doc": "sheet:0"}`. `screenshot {"doc": "board:0", "view3d": "iso"}` draws the board in 3D (mask, finish,
     silk and a body per component sized by package; `"top"`, `"front"`, `"30,45"` for yaw and pitch in degrees, and
     `"flip iso"` for the underside): check that parts are on the side you meant and nothing tall sits where it should not.

@@ -14,6 +14,9 @@ pub struct Collected {
     pub copper: Vec<Vec<(Prim, Attr)>>,
     pub silk: [Vec<Prim>; 2],
     pub mask: [Vec<Prim>; 2],
+    /// What drew each primitive of `silk` and of `mask`.
+    pub silk_by: [Vec<By>; 2],
+    pub mask_by: [Vec<By>; 2],
     pub paste: [Vec<Prim>; 2],
     pub edge: Vec<Prim>,
     /// Mechanical layers by number (Mechanical 10, the outline marks, goes in `edge` instead).
@@ -23,7 +26,37 @@ pub struct Collected {
     pub drills: Vec<Drill>,
 }
 
+/// The object a primitive was drawn by: its item, and the index of its part.
+#[derive(Clone, Copy)]
+pub struct By {
+    pub part: Option<usize>,
+    pub item: coppercraft_model::Id,
+    pub kind: Opener,
+}
+
+/// The kinds of object that open the solder mask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Opener {
+    Pad,
+    Via,
+    /// Drawn on the solder mask layer.
+    Drawn,
+}
+
 impl Collected {
+    /// The primitives added since the last call were drawn by `item`.
+    fn drawn_by(&mut self, item: &Item, part: Option<usize>) {
+        let kind = match &item.kind {
+            Kind::Pad(p) if matches!(p.layer, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer) => Opener::Pad,
+            Kind::Via(_) => Opener::Via,
+            _ => Opener::Drawn,
+        };
+        let by = By { part, item: item.id, kind };
+        for (prims, bys) in [(&self.silk, &mut self.silk_by), (&self.mask, &mut self.mask_by)] {
+            prims.iter().zip(bys).for_each(|(p, b)| b.resize(p.len(), by));
+        }
+    }
+
     /// Move everything by `d` (to write coordinates from the user origin).
     pub fn shift(&mut self, d: Point) {
         let mv = |p: &mut Point| *p = pt(p.x + d.x, p.y + d.y);
@@ -172,7 +205,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
         mask_exp: opts.mask_expansion,
         paste_exp: opts.paste_expansion,
         tented: Sides::default(),
-        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), free_mech: Default::default(), drills: coppercraft_shapes::drills(board) },
+        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), silk_by: Default::default(), mask_by: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), free_mech: Default::default(), drills: coppercraft_shapes::drills(board) },
         net: None,
         comp: None,
         bare: &[],
@@ -190,8 +223,9 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
         cx.bare = removed.item(item.id);
         cx.expand(opts, expansions.of_item(item, None));
         cx.item(item, Place::FREE);
+        cx.out.drawn_by(item, None);
     }
-    for comp in &board.components {
+    for (k, comp) in board.components.iter().enumerate() {
         cx.comp = Some(comp.designator.clone());
         for item in &comp.footprint.items {
             cx.net = net_name(item);
@@ -202,13 +236,16 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
             };
             cx.expand(opts, expansions.of_item(item, Some(comp)));
             cx.item(item, Place::of(comp));
+            cx.out.drawn_by(item, Some(k));
         }
     }
     // Fab drawing tables, counting the same drills.
     (cx.net, cx.comp, cx.bare) = (None, None, &[]);
     cx.expand(opts, Expansion::default());
     for kind in coppercraft_shapes::table::board_kinds(board) {
-        cx.item(&Item { id: Default::default(), origin: None, net: None, kind }, Place::FREE);
+        let item = Item { id: Default::default(), origin: None, net: None, kind };
+        cx.item(&item, Place::FREE);
+        cx.out.drawn_by(&item, None);
     }
     let w = opts.profile_width;
     for e in board.outline.iter().chain(board.cutouts.iter().flatten()) {

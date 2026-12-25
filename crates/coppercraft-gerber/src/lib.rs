@@ -19,7 +19,8 @@ pub use collect::{blind_warning, fab_warnings, check_vias, via_span};
 /// Board text, fab drawing tables and drills live in coppercraft-shapes, shared with the views and checks.
 pub use coppercraft_shapes::{Drill, drills, font, span_name, table, ttf};
 pub use gbr::{Ap, Attr, Prim};
-pub use silkclip::silk_warnings;
+pub use collect::Opener;
+pub use silkclip::{Cut, silk_cuts, silk_warnings};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]

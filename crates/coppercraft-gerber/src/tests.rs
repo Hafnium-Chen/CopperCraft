@@ -519,11 +519,30 @@ fn silk_over_a_pad_is_cleared_and_warned_about() {
     assert!(f["demo-F_Silkscreen.gbr"].contains("%LPC*%"));
     let w = silk_warnings(&b, &Options::default());
     assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].contains("top"), "{w:?}");
+    assert!(w[0].contains("1 top") && w[0].contains("(1 over pads)"), "{w:?}");
     // Silk well clear of the pad is left alone.
     b.components[0].footprint.items[1] = silk(2.0);
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     assert!(!f["demo-F_Silkscreen.gbr"].contains("%LPC*%") && silk_warnings(&b, &Options::default()).is_empty());
+}
+
+/// Vias are not called pads, a stroke over both counts for each, and every stroke is listed where
+/// it is cut, with what drew it.
+#[test]
+fn silk_cuts_say_what_opened_the_mask_and_where() {
+    let mut b = board();
+    let line = |id: u64, x0: f64, x1: f64, y: f64| Item { id: Id(id), ..item(Kind::Track { layer: Layer::TopOverlay, a: pt(mm(x0), mm(y)), b: pt(mm(x1), mm(y)), width: mm(0.1) }) };
+    let via = |x: f64, y: f64| item(Kind::Via(Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: ViaMask { open: Sides { top: true, bottom: true }, ..Default::default() } }));
+    let at = Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false };
+    b.components = vec![comp("R9", at, vec![pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None), line(71, -1.0, 1.0, 0.0)]).into()];
+    b.items = vec![via(14.0, 10.0), via(5.0, 5.0), line(72, 9.0, 15.0, 10.2), line(73, 4.0, 6.0, 5.0), line(74, 4.0, 6.0, 15.0)].into_iter().map(Into::into).collect();
+    let cuts = silk_cuts(&b, &Options::default());
+    let mut got: Vec<_> = cuts.iter().map(|c| (c.item.0, c.part, c.over.clone())).collect();
+    got.sort();
+    assert_eq!(got, [(71, Some(0), vec![Opener::Pad]), (72, None, vec![Opener::Pad, Opener::Via]), (73, None, vec![Opener::Via])]);
+    assert!(cuts.iter().any(|c| c.item.0 == 73 && c.at == pt(mm(5.0), mm(5.0))));
+    let w = silk_warnings(&b, &Options::default());
+    assert!(w.len() == 1 && w[0].contains("3 top") && w[0].contains("(2 over pads, 2 over vias)") && !w[0].contains("pcb.drc"), "{w:?}");
 }
 
 #[test]
