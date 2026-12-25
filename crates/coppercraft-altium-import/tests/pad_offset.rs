@@ -6,7 +6,7 @@ use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, build};
 use coppercraft_altium_import::{Imported, board_read_otherwise, import, writeback};
 use coppercraft_model::Project;
 use coppercraft_model::geom::{Point, pt};
-use coppercraft_model::pcb::{Board, Kind};
+use coppercraft_model::pcb::{Board, Kind, Layer};
 use std::path::{Path, PathBuf};
 
 /// Units of the file (1/10000 mil) as nanometres, rounded as the import does.
@@ -177,5 +177,50 @@ fn square_holes_and_vias_with_a_size_for_each_layer_are_named() {
     assert_eq!((said(false, 2, 240_000), said(false, 0, 300_000)), (vec![], vec![]));
     let both = said(true, 2, 300_000);
     assert!(both.len() == 1 && both[0].contains("1 pad with a square hole (free pad 4)") && both[0].contains("1 via with different diameters"), "{both:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Pads the import draws where an offset does not count: at its hole, on another layer, or on its
+/// centre as its layers differ. An edit that makes the offset count leaves the copper in place.
+#[test]
+fn copper_stays_where_it_was_drawn_when_an_edit_makes_its_offset_count() {
+    let dir = dir("counts");
+    let (src, out) = (dir.join("Board.PcbDoc"), dir.join("Out.PcbDoc"));
+    let mut d = doc();
+    // Surface pad 1 has no offset on its own layer, the top, and one on the bottom.
+    let set = |p: &mut coppercraft_altium::pcb::Pad, id: usize, x: i32, y: i32| assert!(p.patch_size_shape(271 + 4 * id, &x.to_le_bytes()) && p.patch_size_shape(399 + 4 * id, &y.to_le_bytes()));
+    set(&mut d.pads_mut()[0], 1, 0, 0);
+    // Free pad 5 has no hole and another offset on the bottom than on the other layers.
+    let mut p = d.pads()[3].clone();
+    p.set_name("5");
+    p.set_x(10_000_000);
+    p.set_hole(0);
+    set(&mut p, 32, 0, 70_000);
+    d.pads_mut().push(p);
+    d.to_compound().write(&src).unwrap();
+    let got = import(&src).unwrap();
+    let write = |edit: &dyn Fn(&mut Board)| {
+        let mut p = got.project.clone();
+        edit(&mut p.boards[0]);
+        let files = writeback::render(&p, &src).unwrap().0;
+        std::fs::write(&out, &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+        (places(&p.boards[0]), places(&import(&out).unwrap().project.boards[0]), PcbDoc::read(&out).unwrap())
+    };
+    let free = |b: &mut Board, name: &str, edit: &dyn Fn(&mut coppercraft_model::pcb::Pad)| b.items.iter_mut().for_each(|i| if let Kind::Pad(q) = &mut i.kind && q.name == name { edit(q) });
+    let mut wrong = vec![];
+    let edits: [(&str, &dyn Fn(&mut Board)); 4] = [
+        ("hole removed", &|b| free(b, "4", &|q| q.hole = None)),
+        ("hole removed, to the top", &|b| free(b, "4", &|q| (q.hole, q.layer) = (None, Layer::Copper(0)))),
+        ("part flipped", &|b| b.components[0].placement.mirror ^= true),
+        ("to the top", &|b| free(b, "5", &|q| q.layer = Layer::Copper(0))),
+    ];
+    for (what, edit) in edits {
+        let (want, back, _) = write(edit);
+        if !near(&want, &back) { wrong.push(what) }
+    }
+    assert!(wrong.is_empty(), "moved: {wrong:?}");
+    // A pad moved with its hole keeps the offset it has in the file.
+    let (want, back, now) = write(&|b| free(b, "4", &|q| q.at.x += 1_000_000));
+    assert!(near(&want, &back) && now.pads()[3].furthest_offset() == 50_000.0, "{want:?} {back:?}");
     std::fs::remove_dir_all(&dir).ok();
 }

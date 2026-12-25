@@ -1619,15 +1619,17 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
                 v.own_mask();
             }
         }
-        // A pad with copper off its own place is where that copper is here.
-        let off = stream == "Pads6" && board.imported >= crate::pcb::PADS_REV && doc.pads()[i].copper_offset().is_some_and(|o| o != (0, 0));
+        // A pad is here where its copper is. Its offset may count only after the edit: one with a hole
+        // is drawn on the hole, and a part turned over has its pads on another layer.
+        let offset = stream == "Pads6" && board.imported >= crate::pcb::PADS_REV && doc.pads()[i].furthest_offset() > 0.0;
+        let placed = offset && (doc.pads()[i].copper_offset().is_some() || then[12] != 0.0 && now[12] == 0.0);
         for (k, (a, b)) in now.iter().zip(&then).enumerate().filter(|(k, _)| !(inner && matches!(k, 8 | 16..=18))) {
             if a != b {
                 put(doc, stream, i, k, *a);
                 any = true;
             }
         }
-        if off && [0, 1, 2, 4, 12].iter().any(|k| now[*k] != then[*k]) {
+        if offset && (placed || doc.pads()[i].copper_offset().is_some()) && [0, 1, 2, 4, 12].iter().any(|k| now[*k] != then[*k]) {
             doc.pads_mut()[i].set_copper_at(now[0] as i32, now[1] as i32);
         }
         // Altium reads the middle and bottom sizes only in a top, middle, bottom stack.
