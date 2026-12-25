@@ -289,3 +289,64 @@ fn board_changes_can_be_left_out_on_the_way_back() {
     let (_, r2) = s.project.sch_components().find(|(_, c)| c.designator == "R2").unwrap();
     assert_eq!(r2.footprints[0], s.library.get("RES-0805").unwrap().footprint.name);
 }
+
+fn relabel(s: &mut Session, from: &str, to: &str) {
+    for i in &mut s.project.sheets[0].items {
+        let coppercraft_model::sch::Kind::NetLabel(l) = &i.kind else { continue };
+        if l.text == from {
+            let mut l = l.clone();
+            l.text = to.into();
+            i.kind = coppercraft_model::sch::Kind::NetLabel(l);
+        }
+    }
+}
+
+fn nets(s: &Session) -> Vec<&str> {
+    s.project.boards[0].nets.iter().map(|n| n.name.as_str()).collect()
+}
+
+#[test]
+fn a_renamed_net_leaves_no_empty_net_behind() {
+    let mut s = placed();
+    run(&mut s, "pcb.route", json!({"from": "R1.2", "to": "R2.1", "width": "0.25mm"}));
+    relabel(&mut s, "B", "VCC");
+    let list = each_can_be_left_out(&s, FORWARD);
+    assert_eq!(find(&list, "remove_net:B").needs, ["change_pad_net:R1.2", "change_pad_net:R2.1"]);
+    assert_eq!(find(&list, "remove_net:B").to.as_deref(), Some("not in the schematic and not used on the board"));
+    let r = run(&mut s, FORWARD, json!({}));
+    assert_eq!(r["nets_removed"], json!(["B"]), "{r}");
+    assert!(!nets(&s).contains(&"B") && nets(&s).contains(&"VCC"), "{:?}", nets(&s));
+    // The other nets have new numbers: pads and copper are still on the right ones.
+    assert_eq!((net(&s, "R1", "1"), net(&s, "R1", "2"), net(&s, "R2", "1"), net(&s, "R2", "2")), (Some("A"), Some("VCC"), Some("VCC"), Some("C")));
+    let b = &s.project.boards[0];
+    assert!(b.items.iter().filter_map(|i| i.net).all(|n| b.net_name(n) == Some("VCC")));
+    assert!(preview(&mut s, FORWARD).is_empty());
+}
+
+#[test]
+fn a_net_something_on_the_board_still_uses_is_kept() {
+    let mut s = placed();
+    run(&mut s, "pcb.design.netlist.edit_nets", json!({"add": ["CLASS", "COPPER", "RULE", "SPARE"]}));
+    run(&mut s, "pcb.class.set", json!({"name": "Mine", "add": ["CLASS"]}));
+    run(&mut s, "pcb.place.via", json!({"board": 0, "at": ["50mm", "50mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "COPPER"}));
+    let mut rule = s.project.boards[0].rules[0].clone();
+    rule.set_scope1("InNet('rule')");
+    s.project.boards[0].rules.push(rule);
+    let r = run(&mut s, FORWARD, json!({}));
+    assert_eq!(r["nets_removed"], json!(["SPARE"]), "{r}");
+    assert!(["CLASS", "COPPER", "RULE"].iter().all(|n| nets(&s).contains(n)), "{:?}", nets(&s));
+}
+
+#[test]
+fn a_board_with_no_schematic_keeps_its_nets() {
+    for sheet in [false, true] {
+        let mut s = crate::session();
+        run(&mut s, "pcb.board.add", json!({"name": "Main"}));
+        if sheet { run(&mut s, "sch.sheet.add", json!({"name": "Blank"})); }
+        run(&mut s, "pcb.design.netlist.edit_nets", json!({"add": ["VIN", "GND"]}));
+        assert!(preview(&mut s, FORWARD).is_empty());
+        run(&mut s, FORWARD, json!({}));
+        run(&mut s, FORWARD, json!({"leave_out": []}));
+        assert_eq!(nets(&s), ["VIN", "GND"]);
+    }
+}
