@@ -3,7 +3,7 @@
 use crate::flip::Flip;
 use crate::{Id, Origin, Param};
 use coppercraft_geom::{Arc, BoardPlacement, Coord, Point, Polygon};
-use coppercraft_rules::query::rename_nets;
+use coppercraft_rules::query::{names_net, rename_nets};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1060,6 +1060,33 @@ impl Board {
     pub fn each_net(&mut self, mut f: impl FnMut(&mut Option<NetId>)) {
         let items = self.items.iter_mut().chain(self.shelved.iter_mut()).map(|i| &mut **i).chain(self.components.iter_mut().flat_map(|c| c.footprint.items.iter_mut()));
         items.for_each(|i| i.each_net(&mut f));
+    }
+
+    /// The nets nothing on the board uses: no item, class or differential pair is on them, and no
+    /// rule names them.
+    pub fn idle_nets(&self) -> Vec<&str> {
+        let items = self.items.iter().chain(&self.shelved).map(|i| &**i).chain(self.components.iter().flat_map(|c| &c.footprint.items));
+        let used: BTreeSet<NetId> = items.flat_map(|i| [i.net, match &i.kind { Kind::Pad(p) => p.net, Kind::Pour(p) => p.net, _ => None }]).flatten().collect();
+        let own = &self.schematic_constraints;
+        let mut named: BTreeSet<&String> = self.classes.iter().chain(&own.members).flat_map(|c| &c.nets).collect();
+        named.extend(self.pairs.iter().chain(&own.pairs).flat_map(|p| [&p.positive, &p.negative]));
+        (0..).zip(&self.nets).filter(|(i, n)| !used.contains(&NetId(*i)) && !named.contains(&n.name) && !self.rules.iter().any(|r| names_net(r.scope1(), &n.name) || names_net(r.scope2(), &n.name))).map(|(_, n)| n.name.as_str()).collect()
+    }
+
+    /// Take nets off the board, and out of classes and differential pairs. What was on them is on
+    /// no net after; the other nets get new numbers.
+    pub fn remove_nets(&mut self, names: &BTreeSet<String>) {
+        let mut k = 0;
+        let map: Vec<Option<NetId>> = self.nets.iter().map(|n| (!names.contains(&n.name)).then(|| { k += 1; NetId(k - 1) })).collect();
+        self.each_net(|n| *n = n.and_then(|x| map.get(x.0 as usize).copied().flatten()));
+        self.nets.retain(|n| !names.contains(&n.name));
+        for c in self.classes.iter_mut().chain(self.schematic_constraints.members.iter_mut()) {
+            c.nets.retain(|n| !names.contains(n));
+        }
+        self.schematic_constraints.members.retain(|c| !c.nets.is_empty());
+        let keep = |p: &DiffPair| !names.contains(&p.positive) && !names.contains(&p.negative);
+        self.pairs.retain(keep);
+        self.schematic_constraints.pairs.retain(keep);
     }
 
     /// Give nets their new names (old to new) in classes, differential pairs and rule scopes. All
