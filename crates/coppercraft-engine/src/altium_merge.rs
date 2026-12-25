@@ -299,6 +299,15 @@ fn one_basis(base: &mut Project, ours: &mut Project, theirs: &Project) {
     }
 }
 
+/// The rules of `b` in the order `like` has them, those it has not last. Which rule wins goes by its
+/// priority, and a new Altium file has its rules in another order, so their order is no change.
+fn one_rule_order(b: &mut Shared<Board>, like: &Board) {
+    let place = |r: &Rule| like.rules.iter().position(|x| x.kind() == r.kind() && x.name() == r.name()).unwrap_or(usize::MAX);
+    if !b.rules.is_sorted_by_key(place) {
+        b.rules.sort_by_key(place);
+    }
+}
+
 /// Put what is on the second of two nets of one name on the first, as saving and opening does: a
 /// board file names the net of each object. An Altium board can have two such nets.
 fn one_net_a_name(b: &mut Board) {
@@ -407,6 +416,11 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     origins.give(&mut ours);
     ours.next_id = next;
     one_basis(&mut base, &mut ours, &theirs);
+    for b in base.boards.iter_mut().chain(&mut theirs.boards) {
+        if let Some(like) = ours.boards.iter().find(|x| x.id == b.id) {
+            one_rule_order(b, like);
+        }
+    }
     // What the import knows nothing of is not a difference.
     for p in [&mut base, &mut theirs] {
         (p.libraries, p.logo, p.templates, p.stamp) = (ours.libraries.clone(), ours.logo.clone(), ours.templates.clone(), ours.stamp.clone());
