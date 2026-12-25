@@ -1130,3 +1130,18 @@ fn an_unknown_gerber_layer_is_refused_with_the_names() {
     assert!(o.warnings.len() == 1 && o.warnings[0].contains("In1_Cu"), "{:?}", o.warnings);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An arc whose ends are the same point would be read as a full circle.
+#[test]
+fn ipc2581_draws_an_arc_too_short_to_have_two_ends_as_a_dot() {
+    use coppercraft_geom::{Arc, mm, pt};
+    use coppercraft_model::pcb::{Kind, Layer};
+    let arcs = |sweep| {
+        let mut p = led_project();
+        add(&mut p.boards[0].items, Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(mm(5.0), mm(5.0)), radius: mm(5.0), start: 0.0, sweep }, width: mm(0.25) });
+        let x = ipc(&p).0;
+        (x.matches("<Arc ").count(), x.contains("startX=\"10.0\" startY=\"5.0\" endX=\"10.0\" endY=\"5.0\""))
+    };
+    let none = ipc(&led_project()).0.matches("<Arc ").count();
+    assert_eq!((arcs(0.000_002), arcs(90.0).0), ((none, true), none + 1));
+}

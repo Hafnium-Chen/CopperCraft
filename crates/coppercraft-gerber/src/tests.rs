@@ -216,6 +216,19 @@ fn top_copper_geometry() {
     assert!(!p.ev.iter().any(|e| matches!(e, Ev::Flash { x: 19_000_000, .. })));
 }
 
+/// An arc whose ends are the same point is a full circle in a Gerber file.
+#[test]
+fn an_arc_too_short_to_have_two_ends_is_a_dot() {
+    let mut b = board();
+    let arc = |sweep| Arc { centre: pt(mm(20.0), mm(10.0)), radius: mm(5.0), start: 0.0, sweep };
+    b.items = vec![item(Kind::Arc { layer: Layer::Copper(0), arc: arc(0.000_002), width: mm(0.25) }).into(), item(Kind::Arc { layer: Layer::Copper(0), arc: arc(360.0), width: mm(0.3) }).into()];
+    b.components = vec![];
+    let f: HashMap<String, String> = render(&b, &Options::default()).into_iter().collect();
+    let p = parse(&f["demo-F_Cu.gbr"]);
+    let at = (25_000_000, 10_000_000);
+    assert!(matches!(&p.ev[..], [Ev::Draw { from, to, .. }, Ev::Arc { to: round, .. }] if (*from, *to, *round) == (at, at, at)), "{:?}", p.ev);
+}
+
 #[test]
 fn bottom_component_is_mirrored_onto_bottom_copper() {
     let f = files();
