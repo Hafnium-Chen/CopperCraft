@@ -540,31 +540,8 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
             (Some(x), None) => push(Change::whole(Removed, "component", &x.designator, is(&x.params, &x.footprint.name), format!("{} removed from the board", x.designator)), Some(id)),
             (None, Some(y)) => push(Change::whole(Added, "component", &y.designator, is(&y.params, &y.footprint.name), format!("{} added to the board at {}", y.designator, at(y.placement.at))), Some(id)),
             (Some(x), Some(y)) => {
-                let mut parts = Parts::default();
-                if x.designator != y.designator {
-                    parts.tell(format!("renamed from {}", x.designator), "designator", x.designator.clone(), y.designator.clone());
-                }
-                placement(&numbers(x.placement), &numbers(y.placement), ("flipped to the bottom", "flipped to the top"), &mut parts);
-                if x.footprint.name != y.footprint.name {
-                    parts.turn("footprint", &x.footprint.name, &y.footprint.name);
-                } else if x.footprint != y.footprint {
-                    let (fx, fy) = (&x.footprint.items, &y.footprint.items);
-                    let nets: Vec<Detail> = if fx.len() == fy.len() { fx.iter().zip(fy).filter(|(p, q)| net_moved(a, p.net, b, q.net)).map(|(p, q)| pad_net(net(a, p.net), net(b, q.net), &q.kind)).collect() } else { vec![] };
-                    let same = fx.len() == fy.len() && fx.iter().zip(fy).all(|(p, q)| p.kind == q.kind || alike(&p.kind, &q.kind)) && x.footprint.bodies == y.footprint.bodies && x.footprint.description == y.footprint.description;
-                    if !nets.is_empty() {
-                        parts.say.push("pad nets changed".into());
-                        parts.details.extend(nets);
-                    }
-                    if !same {
-                        parts.push("footprint edited".into());
-                    }
-                }
-                if x.locked != y.locked {
-                    parts.push((if y.locked { "locked" } else { "unlocked" }).into());
-                }
-                parts.params(&x.params, &y.params, "");
-                if !parts.say.is_empty() || x.unique_id != y.unique_id {
-                    push(Change::edited("component", &y.designator, &y.designator, parts), Some(id));
+                if let Some(c) = component(a, x, b, y) {
+                    push(c, Some(id));
                 }
             }
             _ => {}
@@ -580,6 +557,34 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
             _ => {}
         }
     }
+}
+
+/// What differs in a component that both boards have.
+fn component(a: &Board, x: &pcb::Component, b: &Board, y: &pcb::Component) -> Option<Change> {
+    let mut parts = Parts::default();
+    if x.designator != y.designator {
+        parts.tell(format!("renamed from {}", x.designator), "designator", x.designator.clone(), y.designator.clone());
+    }
+    placement(&numbers(x.placement), &numbers(y.placement), ("flipped to the bottom", "flipped to the top"), &mut parts);
+    if x.footprint.name != y.footprint.name {
+        parts.turn("footprint", &x.footprint.name, &y.footprint.name);
+    } else if x.footprint != y.footprint {
+        let (fx, fy) = (&x.footprint.items, &y.footprint.items);
+        let nets: Vec<Detail> = if fx.len() == fy.len() { fx.iter().zip(fy).filter(|(p, q)| net_moved(a, p.net, b, q.net)).map(|(p, q)| pad_net(net(a, p.net), net(b, q.net), &q.kind)).collect() } else { vec![] };
+        let same = fx.len() == fy.len() && fx.iter().zip(fy).all(|(p, q)| p.kind == q.kind || alike(&p.kind, &q.kind)) && x.footprint.bodies == y.footprint.bodies && x.footprint.description == y.footprint.description;
+        if !nets.is_empty() {
+            parts.say.push("pad nets changed".into());
+            parts.details.extend(nets);
+        }
+        if !same {
+            parts.push("footprint edited".into());
+        }
+    }
+    if x.locked != y.locked {
+        parts.push((if y.locked { "locked" } else { "unlocked" }).into());
+    }
+    parts.params(&x.params, &y.params, "");
+    (!parts.say.is_empty() || x.unique_id != y.unique_id).then(|| Change::edited("component", &y.designator, &y.designator, parts))
 }
 
 /// A pad on another net: `pad 1 net`.

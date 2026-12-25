@@ -164,12 +164,15 @@ pub struct Marks {
     pub(super) revision: u64,
 }
 
+/// What a look at git finds: the marks of the files, and what is in the project's folder.
+type GitRead = (HashMap<PathBuf, Git>, Vec<Entry>);
+
 #[derive(Default)]
 struct Watch {
     /// The files asked about, and the saves counted when they were.
     files: Vec<PathBuf>,
     saves: u64,
-    job: Option<Job<(HashMap<PathBuf, Git>, Vec<Entry>)>>,
+    job: Option<Job<GitRead>>,
     marks: HashMap<PathBuf, Git>,
     /// The project's folder, read with git.
     folder: Rc<Vec<Entry>>,
