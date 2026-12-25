@@ -7,6 +7,7 @@
 //! label, then a power port, a port, a sheet entry, or the first pin.
 
 pub mod built;
+mod bus_ends;
 pub mod channel_names;
 pub mod channels;
 pub mod directives;
@@ -329,7 +330,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut pset_items: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
     // Parameter sets whose tip sits on a blanket edge belong to the blanket, not to a net.
     let mut on_blanket: HashSet<usize> = HashSet::new();
-    let mut bus_sets: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new(); // the net labels of the bus each is on
+    let mut bus_sets: BTreeMap<usize, BTreeSet<(Strength, String)>> = BTreeMap::new(); // the nets of the bus each is on
     let scope = effective_scope(project);
     let local_labels = scope != NetScope::Global;
     let global_ports = matches!(scope, NetScope::Flat | NetScope::Global);
@@ -353,6 +354,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut ports: Vec<(usize, String, usize, bool)> = vec![];
     let mut entries: Vec<(usize, usize, String, usize, bool)> = vec![]; // (sheet, child, name, node, on bus)
     let mut symbol_notes: Vec<(usize, String, Option<usize>)> = vec![];
+    let mut places = BTreeMap::new();
     let mut loose_labels = std::collections::BTreeSet::new();
     let mut item_nodes: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
     let mut port_nodes = Vec::new();
@@ -364,7 +366,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(fold(&p.net)) } else { None }).collect()
     };
 
+    // A member of the bus on a port or sheet entry, by its node and the place in its range.
+    let member = |node: usize, i: usize| (Strength::Entry, format!("{node}/{i}"));
+
     for (si, sheet) in project.sheets.iter().enumerate() {
+        let own_names = names.len();
         // Every connectable thing on this sheet: (node, kind of contact).
         let mut wires: Vec<(usize, &[Point])> = vec![];
         let mut label_nodes: HashMap<usize, coppercraft_model::Id> = HashMap::new();
@@ -554,16 +560,31 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let bus_at = |p: Point| buses_at.joined(p, None).first().copied();
         let sets: Vec<(usize, usize)> = points.iter().filter(|(n, _, note)| *note && !label_nodes.contains_key(n) && !on_blanket.contains(n)).filter_map(|&(n, p, _)| Some((n, uf.find(bus_at(p)?)))).collect();
         bus_sets.extend(sets.iter().map(|s| (s.0, BTreeSet::new())));
-        for (n, _, name, _) in names.iter().filter(|x| !sets.is_empty() && x.3 == si && bus_range(&x.2).is_some()) {
+        for (n, strength, name, _) in names.iter().filter(|x| !sets.is_empty() && x.3 == si && bus_range(&x.2).is_some()) {
             let on: Vec<usize> = points.iter().filter(|p| p.0 == *n).filter_map(|p| bus_at(p.1)).map(|b| uf.find(b)).collect();
             for (set, _) in sets.iter().filter(|s| on.contains(&s.1)) {
-                bus_sets.entry(*set).or_default().extend(expand(name).iter().map(|m| label_key(si, m)));
+                bus_sets.entry(*set).or_default().extend(expand(name).iter().enumerate().map(|(i, m)| if *strength == Strength::Label { (Strength::Label, label_key(si, m)) } else { member(*n, i) }));
             }
         }
         for (n, _, name, _) in names.iter().filter(|x| naming.numbers && x.3 == si && bus_range(&x.2).is_some()) {
             if points.iter().any(|p| p.0 == *n && bus_at(p.1).is_some()) {
                 naming.whole.extend(expand(name).iter().map(|m| (si, fold(m))));
             }
+        }
+        let harnessed = harness_nodes.iter().filter(|h| h.0 == si).map(|h| h.3).collect();
+        let (joined, notes) = bus_ends::on_sheet(sheet, &names[own_names..], &points, [&buses_at, &contacts.wires], &harnessed, &mut uf);
+        for ((n, i), to) in joined {
+            let a = group(&mut uf, &mut global, member(n, i));
+            let b = group(&mut uf, &mut global, match to {
+                bus_ends::To::Label(m) => (Strength::Label, label_key(si, &m)),
+                bus_ends::To::Member(n, i) => member(n, i),
+            });
+            uf.join(a, b);
+        }
+        let end_items: HashMap<usize, coppercraft_model::Id> = if notes.is_empty() { HashMap::new() } else { port_nodes.iter().map(|p| (p.2, p.1)).chain(entry_nodes.iter().map(|e| (e.1, e.0.1))).collect() };
+        for n in notes {
+            places.insert(n.message.clone(), Place { sheet: si, at: n.at, items: end_items.get(&n.node).copied().into_iter().collect(), names: Default::default() });
+            warnings.push(n.message);
         }
         // A label on bare sheet, or only on another label or a parameter set, names nothing here.
         for &(n, p, _) in &points {
@@ -601,8 +622,8 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
     }
 
-    // Hierarchy: a sheet entry is the port of the same name on the sheet below it. A bus entry
-    // also joins each member net (D[0..7] -> D0..D7) of the two sheets.
+    // Hierarchy: a sheet entry is the port of the same name on the sheet below it. The members
+    // of a bus entry join those of the port, each with the nets of the bus drawn on it ([`bus_ends`]).
     for (si, name, child) in &symbol_notes {
         if child.is_none() {
             warnings.push(format!("sheet symbol {name} on {}: no sheet to open (check its file name)", project.sheets[*si].name));
@@ -618,11 +639,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             uf.join(*node, *pnode);
             if bus_range(name).is_some() {
                 if !(*on_bus && *port_on_bus) {
-                    warnings.push(format!("bus {name} between {} and {} is not drawn on a bus at both ends", project.sheets[*si].name, project.sheets[*child].name));
+                    warnings.push(format!("bus {name} between {} and {} is not drawn on a bus at both ends, so its nets are not joined there", project.sheets[*si].name, project.sheets[*child].name));
                 }
-                for m in expand(name) {
-                    let a = group(&mut uf, &mut global, (Strength::Label, label_key(*si, &m)));
-                    let b = group(&mut uf, &mut global, (Strength::Label, label_key(*child, &m)));
+                for i in 0..expand(name).len() {
+                    let [a, b] = [*node, *pnode].map(|n| group(&mut uf, &mut global, member(n, i)));
                     uf.join(a, b);
                 }
             }
@@ -655,7 +675,6 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     // Harnesses: an entry joins the same-named entry on every connector of its signal harness.
     let mut shared: HashMap<(usize, String), (usize, &str)> = HashMap::new();
     let mut noted: Vec<(String, NetIssue, usize)> = vec![]; // what is said of the net a node is on
-    let mut places = BTreeMap::new();
     let mut carried: BTreeMap<(usize, String), Vec<harness_bus::End>> = BTreeMap::new();
     for (si, ii, name, n) in &harness_nodes {
         if let Some(&g) = hz.group_of.get(&(*si, *ii)) {
@@ -818,7 +837,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut bus_nets: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for (n, labels) in bus_sets {
         if !root_name.contains_key(&uf.find(n)) {
-            let nets: BTreeSet<String> = labels.into_iter().filter_map(|l| root_name.get(&uf.find(*global.get(&(Strength::Label, l))?)).cloned()).collect();
+            let nets: BTreeSet<String> = labels.into_iter().filter_map(|l| root_name.get(&uf.find(*global.get(&l)?)).cloned()).collect();
             bus_nets.insert(n, nets.into_iter().collect());
         }
     }
@@ -918,6 +937,8 @@ fn meet(a: &[Point], b: &[Point]) -> bool {
     ends(a, b) || ends(b, a)
 }
 
+#[cfg(test)]
+mod bus_ends_tests;
 #[cfg(test)]
 mod contact_tests;
 
