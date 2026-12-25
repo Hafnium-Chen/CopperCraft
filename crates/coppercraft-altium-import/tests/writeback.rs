@@ -491,7 +491,8 @@ fn corpus_component_flip_round_trips() {
     let ci = (0..b.components.len()).filter(|&c| has_pads(&b.components[c])).max_by_key(|&c| extra(c as u16)).unwrap();
     b.components[ci].placement.mirror = true;
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
-    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    // Copper under the part changed, so the pours there are named for repouring; the same below.
+    assert!(r.warnings.iter().all(|w| w.contains("no longer suits")), "{} warnings", r.warnings.len());
     assert_eq!(r.changed.get("Components6"), Some(&1));
     let bytes = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1;
     let doc = PcbDoc::from_bytes(bytes).unwrap();
@@ -580,7 +581,7 @@ fn corpus_delete_round_trips() {
     let pi = c.footprint.items.iter().position(|i| matches!(i.kind, Kind::Pad(_))).unwrap();
     let p = c.footprint.items.remove(pi).origin.unwrap().index;
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
-    assert!(r.warnings.is_empty() && r.changed.is_empty() && r.added.is_empty(), "{} warnings", r.warnings.len());
+    assert!(r.warnings.iter().all(|w| w.contains("no longer suits")) && r.changed.is_empty() && r.added.is_empty(), "{} warnings", r.warnings.len());
     assert_eq!((r.deleted.get("Tracks6"), r.deleted.get("Pads6")), (Some(&1), Some(&1)));
     let doc = PcbDoc::from_bytes(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1).unwrap();
 
@@ -683,7 +684,7 @@ fn corpus_pad_and_text_edits_round_trip() {
         want_text = Some((idx, t.clone()));
     }
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
-    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    assert!(r.warnings.iter().all(|w| w.contains("no longer suits")), "{} warnings", r.warnings.len());
     assert_eq!(r.changed.get("Pads6"), Some(&1));
     assert_eq!(r.changed.get("Texts6").copied(), want_text.as_ref().map(|_| 1));
     let doc = PcbDoc::from_bytes(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1).unwrap();
