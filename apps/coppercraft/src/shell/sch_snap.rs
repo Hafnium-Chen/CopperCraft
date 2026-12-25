@@ -263,13 +263,16 @@ impl Shell {
             return;
         }
         let Some((at, hot)) = self.snap_sheet().and_then(|s| sch_snap::electrical(s, raw, prefs::elec_range(), viewcmds::sheet_step(), &[])) else { return };
-        let c = xf.p(at);
-        let red = Stroke::new(2.0, Color32::from_rgb(0xE0, 0x20, 0x20));
-        let r = if hot == Hot::Wire { 5.0 } else { 7.0 };
-        p.circle_stroke(c, r, red);
-        p.line_segment([c - vec2(r, r), c + vec2(r, r)], red);
-        p.line_segment([c + vec2(-r, r), c + vec2(r, -r)], red);
+        draw_marker(p, xf.p(at), if hot == Hot::Wire { 5.0 } else { 7.0 });
     }
+}
+
+/// A red ring of radius `r` and a cross at `c`: what is drawn connects here.
+pub(super) fn draw_marker(p: &egui::Painter, c: egui::Pos2, r: f32) {
+    let red = Stroke::new(2.0, Color32::from_rgb(0xE0, 0x20, 0x20));
+    p.circle_stroke(c, r, red);
+    p.line_segment([c - vec2(r, r), c + vec2(r, r)], red);
+    p.line_segment([c + vec2(-r, r), c + vec2(r, -r)], red);
 }
 
 #[cfg(test)]

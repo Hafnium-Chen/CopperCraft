@@ -657,6 +657,8 @@ impl Shell {
             }
             if self.kind() == DocKind::Schematic {
                 self.snap_marker(p, &xf, raw);
+            } else if let Some(at) = self.route_target(raw, tol) {
+                super::sch_snap::draw_marker(p, xf.p(at), 7.0);
             }
         }
     }
@@ -1294,9 +1296,9 @@ fn board_snap(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn Fn
 /// or arc under it (its centre line, on its layer, which comes back too), else on the nearest
 /// pad, via or track end within three grid steps; with none, a free track on no net starts at the
 /// grid point.
-fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> (Point, Option<Option<String>>, Option<pcb::Layer>) {
+pub(super) fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> (Point, Option<Option<String>>, Option<pcb::Layer>) {
     match board_snap(b, raw, tol, grid, seen) {
-        (_, None) => match track_under(b, raw, tol, seen) {
+        (_, None) => match track_under(b, raw, tol, &|l, _| seen(l)) {
             Some((at, layer, net)) => (at, Some(net), Some(layer)),
             None => {
                 let (at, copper) = board_snap(b, raw, tol.max(3 * grid), grid, seen);
@@ -1307,9 +1309,9 @@ fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn F
     }
 }
 
-/// The free track or arc under `q` (nearest first): the closest point on its centre line, its
-/// layer and its net.
-fn track_under(b: &pcb::Board, q: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(Point, pcb::Layer, Option<String>)> {
+/// The free track or arc under `q` (nearest first) of those `of` lets through by layer and net: the
+/// closest point on its centre line, its layer and its net.
+pub(super) fn track_under(b: &pcb::Board, q: Point, tol: Coord, of: &dyn Fn(pcb::Layer, Option<pcb::NetId>) -> bool) -> Option<(Point, pcb::Layer, Option<String>)> {
     let foot = |a: Point, c: Point| {
         let (dx, dy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
         let l2 = dx * dx + dy * dy;
@@ -1319,14 +1321,15 @@ fn track_under(b: &pcb::Board, q: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -
     };
     let mut best: Option<(f64, Point, pcb::Layer, Option<pcb::NetId>)> = None;
     for it in &b.items {
-        let (layer, width, pts) = match &it.kind {
-            pcb::Kind::Track { layer, a, b, width } => (*layer, *width, vec![*a, *b]),
-            pcb::Kind::Arc { layer, arc, width } => (*layer, *width, arc.flatten(1_000)),
-            _ => continue,
-        };
-        if !matches!(layer, pcb::Layer::Copper(_)) || !seen(layer) {
+        let layer = view::layer_of(&it.kind);
+        if !matches!(layer, pcb::Layer::Copper(_)) || !of(layer, it.net) {
             continue;
         }
+        let (width, pts) = match &it.kind {
+            pcb::Kind::Track { a, b, width, .. } => (*width, vec![*a, *b]),
+            pcb::Kind::Arc { arc, width, .. } => (*width, arc.flatten(1_000)),
+            _ => continue,
+        };
         for w in pts.windows(2) {
             let (p, d) = foot(w[0], w[1]);
             if d <= (width / 2 + tol) as f64 && best.as_ref().is_none_or(|x| d < x.0) {
