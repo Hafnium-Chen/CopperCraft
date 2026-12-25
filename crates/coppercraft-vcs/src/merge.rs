@@ -114,20 +114,22 @@ fn split_next_id(line: &str) -> (Option<u64>, Option<serde_json::Value>) {
     (n, Some(v))
 }
 
-/// The sides with the newest format any of them has. A file says it is of a newer one for what is in
-/// it, so that is no change of the header; writing the merged file gives it the one it needs.
-fn one_format(mut sides: [Vec<(Key, String)>; 3]) -> [Vec<(Key, String)>; 3] {
-    let tag = |line: &str| {
-        let (kind, n) = line.strip_prefix("{\"format\":\"")?.split_once('"')?.0.split_once(' ')?;
-        Some((n.parse::<u32>().ok()?, format!("{{\"format\":\"{kind} {n}\"")))
+/// Give the headers of all three texts the higher format number of the two sides. The number
+/// follows from what the file holds, so it is no edit to conflict over, and the merged text can
+/// hold what either side needs the higher one for. The next save sets it anew.
+fn level_formats(texts: [&mut [(Key, String)]; 3]) {
+    let tag = |t: &[(Key, String)]| -> Option<(u32, String)> {
+        let head = &t.iter().find(|(k, _)| *k == Key::Header)?.1;
+        let tag = serde_json::from_str::<serde_json::Value>(head).ok()?["format"].as_str()?.to_string();
+        Some((tag.split_once(' ')?.1.parse().ok()?, tag))
     };
-    let newest = sides.iter().filter_map(|s| tag(&s.first()?.1)).max();
-    for (_, line) in sides.iter_mut().filter_map(|s| s.first_mut()) {
-        if let (Some((_, new)), Some((_, old))) = (&newest, tag(line)) {
-            line.replace_range(..old.len(), new);
+    let Some((_, high)) = tag(texts[1]).max(tag(texts[2])) else { return };
+    for t in texts {
+        let Some((_, was)) = tag(t) else { continue };
+        if let Some((_, head)) = t.iter_mut().find(|(k, _)| *k == Key::Header) {
+            *head = head.replacen(&format!("\"format\":\"{was}\""), &format!("\"format\":\"{high}\""), 1);
         }
     }
-    sides
 }
 
 /// Headers merge like lines, except a project's `next_id` takes the larger of the two.
@@ -347,7 +349,8 @@ pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
 
 /// Merge line by line; `after_header` goes in as it is after the first line.
 fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after_header: &str) -> Merged {
-    let [o, mut a, mut b] = one_format([base, ours, theirs].map(keyed));
+    let (mut o, mut a, mut b) = (keyed(base), keyed(ours), keyed(theirs));
+    level_formats([&mut o, &mut a, &mut b]);
     unlink_new_parts(&o, &mut a);
     unlink_new_parts(&o, &mut b);
     name_new_variant_parts(&o, &mut a, &mut b);
