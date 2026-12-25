@@ -486,7 +486,9 @@ fn mask_rule(b: &Board) -> Option<Rule> {
 
 /// Rules6: every rule as its own ordered properties after its 2 byte kind. Kinds with no known
 /// Altium number (signal integrity, ours) are left out and named in a warning. `rules` are those
-/// of `b`, with any the planes need.
+/// of `b`, with any the planes need. Each kind is numbered from 1 and has its first rule last:
+/// Altium threw away the priorities of two boards with one of 77 and 85 and numbered the rules
+/// again from the end of the file, and so the same rule wins.
 fn rules(b: &Board, rules: &[Rule], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
     let mut all = rules.to_vec();
@@ -496,6 +498,14 @@ fn rules(b: &Board, rules: &[Rule], doc: &mut PcbDoc, file: &str, report: &mut R
         all.push(r);
     }
     crate::impedance::to_altium(&mut all, &b.impedance);
+    all.sort_by_key(Rule::priority);
+    let mut last: BTreeMap<String, i64> = BTreeMap::new();
+    for r in &mut all {
+        let n = last.entry(r.kind().name().to_string()).or_default();
+        *n += 1;
+        r.set_priority(*n);
+    }
+    all.reverse();
     for (i, r) in all.iter().enumerate() {
         let Some(code) = r.kind().rules6_code() else {
             skipped.insert(r.kind().name().to_string());

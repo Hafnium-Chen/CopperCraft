@@ -122,7 +122,9 @@ fn an_edited_rule_the_import_had_added_is_written() {
     rule(&mut imp, &name).set_comment("Ask the fab");
     let (r, file) = d.export(&imp, "out");
     assert_eq!((r.added.get("Rules6"), r.unwritten.len()), (Some(&1), 0), "{:?}", r.warnings);
-    assert_eq!(rule(&mut import(&file).unwrap(), &name).comment(), "Ask the fab");
+    let mut back = import(&file).unwrap();
+    let back = rule(&mut back, &name);
+    assert_eq!((back.comment(), back.priority()), ("Ask the fab", 1), "the only rule of its kind");
 }
 
 #[test]
@@ -273,4 +275,33 @@ fn impedance_sizes_for_a_changed_stack_are_named_and_altiums_id_is_kept() {
     assert!(named(&export_new(&imp.project, &to).unwrap()));
     let pcb = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
     assert!(PcbDoc::read(&pcb).unwrap().rules().iter().all(|r| r.get(BASIS).is_none()));
+}
+
+/// Altium numbered every rule again, last in the file first, for boards of 76 and 84 rules whose last one
+/// had that number for its priority. The file has each kind numbered 1, 2, 3 and its first rule
+/// last, so the same rule wins either way.
+#[test]
+fn a_new_file_numbers_the_rules_of_each_kind_from_one_and_has_the_first_last() {
+    let d = Dir::new("order");
+    let mut imp = import(&d.source()).unwrap();
+    let all = rules(&mut imp);
+    all.retain(|r| r.kind() != RuleKind::PolygonConnect);
+    // The priorities have gaps and two alike, of which the first in the list wins.
+    for (name, priority) in [("Poly_VCC", 1), ("Poly_GND", 3), ("Poly_GND2", 3), ("Poly_All", 80)] {
+        all.push(Rule::new(RuleKind::PolygonConnect, name, priority));
+    }
+    let to = d.0.join("new");
+    export_new(&imp.project, &to).unwrap();
+    let file = std::fs::read_dir(&to).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
+    let doc = PcbDoc::read(&file).unwrap();
+    let mut kinds: std::collections::BTreeMap<String, Vec<(i64, String)>> = Default::default();
+    for r in doc.rules() {
+        kinds.entry(r.get("RULEKIND").unwrap()).or_default().push((r.get("PRIORITY").unwrap().parse().unwrap(), r.get("NAME").unwrap()));
+    }
+    for (kind, found) in &kinds {
+        let numbers: Vec<i64> = found.iter().map(|f| f.0).collect();
+        assert_eq!(numbers, (1..=numbers.len() as i64).rev().collect::<Vec<_>>(), "{kind}");
+    }
+    let names: Vec<&str> = kinds["PolygonConnect"].iter().rev().map(|f| f.1.as_str()).collect();
+    assert_eq!(names, ["Poly_VCC", "Poly_GND", "Poly_GND2", "Poly_All"]);
 }
