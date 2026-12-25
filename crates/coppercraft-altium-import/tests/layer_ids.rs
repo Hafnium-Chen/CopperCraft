@@ -299,6 +299,75 @@ fn a_part_outline_on_a_high_mechanical_layer_keeps_its_number() {
     assert_eq!(outline_of_part(&written(&p, &src)), want, "flipped over the original");
 }
 
+/// The layers everything of U1 but its pad and body is on, then the body's, by name.
+fn part_layers(d: &PcbDoc) -> (Vec<Option<AltiumLayer>>, Vec<Option<String>>) {
+    let of = |c: Option<u16>| c == Some(0);
+    let mut out = vec![];
+    macro_rules! add {
+        ($($of:ident),*) => { $(out.extend(d.$of().iter().filter(|r| of(r.component())).map(|r| Some(r.layer())));)* };
+    }
+    add!(tracks, arcs, fills, texts);
+    out.extend(d.regions().iter().chain(d.shape_regions()).filter(|r| of(r.component())).map(|r| AltiumLayer::from_v7_name(&r.props().get("V7_LAYER")?)));
+    (out, d.bodies().iter().chain(d.shape_bodies()).map(|b| b.props().get("V7_LAYER")).collect())
+}
+
+/// A flipped part swaps the mechanical layers that the file pairs, not only 15 and 16 (#1084).
+#[test]
+fn a_flipped_part_swaps_the_layer_pairs_of_the_file() {
+    swaps_a_pair(2, 3);
+}
+
+/// Mechanical 17 to 32 have no byte of their own: the flip goes to and from their full number.
+#[test]
+fn a_flipped_part_swaps_a_pair_with_a_high_mechanical_layer() {
+    swaps_a_pair(13, 17);
+    swaps_a_pair(17, 13);
+    swaps_a_pair(18, 32);
+}
+
+/// U1's outline is on Mechanical `from`, which the file pairs with `to`, and its bodies on 1,
+/// paired with 31.
+fn swaps_a_pair(from: u8, to: u8) {
+    let mut doc = original();
+    let name = |n: u8| format!("MECHANICAL{n}");
+    let pairs = [("MECHPAIR1L1", name(from)), ("MECHPAIR1L2", name(to)), ("MECHPAIR2L1", name(31)), ("MECHPAIR2L2", name(1))];
+    pairs.iter().for_each(|(k, v)| doc.board_records_mut()[0].set(k, v));
+    macro_rules! outline {
+        ($($to:ident),*) => { $(assert!(doc.$to()[1].set_layer(AltiumLayer::Mechanical(from)));)* };
+    }
+    outline!(tracks_mut, arcs_mut, fills_mut, texts_mut);
+    let region = |r: &mut coppercraft_altium::pcb::Region| {
+        let mut props = r.props();
+        props.set("V7_LAYER", &name(from));
+        r.set_layer_id(AltiumLayer::Mechanical(from).byte());
+        r.set_props(&props);
+    };
+    region(&mut doc.regions_mut()[1]);
+    region(&mut doc.shape_regions_mut()[1]);
+    let all = |outline: u8, body: u8| (vec![Some(AltiumLayer::Mechanical(outline)); 6], vec![Some(format!("MECHANICAL{body}")); 2]);
+    assert_eq!(part_layers(&doc), all(from, 1));
+
+    let (src, p) = saved(&format!("pairs{from}"), &doc);
+    let mut q = p.clone();
+    q.boards[0].components[0].placement.mirror = true;
+    let now = written(&q, &src);
+    assert_eq!(part_layers(&now), all(to, 31), "over the original");
+    let (files, _) = render_new(&q).unwrap();
+    let new = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    assert_eq!(part_layers(&new), all(to, 31), "a new export");
+    // Both name the same pairs, and give the footprint as it was drawn.
+    for (name, d) in [("over", &now), ("new", &new)] {
+        assert!(pairs.iter().all(|(k, v)| d.board().unwrap().get(k).as_ref() == Some(v)), "{name}");
+        let back = saved(&format!("{name}{from}"), d).1;
+        let layers = |p: &Project| p.boards[0].components[0].footprint.items.iter().map(|i| layer_of(&mut i.kind.clone()).copied()).collect::<Vec<_>>();
+        assert!(back.boards[0].components[0].placement.mirror && layers(&back) == layers(&p), "{name}: {:?}", layers(&back));
+    }
+    // A project from before the pairs were read flips by the usual one, and changes nothing else.
+    let mut old = p.clone();
+    old.boards[0].layer_pairs.clear();
+    assert!(written(&old, &src).to_bytes().unwrap() == PcbDoc::read(&src).unwrap().to_bytes().unwrap());
+}
+
 /// On every real board: the same edits, and every record names one layer after them.
 #[test]
 fn corpus_records_are_on_one_layer_after_edits() {

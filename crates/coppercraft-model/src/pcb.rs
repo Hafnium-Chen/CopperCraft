@@ -1,5 +1,6 @@
 //! Boards. Coordinates are nanometres in board space, Y up.
 
+use crate::flip::Flip;
 use crate::{Id, Origin, Param};
 use coppercraft_geom::{Arc, BoardPlacement, Coord, Point, Polygon};
 use coppercraft_rules::query::rename_nets;
@@ -31,7 +32,7 @@ pub enum Layer {
 impl Layer {
     /// Footprint courtyards (the area a part needs, body or pads plus 0.25 mm) live on Mechanical 15,
     /// as in Altium's IPC footprint wizard. It pairs with Mechanical 16: a part on the bottom
-    /// shows its courtyard there ([`Layer::paired_mechanical`]).
+    /// shows its courtyard there, unless the board has pairs of its own ([`Board::layer_pairs`]).
     pub const COURTYARD: Layer = Layer::Mechanical(15);
     /// The courtyard layer of bottom-side parts.
     pub const BOTTOM_COURTYARD: Layer = Layer::Mechanical(16);
@@ -45,10 +46,12 @@ impl Layer {
     /// the V-score lines and "V-CUT" text JLCPCB asks for there; Mechanical 10.
     pub const OUTLINE_MARKS: Layer = Layer::Mechanical(10);
 
-    /// The same layer seen from the other side of a board with `copper` copper layers. Whatever
-    /// flips with a part goes through this: both outer copper layers swap, and the inner ones.
-    pub fn other_side(self, copper: usize) -> Layer {
-        let last = copper.max(2) as u8 - 1;
+    /// The same layer seen from the other side of the board ([`Board::flip`], or its number of
+    /// copper layers where only copper matters). Whatever flips with a part goes through this:
+    /// both outer copper layers swap, the inner ones, and the paired mechanical layers.
+    pub fn other_side(self, flip: impl Into<Flip>) -> Layer {
+        let flip = flip.into();
+        let last = flip.copper().max(2) as u8 - 1;
         match self {
             Layer::Copper(n) => Layer::Copper(last - n.min(last)),
             Layer::TopOverlay => Layer::BottomOverlay,
@@ -57,17 +60,7 @@ impl Layer {
             Layer::BottomPaste => Layer::TopPaste,
             Layer::TopSolder => Layer::BottomSolder,
             Layer::BottomSolder => Layer::TopSolder,
-            l => l.paired_mechanical(),
-        }
-    }
-
-    /// Altium's component layer pairs for mechanical layers: the courtyards. Any other layer is
-    /// returned as is. Every place that flips a part to the other side applies this.
-    pub fn paired_mechanical(self) -> Layer {
-        match self {
-            Layer::COURTYARD => Layer::BOTTOM_COURTYARD,
-            Layer::BOTTOM_COURTYARD => Layer::COURTYARD,
-            l => l,
+            l => flip.paired(l),
         }
     }
 
@@ -864,10 +857,9 @@ impl Component {
         self.placement.mirror
     }
 
-    /// The board layer that `layer` of this part's footprint is on, on a board with `copper` copper
-    /// layers.
-    pub fn board_layer(&self, layer: Layer, copper: usize) -> Layer {
-        if self.bottom() { layer.other_side(copper) } else { layer }
+    /// The board layer that `layer` of this part's footprint is on ([`Layer::other_side`]).
+    pub fn board_layer(&self, layer: Layer, flip: impl Into<Flip>) -> Layer {
+        if self.bottom() { layer.other_side(flip) } else { layer }
     }
 
     /// A net tie joins the nets on its pads on purpose, so copper inside it may touch across them.
@@ -890,6 +882,10 @@ pub struct Board {
     /// Where the stack came from, when it was picked from the published ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stackup: Option<ChosenStackup>,
+    /// The mechanical layers a flipped part swaps, as the Altium file of an imported board pairs
+    /// them. None is the usual pair, the courtyards ([`Layer::COURTYARD`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layer_pairs: Vec<(u8, u8)>,
     pub outline: Vec<Edge>,
     #[serde(default)]
     pub cutouts: Vec<Vec<Edge>>,

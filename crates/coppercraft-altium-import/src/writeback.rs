@@ -29,6 +29,7 @@ use crate::pcb::Ctx;
 use crate::{Error, erc_levels, file_name, keepout};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRec, PropRecord};
 use coppercraft_connect::erc_options::{LEVEL_PREFIX, is_option};
+use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, COMPONENT_KIND, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, StackKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
@@ -927,11 +928,11 @@ fn flipped(cv: &Conv, l: AL) -> Option<AL> {
     (f != m).then(|| cv.layer(f).map(|id| AL::from_v7_id(id as u32))).flatten()
 }
 
-/// The one byte Altium layer and its `V7_LAYER` name for a footprint object on `l` of a part
-/// placed at `pl`, in `doc` (written as `file`).
-pub(super) fn footprint_layer(doc: &PcbDoc, file: &str, pl: Placement, l: Layer) -> Option<(u8, String)> {
-    let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect(), high: true }, nets: 0 };
-    let al = AL::from_v7_id(cv.side(Some(pl), l)? as u32);
+/// The one byte Altium layer and its `V7_LAYER` name for a footprint object on `l` in `doc`
+/// (written as `file`), of a part on the other side of the board when there is a `flip`.
+pub(super) fn footprint_layer(doc: &PcbDoc, file: &str, flip: Option<Flip>, l: Layer) -> Option<(u8, String)> {
+    let cv = Conv { cx: Ctx::new(file, doc, &[]), nets: 0 };
+    let al = AL::from_v7_id(cv.layer(flip.map_or(l, |f| l.other_side(f)))? as u32);
     Some((al.byte(), object_layer_name(al)?))
 }
 
@@ -990,7 +991,7 @@ fn move_keepout(doc: &mut PcbDoc, cv: &Conv, stream: &str, i: usize, m: &Move) {
     let flips = m.old.mirror != m.new.mirror;
     let r = |(x, y): (f64, f64)| (x.round() as i32, y.round() as i32);
     let p = |x: i32, y: i32| r(m.p(f64::from(x), f64::from(y)));
-    let side = |l: AL| if flips { flipped(cv, l).and_then(AL::id) } else { None };
+    let side = |l: AL| if flips { flipped(cv, l) } else { None };
     match stream {
         "Tracks6" => {
             let t = &mut doc.tracks_mut()[i];
@@ -999,7 +1000,9 @@ fn move_keepout(doc: &mut PcbDoc, cv: &Conv, stream: &str, i: usize, m: &Move) {
             t.set_y1(a.1);
             t.set_x2(b.0);
             t.set_y2(b.1);
-            side(t.layer()).into_iter().for_each(|l| t.set_layer_id(l));
+            if let Some(l) = side(t.layer()) {
+                t.set_layer(l);
+            }
         }
         "Arcs6" => {
             let t = &mut doc.arcs_mut()[i];
@@ -1012,7 +1015,9 @@ fn move_keepout(doc: &mut PcbDoc, cv: &Conv, stream: &str, i: usize, m: &Move) {
                 t.set_start_angle(m.angle(s));
                 t.set_end_angle(m.angle(e));
             }
-            side(t.layer()).into_iter().for_each(|l| t.set_layer_id(l));
+            if let Some(l) = side(t.layer()) {
+                t.set_layer(l);
+            }
         }
         "Fills6" => {
             let t = &mut doc.fills_mut()[i];
@@ -1024,7 +1029,9 @@ fn move_keepout(doc: &mut PcbDoc, cv: &Conv, stream: &str, i: usize, m: &Move) {
             t.set_x2(b.0);
             t.set_y2(b.1);
             t.set_rotation(if flips { norm(turn - 180.0) } else { turn });
-            side(t.layer()).into_iter().for_each(|l| t.set_layer_id(l));
+            if let Some(l) = side(t.layer()) {
+                t.set_layer(l);
+            }
         }
         _ => {}
     }
@@ -1041,10 +1048,11 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, rev: u32, seen: &dyn Fn(
     // A flipped component's layers swap sides: the layer byte, and `V7_LAYER` when it is written.
     let side = |props: &mut PropRecord, now: AL| -> Option<u8> {
         let to = flipped(cv, props.get("V7_LAYER").and_then(|n| AL::from_v7_name(&n)).unwrap_or(now))?;
-        if props.get("V7_LAYER").is_some() {
+        // Only the name tells Mechanical 17 to 32 apart.
+        if props.get("V7_LAYER").is_some() || to.id().is_none() {
             props.set("V7_LAYER", &object_layer_name(to)?);
         }
-        to.id()
+        Some(to.byte())
     };
     let count = |report: &mut Report, s: &str| *report.changed.entry(s.into()).or_default() += 1;
     for (shape, s) in [(false, "Regions6"), (true, "ShapeBasedRegions6")] {
@@ -1102,8 +1110,8 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, rev: u32, seen: &dyn Fn(
             }
             if flips {
                 t.set_mirrored(!t.mirrored());
-                if let Some(id) = flipped(cv, t.layer()).and_then(AL::id) {
-                    t.set_layer_id(id);
+                if let Some(l) = flipped(cv, t.layer()) {
+                    t.set_layer(l);
                 }
             }
             count(report, "Texts6");
@@ -1423,12 +1431,12 @@ fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &
 /// its design rules, layer stack and 3D bodies elsewhere.
 fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], original: Option<&[coppercraft_model::Model]>, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
-    let mut reference = crate::pcb::board_as(&mut scratch, doc, file, &mut vec![], board.imported);
+    let mut reference = crate::pcb::board_as(&mut scratch, doc, file, &mut vec![], board.imported, board.layer_pairs.clone());
     // Renumber first, so what follows compares like with like.
     let plan = nets::plan(board, &reference, file);
     nets::apply(&plan, board, doc, file, report);
     scratch = Project::new("reference");
-    reference = crate::pcb::board_as(&mut scratch, doc, file, &mut vec![], board.imported);
+    reference = crate::pcb::board_as(&mut scratch, doc, file, &mut vec![], board.imported, board.layer_pairs.clone());
     crate::params_from_schematic(sheets, &mut reference);
     if board.imported < crate::pcb::LAYERS_REV {
         forget_mids(&mut reference, doc, board.imported);
@@ -1437,7 +1445,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     sync_pairs(board, doc, file, report);
     let cut = if original.is_some() { outline::sync(board, &reference, doc, file, report) } else { vec![] };
     outline::warn_splits(board, file, report);
-    let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect(), high: true }, nets: doc.nets().len() };
+    let cv = Conv { cx: Ctx::new(file, doc, &board.layer_pairs), nets: doc.nets().len() };
     let as_copper = if board.imported < keepout::KEEPOUT_REV { copper_keepouts(doc, &cv) } else { 0 };
     if as_copper > 0 {
         report.warnings.push(format!("{file}: {as_copper} keepout(s) in the Altium file are copper in this board, which was imported by an older CopperCraft. They stay keepouts in the Altium file, but fab files made here have them as copper: import it again before making any"));
@@ -1926,7 +1934,7 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
                 (ci, true)
             }
         };
-        let owner = Owner { index: ci as u16, c };
+        let owner = Owner { index: ci as u16, c, flip: board.flip() };
         let hidden: Vec<Item> = hidden_texts(c).filter(|_| redrawn).collect();
         for it in c.footprint.items.iter().filter(|it| c.origin.is_none() || it.origin.is_none()).chain(&hidden) {
             // Filled shapes go with the part: a pin 1 mark, a thermal pad's paste windows, copper, a pour cutout.
@@ -1961,6 +1969,8 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
 struct Owner<'a> {
     index: u16,
     c: &'a coppercraft_model::pcb::Component,
+    /// The board from its other side.
+    flip: Flip,
 }
 
 fn stream_of(k: &Kind) -> &'static str {
@@ -2003,7 +2013,7 @@ fn text_role(t: &coppercraft_model::pcb::Text, owner: Option<Owner>) -> (String,
 
 /// Whether the footprint has a text for the component's designator (`true`) or comment to be shown.
 fn shows(c: &coppercraft_model::pcb::Component, designator: bool) -> bool {
-    let of = Owner { index: 0, c };
+    let of = Owner { index: 0, c, flip: 2.into() };
     c.footprint.items.iter().any(|it| matches!(&it.kind, Kind::Text(t) if text_role(t, Some(of)).1 == Some(designator)))
 }
 
@@ -2310,7 +2320,7 @@ mod side_tests {
 
     #[test]
     fn a_flipped_part_takes_its_paired_mechanical_layers_across() {
-        let cv = Conv { cx: Ctx { file: "a.PcbDoc", copper: vec![1, 32], high: true }, nets: 0 };
+        let cv = Conv { cx: Ctx { file: "a.PcbDoc", copper: vec![1, 32], high: true, flip: 2.into() }, nets: 0 };
         for (from, to) in [(15, 16), (16, 15)] {
             let now = flipped(&cv, AL::Mechanical(from));
             assert_eq!(now, Some(AL::Mechanical(to)));

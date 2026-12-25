@@ -244,8 +244,8 @@ pub(super) fn ports(b: &pcb::Board, but: &[u64]) -> Vec<Port> {
 }
 
 fn part_ports<'a>(b: &pcb::Board, c: &'a pcb::Component) -> impl Iterator<Item = Port> + 'a {
-    let (pl, last) = (c.placement.xf(), (b.stack.copper_count().max(2) - 1) as u8);
-    c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_) | pcb::Kind::Via(_))).filter_map(move |i| Port::of(&super::convert::placed(&i.kind, &pl, last, ""), i.net))
+    let (pl, flip) = (c.placement.xf(), b.flip());
+    c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_) | pcb::Kind::Via(_))).filter_map(move |i| Port::of(&super::convert::placed(&i.kind, &pl, flip, ""), i.net))
 }
 
 /// Whether `q` lies on the drawn line of `arc`.

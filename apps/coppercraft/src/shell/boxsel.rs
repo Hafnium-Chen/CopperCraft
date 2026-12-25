@@ -113,8 +113,8 @@ fn part_shows(b: &pcb::Board, c: &pcb::Component, shown: &dyn Fn(pcb::Layer) -> 
 
 /// What part `c` has on the layers `shown` lets through, as placed.
 fn part_kinds<'a>(b: &'a pcb::Board, c: &'a pcb::Component, shown: &'a dyn Fn(pcb::Layer) -> bool) -> impl Iterator<Item = pcb::Kind> + 'a {
-    let copper = b.stack.copper_count();
-    c.footprint.items.iter().map(move |i| view::placed_kind(c, &i.kind, copper, true)).filter(|k| shown(view::layer_of(k)))
+    let flip = b.flip();
+    c.footprint.items.iter().map(move |i| view::placed_kind(c, &i.kind, flip, true)).filter(|k| shown(view::layer_of(k)))
 }
 
 /// The items and parts of `b` with something on a layer `shown` lets through.

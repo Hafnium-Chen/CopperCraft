@@ -55,7 +55,8 @@ pub(super) fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, p
         _ => return false,
     };
     let pl = owner.map(|o| o.c.placement.xf()).unwrap_or_default();
-    let Some(on) = footprint_layer(doc, file, pl, layer) else { return false };
+    let flip = owner.filter(|o| o.c.bottom()).map(|o| o.flip);
+    let Some(on) = footprint_layer(doc, file, flip, layer) else { return false };
     push(doc, &on, code, -1, polygon, |p| pl.apply(p), |region| {
         region.set_component(owner.map(|o| o.index));
         region.set_keepout(kind == RegionKind::KeepOut);
@@ -73,7 +74,7 @@ pub(super) fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, p
 
 /// Write `fill` as the copper of the file's last polygon. The net is the polygon's.
 pub(super) fn add_fill(doc: &mut PcbDoc, layer: Layer, fill: &[Polygon], file: &str) {
-    let Some(on) = footprint_layer(doc, file, Default::default(), layer) else { return };
+    let Some(on) = footprint_layer(doc, file, None, layer) else { return };
     let Some(polygon) = doc.polygons().len().checked_sub(1).and_then(|n| u16::try_from(n).ok()) else { return };
     for (k, piece) in (0..).zip(fill) {
         push(doc, &on, "0", k, piece, |p| p, |region| region.patch(5, &polygon.to_le_bytes()));

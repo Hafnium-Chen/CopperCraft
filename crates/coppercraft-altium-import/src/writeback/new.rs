@@ -212,6 +212,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
         report.warnings.push(format!("{file}: the dielectric plies below {} are written as one of their total thickness, with the first one's material and Dk: split them in Altium under Design > Layer Stack Manager", joined.join(", ")));
     }
     super::setup::mask_keys(b, &mut record);
+    crate::pcb::write_layer_pairs(&mut record, b);
     crate::impedance::write_profiles(&mut record, &b.impedance);
     let mut doc = PcbDoc::blank(record);
     for c in &b.cutouts {
@@ -245,7 +246,7 @@ pub(super) fn bodies(b: &Board, models: &[coppercraft_model::Model], of: impl Fn
         };
         let pl = c.placement.xf();
         for body in &c.footprint.bodies {
-            let Some((layer, v7)) = super::footprint_layer(doc, file, pl, body.layer) else {
+            let Some((layer, v7)) = super::footprint_layer(doc, file, pl.mirror.then(|| b.flip()), body.layer) else {
                 skipped += 1;
                 continue;
             };

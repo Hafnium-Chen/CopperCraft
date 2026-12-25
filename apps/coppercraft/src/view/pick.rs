@@ -4,6 +4,7 @@
 use super::{bottom_side, layer_of, placed_kind, seg_dist, shape, show_special, text_ring};
 use coppercraft_model::geom::{Coord, Point, Rect, ring_area};
 use coppercraft_model::Id;
+use coppercraft_model::flip::Flip;
 use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId};
 use std::collections::HashMap;
 
@@ -58,10 +59,10 @@ impl BoardPickCache {
         self.text = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some((i.id.0, Outline::new(text_ring(t)))) } else { None }).collect();
         self.boxes = b.items.iter().map(|i| self.text.get(&i.id.0).map_or_else(|| reach(&i.kind), |t| t.bounds)).collect();
         self.ids = b.items.iter().map(|i| i.id.0).collect();
-        let copper = b.stack.copper_count();
+        let flip = b.flip();
         self.parts = b.components.iter().map(|c| {
             let texts = c.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Text(_)));
-            let texts = texts.filter_map(|i| if let Kind::Text(t) = placed_kind(c, &i.kind, copper, key.2) { (!t.text.trim().is_empty()).then(|| (i.id.0, Outline::new(text_ring(&t)))) } else { None });
+            let texts = texts.filter_map(|i| if let Kind::Text(t) = placed_kind(c, &i.kind, flip, key.2) { (!t.text.trim().is_empty()).then(|| (i.id.0, Outline::new(text_ring(&t)))) } else { None });
             (c.id.0, Part { body: Outline::new(shape::hull(&shape::component_rings(c, 0))), texts: texts.collect() })
         }).collect();
     }
@@ -124,11 +125,11 @@ impl BoardPickCache {
                 _ => {}
             }
         }
-        let copper = b.stack.copper_count();
+        let flip = b.flip();
         let near = |c: &&Component| self.parts.get(&c.id.0).is_some_and(|p| room.intersects(&p.body.bounds)) && !want.skip.contains(&c.id);
         for c in b.components.iter().map(|c| &**c).filter(near) {
             let xf = c.placement.xf();
-            let on = |l: Layer| (want.on)(if xf.mirror { l.other_side(copper) } else { l });
+            let on = |l: Layer| (want.on)(if xf.mirror { l.other_side(flip) } else { l });
             if want.net.is_none() && c.footprint.items.iter().any(|i| on(layer_of(&i.kind))) {
                 out.push((coppercraft_engine::commands::footprint_box(&c.footprint, &xf), "part"));
             }
@@ -138,7 +139,7 @@ impl BoardPickCache {
                 if !room.contains(at) || !on(p.layer) || want.net.is_some_and(|n| p.net.or(i.net) != Some(n)) {
                     continue;
                 }
-                out.push((if want.net.is_some() { point(at) } else { reach(&placed_kind(c, &i.kind, copper, false)) }, "pad"));
+                out.push((if want.net.is_some() { point(at) } else { reach(&placed_kind(c, &i.kind, flip, false)) }, "pad"));
             }
         }
         let far = |(r, _): &(Rect, &str)| {
@@ -160,12 +161,12 @@ impl BoardPickCache {
     /// number is not there, and the least comes first. Asked on every frame, so only what is close
     /// by is looked at in full.
     pub fn copper_at(&self, b: &Board, q: Point, tol: Coord, rank: &dyn Fn(Layer) -> Option<u8>) -> Option<Option<NetId>> {
-        let copper = b.stack.copper_count();
+        let flip = b.flip();
         let placed = b.components.iter().rev().flat_map(|c| {
             let own = c.placement.xf().unapply(q);
             // A little more than `tol` for the rounding of `own`.
             c.footprint.items.iter().rev().filter(move |i| on_copper(&i.kind, own, tol + 10)).filter_map(move |i| {
-                let k = placed_kind(c, &i.kind, copper, false);
+                let k = placed_kind(c, &i.kind, flip, false);
                 let net = if let Kind::Pad(pad) = &k { pad.net.or(i.net) } else { i.net };
                 on_copper(&k, q, tol).then(|| (layer_of(&k), net))
             })
@@ -277,7 +278,7 @@ struct Scan<'a> {
     q: Point,
     tol: Coord,
     look: &'a Look<'a>,
-    copper: usize,
+    flip: Flip,
     /// The side of the board the active layer is on: true for the bottom.
     side: Option<bool>,
 }
@@ -314,7 +315,7 @@ impl Scan<'_> {
             return;
         }
         let whole = Under { id: c.id.0, item: None, rank: self.near_side(c.bottom()), miss: !body(0), size: ring_area(&part.body.ring).abs() };
-        let placed: Vec<(u64, Kind)> = c.footprint.items.iter().map(|i| (i.id.0, placed_kind(c, &i.kind, self.copper, show_special()))).collect();
+        let placed: Vec<(u64, Kind)> = c.footprint.items.iter().map(|i| (i.id.0, placed_kind(c, &i.kind, self.flip, show_special()))).collect();
         let text = |id: u64| part.texts.iter().find(|t| t.0 == id).map(|t| &t.1);
         let shows = |(id, k): &(u64, Kind)| (self.look.shown)(layer_of(k)) && (!self.look.single || hit(k, text(*id), self.q, self.tol));
         if on && (self.look.on)(None) && (placed.iter().any(shows) || (placed.is_empty() && !self.look.single)) {
@@ -341,14 +342,13 @@ impl Scan<'_> {
 /// active layer's and keep-outs first); among those the smallest first, and of equals the newest. A part's own
 /// lines come straight after the part. Nothing on a hidden layer is listed.
 pub fn under(b: &Board, q: Point, tol: Coord, look: &Look) -> Vec<Under> {
-    let copper = b.stack.copper_count();
-    let last = copper.max(2) as u8 - 1;
+    let last = b.stack.copper_count().max(2) as u8 - 1;
     let side = look.active.and_then(|l| match l {
         Layer::Copper(0) | Layer::TopOverlay | Layer::TopPaste | Layer::TopSolder => Some(false),
         Layer::Copper(n) if n >= last => Some(true),
         l => bottom_side(l).then_some(true),
     });
-    let scan = Scan { q, tol, look, copper, side };
+    let scan = Scan { q, tol, look, flip: b.flip(), side };
     let (mut out, mut lines, mut via) = (vec![], vec![], 0.0_f64);
     let near = |n: usize| look.cache.boxes.get(n).is_none_or(|r| !r.is_empty() && r.inflate(tol).contains(q));
     for (_, i) in b.items.iter().enumerate().rev().filter(|(n, _)| near(*n)) {

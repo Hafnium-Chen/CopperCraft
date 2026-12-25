@@ -7,6 +7,7 @@ pub mod gerber;
 pub mod pdf;
 mod pdffont;
 
+use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Coord, Point, Polygon, Rect, pt};
 use coppercraft_model::{panel, pcb, sch};
 use coppercraft_shapes::{Corners, pad_ring};
@@ -466,9 +467,10 @@ pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
 }
 
 /// A footprint's primitives placed in board space (bottom-side parts on the swapped layers).
-pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
+pub fn placed(c: &pcb::Component, flip: impl Into<Flip>) -> Vec<pcb::Kind> {
+    let flip = flip.into();
     let (pl, place) = (c.placement.xf(), coppercraft_shapes::Place::of(c));
-    let side = |l: pcb::Layer| if pl.mirror { l.other_side(copper) } else { l };
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(flip) } else { l };
     let mut out = vec![];
     for i in &c.footprint.items {
         let mut k = i.kind.clone();
@@ -514,12 +516,12 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
 
 /// Every primitive on the board in board space, footprints included.
 pub fn primitives(b: &pcb::Board) -> Vec<pcb::Kind> {
-    let copper = b.stack.copper_count();
+    let flip = b.flip();
     // Dimensions as the lines and text they draw.
     let mut out: Vec<pcb::Kind> = b.items.iter().flat_map(|i| if let pcb::Kind::Dimension(d) = &i.kind { d.shapes() } else { vec![i.kind.clone()] }).collect();
     out.extend(coppercraft_shapes::table::board_kinds(b));
     for c in &b.components {
-        out.extend(placed(c, copper));
+        out.extend(placed(c, flip));
     }
     out
 }

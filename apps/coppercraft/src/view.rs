@@ -12,6 +12,7 @@ pub use words::{hovered_label, label_box, text_mark};
 
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
+use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{Id, part_text, pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
@@ -1263,7 +1264,7 @@ impl BoardCache {
 
 /// Every primitive on the board with its layer, footprints included, in board space.
 fn primitives(b: &pcb::Board, special: bool) -> Vec<Prim> {
-    let copper = b.stack.copper_count();
+    let flip = b.flip();
     let mut out: Vec<Prim> = vec![];
     for i in &b.items {
         out.push((layer_of(&i.kind), i.kind.clone(), i.net));
@@ -1272,7 +1273,7 @@ fn primitives(b: &pcb::Board, special: bool) -> Vec<Prim> {
     out.extend(coppercraft_gerber::table::board_kinds(b).into_iter().map(|k| (layer_of(&k), k, None)));
     for c in &b.components {
         for i in &c.footprint.items {
-            let k = placed_kind(c, &i.kind, copper, special);
+            let k = placed_kind(c, &i.kind, flip, special);
             let net = match &k {
                 pcb::Kind::Pad(pad) => pad.net.or(i.net),
                 _ => i.net,
@@ -1294,10 +1295,10 @@ fn owners(b: &pcb::Board, count: usize) -> Vec<Owner> {
 }
 
 /// A primitive of a placed part's footprint in board space, on the layer it lands on.
-pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, copper: usize, special: bool) -> pcb::Kind {
+pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip, special: bool) -> pcb::Kind {
     let pl = c.placement.xf();
     let mut k = k.clone();
-    let side = |l: pcb::Layer| if pl.mirror { l.other_side(copper) } else { l };
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(flip) } else { l };
     match &mut k {
         pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
         pcb::Kind::Arc { layer, arc, .. } => {
@@ -1813,11 +1814,11 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
     }
     // 3D bodies as Altium draws them in 2D: each body's outline on its mechanical layer.
     if SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed) {
-        let copper = b.stack.copper_count();
+        let flip = b.flip();
         for c in &b.components {
             let pl = c.placement.xf();
             for body in c.footprint.bodies.iter().filter(|x| x.outline.len() > 2) {
-                let l = if pl.mirror { body.layer.other_side(copper) } else { body.layer };
+                let l = if pl.mirror { body.layer.other_side(flip) } else { body.layer };
                 if visible(l) {
                     p.add(closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))), Stroke::new(1.0, color(l))));
                 }
@@ -2309,7 +2310,7 @@ pub fn part_item(b: &pcb::Board, id: u64, item: u64) -> Option<(&pcb::Component,
 /// One primitive of the part `c`, as [`part_item`] gives it.
 pub fn part_item_of(b: &pcb::Board, c: &pcb::Component, item: u64) -> Option<pcb::Kind> {
     let i = c.footprint.items.iter().find(|i| i.id.0 == item)?;
-    let mut k = placed_kind(c, &i.kind, b.stack.copper_count(), true);
+    let mut k = placed_kind(c, &i.kind, b.flip(), true);
     if let pcb::Kind::Pad(p) = &mut k {
         p.net = p.net.or(i.net);
     }
@@ -2432,7 +2433,7 @@ pub fn pads_near(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer
     let half = |pad: &pcb::Pad| pad.size.x.max(pad.size.y) / 2;
     // `slack` is for the rounding of a point brought into a part's own frame.
     let close = move |at: Point, q: Option<Point>, half: Coord, slack: Coord| near.zip(q).is_none_or(|((_, d), q)| q.distance(at) <= (half.max(d) + slack) as f64);
-    let copper = b.stack.copper_count();
+    let flip = b.flip();
     let q = near.map(|n| n.0);
     let free = b.items.iter().filter_map(|i| match &i.kind {
         pcb::Kind::Pad(pad) if close(pad.at, q, half(pad), 0) && of(i.id) && on(pad.layer) => Some((pad.at, half(pad), i.net)),
@@ -2441,7 +2442,7 @@ pub fn pads_near(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer
     let placed = b.components.iter().filter(|c| of(c.id)).flat_map(|c| {
         let xf = c.placement.xf();
         let q = q.map(|q| xf.unapply(q));
-        let side = move |l: pcb::Layer| if xf.mirror { l.other_side(copper) } else { l };
+        let side = move |l: pcb::Layer| if xf.mirror { l.other_side(flip) } else { l };
         c.footprint.items.iter().filter_map(move |i| match &i.kind {
             pcb::Kind::Pad(pad) if close(pad.at, q, half(pad), 10) && on(side(pad.layer)) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
             _ => None,
@@ -2531,10 +2532,10 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<coppercraft_model::geom
 
 /// The box around everything in `ids`, in one pass over the board.
 pub fn owners_box(b: &pcb::Board, ids: &std::collections::HashSet<Owner>) -> Option<coppercraft_model::geom::Rect> {
-    let copper = b.stack.copper_count();
+    let flip = b.flip();
     let parts = b.components.iter().flat_map(|c| {
         let whole = ids.contains(&(c.id.0, 0)).then(|| footprint_box(c));
-        let some = c.footprint.items.iter().filter(|i| ids.contains(&(c.id.0, i.id.0))).map(move |i| kind_box(&placed_kind(c, &i.kind, copper, false)));
+        let some = c.footprint.items.iter().filter(|i| ids.contains(&(c.id.0, i.id.0))).map(move |i| kind_box(&placed_kind(c, &i.kind, flip, false)));
         whole.into_iter().chain(some)
     });
     b.items.iter().filter(|i| ids.contains(&(i.id.0, 0))).map(|i| kind_box(&i.kind)).chain(parts).reduce(|a, b| a.union(b))

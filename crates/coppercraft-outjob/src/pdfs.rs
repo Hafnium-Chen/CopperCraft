@@ -624,7 +624,7 @@ fn assembly_side(p: &mut Page, area: (f32, f32, f32, f32), b: &Board, bottom: bo
     let side_copper = if bottom { Layer::Copper(copper as u8 - 1) } else { Layer::Copper(0) };
     let mut labels = vec![];
     for c in side_parts(b, bottom) {
-        let prims = coppercraft_render::placed(c, copper);
+        let prims = coppercraft_render::placed(c, b.flip());
         let dnp = !fitted(&c.designator);
         for k in &prims {
             if let pcb::Kind::Pad(pad) = k
