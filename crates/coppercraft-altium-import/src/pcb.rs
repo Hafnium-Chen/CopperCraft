@@ -173,11 +173,52 @@ pub(crate) fn uneven_pads(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String
     let name = |a: &ap::Pad| owner(a.component(), n).map_or_else(|| format!("free pad {}", a.name()), |c| format!("{}.{}", part(c), a.name()));
     let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && inner(a).is_err()).map(name).collect();
     names.dedup();
-    let more = if names.len() > 8 { format!(" and {} more", names.len() - 8) } else { String::new() };
-    (!names.is_empty()).then(|| format!("{file}: {} with different sizes or shapes on the inner layers, or not all of them in the file: {}{more}. CopperCraft keeps one inner size for a pad and draws these with the top's size there, so the inner copper at these pads can be wrong and can short: do not make fab files from a board with them in CopperCraft yet", if names.len() == 1 { "1 pad".into() } else { format!("{} pads", names.len()) }, names[..names.len().min(8)].join(", ")))
+    let (count, names) = some_of(&names)?;
+    Some(format!("{file}: {count} with different sizes or shapes on the inner layers, or not all of them in the file: {names}. CopperCraft keeps one inner size for a pad and draws these with the top's size there, so the inner copper at these pads can be wrong and can short: do not make fab files from a board with them in CopperCraft yet"))
 }
 
-fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
+/// How many pads `names` are, and the first few of them; None for none.
+fn some_of(names: &[String]) -> Option<(String, String)> {
+    let more = if names.len() > 8 { format!(" and {} more", names.len() - 8) } else { String::new() };
+    (!names.is_empty()).then(|| (if names.len() == 1 { "1 pad".into() } else { format!("{} pads", names.len()) }, format!("{}{more}", names[..names.len().min(8)].join(", "))))
+}
+
+/// Says which pads and vias have what the model has no place for: copper off the hole or in another
+/// place on each layer, a square hole, a via with a size for each layer. `part` names component `c`.
+pub(crate) fn not_held(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String) -> Option<String> {
+    let n = d.components().len();
+    let name = |a: &ap::Pad| owner(a.component(), n).map_or_else(|| format!("free pad {}", a.name()), |c| format!("{}.{}", part(c), a.name()));
+    let off = |a: &ap::Pad| format!("{} by {:.3} mm", name(a), a.furthest_offset() * 2.54e-6);
+    let square = |a: &&ap::Pad| a.hole() > 0 && a.size_and_shape().is_some_and(|s| s.hole_shape() == 1);
+    let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
+    let vias = d.vias().iter().filter(|v| v.uneven(copper.iter().copied())).count();
+    let said: Vec<String> = [
+        some_of(&d.pads().iter().filter(|a| a.copper_offset().is_err()).map(off).collect::<Vec<_>>()).map(|(count, names)| format!("{count} with copper that is not centred on the hole, or not in the same place on every layer ({names}): it is drawn centred here, so the copper, solder mask and paste are off by that much")),
+        some_of(&d.pads().iter().filter(square).map(name).collect::<Vec<_>>()).map(|(count, names)| format!("{count} with a square hole ({names}): it is round here, so a square pin may not fit")),
+        (vias > 0).then(|| format!("{vias} via{} with different diameters on different layers: one diameter is used on all of them here, so the copper can short or be too thin", if vias == 1 { "" } else { "s" })),
+    ].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| format!("{file}: {}. Do not make fab files from a board with them in CopperCraft yet", said.join("; ")))
+}
+
+/// What a board read before [`PADS_REV`] has in another place, that only the file tells: pads with
+/// copper off their own place, and what is on a mechanical layer pair counted from 0 in bottom parts.
+pub(crate) fn misplaced(d: &PcbDoc, b: &Board) -> Option<String> {
+    let why = if d.pads().iter().any(|a| a.copper_offset().is_ok_and(|o| o != (0, 0))) {
+        "put pads whose copper is off their centre in the wrong place"
+    } else {
+        let layer = |k: &str| d.board()?.get(k)?.trim().strip_prefix("MECHANICAL")?.parse::<u8>().ok();
+        let first = (layer("MECHPAIR0L1")?, layer("MECHPAIR0L2")?);
+        let on = |i: &Item| i.kind.layers().iter().flatten().any(|l| matches!(l, Layer::Mechanical(m) if *m == first.0 || *m == first.1));
+        if b.layer_pairs.first() != Some(&first) || !b.components.iter().any(|c| c.bottom() && c.footprint.items.iter().any(on)) {
+            return None;
+        }
+        "did not swap the first pair of mechanical layers in parts on the bottom"
+    };
+    Some(format!("this design was imported by an older CopperCraft, which {why} on {}; import it again", b.name))
+}
+
+/// The pad, with its copper `off` its own place.
+fn pad(cx: &Ctx, a: &ap::Pad, off: (i32, i32)) -> Pad {
     let main = a.prim().sub(4);
     let raw = a.prim().sub(5);
     let ss = a.size_and_shape();
@@ -197,7 +238,7 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     });
     Pad {
         name: a.name(),
-        at: p(a.x(), a.y()),
+        at: p(a.x() + off.0, a.y() + off.1),
         angle: norm(a.rotation() + if turned { 90.0 } else { 0.0 }),
         layer,
         shape: top.0,
@@ -315,7 +356,8 @@ pub(crate) const PART_NAMES_REV: u32 = NAMES_REV + 1;
 pub(crate) const SPLIT_REV: u32 = PART_NAMES_REV + 1;
 /// The [`BOARD_REV`] from which objects on Mechanical 17 to 32 are read there, not on 16.
 pub(crate) const HIGH_REV: u32 = SPLIT_REV;
-/// The [`BOARD_REV`] from which the inner layers a through-hole pad was removed on are read.
+/// The [`BOARD_REV`] from which the inner layers a through-hole pad was removed on are read, a pad
+/// is where its copper is ([`ap::Pad::copper_offset`]), and a text has its box.
 pub(crate) const PADS_REV: u32 = SPLIT_REV + 1;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
@@ -685,10 +727,11 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         warnings.extend(crate::mask::not_kept(d).into_iter().map(|w| format!("{file}: {w}")));
     }
     warnings.extend(uneven_pads(d, file, |c| b.components[c].designator.clone()));
+    warnings.extend(not_held(d, file, |c| b.components[c].designator.clone()));
     let mut pins = BTreeMap::<(Id, Option<String>), Vec<Layer>>::new();
     for (i, a) in d.pads().iter().enumerate() {
         let comp = owner(a.component(), n);
-        let mut pd = pad(&cx, a);
+        let mut pd = pad(&cx, a, a.copper_offset().ok().filter(|_| rev >= PADS_REV).unwrap_or_default());
         if rev >= MASK_REV {
             let (top, bottom) = a.tented();
             // Only the sides the pad is on: Altium flags the other side of some SMD pads too.

@@ -1619,11 +1619,16 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
                 v.own_mask();
             }
         }
+        // A pad with copper off its own place is where that copper is here.
+        let off = stream == "Pads6" && board.imported >= crate::pcb::PADS_REV && doc.pads()[i].copper_offset().is_ok_and(|o| o != (0, 0));
         for (k, (a, b)) in now.iter().zip(&then).enumerate().filter(|(k, _)| !(inner && matches!(k, 8 | 16..=18))) {
             if a != b {
                 put(doc, stream, i, k, *a);
                 any = true;
             }
+        }
+        if off && [0, 1, 2, 4, 12].iter().any(|k| now[*k] != then[*k]) {
+            doc.pads_mut()[i].set_copper_at(now[0] as i32, now[1] as i32);
         }
         // Altium reads the middle and bottom sizes only in a top, middle, bottom stack.
         if any && stream == "Pads6" && !same_on_every_layer(&now) && doc.pads()[i].stack_mode() == 0 {
