@@ -101,7 +101,7 @@ fn moving_or_deleting_a_track_a_via_or_a_part_refills_nothing() {
     let clean = board();
     let b = &clean.project.boards[0];
     let first = |is: fn(&Kind) -> bool| b.items.iter().find(|i| is(&i.kind)).unwrap().id.0;
-    let edited = [("track", first(|k| matches!(k, Kind::Track(_)))), ("via", first(|k| matches!(k, Kind::Via(_)))), ("part", b.components[0].id.0)];
+    let edited = [("track", first(|k| matches!(k, Kind::Track { .. }))), ("via", first(|k| matches!(k, Kind::Via(_)))), ("part", b.components[0].id.0)];
     for (what, id) in edited {
         let items = json!([{"in": "board", "board": 0, "id": id}]);
         for (cmd, params) in [("edit.move", json!({"items": items, "dx": "0.5mm", "dy": "0.5mm"})), ("edit.delete", json!({"items": items}))] {
