@@ -466,7 +466,7 @@ mod tests {
         assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pour(_))));
 
         let e = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "inner", "points": [[0, 0], ["1mm", 0], ["1mm", "1mm"]]})).unwrap_err();
-        assert!(e.to_string().contains("\"top\", \"bottom\""), "{e}");
+        assert!(e.to_string().contains("use top, bottom, a copper number"), "{e}");
     }
 
     /// pcb.drc compares the hashes stored on the pours and never pours: a part moved under a
