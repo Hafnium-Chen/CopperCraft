@@ -1,5 +1,6 @@
 //! The texts of a board written without an Altium original: one designator for each part and all its
-//! other texts (#1060). Hand-made boards, and the corpus when there is one.
+//! other texts (#1060), special strings and long texts (#1062). Hand-made boards, and the corpus
+//! when there is one.
 
 use coppercraft_altium::pcb::{PcbDoc, Primitive};
 use coppercraft_altium_import::{import, writeback::render_new};
@@ -99,6 +100,19 @@ fn a_part_has_one_designator_and_keeps_its_other_texts() {
     want.insert(("R1".into(), top, "R1".into()), 1);
     assert_eq!(texts(&back.boards[0]), want);
     assert!(back.boards[0].components.iter().zip(&p.boards[0].components).all(|(a, b)| a.params.iter().any(|x| x.name == "Comment") && a.designator == b.designator));
+}
+
+/// Byte 225 says that the layer id and the wide copy of the text count. Altium's own texts have it.
+#[test]
+fn special_strings_and_long_texts_are_marked_as_altium_does() {
+    let long = "A note of more than 255 letters. ".repeat(20);
+    let p = project(vec![], vec![text(1, ASSEMBLY, ".Project_Title"), text(2, Layer::TopOverlay, &long)]);
+    let (doc, back) = there_and_back("special", &p);
+    for t in doc.texts() {
+        let m = t.prim().sub(0);
+        assert_eq!((m[225], &m[226..230], m[132]), (1, &t.layer().v7_id().unwrap().to_le_bytes()[..], 3));
+    }
+    assert_eq!(texts(&back.boards[0]), texts(&p.boards[0]));
 }
 
 /// Boards from the corpus have the same texts in a new file.
