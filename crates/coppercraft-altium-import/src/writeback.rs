@@ -305,6 +305,10 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
             sheets.push(crate::sheet(&mut scratch, &doc, name, &mut vec![]).into());
         }
     }
+    // A board part has the parameters of the sheets under the top alone, as at import.
+    let mut compiled = Project { sheets: sheets.clone(), ..imported.clone() };
+    compiled.params.extend(project.params.iter().filter(|p| p.name.eq_ignore_ascii_case(coppercraft_connect::top::TOP_PARAM) && coppercraft_model::param(&imported.params, &p.name).is_none()).cloned());
+    let compiled = coppercraft_connect::top::only(std::borrow::Cow::Owned(compiled));
     if whole && !sheets.is_empty() {
         let original = Project { sheets: sheets.clone(), ..imported.clone() };
         report.warnings.extend(added.since(&original, &file_name(source)));
@@ -324,7 +328,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
                 let linked = added.linked(board);
                 let board = linked.as_ref().unwrap_or(board);
-                write_board(board, &copper::Known::of(board), &sheets, Some(&project.models), &mut doc, &name, &mut report);
+                write_board(board, &copper::Known::of(board), &compiled.sheets, Some(&project.models), &mut doc, &name, &mut report);
                 coppercraft_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
             ("schdoc", _) => match project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name)) {

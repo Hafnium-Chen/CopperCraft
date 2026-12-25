@@ -403,3 +403,34 @@ fn channel_parts_keep_the_names_the_board_has() {
     assert_eq!((sources, texts), (own(["C7", "C1"]), own(["C7A", "C1D"])));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A sheet nothing opens repeats a designator of the design with other parameters. The import takes
+/// the board part's from the sheets under the top alone, and so does the export: nothing changed.
+#[test]
+fn a_sheet_outside_the_design_does_not_change_a_board_parts_parameters() {
+    let rated = |id, power: &str| {
+        let mut it = part(id, "R1", "RES", "AAAAAAAA", (1, 1));
+        if let Kind::Component(c) = &mut it.kind {
+            c.params.push(coppercraft_model::Param { name: "Power".into(), value: power.into() });
+        }
+        it
+    };
+    let mut p = Project::new("P");
+    p.sheets.push(sheet("Old.SchDoc", vec![entered(1, "CHILD", "Child.SchDoc"), rated(2, "1W")]).into());
+    p.sheets.push(sheet("Top.SchDoc", vec![entered(3, "CHILD", "Child.SchDoc"), rated(4, "2W"), part(5, "R2", "RES", "BBBBBBBB", (1, 1))]).into());
+    p.sheets.push(sheet("Child.SchDoc", vec![part(6, "C1", "CAP", "CCCCCCCC", (1, 1))]).into());
+    let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
+    b.components.push(placed(20, "R1", "4", "\\AAAAAAAA").into());
+    b.components.push(placed(21, "R2", "5", "\\BBBBBBBB").into());
+    p.boards.push(b.into());
+    let dir = std::env::temp_dir().join(format!("coppercraft-links-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    coppercraft_altium_import::writeback::export_new(&p, &dir).unwrap();
+    let src = dir.join("P.PrjPcb");
+    let back = coppercraft_altium_import::import(&src).unwrap().project;
+    let (_, report) = coppercraft_altium_import::writeback::render(&back, &src).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(coppercraft_model::param(&back.params, coppercraft_connect::top::TOP_PARAM), Some("Top"));
+    assert_eq!(coppercraft_model::param(&back.boards[0].components[0].params, "Power"), Some("2W"));
+    assert!(!report.warnings.iter().any(|w| w.contains("parameters of")), "{:?}", report.warnings);
+}
