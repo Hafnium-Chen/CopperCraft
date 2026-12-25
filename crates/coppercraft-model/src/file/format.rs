@@ -1,0 +1,42 @@
+//! Which format number a document is saved with.
+//!
+//! Reading skips a key it does not know, so an older version that opens a file with a new one
+//! drops it on the next save and says nothing. It does refuse a number above its own. So a
+//! document holding something the last release would drop gets a higher number, and any other
+//! keeps the old one, which the release still opens.
+//!
+//! A new field on a saved type belongs here: add it to the newest number while no release writes
+//! that, and to a new number after.
+
+use super::{BOARD_FORMAT, SHEET_FORMAT};
+use crate::{pcb, sch};
+
+/// `ccsch 2`: a symbol whose other display modes have their own pins, and the
+/// types of a parameter set's parameters.
+pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
+    let newer = s.items.iter().any(|i| match &i.kind {
+        sch::Kind::Component(c) => c.symbol.modes.is_some(),
+        sch::Kind::ParameterSet(p) => !p.types.is_empty(),
+        _ => false,
+    });
+    if newer { SHEET_FORMAT } else { "ccsch 1" }
+}
+
+/// `ccpcb 2`: solder mask on pads and vias, the chosen stackup, Altium's layer numbers, hidden
+/// layers, accepted violations, pad and polygon classes, and the scale and path of a 3D model.
+pub(super) fn of_board(b: &pcb::Board) -> &'static str {
+    let item = |i: &pcb::Item| match &i.kind {
+        pcb::Kind::Pad(p) => !p.expansion.tented.is_none(),
+        pcb::Kind::Via(v) => !v.mask.is_tented(),
+        _ => false,
+    };
+    let body = |x: &pcb::Body| !x.file.is_empty() || x.placement.as_ref().is_some_and(|p| p.scaled());
+    let newer = b.stackup.is_some()
+        || !b.pad_classes.is_empty()
+        || !b.polygon_classes.is_empty()
+        || b.options.as_ref().is_some_and(|o| !o.hidden_layers.is_empty() || !o.waivers.is_empty())
+        || b.stack.layers.iter().any(|l| l.altium.is_some())
+        || b.items.iter().chain(&b.shelved).any(|i| item(i))
+        || b.components.iter().any(|c| c.footprint.items.iter().any(item) || c.footprint.bodies.iter().any(body));
+    if newer { BOARD_FORMAT } else { "ccpcb 1" }
+}

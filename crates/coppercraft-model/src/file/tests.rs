@@ -361,9 +361,53 @@ fn newer_files_are_refused_plainly() {
     std::fs::write(dir.join("x.ccprj"), "{\"format\":\"ccprj 9\",\"name\":\"x\",\"next_id\":1}\n").unwrap();
     let err = open(&dir.join("x.ccprj")).unwrap_err().to_string();
     assert!(err.contains("newer"), "{err}");
-    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 2\"}\n").unwrap();
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 3\"}\n").unwrap();
     let err = open(&dir.join("s.ccsch")).unwrap_err().to_string();
-    assert!(err.contains("newer"), "{err}");
+    assert!(err.contains("newer") && err.contains("update CopperCraft"), "{err}");
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 0\"}\n").unwrap();
+    assert!(open(&dir.join("s.ccsch")).is_err());
+}
+
+/// What 0.1.3 or an earlier version would drop without a word raises the number, so they refuse
+/// the file (#936). Anything else keeps the number they read.
+#[test]
+fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
+    let tag = |t: &str| t.split('"').nth(3).unwrap().to_string();
+    let p = sample();
+    let (sheet, board) = (&*p.sheets[0], &*p.boards[0]);
+    assert_eq!((tag(&sheet_text(sheet).unwrap()), tag(&board_text(board).unwrap())), ("ccsch 1".into(), "ccpcb 1".into()));
+
+    let via = |mask| pcb::Item { id: Id(900), origin: None, net: None, kind: pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask }) };
+    let body = |file: &str, scale| pcb::Body { model: None, layer: pcb::Layer::TopOverlay, outline: vec![], standoff: 0, height: 0, params: vec![], placement: Some(pcb::ModelPlacement { offset: pt(0, 0), angle: 0.0, rotation: [0.0; 3], dz: 0, scale }), file: file.into(), origin: None };
+    let sides = pcb::Sides { top: true, bottom: false };
+    let waiver = pcb::DrcWaiver { kind: "clearance".into(), items: vec![], message: "m".into(), reason: "r".into() };
+    type Edit<'a> = &'a dyn Fn(&mut pcb::Board);
+    let kept: [Edit; 2] = [&|b| b.items.push(via(Default::default()).into()), &|b| b.components[0].footprint.bodies.push(body("", [1.0; 3]))];
+    let lost: [Edit; 11] = [
+        &|b| b.items.push(via(pcb::ViaMask { open: sides, expansion: None }).into()),
+        &|b| b.shelved.push(via(pcb::ViaMask { open: sides, expansion: None }).into()),
+        &|b| if let pcb::Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind { p.expansion.tented = sides },
+        &|b| b.components[0].footprint.bodies.push(body("${LIB}/a.step", [1.0; 3])),
+        &|b| b.components[0].footprint.bodies.push(body("", [2.0; 3])),
+        &|b| b.stackup = Some(Default::default()),
+        &|b| b.stack.layers.push(pcb::StackLayer { layer: None, name: "L".into(), kind: pcb::StackKind::Signal, thickness: 1, material: String::new(), dielectric_constant: None, ply: None, altium: Some(1) }),
+        &|b| b.options.get_or_insert_default().hidden_layers.push(pcb::Layer::TopOverlay),
+        &|b| b.options.get_or_insert_default().waivers.push(waiver.clone()),
+        &|b| b.pad_classes.push(Default::default()),
+        &|b| b.polygon_classes.push(Default::default()),
+    ];
+    for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).enumerate() {
+        let mut b = board.clone();
+        edit(&mut b);
+        let text = board_text(&b).unwrap();
+        assert_eq!(tag(&text), want, "board {k}");
+        assert_eq!(board_text(&parse_board(&text, "b").unwrap()).unwrap(), text, "board {k}");
+    }
+
+    let mut s = sheet.clone();
+    s.items.push(sch::Item { id: Id(901), origin: None, style: Default::default(), kind: sch::Kind::ParameterSet(sch::ParameterSet { at: pt(0, 0), angle: 0.0, name: String::new(), params: vec![], hidden: vec![], types: [("A".to_string(), sch::ParamType::Integer)].into() }) }.into());
+    let text = sheet_text(&s).unwrap();
+    assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 2".into(), text));
 }
 
 #[test]
