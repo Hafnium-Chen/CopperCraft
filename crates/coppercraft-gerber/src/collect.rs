@@ -242,7 +242,9 @@ fn plane_warnings(board: &Board) -> Vec<String> {
 pub fn fab_warnings(board: &Board) -> Vec<String> {
     let keepouts = (1..KEEPOUT_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which read keepouts on copper layers as copper, so these files may have copper where the design keeps it out: import it again before making fab files".to_string());
     let mask = (1..MASK_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which did not read where Altium leaves vias and copper bare of solder mask, so the solder mask files cover them: import it again before making fab files".to_string());
-    blind_warning(board).into_iter().chain(plane_warnings(board)).chain(keepouts).chain(mask).chain(board.not_held.iter().cloned()).collect()
+    // Older boards are told to import again by the two above.
+    let pads = (MASK_REV..PADS_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which could read the copper of pads, internal planes and polygons wrongly, mostly on inner layers: import it again before making fab files".to_string());
+    blind_warning(board).into_iter().chain(plane_warnings(board)).chain(keepouts).chain(mask).chain(pads).chain(board.not_held.iter().cloned()).collect()
 }
 
 pub fn collect(board: &Board, opts: &Options) -> Collected {

@@ -386,7 +386,7 @@ pub(crate) const HIGH_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which the inner layers a through-hole pad was removed on are read, a pad
 /// is where its copper is ([`ap::Pad::copper_offset`]), a text has its box, and the fill of a polygon
 /// off the copper is kept.
-pub(crate) const PADS_REV: u32 = SPLIT_REV + 1;
+pub(crate) use coppercraft_model::pcb::PADS_REV;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.

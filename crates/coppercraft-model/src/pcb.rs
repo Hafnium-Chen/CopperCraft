@@ -978,6 +978,10 @@ pub const KEEPOUT_REV: u32 = 8;
 /// tented vias and pads. Before, every via was covered and every pad open.
 pub const MASK_REV: u32 = 9;
 
+/// The [`Board::imported`] from which through-hole pads have the inner copper the Altium file gives
+/// them, and pads their copper where it is there.
+pub const PADS_REV: u32 = 13;
+
 /// A table on a fab drawing layer that fills itself from the board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FabTable {
