@@ -153,6 +153,7 @@ fn binary_pin(r: &Record) -> Option<Record> {
     pascal(&mut d, r.get("DESIGNATOR").unwrap_or_default());
     pascal(&mut d, b""); // swap id
     pascal(&mut d, b"|&|"); // part and pin swap ids
+    pascal(&mut d, b""); // default value: Altium refuses the whole file when a pin ends before it
     Some(Record::from_payload(FLAG_BINARY, d))
 }
 
@@ -475,6 +476,22 @@ mod tests {
         let mut v: Vec<_> = s.pins.iter().map(|p| (p.number.clone(), p.name.clone(), p.at, p.length, p.electrical)).collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v
+    }
+
+    /// Altium's own pins hold three strings after the number, and it reads all of them.
+    #[test]
+    fn a_pin_ends_where_altium_ends_it() {
+        let p = coppercraft_parts::generate::chip("R", "0603").unwrap();
+        let lib = Compound::from_bytes(&render_library(&[p.clone()], &Models::new(), "L").unwrap().0[0].1).unwrap();
+        let records = RecordStream::decode(lib.stream(&format!("/{}/Data", p.id)).unwrap()).records;
+        let pins: Vec<&[u8]> = records.iter().filter(|r| r.binary_record_id() == Some(2)).map(|r| r.payload()).collect();
+        assert_eq!(pins.len(), 2);
+        for d in pins {
+            // Past the description, the types, the place and the colour come the strings.
+            let mut at = 13 + usize::from(d[12]) + 13;
+            let strings = std::iter::from_fn(|| d.get(at).map(|&n| at += 1 + usize::from(n))).count();
+            assert_eq!((strings, at), (5, d.len()));
+        }
     }
 
     #[test]

@@ -74,6 +74,26 @@ impl Text {
         true
     }
 
+    /// The box of the text as (width, height, justification), if byte 230 says that it has one. The
+    /// size is at 124 and 128, and the justification at 132, 1 to 9 by columns from the top left.
+    pub fn text_box(&self) -> Option<(i32, i32, u8)> {
+        let m = self.main();
+        (m.get(230).is_some_and(|&b| b != 0)).then(|| (super::record::rd_i32(m, 124), super::record::rd_i32(m, 128), m[132]))
+    }
+
+    /// Give the text a box: without one Altium writes all of it on one line, and shows special
+    /// strings among other words as they are. False if the record is too short to hold one.
+    pub fn set_text_box(&mut self, width: i32, height: i32, justify: u8) -> bool {
+        if self.main().len() <= 230 {
+            return false;
+        }
+        self.patch(124, &width.to_le_bytes());
+        self.patch(128, &height.to_le_bytes());
+        self.patch(132, &[justify]);
+        self.patch(230, &[1]);
+        true
+    }
+
     /// Index into WideStrings6 (the text's own UTF-16 copy), stored at offset 115 of the main
     /// subrecord. Equals the text's ordinal in the corpus files.
     pub fn wide_index(&self) -> Option<u32> {
