@@ -31,6 +31,15 @@ impl Via {
         Layer::from_id(self.to_layer_id())
     }
 
+    /// Whether the via has another diameter than [`Self::diameter`] on one of the copper layers
+    /// `ids` it has a pad on: a stack mode, then 32 diameters from the top (id 1).
+    pub fn uneven(&self, ids: impl IntoIterator<Item = u8>) -> bool {
+        let m = self.main();
+        let (Some(1..), Some(table)) = (m.get(74), m.get(75..203)) else { return false };
+        let (ends, none) = (self.from_layer_id()..=self.to_layer_id(), self.unused_layer_ids());
+        ids.into_iter().filter(|id| (1..=32).contains(id) && ends.contains(id) && !none.contains(id)).any(|id| rd_i32(table, 4 * (usize::from(id) - 1)) != self.diameter())
+    }
+
     /// Mid layers (ids 2..=31) this via has no pad on: Altium's "remove unused pad shapes".
     /// After the diameter table come a 7 byte header and one flag per mid layer; a record
     /// without that header has no flags.

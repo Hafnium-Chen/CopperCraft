@@ -44,7 +44,7 @@ impl Look {
         let refused = |e: coppercraft_altium_import::Error| Error::Refused(format!("could not read the Altium files at {}: {e}. If Altium is still saving, try again in a moment", link.path.display()));
         let now = import(&link.path).map_err(refused)?;
         let base = match store.and_then(|s| link.kept(s)) {
-            Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map(|i| i.project).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")),
+            Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")).and_then(|i| i.read_otherwise(p).map_or(Ok(i.project), Err)),
             None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
         };
         let sides = base.and_then(|base| line_up(p, base, now.project.clone(), &store.map(|s| exports(link, s)).unwrap_or_default(), from_export)).and_then(|s| {
@@ -545,6 +545,25 @@ mod tests {
         let r = changes(&mut older);
         let why = r["why"].as_str().unwrap_or_default();
         assert!(r["can_keep"] == false && why.contains("repeated sheets") && why.contains("(R1)") && why.contains("import it again"), "{r}");
+    }
+
+    /// Before revision 13 a pad was read at its own place, not where its copper is. Only the files
+    /// tell, so the kept copy of them is asked.
+    #[test]
+    fn an_older_import_with_pads_off_their_centre_is_to_be_imported_again() {
+        let b = Bench::new("pad-offset");
+        let file = b.prj.with_file_name("Board.PcbDoc");
+        let mut doc = PcbDoc::read(&file).unwrap();
+        assert!(doc.pads_mut()[0].patch_size_shape(275, &100_000i32.to_le_bytes().repeat(32)));
+        doc.to_compound().write(&file).unwrap();
+        let (mut now, mut older) = (b.open(), b.open());
+        older.project.boards[0].imported = 12;
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut now);
+        assert!(r["can_keep"] == true && r["here"] == json!([]), "{r}");
+        let r = changes(&mut older);
+        let why = r["why"].as_str().unwrap_or_default();
+        assert!(r["can_keep"] == false && why.contains("wrong place on Board") && why.contains("import it again"), "{r}");
     }
 
     /// One part moved on both sides is named and never merged; dropping the changes here gives

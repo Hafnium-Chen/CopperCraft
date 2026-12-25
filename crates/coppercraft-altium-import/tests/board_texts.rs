@@ -3,7 +3,7 @@
 //! when there is one.
 
 use coppercraft_altium::pcb::{PcbDoc, Primitive, nm_to_units};
-use coppercraft_altium_import::{import, writeback::render_new};
+use coppercraft_altium_import::{board_read_otherwise, import, writeback::render_new};
 use coppercraft_model::geom::{BoardPlacement, Point, pt};
 use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer, Text, TextBox};
 use coppercraft_model::{Id, Origin, Param, Project};
@@ -132,6 +132,9 @@ fn a_text_keeps_its_box() {
     assert_eq!(boxes, [Some((w, h, 3)), Some((w, h, 5)), None]);
     let kept = |p: &Project| p.boards[0].items.iter().map(|i| if let Kind::Text(t) = &i.kind { (t.text.clone(), t.text_box) } else { unreachable!() }).collect::<Vec<_>>();
     assert_eq!(kept(&back), kept(&p));
+    // Revision 12 did not read them, so only a board with one is to be imported again.
+    assert!(board_read_otherwise(12, &p).is_some_and(|w| w.contains("boxes") && w.contains("import it again")));
+    assert_eq!(board_read_otherwise(12, &project(vec![], vec![text(3, Layer::TopOverlay, "Plain")])), None);
 }
 
 /// Boards from the corpus have the same texts in a new file.

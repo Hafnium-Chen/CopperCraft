@@ -176,6 +176,7 @@ impl Found {
         let mut w = vec![];
         let b = board(&mut p, doc, file, &mut w);
         self.warnings.extend(crate::pcb::uneven_pads(doc, file, |c| b.components[c].footprint.name.clone()));
+        self.warnings.extend(crate::pcb::not_held(doc, file, |c| b.components[c].footprint.name.clone()));
         for mut c in b.components.into_iter().map(|c| c.into_inner()) {
             for body in &mut c.footprint.bodies {
                 let Some(m) = body.model.and_then(|id| p.models.iter().find(|m| m.id == id)).filter(|m| !m.step.is_empty()) else { continue };
