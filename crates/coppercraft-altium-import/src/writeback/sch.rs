@@ -1117,12 +1117,13 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let harness_gone = old.keys().filter(|k| !seen.contains(*k) && k.0 != "FileHeader").count();
     // Kept records sit first, in their old order, whether or not deletions renumbered them.
     let changed_among = |doc: &SchDoc, del: &BTreeSet<usize>| (0..count).filter(|i| !del.contains(i)).enumerate().filter(|&(n, i)| doc.header.records[n + 1] != before[i + 1]).count();
-    // Harness records in /Additional may point at /FileHeader objects: leave the numbering be.
-    let owned_elsewhere = doc.additional.as_ref().is_some_and(|a| a.records.iter().any(|r| r.owner_index().is_some()));
+    // Records in /Additional name their owners in their own table. One that does not say so would
+    // point at a /FileHeader object: leave the numbering be.
+    let owned_elsewhere = doc.additional.as_ref().is_some_and(|a| a.records.iter().any(|r| r.owner_index().is_some() && r.get_bool("OWNERINDEXADDITIONALLIST") != Some(true)));
     let mut deleted = 0;
     let mut del = BTreeSet::new();
     if !gone.is_empty() && owned_elsewhere {
-        *stuck.entry("deletions in sheets with harness definitions").or_default() += gone.len();
+        *stuck.entry("deletions in sheets whose harness records point at other objects").or_default() += gone.len();
     } else {
         del.extend(gone.iter().copied());
         for &g in &gone {
