@@ -44,6 +44,7 @@ mod nets;
 mod new;
 mod older;
 mod outline;
+mod part_texts;
 mod parts;
 mod planes;
 mod sch;
@@ -1931,7 +1932,7 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
             }
         };
         let owner = Owner { index: ci as u16, c };
-        let hidden: Vec<Item> = hidden_texts(c).filter(|_| redrawn).collect();
+        let hidden: Vec<Item> = part_texts::hidden(c, known).filter(|_| redrawn).collect();
         for it in c.footprint.items.iter().filter(|it| c.origin.is_none() || it.origin.is_none()).chain(&hidden) {
             // Filled shapes go with the part: a pin 1 mark, a thermal pad's paste windows, copper, a pour cutout.
             if let Kind::Region { layer, polygon, kind } = &it.kind
@@ -1996,32 +1997,6 @@ fn kind_name(k: &Kind) -> &'static str {
     }
 }
 
-/// The string and role of a new text: in a footprint, `.Designator` (or the designator itself)
-/// is the component's designator text and `.Comment` its comment text.
-fn text_role(t: &coppercraft_model::pcb::Text, owner: Option<Owner>) -> (String, Option<bool>) {
-    match owner {
-        Some(o) if t.text.eq_ignore_ascii_case(".Designator") || t.text == o.c.designator => (o.c.designator.clone(), Some(true)),
-        Some(o) if t.text.eq_ignore_ascii_case(".Comment") => (param(o.c, "Comment").unwrap_or_default().to_string(), Some(false)),
-        _ => (t.text.clone(), None),
-    }
-}
-
-/// Whether the footprint has a text for the component's designator (`true`) or comment to be shown.
-fn shows(c: &coppercraft_model::pcb::Component, designator: bool) -> bool {
-    let of = Owner { index: 0, c };
-    c.footprint.items.iter().any(|it| matches!(&it.kind, Kind::Text(t) if text_role(t, Some(of)).1 == Some(designator)))
-}
-
-/// The designator and comment texts of `c` that its footprint does not show. Altium keeps them
-/// hidden in the part, and takes the part's name and comment from them.
-fn hidden_texts(c: &coppercraft_model::pcb::Component) -> impl Iterator<Item = Item> + '_ {
-    let comment = param(c, "Comment").is_some_and(|v| !v.is_empty());
-    [(true, true, ".Designator"), (false, comment, ".Comment")].into_iter().filter(|&(d, has, _)| has && !shows(c, d)).map(|(_, _, text)| {
-        let text = coppercraft_model::pcb::Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_524_000, stroke: 254_000, angle: 0.0, mirror: false, font: Default::default() };
-        Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: Kind::Text(text) }
-    })
-}
-
 /// Append one primitive. Free tracks, arcs and vias copy a free record of the file when it has
 /// one (so flags we do not model keep the file's habits); everything else is built from scratch.
 /// On the keepout layer everything is a keepout; `fresh` knows those on a copper layer.
@@ -2064,7 +2039,7 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
             doc.fills().len() - 1
         }
         Kind::Text(t) => {
-            let (s, role) = text_role(t, owner);
+            let (s, role) = part_texts::role(it, t, owner.map(|o| o.c), fresh.known);
             let wide = fresh.wide;
             fresh.wide += 1;
             doc.wide_strings_mut().push(build::wide_string(wide, &s));
@@ -2144,8 +2119,8 @@ fn component_record(fresh: &mut Fresh, c: &coppercraft_model::pcb::Component, fi
         ("X", fmt_mil(ap::nm_to_units(pl.at.x))),
         ("Y", fmt_mil(ap::nm_to_units(pl.at.y))),
         ("PATTERN", c.footprint.name.clone()),
-        ("NAMEON", tf(shows(c, true)).into()),
-        ("COMMENTON", tf(shows(c, false)).into()),
+        ("NAMEON", tf(part_texts::shows(c, true, fresh.known)).into()),
+        ("COMMENTON", tf(part_texts::shows(c, false, fresh.known)).into()),
         ("GROUPNUM", "0".into()),
         ("COUNT", "0".into()),
         ("ROTATION", fmt_float(norm(pl.rotation), "E")),

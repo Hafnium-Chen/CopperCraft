@@ -19,6 +19,8 @@ pub(super) struct Known {
     pub stale: BTreeSet<Id>,
     /// Altium's bits for the keepouts that keep out only some kinds of object.
     pub only: BTreeMap<Id, u8>,
+    /// Texts Altium had. A special string among them was not its part's own designator there.
+    pub texts: BTreeSet<Id>,
     /// Whether what is on an internal plane is there to cut it, as [`super::planes::prepare`] has it.
     pub negative: bool,
 }
@@ -56,10 +58,13 @@ impl Known {
 
     /// Of a board written from scratch: everything becomes new.
     pub fn forget(board: &mut Board) -> Known {
-        let mut keepouts = BTreeSet::new();
+        let (mut keepouts, mut texts) = (BTreeSet::new(), BTreeSet::new());
         let free = board.items.iter_mut().chain(&mut board.shelved).map(|i| &mut **i);
         for it in board.components.iter_mut().flat_map(|c| &mut c.footprint.items).chain(free) {
             let Some(from) = it.origin.take() else { continue };
+            if from.stream == "Texts6" {
+                texts.insert(it.id);
+            }
             if let Kind::Region { layer, polygon, kind: RegionKind::KeepOut } = &it.kind
                 && let Some(kind) = keepout::drawn(&from.stream, *layer, polygon)
             {
@@ -68,7 +73,7 @@ impl Known {
             }
         }
         board.components.iter_mut().for_each(|c| c.origin = None);
-        Known { keepouts, only: only(board), ..Known::default() }
+        Known { keepouts, texts, only: only(board), ..Known::default() }
     }
 }
 

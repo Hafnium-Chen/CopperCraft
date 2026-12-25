@@ -1,0 +1,114 @@
+//! The texts of a board written without an Altium original: one designator for each part and all its
+//! other texts (#1060). Hand-made boards, and the corpus when there is one.
+
+use coppercraft_altium::pcb::{PcbDoc, Primitive};
+use coppercraft_altium_import::{import, writeback::render_new};
+use coppercraft_model::geom::{BoardPlacement, Point, pt};
+use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer, Text};
+use coppercraft_model::{Id, Origin, Param, Project};
+use std::collections::BTreeMap;
+
+const ASSEMBLY: Layer = Layer::Mechanical(13);
+
+fn text(id: u64, layer: Layer, text: &str) -> Item {
+    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default() };
+    Item { id: Id(id), origin: None, net: None, kind: Kind::Text(text) }
+}
+
+/// An item as the import reads it from an Altium board.
+fn from_altium(mut it: Item) -> Item {
+    it.origin = Some(Origin { file: "Old.PcbDoc".into(), stream: "Texts6".into(), index: it.id.0 as u32 });
+    it
+}
+
+fn part(id: u64, designator: &str, comment: &str, items: Vec<Item>) -> Component {
+    Component {
+        id: Id(id),
+        origin: None,
+        designator: designator.into(),
+        placement: BoardPlacement { at: Point::ZERO, rotation: 0.0, mirror: false },
+        footprint: Footprint { name: "F".into(), items, ..Default::default() },
+        params: vec![Param { name: "Comment".into(), value: comment.into() }],
+        unique_id: String::new(),
+        locked: false,
+        part: String::new(),
+    }
+}
+
+fn project(parts: Vec<Component>, items: Vec<Item>) -> Project {
+    let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
+    b.components.extend(parts.into_iter().map(Into::into));
+    b.items.extend(items.into_iter().map(Into::into));
+    let mut p = Project::new("P");
+    p.boards.push(b.into());
+    p
+}
+
+/// The first board of `p` in a new Altium file, and that file imported.
+fn there_and_back(name: &str, p: &Project) -> (PcbDoc, Project) {
+    let (files, _) = render_new(p).unwrap();
+    let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    let dir = std::env::temp_dir().join(format!("coppercraft-board-texts-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    doc.write(&dir.join("B.PcbDoc")).unwrap();
+    let back = import(&dir.join("B.PcbDoc")).unwrap().project;
+    std::fs::remove_dir_all(&dir).ok();
+    (doc, back)
+}
+
+/// How often each text is on a board: of which part, on which layer, and what it says.
+fn texts(b: &Board) -> BTreeMap<(String, String, String), usize> {
+    let mut out = BTreeMap::new();
+    let parts = b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (c.designator.as_str(), i)));
+    for (of, it) in parts.chain(b.items.iter().map(|i| ("", &**i))) {
+        if let Kind::Text(t) = &it.kind {
+            *out.entry((of.to_string(), format!("{:?}", t.layer), t.text.clone())).or_default() += 1;
+        }
+    }
+    out
+}
+
+#[test]
+fn a_part_has_one_designator_and_keeps_its_other_texts() {
+    let special = |id, layer| text(id, layer, ".Designator");
+    let p = project(
+        vec![
+            // Made here: the overlay has the designator, and the assembly layer shows it too.
+            part(1, "R1", "10k", vec![special(11, ASSEMBLY), special(12, Layer::TopOverlay), special(13, ASSEMBLY)]),
+            // From Altium: the designator, and a special string on the assembly layer.
+            part(2, "R2", "10k", vec![from_altium(special(21, ASSEMBLY)), from_altium(text(22, Layer::TopOverlay, "R2")), from_altium(text(23, ASSEMBLY, "10k"))]),
+            // From Altium with its designator hidden, so the import has none.
+            part(3, "R3", "10k", vec![from_altium(special(31, ASSEMBLY)), from_altium(special(32, Layer::TopOverlay)), text(33, ASSEMBLY, ".Comment")]),
+            // A test point whose comment is its name.
+            part(4, "TP1", "TP1", vec![text(41, Layer::TopOverlay, "TP1")]),
+        ],
+        vec![],
+    );
+    let (doc, back) = there_and_back("parts", &p);
+    // Bytes 40 and 41 mark a part's comment and designator.
+    let flagged = |k: u16, at: usize| doc.texts().iter().filter(|t| t.component() == Some(k) && t.prim().sub(0)[at] == 1).count();
+    assert!((0..4).all(|k| flagged(k, 41) == 1 && flagged(k, 40) == 1), "each part has one designator and one comment");
+    let on = |key: &str| doc.components().iter().map(|c| c.get_bool(key).unwrap()).collect::<Vec<_>>();
+    assert_eq!(on("NAMEON"), [true, true, false, true]);
+    assert_eq!(on("COMMENTON"), [false, true, false, false]);
+
+    let mut want = texts(&p.boards[0]);
+    // The designator made here comes back as the words it shows.
+    let top = format!("{:?}", Layer::TopOverlay);
+    want.remove(&("R1".into(), top.clone(), ".Designator".into())).unwrap();
+    want.insert(("R1".into(), top, "R1".into()), 1);
+    assert_eq!(texts(&back.boards[0]), want);
+    assert!(back.boards[0].components.iter().zip(&p.boards[0].components).all(|(a, b)| a.params.iter().any(|x| x.name == "Comment") && a.designator == b.designator));
+}
+
+/// Boards from the corpus have the same texts in a new file.
+#[test]
+fn corpus_texts_come_back() {
+    for (n, src) in coppercraft_altium::corpus_files(&["PcbDoc"]).into_iter().enumerate() {
+        let p = import(&src).unwrap().project;
+        let (_, back) = there_and_back(&format!("corpus{n}"), &p);
+        let (was, now) = (texts(&p.boards[0]), texts(&back.boards[0]));
+        println!("  board {n}: {} and {} texts", was.values().sum::<usize>(), now.values().sum::<usize>());
+        assert!(was == now, "the texts of board {n} differ");
+    }
+}
