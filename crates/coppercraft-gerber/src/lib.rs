@@ -232,7 +232,7 @@ pub fn job(board: &Board, stem: &str, files: &[&Plot]) -> (String, String) {
         "GeneralSpecs": {
             "ProjectId": {"Name": stem},
             "Size": {"X": w, "Y": h},
-            "LayerNumber": coppercraft_model::pcb::Copper::of(board).count(),
+            "LayerNumber": coppercraft_shapes::Copper::of(board).count(),
             "BoardThickness": coppercraft_geom::to_mm(thickness),
             "Finish": finish,
         },
