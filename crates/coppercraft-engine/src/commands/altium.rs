@@ -311,6 +311,26 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// Other copper layers than the original has are refused, and doing what the message says works.
+    #[test]
+    fn the_way_out_of_a_changed_layer_count_works() {
+        let root = std::env::temp_dir().join(format!("coppercraft-altium-layers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run("project.new", json!({"name": "L"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        s.run("export.altium", json!({"dir": root.join("a")})).unwrap();
+        s.run("project.import_altium", json!({"path": root.join("a/L.PrjPcb")})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        let e = s.run("export.altium", json!({"dir": root.join("new")})).unwrap_err().to_string();
+        assert!(e.contains(r#"run export.altium with "new_files": true"#), "{e}");
+        s.run("export.altium", json!({"dir": root.join("new"), "new_files": true})).unwrap();
+        s.run("project.import_altium", json!({"path": root.join("new/L.PrjPcb")})).unwrap();
+        assert_eq!(s.project.boards[0].stack.copper_count(), 4);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// A folder of Altium files made here, with its one sheet in the subfolder `Sheets`.
     fn altium_files(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("coppercraft-altium-{name}-{}", std::process::id()));

@@ -572,3 +572,13 @@ fn a_power_port_wired_to_a_port_is_named_with_it() {
     s.run("sch.set_net_scope", json!({"scope": "StrictHierarchical"})).unwrap();
     assert!(violations(&mut s, "power_scope").is_empty());
 }
+
+/// Parts still called `U?` are different parts, so their pins are not one pin; annotated, they are.
+#[test]
+fn parts_without_a_number_do_not_share_their_pins() {
+    let mut s = top();
+    split_pin(&mut s);
+    assert_eq!(violations(&mut s, "pin_on_two_nets").len(), 1);
+    components(&mut s, |_, c| c.designator = "U?".into());
+    assert!(violations(&mut s, "pin_on_two_nets").is_empty());
+}

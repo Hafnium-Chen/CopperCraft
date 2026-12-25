@@ -79,7 +79,7 @@ impl<'a> Lands<'a> {
 }
 
 /// The schematic parts that need a footprint before fabrication files can be made, by designator.
-/// A part on the board has one, whatever its library says now. None in a project with no
+/// A part on the board has one, whatever its library says now, if only a 3D body. None in a project with no
 /// schematic; a variant's not fitted parts count, as their pads are on the board all the same.
 pub fn needs(s: &Session) -> Vec<Need> {
     let lands = Lands::new(s);
@@ -91,7 +91,7 @@ pub fn needs(s: &Session) -> Vec<Need> {
     if bare.is_empty() {
         return vec![];
     }
-    let placed: HashSet<&str> = s.project.boards.iter().flat_map(|b| &b.components).filter(|c| !c.footprint.items.is_empty()).map(|c| c.designator.as_str()).collect();
+    let placed: HashSet<&str> = s.project.boards.iter().flat_map(|b| &b.components).filter(|c| !(c.footprint.items.is_empty() && c.footprint.bodies.is_empty())).map(|c| c.designator.as_str()).collect();
     let design = coppercraft_connect::channels::expand(&s.project);
     let mut off: HashSet<String> = HashSet::new();
     let mut seen: HashSet<String> = HashSet::new();

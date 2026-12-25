@@ -151,7 +151,7 @@ fn a_changed_copper_layer_count_is_refused_over_the_original() {
         b.items.push(t.into());
         let out = dir.join("changed");
         let e = coppercraft_altium_import::writeback::export(&p, &src, &out).expect_err("refused").to_string();
-        assert!(e.contains(&format!("board Board has {now} copper layers")) && e.contains(&format!("has {was}")) && e.contains("without `source`"), "{e}");
+        assert!(e.contains(&format!("board Board has {now} copper layers")) && e.contains(&format!("has {was}")) && e.contains("export.altium with \"new_files\": true"), "{e}");
         assert!(!out.exists(), "nothing was written");
 
         // The way out the message gives.
