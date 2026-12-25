@@ -85,6 +85,7 @@ pub const KINDS: &[Check] = &[
     check("Components", "pin_visibility_mismatch", "Mismatched pin visibility", "A pin hidden on one unit only", Some(Error), 40, true),
     check("Components", "hidden_pin_mismatch", "Mismatched hidden pin connections", "A hidden pin on different nets on two units", Some(Error), 39, true),
     check("Components", "sheet_symbol_duplicate_entry", "Sheet Symbol with duplicate entries", "A sheet entry repeated", Some(Error), 36, true),
+    check("Components", "duplicate_sheet_index", "Sheet Symbols with duplicated indexes", "Two repeated sheet symbols that make the same channel", Some(Error), 0, true),
     check("Documents", "missing_child_sheet", "Missing child sheet for sheet symbol", "A sheet symbol with no sheet", Some(Error), 3, true),
     check("Documents", "ambiguous_sheet_path", "Ambiguous Device Sheet Path Resolution", "A sheet symbol file that fits several sheets", Some(Warning), 99, true),
     check("Documents", "sheet_name_clash", "Duplicate Sheet Symbol Names", "Two sheet symbols with one name", Some(Warning), 33, true),
