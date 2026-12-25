@@ -1042,6 +1042,10 @@ impl Shell {
                     ui.monospace(format!("Unrouted: {}", rats.len()));
                 }
                 self.stale_pours_label(ui);
+                if self.pn.show.single {
+                    ui.separator();
+                    ui.monospace(format!("{} (Shift+S)", panels::SINGLE_MODES[self.pn.show.single_mode()]));
+                }
             }
             if self.kind() == DocKind::Pcb
                 && let Some(net) = &self.hover_net

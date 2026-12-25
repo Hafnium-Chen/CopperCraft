@@ -108,8 +108,9 @@ impl Shell {
         match command {
             "reports.bill_of_materials" | "reports.simple_bom" => self.bom_open(),
             "pcb.view.single_layer_mode" => {
-                self.pn.show.single = !self.pn.show.single;
-                self.messages.push(format!("Single layer mode {}", if self.pn.show.single { "on (Shift+S again to leave)" } else { "off" }));
+                let show = &mut self.pn.show;
+                show.set_single_mode((show.single_mode() + 1) % super::SINGLE_MODES.len());
+                self.messages.push(format!("Single Layer Mode: {}", super::SINGLE_MODES[show.single_mode()]));
             }
             "edit.find_similar" => self.pn_find_similar(),
             _ => return false,

@@ -289,7 +289,7 @@ impl Shell {
                 components: old.components.iter().filter(|i| ids.contains(&i.id.0)).cloned().collect(),
                 ..Default::default()
             };
-            let looks: Vec<view::LayerLook> = self.layers.iter().map(|l| view::LayerLook { layer: l.id, color: ghost, visible: l.visible }).collect();
+            let looks: Vec<view::LayerLook> = self.layers.iter().map(|l| view::LayerLook::new(l.id, ghost, l.visible)).collect();
             view::board(p, xf, &b, &looks, self.layers[self.active_layer].id, None);
         } else if let Some(old) = c.from.sheets.iter().find(|s| s.id.0 == doc) {
             for i in old.items.iter().filter(|i| ids.contains(&i.id.0)) {
