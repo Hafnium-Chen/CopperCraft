@@ -38,6 +38,7 @@ fn name(id: u8) -> String {
         2..=31 => format!("MID{}", id - 1),
         32 => "BOTTOM".into(),
         33..=38 => ["TOPOVERLAY", "BOTTOMOVERLAY", "TOPPASTE", "BOTTOMPASTE", "TOPSOLDER", "BOTTOMSOLDER"][usize::from(id) - 33].into(),
+        39..=54 => format!("PLANE{}", id - 38),
         56 => "KEEPOUT".into(),
         57..=72 => format!("MECHANICAL{}", id - 56),
         74 => "MULTILAYER".into(),
@@ -64,14 +65,17 @@ fn numbers(d: &PcbDoc) -> Vec<(&'static str, usize, u8, u32)> {
 }
 
 /// Every record names one layer, however it does so. Mechanical 17 to 32 have no byte of their own
-/// and use that of 16.
-fn agree(d: &PcbDoc) {
+/// and use that of 16. The number of keepout regions Altium has on Multi-Layer by name, which are
+/// on every layer: we make none of those.
+fn agree(d: &PcbDoc) -> usize {
     for (stream, i, byte, number) in numbers(d) {
         assert!(number == full(byte) || byte == 72 && (0x0102_0010..=0x0102_0020).contains(&number), "{stream} record {i} is on layer {byte} and on {number:#x}");
     }
-    let named = |r: &PropRecord, byte: u8, what: &str| assert_eq!(r.get("V7_LAYER"), Some(name(byte)), "{what}");
+    let every = |r: &PropRecord, byte: u8| byte == 56 && r.get("V7_LAYER").as_deref() == Some("MULTILAYER");
+    let named = |r: &PropRecord, byte: u8, what: &str| assert!(every(r, byte) || r.get("V7_LAYER") == Some(name(byte)), "a {what} is on layer {byte} and on {:?}", r.get("V7_LAYER"));
     d.regions().iter().chain(d.shape_regions()).for_each(|r| named(&r.props(), r.layer_id(), "region"));
     d.bodies().iter().chain(d.shape_bodies()).for_each(|b| named(&b.props(), b.layer_id(), "body"));
+    d.regions().iter().filter(|r| every(&r.props(), r.layer_id())).count()
 }
 
 /// The layer bytes of `stream`.
@@ -193,10 +197,10 @@ fn layer_of(k: &mut Kind) -> Option<&mut Layer> {
 #[test]
 fn a_new_object_is_on_one_layer_over_the_original() {
     let (src, mut p) = saved("new", &original());
-    agree(&written(&p, &src));
+    assert_eq!(agree(&written(&p, &src)), 0);
     p.boards[0].items.extend(drawn().into_iter().map(Into::into));
     let now = written(&p, &src);
-    agree(&now);
+    assert_eq!(agree(&now), 0);
     for stream in ["Tracks6", "Arcs6", "Fills6", "Texts6"] {
         // After the two that were there.
         assert_eq!(on(&now, stream)[2..], LAYERS.map(|l| l.1), "{stream}");
@@ -211,7 +215,7 @@ fn a_new_object_is_on_one_layer_without_an_original() {
     p.boards[0].items.extend(drawn().into_iter().map(Into::into));
     let (files, _) = render_new(&p).unwrap();
     let now = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-    agree(&now);
+    assert_eq!(agree(&now), 0);
     assert!(LAYERS.iter().all(|l| ["Tracks6", "Arcs6", "Fills6", "Texts6"].iter().all(|s| on(&now, s).contains(&l.1))));
     assert_eq!(on(&now, "Vias6"), [74, 74]);
 }
@@ -225,7 +229,7 @@ fn an_object_moved_to_another_layer_is_on_that_one_only() {
             layer_of(&mut it.kind).into_iter().for_each(|l| *l = layer);
         }
         let now = written(&q, &src);
-        agree(&now);
+        assert_eq!(agree(&now), 0);
         for stream in ["Tracks6", "Arcs6", "Fills6", "Texts6"] {
             assert_eq!(on(&now, stream), [byte, 33], "{stream}");
         }
@@ -237,7 +241,7 @@ fn a_flipped_part_is_on_the_other_side_with_all_it_has() {
     let (src, mut p) = saved("flipped", &original());
     p.boards[0].components[0].placement.mirror = true;
     let now = written(&p, &src);
-    agree(&now);
+    assert_eq!(agree(&now), 0);
     for stream in ["Tracks6", "Arcs6", "Fills6", "Texts6"] {
         assert_eq!(on(&now, stream), [34, 34], "{stream}");
     }
@@ -250,7 +254,7 @@ fn a_flipped_part_is_on_the_other_side_with_all_it_has() {
 fn corpus_records_are_on_one_layer_after_edits() {
     for src in coppercraft_altium::corpus_files(&["PcbDoc"]) {
         let orig = PcbDoc::read(&src).unwrap();
-        agree(&orig);
+        let everywhere = agree(&orig);
         let mut p = import(&src).unwrap().project;
         let b = &mut p.boards[0];
         let mut moved = 0;
@@ -267,7 +271,7 @@ fn corpus_records_are_on_one_layer_after_edits() {
         b.items.extend(new.into_iter().filter(|i| !matches!(i.kind, Kind::Track { layer: Layer::Copper(k), .. } if k > 0)).map(Into::into));
         let (files, _) = render(&p, &src).unwrap();
         let now = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-        agree(&now);
-        println!("layers: {} records before, {} after; {moved} moved, {parts} parts flipped, up to {added} added", numbers(&orig).len(), numbers(&now).len());
+        assert!(agree(&now) <= everywhere);
+        println!("layers: {} records before, {} after, {everywhere} keepouts on every layer; {moved} moved, {parts} parts flipped, up to {added} added", numbers(&orig).len(), numbers(&now).len());
     }
 }
