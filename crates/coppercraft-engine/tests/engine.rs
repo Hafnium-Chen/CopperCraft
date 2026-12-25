@@ -14,6 +14,7 @@ mod altium_from_scratch;
 mod altium_public_library;
 mod altium_usb_hub;
 mod altium_writeback_warnings;
+mod bare_copper;
 mod blind_drill;
 mod board_matches;
 mod board_planning;

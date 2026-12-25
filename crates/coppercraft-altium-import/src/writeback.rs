@@ -1503,6 +1503,11 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             continue;
         }
         if stream == crate::mask::OPENINGS {
+            // One that moved with its copper is where Altium will make it.
+            let by = |of: &BTreeMap<_, (&Item, _)>, o: &Item| crate::mask::opens(doc, key.1 as usize).and_then(|(s, k)| coppercraft_model::bare::grown_by(&of.get(&(s.to_string(), k as u32))?.0.kind, &o.kind));
+            if by(&old, was).zip(by(&cur, it)).is_some_and(|(a, b)| (a - b).abs() < 3_000.0) {
+                continue;
+            }
             warn(report, format!("the solder mask or paste opening Altium makes over {} was changed here, which is not written back: change its Solder Mask or Paste Mask Expansion in Altium", crate::mask::opens(doc, key.1 as usize).map_or_else(String::new, |(s, k)| format!("{s} record {k}"))));
             continue;
         }
