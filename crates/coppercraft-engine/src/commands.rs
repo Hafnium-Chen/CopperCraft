@@ -171,6 +171,7 @@ mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+pub use sheets::file_name as sheet_file_name;
 mod top_sheet;
 mod break_wire;
 pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
@@ -803,7 +804,7 @@ cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional 
         struct A { name: String, #[serde(flatten)] f: sheets::SheetFields }
         let a: A = params("sch.sheet.add", v)?;
         let id = s.project.new_id();
-        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: coppercraft_model::frame::paper_size(&coppercraft_model::frame::PAPERS[0], coppercraft_model::frame::Orientation::Landscape), template: coppercraft_model::frame::NEW.into(), ..Default::default() };
+        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: sheets::file_name(&s.project, &a.name), size: coppercraft_model::frame::paper_size(&coppercraft_model::frame::PAPERS[0], coppercraft_model::frame::Orientation::Landscape), template: coppercraft_model::frame::NEW.into(), ..Default::default() };
         sheets::apply_sheet_fields(&coppercraft_model::frame::templates(&s.project), &mut sheet, a.f)?;
         s.project.sheets.push(sheet.into());
         Ok(json!({"sheet": s.project.sheets.len() - 1}))

@@ -177,6 +177,16 @@ fn find_sheet(s: &Session, v: &Value) -> Result<usize> {
     }
 }
 
+/// The ending of a sheet's file: Altium's in a design that came from Altium and goes back there.
+pub(super) fn file_ending(p: &coppercraft_model::Project) -> &'static str {
+    if p.altium.is_some() { "SchDoc" } else { "ccsch" }
+}
+
+/// The file name of a new sheet called `name`.
+pub fn file_name(p: &coppercraft_model::Project, name: &str) -> String {
+    format!("{name}.{}", file_ending(p))
+}
+
 cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet symbol for `child_sheet` (index or name) with its top left corner at `at`. A sheet entry is made for each port on the child sheet (inputs and bidirectional ports on the left, outputs on the right); `size` defaults to fit them. Without `child_sheet`, give `name`, `file` and `entries` yourself. Set `create_child` to also create the named sheet in the same undo step. Place several symbols for one child sheet, or name one `Repeat(Name, 1, 4)`, to use its circuit several times: each use gets its own parts (R1.1, R1.2).", edits: true,
     example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "child_sheet": "Power"}),
     run: |s, v| {
@@ -188,7 +198,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         }
         let (mut name, mut file) = (a.name.unwrap_or_default(), a.file.unwrap_or_default());
         if a.create_child && file.is_empty() {
-            file = format!("{}.SchDoc", coppercraft_connect::channels::symbol_name(&name));
+            file = file_name(&s.project, coppercraft_connect::channels::symbol_name(&name));
         }
         let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect();
         if let Some(c) = &a.child_sheet {
@@ -252,7 +262,7 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
         }
         let name = coppercraft_connect::channels::symbol_name(&ss.name).to_string();
         let id = s.project.new_id();
-        let file = if ss.file.is_empty() { format!("{name}.SchDoc") } else { ss.file.clone() };
+        let file = if ss.file.is_empty() { file_name(&s.project, &name) } else { ss.file.clone() };
         // The child looks like its parent: the same paper and title block.
         let (size, template) = (s.project.sheets[a.sheet].size, s.project.sheets[a.sheet].template.clone());
         s.project.sheets.push(sch::Sheet { id, name, file, size, template, ..Default::default() }.into());

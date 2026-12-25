@@ -232,3 +232,32 @@ fn bring_to_front_and_send_to_back_reorder_the_sheet() {
     assert_eq!(order(&s), [a, b]);
     assert!(s.run("edit.move.send_to_back", json!({})).is_err(), "nothing selected");
 }
+
+/// A new sheet is named as the design is stored: `.ccsch`, or `.SchDoc` in one that came from
+/// Altium and goes back there.
+#[test]
+fn a_new_sheet_has_the_ending_of_its_project() {
+    for (altium, ext) in [(None, "ccsch"), (Some(coppercraft_model::AltiumLink::default()), "SchDoc")] {
+        let mut s = coppercraft_engine::session();
+        s.project.altium = altium;
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "Power", "create_child": true})).unwrap();
+        let id = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["5000mil", "3000mil"], "name": "Logic"})).unwrap()["id"].clone();
+        s.run("sch.design.create_sheet_from_symbol", json!({"sheet": 0, "id": id})).unwrap();
+        let files: Vec<&str> = s.project.sheets.iter().map(|x| x.file.as_str()).collect();
+        assert_eq!(files, ["Main", "Power", "Logic"].map(|n| format!("{n}.{ext}")));
+        // Saved and opened again, both sheet symbols still open their sheet.
+        let dir = std::env::temp_dir().join(format!("coppercraft-engine-sheet-names-{ext}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+        let mut s = coppercraft_engine::session();
+        s.run("project.open", json!({"path": dir.join("t.ccprj")})).unwrap();
+        let children: Vec<Option<&str>> = s.project.sheets.iter().find(|x| x.name == "Main").unwrap().items.iter().filter_map(|i| match &i.kind {
+            coppercraft_model::sch::Kind::SheetSymbol(x) => Some(coppercraft_connect::child_sheet(&s.project, x).map(|k| s.project.sheets[k].name.as_str())),
+            _ => None,
+        }).collect();
+        assert_eq!(children, [Some("Power"), Some("Logic")], "{ext}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
