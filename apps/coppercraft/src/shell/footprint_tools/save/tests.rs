@@ -161,7 +161,7 @@ fn closing_the_tab_asks_and_then_closes() {
 fn save_all_waits_for_the_answer() {
     let (mut s, dir) = open("save-everything");
     add_pad(&mut s, LAND, "3mm");
-    assert!(!s.save_all());
+    assert!(!s.save_all_now());
     assert!(s.session.dirty);
     answer(&mut s, Answer::ForAll);
     assert!(!s.session.dirty);

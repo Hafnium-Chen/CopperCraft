@@ -464,15 +464,23 @@ impl Shell {
         self.wiz = Wizard { open: true, ..Default::default() };
     }
 
-    /// Make the part the form describes. True when it was made.
-    pub(super) fn wizard_create(&mut self) -> bool {
-        if self.session.path.is_none() {
-            self.dispatch("app.save");
-            if self.session.path.is_none() {
-                self.wiz.status = Some("Save the project first: parts are kept in a library beside it.".into());
-                return false;
-            }
+    /// Make the part the form describes, in a project saved first if it never was.
+    pub(super) fn wizard_create(&mut self) {
+        if self.session.path.is_some() {
+            self.wizard_make();
+            return;
         }
+        self.save_design(false, |shell, saved| {
+            if saved {
+                shell.wizard_make();
+            } else {
+                shell.wiz.status = Some("Save the project first: parts are kept in a library beside it.".into());
+            }
+        });
+    }
+
+    /// True when it was made.
+    fn wizard_make(&mut self) -> bool {
         let params = self.wiz.params();
         match self.session.run("library.create_part", params) {
             Ok(v) => {

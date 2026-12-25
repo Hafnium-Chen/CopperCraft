@@ -281,7 +281,7 @@ impl Shell {
     /// The steps that are one fixed word. False when `c` is not one of them.
     fn dev_word(&mut self, c: &str) -> bool {
         match c {
-            "wizard:create" => drop(self.wizard_create()),
+            "wizard:create" => self.wizard_create(),
             "find:go" => self.find_go(),
             "replace:go" => self.replace_go(),
             "eco:validate" => self.eco_validate(),
@@ -341,7 +341,7 @@ impl Shell {
             self.open_find(true);
             self.findbox.with = t.to_string();
         } else if let Some(path) = c.strip_prefix("save:") {
-            self.engine("project.save", serde_json::json!({"path": path.trim(), "overwrite": true}));
+            self.engine_start("project.save", serde_json::json!({"path": path.trim(), "overwrite": true}));
         } else if let Some(path) = c.strip_prefix("open:") {
             self.open_or_ask(path.trim().into());
         } else if let Some(id) = c.strip_prefix("edit:") {

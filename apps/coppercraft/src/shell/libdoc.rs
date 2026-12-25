@@ -152,20 +152,23 @@ impl Shell {
         }
     }
 
-    /// Save the open part, then offer to bring its placed copies up to date.
-    fn lib_save(&mut self, id: &str) {
+    /// Save the open part, offer to bring its placed copies up to date, then `then`, saved or not.
+    pub(super) fn lib_save(&mut self, id: &str, then: impl FnOnce(&mut Shell) + 'static) {
+        let part = id.to_string();
+        let save = move |shell: &mut Shell| {
+            if !shell.fp_ask_first([&part], Then::Save) {
+                shell.lib_save_now(&part);
+            }
+            then(shell);
+        };
         // A new part in an unsaved project has nowhere to go: ask where the project goes, then save.
         if self.session.path.is_none() && !self.session.part_files.contains_key(id) {
             let name = footprint::bare(id);
             self.messages.push(format!("{name} is kept in the project's library, so first choose where to save the project"));
-            if !self.save_design(false) {
-                self.messages.push(format!("{name} is not saved: the project needs a place first (Save again to choose one)"));
-                return;
-            }
+            let unsaved = format!("{name} is not saved: the project needs a place first (Save again to choose one)");
+            return self.save_design(false, |shell, saved| if saved { save(shell) } else { shell.messages.push(unsaved) });
         }
-        if !self.fp_ask_first([&id.to_string()], Then::Save) {
-            self.lib_save_now(id);
-        }
+        save(self);
     }
 
     /// Save it with no question. False when it is refused.
@@ -262,7 +265,7 @@ impl Shell {
             return false;
         }
         if matches!(command, "app.save" | "app.save_as" | "part.save") {
-            self.lib_save(&part.id);
+            self.lib_save(&part.id, |_| {});
             return true;
         }
         if symbol {

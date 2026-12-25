@@ -87,8 +87,9 @@ pub(super) fn confirmed(path: &std::path::Path) -> bool {
 }
 
 impl Shell {
-    /// Save the schematic and PCB project, asking for a path on its first save.
-    pub(super) fn save_design(&mut self, ask: bool) -> bool {
+    /// Save the schematic and PCB project off the window's thread, asking for a path on its first
+    /// save. `then` hears whether it was saved.
+    pub(super) fn save_design(&mut self, ask: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
         let path = if ask || self.session.path.is_none() {
             super::dialog::FileDialog::new()
                 .add_filter("CopperCraft project", &["ccprj"])
@@ -97,18 +98,31 @@ impl Shell {
         } else {
             self.session.path.clone()
         };
-        let Some(path) = path else { return false };
+        let Some(path) = path else { return then(self, false) };
         let picked = self.session.path.as_ref() != Some(&path);
         let changed = if picked { vec![] } else { self.session.changed_on_disk() };
         if !changed.is_empty() {
             self.ask_changed_on_disk(&path, &changed);
-            return false;
+            return then(self, false);
         }
-        if self.engine("project.save", json!({"path": path, "overwrite": picked && confirmed(&path)})).is_none() {
-            return false;
-        }
-        self.home.remember(&path);
-        true
+        self.engine_job("project.save", json!({"path": path, "overwrite": picked && confirmed(&path)}), move |shell, saved| {
+            if saved.is_some() {
+                shell.home.remember(&path);
+            } else {
+                shell.not_saved();
+            }
+            then(shell, saved.is_some());
+        });
+    }
+
+    /// [`Shell::save_design`] for tests: whether it saved, waited for.
+    #[cfg(test)]
+    pub(super) fn save_design_now(&mut self) -> bool {
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let to = done.clone();
+        self.save_design(false, move |_, saved| to.set(saved));
+        assert!(!self.job_running());
+        done.get()
     }
 
     /// Menu commands handled here; false for anything else.
@@ -182,10 +196,11 @@ impl Shell {
     }
 
     fn save_as(&mut self, path: PathBuf) {
-        if let Some(v) = self.engine("project.save_as", json!({"path": path, "overwrite": confirmed(&path)})) {
-            let saved = v["path"].as_str().map(PathBuf::from).unwrap_or(path);
-            self.home.remember(&saved);
-        }
+        self.engine_job("project.save_as", json!({"path": path, "overwrite": confirmed(&path)}), move |shell, saved| {
+            if let Some(v) = saved {
+                shell.home.remember(&v["path"].as_str().map(PathBuf::from).unwrap_or(path));
+            }
+        });
     }
 
     /// Refresh menu data even when Home is the active tab.

@@ -404,7 +404,8 @@ impl Shell {
         self.docs.iter().any(|doc| keys.contains(&doc.key) && self.dt_is_dirty(doc))
     }
 
-    pub(super) fn dt_save_before_close(&mut self, keys: &[DocKey]) {
+    /// Save what the tabs `keys` show, then `then`: what could not be saved is still changed.
+    pub(super) fn dt_save_before_close(&mut self, keys: &[DocKey], then: impl FnOnce(&mut Shell) + 'static) {
         self.update_document_changes();
         let mut save_project = false;
         let mut parts = std::collections::BTreeSet::new();
@@ -416,20 +417,21 @@ impl Shell {
             }
         }
         if self.fp_ask_first(&parts, Then::Close) {
-            return;
+            return then(self);
         }
         // A new part's library is beside the project file, so an unsaved project is saved first.
         save_project |= self.session.path.is_none() && parts.iter().any(|p| !self.session.part_files.contains_key(p));
-        if save_project {
-            self.dispatch("app.save_project");
-            self.update_document_changes();
-            if self.docs.iter().any(|doc| matches!(doc.key, DocKey::Design(..)) && keys.contains(&doc.key) && self.dt_is_dirty(doc)) {
-                return;
+        let save_parts = move |shell: &mut Shell| {
+            if let Err(e) = coppercraft_engine::commands::part::save_for_tab_close(&mut shell.session, &parts) {
+                shell.messages.push(e.to_string());
+                shell.not_saved();
             }
+            then(shell);
+        };
+        if !save_project {
+            return save_parts(self);
         }
-        if let Err(e) = coppercraft_engine::commands::part::save_for_tab_close(&mut self.session, &parts) {
-            self.messages.push(e.to_string());
-        }
+        self.save_design(false, |shell, saved| if saved { save_parts(shell) });
     }
 
     pub(super) fn dt_finish_close(&mut self, keys: Vec<DocKey>) {
