@@ -1951,7 +1951,7 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
         }
     }
     if regions > 0 {
-        report.warnings.push(format!("{file}: {regions} new regions were not written (a board cutout drawn as a region, a pour inside a part, or a shape on a layer this file does not have): draw them in Altium"));
+        report.warnings.push(format!("{file}: {regions} new regions were not written (a board cutout with a hole in it, a pour inside a part, or a shape on a layer this file does not have): draw them in Altium"));
     }
     unflagged
 }

@@ -5,7 +5,7 @@
 use super::{Rendered, Report, altium_id, copper::Known, letters, settings, write_board};
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
-use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_to_units};
+use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, nm_to_units};
 use coppercraft_altium::sch::{Record, RecordType as T};
 use coppercraft_model::{Param, Project};
 use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
@@ -215,7 +215,8 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     crate::impedance::write_profiles(&mut record, &b.impedance);
     let mut doc = PcbDoc::blank(record);
     for c in &b.cutouts {
-        cutout(c, &mut doc, report);
+        cutout(c, None, &mut doc);
+        *report.added.entry("Regions6".into()).or_default() += 1;
     }
     classes(b, &mut doc, file);
     rules(b, &mut doc, file, report);
@@ -386,8 +387,8 @@ fn model_guid(step: &[u8], seed: u64) -> String {
 }
 
 /// A board cutout: a multi-layer region marked ISBOARDCUTOUT, written both ways Altium keeps
-/// regions (Regions6 points, ShapeBasedRegions6 arcs).
-pub(super) fn cutout(c: &[Edge], doc: &mut PcbDoc, report: &mut Report) {
+/// regions (Regions6 points, ShapeBasedRegions6 arcs). `part` is the component it belongs to.
+pub(super) fn cutout(c: &[Edge], part: Option<u16>, doc: &mut PcbDoc) {
     if c.len() < 2 && !matches!(c.first(), Some(Edge::Arc { .. })) {
         return;
     }
@@ -406,10 +407,12 @@ pub(super) fn cutout(c: &[Edge], doc: &mut PcbDoc, report: &mut Report) {
             ("ISSHAPEBASED", "FALSE"),
             ("CAVITYHEIGHT", "0mil"),
         ]);
-        let reg = build::region(74, &props, &verts, shape);
+        let mut reg = build::region(74, &props, &verts, shape);
+        if part.is_some() {
+            reg.set_component(part);
+        }
         if shape { doc.shape_regions_mut() } else { doc.regions_mut() }.push(reg);
     }
-    *report.added.entry("Regions6".into()).or_default() += 1;
 }
 
 /// Classes6: Altium's superclasses (every net, component, pad, layer...) and the board's net
