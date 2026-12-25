@@ -740,7 +740,7 @@ fn copper_drawn_on_an_altium_plane_is_warned_about() {
     let mut b = board();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal, "Top"), sl(Layer::Plane(0), StackKind::Plane, "GND"), sl(Layer::Copper(2), StackKind::Signal, "Mid"), sl(Layer::Copper(3), StackKind::Signal, "Bottom")] };
     let track = |layer| item(Kind::Track { layer, a: pt(0, 0), b: pt(mm(2.0), 0), width: mm(0.2) });
-    let text = Text { layer: Layer::Plane(0), at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() };
+    let text = Text { layer: Layer::Plane(0), at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     let void = Kind::Region { layer: Layer::Plane(0), polygon: Polygon::new(vec![pt(0, 0), pt(mm(1.0), 0), pt(0, mm(1.0))]), kind: RegionKind::Cutout };
     let place = |mirror| Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror };
     b.components = vec![comp("U1", place(false), vec![track(Layer::Copper(2))]).into()];
