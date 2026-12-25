@@ -573,7 +573,7 @@ fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
     }).collect();
     names.sort_unstable();
     names.dedup();
-    (!names.is_empty()).then(|| format!("{file}: off-sheet connector {} is written as an Unspecified port, so Altium may not join it across sheets: replace it in Altium with an Off Sheet Connector", names.join(", ")))
+    (!names.is_empty()).then(|| format!("{file}: off-sheet connector {} is written as an Unspecified port, so Altium may not join it across sheets: replace it in Altium with a power port of the same name on every sheet that uses it, before you update the board", names.join(", ")))
 }
 
 /// Write a text frame's or note's changes into its record.
