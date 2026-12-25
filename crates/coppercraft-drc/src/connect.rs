@@ -6,6 +6,7 @@
 //! out, and is starved when less than half its spokes are left, as Altium's planes are.
 
 use super::*;
+use coppercraft_model::rules::values::Joins;
 use coppercraft_pour::Connect;
 
 /// Samples per spoke width along the ring, enough to see a spoke without sampling forever.
@@ -140,7 +141,8 @@ impl Ctx<'_> {
                     relief
                 } else {
                     let Some(rule) = rule else { continue };
-                    (coppercraft_pour::polygon_connection(&s, &p.settings, Some(rule), via), 0)
+                    let what = if via { Joins::Via } else if info.hole.is_none() { Joins::SmdPad } else { Joins::Pad };
+                    (coppercraft_pour::polygon_connection(&s, &p.settings, Some(rule), what), 0)
                 };
                 let Connect::Relief { spokes, angle, conductor_width, air_gap } = connect else { continue };
                 let c = o.geo.core;
@@ -256,6 +258,23 @@ mod tests {
         coppercraft_pour::repour_all(&mut b).unwrap();
         assert!(connects(&b).is_empty(), "{:?}", connects(&b));
         assert!(coppercraft_pour::stale(&b).is_empty());
+    }
+
+    /// A rule can ask for reliefs on through-hole pads and direct joins on SMD pads: each is
+    /// checked against its own.
+    #[test]
+    fn a_pad_is_checked_against_the_values_for_its_kind() {
+        for (th, smd, told) in [("Relief", "Direct", 0), ("Direct", "Relief", 1)] {
+            let mut b = board();
+            let mut r = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
+            r.set("CONNECTSTYLE", "Direct");
+            b.rules.push(r);
+            coppercraft_pour::repour_all(&mut b).unwrap();
+            b.rules[0].set("THPAD.CONNECTSTYLE", th);
+            b.rules[0].set("SMDPAD.CONNECTSTYLE", smd);
+            // The pad is an SMD one, joined directly.
+            assert_eq!(connects(&b).len(), told, "{smd}: {:?}", connects(&b));
+        }
     }
 
     #[test]

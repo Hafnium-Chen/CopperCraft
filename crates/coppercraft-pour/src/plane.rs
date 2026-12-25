@@ -7,7 +7,7 @@
 use super::*;
 use book::Gaps;
 use coppercraft_model::pcb::NetId;
-use coppercraft_model::rules::values::PlaneConnect;
+use coppercraft_model::rules::values::{Joins, PlaneConnect};
 use coppercraft_shapes::Info;
 use flat::Geo;
 use geo::Shape;
@@ -33,7 +33,7 @@ fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64, via:
             PourConnect::Relief { spokes, width, air_gap, .. } => Join::Relief { expansion: EXPANSION, gap: air_gap as f64, width: width as f64, spokes },
         };
     }
-    let v = rule.map(|r| PlaneConnect::of(r, via)).unwrap_or_default();
+    let v = rule.map(|r| PlaneConnect::of(r, if via { Joins::Via } else { Joins::Pad })).unwrap_or_default();
     match v.style {
         Some(ConnectStyle::Direct) => Join::Direct,
         Some(ConnectStyle::NoConnect) => Join::Clear(clearance),

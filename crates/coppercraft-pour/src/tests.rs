@@ -809,6 +809,73 @@ fn a_plane_rule_joins_pads_and_vias_apart() {
     assert_eq!(on_plane(&[("VIA.PLANECONNECTSTYLE", "Relief"), ("VIA.RELIEFEXPANSION", "40mil"), ("PAD.PLANECONNECTSTYLE", "Relief")]), [false, true], "the via's own expansion");
 }
 
+/// A plane filled before the values for pads and vias apart were read says it is out of date, so
+/// no fab file is made from it. The stamp is the one that version gave this board.
+#[test]
+fn a_plane_filled_before_pads_and_vias_were_read_apart_is_stale() {
+    let filled = |style: &str| {
+        let mut b = plane_board();
+        let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        add_via(&mut b, 5.0, 0);
+        let mut r = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+        r.set("PAD.PLANECONNECTSTYLE", "Relief");
+        r.set("VIA.PLANECONNECTSTYLE", style);
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        (b, id)
+    };
+    let (mut b, id) = filled("Direct");
+    assert_eq!(stale(&b), []);
+    // It relieved every hole, as a rule with Relief for both does now.
+    let (relieved, other) = filled("Relief");
+    let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind else { unreachable!() };
+    p.fill = stored(&relieved, other).to_vec().into();
+    p.poured = 11_065_861_993_524_963_119;
+    assert_eq!(stale(&b), [id]);
+    repour_all(&mut b).unwrap();
+    assert_eq!(stale(&b), []);
+}
+
+/// Newer Altium files give a PolygonConnect rule a set of values each for through-hole pads, SMD
+/// pads and vias. The own value of each goes before one for all.
+#[test]
+fn a_polygon_rule_joins_through_hole_pads_smd_pads_and_vias_apart() {
+    use coppercraft_model::pcb::{Hole, Pad, PadShape};
+    // Whether there is copper `off` from the edge of a through-hole pad, an SMD pad and a via, between their spokes.
+    let joined = |scope: &str, off: f64, values: &[(&str, &str)]| {
+        let mut b = plane_board();
+        let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(12.0), mm(10.0)));
+        for (x, layer, hole) in [(3.0, Layer::MultiLayer, Some(Hole { diameter: mm(0.3), slot: None, plated: true })), (6.0, Layer::Copper(0), None)] {
+            let pad = Pad { name: "1".into(), at: pt(mm(x), mm(5.0)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole, net: Some(NetId(0)) };
+            let id = next_id(&b);
+            b.items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Pad(pad) }.into());
+        }
+        add_via(&mut b, 9.0, 0);
+        let mut r = Rule::new(RuleKind::PolygonConnect, "PolygonConnect", 1);
+        r.set_scope1(scope);
+        for (k, v) in values {
+            r.set(k, *v);
+        }
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        assert_eq!(stale(&b), []);
+        let d = (0.3 + off) * std::f64::consts::FRAC_1_SQRT_2;
+        [3.0, 6.0, 9.0].map(|x| inside(stored(&b, id), pt(mm(x + d), mm(5.0 + d))))
+    };
+    let style = |th, smd, via| [("THPAD.CONNECTSTYLE", th), ("SMDPAD.CONNECTSTYLE", smd), ("VIA.CONNECTSTYLE", via)];
+    for scope in ["All", "InNet('A')"] {
+        assert_eq!(joined(scope, 0.1, &style("Relief", "Direct", "Direct")), [false, true, true], "{scope}");
+        assert_eq!(joined(scope, 0.1, &style("Direct", "Relief", "Direct")), [true, false, true], "{scope}");
+        assert_eq!(joined(scope, 0.1, &style("Direct", "Direct", "Relief")), [true, true, false], "{scope}");
+        // Each has its own air gap, wide enough here that the default reach would miss it.
+        let gaps = [&style("Relief", "Relief", "Relief")[..], &[("AIRGAPWIDTH", "0.2mm"), ("SMDPAD.AIRGAPWIDTH", "0.6mm"), ("VIA.AIRGAPWIDTH", "0.9mm")]].concat();
+        assert_eq!(joined(scope, 0.4, &gaps), [true, false, false], "{scope}");
+        assert_eq!(joined(scope, 0.75, &gaps), [true, true, false], "{scope}");
+        assert_eq!(joined(scope, 0.1, &[("CONNECTSTYLE", "Direct"), ("SMDPAD.CONNECTSTYLE", "Relief")]), [true, false, true], "{scope}: its own value goes first");
+    }
+    assert_eq!(joined("All", 0.1, &[("CONNECTSTYLE", "Relief")]), [false, false, true], "one value for the whole board leaves vias direct");
+}
+
 /// A plane rule for a net class reaches a hole through its net's class, so putting the net in
 /// the class makes the plane out of date. A class no plane rule names does not.
 #[test]

@@ -18,7 +18,7 @@ use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
 use coppercraft_model::{Id, Project};
 use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_shapes::Copper;
-use coppercraft_model::rules::{ObjectKind, board_wide, of_kind, values::{ConnectStyle, RuleValues}};
+use coppercraft_model::rules::{ObjectKind, board_wide, of_kind, values::{ConnectStyle, Joins, PolygonConnect, RuleValues}};
 use book::Book;
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
@@ -96,16 +96,17 @@ impl Settings {
             s.clearance = gap.0;
         }
         if let Some(rule) = board_wide(&board.rules, &RuleKind::PolygonConnect).filter(|rule| rule.queries().0.is_all()) {
-            s.pads = Connect::from_rule(rule, s.clearance).unwrap_or(s.pads);
+            s.pads = Connect::from_rule(rule, Joins::Pad, s.clearance);
         }
         s
     }
 }
 
 impl Connect {
-    fn from_rule(rule: &Rule, clearance: Coord) -> Option<Connect> {
-        let RuleValues::PolygonConnect(p) = rule.values() else { return None };
-        Some(match p.style {
+    /// How the polygon connect `rule` joins `what`.
+    fn from_rule(rule: &Rule, what: Joins, clearance: Coord) -> Connect {
+        let p = PolygonConnect::of(rule, what);
+        match p.style {
             Some(ConnectStyle::Direct) => Connect::Direct,
             Some(ConnectStyle::NoConnect) => Connect::None,
             _ => Connect::Relief {
@@ -114,7 +115,7 @@ impl Connect {
                 conductor_width: p.conductor_width.map_or(clearance, |l| l.0),
                 air_gap: p.air_gap.map_or(clearance, |l| l.0),
             },
-        })
+        }
     }
 
     fn from_model(c: PourConnect) -> Connect {
@@ -175,25 +176,29 @@ pub fn grown(p: &Polygon, by: Coord) -> Vec<Polygon> {
 }
 
 /// Connection style for a target with the effective pour settings already applied.
-pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Connect {
+pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, what: Joins) -> Connect {
+    let via = what == Joins::Via;
     let (explicit, fallback) = if via { (overrides.vias, settings.vias) } else { (overrides.pads, settings.pads) };
     if explicit.is_some() {
         return fallback;
     }
-    // Keep the default direct via connection unless a rule explicitly scopes a via.
-    rule.filter(|rule| !via || !rule.queries().0.is_all())
-        .and_then(|rule| Connect::from_rule(rule, settings.clearance))
-        .unwrap_or(fallback)
+    // Keep the default direct via connection unless a rule explicitly scopes a via or has a style for vias.
+    rule.filter(|rule| !via || !rule.queries().0.is_all() || rule.get("VIA.CONNECTSTYLE").is_some())
+        .map_or(fallback, |rule| Connect::from_rule(rule, what, settings.clearance))
 }
 
 fn connection_for(book: &Book, c: &Cu, settings: &Settings, overrides: &PourSettings) -> Connect {
-    let via = match c.role {
-        Role::Pad => false,
-        Role::Via => true,
-        _ => return Connect::Direct,
+    if !matches!(c.role, Role::Pad | Role::Via) {
+        return Connect::Direct;
+    }
+    let info = if book.connect.is_empty() { None } else { book.info(c) };
+    let selected = info.as_ref().and_then(|info| book.connect.iter().copied().find(|rule| rule.applies(info, None)));
+    let what = match c.role {
+        Role::Via => Joins::Via,
+        _ if info.is_some_and(|i| i.hole.is_none()) => Joins::SmdPad,
+        _ => Joins::Pad,
     };
-    let selected = if book.connect.is_empty() { None } else { book.info(c).and_then(|info| book.connect.iter().copied().find(|rule| rule.applies(&info, None))) };
-    polygon_connection(settings, overrides, selected, via)
+    polygon_connection(settings, overrides, selected, what)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -501,7 +506,7 @@ impl Near {
             Connect::Relief { conductor_width, air_gap, .. } => conductor_width + air_gap,
             _ => 0,
         };
-        let reach = rules.iter().filter_map(|rule| Connect::from_rule(rule, s.clearance)).map(relief)
+        let reach = rules.iter().flat_map(|rule| [Joins::Pad, Joins::SmdPad, Joins::Via].map(|what| relief(Connect::from_rule(rule, what, s.clearance))))
             .fold(gap.max(s.clearance).max(relief(s.pads)).max(relief(s.vias)), Coord::max)
             .saturating_add(2 * s.tolerance.max(100) + 1000);
         let (mut lo, mut hi) = (Point { x: Coord::MAX, y: Coord::MAX }, Point { x: Coord::MIN, y: Coord::MIN });
