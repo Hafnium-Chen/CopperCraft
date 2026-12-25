@@ -231,6 +231,7 @@ enum BoardLine {
     Room(OldRoom),
     Union(pcb::Union),
     Stripped(pcb::Stripped),
+    KeepoutKinds(pcb::KeepOutKinds),
     Shelved(pcb::Item),
     Table(pcb::FabTable),
     Impedance(crate::impedance::ImpedanceProfile),
@@ -349,6 +350,11 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     stripped.sort_by(|a, b| (a.id, &a.pad).cmp(&(b.id, &b.pad)));
     for x in stripped {
         doc.line("stripped", x)?;
+    }
+    let mut kinds: Vec<&pcb::KeepOutKinds> = board.keepout_kinds.iter().collect();
+    kinds.sort_by_key(|k| k.id);
+    for k in kinds {
+        doc.line("keepout_kinds", k)?;
     }
     let mut shelved: Vec<&pcb::Item> = board.shelved.iter().map(|x| &**x).collect();
     shelved.sort_by_key(|i| i.id);
@@ -638,6 +644,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Room(v) => old_rooms.push(v),
             BoardLine::Union(v) => b.unions.push(v),
             BoardLine::Stripped(v) => b.stripped.push(v),
+            BoardLine::KeepoutKinds(v) => b.keepout_kinds.push(v),
             BoardLine::Shelved(v) => b.shelved.push(v.into()),
             BoardLine::Table(v) => b.tables.push(v),
             BoardLine::Impedance(v) => b.impedance.push(v),

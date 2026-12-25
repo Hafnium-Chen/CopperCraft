@@ -720,9 +720,10 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let layer = side(comp, layer);
         put(&mut b, project, comp, "Regions6", i, net(r.net()), Kind::Region { layer, polygon: poly, kind });
     }
-    let partial = crate::keepout::partial(d);
+    b.keepout_kinds = crate::keepout::kinds(d, &b);
+    let partial = b.keepout_kinds.len();
     if partial > 0 {
-        warnings.push(format!("{file}: {partial} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium, which is not read yet: here they keep out all copper, so check what DRC says is inside a keepout against Altium"));
+        warnings.push(format!("{file}: {partial} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium. A new Altium file keeps that, but here they keep out all copper, so check what DRC says is inside a keepout against Altium"));
     }
     for (i, (pr, fill)) in polys.iter().zip(fills).enumerate() {
         let layer = pr.get("LAYER").and_then(|l| AL::from_v7_name(&l)).map(|l| cx.layer(l));

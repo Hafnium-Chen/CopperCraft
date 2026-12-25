@@ -1885,11 +1885,14 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
     let mut regions = 0;
     let mut unflagged = vec![];
     let rules = connect::Rules::of(board);
-    let mut fresh = Fresh::new(doc, &known.keepouts);
+    let mut fresh = Fresh::new(doc, known);
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report),
-            Kind::Region { layer, polygon, kind } if copper::add_region(doc, None, *layer, polygon, *kind, cv.net(it.net), file) => *report.added.entry("Regions6".into()).or_default() += 1,
+            Kind::Region { layer, polygon, kind } if copper::add_region(doc, None, *layer, polygon, *kind, cv.net(it.net), file) => {
+                known.keep_out(doc, it);
+                *report.added.entry("Regions6".into()).or_default() += 1;
+            }
             Kind::Region { .. } => regions += 1,
             _ => {
                 match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file, &mut fresh) {
@@ -1933,6 +1936,7 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
             if let Kind::Region { layer, polygon, kind } = &it.kind
                 && copper::add_region(doc, Some(owner), *layer, polygon, *kind, cv.net(it.net), file)
             {
+                known.keep_out(doc, it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
                 continue;
             }
@@ -2022,7 +2026,8 @@ fn hidden_texts(c: &coppercraft_model::pcb::Component) -> impl Iterator<Item = I
 /// On the keepout layer everything is a keepout; `fresh` knows those on a copper layer.
 fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: &[Layer], file: &str, fresh: &mut Fresh) -> Result<bool, String> {
     use ap::build;
-    let keepout = fresh.keepouts.contains(&it.id);
+    let keepout = fresh.known.keepouts.contains(&it.id);
+    let kinds = fresh.known.kinds(it.id);
     let pl = owner.map(|o| o.c.placement.xf());
     if let Some(e) = on_plane(&it.kind) {
         return Err(e);
@@ -2109,22 +2114,13 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
                 build::set_pad_slot(t, ap::nm_to_units(slot), 0.0);
             }
         }
-        Kind::Track { layer, .. } => copper_or_keepout(&mut doc.tracks_mut()[n], keepout || *layer == Layer::KeepOut, 45),
-        Kind::Arc { layer, .. } => copper_or_keepout(&mut doc.arcs_mut()[n], keepout || *layer == Layer::KeepOut, 56),
-        Kind::Fill { layer, .. } => copper_or_keepout(&mut doc.fills_mut()[n], keepout || *layer == Layer::KeepOut, 46),
+        Kind::Track { layer, .. } => keepout::set(&mut doc.tracks_mut()[n], keepout || *layer == Layer::KeepOut, keepout::TRACK, kinds),
+        Kind::Arc { layer, .. } => keepout::set(&mut doc.arcs_mut()[n], keepout || *layer == Layer::KeepOut, keepout::ARC, kinds),
+        Kind::Fill { layer, .. } => keepout::set(&mut doc.fills_mut()[n], keepout || *layer == Layer::KeepOut, keepout::FILL, kinds),
         _ => {}
     }
     fresh.give_unique_id(doc, stream, n, file);
     Ok(flagged)
-}
-
-/// Flag a new record as a keepout of everything, or not at all. A record long enough says at
-/// `kinds` which objects it keeps out.
-fn copper_or_keepout<P: Primitive>(p: &mut P, keepout: bool, kinds: usize) {
-    p.set_keepout(keepout);
-    if keepout && p.main().len() > kinds {
-        p.patch(kinds, &[keepout::ALL as u8]);
-    }
 }
 
 /// A Components6 record for a new component. Its unique id links it to the schematic part with
@@ -2238,17 +2234,16 @@ struct Fresh<'a> {
     entries: BTreeMap<&'static str, PropRecord>,
     /// The next free number in the wide string table.
     wide: u32,
-    /// Tracks, arcs and fills that are keepouts on a copper layer.
-    keepouts: &'a BTreeSet<coppercraft_model::Id>,
+    known: &'a copper::Known,
 }
 
 impl<'a> Fresh<'a> {
-    fn new(doc: &PcbDoc, keepouts: &'a BTreeSet<coppercraft_model::Id>) -> Self {
+    fn new(doc: &PcbDoc, known: &'a copper::Known) -> Self {
         let mut ids: std::collections::HashSet<String> = doc.components().iter().filter_map(|c| c.get("UNIQUEID")).collect();
         if let Some(ap::Data::Props(r)) = doc.streams.get("UniqueIDPrimitiveInformation") {
             ids.extend(r.items.iter().filter_map(|p| p.get("UNIQUEID")));
         }
-        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0), keepouts }
+        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0), known }
     }
 
     /// An unused unique id made from `seed`.

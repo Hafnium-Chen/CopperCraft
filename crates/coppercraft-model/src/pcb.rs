@@ -928,6 +928,9 @@ pub struct Board {
     /// Tools > Remove Unused Pad Shapes: inner layers where vias and through-hole pads have no pad.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stripped: Vec<Stripped>,
+    /// Keepouts that keep out only some kinds of object. One not named here keeps out everything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keepout_kinds: Vec<KeepOutKinds>,
     /// Polygon pours put aside by Tools > Polygon Pours > Shelve: not drawn, plotted or checked
     /// until restored. They keep their outline, net and settings but no fill.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -994,6 +997,26 @@ pub struct Stripped {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad: Option<String>,
     pub layers: Vec<Layer>,
+}
+
+/// A keepout (`id`) that keeps out only `kinds` of object, as Altium's Keepout Restrictions say. It
+/// is kept for Altium: checks and pours here take every keepout as one for everything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeepOutKinds {
+    pub id: Id,
+    pub kinds: Vec<KeptOut>,
+}
+
+/// A kind of object a keepout can keep out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptOut {
+    Via,
+    Track,
+    Copper,
+    SmdPad,
+    /// A pad with a hole.
+    ThroughPad,
 }
 
 /// Altium's Embedded Board Array: copies of another board of the project in a grid on a panel.
