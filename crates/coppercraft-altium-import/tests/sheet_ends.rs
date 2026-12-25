@@ -61,6 +61,46 @@ fn ends(d: &SchDoc) -> (Vec<At>, HashSet<At>) {
     (out, lines.flat_map(Record::vertices).collect())
 }
 
+/// A straight piece of a wire, bus or signal harness, its corners in order.
+type Piece = (At, At);
+
+/// What each end touches on the sheet: pieces of lines, by number, and how many ends are at its
+/// place. Also those pieces, and where the ends are.
+fn joints(d: &SchDoc) -> (Vec<(Vec<usize>, usize)>, Vec<Piece>, Vec<At>) {
+    let extra = d.additional.as_ref().map_or(&[][..], |a| a.records.get(1..).unwrap_or_default());
+    let lines = d.objects().iter().chain(extra).filter(|r| matches!(r.kind(), Some(T::Wire | T::Bus | T::SignalHarness)));
+    let pieces: Vec<Piece> = lines.flat_map(|r| r.vertices().windows(2).map(|w| (w[0].min(w[1]), w[0].max(w[1]))).collect::<Vec<_>>()).collect();
+    let mut at = ends(d).0;
+    at.extend(d.objects().iter().filter(|r| matches!(r.kind(), Some(T::NetLabel | T::PowerPort))).filter_map(Record::location));
+    // Exactly on it: at a corner, or between them on one that is level or upright.
+    let on = |p: &At, (a, b): &Piece| p == a || p == b || (a.0 == b.0 && p.0 == a.0 && (a.1..=b.1).contains(&p.1)) || (a.1 == b.1 && p.1 == a.1 && (a.0..=b.0).contains(&p.0));
+    let mut here = std::collections::HashMap::<At, usize>::new();
+    at.iter().for_each(|p| *here.entry(*p).or_default() += 1);
+    (at.iter().map(|p| ((0..pieces.len()).filter(|&k| on(p, &pieces[k])).collect(), here[p])).collect(), pieces, at)
+}
+
+/// The ends of `new` that touch something else than they did in `old`. A file written new has its
+/// objects in another order, so there an end is the nearest one, and a piece is where it is.
+fn rejoined(old: &SchDoc, new: &SchDoc, same_order: bool) -> Vec<String> {
+    let ((a, la, pa), (b, lb, pb)) = (joints(old), joints(new));
+    assert_eq!((a.len(), la.len()), (b.len(), lb.len()));
+    let mut out = vec![];
+    for (k, p) in pb.iter().enumerate() {
+        let far = |q: &At| (q.0 - p.0).abs() + (q.1 - p.1).abs();
+        let i = if same_order { k } else { (0..pa.len()).min_by_key(|&i| far(&pa[i])).unwrap() };
+        let same = if same_order {
+            a[i] == b[k]
+        } else {
+            let places = |x: &[usize], l: &[Piece]| x.iter().map(|&n| l[n]).collect::<HashSet<_>>();
+            far(&pa[i]) < 100 && a[i].1 == b[k].1 && places(&a[i].0, &la) == places(&b[k].0, &lb)
+        };
+        if !same {
+            out.push(format!("{p:?} (was {:?}): on {} lines and {} ends at its place, was {} and {}", pa[i], b[k].0.len(), b[k].1, a[i].0.len(), a[i].1));
+        }
+    }
+    out
+}
+
 /// How many ends there are, and how many of them on the corner of a line.
 fn count(d: &SchDoc) -> (usize, usize) {
     let (ends, lines) = ends(d);
@@ -296,6 +336,11 @@ fn real_sheets_keep_every_end_on_its_step() {
             off += b.iter().filter(|p| !a.contains(p)).count();
             off_lines += lb.difference(&la).count();
             all += b.len();
+            let moved = SchDoc::read(&to.join(&path)).unwrap();
+            let (x, y) = (rejoined(&old, &new, false), rejoined(&old, &moved, true));
+            let touching = joints(&old).0.iter().filter(|j| !j.0.is_empty() || j.1 > 1).count();
+            println!("joints: {path}: {touching} touch something; other than in the original: {} new, {} moved", x.len(), y.len());
+            x.iter().take(4).chain(y.iter().take(4)).for_each(|l| println!("joint:   {l}"));
             on += count(&old).1;
             on_moved += count(&SchDoc::read(&to.join(&path)).unwrap()).1;
         }
