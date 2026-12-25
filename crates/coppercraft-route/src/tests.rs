@@ -142,6 +142,27 @@ fn shove_moves_a_via_and_its_track() {
     assert_clean(&b);
 }
 
+/// A via pushed aside does not land on a hole of its own net, whose copper it may touch.
+#[test]
+fn a_shoved_via_keeps_clear_of_a_hole_of_its_own_net() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 14.0), 1.0);
+    let v = via(&mut b, 1, p(15.0, 10.4));
+    track(&mut b, 1, &[p(15.0, 14.0), p(15.0, 10.4)]);
+    let hole = pad(&mut b, 1, p(15.4, 11.0), 0.5);
+    let i = b.items.iter().position(|i| i.id == hole).unwrap();
+    if let Kind::Pad(pad) = &mut b.items[i].kind {
+        (pad.layer, pad.hole) = (Layer::MultiLayer, Some(pcb::Hole { diameter: mm(0.4), slot: None, plated: true }));
+    }
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached);
+    assert!(prop.moved.iter().any(|m| matches!(m, Moved::Via { id, .. } if *id == v)), "{:?}", prop.moved);
+    let (b, _) = commit(&b, r);
+    let holes: Vec<String> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::HoleToHole).map(|v| v.message).collect();
+    assert!(holes.is_empty(), "{holes:#?}");
+}
+
 #[test]
 fn pads_are_not_shoved() {
     let mut b = board();

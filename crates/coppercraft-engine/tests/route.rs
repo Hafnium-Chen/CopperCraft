@@ -341,6 +341,24 @@ fn route_to_a_bottom_pad_drops_a_via_by_itself() {
     only_unfinished(&s);
 }
 
+/// Routing a connection again uses the via that is there: no second one on top of it.
+#[test]
+fn routing_again_to_a_bottom_pad_adds_no_second_via() {
+    let mut s = session();
+    part(&mut s, "R3", p(20.0, 4.0), 0, 1.0, false);
+    let bottom = Layer::Copper(s.project.boards[0].stack.copper_count() as u8 - 1);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R3").unwrap();
+    if let Kind::Pad(pad) = &mut c.footprint.items[0].kind {
+        pad.layer = bottom;
+    }
+    for again in 0..3 {
+        let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R3.1"})).unwrap();
+        assert_eq!(r["vias"], json!(i32::from(again == 0)), "{r}");
+        assert_eq!((via_spots(&s).len(), hole_errors(&s)), (1, vec![]), "{r}");
+        only_unfinished(&s);
+    }
+}
+
 /// A "via" in `through` changes layer on the way, as in pcb.route.interactive.
 #[test]
 fn route_through_a_via_stop() {
