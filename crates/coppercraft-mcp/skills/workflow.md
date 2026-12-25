@@ -303,9 +303,9 @@ A project imported by an older version keeps the pin's own name: import it again
    aside instead (pads and the board edge never move; the result lists them in `moved`). If it cannot get there it
    refuses, naming what is in the way: add a `through` point, try another `layer`, or shove. A `through` entry
    may be `"via"` (or `"via:bottom"`) to change layer on the way, and when the `to` pad is on the other side the
-   route drops a via next to it by itself. Routing a connection again replaces the old way: the tracks and vias
-   the new route makes redundant go (`replaced` lists them); `"remove_loops": false` keeps both, for example to
-   double up a power track.
+   route drops a via next to it by itself. Routing a connection again keeps the old way too.
+   `"remove_loops": true` (off by default) removes the tracks and vias the new route makes redundant (`replaced`
+   lists them). It can remove a track that is still needed, so run `pcb.drc` after and check for unrouted nets.
    To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12mm", "8mm"], "via", "R1.1"]}`:
    it goes to each point or pad in turn, and `"via"` drops a via and carries on on the next signal layer down (`"via:top"` for a
    given layer). No route goes on an internal plane: give its net a pour there and drop vias to it. `mode` is walkaround, shove, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
