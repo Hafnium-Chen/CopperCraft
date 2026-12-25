@@ -282,12 +282,14 @@ cmd!(DESIGN_NETLIST, "design.netlist", "Netlist", "The schematic's nets and the 
     example: json!({}),
     run: |s, _| Ok(serde_json::to_value(coppercraft_connect::netlist(&s.project)).expect("netlists serialize")));
 
+/// Around the pads and tracks of a footprint; just its origin when it has none.
 fn footprint_bbox(f: &pcb::Footprint) -> Rect {
-    f.items.iter().flat_map(|i| match &i.kind {
+    let r: Rect = f.items.iter().flat_map(|i| match &i.kind {
         pcb::Kind::Pad(p) => vec![p.at - pt(p.size.x / 2, p.size.y / 2), p.at + pt(p.size.x / 2, p.size.y / 2)],
         pcb::Kind::Track { a, b, .. } => vec![*a, *b],
         _ => vec![],
-    }).collect()
+    }).collect();
+    if r.is_empty() { Rect::new(pt(0, 0), pt(0, 0)) } else { r }
 }
 
 
@@ -876,6 +878,25 @@ mod tests {
         let net = |n: &str| super::board_pad(b, &format!("J1.{n}")).unwrap().2;
         assert!(net("A4B9").is_some());
         assert_eq!(net("A4B9"), net("B4A9"));
+    }
+
+    /// A mechanical part can have a footprint with only text on it (#1089).
+    #[test]
+    fn update_pcb_parks_new_parts_beside_one_with_no_pads_or_tracks() {
+        use serde_json::json;
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s.project.boards[0].components[0].footprint.items.clear();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let at = s.project.boards[0].components.iter().find(|c| c.designator == "R2").unwrap().placement.at;
+        let mm = coppercraft_model::geom::mm;
+        assert!(at.x > mm(50.0) && at.x < mm(100.0) && at.y.abs() < mm(100.0), "{at:?}");
+        assert_eq!(super::footprint_bbox(&pcb::Footprint::default()), coppercraft_model::geom::Rect::new(super::pt(0, 0), super::pt(0, 0)));
     }
 
     #[test]
