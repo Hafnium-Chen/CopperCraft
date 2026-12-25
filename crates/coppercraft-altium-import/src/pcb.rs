@@ -482,6 +482,16 @@ pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
 /// The board as import revision `rev` read it, as far as keepouts ([`crate::keepout`]) and the
 /// names of parts go.
 pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> Board {
+    let (mut b, planes) = unpoured(project, d, file, warnings, rev);
+    fill_planes(&mut b, &planes, file, warnings);
+    // Altium's stored fills are current as imported: they go stale only when something changes.
+    coppercraft_pour::adopt(&mut b);
+    b
+}
+
+/// [`board_as`] without the slow part: its plane pours, whose ids come with it, are not filled,
+/// and no pour has its hash. All else is the same.
+pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> (Board, Vec<Id>) {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper, high: rev >= HIGH_REV };
     let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
@@ -764,7 +774,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         }
     }
     bodies(project, d, &cx, &frames, &mut b, warnings);
-    planes(d, &cx, &mut b, project, rev, warnings);
+    let made = planes(d, &cx, &mut b, project, rev, warnings);
     if rev >= MASK_REV {
         warnings.extend(crate::mask::keep_worked_out(d, &mut b).map(|w| format!("{file}: {w}")));
         let (bare, lost) = crate::mask::left_bare(d, &b);
@@ -773,9 +783,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         }
         warnings.extend(lost.map(|w| format!("{file}: {w}")));
     }
-    // Altium's stored fills are current as imported: they go stale only when something changes.
-    coppercraft_pour::adopt(&mut b);
-    b
+    (b, made)
 }
 
 /// Component bodies, with their embedded STEP models kept as they are (saved once each under
@@ -872,16 +880,16 @@ pub(crate) fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
 
 /// Internal planes as positive copper: a pour over the board on the plane's net, kept back
 /// from the edge by the plane's pullback, with PlaneClearance and PlaneConnect as its settings,
-/// and filled here. Altium images a plane in negative: lines, fills and regions drawn on it are
+/// for [`fill_planes`] to fill. Altium images a plane in negative: lines, fills and regions drawn on it are
 /// voids, so they become cutouts. Text and footprint objects on a plane are not converted and are
 /// warned about, as is a region on another net: it may be part of a split.
 /// Altium stores each area of a split plane as a polygon on its layer, pulled back and with the
-/// split line taken out of it. Those areas are the plane, each on its own net, so they are filled
+/// split line taken out of it. Those areas are the plane, each on its own net, so they are to fill
 /// and the plane gets no pour of its own ([`split_whole`]).
 /// Each plane's pour carries only the pullback and no minimum width: its clearances and
 /// connections come from the board's PlaneClearance and PlaneConnect rules, hole by hole, when it
-/// is filled.
-fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, rev: u32, warnings: &mut Vec<String>) {
+/// is filled. Returns the pours to fill.
+fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, rev: u32, warnings: &mut Vec<String>) -> Vec<Id> {
     let rec = d.board();
     let key = |k: String| rec.and_then(|r| r.get(&k));
     let mut made = vec![];
@@ -912,7 +920,7 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, rev: u32, 
             made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
         }
     }
-    fill_planes(b, &made, cx.file, warnings);
+    made
 }
 
 /// The split areas on plane `layer`, which come from the file with no copper of their own.
