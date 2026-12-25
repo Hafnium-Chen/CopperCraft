@@ -3,13 +3,14 @@
 
 use super::{Change, Gate, Kind};
 use coppercraft_model::pcb::{self, Board, Rule};
+use coppercraft_model::rules::query::nets_named;
 use coppercraft_model::{Id, Param};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// After an update: take back what was left out, put the parts in their old order, and list what
-/// is different from `old`. `out` is the update's answer.
-pub(in crate::commands) fn settle(old: &Board, b: &mut Board, out: &mut Value, gate: &mut Gate) {
+/// is different from `old`. `drawn` are the schematic's nets, `out` is the update's answer.
+pub(in crate::commands) fn settle(old: &Board, b: &mut Board, drawn: &HashSet<String>, out: &mut Value, gate: &mut Gate) {
     let followed = followed(out);
     // The names this update gives: a change's id has the new name, also when the part keeps its old one.
     let names: HashMap<Id, String> = b.components.iter().map(|c| (c.id, c.designator.clone())).collect();
@@ -18,10 +19,21 @@ pub(in crate::commands) fn settle(old: &Board, b: &mut Board, out: &mut Value, g
         let place: HashMap<Id, usize> = old.components.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
         b.components.sort_by_key(|c| place.get(&c.id).copied().unwrap_or(usize::MAX));
     }
+    drop_nets(b, drawn, out, gate);
     gate.changes = list(old, b, &followed, &names);
     if gate.only.is_some() {
         correct(out, gate);
     }
+}
+
+/// Take the nets off the board that the schematic does not have (`drawn` are those it has) and
+/// nothing uses any more, such as the old name of a renamed net. With no schematic they all stay.
+pub(in crate::commands) fn drop_nets(b: &mut Board, drawn: &HashSet<String>, out: &mut Value, gate: &Gate) {
+    if drawn.is_empty() { return }
+    let gone: BTreeSet<String> = b.idle_nets().into_iter().filter(|n| !drawn.contains(*n) && gate.may(Kind::RemoveNet, n)).map(String::from).collect();
+    if gone.is_empty() { return }
+    b.remove_nets(&gone);
+    out["nets_removed"] = json!(gone);
 }
 
 /// Old net, new net, and the classes, pairs and rules that took the new name.
@@ -192,6 +204,7 @@ fn list(old: &Board, b: &Board, followed: &Followed, names: &HashMap<Id, String>
     for n in b.nets.iter().filter(|n| !had.contains(n.name.as_str())) {
         out.push(Change::new(Kind::AddNet, &n.name, None, on_net.get(n.name.as_str()).map(|p| few(p))));
     }
+    out.extend(old.nets.iter().filter(|n| b.net(&n.name).is_none()).map(|n| Change::new(Kind::RemoveNet, &n.name, None, some("not in the schematic and not used on the board"))));
     constraints(old, b, &mut out);
     needs(old, b, followed, &mut out);
     out
@@ -252,6 +265,22 @@ fn needs(old: &Board, b: &Board, followed: &Followed, out: &mut [Change]) {
     let follows = |what: String, net: Option<&String>| -> Vec<String> {
         followed.iter().zip(&went).filter(|((from, to, on), _)| on.contains(&what) && net.is_none_or(|n| n == from || n == to)).flat_map(|(_, pads)| pads.iter().cloned()).collect()
     };
+    // A net goes only when all that used it has left it.
+    let mut held: HashMap<String, Vec<String>> = HashMap::new();
+    for c in out.iter() {
+        match c.kind {
+            Kind::ChangePadNet | Kind::RemoveNetClassMember => held.entry(c.from.clone().unwrap_or_default()).or_default().push(c.id.clone()),
+            Kind::RemoveDifferentialPair => old.pairs.iter().filter(|p| p.name == c.object).flat_map(|p| [&p.positive, &p.negative]).for_each(|n| held.entry(n.clone()).or_default().push(c.id.clone())),
+            Kind::ChangeRule => old.rules.iter().filter(|r| r.name() == c.object).flat_map(|r| [r.scope1(), r.scope2()]).flat_map(nets_named).for_each(|n| held.entry(n).or_default().push(c.id.clone())),
+            _ => {}
+        }
+    }
+    for c in &old.components {
+        let gone = [Kind::RemoveComponent, Kind::ChangeFootprint].map(|k| k.id(&c.designator));
+        for (_, net) in pads(old, c) {
+            if let Some(n) = net { held.entry(n.to_string()).or_default().extend(gone.iter().cloned()) }
+        }
+    }
     let rules: HashMap<&str, &Rule> = b.rules.iter().map(|r| (r.name(), r)).collect();
     for c in out.iter_mut() {
         let mut add: Vec<String> = vec![];
@@ -259,6 +288,7 @@ fn needs(old: &Board, b: &Board, followed: &Followed, out: &mut [Change]) {
         match c.kind {
             Kind::AddComponent => add.extend(frees.get(&c.object).into_iter().flatten().cloned()),
             Kind::ChangeDesignator => add.extend(to.and_then(|to| frees.get(&to)).into_iter().flatten().cloned()),
+            Kind::RemoveNet => add.extend(held.remove(&c.object).unwrap_or_default()),
             Kind::ChangePadNet => add.extend(to.map(|n| Kind::AddNet.id(&n))),
             Kind::AddDifferentialPair | Kind::RemoveDifferentialPair => {
                 add.extend(follows(format!("differential pair {}", c.object), None));
