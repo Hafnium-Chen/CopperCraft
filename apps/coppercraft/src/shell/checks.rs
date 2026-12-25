@@ -196,10 +196,10 @@ impl Shell {
     /// The Projects panel's tick: ERC, then DRC of every board. The results go to Messages and to
     /// the marks in the panel, with no report tabs.
     pub(super) fn check_project(&mut self) {
-        if !self.session.project.sheets.is_empty() {
-            self.erc(false);
+        if self.session.project.sheets.is_empty() {
+            return self.check_every_board();
         }
-        self.check_every_board();
+        self.erc_then(false, Shell::check_every_board);
     }
 
     /// DRC of every board, with no report tabs.
@@ -345,16 +345,25 @@ impl Shell {
 
     /// Tools > ERC: every schematic violation goes to Messages, errors first.
     pub(super) fn run_erc(&mut self) {
-        self.erc(true);
+        self.erc_then(true, |_| {});
     }
 
-    pub(super) fn erc(&mut self, tab: bool) {
+    /// ERC, its report in a tab of its own with `tab`, and `then` once Messages has the result.
+    pub(super) fn erc_then(&mut self, tab: bool, then: impl FnOnce(&mut Shell) + 'static) {
+        let seen = Seen::of(&self.session);
+        self.engine_job("sch.erc", json!({"show_suppressed": true}), move |shell, v| {
+            if let Some(v) = v {
+                shell.erc_done(tab, seen, &v);
+            }
+            then(shell);
+        });
+    }
+
+    fn erc_done(&mut self, tab: bool, seen: Seen, v: &serde_json::Value) {
         use coppercraft_connect::erc_options::Level;
 
-        let seen = Seen::of(&self.session);
-        let Some(v) = self.engine("sch.erc", json!({"show_suppressed": true})) else { return };
         self.messages.check_again("Electrical Rules Check", None);
-        self.keep_check(None, seen, &v);
+        self.keep_check(None, seen, v);
         let leveled = |key: &str| -> Vec<_> {
             let mut list: Vec<_> = v[key].as_array().into_iter().flatten().map(|x| (x, x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning))).collect();
             list.sort_by_key(|(_, level)| !level.blocking());
@@ -384,7 +393,7 @@ impl Shell {
             (m.source, m.doc) = ("Electrical Rules Check".into(), String::new());
         }
         if tab {
-            self.er_open(&v);
+            self.er_open(v);
         }
     }
 
@@ -479,7 +488,7 @@ mod tests {
         shell.engine("sch.sheet.add", json!({"name": "Main"})).unwrap();
         shell.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
         shell.engine("sch.erc.set_level", json!({"kind": "unconnected_pin", "level": "Warning"})).unwrap();
-        let unconnected = |s: &mut Shell| s.engine("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unconnected_pin").count();
+        let unconnected = |s: &mut Shell| s.session.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unconnected_pin").count();
         for specific in [true, false] {
             let before = unconnected(&mut shell);
             assert!(before > 0);
@@ -502,11 +511,11 @@ mod tests {
                 shell.engine("sch.erc.set_level", json!({"kind": k, "level": "Warning"})).unwrap();
             }
             if kind == "single_pin_net" {
-                let erc = shell.engine("sch.erc", json!({})).unwrap();
+                let erc = shell.session.run("sch.erc", json!({})).unwrap();
                 let pin = erc["violations"].as_array().unwrap().iter().find(|v| v["items"][0]["pin"] == "R1.1").unwrap();
                 shell.engine("sch.place.net_label", json!({"sheet": 0, "at": [pin["at"]["x"], pin["at"]["y"]], "text": "LONE"})).unwrap();
             }
-            let count = |s: &mut Shell| s.engine("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == kind).count();
+            let count = |s: &mut Shell| s.session.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == kind).count();
             let before = count(&mut shell);
             assert!(before > 0, "{kind}");
             shell.run_erc();

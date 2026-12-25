@@ -100,7 +100,7 @@ impl Shell {
     }
 
     /// Read status and history through vcs.status and vcs.log (not logged in Messages).
-    fn pn_read_vcs(&mut self, dir: PathBuf) {
+    pub(in crate::shell) fn pn_read_vcs(&mut self, dir: PathBuf) {
         self.pn.marks.git_changed();
         let message = self.pn.git.take().map(|g| g.message).unwrap_or_default();
         let mut g = Git { dir, message, ..Default::default() };
@@ -145,9 +145,7 @@ impl Shell {
         if stale || refresh.inner {
             self.pn_read_vcs(dir.clone());
         }
-        if self.remote_row(ui, &dir) {
-            self.pn_read_vcs(dir.clone());
-        }
+        self.remote_row(ui, &dir);
         let Some(g) = &mut self.pn.git else { return };
         let (mut init, mut commit, mut show, mut pick, mut compare) = (false, None, None, None, None::<String>);
         if let Some(e) = &g.error {
@@ -235,12 +233,12 @@ impl Shell {
             self.pn_read_vcs(dir.clone());
         }
         if let Some(message) = commit {
-            if self.engine("vcs.commit", json!({"message": message})).is_some()
-                && let Some(g) = &mut self.pn.git
-            {
-                g.message.clear();
-            }
-            self.pn_read_vcs(dir);
+            self.engine_job("vcs.commit", json!({"message": message}), move |shell, done| {
+                if done.is_some() && let Some(g) = &mut shell.pn.git {
+                    g.message.clear();
+                }
+                shell.pn_read_vcs(dir);
+            });
         }
         if let Some((id, was_open, first)) = show {
             let list = if was_open { None } else { Some((id.clone(), self.pn_revision_changes(&id, first))) };
