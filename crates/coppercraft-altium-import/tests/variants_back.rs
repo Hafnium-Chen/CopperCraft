@@ -279,10 +279,13 @@ fn corpus_alternates_are_added() {
         coppercraft_connect::variants::load(&mut p);
         let (now, report) = render_with(&p, &parts, &prj).unwrap();
         assert!(!report.warnings.iter().any(|w| w.contains("by its name only")), "{:?}", report.warnings.len());
-        let of = |files: &[(String, Vec<u8>)], ext: &str| files.iter().find(|f| f.0.ends_with(ext)).map(|f| f.1.clone());
+        let of = |files: &[(String, Vec<u8>)], ext: &str| files.iter().find(|f| f.0.to_lowercase().ends_with(&ext.to_lowercase())).map(|f| f.1.clone());
         let docs = |files: &[(String, Vec<u8>)]| files.iter().filter(|f| f.0.to_lowercase().ends_with("doc")).cloned().collect::<Vec<_>>();
         assert!(docs(&was) == docs(&now), "a document changed");
-        let there = std::fs::read(prj.with_extension("PrjPcbVariants")).map_or(0, |b| {
+        // Altium also writes these names with capitals: `X.PrjPCB` and `X.PrjPCBVariants`.
+        let symbols_file = prj.with_extension("PrjPcbVariants");
+        let beside = std::fs::read_dir(prj.parent().unwrap()).unwrap().map(|e| e.unwrap().path()).find(|f| f.as_os_str().eq_ignore_ascii_case(&symbols_file));
+        let there = beside.map(|f| std::fs::read(f).unwrap()).map_or(0, |b| {
             let (a, b) = (symbols(&b), symbols(&of(&now, ".PrjPcbVariants").unwrap()));
             assert!(a.iter().all(|(k, v)| b.get(k) == Some(v)) && b.len() == a.len() + 1);
             a.len()
