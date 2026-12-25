@@ -356,8 +356,17 @@ fn a_generic_marker_covers_every_kind_at_its_spot_and_a_list_covers_what_it_name
     let stored = s.project.sheets[0].items.iter().find(|i| json!(i.id.0) == id).unwrap();
     assert!(matches!(&stored.kind, sch::Kind::NoErc { violation: Some(v), .. } if v == "no_load,pin_conflict"), "{stored:?}");
     let mut s = build();
-    s.run("sch.place.no_erc", json!({"pin": "U1.2", "violation": "no_load"})).unwrap();
+    let id = s.run("sch.place.no_erc", json!({"pin": "U1.2", "violation": "no_load"})).unwrap()["id"].clone();
     assert_eq!(found(&mut s).len(), 2, "a marker for another kind waives nothing here");
+    // What a placed marker waives can be changed, back to everything as well.
+    let mut set = |s: &mut Session, to: serde_json::Value| s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "violation", "value": to})).map_err(|e| e.to_string());
+    set(&mut s, json!(["pin_conflict"])).unwrap();
+    assert_eq!(found(&mut s), ["unconnected_pin"]);
+    assert!(set(&mut s, json!("loud")).unwrap_err().contains("`loud`"));
+    set(&mut s, json!("no_load")).unwrap();
+    assert_eq!(found(&mut s).len(), 2);
+    set(&mut s, json!("")).unwrap();
+    assert_eq!(found(&mut s), ["unconnected_pin"]);
     let e = s.run("sch.place.no_erc", json!({"pin": "U1.2", "violation": "no_load, loud"})).unwrap_err().to_string();
     assert!(e.contains("`loud`") && e.contains("sch.erc.options"), "{e}");
 }
