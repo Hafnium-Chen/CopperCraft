@@ -104,6 +104,19 @@ fn half_a_pair(s: &mut Session) {
     }
 }
 
+/// The same, but the negative net is on U1 at a third pin.
+fn on_another_pin(s: &mut Session) {
+    half_a_pair(s);
+    edit(s, "U1", |c| {
+        let mut third = c.symbol.pins[1].clone();
+        (third.number, third.name) = ("3".into(), "GPIO3".into());
+        third.at.y += 1000 * MIL;
+        c.symbol.pins.push(third);
+    });
+    let at = placed(s)[&("U1".to_string(), "3".to_string())].at;
+    s.run("sch.place.net_label", json!({"sheet": 0, "at": [at.x, at.y], "text": "USB_N"})).unwrap();
+}
+
 fn frame(s: &mut Session, at: (i64, i64)) {
     s.run("sch.place.part", json!({"sheet": 0, "at": [at.0 * MIL, at.1 * MIL], "part": "RES-0603", "designator": "R1"})).unwrap();
 }
@@ -152,6 +165,7 @@ pub(super) fn waivable() -> Vec<(&'static str, Fixture)> {
             s.run("sch.place.power_port", json!({"sheet": 0, "at": [at.x, at.y], "net": "VDD"})).unwrap();
         }),
         ("diff_pair_unconnected_pin", half_a_pair),
+        ("diff_pair_wrong_pin", on_another_pin),
         ("parameter_type_conflict", |s| typed_twice(s, "Integer")),
         ("extra_mode_pin", |s| second_mode(s, &["1", "2", "3"])),
         ("missing_mode_pin", |s| second_mode(s, &["1"])),
@@ -317,6 +331,18 @@ fn a_pair_wired_to_both_pins_of_each_part_is_quiet() {
     assert!(!k.iter().any(|k| k.starts_with("diff_pair")), "{k:?}");
 }
 
+/// A net on the wrong pin of a part is not the same mistake as a net that misses the part.
+#[test]
+fn a_pair_on_a_wrong_pin_is_said_once_and_names_both_pins() {
+    let mut s = top();
+    on_another_pin(&mut s);
+    let v = violations(&mut s, "diff_pair_wrong_pin");
+    assert!(v.len() == 1 && v[0]["severity"] == "error", "{v:?}");
+    let message = v[0]["message"].as_str().unwrap();
+    assert!(message.contains("net USB_N is on U1.3") && message.contains("pin U1.2 (D-)"), "{message}");
+    assert!(violations(&mut s, "diff_pair_unconnected_pin").is_empty());
+}
+
 #[test]
 fn a_hierarchy_without_a_loop_and_objects_on_a_millimetre_grid_are_quiet() {
     let mut s = top();
@@ -356,8 +382,17 @@ fn a_generic_marker_covers_every_kind_at_its_spot_and_a_list_covers_what_it_name
     let stored = s.project.sheets[0].items.iter().find(|i| json!(i.id.0) == id).unwrap();
     assert!(matches!(&stored.kind, sch::Kind::NoErc { violation: Some(v), .. } if v == "no_load,pin_conflict"), "{stored:?}");
     let mut s = build();
-    s.run("sch.place.no_erc", json!({"pin": "U1.2", "violation": "no_load"})).unwrap();
+    let id = s.run("sch.place.no_erc", json!({"pin": "U1.2", "violation": "no_load"})).unwrap()["id"].clone();
     assert_eq!(found(&mut s).len(), 2, "a marker for another kind waives nothing here");
+    // What a placed marker waives can be changed, back to everything as well.
+    let mut set = |s: &mut Session, to: serde_json::Value| s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "violation", "value": to})).map_err(|e| e.to_string());
+    set(&mut s, json!(["pin_conflict"])).unwrap();
+    assert_eq!(found(&mut s), ["unconnected_pin"]);
+    assert!(set(&mut s, json!("loud")).unwrap_err().contains("`loud`"));
+    set(&mut s, json!("no_load")).unwrap();
+    assert_eq!(found(&mut s).len(), 2);
+    set(&mut s, json!("")).unwrap();
+    assert_eq!(found(&mut s), ["unconnected_pin"]);
     let e = s.run("sch.place.no_erc", json!({"pin": "U1.2", "violation": "no_load, loud"})).unwrap_err().to_string();
     assert!(e.contains("`loud`") && e.contains("sch.erc.options"), "{e}");
 }
@@ -496,4 +531,44 @@ fn the_wire_that_joins_two_named_nets_is_named() {
     across(&mut s, 2500);
     let v = short(&mut s);
     assert!(!v.fix.contains("delete that wire"), "{v:?}");
+}
+
+/// Two ports of one type have a kind and a level of their own, and older markers still cover them.
+#[test]
+fn two_input_ports_on_one_net_are_similar_objects() {
+    let mut s = top();
+    for (x, name) in [(1000, "A"), (2000, "B")] {
+        port(&mut s, x, "input", name);
+    }
+    wire(&mut s, (900, 1000), (2500, 1000));
+    let v = violations(&mut s, "similar_objects");
+    assert_eq!((v.len(), &v[0]["types"], v[0]["items"].as_array().unwrap().len()), (1, &json!(["Input Port", "Input Port"]), 2), "{v:?}");
+    assert!(violations(&mut s, "connection_problem").is_empty());
+    s.run("sch.erc.set_level", json!({"kind": "similar_objects", "level": "Fatal Error"})).unwrap();
+    assert_eq!(violations(&mut s, "similar_objects")[0]["severity"], "fatal");
+    s.run("sch.place.no_erc", json!({"sheet": 0, "at": [v[0]["at"]["x"], v[0]["at"]["y"]], "violation": "connection_problem"})).unwrap();
+    assert!(violations(&mut s, "similar_objects").is_empty());
+}
+
+/// Only the power ports wired to a port on their sheet, however the wires go, and not where power
+/// ports stay on their sheet anyway.
+#[test]
+fn a_power_port_wired_to_a_port_is_named_with_it() {
+    let mut s = top();
+    port(&mut s, 1000, "unspecified", "VIN");
+    for (a, b) in [((1000, 1000), (500, 1000)), ((500, 500), (500, 1500)), ((3000, 1000), (3000, 1500))] {
+        wire(&mut s, a, b);
+    }
+    for (x, y) in [(500, 1500), (500, 500), (3000, 1500)] {
+        s.run("sch.place.power_port", json!({"sheet": 0, "at": [x * MIL, y * MIL], "net": "VCC"})).unwrap();
+    }
+    // Nothing comes apart until a sheet has the supply by a power port alone.
+    assert!(violations(&mut s, "power_scope").is_empty());
+    s.run("sch.sheet.add", json!({"name": "Other"})).unwrap();
+    s.run("sch.place.power_port", json!({"sheet": 1, "at": [500 * MIL, 500 * MIL], "net": "VCC"})).unwrap();
+    let v = violations(&mut s, "power_scope");
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert!(v.iter().all(|v| v["severity"] == "warning" && v["at"]["x"] == 500 * MIL && v["message"].as_str().unwrap().contains("port VIN")), "{v:?}");
+    s.run("sch.set_net_scope", json!({"scope": "StrictHierarchical"})).unwrap();
+    assert!(violations(&mut s, "power_scope").is_empty());
 }

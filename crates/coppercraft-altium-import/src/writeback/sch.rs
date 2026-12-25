@@ -993,7 +993,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut kept = BTreeSet::new();
     let mut ids = unique_ids(doc);
     let new_system = reference.system_font != sheet.system_font;
-    let settings = super::settings::write(doc, &reference, sheet, &mut ids);
+    let settings = super::settings::write(doc, &reference, sheet, &mut ids, &mut kept);
     report.warnings.extend(settings.warnings);
     let mut added = settings.added;
     let mut pics = Pictures::default();

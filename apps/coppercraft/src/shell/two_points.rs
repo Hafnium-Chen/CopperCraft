@@ -59,6 +59,7 @@ impl Shell {
             Tool::Edit(Edit::Draw { kind, pts }) if kind.clicks() == 2 => !pts.is_empty(),
             Tool::Edit(Edit::Shape { held }) => held.is_some(),
             Tool::Dimension { points } if self.dimtool.kind == Kind::Center => !points.is_empty(),
+            Tool::Pick { area, corner } if super::selmore::AREAS[*area].2 => corner.is_some(),
             Tool::Arrange { corner: at } | Tool::StitchArea { first: at } => at.is_some(),
             Tool::Plan(super::planning::PlanTool::Split { a: at } | super::planning::PlanTool::Move { from: at }) => at.is_some(),
             Tool::Track { op: Op::Slice | Op::Break | Op::DragEnd, from } => from.is_some(),

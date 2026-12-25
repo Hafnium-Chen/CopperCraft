@@ -223,6 +223,14 @@ fn rule_set_to_rul_and_back() {
     assert!(String::from_utf8(bytes).unwrap().starts_with("|SELECTION=FALSE|"));
 }
 
+/// The starter gap is the fab's, from the mask opening; Altium's own default measures to the copper.
+#[test]
+fn starter_silk_is_measured_from_the_mask_opening() {
+    for (set, copper) in [(RuleSet::starter(), "FALSE"), (RuleSet::altium_defaults(), "TRUE")] {
+        assert_eq!(set.of_kind(&RuleKind::SilkToSolderMaskClearance)[0].get("CLEARANCETOEXPOSEDCOPPER"), Some(copper));
+    }
+}
+
 #[test]
 fn defaults_sanity() {
     let set = RuleSet::altium_defaults();

@@ -128,11 +128,16 @@ fn via_and_pad_tenting_is_read_and_written_back() {
     let flags = |k: usize| (out.vias()[k].tented(), out.vias()[k].mask_from_rule(), out.vias()[k].mask_expansion().0);
     assert_eq!((flags(0), flags(1).0), (((false, true), Some(false), 40_000), (true, false)));
     assert_eq!((flags(3).0, flags(3).1, out.vias()[5].tented()), ((false, false), Some(true), (true, true)));
-    assert_eq!(vias(&again).iter().filter(|v| v.mask == Default::default()).count(), 2);
+    // Altium covers a new via only when its mask is its own, not the rules' (#1061).
+    assert_eq!(flags(5).1, Some(false));
+    assert_eq!(vias(&again).iter().filter(|v| v.mask.open == NONE).count(), 2);
 
     // Written from nothing, the same board reads back the same.
-    let (_, fresh) = read(&writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, &dir);
-    let sorted = |p: &Project| { let mut v: Vec<_> = vias(p).iter().map(|v| (v.at.x, v.at.y, format!("{:?}", v.mask))).collect(); v.sort(); v };
+    let (new, fresh) = read(&writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, &dir);
+    // One covered on a side says so in Altium only with an expansion of its own: the 4 mil the rules give it.
+    let own = |v: &Via| v.mask.expansion.or((v.mask.open != BOTH).then_some(101_600));
+    let sorted = |p: &Project| { let mut v: Vec<_> = vias(p).iter().map(|v| (v.at.x, v.at.y, format!("{:?} {:?}", v.mask.open, own(v)))).collect(); v.sort(); v };
+    assert!(new.vias().iter().all(|v| v.mask_from_rule() == Some(v.tented() == (false, false) && v.x() != 3_000_000)), "covered from the rules");
     assert_eq!(sorted(&fresh), sorted(&p));
     assert_eq!(pads(&fresh).iter().map(|p| p.expansion.tented).collect::<Vec<_>>(), [BOTTOM, NONE, TOP]);
     std::fs::remove_dir_all(&dir).ok();
@@ -245,5 +250,48 @@ fn copper_left_bare_opens_the_mask_and_is_written_back() {
     let (_, fresh) = read(&writeback::render_new(p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, &dir);
     let boxes = |p: &Project| { let mut v: Vec<_> = areas(p).into_iter().map(|(l, b, _)| (format!("{l:?}"), b)).collect(); v.sort(); v };
     assert_eq!(boxes(&fresh), boxes(p));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A via of the file covered in an edit is one Altium covers too.
+#[test]
+fn a_via_covered_by_an_edit_has_its_own_mask() {
+    let dir = folder("cover");
+    let mut doc = two_layers();
+    let mut v = build::via();
+    v.set_layers(1, 32);
+    v.set_diameter(200_000); v.set_hole(100_000);
+    v.set_mask_expansion(None);
+    v.patch(54, &30_000_i32.to_le_bytes());
+    doc.vias_mut().push(v);
+    let (src, _) = save(&doc, &dir);
+    let mut p = import(&src).unwrap().project;
+    let mut i = (*p.boards[0].items[0]).clone();
+    if let Kind::Via(v) = &mut i.kind {
+        v.mask.open = NONE;
+    }
+    p.boards[0].items[0] = i.into();
+    let (out, _) = read(&render(&p, &src), &dir);
+    let v = &out.vias()[0];
+    assert_eq!((v.tented(), v.mask_from_rule(), v.mask_expansion().0), ((true, true), Some(false), 30_000));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Altium stores an empty text as a length of 2 with no bytes after it, and stops reading the
+/// texts at one that has them (#1083).
+#[test]
+fn an_empty_text_is_stored_as_altium_does() {
+    let dir = folder("empty");
+    let (src, _) = save(&two_layers(), &dir);
+    let mut p = import(&src).unwrap().project;
+    for (k, text) in ["A", "", "\u{e9}", ""].into_iter().enumerate() {
+        let text = coppercraft_model::pcb::Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default() };
+        p.boards[0].items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9_000 + k as u64), origin: None, net: None, kind: Kind::Text(text) }.into());
+    }
+    let bytes = writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;
+    let raw = coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap().stream("/WideStrings6/Data").unwrap().to_vec();
+    assert_eq!(raw, [&[0, 0, 0, 0, 4, 0, 0, 0, b'A', 0, 0, 0][..], &[1, 0, 0, 0, 2, 0, 0, 0], &[2, 0, 0, 0, 4, 0, 0, 0, 0xE9, 0, 0, 0], &[3, 0, 0, 0, 2, 0, 0, 0]].concat());
+    let (doc, _) = read(&bytes, &dir);
+    assert_eq!(doc.texts().iter().map(|t| doc.text_string(t)).collect::<Vec<_>>(), ["A", "", "\u{e9}", ""]);
     std::fs::remove_dir_all(&dir).ok();
 }

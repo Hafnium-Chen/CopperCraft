@@ -287,3 +287,35 @@ fn find(dir: &Path, ext: &str) -> Vec<PathBuf> {
     found.sort();
     found
 }
+
+/// The paper's colour, and a title block without a border, are read from the SchDoc and go back to
+/// the usual ones; a sheet from an import that did not read them leaves the file's alone.
+#[test]
+fn paper_colour_and_a_title_block_without_a_border_are_read() {
+    let dir = folder("paper-colour");
+    let mut p = Project::new("P");
+    let mut sheet = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: A4, template: "Standard".into(), ..Default::default() };
+    (sheet.frame.sheet_color, sheet.frame.hide_border) = (Some(0x0010_2030), true);
+    p.sheets.push(sheet.into());
+    export_new(&p, &dir.join("a")).unwrap();
+    let src = dir.join("a/P.PrjPcb");
+    let read = import(&src).unwrap().project;
+    let of = |p: &Project| (p.sheets[0].template.clone(), p.sheets[0].frame.sheet_color, p.sheets[0].frame.hide_border);
+    assert_eq!(of(&read), ("Standard".to_string(), Some(0x0010_2030), true));
+
+    let mut older = read.clone();
+    let s = &mut *older.sheets[0];
+    (s.imported, s.frame.sheet_color, s.frame.hide_border) = (3, None, false);
+    let (kept, _, report) = back(&older, &src, &dir.join("older"));
+    assert_eq!(of(&kept), of(&read), "nothing was edited");
+    assert!(report.warnings.iter().any(|w| w.contains("the sheet's colour")), "{:?}", report.warnings);
+    assert!(coppercraft_altium_import::sheet_read_otherwise(3, &read).is_some_and(|w| w.contains("import it again")));
+
+    let mut usual = read;
+    let s = &mut *usual.sheets[0];
+    (s.frame.sheet_color, s.frame.hide_border) = (None, false);
+    let (usual, _, _) = back(&usual, &src, &dir.join("usual"));
+    assert_eq!(of(&usual), ("Standard".to_string(), None, false));
+    assert_eq!(coppercraft_altium_import::sheet_read_otherwise(3, &usual), None, "nothing here was read otherwise");
+    _ = std::fs::remove_dir_all(&dir);
+}
