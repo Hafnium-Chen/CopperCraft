@@ -1,5 +1,6 @@
 //! PrjPcb: an INI file listing the documents, variants and project parameters.
 
+use crate::variants::number;
 use coppercraft_connect::channel_names::{DEFAULT_FORMAT, FORMAT_PARAM};
 use coppercraft_connect::{NAMING_PARAMS, NetScope, SCOPE_PARAM, naming_option, net_scope};
 use coppercraft_model::{Param, PartRef, Project, StoredVariant};
@@ -67,6 +68,36 @@ impl Prj {
         (!found.is_empty()).then(|| format!("no order number was read for the alternate part of {}{more}: its MPN and supplier numbers are empty in that variant's BOM, and a value it does not list is shown as the alternate's Comment or library reference. Set them with project.variant.set_param, or choose the library part with project.variant.alternate", found.join(", ")))
     }
 
+    /// A warning naming the changed values that Altium gives to another part, or to none: it goes by
+    /// the part's line above a value, not by the part named beside it. Exports before 0.2 had all
+    /// the values at the end.
+    pub fn misplaced_warning(&self) -> Option<String> {
+        let mut found = vec![];
+        for kv in self.sections("ProjectVariant") {
+            let (mut above, mut counted) = (None, false);
+            for (k, val) in kv {
+                let field = |name| crate::variants::field(val, name);
+                if number(k, "Variation").is_some() {
+                    above = field("Designator");
+                } else if k == "ParamVariationCount" {
+                    counted = true;
+                } else if let Some(n) = number(k, "ParamVariation")
+                    && let Some(d) = get(kv, &format!("ParamDesignator{n}")).or(field("Designator"))
+                    && (counted || above != Some(d))
+                {
+                    let part = format!("{d} in {}", get(kv, "Description").unwrap_or_default());
+                    if !found.contains(&part) {
+                        found.push(part);
+                    }
+                }
+            }
+        }
+        let more = found.len().saturating_sub(10);
+        found.truncate(10);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        (!found.is_empty()).then(|| format!("the project file has the changed values of {}{more} in a place where Altium misses them or gives them to another part, as CopperCraft wrote them before 0.2. They are right here. To put them right in the file, change a value in each of those variants and export again, and until then do not order from Altium's parts list", found.join(", ")))
+    }
+
     /// The Altium unique id each variant's Variation lines give a designator, which finds the
     /// part whatever it is called now.
     pub fn unique_ids(&self) -> BTreeMap<String, String> {
@@ -132,12 +163,17 @@ impl Prj {
                 }
             }
             // Parameter variations: ParamVariationN holds ParameterName and VariantValue, and
-            // ParamDesignatorN (or a Designator field in the same line) names the part.
+            // ParamDesignatorN (or a Designator field in the same line) names the part, which is the
+            // one with the line above it.
+            let mut above = None;
             for (k, val) in kv {
-                let Some(n) = k.strip_prefix("ParamVariation").filter(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit())) else { continue };
+                if number(k, "Variation").is_some() {
+                    above = crate::variants::field(val, "Designator");
+                }
+                let Some(n) = number(k, "ParamVariation") else { continue };
                 let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
                 let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
-                let d = get(kv, &format!("ParamDesignator{n}")).or(f("Designator"));
+                let d = get(kv, &format!("ParamDesignator{n}")).or(f("Designator")).or(above);
                 if let (Some(d), Some(name), Some(value)) = (d, f("ParameterName"), f("VariantValue")) {
                     v.overrides.push((PartRef::Legacy(d.to_string()), Param { name: name.into(), value: value.into() }));
                 }

@@ -84,7 +84,7 @@ fn variants_are_in_a_new_project() {
     assert_eq!(seen(&import(&prj).unwrap().project), seen(&p));
     let l = lines(&prj);
     assert!(l[1].starts_with("UniqueID=") && l[1].len() == 45, "{}", l[1]);
-    assert!(l.contains(&"VariationCount=3".to_string()) && l.contains(&"ParamVariationCount=2".to_string()), "{l:#?}");
+    assert!(l.contains(&"VariationCount=4".to_string()) && l.contains(&"ParamVariationCount=2".to_string()), "{l:#?}");
     let r1 = l.iter().find(|l| l.contains("Designator=R1|")).unwrap();
     assert!(r1.starts_with("Variation1=Designator=R1|UniqueId=\\") && r1.ends_with("|Kind=1|AlternatePart= "), "{r1}");
 }
@@ -108,7 +108,7 @@ fn only_the_lines_of_changed_parts_change() {
     let (now, back) = (lines(&to), import(&to).unwrap().project);
     assert_eq!(seen(&back), seen(&p));
     let lost: Vec<&String> = was.iter().filter(|l| !now.contains(l)).collect();
-    assert!(lost.iter().all(|l| ["VariationCount=3", "R2", "R3|", "VariantValue=1k"].iter().any(|k| l.contains(k))), "{lost:#?}\n{now:#?}");
+    assert!(lost.iter().all(|l| ["VariationCount=4", "R2", "R3|", "R4|", "VariantValue=1k"].iter().any(|k| l.contains(k))), "{lost:#?}\n{now:#?}");
     assert!(now.iter().any(|l| l.contains("Designator=R1|") && l.contains("Extra=7")));
 
     // Renamed: the outputs made of it follow, and nothing else changes.
@@ -124,6 +124,264 @@ fn only_the_lines_of_changed_parts_change() {
     let back = import(&to).unwrap().project;
     assert_eq!(seen(&back), seen(&p));
     assert_eq!(back.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Full", "Größe"]);
+}
+
+/// The `Variation` lines of each variant, without their numbers and ids.
+fn part_lines(prj: &Path) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = vec![];
+    for l in lines(prj) {
+        if l.starts_with('[') {
+            out.push(vec![]);
+        } else if let Some((k, v)) = l.split_once('=') && k.strip_prefix("Variation").is_some_and(|n| n.parse::<u32>().is_ok()) {
+            out.last_mut().unwrap().push(v.split('|').filter(|f| !f.starts_with("UniqueId=")).collect::<Vec<_>>().join("|"));
+        }
+    }
+    out
+}
+
+/// Each parameter as its part and name, checked to be right after that part's line, with the count
+/// after all of them.
+fn params_after_their_parts(prj: &Path) -> Vec<String> {
+    let (mut out, mut part, mut n) = (vec![], String::new(), 0);
+    let all = lines(prj);
+    for (k, l) in all.iter().enumerate() {
+        let (key, value) = l.split_once('=').unwrap_or((l, ""));
+        if l.starts_with('[') {
+            (part, n) = (String::new(), 0);
+        } else if key == "ParamVariationCount" {
+            assert_eq!(value, n.to_string(), "{all:#?}");
+            assert!(!all.get(k + 1).is_some_and(|l| l.contains("Variation")), "{all:#?}");
+        } else if key.starts_with("ParamVariation") {
+            n += 1;
+            assert!(key == format!("ParamVariation{n}") && all[k + 1] == format!("ParamDesignator{n}={part}"), "{l} is not after {part}: {all:#?}");
+            out.push(format!("{part} {}", value.split('|').next().unwrap().replace("ParameterName=", "")));
+        } else if key.starts_with("Variation") && key != "VariationCount" {
+            part = value.split('|').next().unwrap().replace("Designator=", "");
+        }
+    }
+    out
+}
+
+/// The values of each variant as Altium reads them: a value is of the part whose line is the last
+/// above it, whatever part is named beside it, and those after their count are not read.
+fn by_position(prj: &Path) -> Vec<Vec<(String, String, String)>> {
+    let mut out: Vec<Vec<_>> = vec![];
+    let (mut part, mut open) = (String::new(), true);
+    let field = |v: &str, name: &str| v.split('|').filter_map(|f| f.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v.to_string()).unwrap();
+    for l in lines(prj) {
+        let (key, value) = l.split_once('=').unwrap_or((&l, ""));
+        let numbered = |prefix: &str| key.strip_prefix(prefix).is_some_and(|n| n.parse::<u32>().is_ok());
+        if l.starts_with('[') {
+            out.push(vec![]);
+            (part, open) = (String::new(), true);
+        } else if key == "ParamVariationCount" {
+            open = false;
+        } else if numbered("Variation") {
+            part = field(value, "Designator");
+        } else if numbered("ParamVariation") && open {
+            out.last_mut().unwrap().push((part.clone(), field(value, "ParameterName"), field(value, "VariantValue")));
+        }
+    }
+    out.iter_mut().for_each(|v| v.sort());
+    out
+}
+
+/// The values that the variants of `p` give, to compare with those.
+fn given(p: &Project) -> Vec<Vec<(String, String, String)>> {
+    let of = |v: Variant| {
+        let mut all: Vec<_> = v.overrides.into_iter().filter(|(_, q)| q.name != "LibReference").map(|(d, q)| (d, q.name, q.value)).collect();
+        all.sort();
+        all
+    };
+    seen(p).into_iter().map(of).collect()
+}
+
+/// Every value that is written has the line of its own part above it, read as Altium reads it: of
+/// a part without a line before, one that stays fitted, one that is not fitted and an alternate,
+/// several on one part, and in two variants. Over the originals only the changed part's lines differ.
+#[test]
+fn each_value_is_read_back_by_its_place() {
+    let parts = [part_of_the_library("RES-0603")];
+    let mut plain = wired(0.0, false);
+    let alternate = plain.variants[0].overrides.iter().find(|(_, q)| q.name == "LibReference").unwrap().clone();
+    plain.variants.iter_mut().for_each(|v| v.overrides.clear());
+    let r3 = [alternate, set("R3", "Description", "Resistor, 0603"), set("R3", "Value", "10k"), set("R3", "Verified", "no")];
+    let lite: Vec<_> = r3.into_iter().chain([set("R1", "MPN", "X-1"), set("R4", "Comment", "4k7"), set("R4", "Description", "Other"), set("R4", "Value", "4k7")]).collect();
+    let full = vec![set("R4", "Value", "9k"), set("R2", "Value", "8k"), set("R2", "MPN", "X-2")];
+    let edited = |mut p: Project| {
+        (p.variants[0].overrides, p.variants[1].overrides) = (lite.clone(), full.clone());
+        coppercraft_connect::variants::load(&mut p);
+        p
+    };
+    let p = edited(plain.clone());
+    let want = given(&p);
+    assert_eq!(want.iter().map(Vec::len).collect::<Vec<_>>(), [7, 3]);
+    let check = |files, name: &str, want: &[Vec<(String, String, String)>]| {
+        let to = save(files, &folder(name));
+        assert_eq!(by_position(&to), want, "{name}");
+        params_after_their_parts(&to);
+        assert_eq!(given(&import(&to).unwrap().project), want, "{name}: our own import");
+        to
+    };
+    let new = check(render_new_with(&p, &parts).unwrap().0, "place-new", &want);
+    let from = save(render_new(&plain).unwrap().0, &folder("place-from"));
+    let over = edited(import(&from).unwrap().project);
+    check(render_with(&over, &parts, &from).unwrap().0, "place-over", &want);
+
+    // One more value, on a part without a line in `Full`: its two lines are new, the count is one
+    // more, and all else is as it was, apart from the numbers.
+    let mut p = import(&new).unwrap().project;
+    p.variants[1].overrides.push(set("R1", "Value", "7k"));
+    coppercraft_connect::variants::load(&mut p);
+    let to = check(render_with(&p, &parts, &new).unwrap().0, "place-one", &given(&p));
+    let bare = |prj: &Path| lines(prj).into_iter().map(|l| match l.split_once('=') {
+        Some((k, v)) if !k.ends_with("Count") => format!("{}={v}", k.trim_end_matches(|c: char| c.is_ascii_digit())),
+        _ => l,
+    }).collect::<Vec<_>>();
+    let (a, b) = (bare(&new), bare(&to));
+    let less = |a: &[String], b: &[String]| a.iter().filter(|l| !b.contains(l)).cloned().collect::<Vec<_>>();
+    assert_eq!(less(&a, &b), ["VariationCount=2", "ParamVariationCount=3"]);
+    // The part, its value and the name beside it are new.
+    let more = less(&b, &a);
+    assert!(b.len() == a.len() + 3 && more.iter().all(|l| l.contains("Designator=R1|") || l.contains("=7k") || l == "ParamVariationCount=4" || l == "VariationCount=3"), "{more:#?}");
+
+    // Another value for a part that has one changes that line only.
+    let mut p = import(&new).unwrap().project;
+    p.variants[1].overrides.iter_mut().find(|(_, q)| q.value == "9k").unwrap().1.value = "5k".into();
+    let to = check(render_with(&p, &parts, &new).unwrap().0, "place-value", &given(&p));
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), std::fs::read_to_string(&new).unwrap().replace("=9k", "=5k"));
+}
+
+/// A value of a part that is not in the design has no line to go after: it is left out by name when
+/// its variant is written, and never lands on another part.
+#[test]
+fn a_value_without_a_part_is_left_out() {
+    let src = save(render_new(&design()).unwrap().0, &folder("orphan"));
+    let text = std::fs::read_to_string(&src).unwrap().replacen("ParamVariationCount=2", "ParamVariation3=ParameterName=Value|VariantValue=6k\r\nParamDesignator3=R9\r\nParamVariationCount=3", 1);
+    std::fs::write(&src, &text).unwrap();
+    let mut p = import(&src).unwrap().project;
+    assert!(render(&p, &src).unwrap().0[0].1 == text.as_bytes(), "untouched, it stays");
+    p.variants[0].overrides.push(set("R1", "Value", "7k"));
+    coppercraft_connect::variants::load(&mut p);
+    let (files, report) = render(&p, &src).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("Value of R9 in variant Lite (the design has no such part)")), "{:?}", report.warnings);
+    let to = save(files, &folder("orphan-over"));
+    let got = by_position(&to);
+    assert!(got[0].len() == 3 && !got[0].iter().any(|q| q.2 == "6k") && !std::fs::read_to_string(&to).unwrap().contains("R9"), "{got:?}");
+}
+
+/// Altium writes the parameters of a part after its line. A change to another part leaves them
+/// there, and a file with all of them at the end, after their count, gets them put right.
+#[test]
+fn parameters_stay_after_the_line_of_their_part() {
+    let p = design();
+    let src = save(render_new(&p).unwrap().0, &folder("order-new"));
+    assert_eq!(params_after_their_parts(&src), ["R3 Value", "R4 Value"]);
+    let more = |src: &Path, name: &str| {
+        let mut p = import(src).unwrap().project;
+        p.variants[0].overrides.push(set("R1", "MPN", "X-1"));
+        coppercraft_connect::variants::load(&mut p);
+        let to = save(render(&p, src).unwrap().0, &folder(name));
+        assert_eq!(seen(&import(&to).unwrap().project), seen(&p));
+        to
+    };
+    let to = more(&src, "order-over");
+    assert_eq!(params_after_their_parts(&to), ["R1 MPN", "R3 Value", "R4 Value"]);
+
+    let misplaced = |prj: &Path| import(prj).unwrap().warnings.iter().any(|w| w.contains("changed values of R3 in Lite, R4 in Lite in a place"));
+    assert!(!misplaced(&src));
+
+    // As CopperCraft 0.1 wrote it, which Altium reads as no values.
+    let text = std::fs::read_to_string(&src).unwrap();
+    let (params, rest): (Vec<&str>, Vec<&str>) = text.split_inclusive('\n').partition(|l| l.starts_with("ParamVariation") && !l.starts_with("ParamVariationCount") || l.starts_with("ParamDesignator"));
+    let old = rest.concat().replacen("ParamVariationCount=2\r\n", &format!("ParamVariationCount=2\r\n{}", params.concat()), 1);
+    assert!(old != text && old.len() == text.len());
+    let file = folder("order-old").join(src.file_name().unwrap());
+    save(render_new(&p).unwrap().0, file.parent().unwrap());
+    std::fs::write(&file, &old).unwrap();
+    let (files, report) = render(&import(&file).unwrap().project, &file).unwrap();
+    assert_eq!(files[0].1, old.as_bytes(), "an unedited file stays as it is");
+    assert!(misplaced(&file) && report.warnings.iter().any(|w| w.contains("R3 in Lite, R4 in Lite")), "{:?}", report.warnings);
+    // Before the count but after the last part's line, Altium gives them all to that part.
+    let last = rest.concat().replacen("ParamVariationCount=2\r\n", &format!("{}ParamVariationCount=2\r\n", params.concat()), 1);
+    std::fs::write(&file, &last).unwrap();
+    assert!(import(&file).unwrap().warnings.iter().any(|w| w.contains("changed values of R3 in Lite in a place")));
+    std::fs::write(&file, &old).unwrap();
+    let to = more(&file, "order-old-over");
+    assert_eq!(params_after_their_parts(&to), ["R1 MPN", "R3 Value", "R4 Value"]);
+    assert!(!misplaced(&to));
+}
+
+/// A variant's parameters go after the line of their part, so one that stays fitted has a line too:
+/// `Kind=0`.
+#[test]
+fn a_changed_parameter_of_a_fitted_part_has_its_part_line() {
+    let fitted = |d: &str| format!("Designator={d}|Kind=0|AlternatePart= ");
+    let give = |p: &mut Project, v: usize, changes: Vec<(PartRef, Param)>| {
+        p.variants[v].overrides.extend(changes);
+        coppercraft_connect::variants::load(p);
+    };
+    let changes = |p: &mut Project| {
+        give(p, 0, vec![set("R1", "MPN", "X-1"), set("R1", "Value", "22k"), set("R2", "Tolerance", "1%")]);
+        give(p, 1, vec![set("R2", "MPN", "X-2")]);
+    };
+    let want = vec![vec![fitted("R1"), fitted("R2")], vec![fitted("R2")]];
+    let mut bare = design();
+    bare.variants.iter_mut().for_each(|v| (v.not_fitted, v.overrides) = (vec![], vec![]));
+
+    // In a new project.
+    let mut p = bare.clone();
+    changes(&mut p);
+    let src = save(render_new(&p).unwrap().0, &folder("fitted-new"));
+    assert_eq!(part_lines(&src), want);
+    assert_eq!(seen(&import(&src).unwrap().project), seen(&p));
+    // Untouched, every byte stays.
+    assert!(render(&import(&src).unwrap().project, &src).unwrap().0[0].1 == std::fs::read(&src).unwrap());
+
+    // Over originals without them, where taking the changes back takes the lines away again.
+    let plain = save(render_new(&bare).unwrap().0, &folder("fitted-plain"));
+    let mut p = import(&plain).unwrap().project;
+    changes(&mut p);
+    let to = save(render(&p, &plain).unwrap().0, &folder("fitted-over"));
+    assert_eq!(part_lines(&to), want);
+    assert_eq!(seen(&import(&to).unwrap().project), seen(&p));
+    let mut p = import(&to).unwrap().project;
+    p.variants.iter_mut().for_each(|v| v.overrides.clear());
+    let back = render(&p, &to).unwrap().0;
+    assert_eq!(String::from_utf8_lossy(&back[0].1), String::from_utf8_lossy(&std::fs::read(&plain).unwrap()));
+
+    // A line that is there stays one, with what Altium keeps in it, for another value and one more.
+    let text = std::fs::read_to_string(&to).unwrap().replace("Kind=0|", "Kind=0|Extra=7|");
+    std::fs::write(&to, &text).unwrap();
+    let mut p = import(&to).unwrap().project;
+    p.variants[0].overrides.iter_mut().find(|(_, q)| q.value == "22k").unwrap().1.value = "33k".into();
+    give(&mut p, 0, vec![set("R1", "Voltage", "50V")]);
+    let out = render(&p, &to).unwrap().0;
+    let now = String::from_utf8(out[0].1.clone()).unwrap();
+    assert!(now.matches("Extra=7").count() == 3 && now.matches("Designator=R1|").count() == 1 && now.contains("VariantValue=33k") && now.contains("ParameterName=Voltage"), "{now}");
+    // One value taken back leaves the line for the others.
+    p.variants[0].overrides.retain(|(_, q)| q.name != "Value");
+    assert_eq!(String::from_utf8(render(&p, &to).unwrap().0[0].1.clone()).unwrap().matches("Designator=R1|").count(), 1);
+
+    // Not fitted, and fitted again.
+    let mut p = import(&to).unwrap().project;
+    p.variants[0].not_fitted.push(of("R1"));
+    coppercraft_connect::variants::load(&mut p);
+    let off = save(render(&p, &to).unwrap().0, &folder("fitted-off"));
+    assert!(part_lines(&off)[0].contains(&"Designator=R1|Kind=1|Extra=7|AlternatePart= ".to_string()), "{:?}", part_lines(&off));
+    let mut p = import(&off).unwrap().project;
+    p.variants[0].not_fitted.clear();
+    let on = render(&p, &off).unwrap().0;
+    assert_eq!(String::from_utf8_lossy(&on[0].1), text);
+
+    // A file from before, with the value and no line, gets the lines of all its parts with the next change of the variant.
+    let old: String = std::fs::read_to_string(&src).unwrap().split_inclusive('\n').filter(|l| !l.contains("|Kind=0|")).collect::<String>().replace("\nVariationCount=2", "\nVariationCount=0").replace("\nVariationCount=1", "\nVariationCount=0");
+    let from = src.with_file_name("Old.PrjPcb");
+    std::fs::write(&from, &old).unwrap();
+    let mut p = import(&from).unwrap().project;
+    assert!(render(&p, &from).unwrap().0[0].1 == old.as_bytes(), "untouched, it stays");
+    p.variants[0].overrides.iter_mut().find(|(_, q)| q.value == "22k").unwrap().1.value = "33k".into();
+    assert_eq!(part_lines(&save(render(&p, &from).unwrap().0, &folder("fitted-old"))), [vec![fitted("R1"), fitted("R2")], vec![]]);
 }
 
 #[test]
@@ -158,7 +416,7 @@ fn swapped_names_and_a_deleted_part_are_followed() {
     }
     let to = save(render(&p, &src).unwrap().0, &folder("swapped"));
     let (now, back) = (lines(&to), import(&to).unwrap().project);
-    assert!(!now.iter().any(|l| l.contains("=R1|")) && now.contains(&"VariationCount=2".to_string()), "{now:#?}");
+    assert!(!now.iter().any(|l| l.contains("=R1|")) && now.contains(&"VariationCount=3".to_string()), "{now:#?}");
     assert_eq!(seen(&back), seen(&p));
     let values = &seen(&back)[0].overrides;
     assert!(values.iter().any(|(d, q)| d == "R4" && q.value == "22k") && values.iter().any(|(d, q)| d == "R3" && q.value == "1k"), "{values:?}");
@@ -370,13 +628,15 @@ fn the_pins_of_an_alternate_are_on_the_wires_of_the_part() {
 fn is_left_out(name: &str, p: &Project, alternate: coppercraft_parts::Part) {
     let parts = [alternate];
     let check = |(files, report): (Vec<(String, Vec<u8>)>, coppercraft_altium_import::writeback::Report), name: &str| {
-        let w: Vec<_> = report.warnings.iter().filter(|w| w.contains("R3 in Lite (RES-0603) is left out") && w.contains("Project > Variants") && w.contains("bill of materials")).collect();
+        let w: Vec<_> = report.warnings.iter().filter(|w| w.contains("R3 in Lite (RES-0603) is left out") && w.contains("Project > Variants") && w.contains("its own value and order number") && w.contains("is not in the Altium file, so check the parts list")).collect();
         assert!(w.len() == 1 && report.warnings.len() == 1, "{name}: {:?}", report.warnings);
         assert!(!files.iter().any(|f| f.0.ends_with("PrjPcbVariants")), "{name}");
         let l = lines(&save(files, &folder(name)));
-        assert!(!l.iter().any(|l| l.contains("Designator=R3|") || l.contains("Kind=2")), "{name}: {l:#?}");
-        assert!(l.contains(&"VariationCount=2".to_string()) && l.iter().any(|l| l.starts_with("Variation2=Designator=R2|")), "{name}: {l:#?}");
-        assert!(l.contains(&"ParamVariationCount=2".to_string()) && l.contains(&"ParamDesignator1=R3".to_string()), "{name}: {l:#?}");
+        // The value went with it: on the part itself it would be that of another.
+        assert!(!l.iter().any(|l| l.contains("Kind=2") || l.contains("AltLibLink_")), "{name}: {l:#?}");
+        assert!(!l.iter().any(|l| l.contains("Designator=R3|") || l.contains("VariantValue=22k")), "{name}: {l:#?}");
+        assert!(l.contains(&"VariationCount=3".to_string()) && l.iter().any(|l| l.starts_with("Variation2=Designator=R2|")), "{name}: {l:#?}");
+        assert!(l.contains(&"ParamVariationCount=1".to_string()) && l.contains(&"ParamDesignator1=R4".to_string()), "{name}: {l:#?}");
     };
     check(render_new_with(p, &parts).unwrap(), name);
     let mut plain = p.clone();

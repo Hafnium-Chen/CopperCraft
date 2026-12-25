@@ -363,6 +363,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
             let (with, left) = crate::variants::patch(prj, &was, &now);
             *prj = with;
             report.warnings.extend(crate::variants::warning(&file_name(source), &left));
+            report.warnings.extend(crate::prj::Prj::parse(&String::from_utf8_lossy(prj)).misplaced_warning());
         }
         *prj = crate::prj::with_documents(prj, &new.iter().map(|f| f.0.clone()).collect::<Vec<_>>());
     }

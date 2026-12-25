@@ -249,6 +249,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             symbols = writeback::alternates_beside(path, &text);
             out.warnings.extend(prj.scope_warning(&out.project));
             out.warnings.extend(prj.alternate_warning(&out.project));
+            out.warnings.extend(prj.misplaced_warning());
             let dir = path.parent().unwrap_or(Path::new("."));
             let mut docs = vec![];
             for d in prj.documents() {
