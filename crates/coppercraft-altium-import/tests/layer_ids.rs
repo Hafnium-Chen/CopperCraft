@@ -299,14 +299,17 @@ fn a_part_outline_on_a_high_mechanical_layer_keeps_its_number() {
     assert_eq!(outline_of_part(&written(&p, &src)), want, "flipped over the original");
 }
 
-/// The layers everything of U1 but its pad and body is on, then the body's, by name.
+/// The layers everything of U1 but its pad, body and name is on, then the body's, by name. A new
+/// export draws the name as well, on the overlay.
 fn part_layers(d: &PcbDoc) -> (Vec<Option<AltiumLayer>>, Vec<Option<String>>) {
     let of = |c: Option<u16>| c == Some(0);
     let mut out = vec![];
     macro_rules! add {
         ($($of:ident),*) => { $(out.extend(d.$of().iter().filter(|r| of(r.component())).map(|r| Some(r.layer())));)* };
     }
-    add!(tracks, arcs, fills, texts);
+    add!(tracks, arcs, fills);
+    let named = |t: &str| matches!(t, "U1" | ".Designator");
+    out.extend(d.texts().iter().filter(|r| of(r.component()) && !named(&r.text())).map(|r| Some(r.layer())));
     out.extend(d.regions().iter().chain(d.shape_regions()).filter(|r| of(r.component())).map(|r| AltiumLayer::from_v7_name(&r.props().get("V7_LAYER")?)));
     (out, d.bodies().iter().chain(d.shape_bodies()).map(|b| b.props().get("V7_LAYER")).collect())
 }
