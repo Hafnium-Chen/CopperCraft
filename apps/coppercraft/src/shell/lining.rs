@@ -167,9 +167,12 @@ impl Shell {
         copper.map(|_| at)
     }
 
-    /// The boxes on board `index` near `at` to line up with, and the board's own.
+    /// The boxes on board `index` near `at` to line up with, and the board's own. `skip` is what is
+    /// being dragged, if anything is.
     fn board_near(&self, index: usize, b: &pcb::Board, at: Rect, skip: &[Id], pads: bool, net: Option<pcb::NetId>) -> Vec<Rect> {
-        let mut near = self.pick_cache(index, b).nearby(b, &Nearby { at, span: self.lining.span, skip, on: &|l| self.can_pick(l), pads, net });
+        // A pour takes its shape from what is on the board, so only another pour lines up with it.
+        let pours = skip.is_empty() || b.items.iter().any(|i| matches!(i.kind, pcb::Kind::Pour(_)) && skip.contains(&i.id));
+        let mut near = self.pick_cache(index, b).nearby(b, &Nearby { at, span: self.lining.span, skip, on: &|l| self.can_pick(l), pads, net, pours });
         near.extend(Some(coppercraft_model::panel::outline_box(b)).filter(|r| net.is_none() && r.min.x < r.max.x));
         near
     }
@@ -182,7 +185,7 @@ impl Shell {
         if reach == 0 {
             return (0, vec![]);
         }
-        let mut near = self.pick_cache(index, b).nearby_named(b, &Nearby { at, span: self.lining.span, skip: &[skip], on: &|l| self.can_pick(l), pads: true, net: None });
+        let mut near = self.pick_cache(index, b).nearby_named(b, &Nearby { at, span: self.lining.span, skip: &[skip], on: &|l| self.can_pick(l), pads: true, net: None, pours: true });
         near.extend(Some((coppercraft_model::panel::outline_box(b), "board edge")).filter(|(r, _)| r.min.x < r.max.x));
         (reach, near)
     }

@@ -84,6 +84,8 @@ pub struct Nearby<'a> {
     pub pads: bool,
     /// Only the middles of pads and vias and the ends of tracks on this net.
     pub net: Option<NetId>,
+    /// The outlines of pours too.
+    pub pours: bool,
 }
 
 /// The most objects lined up with at once, the nearest first.
@@ -121,7 +123,7 @@ impl BoardPickCache {
                 Kind::Pad(p) if want.net.is_some() => out.push((point(p.at), "pad")),
                 Kind::Pad(_) => out.push((reach(&item.kind), "pad")),
                 Kind::Fill { .. } | Kind::Region { .. } if want.net.is_none() => out.push((reach(&item.kind), "region")),
-                Kind::Pour(_) if want.net.is_none() => out.push((reach(&item.kind), "pour")),
+                Kind::Pour(_) if want.net.is_none() && want.pours => out.push((reach(&item.kind), "pour")),
                 _ => {}
             }
         }

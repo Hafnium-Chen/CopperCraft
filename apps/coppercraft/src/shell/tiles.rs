@@ -256,7 +256,7 @@ impl Shell {
                 view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(index, self.net_hl.filter(|h| h.0 == index).map(|h| h.1)));
                 super::blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[index]), layers);
                 if show.rats {
-                    viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board));
+                    viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board, None));
                 }
                 if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == index) {
                     checks::draw_marks(&p, &xf, index, marks, None);

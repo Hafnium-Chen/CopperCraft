@@ -139,6 +139,27 @@ fn isolated_islands_of_one_pour_leave_their_pads_unrouted() {
 }
 
 #[test]
+fn a_drag_does_not_open_connections_at_the_old_gaps_of_a_pour() {
+    let mut old = board();
+    let rect = |x0, x1| coppercraft_geom::Polygon { outline: vec![pt(mm(x0), mm(-1.0)), pt(mm(x1), mm(-1.0)), pt(mm(x1), mm(1.0)), pt(mm(x0), mm(1.0))], holes: vec![] };
+    let pour = |fill: Vec<coppercraft_geom::Polygon>| pcb::Kind::Pour(pcb::Pour {
+        name: "A".into(), layer: Layer::Copper(0), outline: rect(-1.0, 6.0).outline, net: n(0), order: 0, remove_islands: false,
+        settings: Default::default(), fill: fill.into(), poured: 0,
+    });
+    let mut gap = rect(-1.0, 6.0);
+    gap.holes.push(vec![pt(mm(2.0), mm(-0.9)), pt(mm(4.0), mm(-0.9)), pt(mm(4.0), mm(0.9)), pt(mm(2.0), mm(0.9))]);
+    old.items = vec![pad(1, "1", n(0), (0.0, 0.0)).into(), pad(2, "2", n(0), (5.0, 0.0)).into(), Item { id: Id(3), origin: None, net: n(0), kind: pour(vec![gap]) }.into()];
+    assert!(ratsnest(&old).is_empty());
+    let mut b = old.clone();
+    b.items[1] = pad(2, "2", n(0), (3.0, 0.0)).into();
+    assert_eq!(ratsnest(&b).len(), 1, "the fill as it is does not reach the pad");
+    assert!(ratsnest_in_drag(&b, &old).is_empty(), "filled again it does");
+    b.items[1] = pad(2, "2", n(0), (9.0, 0.0)).into();
+    assert_eq!(ratsnest_in_drag(&b, &old).len(), 1, "outside the pour it is still open");
+    assert_eq!(ratsnest_in_drag(&b, &b).len(), 1, "and so is what has not moved");
+}
+
+#[test]
 fn through_pad_joins_layers() {
     let mut b = board();
     let mut th = pad(1, "1", n(0), (0.0, 0.0));

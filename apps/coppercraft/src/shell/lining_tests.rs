@@ -191,6 +191,26 @@ fn a_part_lines_up_by_its_box_and_at_equal_gaps() {
 }
 
 #[test]
+fn a_dragged_track_does_not_jump_to_the_edge_of_a_pour() {
+    let mut s = board();
+    let (y, edge) = (30 * MM, 33 * MM + OFF);
+    let id = 9_000;
+    let kind = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(30 * MM, y), b: pt(36 * MM, y), width: 200_000 };
+    s.session.project.boards[0].items.push(pcb::Item { id: Id(id), origin: None, net: None, kind }.into());
+    s.session.project.boards[0].nets = vec![pcb::Net { name: "GND".into() }];
+    s.session.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "top", "points": [[28 * MM, 25 * MM], [40 * MM, 25 * MM], [40 * MM, edge], [28 * MM, edge]]})).unwrap();
+    let from = pt(33 * MM, y);
+    let sweep = |s: &Shell| (1..80).map(|k| {
+        let by = pt(0, k * 50_000);
+        s.board_drag_line(&[Id(id)], from, from + by, sch_snap::snap(by, super::super::board_props::step())).0
+    }).collect::<Vec<_>>();
+    let poured = sweep(&s);
+    let b = &mut *s.session.project.boards[0];
+    b.items.retain(|i| !matches!(i.kind, pcb::Kind::Pour(_)));
+    assert_eq!(poured, sweep(&s));
+}
+
+#[test]
 fn a_dragged_part_is_shown_and_dropped_on_the_guide() {
     let mut s = board();
     let (fixed, home) = (pt(10 * MM, 10 * MM + OFF), pt(30 * MM, 30 * MM));

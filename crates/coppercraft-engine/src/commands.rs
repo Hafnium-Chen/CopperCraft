@@ -114,6 +114,7 @@ mod follow;
 mod resize;
 pub use resize::{Handle, edge_points, frame};
 mod drag_push;
+mod drag_track;
 mod drag_via;
 mod guides;
 mod drawing;

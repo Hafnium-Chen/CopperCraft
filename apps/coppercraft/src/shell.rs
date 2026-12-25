@@ -1037,7 +1037,7 @@ impl Shell {
                 && !self.st_is(self.active)
                 && !self.bom_is(self.active)
             {
-                if let Some((_, rats)) = &self.rats {
+                if let Some((_, rats, _)) = &self.rats {
                     ui.separator();
                     ui.monospace(format!("Unrouted: {}", rats.len()));
                 }
@@ -1149,7 +1149,7 @@ impl Shell {
                     view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
                     blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[doc.index]), &self.layers);
                     if self.pn.show.rats {
-                        viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
+                        viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(doc.index)).map(|b| &**b)));
                     }
                     if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == doc.index) {
                         let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();

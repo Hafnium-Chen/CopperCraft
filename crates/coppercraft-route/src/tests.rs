@@ -344,6 +344,26 @@ fn pairs_come_from_net_names() {
     assert_eq!((r.width, r.gap, r.tolerance), (mil(10.0), mil(10.0), None));
 }
 
+#[test]
+fn a_world_of_rules_only_answers_as_the_whole_one_does() {
+    use coppercraft_drc::world::World;
+    use coppercraft_model::rules::ObjectKind;
+    let mut b = board();
+    b.nets.extend(["D+", "D-"].iter().map(|n| Net { name: n.to_string() }));
+    let net = NetId(b.nets.len() as u32 - 2);
+    pad(&mut b, net.0, p(10.0, 13.0), 1.0);
+    let (whole, rules) = (World::new(&b), World::rules_only(&b));
+    assert!(!whole.objs.is_empty() && rules.objs.is_empty());
+    assert_eq!((&whole.layers, whole.rules.len()), (&rules.layers, rules.rules.len()));
+    for l in 0..whole.layers.len() {
+        let ask = |w: &World| {
+            let [a, c] = [Some(net), None].map(|n| w.info(&b, ObjectKind::Track, n, Some(l), None));
+            (w.width_on(&a, l), w.clearance(&a, &c), w.width_range(&a), w.preferred_via(&a))
+        };
+        assert_eq!(ask(&whole), ask(&rules));
+    }
+}
+
 fn moved_only(moved: Vec<Moved>) -> Proposal {
     Proposal { net: None, tracks: vec![], arcs: vec![], vias: vec![], moved, blocked: vec![], reached: true, end: p(0.0, 0.0), layer: Layer::Copper(0) }
 }
