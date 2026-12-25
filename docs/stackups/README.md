@@ -93,4 +93,4 @@ Give each signal layer a ground plane on the next layer, and keep the pair of ou
 
 ## Found in the app on the way
 
-Fixed with the picker: names and planes kept when layers are added, `solder_mask` on stacks without mask rows, and a refusal that names every layer in the way. Still open: the default 4-layer stack names a prepreg "Core 1" and a core "Prepreg 1", which saved files and scripts refer to.
+Fixed with the picker: names and planes kept when layers are added, `solder_mask` on stacks without mask rows, and a refusal that names every layer in the way. The default stack now names each prepreg "Prepreg" and each core "Core". Older boards keep the swapped names they were saved with.

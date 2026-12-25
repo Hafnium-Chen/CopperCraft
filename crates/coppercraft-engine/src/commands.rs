@@ -89,6 +89,7 @@ mod check;
 pub use check::NO_ERC_RULES;
 pub use blanket::{Plan as BlanketPlan, plan_at as blanket_at};
 pub use netparams::{NetInfo, NetValue, net_info};
+pub use nettools::layer_of;
 pub(crate) mod classes;
 mod editmenu;
 mod sheetfiles;

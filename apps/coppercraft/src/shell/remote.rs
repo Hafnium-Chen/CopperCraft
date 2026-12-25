@@ -45,14 +45,14 @@ impl Shell {
         true
     }
 
-    /// The Remote row of Storage Manager. True after a push or pull, so the panel rereads history.
-    pub(super) fn remote_row(&mut self, ui: &mut egui::Ui, dir: &Path) -> bool {
+    /// The Remote row of Storage Manager, and the releases under it.
+    pub(super) fn remote_row(&mut self, ui: &mut egui::Ui, dir: &Path) {
         if self.fm.remote.dir.as_deref() != Some(dir) {
             let url = self.session.run("vcs.remote.set", json!({})).ok().and_then(|v| v["url"].as_str().map(String::from)).unwrap_or_default();
             let (press, focus) = (self.fm.remote.press.take(), self.fm.remote.focus);
             self.fm.remote = State { dir: Some(dir.to_path_buf()), typed: url.clone(), url, conflicts: vec![], press, focus };
         }
-        let mut act: Option<(&str, Value)> = match self.fm.remote.press.take().as_deref() {
+        let mut act: Option<(&'static str, Value)> = match self.fm.remote.press.take().as_deref() {
             Some("push") => Some(("vcs.push", json!({}))),
             Some("pull") => Some(("vcs.pull", json!({}))),
             Some(p @ ("ours" | "theirs")) => Some(("vcs.pull", json!({"prefer": p}))),
@@ -99,14 +99,23 @@ impl Shell {
             });
         }
         ui.add_space(4.0);
-        let released = self.release_rows(ui, dir);
-        let Some((id, params)) = act else { return released };
-        let Some(v) = self.engine(id, params) else { return released };
+        self.release_rows(ui, dir);
+        let Some((id, params)) = act else { return };
+        let dir = dir.to_path_buf();
+        self.engine_job(id, params, move |shell, v| {
+            if let Some(v) = v {
+                shell.remote_done(id, &v, dir);
+            }
+        });
+    }
+
+    /// Show what `id` said, and read the history of `dir` again after a push or pull.
+    fn remote_done(&mut self, id: &str, v: &Value, dir: PathBuf) {
         match id {
             "vcs.remote.set" => {
                 let url = v["url"].as_str().unwrap_or_default().to_string();
                 (self.fm.remote.url, self.fm.remote.typed) = (url.clone(), url);
-                released
+                return;
             }
             "vcs.pull" => {
                 self.fm.remote.conflicts = v["conflicts"]
@@ -115,9 +124,69 @@ impl Shell {
                     .flatten()
                     .map(|c| (c["path"].as_str().unwrap_or("?").to_string(), c["objects"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(String::from)).collect()))
                     .collect();
-                true
             }
-            _ => true,
+            _ => {}
         }
+        self.pn_read_vcs(dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Shell;
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    struct Folders(PathBuf);
+
+    impl Drop for Folders {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn finish(ctx: &egui::Context, shell: &mut Shell) {
+        let start = std::time::Instant::now();
+        while shell.job_running() {
+            assert!(start.elapsed().as_secs() < 60, "the command never finished");
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// A remote can take as long as its network, so the window must not wait for it (#652).
+    #[test]
+    fn push_and_pull_run_off_the_windows_thread() {
+        let root = std::env::temp_dir().join(format!("cc-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, hub) = (root.join("led"), root.join("hub.git"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _tidy = Folders(root.clone());
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        for (id, params) in [("sch.sheet.add", json!({"name": "Main"})), ("project.save", json!({"path": dir.join("Led.ccprj")})), ("vcs.init", json!({}))] {
+            shell.session.run(id, params).unwrap();
+        }
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        shell.session.run("vcs.commit", json!({"message": "First"})).unwrap();
+        git(&root, &["init", "-q", "--bare", &hub.display().to_string()]);
+        shell.session.run("vcs.remote.set", json!({"url": hub})).unwrap();
+
+        shell.jobs.wait_not_at_all();
+        for press in ["push", "pull"] {
+            shell.fm.remote.press = Some(press.into());
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.remote_row(ui, &dir)).textures_delta.clear();
+            assert!(shell.job_running(), "{press}: the window waited for it");
+            finish(&ctx, &mut shell);
+            assert!(!shell.messages.items.iter().any(|m| m.sev == super::super::msgs::Sev::Error), "{press}: {:?}", shell.messages.last());
+        }
+        assert_eq!(git(&root, &["--git-dir", &hub.display().to_string(), "rev-list", "--all", "--count"]), git(&dir, &["rev-list", "--all", "--count"]));
     }
 }

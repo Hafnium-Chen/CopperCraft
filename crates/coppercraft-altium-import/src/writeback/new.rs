@@ -1039,7 +1039,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .flag("BORDERON", settings::border(sheet))
         .flag("TITLEBLOCKON", settings::title_block(&sheet.template))
         .s("SHEETNUMBERSPACESIZE", 4)
-        .int("AREACOLOR", ink(sheet.frame.sheet_color, 16_317_695))
+        .int("AREACOLOR", ink(sheet.frame.sheet_color, crate::sch::PAPER_COLOR))
         .s("SNAPGRIDON", "T")
         .s("SNAPGRIDSIZE", 10)
         .s("VISIBLEGRIDON", "T")

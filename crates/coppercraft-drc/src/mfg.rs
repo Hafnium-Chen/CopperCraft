@@ -15,6 +15,8 @@ struct Shape {
     key: ItemRef,
     info: Info,
     group: usize,
+    /// The copper of a part's pad that shows through this mask opening.
+    copper: Option<Geo>,
 }
 
 /// Silk and mask shapes by side (0 top, 1 bottom, as seen in the world).
@@ -45,6 +47,11 @@ fn near_pairs(shapes: &[&Shape], margin: Coord, mut f: impl FnMut(usize, usize))
 /// The largest length `key` of any rule of `kind`, so a sweep can skip pairs further apart.
 fn widest(rules: &[Rule], kind: &RuleKind, key: &str) -> Coord {
     of_kind(rules, kind).iter().filter_map(|r| r.length(key)).map(|l| l.0).max().unwrap_or(0).max(0)
+}
+
+/// Whether a SilkToSolderMaskClearance rule is in Altium's Check Clearance To Exposed Copper mode.
+fn to_exposed_copper(r: &Rule) -> bool {
+    r.get("CLEARANCETOEXPOSEDCOPPER").is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }
 
 /// Pairs are reported once whichever way round they were found.
@@ -116,9 +123,12 @@ impl Ctx<'_> {
                     let e = if drawn.is_some() { 0 } else { own_exp.mask.unwrap_or(MASK_GROWTH) };
                     let size = p.size + pt(2 * e, 2 * e);
                     let Some(g) = pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, size) else { return };
+                    // Mask over the pad's edge hides that much of its copper.
+                    let shown = p.size + pt(2 * e.min(0), 2 * e.min(0));
+                    let copper = if comp.is_some() && drawn.is_none() { pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, shown) } else { None };
                     let info = cx.info(item, comp);
                     for s in sides.into_iter().filter(|&s| drawn.is_some() || !own_exp.tented.on(s, xf.mirror())) {
-                        out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own });
+                        out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own, copper: copper.clone() });
                     }
                     return;
                 }
@@ -129,7 +139,7 @@ impl Ctx<'_> {
                     let Some(g) = pad_geo(xf.p(v.at), 0.0, PadShape::Round, pt(d, d)) else { return };
                     let info = cx.info(item, comp);
                     for s in (a..=z).filter_map(|q| cx.copper.side(q)).filter(|&s| !e.tented.on(s, xf.mirror())) {
-                        out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own });
+                        out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own, copper: None });
                     }
                     return;
                 }
@@ -153,7 +163,7 @@ impl Ctx<'_> {
             // Mask shapes drawn by hand are each their own opening.
             let group = if matches!(layer, Layer::TopSolder | Layer::BottomSolder) { own } else { group };
             let info = cx.info(item, comp);
-            list[s].extend(geos.into_iter().map(|geo| Shape { geo, key: key.clone(), info: info.clone(), group }));
+            list[s].extend(geos.into_iter().map(|geo| Shape { geo, key: key.clone(), info: info.clone(), group, copper: None }));
         };
         // Free strokes are group 0, so a box drawn from four lines is one object.
         for item in &board.items {
@@ -170,7 +180,9 @@ impl Ctx<'_> {
 
     /// Silkscreen closer to a solder mask opening than SilkToSolderMaskClearance's
     /// MINSILKSCREENTOMASKGAP (0, touching, when no rule applies). Fabs clip such silk, so the
-    /// marking is lost.
+    /// marking is lost. A rule with CLEARANCETOEXPOSEDCOPPER measures to the copper of a part's
+    /// pad that shows through the opening instead; Altium names no other object for that mode, so
+    /// anything else is still measured to its opening.
     fn silk_to_mask(&mut self, outer: &Outer) {
         let margin = widest(self.rules, &RuleKind::SilkToSolderMaskClearance, "MINSILKSCREENTOMASKGAP");
         let mut seen: HashSet<(ItemRef, ItemRef)> = HashSet::new();
@@ -187,16 +199,19 @@ impl Ctx<'_> {
                 // Altium's default rule scopes the pad first (IsPad) and the silk second.
                 let rule = applicable(self.rules, &RuleKind::SilkToSolderMaskClearance, &o.info, Some(&g.info));
                 let gap = rule.and_then(|r| r.length("MINSILKSCREENTOMASKGAP")).map_or(0, |l| l.0);
-                if !g.geo.bbox.inflate(gap).intersects(&o.geo.bbox) {
+                let copper = o.copper.as_ref().filter(|_| rule.is_some_and(to_exposed_copper));
+                let to = copper.unwrap_or(&o.geo);
+                if !g.geo.bbox.inflate(gap).intersects(&to.bbox) {
                     return;
                 }
-                let (d, at) = distance(&g.geo, &o.geo);
+                let (d, at) = distance(&g.geo, to);
                 if (d > 0.0 && d + SLACK >= gap as f64) || !seen.insert((g.key.clone(), o.key.clone())) {
                     return;
                 }
                 let name = rule.map_or_else(|| format!("SilkToSolderMaskClearance {}", mm_str(gap)), |r| label(r, &mm_str(gap)));
                 let what = if d <= 0.0 { "runs onto".to_string() } else { format!("is {:.3} mm from", to_mm(d.round() as Coord)) };
-                let message = format!("{name}: silkscreen {} {what} the mask opening of {}; fabs clip it, so move the silk away from the opening", g.key, o.key);
+                let target = if copper.is_some() { "exposed copper" } else { "mask opening" };
+                let message = format!("{name}: silkscreen {} {what} the {target} of {}; fabs clip it, so move the silk away", g.key, o.key);
                 found.push(Violation { kind: Kind::SilkToSolderMask, message, at, items: vec![g.key.clone(), o.key.clone()] });
             });
         }
@@ -292,7 +307,7 @@ impl Ctx<'_> {
                 _ => return,
             };
             let group = holes.len();
-            holes.push(Shape { geo, key, info: cx.info(item, comp), group });
+            holes.push(Shape { geo, key, info: cx.info(item, comp), group, copper: None });
             spans.push(span);
         };
         for item in &board.items {
@@ -474,6 +489,44 @@ mod tests {
             b.items[0] = window.into();
             assert_eq!(kinds(&b).len(), found, "{layer:?}");
         }
+    }
+
+    #[test]
+    fn a_rule_to_exposed_copper_measures_to_the_pad_and_not_its_opening() {
+        // A 1 mm pad opened 0.1 mm a side, and a 0.15 mm stroke whose near edge is `gap` from the copper.
+        let line = |gap: f64| silk(2, pt(mm(-1.0), mm(0.575 + gap)), pt(mm(1.0), mm(0.575 + gap)));
+        let mut p = pad("1", pt(0, 0), mm(1.0), None);
+        let expand = |p: &mut Item, e: f64| {
+            let pcb::Kind::Pad(p) = &mut p.kind else { panic!() };
+            p.expansion.mask = Some(mm(e));
+        };
+        expand(&mut p, 0.1);
+        let mut b = Board::default();
+        b.components.push(part("R1", pt(0, 0), vec![p.clone(), line(0.05)]).into());
+        let mut r = rule(RuleKind::SilkToSolderMaskClearance, "MINSILKSCREENTOMASKGAP", mm(0.02));
+        r.set_scope1("IsPad");
+        b.rules.push(r);
+        let opening = check(&b);
+        assert_eq!(opening.len(), 1, "without the key the opening counts");
+        assert!(opening[0].message.contains("the mask opening of Pad R1-1"), "{}", opening[0].message);
+        b.rules[0].set("CLEARANCETOEXPOSEDCOPPER", "TRUE");
+        assert!(kinds(&b).is_empty(), "0.05 mm from the copper, 0.02 mm asked");
+        // Closer than the gap, and on the copper, are still errors.
+        for (gap, words) in [(0.01, "is 0.010 mm from the exposed copper of Pad R1-1"), (-0.1, "runs onto the exposed copper of Pad R1-1")] {
+            b.components[0].footprint.items[1] = line(gap);
+            let v = check(&b);
+            assert_eq!(v.len(), 1, "{gap}");
+            assert!(v[0].message.contains(words), "{}", v[0].message);
+        }
+        // Mask over the pad's edge hides that copper: only what shows through counts.
+        expand(&mut p, -0.1);
+        b.components[0].footprint.items = vec![p.clone(), line(-0.05)];
+        assert!(kinds(&b).is_empty());
+        // Altium names the pads of parts only, so a free pad is still measured to its opening.
+        expand(&mut p, 0.1);
+        b.components.clear();
+        b.items = vec![p.into(), line(0.05).into()];
+        assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
     }
 
     #[test]

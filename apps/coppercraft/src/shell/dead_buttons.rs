@@ -2,6 +2,7 @@
 //! all the way through `Shell::dispatch` only logs "command: <id>", which is a dead button: it
 //! must either be wired up or leave `soon::BUILT` so it shows a Soon badge.
 
+use super::outline::{Node, Ui};
 use super::{DocKind, Shell, dialog, soon};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,6 +28,25 @@ fn shell(kind: DocKind) -> Shell {
     let mut s = Shell::new(&egui::Context::default(), None);
     s.active = s.docs.iter().position(|d| d.kind == kind).expect("the new project has a sheet and a board");
     s
+}
+
+/// Every command in `nodes`.
+fn commands(nodes: &[Node]) -> Vec<&str> {
+    let mut out = vec![];
+    nodes.iter().for_each(|n| n.commands(&mut out));
+    out
+}
+
+/// The board's Active Bar once had ids of its own for tools the menus had under others, so a
+/// built tool showed as Soon there.
+#[test]
+fn an_active_bar_tool_is_built_or_has_the_id_of_its_menu_item() {
+    let ui = Ui::load();
+    for (bar, menus) in [(&ui.sch_bar, &ui.sch_menus), (&ui.pcb_bar, &ui.pcb_menus)] {
+        let menu = commands(menus);
+        let wrong: Vec<&str> = commands(bar).into_iter().filter(|t| !soon::is_built(t) && !menu.contains(t)).collect();
+        assert!(wrong.is_empty(), "no menu has these, and nothing handles them: {wrong:?}");
+    }
 }
 
 /// In a process of its own: it presses the snap, view and filter switches too, and those are shared
@@ -57,14 +77,17 @@ fn every_built_command_does_something() {
             }
         }
     });
+    let ui = Ui::load();
+    let shown = [(DocKind::Schematic, [&ui.sch_menus, &ui.sch_bar]), (DocKind::Pcb, [&ui.pcb_menus, &ui.pcb_bar])].map(|(kind, nodes)| (kind, nodes.map(|n| commands(n)).concat()));
     let mut dead = Vec::new();
     let mut silent = Vec::new();
     let mut panics = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         AT.store(i, Ordering::Relaxed);
-        // Dead only when it does nothing on a schematic and on a board.
+        // Dead when an editor that shows it does nothing with it, or neither editor does anything.
         let (mut live, mut traced) = (false, false);
-        for kind in [DocKind::Schematic, DocKind::Pcb] {
+        for (kind, menu) in &shown {
+            let kind = *kind;
             let mut s = shell(kind);
             let (before, docs) = (s.messages.len(), s.docs.len());
             dialog::take_log();
@@ -74,12 +97,15 @@ fn every_built_command_does_something() {
                     let new: Vec<&str> = s.messages.items.iter().skip(before).map(|m| m.text.as_str()).collect();
                     let fell = new.iter().any(|m| *m == format!("command: {id}"));
                     live |= !fell;
+                    if fell && menu.contains(id) {
+                        dead.push(format!("{id} ({})", if kind == DocKind::Pcb { "pcb" } else { "sch" }));
+                    }
                     traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.quitting() || s.asking().is_some() || s.docs.len() != docs);
                 }
             }
         }
         if !live {
-            dead.push(*id);
+            dead.push(id.to_string());
         } else if OUTWARD.contains(id) && !traced {
             silent.push(*id);
         }

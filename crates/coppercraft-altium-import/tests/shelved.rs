@@ -138,8 +138,47 @@ fn an_older_import_that_kept_a_shelved_polygon_on_the_board_leaves_it_shelved() 
 /// copper until the polygon is repoured there, whether or not it was repoured here.
 #[test]
 fn a_pour_whose_copper_changed_is_named_for_repouring() {
-    let (src, _) = synthetic("stale", "FALSE");
-    // A track of no net well above the polygon: 100 mil long at y = 2000 mil.
+    let src = beside_a_track("stale", false);
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    let (r, _, bytes) = write_back(&p, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(bytes == std::fs::read(&src).unwrap());
+
+    into_the_polygon(&mut p);
+    named(&p, &src);
+    coppercraft_pour::repour_all(&mut p.boards[0]).unwrap();
+    assert!(coppercraft_pour::stale(&p.boards[0]).is_empty());
+    named(&p, &src);
+}
+
+/// The same for a file that keeps the polygon's copper in ShapeBasedRegions6 alone.
+#[test]
+fn a_pour_with_only_shape_based_copper_is_named_for_repouring() {
+    let src = beside_a_track("shape", true);
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    into_the_polygon(&mut p);
+    named(&p, &src);
+}
+
+fn named(p: &Project, src: &PathBuf) {
+    let (r, ..) = write_back(p, src);
+    assert!(r.warnings.iter().any(|w| w.contains("Ground") && w.contains("Repour All")), "{:?}", r.warnings);
+}
+
+/// Move the track of [`beside_a_track`] into the polygon.
+fn into_the_polygon(p: &mut Project) {
+    for it in &mut p.boards[0].items {
+        if let Kind::Track { a, b, .. } = &mut it.kind {
+            (a.y, b.y) = (a.y - 38_100_000, b.y - 38_100_000);
+        }
+    }
+}
+
+/// The board of [`synthetic`] with a track of no net well above the polygon, whose copper is only
+/// in ShapeBasedRegions6 when `shape_based`.
+fn beside_a_track(name: &str, shape_based: bool) -> PathBuf {
+    let (src, _) = synthetic(name, "FALSE");
+    // 100 mil long at y = 2000 mil.
     let mut d = vec![1u8, 0x0C, 0x00, 0xFF, 0xFF];
     d.extend_from_slice(&[0xFF; 8]);
     for v in [1_000_000i32, 20_000_000, 2_000_000, 20_000_000, 100_000] {
@@ -151,26 +190,16 @@ fn a_pour_whose_copper_changed_is_named_for_repouring() {
     raw.extend(d);
     let mut doc = PcbDoc::read(&src).unwrap();
     doc.tracks_mut().push(coppercraft_altium::pcb::Track::from_raw(raw));
-    doc.to_compound().write(&src).unwrap();
-
-    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
-    let (r, _, bytes) = write_back(&p, &src);
-    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
-    assert!(bytes == std::fs::read(&src).unwrap());
-
-    for it in &mut p.boards[0].items {
-        if let Kind::Track { a, b, .. } = &mut it.kind {
-            (a.y, b.y) = (a.y - 38_100_000, b.y - 38_100_000);
-        }
+    if shape_based {
+        let r = doc.regions_mut().remove(0);
+        let outline: Vec<OutlineVertex> = r.outline(false).iter().map(|v| OutlineVertex { x: v.x as i32, y: v.y as i32, arc: None }).collect();
+        let mut raw = build::region(1, &r.props(), &outline, true).raw().to_vec();
+        raw[10..12].copy_from_slice(&0u16.to_le_bytes());
+        doc.shape_regions_mut().push(Region::from_raw(raw));
+        assert_eq!((doc.regions().len(), doc.shape_regions()[0].polygon()), (0, Some(0)));
     }
-    let named = |p: &Project| {
-        let (r, ..) = write_back(p, &src);
-        assert!(r.warnings.iter().any(|w| w.contains("Ground") && w.contains("Repour All")), "{:?}", r.warnings);
-    };
-    named(&p);
-    coppercraft_pour::repour_all(&mut p.boards[0]).unwrap();
-    assert!(coppercraft_pour::stale(&p.boards[0]).is_empty());
-    named(&p);
+    doc.to_compound().write(&src).unwrap();
+    src
 }
 
 /// Altium stores a polygon's name as character codes.

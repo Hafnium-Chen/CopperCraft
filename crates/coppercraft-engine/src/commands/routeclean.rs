@@ -228,7 +228,74 @@ fn part_way(b: &pcb::Board, world: &World, net: pcb::NetId, g: &mut Graph) -> Ve
             }
         }
     }
+    g.runs = runs;
     mids
+}
+
+/// The net's copper that touches without a track end meeting it, which the graph does not join: the
+/// pieces of its pours, fills and regions, and tracks that overlap another. Taking a track out must
+/// not cut such copper off, but copper that joins two tracks does not make them a loop.
+/// Things are numbered nodes first, then edges, then areas.
+struct Touching {
+    /// Per edge, the edges and areas it touches.
+    of: Vec<Vec<usize>>,
+    /// Each area with the pads and vias it touches.
+    ends: Vec<(usize, usize)>,
+    /// How many nodes there are, and how many things in all.
+    nodes: usize,
+    count: usize,
+}
+
+impl Touching {
+    fn new(b: &pcb::Board, world: &World, net: pcb::NetId, g: &Graph) -> Touching {
+        let routing: BTreeSet<_> = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_) | pcb::Kind::Pad(_))).map(|i| i.id).collect();
+        let copper: Vec<_> = world.objs.iter().filter(|o| o.net == Some(net)).collect();
+        let areas: Vec<_> = copper.iter().filter(|o| !o.is_pad && !matches!(&o.key, ItemRef::Item(id) if routing.contains(id))).collect();
+        let touch = |a: &Shape, b: &Shape| a.bbox.intersects(&b.bbox) && coppercraft_drc::world::distance(a, b).0 < 0.5;
+        let (edges, first) = (g.nodes.len(), g.nodes.len() + g.edges.len());
+        let shapes: Vec<(Option<usize>, Vec<Shape>)> = g.runs.iter().map(|r| (world.layer_pos(r.layer), r.line.windows(2).map(|w| Shape::capsule(w[0], w[1], r.width)).collect())).collect();
+        let mut of = vec![vec![]; g.runs.len()];
+        for (e, (layer, shape)) in shapes.iter().enumerate() {
+            for (o, (other, r)) in shapes.iter().zip(&g.runs).enumerate().skip(e + 1) {
+                if other.0 == *layer && r.bbox.intersects(&g.runs[e].bbox) && shape.iter().any(|a| other.1.iter().any(|z| touch(a, z))) {
+                    of[e].push(edges + o);
+                    of[o].push(edges + e);
+                }
+            }
+            of[e].extend(areas.iter().enumerate().filter(|(_, a)| Some(a.layer) == *layer && shape.iter().any(|s| touch(s, &a.shape))).map(|(k, _)| first + k));
+        }
+        let mut ends = vec![];
+        for (n, node) in g.nodes.iter().enumerate() {
+            let on_node = |o: &coppercraft_drc::world::Copper| {
+                let at = o.shape.bbox.centre();
+                match node {
+                    Node::Pad(k) => o.is_pad && on(g.pads[*k].0, world.layers[o.layer]) && g.pads[*k].1.contains(at),
+                    Node::Via(v) => !o.is_pad && matches!(&o.key, ItemRef::Item(id) if routing.contains(id)) && g.vias.iter().any(|h| h.node == *v && h.at == at),
+                    Node::Free(..) => false,
+                }
+            };
+            for o in copper.iter().filter(|o| on_node(o)) {
+                ends.extend(areas.iter().enumerate().filter(|(_, a)| a.layer == o.layer && touch(&o.shape, &a.shape)).map(|(k, _)| (first + k, n)));
+            }
+        }
+        Touching { of, ends, nodes: edges, count: first + areas.len() }
+    }
+
+    /// Whether all that track `e` touches still reaches `to`, a node it leads to, without it.
+    fn holds(&self, joins: &[Vec<usize>], gone: &[bool], e: usize, to: Option<usize>) -> bool {
+        let edges = self.nodes;
+        let left = |x: usize| x < edges || x >= edges + joins.len() || x - edges != e && !gone[x - edges];
+        let mut parent: Vec<usize> = (0..self.count).collect();
+        let mut join = |a: usize, b: usize| {
+            let (a, b) = (find(&mut parent, a), find(&mut parent, b));
+            parent[a] = b;
+        };
+        self.ends.iter().for_each(|&(area, n)| join(area, n));
+        for (k, j) in joins.iter().enumerate().filter(|(k, _)| left(edges + k)) {
+            j.iter().chain(self.of[k].iter().filter(|&&x| left(x))).for_each(|&x| join(edges + k, x));
+        }
+        self.of[e].iter().filter(|&&x| left(x)).all(|&x| to.is_some_and(|to| find(&mut parent, x) == find(&mut parent, to)))
+    }
 }
 
 fn nets_of(b: &pcb::Board, net: &Option<String>) -> Result<Vec<pcb::NetId>> {
@@ -264,6 +331,8 @@ fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> {
     let mut order: Vec<usize> = (0..g.edges.len()).collect();
     order.sort_by_key(|&e| g.edges[e].0);
     let mut gone = vec![false; g.edges.len()];
+    // Worked out for the first track that could go: most nets have no loop.
+    let touching = std::cell::LazyCell::new(|| Touching::new(b, world, net, &g));
     // Oldest first: a track goes when everything it leads to stays joined without it.
     for e in order {
         let need = leads(&gone, e);
@@ -277,7 +346,7 @@ fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> {
                 parent[ru] = rv;
             }
         }
-        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) {
+        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) && touching.holds(&joins, &gone, e, need.first().copied()) {
             gone[e] = true;
         }
     }
@@ -296,7 +365,9 @@ fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> {
                 continue;
             }
             if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && joins[e].contains(&n))
-                && leads(&gone, e).len() < 2
+                && let need = leads(&gone, e)
+                && need.len() < 2
+                && touching.holds(&joins, &gone, e, need.first().copied())
             {
                 gone[e] = true;
                 changed = true;
@@ -421,7 +492,7 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
         Ok(json!({"changed": new.len(), "tracks": seen}))
     });
 
-cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with any stubs they leave hanging (vias stay). A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs. Every net, or only `net`. Returns the `removed` ids.", edits: true,
+cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with any stubs they leave hanging (vias stay). A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: A = params("pcb.route.remove_loops", v)?;
@@ -556,6 +627,52 @@ mod tests {
             assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == old[1]), "{r}");
             assert_eq!(r["removed"].as_array().unwrap().len(), 1, "via {via}: {r}");
         }
+    }
+
+    /// An old track through TP1 and TP2 that is also all that reaches TP3, by copper that no track
+    /// end meets: a filled area at the track's far end or under its middle, or another track whose
+    /// end overlaps the far end. The newer route between TP1 and TP2 must not cost TP3 its connection.
+    #[test]
+    fn remove_loops_keeps_a_track_that_only_touches_an_area_or_another_track() {
+        for how in ["pour at the end", "fill under the middle", "track over the end"] {
+            let mut s = board();
+            pad(&mut s, "TP1", "5mm", "5mm");
+            pad(&mut s, "TP2", "25mm", "5mm");
+            let old = line(&mut s, json!([["5mm", "5mm"], ["35mm", "5mm"]]), "N");
+            match how {
+                "pour at the end" => {
+                    pad(&mut s, "TP3", "42mm", "5mm");
+                    s.run("pcb.pour.add", json!({"net": "N", "layer": "top", "points": [["32mm", "1mm"], ["46mm", "1mm"], ["46mm", "9mm"], ["32mm", "9mm"]], "settings": {"connect": "direct"}})).unwrap();
+                }
+                "fill under the middle" => {
+                    pad(&mut s, "TP3", "15mm", "1.5mm");
+                    s.run("pcb.place.fill", json!({"net": "N", "layer": "top", "a": ["14mm", "1mm"], "b": ["16mm", "5mm"]})).unwrap();
+                }
+                _ => {
+                    pad(&mut s, "TP3", "42mm", "5mm");
+                    line(&mut s, json!([["35.1mm", "5mm"], ["42mm", "5mm"]]), "N");
+                }
+            }
+            line(&mut s, json!([["5mm", "5mm"], ["5mm", "15mm"], ["25mm", "15mm"], ["25mm", "5mm"]]), "N");
+            assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new(), "{how}");
+            let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+            assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new(), "{how}: {r}");
+            assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == old[0]), "{how}: {r}");
+        }
+    }
+
+    /// Copper under a loop does not keep the old route when the new one reaches that copper too.
+    #[test]
+    fn remove_loops_still_opens_a_loop_over_an_area() {
+        let mut s = board();
+        pad(&mut s, "TP1", "5mm", "5mm");
+        pad(&mut s, "TP2", "25mm", "5mm");
+        s.run("pcb.place.fill", json!({"net": "N", "layer": "top", "a": ["4mm", "4mm"], "b": ["6mm", "16mm"]})).unwrap();
+        let old = line(&mut s, json!([["5mm", "5mm"], ["5mm", "15mm"], ["25mm", "15mm"], ["25mm", "5mm"]]), "N");
+        line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"]]), "N");
+        let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+        assert_eq!(r["removed"], json!(old), "{r}");
+        assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
     }
 
     #[test]

@@ -153,9 +153,13 @@ impl<'a> Rules<'a> {
 pub(crate) fn fill(clear: &Gaps, cu: &[&Cu], on: &On, s: &Settings, o: &PourSettings, allowed: &Shapes, tol: f64) -> Shapes {
     let net = on.net;
     let rules = Rules::of(clear.book);
+    // Nothing out of this box can shape the fill, and a small area must not pay for the whole layer.
+    let near = geo::bounds(allowed.iter().flatten().flatten());
     let mut obstacles: Vec<Contour> = vec![];
+    let mut cut = BTreeSet::new();
     for split in taken(on.splits, on.idx, net) {
-        Geo::Poly(vec![split.1.outline.clone()]).grown(clear.to_pour(split.3) as f64, tol, &mut obstacles);
+        Geo::Poly(vec![split.1.outline.clone()]).grown_near(clear.to_pour(split.3) as f64, tol, &near, &mut obstacles);
+        cut.insert(split.3);
     }
     // Each relief's air gap less its own spokes; Altium clears them all, so one relief's gap cuts
     // through a neighbour's spokes and copper.
@@ -164,14 +168,16 @@ pub(crate) fn fill(clear: &Gaps, cu: &[&Cu], on: &On, s: &Settings, o: &PourSett
         match c.role {
             Role::Hole(_) => {}
             Role::Cutout => {
-                c.geo.grown(0.0, tol, &mut obstacles);
+                c.geo.grown_near(0.0, tol, &near, &mut obstacles);
                 continue;
             }
             // Altium's planes ignore keep-outs: only the pullback keeps them off the board edge.
             Role::KeepOut => continue,
+            // The fill of a split lies in its outline, which is cut out already.
+            Role::Copper if c.item.is_some_and(|i| cut.contains(&i)) => continue,
             // Other copper on the plane layer (another pour, a region) keeps clear if it is not ours.
             Role::Copper if net.is_none() || c.net != net => {
-                c.geo.grown(clear.to(c) as f64, tol, &mut obstacles);
+                c.geo.grown_near(clear.to(c) as f64, tol, &near, &mut obstacles);
                 continue;
             }
             // A plane has no pads: the hole stands for each pad and via.
@@ -179,10 +185,13 @@ pub(crate) fn fill(clear: &Gaps, cu: &[&Cu], on: &On, s: &Settings, o: &PourSett
         }
         match rules.hole(c, on, s, o).0 {
             Join::Direct => {}
-            Join::Clear(clearance) => c.geo.grown(clearance, tol, &mut obstacles),
+            Join::Clear(clearance) => c.geo.grown_near(clearance, tol, &near, &mut obstacles),
             Join::Relief { expansion, gap, width, spokes } => {
                 let (mut outer, mut inner) = (vec![], vec![]);
-                c.geo.grown(expansion + gap, tol, &mut outer);
+                c.geo.grown_near(expansion + gap, tol, &near, &mut outer);
+                if outer.is_empty() {
+                    continue;
+                }
                 c.geo.grown(expansion, tol, &mut inner);
                 // A slot's spokes leave from the centre of its nearer round end, as Altium's do.
                 let bars = crate::spoke_bars(c, SPOKES_AT, spokes, expansion + gap, width, |d| match c.geo {
