@@ -17,7 +17,12 @@ use std::path::Path;
 
 /// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
 pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
-    let (files, report) = render_new(project)?;
+    export_new_with(project, &[], dir)
+}
+
+/// [`export_new`] with the library's `parts`, for the symbols of the alternates that variants fit.
+pub fn export_new_with(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path) -> Result<Report, Error> {
+    let (files, report) = render_new_with(project, parts)?;
     // Written from scratch, a file holds only what CopperCraft models: never over an existing one.
     if let Some(to) = files.iter().map(|(rel, _)| dir.join(rel)).find(|to| to.symlink_metadata().is_ok()) {
         return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() });
@@ -52,6 +57,11 @@ fn written_as(renamed: &BTreeMap<String, String>, file: &str) -> String {
 
 /// [`export_new`] in memory: each file's name and bytes.
 pub fn render_new(project: &Project) -> Result<Rendered, Error> {
+    render_new_with(project, &[])
+}
+
+/// [`render_new`] with the library's `parts`.
+pub fn render_new_with(project: &Project, parts: &[coppercraft_parts::Part]) -> Result<Rendered, Error> {
     let mut report = Report::default();
     let mut files = vec![];
     let mut taken = BTreeSet::new();
@@ -87,7 +97,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         let variants = crate::variants::build(project, &project.variants, path);
         let (with, left) = crate::variants::patch(text.as_bytes(), &[], &variants);
         text = String::from_utf8_lossy(&with).trim_start_matches('\u{feff}').to_string();
-        report.warnings.extend(crate::variants::warnings(&prj, &[], &variants, &left));
+        report.warnings.extend(crate::variants::warning(&prj, &left));
     }
     // The net options have their own lines above and the check levels sections of their own; only what those
     // cannot hold is a parameter. Altium has the parameters first.
@@ -105,7 +115,9 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     }
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
-    Ok((files, report))
+    let mut out = (files, report);
+    alternates::finish(project, None, parts, &mut out)?;
+    Ok(out)
 }
 
 /// `sheet` as it comes back from a new Altium file: with the fonts and colours Altium spells out,
@@ -1073,6 +1085,7 @@ pub(super) fn mask_record(a: Point, b: Point) -> Record {
 }
 
 pub(super) mod added;
+pub(super) mod alternates;
 mod compile;
 mod harness;
 mod libs;

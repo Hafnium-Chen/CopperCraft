@@ -90,7 +90,7 @@ pub fn render_library(parts: &[Part], models: &Models, name: &str) -> Result<sup
 
 /// Storage names as Altium makes them: at most 31 characters, `/ \ : !` as `_`, a counter on
 /// the end when two collide (or one is a reserved name).
-fn storage_name(name: &str, taken: &mut BTreeSet<String>) -> String {
+pub(super) fn storage_name(name: &str, taken: &mut BTreeSet<String>) -> String {
     let cut = |s: &str, n: usize| s.chars().take(n).map(|c| if "/\\:!".contains(c) { '_' } else { c }).collect::<String>();
     let mut s = if name.is_empty() { "_".to_string() } else { cut(name, 31) };
     let mut k = 1;
@@ -103,7 +103,7 @@ fn storage_name(name: &str, taken: &mut BTreeSet<String>) -> String {
     s
 }
 
-fn stream(path: String, data: Vec<u8>) -> Stream {
+pub(super) fn stream(path: String, data: Vec<u8>) -> Stream {
     Stream { path, data }
 }
 
@@ -155,7 +155,7 @@ fn binary_pin(r: &Record) -> Option<Record> {
     Some(Record::from_payload(FLAG_BINARY, d))
 }
 
-fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
+pub(super) fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
     let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: Default::default(), pictures: vec![], named: BTreeMap::new() };
     let room = LabelRoom::new(&Default::default());
     let mut c = Compound::default();

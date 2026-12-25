@@ -3,7 +3,7 @@
 //! their folder.
 
 use coppercraft_altium_import::import;
-use coppercraft_altium_import::writeback::{render, render_new};
+use coppercraft_altium_import::writeback::{render, render_new, render_new_with, render_with};
 use coppercraft_connect::variants::view;
 use coppercraft_model::sch::{Component, Item, Kind, Sheet};
 use coppercraft_model::{Id, Param, PartRef, Project, StoredVariant, Variant};
@@ -192,6 +192,107 @@ fn corpus_variants_take_an_edit() {
         }
         let count = |b: &[u8]| String::from_utf8_lossy(b).lines().count();
         println!("{n} variants and a new one, {} lines before and {} after", count(&bytes), count(&std::fs::read(&to).unwrap()));
+        _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The symbols a .PrjPcbVariants holds, by library name: where each is from, and its binary pins.
+fn symbols(bytes: &[u8]) -> std::collections::BTreeMap<String, (String, usize)> {
+    use coppercraft_altium::{ole::Compound, sch::RecordStream};
+    let c = Compound::from_bytes(bytes).unwrap();
+    let head = RecordStream::decode(c.stream("/FileHeader").unwrap()).records.remove(0);
+    let keys = c.stream("/SectionKeys").map(|b| RecordStream::decode(b).records.remove(0));
+    let listed = (0..head.get_i64("COMPCOUNT").unwrap()).map(|k| {
+        let name = head.get_str(&format!("LIBREF{k}")).unwrap();
+        let key = keys.as_ref().and_then(|r| (0..r.get_i64("KEYCOUNT").unwrap()).find(|k| r.get_str(&format!("LIBREF{k}")).as_ref() == Some(&name)).and_then(|k| r.get_str(&format!("SECTIONKEY{k}"))));
+        let r = RecordStream::decode(c.stream(&format!("/{}/Data", key.as_ref().unwrap_or(&name))).unwrap()).records;
+        assert_eq!(r[0].get_str("LIBREFERENCE").as_ref(), Some(&name));
+        (name, (r[0].get_str("SOURCELIBRARYNAME").unwrap_or_default(), r.iter().filter(|r| r.binary_record_id() == Some(2)).count()))
+    });
+    let out: std::collections::BTreeMap<_, _> = listed.collect();
+    assert_eq!(out.len(), c.streams.iter().filter(|s| s.path.ends_with("/Data")).count(), "a symbol that is not listed");
+    out
+}
+
+fn part_of_the_library(id: &str) -> coppercraft_parts::Part {
+    coppercraft_parts::starter().iter().find(|p| p.id == id).unwrap().clone()
+}
+
+/// Altium shows an alternate only when the line names its library and its symbol is beside the
+/// project (#1065).
+#[test]
+fn an_alternate_has_its_library_and_its_symbol() {
+    let parts = [part_of_the_library("RES-0603"), part_of_the_library("CAP-0603")];
+    let mut p = design();
+    p.variants[0].overrides.iter_mut().find(|(_, q)| q.name == "LibReference").unwrap().1.value = "RES-0603".into();
+    let (files, report) = render_new_with(&p, &parts).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(report.files.contains(&"P.PrjPcbVariants".to_string()), "{:?}", report.files);
+    assert_eq!(symbols(&files.last().unwrap().1), [("RES-0603".to_string(), ("P.SchLib".to_string(), 2))].into());
+    let src = save(files, &folder("alternate"));
+    let line = |prj: &Path, d: &str| lines(prj).into_iter().find(|l| l.contains(&format!("Designator={d}|"))).unwrap();
+    let r3 = line(&src, "R3");
+    for f in ["|Kind=2|AlternatePart=RES-0603|", "|AltLibLink_DesignItemID=RES-0603|", "|AltLibLink_SourceLibraryName=P.SchLib|", "|AltLibLink_IsSameFootprint=False"] {
+        assert!(r3.contains(f), "{r3}");
+    }
+
+    // Untouched, all stays, with the symbols among the files that Altium's are known by.
+    let mut p = import(&src).unwrap().project;
+    assert!(p.altium.as_ref().unwrap().files.contains_key("P.PrjPcbVariants"));
+    let (same, report) = render_with(&p, &parts, &src).unwrap();
+    assert!(report.warnings.is_empty() && report.changed.is_empty(), "{:?}", report.warnings);
+    assert!(same.iter().all(|(f, bytes)| std::fs::read(src.with_file_name(f)).unwrap() == *bytes) && same.len() == 3);
+
+    // R4 gets another alternate: its symbol comes to the one there, and R3's line stays.
+    // Read back, the part comes before its parameters.
+    let at = p.variants[0].overrides.iter().position(|(_, q)| q.value == "1k").unwrap();
+    p.variants[0].overrides.insert(at, set("R4", "LibReference", "CAP-0603"));
+    coppercraft_connect::variants::load(&mut p);
+    let to = save(render_with(&p, &parts, &src).unwrap().0, &folder("alternate-2"));
+    assert_eq!(line(&to, "R3"), r3);
+    assert!(line(&to, "R4").contains("|AltLibLink_DesignItemID=CAP-0603|"));
+    assert_eq!(symbols(&std::fs::read(to.with_extension("PrjPcbVariants")).unwrap()).keys().collect::<Vec<_>>(), ["CAP-0603", "RES-0603"]);
+    assert_eq!(seen(&import(&to).unwrap().project), seen(&p));
+
+    // R3 takes R4's: no field of the library link is there twice.
+    let mut q = import(&src).unwrap().project;
+    q.variants[0].overrides.iter_mut().find(|(_, q)| q.name == "LibReference").unwrap().1.value = "CAP-0603".into();
+    let to = save(render_with(&q, &parts, &src).unwrap().0, &folder("alternate-3"));
+    let r3 = line(&to, "R3");
+    assert!(r3.matches("AltLibLink_DesignItemID=").count() == 1 && r3.contains("ItemID=CAP-0603|"), "{r3}");
+    // Fitted again, nothing is left of it.
+    q.variants[0].overrides.retain(|(_, q)| q.name != "LibReference");
+    let to = save(render_with(&q, &parts, &src).unwrap().0, &folder("alternate-4"));
+    assert!(!std::fs::read_to_string(&to).unwrap().contains("AltLibLink_"));
+}
+
+/// Public projects: an alternate in a new variant adds its line, its parameters and its symbol, and
+/// every sheet, board and symbol that was there stays as it was. Only counts are printed.
+#[test]
+fn corpus_alternates_are_added() {
+    let parts = [part_of_the_library("RES-0603")];
+    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+        let mut p = import(&prj).unwrap().project;
+        let Some(d) = p.sch_components().map(|(_, c)| c.designator.clone()).find(|d| d.starts_with('R')) else { continue };
+        let was = render_with(&p, &parts, &prj).unwrap().0;
+        p.variants.push(StoredVariant { name: "One more".into(), overrides: vec![set(&d, "LibReference", "RES-0603"), set(&d, "Value", "22k")], ..Default::default() });
+        coppercraft_connect::variants::load(&mut p);
+        let (now, report) = render_with(&p, &parts, &prj).unwrap();
+        assert!(!report.warnings.iter().any(|w| w.contains("by its name only")), "{:?}", report.warnings.len());
+        let of = |files: &[(String, Vec<u8>)], ext: &str| files.iter().find(|f| f.0.ends_with(ext)).map(|f| f.1.clone());
+        let docs = |files: &[(String, Vec<u8>)]| files.iter().filter(|f| f.0.to_lowercase().ends_with("doc")).cloned().collect::<Vec<_>>();
+        assert!(docs(&was) == docs(&now), "a document changed");
+        let there = std::fs::read(prj.with_extension("PrjPcbVariants")).map_or(0, |b| {
+            let (a, b) = (symbols(&b), symbols(&of(&now, ".PrjPcbVariants").unwrap()));
+            assert!(a.iter().all(|(k, v)| b.get(k) == Some(v)) && b.len() == a.len() + 1);
+            a.len()
+        });
+        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).lines().map(str::to_string).collect::<Vec<_>>();
+        let (a, b) = (text(of(&was, "PrjPcb").unwrap()), text(of(&now, "PrjPcb").unwrap()));
+        assert!(a.iter().all(|l| b.contains(l)), "a line went");
+        let dir = folder("corpus-alternate");
+        assert!(seen(&import(&save(now, &dir)).unwrap().project) == seen(&p), "the variants read back differ");
+        println!("{} lines more, {there} symbols before", b.len() - a.len());
         _ = std::fs::remove_dir_all(&dir);
     }
 }

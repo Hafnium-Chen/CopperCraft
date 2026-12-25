@@ -214,12 +214,15 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
     let mut out = Imported { project: Project::new(&stem), ..Imported::default() };
     let mut unique_ids = std::collections::BTreeMap::new();
+    // The file with the symbols of the alternate parts goes with the project file.
+    let mut symbols = None;
     let docs: Vec<PathBuf> = match ext(path).as_str() {
         "prjpcb" => {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
             let prj = prj::Prj::parse(&String::from_utf8_lossy(&text));
             prj.apply(&mut out.project);
             unique_ids = prj.unique_ids();
+            symbols = writeback::alternates_beside(path, &text);
             out.warnings.extend(prj.scope_warning(&out.project));
             out.warnings.extend(prj.alternate_warning(&out.project));
             let dir = path.parent().unwrap_or(Path::new("."));
@@ -240,7 +243,9 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         "schdoc" | "pcbdoc" => vec![path.to_path_buf()],
         _ => return Err(Error::NotAltium(file_name(path))),
     };
-    out.project.altium = Some(coppercraft_model::AltiumLink::now(path, &docs));
+    let mut linked = docs.clone();
+    linked.extend(symbols);
+    out.project.altium = Some(coppercraft_model::AltiumLink::now(path, &linked));
     // COPPERCRAFT_TIMING: how long reading and mapping each kind of document took, in total.
     let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
     let mut spent = [std::time::Duration::ZERO; 4];
