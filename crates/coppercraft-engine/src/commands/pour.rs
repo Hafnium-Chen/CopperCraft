@@ -129,8 +129,14 @@ pub(super) fn area_mm2(p: &pcb::Pour) -> f64 {
 /// What to say of each of the pours `ids`. Which pours are blocked is a check of the whole board,
 /// made once for all of them, and only if one of them asks.
 fn summaries(b: &pcb::Board, ids: &[Id]) -> Vec<Value> {
-    let blocked = Blocked::new(Box::new(|| coppercraft_pour::blocked(b)));
+    let blocked = Blocked::new(Box::new(|| find_blocked(b)));
     ids.iter().map(|id| summary(b, *id, &blocked)).collect()
+}
+
+fn find_blocked(b: &pcb::Board) -> Vec<coppercraft_pour::Blocked> {
+    #[cfg(test)]
+    tests::SEARCHES.with(|n| n.set(n.get() + 1));
+    coppercraft_pour::blocked(b)
 }
 
 /// [`coppercraft_pour::blocked`], worked out when it is first needed.
@@ -381,6 +387,26 @@ mod tests {
     use coppercraft_model::{Id, pcb};
     use crate::Session;
     use serde_json::json;
+
+    thread_local! {
+        /// How often a report on this thread looked for blocked pours.
+        pub(super) static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The search covers the whole board: made again for each pour, AFC v3 never finished (#1080).
+    #[test]
+    fn a_repour_looks_for_blocked_pours_once() {
+        let mut s = led();
+        for x in [500, 520, 540] {
+            let at = |dx: u32, y: u32| json!([format!("{}mm", x + dx), format!("{y}mm")]);
+            s.run("pcb.pour.add", json!({"layer": "top", "points": [at(0, 500), at(10, 500), at(10, 510), at(0, 510)]})).unwrap();
+        }
+        SEARCHES.set(0);
+        let r = s.run("pcb.pour.repour", json!({})).unwrap();
+        let asked = r["pours"].as_array().unwrap().iter().filter(|p| p["warning"].is_string()).count();
+        assert!(asked >= 3, "each empty pour asks why: {r}");
+        assert_eq!(SEARCHES.get(), 1);
+    }
 
     fn led() -> Session {
         let mut s = crate::session();
