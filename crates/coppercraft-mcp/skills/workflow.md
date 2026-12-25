@@ -670,7 +670,7 @@ A project imported by an older version keeps the pin's own name: import it again
     `details` what it was and is now);
     `vcs.log`, `vcs.tag {"name": "sent-to-fab"}` and `vcs.discard` (back to the last revision) do the rest.
     `vcs.open {"rev": "HEAD~1"}` opens an old revision as a new, unsaved project and leaves the files alone.
-    Branches merge object by object: `coppercraft-cli merge-driver` is registered for .ccprj/.ccsch/.ccpcb, so
+    Branches merge object by object: `coppercraft-cli merge-driver` is registered for .ccprj/.ccsch/.ccpcb/.cceco, so
     edits to different objects merge cleanly and only the same object changed twice conflicts.
     Nets are matched by name, and sheets, boards, parts and copper added on both sides are all kept (one side's
     get new ids). Two different sheets added under one file name conflict: rename one file (`git mv`) and its path in

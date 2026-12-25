@@ -410,6 +410,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     // What the import knows nothing of is not a difference.
     for p in [&mut base, &mut theirs] {
         (p.libraries, p.logo, p.templates, p.stamp) = (ours.libraries.clone(), ours.logo.clone(), ours.templates.clone(), ours.stamp.clone());
+        p.change_orders = ours.change_orders.clone();
     }
     let quiet = altium_twins::quiet(&base, &ours);
     Ok(Sides { base, ours, theirs, quiet, asks })
