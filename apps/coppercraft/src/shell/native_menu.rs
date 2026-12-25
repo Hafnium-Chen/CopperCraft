@@ -42,8 +42,8 @@ pub(super) fn close_swallowed() -> bool {
 /// Keys the system or a focused text field needs for itself.
 const RESERVED: &[&str] = &["C", "X", "V", "A", "Z", "Y", "Q", "H", "M", ","];
 
-fn built(command: &str) -> bool {
-    soon::is_built(command) || command.starts_with("view.panel.") || super::file_menu::is_recent_entry(command)
+fn built(command: &str, ctx: Context) -> bool {
+    soon::is_built_in(command, ctx) || command.starts_with("view.panel.") || super::file_menu::is_recent_entry(command)
 }
 
 /// The key equivalent for a command's one-stroke shortcut, such as "Cmd+Shift+S" or "F5".
@@ -91,7 +91,7 @@ fn item(node: &Node, path: &str, keys: &Keys, ctx: Context, used: &mut Vec<Strin
         return m;
     }
     let Some(c) = node.command.as_deref() else { return Item::heading(label) };
-    let ok = built(c);
+    let ok = built(c, ctx);
     let mut it = Item::action(c, &if ok { label.to_string() } else { format!("{label} (Soon)") }, "").on(ok);
     if let Some(a) = accelerator(keys, c, ctx, used).filter(|_| ok) {
         it.shortcut = a;
@@ -380,9 +380,9 @@ mod tests {
             assert_eq!(got.len(), want.len());
             for ((id, label, enabled), (cmd, text)) in got.iter().zip(&want) {
                 assert_eq!(id, cmd);
-                assert_eq!(*enabled, built(cmd), "{cmd}");
+                assert_eq!(*enabled, built(cmd, ctx), "{cmd}");
                 assert!(label.starts_with(text.as_str()), "{label} vs {text}");
-                assert_eq!(label.contains(" (Soon)"), !built(cmd), "{label}");
+                assert_eq!(label.contains(" (Soon)"), !built(cmd, ctx), "{label}");
             }
             assert_eq!(d["app"][0]["shortcut"], "Cmd+,");
             assert_eq!(d["quit"]["id"], "app.exit");

@@ -3,26 +3,27 @@
 
 use super::dialog::{Part, Popup, Size, button, field};
 use super::{Shell, outline, soon};
+use coppercraft_keymap::Context;
 use eframe::egui;
 
 /// One menu item: its path, command, keys and what it does.
-struct Topic {
+pub(super) struct Topic {
     path: String,
-    command: String,
+    pub(super) command: String,
     keys: String,
     what: String,
 }
 
 /// The working items under `nodes`, in menu order.
-fn topics(nodes: &[outline::Node], path: &str, out: &mut Vec<(String, String)>) {
+fn topics(nodes: &[outline::Node], context: Context, path: &str, out: &mut Vec<(String, String)>) {
     for n in nodes {
         let label = n.label.trim_end_matches("...");
         let at = if path.is_empty() { label.to_string() } else { format!("{path} > {label}") };
         match &n.command {
-            Some(c) if soon::is_built(c) => out.push((at.clone(), c.clone())),
+            Some(c) if soon::is_built_in(c, context) => out.push((at.clone(), c.clone())),
             _ => {}
         }
-        topics(&n.children, &at, out);
+        topics(&n.children, context, &at, out);
     }
 }
 
@@ -32,10 +33,10 @@ fn first_sentence(help: &str) -> &str {
 }
 
 impl Shell {
-    fn help_topics(&self, find: &str) -> Vec<Topic> {
+    pub(super) fn help_topics(&self, find: &str) -> Vec<Topic> {
         let set = self.menu_set();
         let mut items = vec![];
-        topics(self.menus_of(set), "", &mut items);
+        topics(self.menus_of(set), set.context(), "", &mut items);
         let words: Vec<String> = find.to_lowercase().split_whitespace().map(str::to_string).collect();
         items.into_iter().map(|(path, command)| {
             let what = self.session.command(&command).map_or("", |c| first_sentence(c.help)).to_string();
