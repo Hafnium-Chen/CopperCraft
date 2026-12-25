@@ -44,7 +44,7 @@ CopperCraft still has them as copper: import it again.
 It also names parts with a special Altium type (such as No BOM), which come in as Standard: set each one with `sch.set_property` (`type`).
 Vias and pads keep the sides Altium leaves bare of solder mask, and go back the same. A solder mask rule with Tented on covers the vias that follow it; pads, and vias with a mask setting of their own, keep theirs, and the import says so. A via made here is covered (tented) on both sides.
 Regions and fills that Altium leaves bare of mask, or puts paste on, come in with an area on the solder mask or paste layer beside them. It is an object of its own:
-move or delete it with the copper. Deleting it covers the copper in Altium too; a change to its shape is not written back.
+moving, turning, mirroring or copying the copper takes it along (edit.move, pcb.drag, edit.rotate, edit.mirror, edit.copy, edit.duplicate), but edit.delete and edit.align do not, so list both there. Deleting it covers the copper in Altium too; a change to its shape is not written back.
 Where the solder mask or paste rule is switched off in Altium, each pad keeps the expansion Altium last worked out as its own, and `warnings` says so.
 Polygon pours keep Altium's stored fill, and their neck width as the pour's `min_width`. A hatched polygon, or one that does not pour over
 its own net, is named in `warnings`: its copper is right as imported, but `pcb.pour.repour` fills it solid and joins its net. Internal planes have none, so they are filled from the plane rules, keeping
@@ -500,6 +500,8 @@ A project imported by an older version keeps the pin's own name: import it again
     `export.gerbers`, `export.ipc2581`, `export.kicad` and an output job's Gerber or IPC-2581 outputs are refused, writing nothing, while a
     polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
     `pcb.pour.repour {"board": 0}` (Tools > Polygon Pours > Repour All) fixes it.
+    The fab exports and output jobs warn, in `warnings`, of text and footprint objects drawn on an internal plane from Altium: they are
+    copper in these files, while Altium cuts them out of the plane. They also say how many nets are still open, and name a few.
     Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium),
     so they line up with Altium's own Gerbers; `{"absolute": true}` (or `absolute` in an outjob) writes them from absolute zero.
     A part's X/Y in a pick and place file is the middle of its pad centres (Altium's Center-X/Y), not the footprint's origin; a part with no pads gets its origin.

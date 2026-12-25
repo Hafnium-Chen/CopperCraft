@@ -23,6 +23,16 @@ pub fn ratsnest_in_drag(board: &Board, before: &Board) -> Vec<Rat> {
     lines(board, Some(before))
 }
 
+/// What to tell the user before `board` goes to a fab with connections still to route: how many
+/// nets are open, and a few of them.
+pub fn open_nets(board: &Board) -> Option<String> {
+    let mut nets: Vec<NetId> = ratsnest(board).into_iter().map(|r| r.net).collect();
+    nets.dedup();
+    let named: Vec<&str> = nets.iter().take(5).map(|n| board.net_name(*n).unwrap_or("?")).collect();
+    let more = if nets.len() > 5 { format!(" and {} more", nets.len() - 5) } else { String::new() };
+    (!nets.is_empty()).then(|| format!("{} net(s) are not fully connected: {}{more}. A board made from these files has those connections open: route them (pcb.drc lists each place), then make the files again", nets.len(), named.join(", ")))
+}
+
 /// The piece of a pour each moved object will join: pairs of objects.
 fn refilled(cx: &Ctx, before: &Board) -> Vec<(usize, usize)> {
     let board = cx.board;

@@ -10,6 +10,7 @@ coppercraft-geom = { path = "../coppercraft-geom" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-pour = { path = "../coppercraft-pour" }
+coppercraft-drc = { path = "../coppercraft-drc" }
 coppercraft-connect = { path = "../coppercraft-connect" }
 coppercraft-render = { path = "../coppercraft-render" }
 i_overlay = "9.3"

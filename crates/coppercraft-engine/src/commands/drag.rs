@@ -291,7 +291,7 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
     run: |s, v| {
         let a: DragArgs = params("pcb.drag", v)?;
         let d = pt(a.dx.0, a.dy.0);
-        let items = targets(s, a.t)?;
+        let items = super::bare::with_openings(s, targets(s, a.t)?);
         let boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| if let Sel::Board { board, .. } = i { Some(*board) } else { None }).collect();
         let before: Vec<_> = if a.mode == Some(coppercraft_route::Mode::Shove) { boards.iter().map(|&b| (b, super::drag_push::snapshot(s, b))).collect() } else { vec![] };
         let mut out = drag_board(s, &items, d, a.pair)?;

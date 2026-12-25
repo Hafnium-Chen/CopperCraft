@@ -733,6 +733,34 @@ fn an_internal_plane_has_no_pad_or_via_flashes() {
     assert_eq!(flashes("F_Cu"), Some(2));
 }
 
+/// Altium cuts what is drawn on an internal plane out of it; here it is copper, so say so.
+#[test]
+fn copper_drawn_on_an_altium_plane_is_warned_about() {
+    let sl = |layer, kind, name: &str| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut b = board();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal, "Top"), sl(Layer::Plane(0), StackKind::Plane, "GND"), sl(Layer::Copper(2), StackKind::Signal, "Mid"), sl(Layer::Copper(3), StackKind::Signal, "Bottom")] };
+    let track = |layer| item(Kind::Track { layer, a: pt(0, 0), b: pt(mm(2.0), 0), width: mm(0.2) });
+    let text = Text { layer: Layer::Plane(0), at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() };
+    let void = Kind::Region { layer: Layer::Plane(0), polygon: Polygon::new(vec![pt(0, 0), pt(mm(1.0), 0), pt(0, mm(1.0))]), kind: RegionKind::Cutout };
+    let place = |mirror| Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror };
+    b.components = vec![comp("U1", place(false), vec![track(Layer::Copper(2))]).into()];
+    b.items = vec![item(void).into(), track(Layer::Copper(0)).into(), pad("1", pt(0, 0), Layer::MultiLayer, PadShape::Round, pt(mm(1.0), mm(1.0)), None).into()];
+    assert_eq!(fab_warnings(&b), Vec::<String>::new());
+
+    b.items.push(item(Kind::Text(text)).into());
+    b.components[0].footprint.items.extend([track(Layer::Plane(0)), track(Layer::Plane(0))]);
+    // Seen from the bottom, the third layer is the plane.
+    b.components.push(comp("U2", place(true), vec![track(Layer::Copper(2))]).into());
+    let w = fab_warnings(&b);
+    assert_eq!(w.len(), 1, "{w:?}");
+    for part in ["internal plane GND has 4 object(s)", "text \"REV A\" at (", "2 in U1's footprint", "1 in U2's footprint", "pour_cutout"] {
+        assert!(w[0].contains(part), "{part}: {}", w[0]);
+    }
+    // They are indeed plotted as copper.
+    let f = render(&b, &Options::default());
+    assert!(f.iter().any(|(n, t)| n.contains("In1") && !parse(t).ev.is_empty()));
+}
+
 #[test]
 fn coordinates_are_relative_to_the_user_origin_unless_absolute() {
     let mut b = board();

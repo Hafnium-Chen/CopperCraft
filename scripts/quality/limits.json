@@ -140,6 +140,7 @@
     "coppercraft-models -> coppercraft-model",
     "coppercraft-outjob -> coppercraft-3d",
     "coppercraft-outjob -> coppercraft-connect",
+    "coppercraft-outjob -> coppercraft-drc",
     "coppercraft-outjob -> coppercraft-geom",
     "coppercraft-outjob -> coppercraft-gerber",
     "coppercraft-outjob -> coppercraft-model",
