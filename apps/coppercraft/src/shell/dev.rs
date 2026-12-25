@@ -264,7 +264,7 @@ impl Shell {
     /// A project or board is being opened in the background, and the run shows it, not the notice
     /// (`COPPERCRAFT_SHOT_OPENING=1` takes the picture of the notice).
     fn dev_opening(&self, ctx: &egui::Context) -> bool {
-        let task = self.job_running() || super::outjob_doc::checking() || self.sheet_marks.busy() || self.project_options.as_ref().is_some_and(|o| o.busy());
+        let task = self.job_running() || super::outjob_doc::checking() || self.sheet_marks.busy() || self.blocked.busy() || self.project_options.as_ref().is_some_and(|o| o.busy());
         match std::env::var("COPPERCRAFT_SHOT_OPENING").as_deref() {
             Ok("task") => self.board_open.busy(ctx) || (task && !self.dev.clicks.is_empty()),
             Ok(_) => false,
