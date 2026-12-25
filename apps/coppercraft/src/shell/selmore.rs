@@ -1,14 +1,28 @@
 //! PCB Edit > Select and Deselect: Lasso Select (Tool::Lasso), All on Layer, Free Objects, All
-//! Locked, Component Connections and Component Nets. Physical Connection is a pick tool in
+//! Locked, Component Connections and Component Nets, and a board's Inside Area, Outside Area and
+//! Toggle Selection (Tool::Pick; a sheet's are in shell/sch_tools.rs). Physical Connection is a pick tool in
 //! shell/trackedit.rs. The engine commands are in coppercraft-engine commands/selmore.rs.
 
 use super::Shell;
 use super::tools::{Click, Tool};
 use crate::view;
-use coppercraft_model::geom::Point;
+use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb;
 use egui::{Color32, Stroke};
 use serde_json::{Value, json};
+
+/// What a board selects by area or click: the command, its name, and whether it takes a box.
+pub(super) const AREAS: [(&str, &str, bool); 6] = [
+    ("edit.select.inside_area", "Select Inside Area", true),
+    ("edit.select.outside_area", "Select Outside Area", true),
+    ("edit.select.toggle_selection", "Toggle Selection", false),
+    ("edit.deselect.inside_area", "Deselect Inside Area", true),
+    ("edit.deselect.outside_area", "Deselect Outside Area", true),
+    ("edit.deselect.toggle_selection", "Toggle Selection", false),
+];
+
+/// The colour of a selection box or lasso.
+pub(super) const LINE: Color32 = Color32::from_rgb(120, 200, 255);
 
 /// The engine's name for a layer: its copper number, or a name it reads.
 fn layer_arg(l: pcb::Layer) -> Option<Value> {
@@ -38,6 +52,10 @@ impl Shell {
             return true;
         }
         let Some(board) = self.board_index() else { return false };
+        if let Some(area) = AREAS.iter().position(|a| a.0 == command) {
+            self.tool = Tool::Pick { area, corner: None };
+            return true;
+        }
         match command {
             "edit.select.all_on_layer" | "edit.deselect.all_on_layer" => {
                 let l = self.layers.get(self.active_layer).map_or(pcb::Layer::Copper(0), |l| l.id);
@@ -66,6 +84,28 @@ impl Shell {
         true
     }
 
+    /// A click with an area or toggle tool. A box puts the tool away, as on a sheet; toggle goes on
+    /// to the next object. False when the tool is not one of these.
+    pub(super) fn area_pick_click(&mut self, raw: Point, at: Point, click: Click, tol: Coord) -> bool {
+        let (Tool::Pick { area, corner }, Some(board)) = (self.tool.clone(), self.board_index()) else { return false };
+        let (command, _, boxed) = AREAS[area];
+        match corner {
+            _ if click != Click::Left => {}
+            _ if !boxed => {
+                if let Some(&hit) = self.choices_at(raw, tol).first() {
+                    self.toggle_clicked_selection(hit);
+                }
+            }
+            None => self.tool = Tool::Pick { area, corner: Some(at) },
+            Some(a) => {
+                self.engine(command, json!({"board": board, "a": [a.x, a.y], "b": [at.x, at.y]}));
+                self.keep_pickable();
+                self.tool = Tool::Select;
+            }
+        }
+        true
+    }
+
     /// Close the lasso: select what lies inside it, and start a new one. Fewer than three corners
     /// leave the tool.
     pub(super) fn lasso_finish(&mut self) {
@@ -90,7 +130,7 @@ impl Shell {
     /// The lasso drawn so far, closed back to its start through the cursor.
     pub(super) fn lasso_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) {
         let Tool::Lasso { points } = &self.tool else { return };
-        let st = Stroke::new(1.0, Color32::from_rgb(120, 200, 255));
+        let st = Stroke::new(1.0, LINE);
         let mut ring: Vec<egui::Pos2> = points.iter().map(|q| xf.p(*q)).collect();
         ring.push(xf.p(at));
         for w in ring.windows(2) {
