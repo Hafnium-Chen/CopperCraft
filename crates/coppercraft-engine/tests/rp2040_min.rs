@@ -3,6 +3,8 @@
 //! clean, no check blocks the release and the fab zip opens. The crystal and its load caps are the
 //! ones Raspberry Pi's "Hardware design with RP2040" uses (ABM8-272-T3 with 15 pF and 1k).
 
+use coppercraft_model::pcb::Kind;
+use coppercraft_outjob::PnpSettings;
 use serde_json::{Value, json};
 
 #[test]
@@ -29,6 +31,16 @@ fn rp2040_min_example_is_clean_and_exports() {
     assert_eq!(blocking, [""; 0], "{r:#}");
     let unrouted = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unrouted").unwrap();
     assert_eq!(unrouted["count"], 0, "{unrouted:#}");
+
+    // The measured 270 is for a footprint with pin 1 at the top of the left side, counter-clockwise.
+    let b = &s.project.boards[0];
+    let u1 = b.components.iter().find(|c| c.designator == "U1").unwrap();
+    let pad = |n: &str| u1.footprint.items.iter().find_map(|i| match &i.kind { Kind::Pad(p) if p.name == n => Some((p.at.x, p.at.y)), _ => None }).unwrap();
+    assert_eq!([pad("1"), pad("2"), pad("15")], [(-3_437_500, 2_600_000), (-3_437_500, 2_200_000), (-2_600_000, -3_437_500)]);
+    let jlc = PnpSettings { jlcpcb: true, columns: vec!["Designator".into(), "Rotation".into()], ..Default::default() };
+    let rows = coppercraft_outjob::pnp_table(&s.project, b, None, &jlc, &mut vec![]).unwrap().1;
+    let turned = (u1.placement.rotation + 270.0).rem_euclid(360.0);
+    assert_eq!(rows.iter().find(|r| r[0] == "U1").unwrap()[1], format!("{turned:.2}"));
 
     s.run_script(&Value::Array(steps[at..].to_vec())).unwrap();
     let zip = walk(&dir.join("Project Outputs")).into_iter().find(|f| f.extension().is_some_and(|e| e == "zip")).unwrap();

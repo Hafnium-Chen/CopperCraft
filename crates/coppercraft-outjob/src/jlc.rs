@@ -19,6 +19,10 @@
 //! TSSOP, DFN, VSON, LQFP, TQFP, QFN-16 to 40, RP2040's QFN-56), so they take 270 too. BGA has
 //! no measured rule and is not turned.
 //!
+//! The table's RP2040 rule is for footprints named `RP2040-QFN-56`; three published ones have pin 1
+//! at the top of the left side, counter-clockwise, as our QFN-56 has, so ours takes the same 270.
+//! It is matched by its whole name: other QFN-56 packages were not measured.
+//!
 //! Bottom side: JLCPCB wants `offset - rotation + 180` there (JLCKicadTools applies
 //! `(-(r_kicad - offset) + 180)` to KiCad's bottom orientation, which is our rotation, Altium's).
 
@@ -37,6 +41,7 @@ pub fn rotation_offset(name: &str) -> f64 {
     });
     // coppercraft-parts' generator: `QFN-<n>-1EP_EP<w>x<h>mm_...` (KiCad puts `_EP` last) or no exposed pad.
     let generated_qfn = has("QFN-") && (name.contains("-1EP_EP") || !name.contains("EP"));
+    let rp2040 = name == "QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm" || has("RP2040-QFN-56");
     let deg = if has("TSOT-23") || has("SOT-223") || has("SOT-89") || has("SOT-353") || has("SOT-363") || has("SOT-143") || has("SC-74-6") {
         180
     } else if has("SOT-23") {
@@ -47,7 +52,7 @@ pub fn rotation_offset(name: &str) -> f64 {
         270
     } else if has("VSSOP-8_") {
         180
-    } else if ["LQFP-", "TQFP-", "SOP-", "SOIC-", "SSOP-", "TSSOP-", "HTSSOP-", "DFN-", "TSOP-6", "VSON-8_", "UDFN-10", "USON-10", "QFP-", "MSOP-", "SON-"].iter().any(|p| has(p)) || qfn || generated_qfn {
+    } else if ["LQFP-", "TQFP-", "SOP-", "SOIC-", "SSOP-", "TSSOP-", "HTSSOP-", "DFN-", "TSOP-6", "VSON-8_", "UDFN-10", "USON-10", "QFP-", "MSOP-", "SON-"].iter().any(|p| has(p)) || qfn || generated_qfn || rp2040 {
         270
     } else if has("SO-14") {
         270
@@ -99,7 +104,7 @@ mod tests {
         for (name, deg) in [
             ("SOT-23-5", 270.0), ("SOT-23-3", 270.0), ("SOT-223-3_TabPin2", 180.0), ("SOT-363_SC-70-6", 180.0), ("SOT-89-3", 180.0),
             ("SOIC-8_3.9mm_P1.27mm", 270.0), ("TSSOP-16_4.4mm_P0.65mm", 270.0), ("LQFP-48_7x7mm_P0.5mm", 270.0), ("TQFP-32_7x7mm_P0.8mm", 270.0),
-            ("QFN-20-1EP_4x4mm_P0.5mm", 270.0), ("QFN-56-1EP_7x7mm_P0.4mm", 0.0), ("USB_C_Receptacle_HRO_TYPE-C-31-M-12", 180.0),
+            ("QFN-20-1EP_4x4mm_P0.5mm", 270.0), ("QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm", 270.0), ("RP2040-QFN-56", 270.0), ("QFN-56-1EP_8x8mm_P0.5mm_EP4.5x5.2mm", 0.0), ("USB_C_Receptacle_HRO_TYPE-C-31-M-12", 180.0),
             ("JST_PH_S2B-PH-K_1x02_P2.00mm_Horizontal", 180.0), ("R_0603_1608Metric", 0.0), ("D_SOD-123", 0.0), ("CP_Elec_8x10", 180.0), ("CP_Elec_8x10.5", 180.0), ("CP_Elec_5x5.4", 0.0),
             // coppercraft-parts' IPC generator names.
             ("QFN-36-1EP_EP3.7x3.7mm_6x6mm_P0.5mm", 270.0), ("QFN-16-1EP_EP1.7x1.7mm_3x3mm_P0.5mm", 270.0), ("QFP-32_7x7mm_P0.8mm", 270.0),
