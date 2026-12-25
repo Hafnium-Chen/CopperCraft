@@ -1,10 +1,10 @@
 //! Buses on ports and sheet entries: which nets the members of `D[0..7]` are on a sheet.
 //!
-//! The bus drawn on the port or entry says it, not the name. Members go to those of the bus's net
-//! label by their place in the two ranges, first to first, whatever the names and numbers: Altium
-//! 25.8 does so (`tests/bus_entries` of coppercraft-altium-import). On a bus with several labels, or
-//! with none and so between its ports and entries, Altium's rule is not known: there nets of one name
-//! go by number and others by place. What cannot be matched is said, and joins nothing.
+//! The bus drawn on the port or entry says it, not the name. Altium Designer 25.8 joins members by
+//! their place in the ranges, first to first, whatever the names and numbers, and follows every net
+//! label of the bus (`tests/bus_entries` of coppercraft-altium-import). Sheets from Altium get that.
+//! In a project made here, ranges of one name join by number, and others by place. What joins nothing
+//! is said, and so is a join that shorts nets of one bus.
 
 use crate::spelling::{fold, same};
 use crate::{MAX_BUS, Strength, Uf, at_mm, bus_range, expand};
@@ -14,7 +14,9 @@ use coppercraft_model::sch::{Kind, Sheet};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// How a message says that nets join by their place in the two ranges.
-pub const BY_PLACE: &str = "in the order of the two ranges, not by number";
+pub const BY_PLACE: &str = "in the order of the ranges, not by number";
+/// How a message says that nets of one bus are joined to each other.
+pub const SHORTED: &str = "are shorted together";
 
 /// A port or sheet entry with a range name, of no more nets than are listed.
 struct End<'a> {
@@ -22,6 +24,8 @@ struct End<'a> {
     at: Point,
     name: &'a str,
     what: &'static str,
+    /// It, where it is and the sheet it opens, for messages.
+    says: String,
 }
 
 /// A bus and what is on it.
@@ -37,6 +41,7 @@ struct Bus<'a> {
 }
 
 /// What a member of an end joins.
+#[derive(Clone, PartialEq)]
 pub(crate) enum To {
     /// A net label of the sheet.
     Label(String),
@@ -44,7 +49,7 @@ pub(crate) enum To {
     Member(usize, usize),
 }
 
-/// Something to say of an end, or of a bus.
+/// Something to say of an end.
 pub(crate) struct Note {
     pub at: Point,
     /// The port or entry.
@@ -52,17 +57,23 @@ pub(crate) struct Note {
     pub message: String,
 }
 
-/// What each member (an end's node, the place in its range) joins, and what could not be joined.
-type Joined = (Vec<((usize, usize), To)>, Vec<Note>);
+#[derive(Default)]
+pub(crate) struct Joined {
+    /// What each member (an end's node, the place in its range) joins.
+    pub joins: Vec<((usize, usize), To)>,
+    pub notes: Vec<Note>,
+    /// Where Altium makes other nets of a project made here.
+    pub differs: Vec<String>,
+}
 
-/// The members of `a` and `b` that are one net, by their places in the two ranges, where neither is
-/// the only net label of the bus.
-fn pairs(a: &str, b: &str) -> Vec<(usize, usize)> {
+/// The members of `a` and `b` that are one net, by their places in the two ranges: first to first
+/// with `place` or when the names differ, else by number.
+fn pairs(a: &str, b: &str, place: bool) -> Vec<(usize, usize)> {
     let range = |n| bus_range(n).filter(|r| r.1.abs_diff(r.2) < MAX_BUS);
     let (Some(x), Some(y)) = (range(a), range(b)) else { return vec![] };
     let last = |r: (&str, i64, i64, &str)| r.1.abs_diff(r.2) as usize;
-    if !one_name(a, b) {
-        return if last(x) == last(y) { (0..=last(x)).map(|i| (i, i)).collect() } else { vec![] };
+    if place || !one_name(a, b) {
+        return (0..=last(x).min(last(y))).map(|i| (i, i)).collect();
     }
     let index = |i: usize| if x.1 <= x.2 { x.1 + i as i64 } else { x.1 - i as i64 };
     (0..=last(x)).filter(|&i| (y.1.min(y.2)..=y.1.max(y.2)).contains(&index(i))).map(|i| (i, index(i).abs_diff(y.1) as usize)).collect()
@@ -79,19 +90,32 @@ fn add_once<'a>(list: &mut Vec<&'a str>, name: &'a str) {
     }
 }
 
-/// The joins on one sheet. `names` and `points` are the sheet's own, with their nodes; `harness`
-/// are the nodes of its harness entries, and `opens` the sheet below each sheet entry.
-pub(crate) fn on_sheet(sheet: &Sheet, opens: &HashMap<usize, &str>, names: &[(usize, Strength, String, usize)], points: &[(usize, Point, bool)], [buses, wires]: [&Lines<usize>; 2], harness: &HashSet<usize>, uf: &mut Uf) -> Joined {
-    let mut out: Joined = (vec![], vec![]);
+/// `D2 of the bus joins nothing`, or how many do.
+fn nothing(open: &[&String], of: &str) -> String {
+    match open {
+        [one] => format!("{one} of the {of} joins nothing"),
+        _ => format!("{} nets of the {of} ({} to {}) join nothing", open.len(), open[0], open[open.len() - 1]),
+    }
+}
+
+/// The joins on one sheet, as Altium makes them with `place`. `names` and `points` are the sheet's
+/// own, with their nodes; `harness` are the nodes of its harness entries, and `opens` the sheet below
+/// each sheet entry.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn on_sheet(sheet: &Sheet, place: bool, opens: &HashMap<usize, &str>, names: &[(usize, Strength, String, usize)], points: &[(usize, Point, bool)], [buses, wires]: [&Lines<usize>; 2], harness: &HashSet<usize>, uf: &mut Uf) -> Joined {
+    let mut out = Joined::default();
     if !names.iter().any(|n| matches!(n.1, Strength::Port | Strength::Entry) && bus_range(&n.2).is_some()) {
         return out;
     }
     let mut bus_at = |p: Point| buses.joined(p, None).first().map(|b| uf.find(*b));
     let mut on: BTreeMap<usize, Bus> = BTreeMap::new();
-    let mut at: HashMap<usize, (usize, Point)> = HashMap::new(); // the bus of each node on one, and where
+    let mut at: HashMap<usize, Vec<(usize, Point)>> = HashMap::new(); // the buses of each node, and where: a port has two ends
     for &(n, p, _) in points {
         if let Some(bus) = bus_at(p) {
-            at.entry(n).or_insert((bus, p));
+            let of = at.entry(n).or_default();
+            if of.iter().all(|b| b.0 != bus) {
+                of.push((bus, p));
+            }
             on.entry(bus).or_default().harness |= harness.contains(&n);
         }
     }
@@ -116,96 +140,168 @@ pub(crate) fn on_sheet(sheet: &Sheet, opens: &HashMap<usize, &str>, names: &[(us
     let mut apart = HashSet::new(); // the net labels on no bus: a bus with a net of that name has it
     for (n, strength, name, _) in names {
         let range = bus_range(name).is_some();
-        match (strength, at.get(n)) {
-            (Strength::Label, Some((bus, _))) if range => add_once(&mut on.entry(*bus).or_default().labels, name),
-            (Strength::Port | Strength::Entry, Some(&(bus, at))) if range && expand(name)[0] != *name => {
+        let on_buses = at.get(n).map_or(&[][..], |b| b);
+        match strength {
+            Strength::Label if range => on_buses.iter().for_each(|(bus, _)| add_once(&mut on.entry(*bus).or_default().labels, name)),
+            Strength::Port | Strength::Entry if range && expand(name)[0] != *name => for &(bus, at) in on_buses {
                 let what = if *strength == Strength::Port { "port" } else { "sheet entry" };
-                on.entry(bus).or_default().ends.push(End { node: *n, at, name, what });
-            }
-            (Strength::Label, _) if !range => match buses_of.get(&uf.find(*n)) {
+                let below = opens.get(n).map(|s| format!(" (opens {s})")).unwrap_or_default();
+                on.entry(bus).or_default().ends.push(End { node: *n, at, name, what, says: format!("{what} {name} at {} on {}{below}", at_mm(at), sheet.name) });
+            },
+            Strength::Label => match buses_of.get(&uf.find(*n)) {
                 Some(buses) => buses.iter().for_each(|bus| add_once(&mut on.entry(*bus).or_default().wires, name)),
                 None => { apart.insert(fold(name)); }
             },
             _ => {}
         }
     }
-    on.values().for_each(|bus| bus.join(&sheet.name, opens, &apart, &mut out));
+    let joins: Vec<(&Bus, Vec<(usize, usize, To)>)> = on.values().map(|b| (b, b.joins(place, &apart))).collect();
+    // A member with two net labels, of one bus or of the buses on the two ends of a port. Altium was
+    // asked about the one bus only.
+    let mut first: HashMap<(usize, usize), &str> = HashMap::new();
+    let mut said: HashSet<usize> = HashSet::new();
+    for (bus, js) in joins.iter().filter(|b| !b.0.harness) {
+        for (k, i, to) in js {
+            let (end, To::Label(net)) = (&bus.ends[*k], to) else { continue };
+            let one = *first.entry((end.node, *i)).or_insert(net);
+            if !same(one, net) && said.insert(end.node) {
+                let mut labels = vec![];
+                joins.iter().filter(|b| b.0.ends.iter().any(|e| e.node == end.node)).for_each(|b| b.0.labels.iter().for_each(|l| add_once(&mut labels, l)));
+                let of = if labels.len() > 1 { format!("the bus names {}", labels.join(" and ")) } else { "two buses".into() };
+                out.notes.push(Note { at: end.at, node: end.node, message: format!("{} is on {of}, and nets join {BY_PLACE}, so {one} and {net} {SHORTED}", end.says) });
+            }
+        }
+    }
+    let joined: HashSet<usize> = joins.iter().flat_map(|(bus, js)| js.iter().flat_map(|(k, _, to)| [Some(bus.ends[*k].node), if let To::Member(n, _) = to { Some(*n) } else { None }])).flatten().collect();
+    for (bus, js) in joins.iter().filter(|b| !b.0.harness) {
+        bus.shorts(js, &mut said, &mut out.notes);
+        bus.left(js, &said, &joined, &mut out.notes);
+        if !place {
+            let altium = bus.joins(true, &apart);
+            let of = |js: &[(usize, usize, To)], k| js.iter().filter(|j| j.0 == k).map(|j| (j.1, match &j.2 { To::Label(n) => (0, 0, fold(n)), To::Member(n, i) => (*n, *i, String::new()) })).collect::<HashSet<_>>();
+            out.differs.extend(bus.ends.iter().enumerate().filter(|(k, _)| of(js, *k) != of(&altium, *k)).map(|(_, e)| {
+                format!("{} is on a bus {}: Altium joins their nets {BY_PLACE}, and so makes other nets than CopperCraft. Put the {} on a piece of bus of its own, with a net label {}", e.says, bus.with(e), e.what, e.name)
+            }));
+        }
+    }
+    out.joins = joins.into_iter().flat_map(|(bus, js)| js.into_iter().map(|(k, i, to)| ((bus.ends[k].node, i), to))).collect();
     out
 }
 
 impl Bus<'_> {
-    fn join(&self, sheet: &str, opens: &HashMap<usize, &str>, apart: &HashSet<String>, (joined, notes): &mut Joined) {
-        let wires: HashSet<String> = self.wires.iter().map(|w| fold(w)).collect();
-        let mut used = HashSet::new();
+    /// What each member (the place of its end, and its own in the range) joins.
+    fn joins(&self, place: bool, apart: &HashSet<String>) -> Vec<(usize, usize, To)> {
+        let mut out = vec![];
         for (k, end) in self.ends.iter().enumerate() {
             let members = expand(end.name);
             if self.harness {
-                joined.extend(members.into_iter().enumerate().map(|(i, m)| ((end.node, i), To::Label(m))));
-                continue;
-            }
-            if let [label] = self.labels[..] {
-                let below = opens.get(&end.node).map(|s| format!(" (opens {s})")).unwrap_or_default();
-                let nets = if bus_range(label).is_some_and(|r| r.1.abs_diff(r.2) < MAX_BUS) { expand(label) } else { vec![] };
-                let mut say = |what: String| notes.push(Note { at: end.at, node: end.node, message: format!("{} {} at {} on {sheet}{below} {what}", end.what, end.name, at_mm(end.at)) });
-                joined.extend(nets.iter().take(members.len()).enumerate().map(|(i, net)| ((end.node, i), To::Label(net.clone()))));
-                let moved = members.iter().zip(&nets).find(|(m, n)| one_name(label, end.name) && !same(m, n));
-                if let Some((m, n)) = moved {
-                    say(format!("is on a bus labelled {label}, and their nets join {BY_PLACE}, so {m} of the {} joins {n} of the bus", end.what));
-                }
-                let (from, open) = if members.len() > nets.len() { (end.what, &members[nets.len()..]) } else { ("bus", &nets[members.len()..]) };
-                // A part of a bus on an entry of the same nets is as meant.
-                if let (Some(first), Some(last)) = (open.first(), open.last())
-                    && (from != "bus" || moved.is_some() || !one_name(label, end.name))
-                {
-                    let which = if open.len() == 1 { format!("{first} of the {from} joins nothing") } else { format!("{} nets of the {from} ({first} to {last}) join nothing", open.len()) };
-                    say(format!("has {} nets and is on a bus labelled {label} of {}, so {which}", members.len(), nets.len()));
-                }
+                out.extend(members.into_iter().enumerate().map(|(i, m)| (k, i, To::Label(m))));
                 continue;
             }
             let named: Vec<&str> = self.labels.iter().copied().filter(|l| one_name(l, end.name)).collect();
-            let mut left: Vec<bool> = vec![true; members.len()];
-            if self.labels.is_empty() || !named.is_empty() {
-                for (i, m) in members.iter().enumerate().filter(|(_, m)| wires.contains(&fold(m)) || apart.contains(&fold(m))) {
-                    left[i] = false;
-                    used.insert(fold(m));
-                    joined.push(((end.node, i), To::Label(m.clone())));
-                }
+            let before = out.len();
+            if self.labels.is_empty() || !place && !named.is_empty() {
+                out.extend(members.iter().enumerate().filter(|(_, m)| apart.contains(&fold(m)) || self.wires.iter().any(|w| same(w, m))).map(|(i, m)| (k, i, To::Label(m.clone()))));
             }
-            let fits: Vec<&str> = if named.is_empty() { self.labels.iter().copied().filter(|l| !pairs(end.name, l).is_empty()).collect() } else { named };
-            if fits.iter().all(|l| one_name(l, end.name)) || fits.len() == 1 {
-                for l in &fits {
-                    let nets = expand(l);
-                    for (i, j) in pairs(end.name, l) {
-                        left[i] = false;
-                        joined.push(((end.node, i), To::Label(nets[j].clone())));
-                    }
-                }
-            }
-            let others: Vec<&str> = if self.labels.is_empty() {
-                for (o, other) in self.ends.iter().enumerate().filter(|o| o.0 != k) {
-                    for (i, j) in pairs(end.name, other.name) {
-                        left[i] = false;
-                        if o < k {
-                            joined.push(((end.node, i), To::Member(other.node, j)));
-                        }
-                    }
-                }
-                self.ends.iter().filter(|o| o.node != end.node).map(|o| o.name).collect()
-            } else {
+            let own = out.len() > before;
+            let labels = if place || self.labels.len() == 1 {
                 self.labels.clone()
+            } else if named.is_empty() {
+                let fits: Vec<&str> = self.labels.iter().copied().filter(|l| expand(l).len() == members.len()).collect();
+                if fits.len() == 1 { fits } else { vec![] }
+            } else {
+                named
             };
-            let open: Vec<&str> = members.iter().zip(&left).filter(|m| *m.1).map(|m| m.0.as_str()).collect();
-            if let (Some(first), Some(from), Some(to)) = (others.first(), open.first(), open.last()) {
-                let which = if open.len() == members.len() { "none of its nets join".to_string() } else if open.len() == 1 { format!("{from} joins nothing") } else { format!("{} of its nets ({from} to {to}) join nothing", open.len()) };
-                let why = if others.len() > 1 && fits.len() > 1 { format!("which has several names ({})", others.join(", ")) } else { format!("with {} of {} nets", others.join(" and "), expand(first).len()) };
-                notes.push(Note { at: end.at, node: end.node, message: format!("{} {} at {} on {sheet} has {} nets and is on a bus {why}, so {which}", end.what, end.name, at_mm(end.at), members.len()) });
+            for l in &labels {
+                let (nets, mut to) = (expand(l), pairs(end.name, l, place));
+                if to.is_empty() && !own && self.labels.len() == 1 {
+                    to = pairs(end.name, l, true);
+                }
+                out.extend(to.into_iter().map(|(i, j)| (k, i, To::Label(nets[j].clone()))));
+            }
+            for other in self.ends[..k].iter().filter(|o| self.labels.is_empty() && o.node != end.node) {
+                out.extend(pairs(end.name, other.name, place).into_iter().map(|(i, j)| (k, i, To::Member(other.node, j))));
             }
         }
+        out
+    }
+
+    /// What is on the bus, as seen from `end`.
+    fn with(&self, end: &End) -> String {
+        let others: Vec<&str> = self.ends.iter().filter(|o| o.node != end.node).map(|o| o.name).collect();
+        match (&self.labels[..], &others[..]) {
+            ([one], _) => format!("labelled {one} of {}", expand(one).len()),
+            ([], []) => "with no net label".into(),
+            ([], [one]) => format!("with {one} of {}", expand(one).len()),
+            ([], _) => format!("with {}", others.join(" and ")),
+            _ => format!("labelled {}", self.labels.join(" and ")),
+        }
+    }
+
+    /// The label's nets that no end `of` it has.
+    fn spare(&self, js: &[(usize, usize, To)], of: impl Fn(usize) -> bool) -> Vec<String> {
+        let [label] = self.labels[..] else { return vec![] };
+        expand(label).into_iter().filter(|n| !js.iter().any(|(k, _, to)| of(*k) && matches!(to, To::Label(l) if same(l, n)))).collect()
+    }
+
+    /// Say where two ends of one name have other numbers on one net: `D[0..7]` and `D[8..15]`.
+    fn shorts(&self, js: &[(usize, usize, To)], said: &mut HashSet<usize>, notes: &mut Vec<Note>) {
+        let ends = |n| bus_range(n).map(|r| (r.1.min(r.2), r.1.max(r.2)));
+        for (k, end) in self.ends.iter().enumerate() {
+            let members = expand(end.name);
+            for (o, other) in self.ends[..k].iter().enumerate().filter(|o| one_name(o.1.name, end.name) && ends(o.1.name) != ends(end.name)) {
+                let theirs = expand(other.name);
+                let meets = |to: &To| match to {
+                    To::Member(n, j) => (*n == other.node).then_some(*j),
+                    label => js.iter().find(|j| j.0 == o && j.2 == *label).map(|j| j.1),
+                };
+                let short = js.iter().filter(|j| j.0 == k).find_map(|j| Some((&theirs[meets(&j.2)?], &members[j.1])).filter(|(a, b)| !same(a, b)));
+                if let Some((a, b)) = short {
+                    let spare = self.spare(js, |_| true);
+                    let rest = if spare.is_empty() { String::new() } else { format!(", and {}", nothing(&spare.iter().collect::<Vec<_>>(), "bus")) };
+                    let bus = if self.labels.is_empty() { "with no net label".into() } else { self.with(end) };
+                    notes.push(Note { at: end.at, node: end.node, message: format!("{} and {} are on one bus {bus}, and nets join {BY_PLACE}, so {a} and {b} {SHORTED}{rest}", other.says, end.says) });
+                    said.extend([end.node, other.node]);
+                }
+            }
+        }
+    }
+
+    /// Say which numbers of one name differ, and what joins nothing.
+    fn left(&self, js: &[(usize, usize, To)], said: &HashSet<usize>, joined: &HashSet<usize>, notes: &mut Vec<Note>) {
         // Wires on a bus that nothing names, of which no port or entry has the net.
-        if let (true, false, Some(end)) = (self.labels.is_empty(), self.harness, self.ends.first())
-            && let Some(wire) = self.wires.iter().find(|w| !used.contains(&fold(w)))
-        {
-            notes.push(Note { at: end.at, node: end.node, message: format!("the bus on {} {} at {} on {sheet} has no net label, so {wire} on it does not join {}", end.what, end.name, at_mm(end.at), end.name) });
+        let stray = self.wires.iter().find(|w| self.labels.is_empty() && !js.iter().any(|j| matches!(&j.2, To::Label(l) if same(l, w))));
+        if let (Some(wire), Some(end)) = (stray, self.ends.first()) {
+            notes.push(Note { at: end.at, node: end.node, message: format!("the bus on {} has no net label, so {wire} on it does not join {}", end.says, end.name) });
+        }
+        for (k, end) in self.ends.iter().enumerate().filter(|e| !said.contains(&e.1.node)) {
+            let members = expand(end.name);
+            let mut say = |what: String| notes.push(Note { at: end.at, node: end.node, message: format!("{} {what}", end.says) });
+            let moved = js.iter().filter(|j| j.0 == k).find_map(|(_, i, to)| {
+                let (net, of) = match to {
+                    To::Label(net) => (net.clone(), "the bus".into()),
+                    To::Member(n, j) => self.ends.iter().find(|o| o.node == *n).map(|o| (expand(o.name)[*j].clone(), format!("{} {}", o.what, o.name)))?,
+                };
+                let named = |m: &str| m.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+                let one = self.labels.iter().copied().chain(self.ends.iter().map(|o| o.name)).any(|l| one_name(l, end.name) && expand(l).iter().any(|n| same(n, &net)));
+                (one && !same(&members[*i], &net) && (self.labels.is_empty() || same(&named(&members[*i]), &named(&net)))).then(|| format!("{} of the {} joins {net} of {of}", members[*i], end.what))
+            });
+            if let Some(m) = &moved {
+                say(format!("is on a bus {}, and their nets join {BY_PLACE}, so {m}", self.with(end)));
+            }
+            let has = |i| js.iter().any(|j| j.0 == k && j.1 == i || matches!(j.2, To::Member(n, m) if n == end.node && m == i));
+            let open: Vec<&String> = members.iter().enumerate().filter(|(i, _)| !has(*i)).map(|m| m.1).collect();
+            let alone = self.labels.is_empty() && self.ends.iter().all(|o| o.node == end.node);
+            let nets = members.len();
+            if !open.is_empty() && (!alone || open.len() == nets && stray.is_none() && !joined.contains(&end.node)) {
+                let which = if open.len() == nets { "none of its nets join".into() } else { nothing(&open, end.what) };
+                say(format!("has {nets} nets and is on a bus {}, so {which}", self.with(end)));
+            }
+            // A part of a bus on an entry of the same nets is as meant.
+            let spare = self.spare(js, |j| j == k);
+            if open.is_empty() && !spare.is_empty() && (moved.is_some() || !one_name(self.labels[0], end.name)) {
+                say(format!("has {nets} nets and is on a bus {}, so {}", self.with(end), nothing(&spare.iter().collect::<Vec<_>>(), "bus")));
+            }
         }
     }
 }

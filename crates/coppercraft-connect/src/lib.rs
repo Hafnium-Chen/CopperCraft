@@ -88,6 +88,9 @@ pub struct Netlist {
     /// `D[0..7]`). None when the bus has no range, or no pins on its nets.
     #[serde(skip)]
     pub bus_directives: BTreeMap<(usize, coppercraft_model::Id), Vec<String>>,
+    /// In a project made here, the ports and sheet entries whose bus Altium joins to other nets, in words.
+    #[serde(skip)]
+    pub altium_differs: BTreeSet<String>,
     /// The drawn sheet of each compiled one: a sheet used by several channels is compiled once for
     /// each. The first channel keeps the drawn sheet's index, so `items` finds it directly.
     #[serde(skip)]
@@ -295,17 +298,23 @@ fn effective_scope(project: &Project) -> NetScope {
     }
 }
 
-/// Whether the sheets have ports and no sheet symbols, where Altium's Automatic is Flat and ours is Global.
+/// Whether the sheets have ports and no sheet symbols, where Altium's Automatic is Flat and ours is
+/// Global. Off-sheet connectors alone make it Global in Altium too.
 pub fn ports_alone(project: &Project) -> bool {
-    let compiled = compiled(project);
-    let any = |f: fn(&Kind) -> bool| compiled.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
-    compiled.sheets.len() > 1 && any(|k| matches!(k, Kind::Port(_))) && !any(|k| matches!(k, Kind::SheetSymbol(_)))
+    no_symbols_but(project, |k| matches!(k, Kind::Port(p) if p.io != coppercraft_model::sch::PortIo::OffSheet))
 }
 
-/// The scope a project file for Altium says, so that Altium joins the sheets as we do.
+fn no_symbols_but(project: &Project, port: fn(&Kind) -> bool) -> bool {
+    let compiled = compiled(project);
+    let any = |f: fn(&Kind) -> bool| compiled.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
+    compiled.sheets.len() > 1 && any(port) && !any(|k| matches!(k, Kind::SheetSymbol(_)))
+}
+
+/// The scope a project file for Altium says, so that Altium joins the sheets as we do. The export
+/// writes off-sheet connectors as ports, so they count.
 pub fn altium_scope(project: &Project) -> NetScope {
     match net_scope(project) {
-        NetScope::Automatic if ports_alone(project) => NetScope::Global,
+        NetScope::Automatic if no_symbols_but(project, |k| matches!(k, Kind::Port(_))) => NetScope::Global,
         scope => scope,
     }
 }
@@ -383,6 +392,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
 
     // A member of the bus on a port or sheet entry, by its node and the place in its range.
     let member = |node: usize, i: usize| (Strength::Entry, format!("{node}/{i}"));
+    let (by_place, mut altium_differs) = (project.sheets_from_altium(), BTreeSet::new());
     let mut matched: HashSet<usize> = HashSet::new(); // the ports and entries whose bus says their nets
 
     for (si, sheet) in project.sheets.iter().enumerate() {
@@ -594,7 +604,8 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
         let harnessed = harness_nodes.iter().filter(|h| h.0 == si).map(|h| h.3).collect();
         let opens = sheet_entries.iter().map(|e| (e.0, project.sheets[e.1].name.as_str())).collect();
-        let (joined, notes) = bus_ends::on_sheet(sheet, &opens, &names[own_names..], &points, [&buses_at, &contacts.wires], &harnessed, &mut uf);
+        let bus_ends::Joined { joins: joined, notes, differs } = bus_ends::on_sheet(sheet, by_place, &opens, &names[own_names..], &points, [&buses_at, &contacts.wires], &harnessed, &mut uf);
+        altium_differs.extend(differs);
         matched.extend(joined.iter().map(|j| j.0.0).chain(notes.iter().map(|n| n.node)));
         for ((n, i), to) in joined {
             let a = group(&mut uf, &mut global, member(n, i));
@@ -896,7 +907,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             }
         }
     }
-    Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names(), places, unsure }
+    Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names(), places, unsure, altium_differs }
 }
 
 /// A point as messages give it.

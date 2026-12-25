@@ -56,6 +56,14 @@ pub struct Origin {
     pub index: u32,
 }
 
+impl Origin {
+    /// Whether the file is an Altium sheet or board.
+    pub fn is_altium(&self) -> bool {
+        let file = self.file.to_ascii_lowercase();
+        file.ends_with(".schdoc") || file.ends_with(".pcbdoc")
+    }
+}
+
 /// A name and value, in the order the source had them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Param {
@@ -268,6 +276,12 @@ impl Project {
         let h = file::sha256_hex(&png);
         self.images.entry(h.clone()).or_insert(png);
         h
+    }
+
+    /// Whether any sheet came from an Altium file. An import from before revisions were recorded
+    /// (`imported` 0) is known by its objects' origins.
+    pub fn sheets_from_altium(&self) -> bool {
+        self.sheets.iter().any(|s| s.imported > 0 || s.items.iter().any(|i| i.origin.as_ref().is_some_and(Origin::is_altium)))
     }
 
     pub fn new(name: &str) -> Project {

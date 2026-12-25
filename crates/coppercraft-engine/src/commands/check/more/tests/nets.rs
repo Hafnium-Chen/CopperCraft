@@ -170,6 +170,14 @@ pub(super) fn waivable() -> Vec<(&'static str, Fixture)> {
         ("extra_mode_pin", |s| second_mode(s, &["1", "2", "3"])),
         ("missing_mode_pin", |s| second_mode(s, &["1"])),
         ("bus_type_mismatch", |s| bus_below(s, "D[0..7]", "output", "input")),
+        ("bus_short", |s| {
+            // Altium joins the port to the nets of both labels.
+            s.project.sheets[0].imported = 1;
+            s.run("sch.place.bus", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["3000mil", "1000mil"]]})).unwrap();
+            label(s, (1500, 1000), "D[0..3]");
+            label(s, (2500, 1000), "D[2..3]");
+            s.run("sch.place.port", json!({"sheet": 0, "at": ["3000mil", "1000mil"], "name": "D[0..1]"})).unwrap();
+        }),
         ("bus_mixed_labels", |s| {
             s.run("sch.place.bus", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["3000mil", "1000mil"]]})).unwrap();
             label(s, (1500, 1000), "A[0..n]");

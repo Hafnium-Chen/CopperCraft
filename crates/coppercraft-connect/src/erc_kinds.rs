@@ -73,6 +73,7 @@ pub const KINDS: &[Check] = &[
     check("Buses", "bus_range_syntax", "Bus range syntax errors", "A bus range written wrongly", Some(Error), 25, true),
     check("Buses", "bus_illegal_range", "Illegal bus range values", "A bus range with a negative index", Some(Error), 27, true),
     check("Buses", "bus_width_mismatch", "Mismatched bus widths", "Bus widths differ between a sheet entry and its port", Some(Warning), 28, true),
+    check("Buses", "bus_short", "Nets of one bus shorted together", "Two nets of a bus joined at a port or sheet entry", Some(Error), 0, true),
     check("Buses", "bus_ordering", "Mismatched bus label ordering", "Bus ranges running opposite ways", Some(Warning), 29, true),
     check("Buses", "bus_mixed_labels", "Mixed generic and numeric bus labeling", "A bus range with letters beside one with numbers", Some(Warning), 30, true),
     check("Buses", "bus_wire_mismatch", "Mismatched Bus/Wire object on Wire/Bus", "A wire ending on a bus, or a bus name on a wire", Some(Error), 56, true),
