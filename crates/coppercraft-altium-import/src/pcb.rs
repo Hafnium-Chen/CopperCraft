@@ -223,7 +223,7 @@ pub(crate) fn cutouts(d: &PcbDoc) -> Vec<usize> {
 }
 
 /// An edge chain as points, arcs flattened to 1 um.
-fn edge_points(edges: &[Edge]) -> Vec<Point> {
+pub(crate) fn edge_points(edges: &[Edge]) -> Vec<Point> {
     let mut out: Vec<Point> = vec![];
     for e in edges {
         let pts = match e {

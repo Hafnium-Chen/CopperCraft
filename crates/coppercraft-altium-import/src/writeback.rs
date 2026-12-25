@@ -45,6 +45,7 @@ mod new;
 mod older;
 mod outline;
 mod parts;
+mod planes;
 mod sch;
 mod settings;
 mod setup;
@@ -2029,7 +2030,7 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
     let keepout = fresh.known.keepouts.contains(&it.id);
     let kinds = fresh.known.kinds(it.id);
     let pl = owner.map(|o| o.c.placement.xf());
-    if let Some(e) = on_plane(&it.kind) {
+    if let Some(e) = on_plane(&it.kind).filter(|_| !fresh.known.negative) {
         return Err(e);
     }
     let f = fields(cv, it, pl)?;
@@ -2208,12 +2209,7 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Op
     if net >= 0.0 {
         kv.insert(1, ("NET".into(), (net as u32).to_string()));
     }
-    // Altium repeats the first vertex at the end.
-    for (k, q) in p.outline.iter().chain(p.outline.first()).enumerate() {
-        for (key, v) in [("KIND", "0".to_string()), ("VX", fmt_mil(ap::nm_to_units(q.x))), ("VY", fmt_mil(ap::nm_to_units(q.y))), ("CX", "0mil".into()), ("CY", "0mil".into()), ("SA", fmt_float(0.0, "E")), ("EA", fmt_float(0.0, "E")), ("R", "0mil".into())] {
-            kv.push((format!("{key}{k}"), v));
-        }
-    }
+    corners(&p.outline, &mut kv);
     doc.polygons_mut().push(PropRecord::from_pairs(&kv));
     *report.added.entry("Polygons6".into()).or_default() += 1;
     let Some(stale) = stale else { return };
@@ -2223,6 +2219,15 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Op
         warn(report, "has no fill yet: pour it in Altium (Tools > Polygon Pours > Repour All) before making outputs");
     } else if stale {
         warn(report, "has copper that is out of date, written as it is: repour it here and export again, or in Altium (Tools > Polygon Pours > Repour All), before making outputs");
+    }
+}
+
+/// The corners of a polygon record. Altium repeats the first one at the end.
+fn corners(outline: &[Point], kv: &mut Vec<(String, String)>) {
+    for (k, q) in outline.iter().chain(outline.first()).enumerate() {
+        for (key, v) in [("KIND", "0".to_string()), ("VX", fmt_mil(ap::nm_to_units(q.x))), ("VY", fmt_mil(ap::nm_to_units(q.y))), ("CX", "0mil".into()), ("CY", "0mil".into()), ("SA", fmt_float(0.0, "E")), ("EA", fmt_float(0.0, "E")), ("R", "0mil".into())] {
+            kv.push((format!("{key}{k}"), v));
+        }
     }
 }
 

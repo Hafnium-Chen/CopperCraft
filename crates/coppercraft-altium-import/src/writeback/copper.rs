@@ -19,6 +19,8 @@ pub(super) struct Known {
     pub stale: BTreeSet<Id>,
     /// Altium's bits for the keepouts that keep out only some kinds of object.
     pub only: BTreeMap<Id, u8>,
+    /// Whether what is on an internal plane is there to cut it, as [`super::planes::prepare`] has it.
+    pub negative: bool,
 }
 
 impl Known {
