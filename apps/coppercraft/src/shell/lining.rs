@@ -151,7 +151,8 @@ impl Shell {
             let ends = b.items.iter().filter(|i| i.net == Some(net) && on(view::layer_of(&i.kind))).filter_map(|i| if let pcb::Kind::Track { a, b, .. } = &i.kind { Some([*a, *b]) } else { None });
             Some(ends.flatten().filter(|p| p.distance(raw) <= reach as f64).min_by_key(|p| p.distance(raw) as i64).unwrap_or(at))
         };
-        self.pick_cache(index, b).land_on(b, raw, 0, net, &on).or_else(|| self.pick_cache(index, b).land_on(b, raw, reach, net, &on)).or_else(track).map(|at| (at, net))
+        let cache = self.pick_cache(index, b);
+        cache.land_on(b, raw, 0, net, &on).or_else(|| cache.land_on(b, raw, reach, net, &on)).or_else(track).map(|at| (at, net))
     }
 
     /// The copper a click of the routing tool would start or end on, for its marker.
