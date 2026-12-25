@@ -375,6 +375,184 @@ fn a_void_that_is_gone_new_moved_or_narrower_changes_the_copper() {
     }
 }
 
+/// One of each object on Altium's `layer`, all in the empty part of the board: a track, an arc, a
+/// fill, a region, a text, and a track of a part.
+fn drawn(doc: &mut PcbDoc, layer: AL, only: &str) {
+    let has = |what: &str| only == what;
+    if has("track") || has("part") {
+        let mut t = line(1, (2000, 1500), (2500, 1500), 20);
+        t.set_layer(layer);
+        if has("part") {
+            doc.components_mut().push(PropRecord::from_pairs(&[("SOURCEDESIGNATOR", "U1"), ("PATTERN", "P"), ("LAYER", "TOP"), ("X", "2000mil"), ("Y", "1500mil"), ("ROTATION", "0")]));
+            t.set_component(Some(0));
+        }
+        doc.tracks_mut().push(t);
+    }
+    if has("arc") {
+        let mut a = build::arc();
+        a.set_layer(layer);
+        a.set_cx(2200 * MIL);
+        a.set_cy(1500 * MIL);
+        a.set_radius(100 * MIL);
+        a.set_start_angle(0.0);
+        a.set_end_angle(90.0);
+        a.set_width(20 * MIL);
+        doc.arcs_mut().push(a);
+    }
+    if has("fill") {
+        let mut f = build::fill();
+        f.set_layer(layer);
+        f.set_x1(2000 * MIL);
+        f.set_y1(1450 * MIL);
+        f.set_x2(2500 * MIL);
+        f.set_y2(1550 * MIL);
+        doc.fills_mut().push(f);
+    }
+    if has("region") {
+        let ring: Vec<OutlineVertex> = rect(2000, 1450, 2500, 1550).into_iter().map(|(x, y)| OutlineVertex { x: x * MIL, y: y * MIL, arc: None }).collect();
+        let name = if let AL::Plane(k) = layer { format!("PLANE{k}") } else { "MID4".into() };
+        doc.regions_mut().push(build::region(layer.id().unwrap(), &PropRecord::from_pairs(&[("V7_LAYER", name.as_str())]), &ring, false));
+    }
+    if has("text") {
+        let mut t = build::text("X", 0, None);
+        t.set_layer(layer);
+        t.set_x(2000 * MIL);
+        t.set_y(1500 * MIL);
+        doc.texts_mut().push(t);
+    }
+}
+
+const DRAWN: [&str; 6] = ["track", "arc", "fill", "region", "text", "part"];
+
+/// How many objects of the kind `what` file `doc` has on layer `id`, without Altium's own pullback.
+fn count_on(doc: &PcbDoc, what: &str, id: u8) -> usize {
+    match what {
+        "arc" => doc.arcs().iter().filter(|a| a.layer_id() == id).count(),
+        "fill" => doc.fills().iter().filter(|f| f.layer_id() == id).count(),
+        "region" => doc.regions().iter().filter(|r| r.layer_id() == id && r.polygon().is_none()).count(),
+        "text" => doc.texts().iter().filter(|t| t.layer_id() == id).count(),
+        "part" => doc.tracks().iter().filter(|t| t.layer_id() == id && t.component().is_some()).count(),
+        _ => doc.tracks().iter().filter(|t| t.layer_id() == id && t.polygon().is_none() && t.main()[5..7] != [0xFE, 0xFF]).count(),
+    }
+}
+
+/// The signal layer of [`original`] with a `what` on it, made a plane of GND here.
+fn made_plane(what: &str) -> (PathBuf, Project) {
+    let mut doc = original();
+    drawn(&mut doc, AL::Mid(4), what);
+    let dir = folder(&format!("signal-{what}"));
+    let mut p = read(&dir, &doc);
+    let b = &mut p.boards[0];
+    coppercraft_model::copper::set_plane(b, 2, true);
+    let net = Some(coppercraft_model::pcb::NetId(0));
+    let outline = rect(0, 0, 3000, 3000).into_iter().map(|(x, y)| pt(nm(x), nm(y))).collect();
+    let pour = Pour { name: "GND".into(), layer: Layer::Copper(2), outline, net, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+    b.items.push(Item { id: Id(9001), origin: None, net, kind: Kind::Pour(pour) }.into());
+    (dir, p)
+}
+
+/// Copper Altium had on a signal layer stays copper when that layer is made a plane here: the layer
+/// is written as a signal layer, and named.
+#[test]
+fn copper_from_altium_on_a_layer_made_a_plane_here_stays_copper() {
+    let mut wrong = vec![];
+    for what in DRAWN {
+        let (_, p) = made_plane(what);
+        let (doc, said, _) = there_and_back(&format!("signal-{what}-back"), &p);
+        let mid = doc.copper_layers()[2].id;
+        let named = said.iter().any(|w| w.contains("signal layer") && w.contains(if what == "part" { "track" } else { what }));
+        if !(2..32).contains(&mid) || count_on(&doc, what, mid) != 1 || !named {
+            wrong.push(format!("{what}: layer {mid}, {} there, {said:?}", count_on(&doc, what, mid)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // With nothing on it, it is a plane.
+    let (doc, ..) = there_and_back("signal-none-back", &made_plane("none").1);
+    assert!((39..55).contains(&doc.copper_layers()[2].id));
+}
+
+/// Over the originals the layer stays the signal layer it is there, with what is on it.
+#[test]
+fn a_layer_made_a_plane_here_stays_a_signal_layer_in_the_original() {
+    for what in DRAWN {
+        let (dir, p) = made_plane(what);
+        let out = dir.join("out");
+        let r = coppercraft_altium_import::writeback::export(&p, &dir.join("Board.PcbDoc"), &out).unwrap();
+        let doc = PcbDoc::read(&out.join("Board.PcbDoc")).unwrap();
+        assert_eq!(doc.copper_layers().iter().map(|l| l.id).collect::<Vec<_>>(), [1, 41, 5, 39, 32], "{what}");
+        assert_eq!(count_on(&doc, what, 5), 1, "{what}");
+        assert!(r.warnings.iter().any(|w| w.contains("kind (signal or plane)")), "{what}: {:?}", r.warnings);
+    }
+}
+
+/// What cut a plane in Altium still does in a new file, also after the plane was a signal layer here
+/// for a while. Texts and the objects of parts are drawn here as copper, which is said.
+#[test]
+fn voids_of_an_altium_plane_stay_voids() {
+    for what in DRAWN {
+        let mut doc = original();
+        let was = count_on(&doc, what, 41);
+        drawn(&mut doc, AL::Plane(3), what);
+        let mut p = read(&folder(&format!("void-{what}")), &doc);
+        for turned in [false, true] {
+            if turned {
+                coppercraft_model::copper::set_plane(&mut p.boards[0], 1, false);
+                coppercraft_model::copper::set_plane(&mut p.boards[0], 1, true);
+            }
+            let (doc, said, back) = there_and_back(&format!("void-{what}-back"), &p);
+            assert_eq!(doc.copper_layers().iter().map(|l| l.id).collect::<Vec<_>>(), [1, 41, 5, 39, 32], "{what}: {said:?}");
+            // Lines and arcs are compared as cuts: an arc comes back as short lines.
+            if matches!(what, "track" | "arc") {
+                let at = if what == "arc" { pt(nm(2300), nm(1500)) } else { pt(nm(2250), nm(1500)) };
+                assert!(!copper_at(&back.boards[0], 0, at) && copper_at(&back.boards[0], 0, pt(nm(2250), nm(1300))), "{what}");
+            } else {
+                assert_eq!(count_on(&doc, what, 41), was + 1, "{what}");
+            }
+            assert_eq!(said.iter().any(|w| w.contains("cut its copper in Altium")), matches!(what, "text" | "part"), "{what}: {said:?}");
+        }
+    }
+}
+
+/// A line moved from a signal layer onto an Altium plane is copper there, whatever file it is from.
+#[test]
+fn copper_moved_onto_an_altium_plane_stays_copper() {
+    let mut doc = original();
+    drawn(&mut doc, AL::Mid(4), "track");
+    let mut p = read(&folder("moved"), &doc);
+    let b = &mut p.boards[0];
+    let plane = b.stack.layers.iter().find(|l| l.kind == StackKind::Plane).unwrap().layer.unwrap();
+    let moved = b.items.iter_mut().find_map(|i| if let Kind::Track { layer, .. } = &mut i.kind { Some(layer) } else { None });
+    *moved.unwrap() = plane;
+    let (doc, said, _) = there_and_back("moved-back", &p);
+    assert!((2..32).contains(&doc.copper_layers()[1].id));
+    assert!(said.iter().any(|w| w.contains("Ground") && w.contains("signal layer") && w.contains("track")), "{said:?}");
+}
+
+/// An Altium plane made a signal layer here (#1093) is one in a new file: its voids are cutouts of
+/// its polygon and no copper. Over the original it is refused.
+#[test]
+fn an_altium_plane_made_a_signal_layer_has_no_copper_in_its_voids() {
+    for what in ["track", "arc", "fill", "region"] {
+        let mut doc = original();
+        drawn(&mut doc, AL::Plane(3), what);
+        let dir = folder(&format!("reverse-{what}"));
+        let mut p = read(&dir, &doc);
+        coppercraft_model::copper::set_plane(&mut p.boards[0], 1, false);
+        let e = coppercraft_altium_import::writeback::export(&p, &dir.join("Board.PcbDoc"), &dir.join("out")).unwrap_err().to_string();
+        assert!(e.contains("Ground") && e.contains("signal layer"), "{e}");
+        let (doc, _, back) = there_and_back(&format!("reverse-{what}-back"), &p);
+        let mid = doc.copper_layers()[1].id;
+        assert!((2..32).contains(&mid), "{what}: {mid}");
+        assert_eq!(doc.tracks().iter().filter(|t| t.layer_id() == mid).count() + doc.arcs().iter().filter(|t| t.layer_id() == mid).count() + doc.fills().iter().filter(|t| t.layer_id() == mid).count(), 0, "{what}");
+        let at = if what == "arc" { pt(nm(2300), nm(1500)) } else { pt(nm(2250), nm(1500)) };
+        let b = &back.boards[0];
+        let l = b.stack.layers.iter().find(|l| l.name == "Ground").unwrap().layer.unwrap();
+        let cut = |i: &Item| matches!(&i.kind, Kind::Region { layer, polygon, kind: RegionKind::Cutout } if *layer == l && polygon.contains(at));
+        assert!(b.items.iter().any(|i| cut(i)), "{what}: the void is still there");
+        assert!(!b.items.iter().any(|i| matches!(&i.kind, Kind::Pour(q) if q.layer == l && q.fill.iter().any(|f| f.contains(at)))), "{what}");
+    }
+}
+
 /// On real boards: the planes and their areas are the same after a new file as before it, and so is
 /// the copper that is left between the voids. Along the edge of the board that is what counts: the
 /// lines of the pullback there are pieces of another length in our file. A second new file is the same.
