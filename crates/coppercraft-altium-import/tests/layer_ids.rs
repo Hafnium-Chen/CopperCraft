@@ -368,7 +368,10 @@ fn swaps_a_pair(from: u8, to: u8) {
     // A project from before the pairs were read flips by the usual one, and changes nothing else.
     let mut old = p.clone();
     old.boards[0].layer_pairs.clear();
-    assert!(written(&old, &src).to_bytes().unwrap() == PcbDoc::read(&src).unwrap().to_bytes().unwrap());
+    for q in [&p, &old] {
+        let (files, _) = render(q, &src).unwrap();
+        assert!(files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1 == std::fs::read(&src).unwrap(), "byte for byte the same");
+    }
 }
 
 /// On every real board: the same edits, and every record names one layer after them.
