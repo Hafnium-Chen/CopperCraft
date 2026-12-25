@@ -107,14 +107,13 @@ pub(super) fn touch(b: &mut pcb::Board, ids: Vec<Id>, refill: bool) -> Result<To
     Ok(Touched { repoured: said, ..Default::default() })
 }
 
-/// After an edit, the internal planes whose splits it changed follow them when `refill`
-/// (`Session::refill_pours`) says so. Else no fill changes: only the pours the split does not
-/// reach stay up to date. Pours that are up to date leave the `stale_pours` of the `result`.
-pub(super) fn after_edit(before: &Project, after: &mut Project, refill: bool, result: &mut Value) {
+/// After an edit, the internal planes whose splits it changed follow them, as in Altium, also
+/// where the fills wait for the user: those pours leave the `stale_pours` of the `result`.
+pub(super) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
     for b in &mut after.boards {
         let Some(old) = before.boards.iter().find(|o| o.id == b.id && !Shared::same(o, b)) else { continue };
         // Cancelled, or a pour that cannot be filled: they stay out of date, and are named so.
-        let Ok(done) = coppercraft_pour::resplit(b, old, refill) else { continue };
+        let Ok(done) = coppercraft_pour::resplit(b, old) else { continue };
         if let Some(stale) = result.get_mut("stale_pours").and_then(Value::as_array_mut) {
             stale.retain(|id| !done.iter().any(|d| id.as_u64() == Some(d.0)));
         }
@@ -387,7 +386,7 @@ pub(crate) fn stale_violations(s: &Session, board: usize, stale: &[u64]) -> Vec<
 mod tests {
     use coppercraft_model::{Id, pcb};
     use crate::Session;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     thread_local! {
         /// How often a report on this thread looked for blocked pours.
@@ -751,63 +750,38 @@ mod tests {
         assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty(), "{why}");
     }
 
-    /// What is done to the split `id`, one after the other, ending with its delete.
-    fn split_edits(id: u64) -> [(&'static str, Value); 6] {
-        let items = json!([{"in": "board", "board": 0, "id": id}]);
-        [
-            ("edit.move", json!({"items": items, "dx": "-20mm", "dy": "25mm"})),
-            ("edit.rotate", json!({"items": items, "angle": 30})),
-            ("pcb.pour.set", json!({"board": 0, "id": id, "points": [["15mm", "15mm"], ["35mm", "15mm"], ["35mm", "35mm"]]})),
-            ("pcb.polygon.vertex", json!({"board": 0, "id": id, "index": 0, "to": ["18mm", "12mm"]})),
-            ("pcb.pour.set", json!({"board": 0, "id": id, "net": "VCC"})),
-            ("edit.delete", json!({"items": items})),
-        ]
-    }
-
-    /// In a script a plane follows a split that is added, moved, reshaped or deleted, where the
-    /// split was and where it is; the splits it does not reach are not filled again (#839).
+    /// A plane follows a split that is added, moved, reshaped or deleted, in the app as in a
+    /// script, where the split was and where it is; the splits it does not reach are not filled
+    /// again (#839).
     #[test]
     fn a_plane_follows_its_splits_and_leaves_the_far_ones_alone() {
-        let (mut s, _) = split_plane();
-        let before = coppercraft_pour::fills_poured();
-        let id = add_split(&mut s, "3V3", (42, 4), (50, 12));
-        // The new split, and the plane round it.
-        assert!(coppercraft_pour::fills_poured() - before <= 3, "{} fills", coppercraft_pour::fills_poured() - before);
-        as_repoured(&s, "added");
-        for (cmd, v) in split_edits(id) {
-            let was = fills(&s);
-            let r = s.run(cmd, v).unwrap_or_else(|e| panic!("{cmd}: {e}"));
-            assert!(r.get("stale_pours").is_none_or(|v| *v == json!([])), "{cmd}: {r}");
-            assert!(fills(&s) != was, "{cmd} changed no fill");
-            as_repoured(&s, cmd);
-        }
-        s.undo();
-        as_repoured(&s, "undo of the delete");
-        s.run("pcb.pour.remove", json!({"board": 0, "id": id})).unwrap();
-        as_repoured(&s, "removed");
-    }
-
-    /// In the app no edit fills a plane by itself: the plane is out of date, the splits the edit
-    /// does not reach are not, and a repour of the pours out of date is as one of them all.
-    #[test]
-    fn in_the_app_a_changed_split_leaves_its_plane_to_a_repour() {
-        let (mut s, ids) = split_plane();
-        s.refill_pours = false;
-        let (was, plane) = (fills(&s), ids[0]);
-        let id = add_split(&mut s, "3V3", (42, 4), (50, 12));
-        assert_eq!(fills(&s)[..was.len()], was[..], "only the new split is filled");
-        let catch_up = |s: &mut crate::Session, why: &str| {
-            let stale: Vec<u64> = coppercraft_pour::stale(&s.project.boards[0]).iter().map(|i| i.0).collect();
-            assert!(stale.contains(&plane) && ids[1..].iter().all(|i| !stale.contains(i)), "{why}: {stale:?}");
-            s.run("pcb.pour.repour", json!({"board": 0, "ids": stale})).unwrap();
-            as_repoured(s, why);
-        };
-        catch_up(&mut s, "added");
-        for (cmd, v) in split_edits(id) {
-            let poured = coppercraft_pour::fills_poured();
-            s.run(cmd, v).unwrap_or_else(|e| panic!("{cmd}: {e}"));
-            assert_eq!(coppercraft_pour::fills_poured(), poured, "{cmd} poured");
-            catch_up(&mut s, cmd);
+        for refill in [true, false] {
+            let (mut s, _) = split_plane();
+            s.refill_pours = refill;
+            let before = coppercraft_pour::fills_poured();
+            let id = add_split(&mut s, "3V3", (42, 4), (50, 12));
+            // The new split, and the plane round it.
+            assert!(coppercraft_pour::fills_poured() - before <= 3, "{} fills", coppercraft_pour::fills_poured() - before);
+            as_repoured(&s, "added");
+            let items = json!([{"in": "board", "board": 0, "id": id}]);
+            for (cmd, v) in [
+                ("edit.move", json!({"items": items, "dx": "-20mm", "dy": "25mm"})),
+                ("edit.rotate", json!({"items": items, "angle": 30})),
+                ("pcb.pour.set", json!({"board": 0, "id": id, "points": [["15mm", "15mm"], ["35mm", "15mm"], ["35mm", "35mm"]]})),
+                ("pcb.polygon.vertex", json!({"board": 0, "id": id, "index": 0, "to": ["18mm", "12mm"]})),
+                ("pcb.pour.set", json!({"board": 0, "id": id, "net": "VCC"})),
+                ("edit.delete", json!({"items": items})),
+            ] {
+                let was = fills(&s);
+                let r = s.run(cmd, v).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+                assert!(r.get("stale_pours").is_none_or(|v| *v == json!([])), "{cmd}: {r}");
+                assert!(fills(&s) != was, "{cmd} changed no fill");
+                as_repoured(&s, cmd);
+            }
+            s.undo();
+            as_repoured(&s, "undo of the delete");
+            s.run("pcb.pour.remove", json!({"board": 0, "id": id})).unwrap();
+            as_repoured(&s, "removed");
         }
     }
 
