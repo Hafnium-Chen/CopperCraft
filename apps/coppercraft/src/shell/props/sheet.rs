@@ -57,8 +57,9 @@ impl Shell {
         } else if matches!(item.kind, sch::Kind::Blanket(_)) {
             v.extra = Extra::Cover { sheet };
         } else {
-            let netlist = self.sheet_netlist().clone();
-            if let Some(net) = coppercraft_engine::commands::net_info(&self.session.project, &netlist, sheet, Id(id)) {
+            self.sheet_netlist();
+            let Some((_, netlist)) = &self.cross.netlist else { return };
+            if let Some(net) = coppercraft_engine::commands::net_info(&self.session.project, netlist, sheet, Id(id)) {
                 v.extra = Extra::SheetNet { sheet, id, net };
             }
         }
