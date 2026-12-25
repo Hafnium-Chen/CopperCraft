@@ -102,7 +102,7 @@ const EVERY_VIOLATION: &str = "Every violation here";
 
 /// What a No ERC marker can be set to waive: everything, or one kind.
 pub(in crate::shell) fn waived() -> Vec<(String, Value)> {
-    std::iter::once((EVERY_VIOLATION, "")).chain(NO_ERC_RULES.iter().copied()).map(|(name, id)| (name.into(), json!(id))).collect()
+    std::iter::once(("", EVERY_VIOLATION)).chain(NO_ERC_RULES.iter().copied()).map(|(id, name)| (name.into(), json!(id))).collect()
 }
 
 /// The rows for one item, in Altium's order. `one` when it is the only one selected.
