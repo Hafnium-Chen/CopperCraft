@@ -71,6 +71,11 @@ fn what_the_trip_moved_is_no_change_here() {
         let b = Bench::new(if new_files { "again-quiet-new" } else { "again-quiet" });
         let mut s = b.open();
         via(&mut s, "50.123456mm");
+        // One covered on both sides, one on the bottom only: Altium has each with a mask of its own.
+        via(&mut s, "52.123456mm");
+        if let Kind::Via(v) = &mut s.project.boards[0].items.last_mut().unwrap().kind {
+            v.mask.open.top = true;
+        }
         s.run("pcb.place.footprint", json!({"board": 0, "part": "CAP-0805", "at": ["40.123456mm", "35.000001mm"], "designator": "C9", "rotation": 37.3, "bottom": true})).unwrap();
         if new_files {
             // Not written into a sheet that has no text to copy the look of, as the export says.
@@ -108,6 +113,30 @@ fn a_sheet_removed_in_altium_is_named() {
     assert!(named(&r["theirs"]), "{r:#}");
     let r = s.run("project.reload_altium", json!({"keep": false})).unwrap();
     assert!(named(&r["loaded"]) && s.project.sheets.len() == 1, "{r:#}");
+}
+
+/// A file that is only gone from its folder is refused by name while the project still lists it,
+/// however the project file itself has changed, and nothing here is lost.
+#[test]
+fn a_missing_file_the_project_still_lists_is_refused() {
+    for (k, (gone, listed)) in [("Board.PcbDoc", "Board.PcbDoc"), ("Main.SchDoc", "Main.SchDoc"), ("Main.SchDoc", ".\\MAIN.SCHDOC")].into_iter().enumerate() {
+        let b = Bench::new(&format!("again-lost{k}"));
+        let mut s = b.open();
+        let was = s.project.clone();
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let text = std::fs::read_to_string(&b.prj).unwrap();
+        assert!(text.contains(&format!("DocumentPath={gone}")), "{text}");
+        std::fs::write(&b.prj, text.replace(&format!("DocumentPath={gone}"), &format!("DocumentPath={listed}")) + "\r\n[Parameter1]\r\nName=Rev\r\nValue=B\r\n").unwrap();
+        std::fs::remove_file(b.prj.with_file_name(gone)).unwrap();
+        let r = changes(&mut s);
+        let why = r["why"].as_str().unwrap_or_default();
+        assert!(r["state"] == "missing" && why.contains(gone) && why.contains("put it back"), "{r:#}");
+        for a in [json!({}), json!({"keep": true}), json!({"keep": false})] {
+            let e = s.run("project.reload_altium", a).unwrap_err().to_string();
+            assert!(e.contains(gone) && e.contains("put it back"), "{e}");
+        }
+        assert!(s.project == was, "{gone}: something changed");
+    }
 }
 
 /// What Altium removed is removed, and what was only exported to a folder stays.

@@ -3,7 +3,7 @@
 use crate::altium_exports::exports;
 use crate::altium_merge::{Both, Sides, line_up, rows, together};
 use crate::{Command, Error, Session, params};
-use coppercraft_altium_import::{Imported, import};
+use coppercraft_altium_import::{Imported, import, still_listed};
 use coppercraft_model::{AltiumLink, Project};
 use serde::Deserialize;
 use serde_json::json;
@@ -82,10 +82,11 @@ fn changed(p: &Project) -> crate::Result<(AltiumLink, Vec<String>)> {
         return Err(Error::Refused(format!("the Altium original {} is not there any more: put it back, or give export.altium its new place as `source`", link.path.display())));
     }
     let now = link.differs(&link.path);
-    let main = link.path.file_name().unwrap_or_default().to_string_lossy();
     // A document the project no longer lists was removed in Altium; one it still lists is lost.
-    if !now.missing.is_empty() && !now.changed.iter().any(|f| *f == main) {
-        return Err(Error::Refused(format!("{} is not in {} any more: put it back, or remove it from the project in Altium and save the project there", now.missing.join(", "), link.path.parent().unwrap_or(&link.path).display())));
+    let lost = still_listed(&link.path, now.missing.clone());
+    if !lost.is_empty() {
+        let (are, it) = if lost.len() == 1 { ("is", "it") } else { ("are", "them") };
+        return Err(Error::Refused(format!("{} {are} not in {} any more, and {} still lists {it}: put {it} back, or remove {it} from the project in Altium and save the project there", lost.join(", "), link.path.parent().unwrap_or(&link.path).display(), link.path.file_name().unwrap_or_default().display())));
     }
     if now.is_empty() {
         return Err(Error::Refused(format!("nothing to load: the Altium files at {} are as they were imported", link.path.display())));
