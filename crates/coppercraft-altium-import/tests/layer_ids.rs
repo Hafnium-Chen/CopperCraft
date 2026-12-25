@@ -1,6 +1,6 @@
 //! A board record names its layer twice: one byte at its start, and the full number further on,
-//! which is the one Altium goes by. Our own import reads only the byte, so these tests read the
-//! bytes of the file (#1058). Hand-made boards, and the corpus when there is one.
+//! which is the one Altium goes by. Our own import reads the full number only for Mechanical 17 to
+//! 32, so these tests read the bytes of the file (#1058). Hand-made boards, and the corpus when there is one.
 
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Prim, Primitive, PropRecord, build};
@@ -247,6 +247,21 @@ fn a_flipped_part_is_on_the_other_side_with_all_it_has() {
     }
     assert_eq!(on(&now, "Pads6"), [32]);
     assert!(now.regions().iter().chain(now.shape_regions()).all(|r| r.layer_id() == 34));
+}
+
+/// Mechanical 17 to 32 have the byte of 16, and the full number names the layer.
+#[test]
+fn an_object_moved_to_a_high_mechanical_layer_has_its_full_number() {
+    let (src, p) = saved("high", &original());
+    for (k, number) in [(17, 0x0102_0011), (32, 0x0102_0020)] {
+        let mut q = p.clone();
+        q.boards[0].items.iter_mut().filter_map(|it| layer_of(&mut it.kind)).for_each(|l| *l = Layer::Mechanical(k));
+        let now = numbers(&written(&q, &src));
+        for stream in ["Tracks6", "Arcs6", "Fills6", "Texts6"] {
+            let ids: Vec<_> = now.iter().filter(|n| n.0 == stream).map(|n| (n.2, n.3)).collect();
+            assert_eq!(ids, [(72, number), (33, full(33))], "{stream}");
+        }
+    }
 }
 
 /// On every real board: the same edits, and every record names one layer after them.

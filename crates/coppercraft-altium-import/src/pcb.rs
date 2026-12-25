@@ -33,11 +33,19 @@ pub(crate) struct Ctx<'a> {
     pub(crate) file: &'a str,
     /// Altium layer ids of the copper stack, top to bottom.
     pub(crate) copper: Vec<u8>,
+    /// Whether tracks, arcs, fills, texts and pads on Mechanical 17 to 32 are read there. Before
+    /// [`HIGH_REV`] they were read on 16, the layer their one byte id names.
+    pub(crate) high: bool,
 }
 
 impl Ctx<'_> {
     fn n(&self) -> u8 {
         self.copper.len().max(2) as u8
+    }
+
+    /// The layer of a record.
+    pub(crate) fn of(&self, r: &impl ap::Primitive) -> Layer {
+        self.layer(if self.high { r.layer() } else { AL::from_id(r.layer_id()) })
     }
 
     pub(crate) fn layer(&self, l: AL) -> Layer {
@@ -160,7 +168,7 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     let size = |x: i32, y: i32| if turned { p(y, x) } else { p(x, y) };
     let top = (shape(a.top_shape(), raw, 0), size(a.top_size_x(), a.top_size_y()));
     let bot = (shape(a.bottom_shape(), &[], 0), size(a.bottom_size_x(), a.bottom_size_y()));
-    let layer = cx.layer(a.layer());
+    let layer = cx.of(a);
     let i32_at = |o: usize| main.get(o..o + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     // Expansion modes (offsets 101, 102): 2 is a manual value (paste at 86, mask at 90).
     let manual = |mode: usize, at: usize| (main.get(mode) == Some(&2)).then(|| i32_at(at).map(nm)).flatten();
@@ -272,7 +280,7 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
-/// 12: see [`SPLIT_REV`].
+/// 12: see [`SPLIT_REV`] and [`HIGH_REV`].
 pub(crate) const BOARD_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
 pub(crate) const NAMES_REV: u32 = MASK_REV + 1;
@@ -280,6 +288,8 @@ pub(crate) const NAMES_REV: u32 = MASK_REV + 1;
 pub(crate) const PART_NAMES_REV: u32 = NAMES_REV + 1;
 /// The [`BOARD_REV`] from which the areas of a split plane are filled ([`planes`]).
 pub(crate) const SPLIT_REV: u32 = PART_NAMES_REV + 1;
+/// The [`BOARD_REV`] from which objects on Mechanical 17 to 32 are read there, not on 16.
+pub(crate) const HIGH_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -473,7 +483,7 @@ pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
 /// names of parts go.
 pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
-    let cx = Ctx { file, copper };
+    let cx = Ctx { file, copper, high: rev >= HIGH_REV };
     let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
 
     let waived = d.compound.stream("/WaivedViolations/Header").and_then(|h| Some(u32::from_le_bytes(h.get(..4)?.try_into().ok()?))).unwrap_or(0);
@@ -591,14 +601,14 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             Some(c) => (frames[c].p(a), frames[c].p(bb)),
             None => (a, bb),
         };
-        let layer = side(comp, cx.layer(t.layer()));
+        let layer = side(comp, cx.of(t));
         put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(Kind::Track { layer, a, b: bb, width: nm(t.width()) }, t.is_keepout()));
     }
     for (i, t) in d.arcs().iter().enumerate() {
         let comp = owner(t.component(), n);
         let arc = Arc::from_angles(p(t.cx(), t.cy()), nm(t.radius()), t.start_angle(), t.end_angle());
         let arc = comp.map_or(arc, |c| frames[c].arc(arc));
-        let layer = side(comp, cx.layer(t.layer()));
+        let layer = side(comp, cx.of(t));
         put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(Kind::Arc { layer, arc, width: nm(t.width()) }, t.is_keepout()));
     }
     for (i, v) in d.vias().iter().enumerate() {
@@ -653,7 +663,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             let d = angle - fr.pl.rotation;
             angle = norm(if fr.pl.mirror { -d } else { d });
         }
-        let layer = side(comp, cx.layer(f.layer()));
+        let layer = side(comp, cx.of(f));
         put(&mut b, project, comp, "Fills6", i, net(f.net()), kept(Kind::Fill { layer, a, b: bb, angle }, f.is_keepout()));
     }
     // Texts: designator and comment strings are flagged at bytes 41 and 40 of the main block.
@@ -677,7 +687,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
                 }
             }
         }
-        let mut tx = Text { layer: cx.layer(t.layer()), at: p(t.x(), t.y()), text, height: nm(t.height()), stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()) };
+        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()) };
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);
