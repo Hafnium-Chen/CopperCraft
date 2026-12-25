@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&VCS_INIT, &VCS_STATUS, &VCS_COMMIT, &VCS_LOG, &VCS_DIFF, &VCS_DISCARD, &VCS_TAG, &VCS_REMOTE_SET, &VCS_PUSH, &VCS_PULL, &VCS_RELEASE, &VCS_RELEASES]
+    vec![&VCS_INIT, &VCS_STATUS, &VCS_COMMIT, &VCS_LOG, &VCS_DIFF, &VCS_OPEN, &VCS_DISCARD, &VCS_TAG, &VCS_REMOTE_SET, &VCS_PUSH, &VCS_PULL, &VCS_RELEASE, &VCS_RELEASES]
 }
 
 fn refused(e: impl std::fmt::Display) -> Error {
@@ -118,7 +118,7 @@ cmd!(VCS_LOG, "vcs.log", "History", "The newest `limit` revisions (default 20), 
         Ok(json!({"commits": repo(s)?.log(a.limit.unwrap_or(20)).map_err(refused)?}))
     });
 
-cmd!(VCS_DIFF, "vcs.diff", "Compare Revisions", "What changed between two revisions, object by object: components, tracks, vias, wires, labels, pours and nets added, removed or changed, each with a one-line summary such as \"R1 moved 2.0 mm\" and a `sel` to highlight it. `from` defaults to the last revision (HEAD), `to` to the design as it is now, saved or not. Revisions are ids from vcs.log, tags, or HEAD~1.", edits: false, effect: Reads,
+cmd!(VCS_DIFF, "vcs.diff", "Compare Revisions", "What changed between two revisions, object by object: components, tracks, vias, wires, labels, pours and nets added, removed or changed, each with its `name`, a one-line summary such as \"R1 moved 2.0 mm\", the `details` that differ (`what`, `from`, `to`) and a `sel` to highlight it. `from` defaults to the last revision (HEAD), `to` to the design as it is now, saved or not. Revisions are ids from vcs.log, tags, or HEAD~1.", edits: false, effect: Reads,
     example: json!({"from": "HEAD"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -154,12 +154,30 @@ fn sel(p: &Project, c: &coppercraft_vcs::Change) -> Option<Value> {
     }
 }
 
+cmd!(VCS_OPEN, "vcs.open", "Open a Copy", "Open the project as it was at revision `rev` (an id from vcs.log, a tag, or HEAD~1) as a new project that has not been saved, to look at or to take on from there with project.save_as. The project's own files stay as they are. The open project is closed without saving, and so are parts open in the editor (`parts_closed`); an agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+    example: json!({"rev": "HEAD"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { rev: String }
+        let a: A = params("vcs.open", v)?;
+        let mut p = repo(s)?.project_at(&a.rev, &project_file(s)?).map_err(refused)?;
+        p.name = format!("{} at {}", p.name, a.rev.rsplit('/').next().unwrap_or(&a.rev));
+        let (closed, name) = (super::close_parts(s), p.name.clone());
+        s.replace(p, None);
+        s.dirty = true;
+        Ok(json!({"name": name, "parts_closed": closed}))
+    });
+
 cmd!(VCS_DISCARD, "vcs.discard", "Discard Changes", "Throw away every change since the last revision: modified and deleted files are put back as they were and the project is reopened. New files are left alone. Only files in the project's folder; other files in the same git repository are left alone. This cannot be undone. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Files,
     example: json!({}),
     run: |s, _| {
         let (r, file) = (repo(s)?, project_file(s)?);
         let restored = r.discard().map_err(refused)?;
-        let p = coppercraft_model::file::open(&file).map_err(refused)?;
+        let mut p = coppercraft_model::file::open(&file).map_err(refused)?;
+        // A change order file added since stays, but what its orders made is gone.
+        if !p.change_orders.is_empty() && let Ok(was) = r.project_at("HEAD", &file) {
+            p.change_orders.iter_mut().filter(|o| !was.change_orders.iter().any(|w| w.id == o.id)).for_each(|o| o.undone = true);
+        }
         s.replace(p, Some(file.clone()));
         // The dropped edits are not to be offered back.
         crate::autosave::saved(s, Some(&file));
@@ -219,10 +237,36 @@ cmd!(VCS_PULL, "vcs.pull", "Pull", "Fetch the remote's new revisions and merge t
         Ok(serde_json::to_value(p).unwrap_or_default())
     });
 
+/// A release made with vcs.release.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Release {
+    pub name: String,
+    pub tag: String,
+    /// The revision that holds its outputs.
+    pub id: String,
+    pub short: String,
+    pub date: String,
+    pub author: String,
+    pub notes: String,
+    /// Its folder of outputs is there.
+    pub exists: bool,
+    pub dir: PathBuf,
+}
+
+/// The releases of the project at `file`, newest first.
+pub fn releases(r: &coppercraft_vcs::Repo, file: &Path) -> Result<Vec<Release>> {
+    r.tags("release/").map_err(refused)?.into_iter().map(|(tag, c)| {
+        let name = tag.trim_start_matches("release/").to_string();
+        let dir = release_dir(file, &name)?;
+        let notes = c.message.split_once("\n\n").map(|(_, n)| n.trim().to_string()).unwrap_or_default();
+        Ok(Release { exists: dir.is_dir(), dir, name, tag, id: c.id, short: c.short, date: c.date, author: c.author, notes })
+    }).collect()
+}
+
 /// Where a release's outputs go: `Project Outputs/<name>` in the project's folder, as an
 /// absolute path (outjob.run would join a relative one onto the project folder again).
-fn release_dir(s: &Session, name: &str) -> Result<PathBuf> {
-    std::path::absolute(super::design::project_dir(&project_file(s)?).join("Project Outputs").join(name)).map_err(refused)
+fn release_dir(file: &Path, name: &str) -> Result<PathBuf> {
+    std::path::absolute(super::design::project_dir(file).join("Project Outputs").join(name)).map_err(refused)
 }
 
 /// The output job a release runs: `job` if given, else the project folder's only .ccoutjob or
@@ -263,7 +307,7 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
         if r.tags(&tag).map_err(refused)?.iter().any(|(t, _)| *t == tag) {
             return Err(Error::Refused(format!("there is already a release {name}; pick another name (vcs.releases lists them)")));
         }
-        let dir = release_dir(s, name)?;
+        let dir = release_dir(&project_file(s)?, name)?;
         if dir.exists() {
             return Err(Error::Refused(format!("{} already exists; delete that folder or pick another release name", dir.display())));
         }
@@ -295,13 +339,5 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
 cmd!(VCS_RELEASES, "vcs.releases", "Releases", "Every release made with vcs.release, newest first: its name, tag, revision, date, notes and the folder its outputs are in (`exists` is false when that folder was deleted; its files are still in the tagged revision).", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
-        let r = repo(s)?;
-        let mut out = vec![];
-        for (tag, c) in r.tags("release/").map_err(refused)? {
-            let name = tag.trim_start_matches("release/").to_string();
-            let dir = release_dir(s, &name)?;
-            let notes = c.message.split_once("\n\n").map(|(_, n)| n.trim().to_string()).unwrap_or_default();
-            out.push(json!({"name": name, "tag": tag, "id": c.id, "short": c.short, "date": c.date, "author": c.author, "notes": notes, "exists": dir.is_dir(), "dir": dir}));
-        }
-        Ok(json!({"releases": out}))
+        Ok(json!({"releases": releases(&repo(s)?, &project_file(s)?)?}))
     });

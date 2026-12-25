@@ -175,7 +175,8 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, #[serde(flatten)] eco: super::eco::Options }
         let a: A = params("sch.update_from_pcb", v)?;
-        super::eco::run(s, &a.eco, |s, gate| update_schematic(s, a.board, gate))
+        let of = super::eco::Of { direction: coppercraft_model::change_order::Direction::ToSchematic, board: a.board };
+        super::eco::run(s, &a.eco, of, |s, gate| update_schematic(s, a.board, gate))
     });
 
 /// Update Schematics: every change that `gate` lets through.

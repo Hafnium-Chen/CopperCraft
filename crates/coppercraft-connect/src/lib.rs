@@ -739,14 +739,15 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         out.push(Net { name: unique, pins });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    // One pin number is one piece of metal: a pin shared by every unit of a part can only be on one net.
+    // One pin number is one piece of metal: a pin shared by every unit of a part can only be on one
+    // net. Parts not numbered yet (`U?`) are different parts.
     let mut on: BTreeMap<&PinRef, BTreeSet<&str>> = BTreeMap::new();
     for net in &out {
         for pin in &net.pins {
             on.entry(pin).or_default().insert(&net.name);
         }
     }
-    for (pin, nets) in on.into_iter().filter(|(_, n)| n.len() > 1) {
+    for (pin, nets) in on.into_iter().filter(|(p, n)| n.len() > 1 && !p.designator.ends_with('?')) {
         let first = nets.first().unwrap_or(&"").to_string();
         let (d, p) = (&pin.designator, &pin.pin);
         warnings.push(format!("pin {d}.{p} is on {} nets, {}, but it is one pin and the board gives it only one of them; wire it the same on every unit of {d} (if two different parts are both called {d}, rename one)", nets.len(), nets.into_iter().collect::<Vec<_>>().join(" and ")));

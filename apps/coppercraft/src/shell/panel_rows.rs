@@ -107,6 +107,11 @@ impl Glyph {
             p.add(Shape::line(line.iter().map(|&(x, y)| r.min + vec2(x * s, y * s)).collect(), stroke));
         }
     }
+
+    /// Draw it in its own colour in `r`, for a table's cell.
+    pub fn draw(self, p: &Painter, r: Rect) {
+        self.paint(p, r, Stroke::new(1.2, self.ink(&Tokens::get())));
+    }
 }
 
 /// The ground of a row that is picked, under the pointer or has the keyboard.
@@ -126,7 +131,7 @@ pub fn warn_ink(t: &Tokens) -> Color32 {
 }
 
 /// Red that reads as text on the card in both themes.
-fn error_ink(t: &Tokens) -> Color32 {
+pub fn error_ink(t: &Tokens) -> Color32 {
     if solidcraft_theme::is_dark() { t.error } else { t.form_error }
 }
 

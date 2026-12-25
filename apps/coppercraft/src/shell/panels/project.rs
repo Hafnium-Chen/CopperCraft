@@ -72,6 +72,14 @@ impl Shell {
         }
     }
 
+    /// A project that was just made, or that an agent opened, shows one tab: its first schematic, or
+    /// its first board. The Projects tree opens the others.
+    pub(in crate::shell) fn pn_show_first(&mut self) {
+        self.pn_opened();
+        let kind = if self.session.project.sheets.is_empty() { DocKind::Pcb } else { DocKind::Schematic };
+        self.pn_open_doc(kind, 0);
+    }
+
     /// No document tab is open (the editor keeps the first document behind an empty page).
     pub(in crate::shell) fn pn_none_open(&self) -> bool {
         self.docs.iter().all(|d| d.index < super::PART_DOC && self.pn_doc_id(d.kind, d.index).is_some_and(|id| self.pn.closed.contains(&id)))

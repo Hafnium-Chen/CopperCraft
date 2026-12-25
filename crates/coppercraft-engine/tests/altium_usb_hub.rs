@@ -66,21 +66,21 @@ fn usb_hub_goes_to_altium_and_back() {
     let names = |b: &coppercraft_model::pcb::Board| b.rules.iter().map(|r| r.name().to_string()).collect::<BTreeSet<_>>();
     assert!(names(a).is_subset(&names(b)), "{} of {} rules back", names(a).intersection(&names(b)).count(), names(a).len());
 
-    // The 4-layer stack, and every dielectric's thickness and Dk. The planes are positive copper
-    // with pours, which Altium's (negative) internal planes cannot hold: they go as signal layers.
-    let copper = |b: &coppercraft_model::pcb::Board| b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).map(|l| (l.name.clone(), l.layer)).collect::<Vec<_>>();
-    assert_eq!(copper(a).len(), 4);
+    // The 4-layer stack, and every dielectric's thickness and Dk. The planes come back
+    // as Altium's internal planes, each in its place.
+    let copper = |b: &coppercraft_model::pcb::Board| b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).map(|l| (l.name.clone(), l.kind)).collect::<Vec<_>>();
+    assert_eq!(copper(a).iter().map(|l| l.1).collect::<Vec<_>>(), [StackKind::Signal, StackKind::Plane, StackKind::Plane, StackKind::Signal]);
     assert_eq!(copper(b), copper(a));
     // Every pour is still on its layer and net.
     let pours = |b: &coppercraft_model::pcb::Board| {
         b.items.iter().filter_map(|i| match &i.kind {
-            Kind::Pour(p) => Some(format!("{:?} {}", p.layer, p.net.and_then(|n| b.nets.get(n.0 as usize)).map_or("", |n| n.name.as_str()))),
+            Kind::Pour(p) => Some(format!("{} {}", b.stack.layers.iter().find(|l| l.layer == Some(p.layer)).map_or("", |l| l.name.as_str()), p.net.and_then(|n| b.nets.get(n.0 as usize)).map_or("", |n| n.name.as_str()))),
             _ => None,
         }).collect::<BTreeSet<_>>()
     };
-    assert!(pours(a).iter().any(|p| p == "Copper(2) +3V3"), "{:?}", pours(a));
+    assert!(pours(a).iter().any(|p| p == "PWR +3V3"), "{:?}", pours(a));
     assert_eq!(pours(b), pours(a));
-    assert!(warnings.iter().any(|w| w.contains("internal plane")), "{warnings:?}");
+    assert!(warnings.iter().filter(|w| w.contains("plane")).all(|w| w.contains("PlaneConnect_Vias")), "{warnings:?}");
     let diel = |b: &coppercraft_model::pcb::Board| b.stack.layers.iter().filter(|l| l.kind == StackKind::Dielectric).map(|l| (l.thickness, l.dielectric_constant)).collect::<Vec<_>>();
     let (da, db) = (diel(a), diel(b));
     assert_eq!(da.len(), 3);

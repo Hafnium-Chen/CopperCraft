@@ -60,6 +60,8 @@ pub(super) enum After {
     Create,
     /// Replace the project with this Altium one.
     Import(PathBuf),
+    /// Open the project as it was at this revision, as a new one.
+    Copy(String),
     /// Close only the selected document tabs.
     Tabs(Vec<DocKey>),
 }
@@ -347,6 +349,7 @@ impl Shell {
                 After::Example(_) => "opening the example",
                 After::Create => "creating the new project",
                 After::Import(_) => "importing the Altium project",
+                After::Copy(_) => "opening a copy",
                 After::Tabs(_) => "closing the selected tabs",
             };
             let mut text = format!("{name} has changes that are not saved. Save them before {doing}?");
@@ -425,6 +428,7 @@ impl Shell {
             After::Example(i) => self.open_home_example(i),
             After::Create => self.np_create(),
             After::Import(path) => self.home_import_now(&path),
+            After::Copy(rev) => self.store_open_copy(&rev),
             After::Tabs(docs) => self.dt_finish_close(docs),
         }
     }

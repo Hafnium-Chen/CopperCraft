@@ -168,7 +168,8 @@ fn cutouts(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, repor
         *report.changed.entry("Regions6".into()).or_default() += 1;
     }
     for c in now {
-        cutout(c, doc, report);
+        cutout(c, None, doc);
+        *report.added.entry("Regions6".into()).or_default() += 1;
     }
     if open > 0 {
         // What the open ones were is not known, so nothing is taken out.

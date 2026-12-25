@@ -638,11 +638,13 @@ impl Session {
 
     /// What undo and redo leave as it is: the stamp and templates, and where the Altium originals
     /// are now. What the originals held goes with the design that was made from them.
+    /// The change orders stay in the history, marked undone or not.
     fn carry_over(&self, to: &mut Project) {
         (to.stamp, to.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         if let (Some(link), Some(now)) = (&mut to.altium, &self.project.altium) {
             link.path.clone_from(&now.path);
         }
+        coppercraft_model::change_order::carry(&self.project.change_orders, &mut to.change_orders);
     }
 
     pub fn undo(&mut self) -> Option<String> {

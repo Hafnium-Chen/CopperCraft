@@ -227,7 +227,12 @@ pub fn text(text: &str, wide: u32, special: Option<bool>) -> Text {
     m[41] = u8::from(special == Some(true));
     wr(&mut m, 46, &utf16_64("Arial"));
     wr(&mut m, 115, &wide.to_le_bytes());
+    // The anchor is the bottom left corner.
+    m[132] = 3;
     wr(&mut m, 161, &utf16_64("Arial"));
+    // The layer id after this and the wide copy count: without it Altium shows a special string as
+    // it is written, and the first 255 letters of a long text.
+    m[225] = 1;
     let mut t = Text(prim(kind::TEXT, &[m, vec![0]]));
     let narrow: String = text.chars().map(|c| if c.is_ascii() { c } else { '?' }).collect();
     t.set_text(&narrow);

@@ -102,8 +102,8 @@ fn flagged_mid_layers_have_no_through_hole_pad_and_go_back_into_the_file() {
                 p.net = Some(NetId(0));
             }
         }
-        let at = pt(pin * 25_400_000 + x, 0);
-        let kind = Kind::Track { layer: Layer::Copper(1), a: at, b: at + pt(0, 10_000), width: 100_000 };
+        let x = pin * 25_400_000 + x;
+        let kind = Kind::Track { layer: Layer::Copper(1), a: pt(x, 0), b: pt(x, 10_000), width: 100_000 };
         b.items = vec![Item { id: coppercraft_model::Id(900_000), origin: None, net: Some(NetId(1)), kind }.into()];
         coppercraft_drc::check(&b).into_iter().map(|v| v.kind).filter(|k| matches!(k, coppercraft_drc::Kind::Short | coppercraft_drc::Kind::Clearance)).collect::<Vec<_>>()
     };

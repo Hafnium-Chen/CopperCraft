@@ -250,7 +250,8 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
             .map_err(|e| Error::Refused(format!("saved to {}, but copying the project's other files from {} stopped: {e}", path.display(), old_dir.display())))?;
         moved.extend(carried.iter().filter(|f| ext_is(f, &[coppercraft_parts::cclib::EXT])).map(|f| (old_dir.join(f), new_dir.join(f))));
         let old_file = current(s);
-        let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref()].into_iter().flatten().collect();
+        let orders = old_file.as_deref().map(coppercraft_model::change_order::path_of);
+        let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref(), orders.as_deref()].into_iter().flatten().collect();
         left = left_behind(&old_dir, &new_dir, &carried, &renamed);
     }
     s.path = Some(path.clone());

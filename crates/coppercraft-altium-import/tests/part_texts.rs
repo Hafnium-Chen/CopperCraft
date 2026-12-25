@@ -1,7 +1,7 @@
 //! A board written without an Altium original has each 3D body and region once, and each part
 //! under its own name and comment (#959). Hand-made boards only.
 
-use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord};
+use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, Record};
 use coppercraft_altium_import::{import, writeback::render_new};
 use coppercraft_model::geom::{BoardPlacement, Point, Polygon, pt};
 use coppercraft_model::pcb::{Board, Body, Component, Footprint, Item, Kind, Layer, RegionKind, Text};
@@ -70,6 +70,23 @@ fn a_part_with_a_hidden_designator_keeps_its_name_and_comment() {
     let shown = |k: usize| parts[k].footprint.items.iter().filter(|i| matches!(i.kind, Kind::Text(_))).count();
     assert_eq!((shown(0), shown(1)), (1, 0));
     assert!(parts.iter().all(|c| c.params.iter().any(|p| p.name == "Comment" && p.value == format!("{} comment", c.designator))));
+}
+
+/// Altium writes an empty text as length 2 with nothing after it, and shows an error on opening
+/// a board that has the two bytes (#980).
+#[test]
+fn a_part_with_no_designator_is_written_as_altium_does() {
+    let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
+    b.components.extend([part("", false).into(), part("R1", true).into()]);
+    let mut p = Project::new("P");
+    p.boards.push(b.into());
+    let (files, _) = render_new(&p).unwrap();
+    let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0 == "B.PcbDoc").unwrap().1).unwrap();
+    let raw: Vec<(String, usize)> = doc.wide_strings().iter().map(|w| (w.text(), w.raw().len())).collect();
+    assert_eq!(raw, [(String::new(), 8), (" comment".into(), 26), ("R1".into(), 14), ("R1 comment".into(), 30)]);
+    assert_eq!(doc.wide_strings()[0].raw()[4..], 2u32.to_le_bytes());
+    let texts = |k: u16| doc.texts().iter().filter(|t| t.component() == Some(k)).map(|t| doc.text_string(t)).collect::<Vec<_>>();
+    assert_eq!((texts(0), texts(1)), (vec![String::new(), " comment".into()], vec!["R1".into(), "R1 comment".into()]));
 }
 
 /// A model that cannot be unpacked leaves its bodies plain, and the import says so.

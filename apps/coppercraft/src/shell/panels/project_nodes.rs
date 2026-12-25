@@ -4,12 +4,12 @@
 
 use super::project_find::{Hit, holds};
 use super::project_libs::Lib;
-use super::project_marks::{Check, Checks, Git};
+use super::project_marks::{Check, Checks, Entry, Git};
 use crate::shell::panel_rows::{Fold, Glyph};
 use crate::shell::DocKind;
 use coppercraft_model::Project;
 use coppercraft_model::file::DocNames;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Rows listed in one group of a library; search finds the rest of a whole KiCad import.
@@ -43,6 +43,10 @@ pub(super) enum What {
     Variant(Option<String>),
     Outputs,
     Job(PathBuf),
+    /// What else is in the project's folder.
+    Files,
+    Dir(PathBuf),
+    File(PathBuf),
 }
 
 pub(super) struct Node {
@@ -82,6 +86,8 @@ pub(super) struct Facts<'a> {
     pub dirty: bool,
     pub checks: &'a Checks,
     pub git: &'a HashMap<PathBuf, Git>,
+    /// Everything in that folder.
+    pub folder: &'a [Entry],
     /// The Altium files that were changed outside, by name.
     pub outside: &'a [String],
 }
@@ -178,6 +184,8 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
         (node.file, node.git) = (j.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), git(j));
     }
 
+    other_files(&mut t, f);
+
     for i in (0..t.0.len()).rev() {
         t.0[i].end = t.0[i].end.max(i + 1);
         if let Some(up) = t.0[i].up {
@@ -185,6 +193,30 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
         }
     }
     t.0
+}
+
+/// The files in the project's folder that have no row of their own above, in their folders.
+fn other_files(t: &mut Tree, f: &Facts) {
+    let Some(dir) = f.dir else { return };
+    let names = [&f.names.project].into_iter().chain(&f.names.sheets).chain(&f.names.boards).map(|n| dir.join(n));
+    let own: HashSet<PathBuf> = names.chain(f.jobs.iter().cloned()).chain(f.libs.iter().filter_map(|l| l.path.clone())).collect();
+    // A folder with nothing else in it is left out too.
+    let shown: HashSet<&Path> = f.folder.iter().filter(|e| !e.dir && !own.contains(&e.path)).flat_map(|e| e.path.ancestors()).collect();
+    if shown.is_empty() {
+        return;
+    }
+    let mut above = vec![t.folder(0, What::Files, "files", "Other Files")];
+    t.0[above[0]].shut = true;
+    for e in f.folder.iter().filter(|e| shown.contains(e.path.as_path())) {
+        let label = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        above.truncate(e.depth + 1);
+        let (what, glyph) = if e.dir { (What::Dir(e.path.clone()), Glyph::Folder) } else { (What::File(e.path.clone()), Glyph::Job) };
+        let node = t.add(above.last().copied(), what, format!("file:{}", e.path.display()), glyph, label);
+        (node.file, node.shut) = (e.path.display().to_string(), true);
+        if e.dir {
+            above.push(t.0.len() - 1);
+        }
+    }
 }
 
 /// The rows someone folded (false) or opened (true), by key.
@@ -280,7 +312,9 @@ fn list(lines: &mut Vec<Line>, lib: &Lib, (l, group): (usize, Group), depth: usi
 pub(super) fn flatten(nodes: &[Node], libs: &[Lib], folds: &Folds, want: &str, found: &[Hit]) -> Vec<Line> {
     let searching = !want.is_empty();
     let named = |n: &Node| match n.what {
-        What::Project | What::Sources | What::Libraries | What::Variants | What::Outputs => false,
+        What::Project | What::Sources | What::Libraries | What::Variants | What::Outputs | What::Files => false,
+        // Its folder is not its name.
+        What::Dir(_) | What::File(_) => holds(&n.label, want),
         _ => holds(&n.label, want) || holds(&n.file, want),
     };
     // The rows of a library's list that match; a library that matches itself shows them all.

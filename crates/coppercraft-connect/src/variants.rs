@@ -145,6 +145,12 @@ impl Index {
         self.name_of(key).filter(|d| !self.is_shared(d)).map_or(key, |d| self.units[d][0].as_str())
     }
 
+    /// The keys of all units of the part that the unit with key `key` is of, first unit first.
+    /// None for a key that is on no sheet, and for one of two parts of one name.
+    pub fn units_of(&self, key: &str) -> &[String] {
+        self.name_of(key).filter(|d| !self.is_shared(d)).map_or(&[], |d| &self.units[d])
+    }
+
     /// The designator on the sheets of the part with key `key`.
     pub fn name_of(&self, key: &str) -> Option<&str> {
         self.of.get(key).map(String::as_str)
