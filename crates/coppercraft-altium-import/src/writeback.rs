@@ -272,7 +272,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
             if !b.component_classes.is_empty() && classes::unread(b, &doc) {
                 return Err(Error::ReimportClasses(b.name.clone()));
             }
-            let reference = crate::pcb::unpoured(&mut Project::new("reference"), &doc, &b.file, &mut vec![], crate::pcb::BOARD_REV).0;
+            let reference = crate::pcb::unpoured(&mut Project::new("reference"), &doc, &b.file, &mut vec![], crate::pcb::BOARD_REV, crate::pcb::layer_pairs(&doc)).0;
             if b.imported < VIA_REV && blind_in_bottom_part(&reference) {
                 return Err(Error::ReimportVias(b.name.clone()));
             }

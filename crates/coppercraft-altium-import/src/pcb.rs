@@ -495,7 +495,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
 
 /// The mechanical layers that swap when a part is flipped (the component layer pairs of View
 /// Configuration), in the order of the file.
-fn layer_pairs(d: &PcbDoc) -> Vec<(u8, u8)> {
+pub(crate) fn layer_pairs(d: &PcbDoc) -> Vec<(u8, u8)> {
     let Some(r) = d.board() else { return vec![] };
     let layer = |n: usize, side: u8| r.get(&format!("MECHPAIR{n}L{side}"))?.trim().strip_prefix("MECHANICAL")?.parse().ok();
     (1..=32).filter_map(|n| Some((layer(n, 1)?, layer(n, 2)?))).collect()
