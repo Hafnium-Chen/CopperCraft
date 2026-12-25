@@ -90,18 +90,18 @@ impl Blocks {
         let mut met = None;
         let mut steps = 0;
         'search: while steps < budget {
-            for g in 0..next.len() {
-                let Some((at, i)) = next[g].pop_front() else { continue };
+            for (g, queue) in next.iter_mut().enumerate() {
+                let Some((at, i)) = queue.pop_front() else { continue };
                 steps += 1;
                 if let Some(&l) = self.at[at].get(i) {
-                    next[g].push_front((at, i + 1));
+                    queue.push_front((at, i + 1));
                     let to = self.other(l, at);
                     if self.of[l] != k || to == v {
                         continue;
                     }
                     let Some(&h) = from.get(&to) else {
                         from.insert(to, g);
-                        next[g].push_back((to, 0));
+                        queue.push_back((to, 0));
                         continue;
                     };
                     let (a, b) = (super::find(&mut group, g), super::find(&mut group, h));
@@ -110,7 +110,7 @@ impl Blocks {
                         going[b] += going[a];
                         apart -= 1;
                     }
-                } else if next[g].is_empty() {
+                } else if queue.is_empty() {
                     let a = super::find(&mut group, g);
                     going[a] -= 1;
                     if going[a] == 0 {

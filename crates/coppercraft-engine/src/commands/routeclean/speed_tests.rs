@@ -94,7 +94,7 @@ fn random(b: &pcb::Board, seed: u64) -> (pcb::Board, Vec<Id>) {
     for &id in &ids[..count as usize] {
         let mut kind = r.kind(size);
         // Without areas on most boards, or few vias would be free to go.
-        while seed % 3 != 0 && matches!(kind, Kind::Fill { .. } | Kind::Region { .. } | Kind::Pour(_)) {
+        while !seed.is_multiple_of(3) && matches!(kind, Kind::Fill { .. } | Kind::Region { .. } | Kind::Pour(_)) {
             kind = r.kind(size);
         }
         let net = if r.one_in(12) { pcb::NetId(1) } else { NET };

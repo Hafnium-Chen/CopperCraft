@@ -354,8 +354,8 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
     // two other things.
     loop {
         let mut changed = false;
-        for n in 0..g.nodes.len() {
-            if !passing(n) || degree(&gone, n) != 1 || before[n] < 2 {
+        for (n, &had) in before.iter().enumerate() {
+            if !passing(n) || degree(&gone, n) != 1 || had < 2 {
                 continue;
             }
             if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && joins[e].contains(&n))
