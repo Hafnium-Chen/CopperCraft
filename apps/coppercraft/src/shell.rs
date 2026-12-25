@@ -444,6 +444,7 @@ impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
         solidcraft_theme::set_dark(prefs::get().dark);
         prefs::apply_theme(ctx);
+        icons::install();
         let mut ui = outline::Ui::load();
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
