@@ -754,8 +754,9 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if rev >= MASK_REV {
         warnings.extend(crate::mask::not_kept(d).into_iter().map(|w| format!("{file}: {w}")));
     }
-    warnings.extend(uneven_pads(d, file, |c| b.components[c].designator.clone()));
-    warnings.extend(not_held(d, file, |c| b.components[c].designator.clone()));
+    let part = |c: usize| b.components[c].designator.clone();
+    b.not_held = uneven_pads(d, file, part).into_iter().chain(not_held(d, file, part)).collect();
+    warnings.extend(b.not_held.iter().cloned());
     let mut pins = BTreeMap::<(Id, Option<String>), Vec<Layer>>::new();
     for (i, a) in d.pads().iter().enumerate() {
         let comp = owner(a.component(), n);

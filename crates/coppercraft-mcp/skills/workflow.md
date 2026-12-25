@@ -456,7 +456,10 @@ A project imported by an older version keeps the pin's own name: import it again
     the minimum gap, or a net running apart from its partner for longer than the maximum uncoupled length: route it
     with `pcb.route.diff_pair`), `matched_length` (a net shorter than the longest under its MatchedLengths rule by
     more than the tolerance, measured as `net_length` is; for a rule with DELAYTOLERANCE, a net whose signal arrives too long before the slowest one's,
-    over the same copper without the vias' height. A stack without a Dk gives an `unchecked_scope` warning instead) and
+    over the same copper without the vias' height. A stack without a Dk gives an `unchecked_scope` warning instead),
+    `import_loss` (pads or vias of the Altium file that CopperCraft cannot hold, such as a square hole or a size for each
+    layer: the import's own words, kept with the board until it is imported again, also when those pads are gone. Make its fab files in
+    Altium, or tell the user and waive it with `pcb.drc.waive` once those pads are known to be right), and
     `component_off_board` (a warning, not an error: a courtyard or 3D body outside or overhanging the outline; edge connectors
     whose footprint marks the board edge with a Mechanical 14 line, like the starter USB-C, are not reported;
     design.check lists the rest under the non-blocking `courtyards_on_board`). pcb.drc does not report acute corners;
@@ -506,7 +509,8 @@ A project imported by an older version keeps the pin's own name: import it again
     `pcb.tools.polygon_pours.repour_modified {"board": 0}` (Tools > Polygon Pours > Repour Modified) fixes it and leaves the others as
     they are. Repouring every pour of an imported board can give copper that differs from Altium's.
     The fab exports and output jobs warn, in `warnings`, of text and footprint objects drawn on an internal plane from Altium: they are
-    copper in these files, while Altium cuts them out of the plane. They also say how many nets are still open, and name a few.
+    copper in these files, while Altium cuts them out of the plane. They also say how many nets are still open, and name a few,
+    and repeat what an Altium import could not hold (`import_loss` in pcb.drc), waived or not: do not order that board from these files.
     Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium),
     so they line up with Altium's own Gerbers; `{"absolute": true}` (or `absolute` in an outjob) writes them from absolute zero.
     A part's X/Y in a pick and place file is the middle of its pad centres (Altium's Center-X/Y), not the footprint's origin; a part with no pads gets its origin.

@@ -1,0 +1,118 @@
+//! What an Altium import could not hold is still said by DRC and every fab output once the design is
+//! saved and opened again. Hand-made files only.
+
+use coppercraft_altium::pcb::PcbDoc;
+use coppercraft_engine::Session;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const SAYS: &str = "with a square hole";
+
+/// The LED board as Altium files in `dir`, written once, with the holes of its pads square or round.
+fn altium(dir: &Path, square: bool) -> PathBuf {
+    if !dir.exists() {
+        let mut s = coppercraft_engine::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("export.altium", json!({"dir": dir})).unwrap();
+    }
+    let pcb = with_ext(dir, "PcbDoc");
+    let mut doc = PcbDoc::read(&pcb).unwrap();
+    let mut holes = 0;
+    for p in doc.pads_mut().iter_mut().filter(|p| p.hole() > 0) {
+        assert!(p.patch_size_shape(262, &[u8::from(square)]));
+        holes += 1;
+    }
+    assert!(holes > 0, "the board has a pad with a hole");
+    doc.to_compound().write(&pcb).unwrap();
+    with_ext(dir, "PrjPcb")
+}
+
+fn with_ext(dir: &Path, ext: &str) -> PathBuf {
+    std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == ext)).unwrap()
+}
+
+/// The Altium project imported, saved in `dir` and opened again.
+fn reopened(prj: &Path, dir: &Path) -> Session {
+    let session = || {
+        let mut s = coppercraft_engine::session();
+        s.altium_originals = Some(dir.join("store"));
+        s
+    };
+    let mut s = session();
+    s.run("project.import_altium", json!({"path": prj})).unwrap();
+    s.run("project.save", json!({"path": dir.join("L.ccprj"), "overwrite": true})).unwrap();
+    let mut s = session();
+    s.run("project.open", json!({"path": dir.join("L.ccprj")})).unwrap();
+    s
+}
+
+fn board_file(dir: &Path) -> String {
+    std::fs::read_to_string(with_ext(dir, "ccpcb")).unwrap()
+}
+
+/// How many times each fab output says it.
+fn fab(s: &mut Session, dir: &Path) -> Vec<usize> {
+    let runs = [
+        ("export.gerbers", json!({"dir": dir.join("g")})),
+        ("export.nc_drill", json!({"dir": dir.join("d")})),
+        ("export.ipc2581", json!({"path": dir.join("t.xml")})),
+        ("outjob.run", json!({"dir": dir.join("job"), "export_anyway": true})),
+    ];
+    runs.into_iter().map(|(cmd, args)| {
+        let r = s.run(cmd, args).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        r["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains(SAYS)).count()
+    }).collect()
+}
+
+fn lost(s: &mut Session) -> Vec<Value> {
+    s.run("pcb.drc", json!({"limit": 0})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "import_loss").cloned().collect()
+}
+
+#[test]
+fn what_an_import_could_not_hold_is_said_after_a_save_by_drc_and_every_fab_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut s = reopened(&altium(&dir.join("altium"), true), dir);
+    let found = lost(&mut s);
+    assert!(found.len() == 1 && found[0]["severity"] == "error" && found[0]["message"].as_str().unwrap().contains(SAYS), "{found:?}");
+    let check = s.run("design.check", json!({})).unwrap();
+    assert!(check["ready"] == false && check.to_string().contains(SAYS), "{check}");
+    assert_eq!(fab(&mut s, dir), [1; 4]);
+
+    // Waived, DRC is quiet; the files are as wrong as before, so they still say it.
+    s.run("pcb.drc.waive", json!({"violation": found[0], "reason": "round pins"})).unwrap();
+    assert!(lost(&mut s).is_empty());
+    assert_eq!(fab(&mut s, dir), [1; 4]);
+}
+
+#[test]
+fn a_board_the_import_holds_whole_says_nothing_and_a_new_import_takes_the_words_away() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    reopened(&altium(&dir.join("altium"), true), dir);
+    assert!(board_file(dir).contains("not_held"));
+    let mut s = reopened(&altium(&dir.join("altium"), false), dir);
+    let file = board_file(dir);
+    assert!(!file.contains("not_held"));
+    assert!(lost(&mut s).is_empty());
+    assert_eq!(fab(&mut s, dir), [0; 4]);
+    s.run("project.save", json!({"path": dir.join("L.ccprj"), "overwrite": true})).unwrap();
+    assert!(board_file(dir) == file, "saving again changed the file");
+}
+
+/// A design saved before the words were kept has none, which is not a change made here: a reload that
+/// keeps the changes made here gives it those of the new files.
+#[test]
+fn a_reload_from_altium_takes_the_words_of_the_new_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for square in [false, true] {
+        let mut s = reopened(&altium(&dir.join("altium"), !square), dir);
+        s.project.boards[0].not_held.clear();
+        altium(&dir.join("altium"), square);
+        let r = s.run("project.altium_changes", json!({})).unwrap();
+        assert!(r["state"] == "changed" && r["here"] == json!([]), "{r}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!(lost(&mut s).len(), usize::from(square));
+    }
+}

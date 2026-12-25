@@ -39,6 +39,7 @@ mod footprint_cutout;
 mod footprints;
 mod hierarchy;
 mod hole_keepout;
+mod kept_import_warnings;
 mod missing_buttons;
 mod models_3d;
 mod import_footprint;

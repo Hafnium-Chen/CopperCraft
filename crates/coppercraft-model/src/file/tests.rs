@@ -384,7 +384,7 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     let waiver = pcb::DrcWaiver { kind: "clearance".into(), items: vec![], message: "m".into(), reason: "r".into() };
     type Edit<'a> = &'a dyn Fn(&mut pcb::Board);
     let kept: [Edit; 2] = [&|b| b.items.push(via(Default::default()).into()), &|b| b.components[0].footprint.bodies.push(body("", [1.0; 3]))];
-    let lost: [Edit; 13] = [
+    let lost: [Edit; 14] = [
         &|b| b.items.push(via(pcb::ViaMask { open: sides, expansion: None }).into()),
         &|b| b.shelved.push(via(pcb::ViaMask { open: sides, expansion: None }).into()),
         &|b| if let pcb::Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind { p.expansion.tented = sides },
@@ -398,6 +398,7 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|b| b.polygon_classes.push(pcb::PolygonClass { name: "P".into(), polygons: vec![] }),
         &|b| b.layer_pairs.push((57, 58)),
         &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), kinds: vec![] }),
+        &|b| b.not_held.push("w".into()),
     ];
     for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).enumerate() {
         let mut b = board.clone();
