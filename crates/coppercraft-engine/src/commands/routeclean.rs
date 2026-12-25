@@ -1,6 +1,8 @@
 //! Route > Glossing, Retrace Selected and Remove Loops: tidy routing that is already on the
 //! board without rerouting it.
 
+pub(super) mod auto;
+
 use super::board_mut;
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_drc::ItemRef;
@@ -44,10 +46,13 @@ struct Graph {
     /// Each pad's layer (none or MultiLayer: every layer) and copper box.
     pads: Vec<(Option<pcb::Layer>, Rect)>,
     vias: Vec<Hole>,
+    /// Vias that lead nowhere but to tracks: removing routing may take them along.
+    loose: BTreeSet<usize>,
 }
 
 /// A via as copper: its node, place, radius and the copper layers it spans.
 struct Hole {
+    id: u64,
     /// The lowest id of the vias stacked with this one, which are one connection.
     node: u64,
     at: Point,
@@ -71,7 +76,7 @@ fn holes(b: &pcb::Board, net: pcb::NetId) -> Vec<Hole> {
     let mut holes: Vec<Hole> = b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| match &i.kind {
         pcb::Kind::Via(v) => {
             let (a, z) = (index(v.from, 0), index(v.to, u8::MAX));
-            Some(Hole { node: i.id.0, at: v.at, radius: v.diameter / 2, span: (a.min(z), a.max(z)) })
+            Some(Hole { id: i.id.0, node: i.id.0, at: v.at, radius: v.diameter / 2, span: (a.min(z), a.max(z)) })
         }
         _ => None,
     }).collect();
@@ -148,7 +153,7 @@ fn graph(b: &pcb::Board, net: pcb::NetId) -> Graph {
     let pads: Vec<(Option<pcb::Layer>, Rect)> = super::selmore::pieces(b, 0).into_iter().filter_map(|(p, _)| Some((p.layer, p.pad?))).collect();
     let vias = holes(b, net);
     let nodes = vias.iter().map(|v| v.node).collect::<BTreeSet<_>>().into_iter().map(Node::Via).collect();
-    let mut g = Graph { nodes, edges: vec![], runs: vec![], pads: pads.clone(), vias: vec![] };
+    let mut g = Graph { nodes, edges: vec![], runs: vec![], pads: pads.clone(), vias: vec![], loose: BTreeSet::new() };
     let node = |g: &mut Graph, p: Point, l: pcb::Layer| -> usize {
         let key = if let Some(k) = pads.iter().position(|(pl, r)| on(*pl, l) && r.contains(p)) {
             Node::Pad(k)
@@ -313,26 +318,33 @@ fn find(p: &mut [usize], mut x: usize) -> usize {
     x
 }
 
+/// What each edge connects: its ends and whatever joins it part-way.
+fn joins_of(g: &Graph, mids: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    g.edges.iter().zip(mids).map(|((_, ends, _), mids)| ends.iter().chain(mids).copied().collect::<BTreeSet<_>>().into_iter().collect()).collect()
+}
+
 /// The tracks and arcs to take out so no net has a loop: the newest routing is kept, the
 /// older copper that closes a loop goes, and so do the stubs left hanging by it.
 fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> {
     let mut g = graph(b, net);
     let mids = part_way(b, world, net, &mut g);
-    // What each track connects: its ends and whatever joins it part-way.
-    let joins: Vec<Vec<usize>> = g
-        .edges
-        .iter()
-        .zip(&mids)
-        .map(|((_, ends, _), mids)| ends.iter().chain(mids).copied().collect::<BTreeSet<_>>().into_iter().collect())
-        .collect();
-    let degree = |gone: &[bool], n: usize| joins.iter().zip(gone).filter(|(j, x)| !**x && j.contains(&n)).count();
-    // The nodes of track `e` that lead somewhere: pads, vias, and meeting points with other tracks.
-    let leads = |gone: &[bool], e: usize| -> Vec<usize> { joins[e].iter().copied().filter(|&n| !matches!(g.nodes[n], Node::Free(..)) || degree(gone, n) > 1).collect() };
-    let mut order: Vec<usize> = (0..g.edges.len()).collect();
-    order.sort_by_key(|&e| g.edges[e].0);
-    let mut gone = vec![false; g.edges.len()];
+    let joins = joins_of(&g, &mids);
     // Worked out for the first track that could go: most nets have no loop.
     let touching = std::cell::LazyCell::new(|| Touching::new(b, world, net, &g));
+    let gone = loops_in(&g, &joins, &|_| true, &|_| true, &|| &touching);
+    g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| e.0).collect()
+}
+
+/// Which edges of `g` go so that it has no loop, of those that `may`; the stubs that leaves hanging
+/// go too, of those that may be a `stub`.
+fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> &'t Touching) -> Vec<bool> {
+    let degree = |gone: &[bool], n: usize| joins.iter().zip(gone).filter(|(j, x)| !**x && j.contains(&n)).count();
+    let passing = |n: usize| matches!(g.nodes[n], Node::Free(..)) || g.loose.contains(&n);
+    // The nodes of track `e` that lead somewhere: pads, vias, and meeting points with other tracks.
+    let leads = |gone: &[bool], e: usize| -> Vec<usize> { joins[e].iter().copied().filter(|&n| !passing(n) || degree(gone, n) > 1).collect() };
+    let mut order: Vec<usize> = (0..g.edges.len()).filter(|e| may(*e)).collect();
+    order.sort_by_key(|&e| g.edges[e].0);
+    let mut gone = vec![false; g.edges.len()];
     // Oldest first: a track goes when everything it leads to stays joined without it.
     for e in order {
         let need = leads(&gone, e);
@@ -346,12 +358,12 @@ fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> {
                 parent[ru] = rv;
             }
         }
-        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) && touching.holds(&joins, &gone, e, need.first().copied()) {
+        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) && touching().holds(joins, &gone, e, need.first().copied()) {
             gone[e] = true;
         }
     }
-    if !gone.iter().any(|g| *g) {
-        return vec![];
+    if !gone.contains(&true) {
+        return gone;
     }
     let all = vec![false; g.edges.len()];
     let before: Vec<usize> = (0..g.nodes.len()).map(|n| degree(&all, n)).collect();
@@ -361,13 +373,14 @@ fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> {
     loop {
         let mut changed = false;
         for n in 0..g.nodes.len() {
-            if !matches!(g.nodes[n], Node::Free(..)) || degree(&gone, n) != 1 || before[n] < 2 {
+            if !passing(n) || degree(&gone, n) != 1 || before[n] < 2 {
                 continue;
             }
             if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && joins[e].contains(&n))
+                && stub(e)
                 && let need = leads(&gone, e)
                 && need.len() < 2
-                && touching.holds(&joins, &gone, e, need.first().copied())
+                && touching().holds(joins, &gone, e, need.first().copied())
             {
                 gone[e] = true;
                 changed = true;
@@ -377,7 +390,7 @@ fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> {
             break;
         }
     }
-    g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| e.0).collect()
+    gone
 }
 
 /// One pass of glossing: zero-length tracks go, and two straight tracks of one layer and width

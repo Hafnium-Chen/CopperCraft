@@ -179,7 +179,7 @@ impl Shell {
     pub(super) fn live_finish(&mut self) {
         self.plane_note = None;
         if let Some(l) = self.live.take() && l.stops.iter().any(|s| s != "flip" && !is_size(s)) {
-            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true});
+            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true, "remove_loops": super::prefs::get().remove_loops});
             if l.flip0 {
                 p["to_points"].as_array_mut().expect("stops").insert(0, json!("flip"));
             }
