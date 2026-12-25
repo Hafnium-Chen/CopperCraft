@@ -10,6 +10,9 @@ use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, sch};
 use std::collections::HashMap;
 
+/// A port or sheet entry: its sheet, its item there and, in a sheet symbol, the entry.
+type End = (usize, usize, usize);
+
 /// The harness type of the ports and sheet entries that are on a harness, or whose other end is.
 #[derive(Default)]
 pub(super) struct Carried(HashMap<(usize, Id, usize), String>);
@@ -17,12 +20,12 @@ pub(super) struct Carried(HashMap<(usize, Id, usize), String>);
 impl Carried {
     /// `types` as [`coppercraft_connect::harness::Harnesses::carried`] has them. A port and the
     /// sheet entry above it carry the same thing.
-    fn new(c: &Ctx, types: HashMap<(usize, usize, usize), String>) -> Carried {
+    fn new(c: &Ctx, types: &HashMap<End, String>) -> Carried {
         if types.is_empty() {
             return Carried::default();
         }
         // Every port and sheet entry by the sheet and name they meet under.
-        let mut ends: HashMap<(usize, String), Vec<(usize, usize, usize)>> = HashMap::new();
+        let mut ends: HashMap<(usize, String), Vec<End>> = HashMap::new();
         for (si, sheet) in c.p.sheets.iter().enumerate() {
             for (ii, item) in sheet.items.iter().enumerate() {
                 match &item.kind {
@@ -61,7 +64,7 @@ pub(super) fn issues(c: &Ctx, out: &mut Vec<ErcViolation>) -> Carried {
         };
         out.push(ErcViolation { kind, message: i.message, fix: fix.into(), at: Some(i.at), items: vec![SchRef { sheet: i.sheet, id: i.id.0, pin: None }], ..Default::default() });
     }
-    Carried::new(c, found.carried)
+    Carried::new(c, &found.carried)
 }
 
 /// One harness type defined twice with different signals: which one a connector means is a guess.

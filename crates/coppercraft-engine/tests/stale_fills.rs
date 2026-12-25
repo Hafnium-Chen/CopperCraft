@@ -114,3 +114,35 @@ fn routing_and_fan_out_leave_the_fills_to_the_user() {
     assert_eq!((&r["repoured"], &r["stale_pours"]), (&json!([]), &json!(stale(&s))), "{r}");
     assert!(!stale(&s).is_empty());
 }
+
+/// A board saved by 0.1.3 opens with its fills as good as they were, non-plated holes and all, and
+/// one of those holes moved or added still puts them out of date.
+#[test]
+fn fills_saved_by_0_1_3_round_unplated_holes_are_current_until_a_hole_changes() {
+    let saved = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/saved/usb-4layer-0.1.3.ccpcb");
+    let mut s = coppercraft_engine::session();
+    s.run("project.open", json!({"path": saved})).unwrap();
+    s.refill_pours = false;
+    let before = fills(&s);
+    assert_eq!((before.len(), stale(&s)), (2, vec![]));
+    // The pours are right, not only taken as right.
+    let mut again = coppercraft_engine::session_with(s.project.clone());
+    again.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+    assert!(fills(&again) == before && stale(&again).is_empty());
+
+    let unplated = |s: &Session| s.project.boards[0].items.iter().position(|i| matches!(&i.kind, Kind::Pad(p) if p.hole.as_ref().is_some_and(|h| !h.plated))).unwrap();
+    let mut moved = coppercraft_engine::session_with(s.project.clone());
+    let i = unplated(&moved);
+    if let Kind::Pad(p) = &mut moved.project.boards[0].items[i].kind {
+        p.at.x += 500_000;
+    }
+    assert_eq!(stale(&moved).len(), 2);
+    let mut added = coppercraft_engine::session_with(s.project.clone());
+    let mut hole = added.project.boards[0].items[i].clone();
+    hole.id = added.project.new_id();
+    if let Kind::Pad(p) = &mut hole.kind {
+        p.at.x += 5_000_000;
+    }
+    added.project.boards[0].items.push(hole);
+    assert_eq!(stale(&added).len(), 2);
+}

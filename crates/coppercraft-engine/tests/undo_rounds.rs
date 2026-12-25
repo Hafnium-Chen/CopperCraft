@@ -203,7 +203,11 @@ fn any_part_of_a_change_order_can_be_left_out_and_made_later() {
         let said: BTreeSet<String> = reply["left_out"].as_array().map_or_else(Default::default, |l| l.iter().map(|v| v.as_str().unwrap().to_string()).collect());
         assert_eq!(said, left, "seed {seed}: asked for {asked:?} of {list:#}");
         let after = run(&mut s, UPDATE, json!({"preview": true}))["changes"].clone();
-        assert_eq!(listed(&after).0, left.union(&stuck).cloned().collect(), "seed {seed}: what was left out is offered again and nothing else; asked for {asked:?} of {list:#}");
+        // Copper that could not follow two pads at once can follow the one left out, and its old net
+        // goes with it: that removal waits for something left out.
+        let waits = |c: &&Value| c["kind"] == "remove_net" && c["needs"].as_array().is_some_and(|n| n.iter().any(|n| left.contains(n.as_str().unwrap())));
+        let emptied: BTreeSet<String> = after.as_array().unwrap().iter().filter(waits).map(|c| c["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(&listed(&after).0 - &(&emptied - &left), left.union(&stuck).cloned().collect(), "seed {seed}: what was left out is offered again and nothing else; asked for {asked:?} of {list:#}");
         if s.history().0.len() > steps {
             let made = s.project.clone();
             s.undo();

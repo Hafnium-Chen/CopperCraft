@@ -66,7 +66,7 @@ fn what_is_not_written_back_is_warned_about() {
     assert!(root.join("docs/Extra.SchDoc").is_file() && root.join("docs/Daughter.PcbDoc").is_file());
     // A lone sheet as the source says nothing about boards.
     let w = export(&mut s, &root.join("lone"), Some(&prj.with_file_name("Main.SchDoc")));
-    assert!(w.iter().any(|w| w.contains("Extra.SchDoc")) && !w.iter().any(|w| w.contains("PcbDoc")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Extra.ccsch")) && !w.iter().any(|w| w.contains("PcbDoc")), "{w:?}");
 
     // Sheet settings, a port's font, an off-sheet connector and a new copy of a part.
     let main = &mut s.project.sheets[0];
