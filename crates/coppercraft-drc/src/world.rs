@@ -2,6 +2,7 @@
 //! with DRC exactly (the interactive router).
 
 use super::*;
+pub use crate::drills::Drill;
 pub use crate::geom::{Geo as Shape, distance, distance_within};
 use coppercraft_model::copper::rule_layers;
 use coppercraft_rules::values::LayerWidths;
@@ -26,6 +27,8 @@ pub struct World {
     pub layers: Vec<Layer>,
     pub objs: Vec<Copper>,
     pub infos: Vec<Info>,
+    /// Every drilled hole and slot, plated or not.
+    pub holes: Vec<Drill>,
     nets: Nets,
     /// The pads, by [`Copper::info`], whose hole is not plated: their sides are not joined.
     unplated: HashSet<usize>,
@@ -40,6 +43,17 @@ pub struct World {
     /// The layer stack and impedance profiles, for rules that name a profile.
     pub stack: coppercraft_model::pcb::LayerStack,
     pub impedance: Vec<coppercraft_model::impedance::ImpedanceProfile>,
+}
+
+/// A hole a new one would come too close to (HoleToHoleClearance).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoleClash {
+    pub key: ItemRef,
+    pub net: Option<NetId>,
+    /// Edge to edge; not positive when they overlap.
+    pub distance: f64,
+    /// What the rule asks for.
+    pub gap: Coord,
 }
 
 /// An area copper must stay out of.
@@ -94,21 +108,36 @@ fn keepouts(board: &Board, layers: &[Layer]) -> Vec<KeepOut> {
 impl World {
     pub fn new(board: &Board) -> World {
         let cx = Ctx::flatten(board, &[]);
+        let holes = cx.drills();
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
         let keepouts = keepouts(board, &cx.copper.0);
-        World { objs, infos: cx.infos, unplated: cx.unplated, edges: crate::material::Material::of(board).edges(), keepouts, ..World::rules_only(board) }
+        World { objs, holes, infos: cx.infos, unplated: cx.unplated, edges: crate::material::Material::of(board).edges(), keepouts, ..World::rules_only(board) }
     }
 
     /// The board's layers, nets and rules with none of its copper, keepouts or edges: all it takes
     /// to ask what the rules say of a net, and quick enough for each move of a drag.
     pub fn rules_only(board: &Board) -> World {
-        World { layers: shapes::Copper::of(board).0, objs: vec![], infos: vec![], nets: Nets::of(board), unplated: HashSet::new(), rules: effective_rules(board), edges: Default::default(), keepouts: vec![], rule_layers: rule_layers(board), stack: board.stack.clone(), impedance: board.impedance.clone() }
+        World { layers: shapes::Copper::of(board).0, objs: vec![], infos: vec![], holes: vec![], nets: Nets::of(board), unplated: HashSet::new(), rules: effective_rules(board), edges: Default::default(), keepouts: vec![], rule_layers: rule_layers(board), stack: board.stack.clone(), impedance: board.impedance.clone() }
     }
 
     /// How many separate pieces of copper the pads of `net` are on once the free items `without` are
     /// gone. DRC reports one unrouted connection less than that.
     pub fn pad_pieces(&self, net: NetId, without: &HashSet<Id>) -> usize {
-        let objs: Vec<&Copper> = self.objs.iter().filter(|o| o.net == Some(net) && !matches!(&o.key, ItemRef::Item(id) if without.contains(id))).collect();
+        self.pieces(net, without).0
+    }
+
+    /// Whether pads of `net` that are joined would no longer be once the free items `without` are gone,
+    /// or a via, track or area that stays would no longer be joined to a pad. DRC does not tell of those.
+    pub fn cuts_off(&self, net: NetId, without: &HashSet<Id>) -> bool {
+        let ((was, held), (now, still)) = (self.pieces(net, &HashSet::new()), self.pieces(net, without));
+        let gone = |i: usize| matches!(&self.objs[i].key, ItemRef::Item(id) if without.contains(id));
+        now > was || held.iter().any(|i| !still.contains(i) && !gone(*i))
+    }
+
+    /// How many pieces of copper the pads of `net` are on without `without`, and the copper of those
+    /// pieces by its place in `objs`.
+    fn pieces(&self, net: NetId, without: &HashSet<Id>) -> (usize, HashSet<usize>) {
+        let (at, objs): (Vec<usize>, Vec<&Copper>) = self.objs.iter().enumerate().filter(|(_, o)| o.net == Some(net) && !matches!(&o.key, ItemRef::Item(id) if without.contains(id))).unzip();
         let mut uf = Uf::new(objs.len());
         let pads = objs.iter().enumerate().filter(|(_, o)| o.is_pad).map(|(i, o)| (o.info, i)).collect();
         // The copies of one via or plated pad on several layers are one.
@@ -126,7 +155,9 @@ impl World {
                 }
             }
         }
-        pad_islands(pads, &self.unplated, &mut uf).into_iter().map(|p| p.0).collect::<HashSet<_>>().len()
+        let roots: HashSet<usize> = pad_islands(pads, &self.unplated, &mut uf).into_iter().map(|p| p.0).collect();
+        let held = (0..objs.len()).filter(|&i| roots.contains(&uf.find(i))).map(|i| at[i]).collect();
+        (roots.len(), held)
     }
 
     /// Position of a copper layer in the stack (top is 0).
@@ -143,6 +174,20 @@ impl World {
     /// The clearance DRC asks between two objects on different nets.
     pub fn clearance(&self, a: &Info, b: &Info) -> Coord {
         copper_clearance(&self.rules, a, b)
+    }
+
+    /// The hole of a new through via of `net` at `at`; `info` is the via's.
+    pub fn via_hole(&self, at: Point, hole: Coord, info: &Info, net: Option<NetId>) -> Drill {
+        Drill { geo: Shape::capsule(at, at, hole), net, key: ItemRef::Item(Id::default()), info: info.clone(), span: (0, self.layers.len().saturating_sub(1)), plated: true }
+    }
+
+    /// The first of `others` that DRC would call too close to the hole `new`, on any net.
+    pub fn hole_clash<'a>(&self, new: &Drill, others: impl IntoIterator<Item = &'a Drill>) -> Option<HoleClash> {
+        let near = new.geo.bbox.inflate(crate::drills::reach(&self.rules));
+        others.into_iter().filter(|o| near.intersects(&o.geo.bbox)).find_map(|o| {
+            let c = crate::drills::too_close(&self.rules, new, o)?;
+            Some(HoleClash { key: o.key.clone(), net: o.net, distance: c.distance, gap: c.gap })
+        })
     }
 
     /// The clearance DRC asks between an object and the board edge.

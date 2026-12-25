@@ -153,6 +153,7 @@ fn binary_pin(r: &Record) -> Option<Record> {
     pascal(&mut d, r.get("DESIGNATOR").unwrap_or_default());
     pascal(&mut d, b""); // swap id
     pascal(&mut d, b"|&|"); // part and pin swap ids
+    pascal(&mut d, b""); // default value: Altium refuses the whole file when a pin ends before it
     Some(Record::from_payload(FLAG_BINARY, d))
 }
 
@@ -289,26 +290,6 @@ fn label(t: &coppercraft_altium::pcb::Text) -> bool {
     m.get(40).is_some_and(|&b| b != 0) || m.get(41).is_some_and(|&b| b != 0)
 }
 
-/// A `.Designator` drawn on a mechanical layer (an assembly drawing's) is an ordinary string of the
-/// footprint, beside the label each placed part gets: write it back as the footprint spells it.
-fn keep_mechanical_labels(doc: &mut PcbDoc, fps: &[coppercraft_model::pcb::Footprint]) {
-    use coppercraft_model::pcb::{Kind, Layer};
-    let mut spelt: Vec<_> = fps
-        .iter()
-        .map(|f| f.items.iter().filter_map(|it| if let Kind::Text(t) = &it.kind { t.text.eq_ignore_ascii_case(".Designator").then_some(t) } else { None }))
-        .collect();
-    for i in 0..doc.texts().len() {
-        let t = &doc.texts()[i];
-        // The board holds a footprint's labels in the order the footprint does.
-        let Some(own) = t.component().filter(|_| t.main().get(41) == Some(&1)) else { continue };
-        let Some(was) = spelt.get_mut(usize::from(own)).and_then(Iterator::next) else { continue };
-        if matches!(was.layer, Layer::Mechanical(_)) {
-            doc.texts_mut()[i].prim_mut().sub_mut(0)[41] = 0;
-            super::super::set_text_string(doc, i, &was.text);
-        }
-    }
-}
-
 /// The primitives of `list` that belong to component `own` and pass `keep`, with no component,
 /// onto `data`.
 fn cut<P: Primitive + coppercraft_altium::pcb::record::Record + Clone>(list: &[P], own: Option<u16>, keep: impl Fn(&P) -> bool, data: &mut Vec<u8>, count: &mut u32) {
@@ -354,6 +335,19 @@ fn drawn(f: &coppercraft_model::pcb::Footprint) -> coppercraft_model::pcb::Footp
     f
 }
 
+/// `/Library/Data`: the settings of the board the footprints are drawn on, as in Altium's own
+/// libraries, then the footprints' names. Altium does not load a library without the settings.
+fn library_data(doc: &PcbDoc, file: &str, names: &[String]) -> Vec<u8> {
+    let mut settings: Vec<(String, String)> = [("FILENAME", file), ("KIND", "Protel_Advanced_PCB_Library"), ("VERSION", "3.00")].map(|(k, v)| (k.into(), v.into())).into();
+    settings.extend(doc.board_records().iter().flat_map(|r| r.pairs()));
+    let mut out = PropRecord::from_pairs(&settings).raw().to_vec();
+    out.extend((names.len() as u32).to_le_bytes());
+    for n in names {
+        string_block(&mut out, n);
+    }
+    out
+}
+
 fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> Result<Vec<u8>, String> {
     // One footprint per name, the first part's copy.
     let mut fps: Vec<coppercraft_model::pcb::Footprint> = vec![];
@@ -393,8 +387,7 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
     if !dropped.is_empty() {
         report.warnings.push(format!("{file}: {} 3D models were left out because their STEP files were not read (body outlines and heights are kept)", dropped.len()));
     }
-    let mut doc = PcbDoc::from_bytes(&board_doc(&b, &steps, file, &BTreeMap::new(), report)?).map_err(|e| e.to_string())?;
-    keep_mechanical_labels(&mut doc, &fps);
+    let doc = PcbDoc::from_bytes(&board_doc(&b, &steps, file, &BTreeMap::new(), report)?).map_err(|e| e.to_string())?;
     // A library keeps its models under /Library/Models, shared by every footprint.
     let shared: Vec<Stream> = doc.compound.streams.iter().filter_map(|s| s.path.strip_prefix("/Models/").map(|rest| stream(format!("/Library/Models/{rest}"), s.data.clone()))).collect();
     let mut c = Compound::default();
@@ -447,11 +440,6 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
     fh.extend(8u32.to_le_bytes());
     fh.push(8);
     fh.extend(super::letters(file, 0).as_bytes());
-    let mut lib = PropRecord::from_pairs(&[("WEIGHT", names.len().to_string())]).raw().to_vec();
-    lib.extend((names.len() as u32).to_le_bytes());
-    for n in &names {
-        string_block(&mut lib, n);
-    }
     let mut head = vec![stream("/FileHeader".into(), fh)];
     if !keys.is_empty() {
         let mut k = (keys.len() as u32).to_le_bytes().to_vec();
@@ -462,7 +450,7 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
         head.push(stream("/SectionKeys".into(), k));
     }
     head.push(stream("/Library/Header".into(), 1u32.to_le_bytes().to_vec()));
-    head.push(stream("/Library/Data".into(), lib));
+    head.push(stream("/Library/Data".into(), library_data(&doc, file, &names)));
     if !shared.is_empty() {
         c.storages.insert(0, "/Library/Models".into());
         head.extend(shared);
@@ -498,6 +486,22 @@ mod tests {
         v
     }
 
+    /// Altium's own pins hold three strings after the number, and it reads all of them.
+    #[test]
+    fn a_pin_ends_where_altium_ends_it() {
+        let p = coppercraft_parts::generate::chip("R", "0603").unwrap();
+        let lib = Compound::from_bytes(&render_library(&[p.clone()], &Models::new(), "L").unwrap().0[0].1).unwrap();
+        let records = RecordStream::decode(lib.stream(&format!("/{}/Data", p.id)).unwrap()).records;
+        let pins: Vec<&[u8]> = records.iter().filter(|r| r.binary_record_id() == Some(2)).map(|r| r.payload()).collect();
+        assert_eq!(pins.len(), 2);
+        for d in pins {
+            // Past the description, the types, the place and the colour come the strings.
+            let mut at = 13 + usize::from(d[12]) + 13;
+            let strings = std::iter::from_fn(|| d.get(at).map(|&n| at += 1 + usize::from(n))).count();
+            assert_eq!((strings, at), (5, d.len()));
+        }
+    }
+
     #[test]
     fn a_library_comes_back_through_the_importer_with_the_same_pins_and_pads() {
         use coppercraft_parts::{generate, multi};
@@ -528,6 +532,67 @@ mod tests {
                 assert!(x.0 == y.0 && near(x.1, y.1) && near(x.2, y.2), "{} pad {}", p.id, x.0);
             }
         }
+    }
+
+    /// What every library that Altium saved holds in `/Library/Data`: the settings of a board with
+    /// its layer table, then as many names as it counts, and a primitive count that is right.
+    fn check_layout(c: &Compound) {
+        use coppercraft_altium::pcb::{Prim, record::Records};
+        let data = c.stream("/Library/Data").unwrap();
+        let long = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        let mut at = 4 + long(0);
+        let settings = Records::<PropRecord>::decode(&data[..at]).items.remove(0);
+        assert_eq!((settings.get("KIND").as_deref(), settings.get("VERSION").as_deref()), (Some("Protel_Advanced_PCB_Library"), Some("3.00")));
+        assert!(settings.get("FILENAME").is_some() && settings.get("RECORD").as_deref() == Some("Board"));
+        for id in 1..=82 {
+            for key in ["NAME", "PREV", "NEXT", "MECHENABLED", "COPTHICK", "DIELTYPE", "DIELCONST", "DIELHEIGHT", "DIELMATERIAL"] {
+                assert!(settings.get(&format!("LAYER{id}{key}")).is_some(), "LAYER{id}{key}");
+            }
+        }
+        let count = long(at);
+        at += 4;
+        for _ in 0..count {
+            let n = long(at);
+            assert_eq!(usize::from(data[at + 4]) + 1, n);
+            at += 4 + n;
+        }
+        assert_eq!(at, data.len());
+        let prints: Vec<_> = c.streams.iter().filter_map(|s| s.path.strip_suffix("/Parameters")).collect();
+        assert_eq!(prints.len(), count);
+        for p in prints {
+            let d = c.stream(&format!("{p}/Data")).unwrap();
+            let head = 4 + u32::from_le_bytes(d[..4].try_into().unwrap()) as usize;
+            let there = Records::<Prim>::decode(&d[head..]).items.len() as u32;
+            assert_eq!(c.stream(&format!("{p}/Header")).unwrap(), there.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn a_pcblib_holds_the_board_settings_that_altiums_own_do() {
+        let (files, _) = render_library(&[coppercraft_parts::generate::chip("R", "0603").unwrap(), coppercraft_parts::multi::dual_opamp()], &Models::new(), "L").unwrap();
+        check_layout(&Compound::from_bytes(&files[1].1).unwrap());
+        for f in coppercraft_altium::corpus_files(&["PcbLib"]) {
+            if std::fs::metadata(&f).unwrap().len() > 0 {
+                check_layout(&Compound::read(&f).unwrap());
+            }
+        }
+    }
+
+    /// An assembly drawing's designator is a text of the footprint like any other, beside the one
+    /// each placed part gets.
+    #[test]
+    fn a_designator_on_a_mechanical_layer_stays_beside_the_one_on_the_overlay() {
+        use coppercraft_model::pcb::{Item, Kind, Layer, Text};
+        let mut part = coppercraft_parts::generate::chip("R", "0603").unwrap();
+        let text = Text { layer: Layer::Mechanical(15), at: Point::ZERO, text: ".designator".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        part.footprint.items.insert(0, Item { id: Id(0), origin: None, net: None, kind: Kind::Text(text) });
+        let dir = std::env::temp_dir().join(format!("cc-libexport-labels-{}", std::process::id()));
+        export_library(&[part], &Models::new(), "L", &dir).unwrap();
+        let h = crate::library::harvest(&[dir.join("L.SchLib"), dir.join("L.PcbLib")], &[]).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let mut texts: Vec<_> = h.parts[0].footprint.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some((t.text.as_str(), t.layer)) } else { None }).collect();
+        texts.sort();
+        assert_eq!(texts, [(".Designator", Layer::TopOverlay), (".designator", Layer::Mechanical(15))]);
     }
 
     #[test]

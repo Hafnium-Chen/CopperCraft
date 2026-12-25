@@ -116,6 +116,16 @@ fn pair_rules(now: &[Rule], file: &[Rule]) -> Vec<Option<usize>> {
     out
 }
 
+/// The priority the new rule `r` gets in the file. Altium wants no number past the last of its kind,
+/// and one the import had added is numbered over all kinds: past the rules the file keeps, which
+/// can have gaps where others were deleted, the new ones follow one by one in the order they have.
+fn new_priority(r: &Rule, rules: &[Rule], pairs: &[Option<usize>], fillers: &[Rule]) -> i64 {
+    let of_kind = |new: bool| rules.iter().zip(pairs).filter(move |(o, k)| k.is_none() == new && o.kind() == r.kind()).map(|(o, _)| o);
+    let last = of_kind(false).map(Rule::priority).max().unwrap_or(0);
+    let before: BTreeSet<i64> = of_kind(true).filter(|o| !filler(o, fillers)).map(Rule::priority).filter(|p| *p > last && *p <= r.priority()).collect();
+    if r.priority() > last { last + before.len() as i64 } else { r.priority() }
+}
+
 /// `reference` is the file with its nets already renamed, `renamed` what that does to a scope.
 pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&str) -> String, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     // The reference has the file's rules first, in order.
@@ -223,6 +233,7 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
             follow(&mut r, &mut unwritten);
         }
         OURS.iter().for_each(|k| r.remove(k));
+        r.set_priority(new_priority(&r, &rules, &pairs, fillers));
         if r.unique_id().is_empty() || ids.contains(r.unique_id()) {
             let id = (0..).map(|k| letters(&format!("{file}/rule/{i}/{}", r.name()), k)).find(|id| !ids.contains(id)).unwrap_or_default();
             r.set_unique_id(&id);

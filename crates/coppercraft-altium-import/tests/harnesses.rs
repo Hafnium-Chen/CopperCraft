@@ -4,7 +4,7 @@
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::sch::{Record, SchDoc};
 use coppercraft_altium_import::import;
-use coppercraft_altium_import::writeback::{export_new, render_new};
+use coppercraft_altium_import::writeback::{export_new, render, render_new};
 use coppercraft_connect::netlist;
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::sch::{HarnessConnector, HarnessEntry, HarnessType, Item, Kind, Port, Sheet, SheetEntry, SheetSymbol, Side, Style};
@@ -120,6 +120,37 @@ fn harnesses_come_back_from_a_new_project() {
     // Altium has no name on the harness itself: it is a net label at its start.
     let label = child.items.iter().find_map(|i| match &i.kind { Kind::NetLabel(l) => Some((l.text.as_str(), l.at)), _ => None });
     assert_eq!(label, Some(("MAIN", pt(16 * STEP, 19 * STEP))));
+}
+
+/// The harness records name their owners in their own table, so a deletion among the other objects
+/// leaves them be.
+#[test]
+fn an_object_deleted_beside_harnesses_leaves_the_sheet() {
+    let mut p = project();
+    let child = &mut p.sheets[1];
+    for y in [2, 4] {
+        put(child, None, Kind::Wire { points: vec![pt(STEP, y * STEP), pt(5 * STEP, y * STEP)], style: Default::default() });
+    }
+    let entries = vec![SheetEntry { name: "EN".into(), side: Side::Right, offset: STEP, ..Default::default() }];
+    put(child, None, Kind::SheetSymbol(SheetSymbol { name: "U_Leaf".into(), file: "Leaf.SchDoc".into(), at: pt(40 * STEP, 20 * STEP), size: pt(10 * STEP, 8 * STEP), entries, ..Default::default() }));
+    let dir = std::env::temp_dir().join(format!("coppercraft-harness-delete-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    export_new(&p, &dir).unwrap();
+    let prj = dir.join("harnesses.PrjPcb");
+    let mut edited = import(&prj).unwrap().project;
+    let child = edited.sheets.iter_mut().find(|s| s.name == "Child").unwrap();
+    let wire = child.items.iter().position(|i| matches!(i.kind, Kind::Wire { .. })).unwrap();
+    child.items.remove(wire);
+    let want: Vec<Kind> = child.items.iter().map(|i| i.kind.clone()).collect();
+    let was = doc(&std::fs::read(dir.join("Child.SchDoc")).unwrap());
+    let (files, report) = render(&edited, &prj).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let now = doc(&files.iter().find(|f| f.0 == "Child.SchDoc").unwrap().1);
+    assert_eq!(now.objects().len(), was.objects().len() - 1);
+    assert!(extra(&now) == extra(&was), "the harness records changed");
+    let back = coppercraft_altium_import::sheet(&mut Project::new("harnesses"), &now, "Child.SchDoc", &mut vec![]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(back.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>(), want);
 }
 
 /// What a harness record says, without what CopperCraft does not keep: its place in the drawing

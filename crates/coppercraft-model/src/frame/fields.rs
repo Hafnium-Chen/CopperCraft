@@ -73,16 +73,59 @@ pub fn in_list(name: &str, list: &str) -> bool {
     list_index(&key(name), list).is_some()
 }
 
-/// The sheet a sheet symbol stands for: by file name, then file stem, then sheet name.
+/// A file as a sheet symbol or a sheet names it, to compare: small letters, `/` between folders.
+fn plain_path(file: &str) -> String {
+    file.to_lowercase().replace('\\', "/").trim_start_matches("./").to_string()
+}
+
+/// `path` without its ending, or all of it when it has none.
+fn stem(path: &str) -> &str {
+    let name = path.rfind('/').map_or(0, |k| k + 1);
+    path[name..].rfind('.').map_or(path, |k| &path[..name + k])
+}
+
+fn in_folder(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The sheet a sheet symbol with this file and name stands for: by file name with its folders, then
+/// without the ending, then by file name in another folder, then by sheet name.
+pub fn sheet_called(project: &Project, file: &str, name: &str) -> Option<usize> {
+    let file = plain_path(file);
+    let by = |same: &dyn Fn(&str) -> bool| project.sheets.iter().position(|s| same(&plain_path(&s.file)));
+    let by_file = || {
+        by(&|f| f == file)
+            .or_else(|| by(&|f| stem(f) == stem(&file)))
+            // An import leaves the folders out of a name that is the only one or the first.
+            .or_else(|| by(&|f| f == in_folder(&file)))
+            .or_else(|| by(&|f| in_folder(f) == file))
+    };
+    (!file.is_empty()).then(by_file).flatten().or_else(|| project.sheets.iter().position(|s| !name.is_empty() && s.name.to_lowercase() == name.to_lowercase()))
+}
+
+/// The sheets that the file name of a sheet symbol fits, when they are several and it does not say
+/// which: the ones that differ only in their folder or ending. One in a folder that some symbol names
+/// with its folder is not in doubt. Empty when the symbol is clear.
+pub fn sheets_in_doubt(project: &Project, ss: &crate::sch::SheetSymbol) -> Vec<usize> {
+    let file = plain_path(&ss.file);
+    let paths: Vec<String> = project.sheets.iter().map(|s| plain_path(&s.file)).collect();
+    // With a folder the symbol is clear: that sheet, or the one stored without its folder.
+    if file.is_empty() || file.contains('/') && paths.iter().any(|p| *p == file || p == in_folder(&file)) {
+        return vec![];
+    }
+    let exact = paths.iter().any(|p| in_folder(p) == in_folder(&file));
+    let fits = |p: &str| if exact { in_folder(p) == in_folder(&file) } else { stem(in_folder(p)) == stem(in_folder(&file)) };
+    let mut found: Vec<usize> = (0..paths.len()).filter(|&i| fits(&paths[i])).collect();
+    if found.len() > 1 && paths.contains(&file) {
+        let named: Vec<String> = project.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let crate::sch::Kind::SheetSymbol(s) = &i.kind { Some(plain_path(&s.file)) } else { None }).collect();
+        found.retain(|&i| paths[i] == file || !named.contains(&paths[i]));
+    }
+    if found.len() > 1 { found } else { vec![] }
+}
+
+/// The sheet a sheet symbol stands for (see [`sheet_called`]).
 pub fn child_sheet(project: &Project, ss: &crate::sch::SheetSymbol) -> Option<usize> {
-    let low = |s: &str| s.to_lowercase();
-    let stem = |s: &str| low(s.rsplit_once('.').map_or(s, |x| x.0));
-    let sheets = &project.sheets;
-    sheets
-        .iter()
-        .position(|s| !ss.file.is_empty() && low(&s.file) == low(&ss.file))
-        .or_else(|| sheets.iter().position(|s| !ss.file.is_empty() && stem(&s.file) == stem(&ss.file)))
-        .or_else(|| sheets.iter().position(|s| !ss.name.is_empty() && low(&s.name) == low(&ss.name)))
+    sheet_called(project, &ss.file, &ss.name)
 }
 
 /// The order sheets are numbered and printed in: each top sheet (one no sheet symbol points at),

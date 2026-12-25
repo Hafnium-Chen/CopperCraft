@@ -211,7 +211,7 @@ impl Shell {
         let next = raw.map(|r| self.measure_snap(r, tol));
         if let Some((at, Some(what))) = &next {
             let q = xf.p(*at);
-            p.rect_stroke(egui::Rect::from_center_size(q, vec2(11.0, 11.0)), 0.0, Stroke::new(1.5, ink), egui::StrokeKind::Middle);
+            super::sch_snap::draw_marker(p, q, 7.0);
             let g = p.layout_no_wrap(what.clone(), FontId::proportional(12.0), ink);
             let at = q + vec2(10.0, 10.0);
             p.rect_filled(egui::Rect::from_min_size(at - vec2(3.0, 2.0), g.size() + vec2(6.0, 4.0)), 3.0, Color32::from_black_alpha(200));

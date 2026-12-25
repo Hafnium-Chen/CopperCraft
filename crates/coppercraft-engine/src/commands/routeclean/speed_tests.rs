@@ -156,6 +156,14 @@ fn nets_with_turned_pads_stay_connected() {
     let plain = board(false);
     let mut s = crate::session();
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    // A small pad on each via, so that one that is cut off counts as one more piece.
+    let probed = |b: &pcb::Board, vias: &HashSet<Id>| {
+        let mut b = b.clone();
+        let at: Vec<_> = b.items.iter().filter(|i| i.net == Some(NET) && vias.contains(&i.id)).filter_map(|i| if let Kind::Via(v) = &i.kind { Some((v.at, v.from)) } else { None }).collect();
+        b.items.extend(at.into_iter().zip(1 << 40..).map(|((at, layer), id)| item(id, NET, Kind::Pad(pcb::Pad { size: pt(100_000, 100_000), layer, ..Dice(1).pad(at) })).into()));
+        World::new(&b).pad_pieces(NET, &HashSet::new())
+    };
+    let vias = |b: &pcb::Board| b.items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).map(|i| i.id).collect::<HashSet<_>>();
     let islands = |b: &pcb::Board| World::new(b).pad_pieces(NET, &HashSet::new());
     let (mut lost, mut replaced, mut kept, mut unchecked, mut before) = (0, 0, 0, 0, 0);
     for seed in 1..=3000 {
@@ -187,12 +195,16 @@ fn nets_with_turned_pads_stay_connected() {
         lost += usize::from(done["removed"] != json!([]));
         kept += usize::from(done["kept_nets"] != json!([]));
         assert!(islands(&s.project.boards[0]) <= was, "seed {seed}: Remove Loops opened the net");
+        let stay = vias(&s.project.boards[0]);
+        assert!(probed(&s.project.boards[0], &stay) <= probed(&b, &stay), "seed {seed}: Remove Loops cut a via off");
 
-        s.project.boards[0] = b.into();
+        s.project.boards[0] = b.clone().into();
         let (gone, held) = auto::replaced(&mut s, 0, &new).unwrap();
         replaced += usize::from(!gone.is_empty());
         kept += usize::from(held);
         assert!(islands(&s.project.boards[0]) <= was, "seed {seed}: the new route opened the net");
+        let stay = vias(&s.project.boards[0]);
+        assert!(probed(&s.project.boards[0], &stay) <= probed(&b, &stay), "seed {seed}: the new route cut a via off");
     }
     println!("{lost} nets had loops, {replaced} routes replaced something, {kept} kept by the check; Remove Loops would open {unchecked} without it, and {before} with the pads' upright boxes");
     assert!(lost > 500 && replaced > 200 && before > 0, "{lost} {replaced} {before}: the nets test too little");

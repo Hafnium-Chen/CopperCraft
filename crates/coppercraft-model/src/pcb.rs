@@ -491,6 +491,20 @@ pub struct Text {
     /// Stroke (the default, as Altium) or a TrueType font drawn as filled outlines.
     #[serde(default, skip_serializing_if = "TextFont::is_default")]
     pub font: TextFont,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_box: Option<TextBox>,
+}
+
+/// The box of a text that has one in Altium, from its `at` along and up from the text's angle.
+/// Altium wraps the text in it, and only there shows several lines, or special strings among other
+/// words. Kept for an export back: the text is drawn here as without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextBox {
+    pub width: Coord,
+    pub height: Coord,
+    /// Altium's place of the text in the box: 1 to 3 at the left, 4 to 6 in the middle and 7 to 9 at
+    /// the right, each from the top down.
+    pub justify: u8,
 }
 
 /// How a board text is drawn, as Altium's Text Properties: the single-line Stroke font, whose

@@ -5,6 +5,7 @@
 
 mod bodies;
 mod connect;
+mod drills;
 mod fab;
 mod geom;
 mod hispeed;
@@ -28,7 +29,7 @@ pub use coppercraft_model::pairs::{Pair, diff_pairs};
 pub use hispeed::{GroupNet, LengthGroup, length_groups, within_pair};
 pub use length::{Delay, net_delays, net_length};
 pub use routing::acute_angles;
-pub use rats::{Rat, ratsnest, ratsnest_in_drag};
+pub use rats::{Rat, open_nets, ratsnest, ratsnest_in_drag};
 pub use select::query;
 pub use world::Info;
 

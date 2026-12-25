@@ -62,6 +62,21 @@ fn infos(doc: &PcbDoc) -> Vec<(String, i64, String)> {
     out
 }
 
+/// The file `name` of the project, in whatever folder below it.
+fn original(prj: &Path, name: &str) -> PathBuf {
+    let mut dirs = vec![prj.parent().unwrap().to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+            if e.is_dir() {
+                dirs.push(e);
+            } else if e.file_name().is_some_and(|f| f == name) {
+                return e;
+            }
+        }
+    }
+    panic!("the project has no such file")
+}
+
 fn free_track(items: &mut [coppercraft_model::Shared<Item>]) -> (&mut Item, u32) {
     let it = &mut **items.iter_mut().find(|i| matches!(i.kind, Kind::Track { .. }) && i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6")).expect("a free track");
     let k = it.origin.as_ref().unwrap().index;
@@ -252,7 +267,8 @@ fn corpus_track_move_round_trips() {
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
     assert_eq!(r.changed.get("Tracks6"), Some(&1));
     assert_eq!(r.changed.len(), 1);
-    assert!(r.added.is_empty() && r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    // A pour the track borders is named for repouring.
+    assert!(r.added.is_empty() && r.warnings.iter().all(|w| w.contains("no longer suits")), "{} warnings", r.warnings.len());
     let mut edited = 0;
     for (f, bytes) in &files {
         let orig = std::fs::read(src_dir.join(f)).unwrap();
@@ -287,7 +303,7 @@ fn corpus_track_move_on_every_board() {
             shift(it);
             let (files, r) = coppercraft_altium_import::writeback::render(&p, src).unwrap();
             assert_eq!((r.changed.get("Tracks6"), r.changed.len()), (Some(&1), 1), "board {bi}: only Tracks6 changed");
-            assert!(r.added.is_empty() && r.deleted.is_empty() && r.warnings.is_empty(), "board {bi}: {} warnings", r.warnings.len());
+            assert!(r.added.is_empty() && r.deleted.is_empty() && r.warnings.iter().all(|w| w.contains("no longer suits")), "board {bi}: {} warnings", r.warnings.len());
             let mut edited = 0;
             for (f, bytes) in &files {
                 let orig = std::fs::read(src_dir.join(f)).unwrap();
@@ -391,7 +407,7 @@ fn corpus_component_move_round_trips() {
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
     let file = imp.project.boards[bi].file.clone();
-    let src = prj.parent().unwrap().join(&file);
+    let src = original(&prj, &file);
     let orig = PcbDoc::read(&src).unwrap();
     // The component with pads that owns the most records the model has no twin for.
     let b = &mut imp.project.boards[bi];
@@ -485,7 +501,7 @@ fn corpus_component_flip_round_trips() {
     let has_pads = |c: &coppercraft_model::pcb::Component| !c.placement.mirror && c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_)));
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| has_pads(c))).expect("a board with a top-side component");
     let file = imp.project.boards[bi].file.clone();
-    let orig = PcbDoc::read(&prj.parent().unwrap().join(&file)).unwrap();
+    let orig = PcbDoc::read(&original(&prj, &file)).unwrap();
     let b = &mut imp.project.boards[bi];
     let extra = |c: u16| orig.regions().iter().filter(|r| r.component() == Some(c)).count() + orig.bodies().iter().chain(orig.shape_bodies()).filter(|r| r.component() == Some(c)).count() + orig.texts().iter().filter(|r| r.component() == Some(c)).count();
     let ci = (0..b.components.len()).filter(|&c| has_pads(&b.components[c])).max_by_key(|&c| extra(c as u16)).unwrap();
@@ -569,7 +585,7 @@ fn corpus_delete_round_trips() {
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
     let file = imp.project.boards[bi].file.clone();
-    let orig_bytes = std::fs::read(prj.parent().unwrap().join(&file)).unwrap();
+    let orig_bytes = std::fs::read(original(&prj, &file)).unwrap();
     let orig = PcbDoc::from_bytes(&orig_bytes).unwrap();
     let streams = |s: &str| match s {
         "Track" => orig.tracks().len(),
@@ -632,7 +648,7 @@ fn corpus_new_track_gets_a_unique_id() {
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.items.iter().any(|i| matches!(i.kind, Kind::Track { .. }) && i.origin.is_some())).expect("a board with tracks");
     let file = imp.project.boards[bi].file.clone();
-    let orig = PcbDoc::read(&prj.parent().unwrap().join(&file)).unwrap();
+    let orig = PcbDoc::read(&original(&prj, &file)).unwrap();
     let layer = imp.project.boards[bi].items.iter().find_map(|i| match i.kind {
         Kind::Track { layer, .. } if i.origin.is_some() => Some(layer),
         _ => None,
@@ -646,13 +662,14 @@ fn corpus_new_track_gets_a_unique_id() {
     assert_eq!(doc.tracks().len(), n + 1);
     let t = &doc.tracks()[n];
     assert_eq!((t.x1(), t.y1(), t.x2(), t.y2(), t.width(), t.net(), t.component(), t.polygon()), (0, 0, DU, DU, DU, None, None, None));
-    let (before, after) = (infos(&orig), infos(&doc));
+    let (before, mut after) = (infos(&orig), infos(&doc));
     // The entry copies one for another track when there is one, else it is made from scratch.
     let had = before.iter().any(|(o, _, _)| o == "Track");
     assert_eq!(after.len(), before.len() + 1);
-    let (o, k, u) = after.last().unwrap();
-    assert_eq!((o.as_str(), *k), ("Track", n as i64));
-    assert!(u.len() == 8 && before.iter().all(|(_, _, v)| v != u), "the unique id is new");
+    let at = after.iter().position(|(o, k, _)| (o.as_str(), *k) == ("Track", n as i64)).expect("an entry for the new track");
+    let (_, _, u) = after.remove(at);
+    assert!(after == before, "the other entries are as they were");
+    assert!(u.len() == 8 && before.iter().all(|(_, _, v)| *v != u), "the unique id is new");
     println!("new track: unique id entry added (template: {had})");
 }
 
@@ -665,7 +682,7 @@ fn corpus_pad_and_text_edits_round_trip() {
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
     let file = imp.project.boards[bi].file.clone();
-    let orig = PcbDoc::read(&prj.parent().unwrap().join(&file)).unwrap();
+    let orig = PcbDoc::read(&original(&prj, &file)).unwrap();
     let b = &mut imp.project.boards[bi];
     let nets = b.nets.len() as u32;
     let (ci, k) = b
@@ -735,7 +752,7 @@ fn corpus_designator_rename_and_text_string_round_trip() {
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
     let file = imp.project.boards[bi].file.clone();
-    let orig = PcbDoc::read(&prj.parent().unwrap().join(&file)).unwrap();
+    let orig = PcbDoc::read(&original(&prj, &file)).unwrap();
     let b = &mut imp.project.boards[bi];
     let is_des = |t: &coppercraft_altium::pcb::Text| t.prim().sub(0).get(41) == Some(&1);
     // The component with the most designator texts that hold its designator.
@@ -811,12 +828,15 @@ fn corpus_through_hole_stacks_follow_the_side() {
     let imp = coppercraft_altium_import::import(&prj).unwrap();
     let Some(b) = imp.project.boards.iter().find(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))) else { return };
     let file = b.file.clone();
-    let bytes = std::fs::read(prj.parent().unwrap().join(&file)).unwrap();
+    let bytes = std::fs::read(original(&prj, &file)).unwrap();
     let mut doc = PcbDoc::from_bytes(&bytes).unwrap();
     let on_bottom = |doc: &PcbDoc, c: u16| doc.components()[c as usize].get("LAYER").is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM"));
     let plain = |p: &Pad| p.layer() == AL::MultiLayer && p.hole() > 0 && p.component().is_some() && p.prim().sub(5).get(532) != Some(&9);
     let picks: Vec<(usize, bool)> = [true, false].into_iter().filter_map(|bottom| (0..doc.pads().len()).find(|&i| plain(&doc.pads()[i]) && on_bottom(&doc, doc.pads()[i].component().unwrap()) == bottom).map(|i| (i, bottom))).collect();
-    assert!(!picks.is_empty(), "a through-hole pad on a part");
+    if picks.is_empty() {
+        println!("through-hole stacks: no part with a through-hole pad on this board, skipped");
+        return;
+    }
     // A rectangular top and a larger round bottom, as Altium stores them (board sides).
     let mut small = vec![];
     for &(i, _) in &picks {
@@ -893,7 +913,7 @@ fn corpus_pour_edits_round_trip() {
     };
     let Some(bi) = src.project.boards.iter().position(|b| !pours(b).is_empty()) else { return };
     let file = src.project.boards[bi].file.clone();
-    let bytes = std::fs::read(prj.parent().unwrap().join(&file)).unwrap();
+    let bytes = std::fs::read(original(&prj, &file)).unwrap();
     let doc = PcbDoc::from_bytes(&bytes).unwrap();
     let arcs = |pi: u32| doc.polygons()[pi as usize].pairs().iter().any(|(k, v)| k.starts_with("KIND") && v.trim() == "1");
     let fills = |d: &PcbDoc, pi: u32| d.regions().iter().chain(d.shape_regions()).filter(|r| r.polygon() == Some(pi as u16)).map(|r| r.net()).collect::<Vec<_>>();
@@ -1022,7 +1042,7 @@ fn corpus_sheet_edits_round_trip() {
     assert_eq!(r.changed.get("FileHeader"), Some(&differ.len()));
     assert!(orig.header.records[0] == back.header.records[0]);
     // Read back, the sheet is the edited one.
-    let mut scratch = coppercraft_model::Project::new("check");
+    let mut scratch = coppercraft_model::Project::new(&imp.project.name);
     scratch.params.clone_from(&imp.project.params);
     let again = coppercraft_altium_import::sheet(&mut scratch, &back, &file, &mut vec![]);
     let edited = &imp.project.sheets[si];
@@ -1087,7 +1107,7 @@ mod sheets {
             (r, out.unwrap())
         }
         pub fn reimport(&self, doc: &SchDoc, si: usize) -> Sheet {
-            let mut scratch = coppercraft_model::Project::new("check");
+            let mut scratch = coppercraft_model::Project::new(&self.imp.project.name);
             scratch.params.clone_from(&self.imp.project.params);
             coppercraft_altium_import::sheet(&mut scratch, doc, &self.imp.project.sheets[si].file, &mut vec![])
         }
@@ -1128,13 +1148,22 @@ mod sheets {
         k
     }
 
+    /// Whether two items are the same after a round trip: everything alike, and positions on the
+    /// same step of an Altium file (2.54 nm, which no whole number of nanometres can hold).
+    fn same(a: &S, b: &S) -> bool {
+        let (a, b) = (format!("{:#?}", canon(a)), format!("{:#?}", canon(b)));
+        let step = |l: &str| l.trim().strip_prefix("x: ").or(l.trim().strip_prefix("y: ")).and_then(|v| v.trim_end_matches(',').parse().ok()).map(coppercraft_altium::pcb::nm_to_units);
+        a.lines().count() == b.lines().count() && a.lines().zip(b.lines()).all(|(a, b)| a == b || step(a).is_some_and(|s| Some(s) == step(b)))
+    }
+
     fn origin(sh: &Sheet, i: usize) -> usize {
         sh.items[i].origin.as_ref().unwrap().index as usize
     }
 
-    /// The first part on any sheet whose records are all text and drawn without elliptical arcs.
-    fn plain_part(c: &Corpus) -> Option<(usize, usize, Vec<usize>)> {
-        for (si, sh) in c.imp.project.sheets.iter().enumerate() {
+    /// The first part on any sheet whose records are all text and none of them a `not`.
+    /// The sheet is one that `fits`.
+    fn plain_part(c: &Corpus, fits: impl Fn(&Sheet) -> bool, not: &[T]) -> Option<(usize, usize, Vec<usize>)> {
+        for (si, sh) in c.imp.project.sheets.iter().enumerate().filter(|(_, sh)| fits(sh)) {
             let doc = c.original(si);
             let objs = doc.objects();
             for (i, it) in sh.items.iter().enumerate() {
@@ -1142,7 +1171,7 @@ mod sheets {
                     && o.stream == "FileHeader"
                 {
                     let tree = owned(objs, o.index as usize);
-                    if tree.iter().all(|&k| objs[k].is_text() && objs[k].kind() != Some(T::EllipticalArc)) && tree.iter().any(|&k| objs[k].kind() == Some(T::Pin)) {
+                    if tree.iter().all(|&k| objs[k].is_text() && objs[k].kind().is_none_or(|t| !not.contains(&t))) && tree.iter().any(|&k| objs[k].kind() == Some(T::Pin)) {
                         return Some((si, i, tree));
                     }
                 }
@@ -1155,7 +1184,9 @@ mod sheets {
     fn corpus_part_turned_and_mirrored_round_trips() {
         for mirror in [false, true] {
             let Some(mut c) = corpus() else { return };
-            let (si, i, tree) = plain_part(&c).expect("a part with text records");
+            // A frame's text is read as hanging from the top of its box as it stands on the sheet, so
+            // after a turn it hangs from another side of the same box.
+            let (si, i, tree) = plain_part(&c, |_| true, &[T::EllipticalArc, T::TextFrame, T::Note]).expect("a part with text records");
             if let S::Component(p) = &mut c.imp.project.sheets[si].items[i].kind {
                 p.placement.rotation = (p.placement.rotation + 90.0).rem_euclid(360.0);
                 p.placement.mirror ^= mirror;
@@ -1172,7 +1203,7 @@ mod sheets {
             let edited = &c.imp.project.sheets[si];
             assert_eq!(again.items.len(), edited.items.len());
             for (a, b) in again.items.iter().zip(&edited.items) {
-                assert!(a.origin == b.origin && canon(&a.kind) == canon(&b.kind), "re-imported sheet matches the edit (mirror {mirror})");
+                assert!(a.origin == b.origin && same(&a.kind, &b.kind), "re-imported sheet matches the edit (mirror {mirror})");
             }
             println!("part turned{}: {} of {} part records changed, re-import matches", if mirror { " and mirrored" } else { "" }, differ.len(), tree.len());
         }
@@ -1181,7 +1212,11 @@ mod sheets {
     #[test]
     fn corpus_objects_added_and_deleted_round_trip() {
         let Some(mut c) = corpus() else { return };
-        let (si, part, tree) = plain_part(&c).expect("a part with text records");
+        let has = |sh: &Sheet, n: usize, f: fn(&S) -> bool| sh.items.iter().filter(|it| it.origin.is_some() && f(&it.kind)).count() >= n;
+        let Some((si, part, tree)) = plain_part(&c, |sh| has(sh, 1, |k| matches!(k, S::NetLabel(_))) && has(sh, 2, |k| matches!(k, S::Wire { .. })), &[T::EllipticalArc]) else {
+            println!("sheet add/delete: no sheet with a plain part, a net label and two wires, skipped");
+            return;
+        };
         let sh = &c.imp.project.sheets[si];
         let find = |f: &dyn Fn(&S) -> bool, skip: Option<usize>| sh.items.iter().enumerate().position(|(k, it)| Some(k) != skip && it.origin.is_some() && f(&it.kind));
         let label = find(&|k: &S| matches!(k, S::NetLabel(_)), None).expect("a net label");
@@ -1205,6 +1240,8 @@ mod sheets {
                 S::Component(p) => {
                     p.placement.at = p.placement.at + d;
                     p.designator.push_str("NEW");
+                    // As Paste does: a copy is a part of its own.
+                    p.unique_id.clear();
                 }
                 S::Wire { points, .. } => points.iter_mut().for_each(|q| *q = *q + d),
                 S::NetLabel(l) => {
@@ -1246,17 +1283,19 @@ mod sheets {
         }
         assert_eq!(r.changed.get("FileHeader").copied().unwrap_or(0), moved_owner);
         // New records have unique ids of their own.
-        let ids: Vec<String> = back.objects().iter().filter_map(|r| r.get_str("UNIQUEID")).collect();
-        let set: std::collections::BTreeSet<&String> = ids.iter().collect();
-        assert_eq!(set.len(), ids.len(), "unique ids stay unique");
+        // Some originals repeat an id themselves.
+        let repeats = |d: &SchDoc, among: &dyn Fn(usize) -> bool| {
+            let ids: Vec<String> = d.objects().iter().enumerate().filter(|(k, _)| among(*k)).filter_map(|(_, r)| r.get_str("UNIQUEID")).collect();
+            ids.len() - ids.iter().collect::<std::collections::BTreeSet<_>>().len()
+        };
+        assert_eq!(repeats(&back, &|_| true), repeats(&orig, &|k| !del.contains(&k)), "new unique ids are unique");
         // Read back, the sheet holds what the edited one does.
         let again = c.reimport(&back, si);
         let edited = &c.imp.project.sheets[si];
         assert_eq!(again.items.len(), edited.items.len());
-        let mut left: Vec<S> = again.items.iter().map(|i| canon(&i.kind)).collect();
+        let mut left: Vec<&S> = again.items.iter().map(|i| &i.kind).collect();
         for it in &edited.items {
-            let k = canon(&it.kind);
-            let at = left.iter().position(|x| *x == k).expect("every edited object reads back");
+            let at = left.iter().position(|x| std::mem::discriminant(*x) == std::mem::discriminant(&it.kind) && same(x, &it.kind)).expect("every edited object reads back");
             left.swap_remove(at);
         }
         println!("sheet add/delete: {} records added, {} deleted, {} owner indices renumbered, re-import matches", tree.len() + 2, del.len(), moved_owner);
@@ -1725,7 +1764,7 @@ fn removed_via_pads_are_written_into_the_via_records() {
     assert_eq!(removed(&back.boards[0]), removed(&q.boards[0]));
 
     // A record that cannot hold flags (something else there, or the short form) keeps its bytes
-    // and is named, and so is a through-hole pad.
+    // and is named; a new part's through-hole pad gets its flags.
     let mut q = p.clone();
     q.boards[0].stripped.push(Stripped { id: ids[4], pad: None, layers: vec![l1] });
     let (bytes, report) = render(&q);
@@ -1743,7 +1782,7 @@ fn removed_via_pads_are_written_into_the_via_records() {
     q.boards[0].components.push(c.into());
     q.boards[0].stripped.push(Stripped { id: cid, pad: Some("1".into()), layers: vec![l1] });
     let w = pads(&render(&q).1.warnings);
-    assert!(w.len() == 1 && w[0].contains("2 vias or through-hole pads"), "{w:?}");
+    assert!(w.len() == 1 && w[0].contains("1 vias or through-hole pads"), "{w:?}");
 
     // New files, written from scratch, have short records: both vias are named, none flagged.
     let mut q = p.clone();

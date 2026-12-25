@@ -73,6 +73,7 @@ fn sample() -> Project {
             guides: if name == "Power" { vec![sch::Guide { vertical: false, at: mil(-50.0) }, sch::Guide { vertical: true, at: mil(300.0) }] } else { vec![] },
             // What a device sheet's file had, by the id here.
             device_items: if name == "Power" { [(crate::Id(3), sch::DeviceItem { id: crate::Id(9), params: vec![crate::Param { name: "Value".into(), value: "10k".into() }], footprints: vec!["R_0603".into()], description: "Resistor".into(), attrs: sch::PartAttrs { locked: true, ..Default::default() }, pins: vec!["1".into(), "2".into()] }), (crate::Id(4), sch::DeviceItem { id: crate::Id(4), ..Default::default() })].into() } else { Default::default() },
+            display_unit: (name == "Power").then_some(1),
         }.into());
     }
     let bid = p.new_id();
@@ -474,7 +475,7 @@ fn seen_names_only_the_files_that_changed() {
 #[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();
-    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font });
+    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
     let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
     for font in [pcb::TextFont::Stroke, tt.clone()] {
         let id = p.new_id();

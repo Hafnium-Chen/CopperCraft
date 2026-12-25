@@ -194,3 +194,22 @@ fn a_size_for_each_layer_is_read_where_the_inner_ones_agree_and_named_where_not(
     assert_eq!(inner(&reread(&q).0, 1), inner(&doc, 1));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A board with many such pads: a few names and a count, what it means, and what not to do.
+#[test]
+fn many_uneven_pads_are_counted_and_the_warning_says_not_to_make_fab_files() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-uneven-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("Board.PcbDoc");
+    let uneven = |k: usize| 500_000 + k as i32;
+    let import = |n: usize| {
+        full_stack(&vec![&uneven as &dyn Fn(usize) -> i32; n]).to_compound().write(&src).unwrap();
+        let w = coppercraft_altium_import::import(&src).unwrap().warnings;
+        w.into_iter().find(|w| w.contains("inner layers")).unwrap()
+    };
+    let (few, many) = (import(8), import(11));
+    assert!(few.contains("8 pads") && few.contains("free pad 8.") && !few.contains("more"), "{few}");
+    assert!(many.contains("11 pads") && many.contains("free pad 8 and 3 more.") && !many.contains("free pad 9"), "{many}");
+    assert!(many.contains("inner copper") && many.contains("do not make fab files"), "{many}");
+    std::fs::remove_dir_all(&dir).ok();
+}

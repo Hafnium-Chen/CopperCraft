@@ -186,12 +186,63 @@ pub fn blind_warning(board: &Board) -> Option<String> {
     Some(format!("blind or buried vias: {n} ({pairs}){held}. They are drilled from their own files: check they are meant to be blind and that the fab offers them{old}"))
 }
 
-/// What to know before sending `board`'s files to a fab: its blind and buried vias, and what an
-/// older import read wrongly: keepouts as copper, and bare vias and copper as covered by mask.
+/// What is drawn as copper on each internal plane from Altium, which images a plane in negative and
+/// so cuts it away there: the import makes free lines, fills and regions voids, but not text, what
+/// footprints hold, or anything added since.
+fn plane_warnings(board: &Board) -> Vec<String> {
+    let copper = Copper::of(board);
+    // The position of the plane an object lands on.
+    let on = |it: &Item, place: Place| {
+        let layer = match &it.kind {
+            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, kind: RegionKind::Copper | RegionKind::Teardrop, .. } => *layer,
+            Kind::Text(t) => t.layer,
+            Kind::Dimension(d) => d.layer,
+            _ => return None,
+        };
+        let p = copper.flip(copper.pos(layer)?, place.mirror());
+        matches!(copper.0[p], Layer::Plane(_)).then_some(p)
+    };
+    let mut planes = std::collections::BTreeMap::<usize, (usize, Vec<String>)>::new();
+    for it in &board.items {
+        let Some(p) = on(it, Place::FREE) else { continue };
+        let (what, at) = match &it.kind {
+            Kind::Text(t) => (format!("text \"{}\"", t.text), t.at),
+            Kind::Track { a, .. } => ("a track".into(), *a),
+            Kind::Arc { arc, .. } => ("an arc".into(), arc.centre),
+            Kind::Fill { a, .. } => ("a fill".into(), *a),
+            Kind::Region { polygon, .. } => ("a region".into(), polygon.bbox().centre()),
+            Kind::Dimension(d) => ("a dimension".into(), d.bbox().centre()),
+            _ => continue,
+        };
+        let e = planes.entry(p).or_default();
+        e.0 += 1;
+        e.1.push(format!("{what} at ({:.3}, {:.3}) mm", at.x as f64 / 1e6, at.y as f64 / 1e6));
+    }
+    for c in &board.components {
+        let mut held = std::collections::BTreeMap::<usize, usize>::new();
+        c.footprint.items.iter().filter_map(|it| on(it, Place::of(c))).for_each(|p| *held.entry(p).or_default() += 1);
+        for (p, n) in held {
+            let e = planes.entry(p).or_default();
+            e.0 += n;
+            e.1.push(format!("{n} in {}'s footprint", c.designator));
+        }
+    }
+    let said = |(p, (n, mut what)): (usize, (usize, Vec<String>))| {
+        let name = board.stack.layers.iter().find(|l| l.layer == Some(copper.0[p])).map_or("?", |l| l.name.as_str());
+        let more = if what.len() > 5 { format!("; and {} more", what.len() - 5) } else { String::new() };
+        what.truncate(5);
+        format!("internal plane {name} has {n} object(s) drawn on it: {}{more}. These files have them as copper, but Altium cuts them out of the plane. Move them to another layer, or, where the plane should be cut, draw a pour cutout there instead (pcb.place.region with \"kind\": \"pour_cutout\") and delete them", what.join("; "))
+    };
+    planes.into_iter().map(said).collect()
+}
+
+/// What to know before sending `board`'s files to a fab: its blind and buried vias, copper drawn on
+/// internal planes, and what an older import read wrongly: keepouts as copper, and bare vias and
+/// copper as covered by mask.
 pub fn fab_warnings(board: &Board) -> Vec<String> {
     let keepouts = (1..KEEPOUT_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which read keepouts on copper layers as copper, so these files may have copper where the design keeps it out: import it again before making fab files".to_string());
     let mask = (1..MASK_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which did not read where Altium leaves vias and copper bare of solder mask, so the solder mask files cover them: import it again before making fab files".to_string());
-    blind_warning(board).into_iter().chain(keepouts).chain(mask).collect()
+    blind_warning(board).into_iter().chain(plane_warnings(board)).chain(keepouts).chain(mask).collect()
 }
 
 pub fn collect(board: &Board, opts: &Options) -> Collected {

@@ -468,9 +468,10 @@ fn loops(b: &pcb::Board, world: &World, pads: &Pads, net: pcb::NetId) -> Vec<u64
 }
 
 /// Whether pads of `net` that are connected would no longer be without the items `gone`, as DRC sees
-/// it: a check on the answer that does not rest on how it was found.
+/// it, or copper that stays, such as a stitching via, would be cut off from them: a check on the
+/// answer that does not rest on how it was found.
 fn opens(world: &World, net: pcb::NetId, gone: &HashSet<Id>) -> bool {
-    !gone.is_empty() && world.pad_pieces(net, gone) > world.pad_pieces(net, &HashSet::new())
+    !gone.is_empty() && world.cuts_off(net, gone)
 }
 
 /// A net's routing while tracks are taken out of it.
@@ -672,7 +673,7 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
         Ok(json!({"changed": new.len(), "tracks": seen}))
     });
 
-cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with what is left hanging of them (vias stay). Only a second way between two pads of the net goes: a guard ring, mesh or stub that hangs off the net at one place, an island, and a second way to a via or pour alone stay as they are. A ring or mesh joined at two or more places between pads is such a loop and may lose tracks, so run it per `net` to leave such a net out. A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids. A net that would end up with more unrouted connections keeps all its tracks and is named in `kept_nets`. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were.", edits: true,
+cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with what is left hanging of them (vias stay). Only a second way between two pads of the net goes: a guard ring, mesh or stub that hangs off the net at one place, an island, and a second way to a via or pour alone stay as they are. A ring or mesh joined at two or more places between pads is such a loop and may lose tracks, so run it per `net` to leave such a net out. A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids. A net where a pad, a via or other copper that stays would be cut off keeps all its tracks and is named in `kept_nets`. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: A = params("pcb.route.remove_loops", v)?;
@@ -1003,7 +1004,7 @@ mod tests {
         let r = s.run("pcb.route.remove_loops", json!({"net": "RING"})).unwrap();
         assert!(r["message"].as_str().unwrap().contains("Left 1 net with fewer than two pads"), "{r}");
         for (from, mid, to) in [(["32mm", "32mm"], ["33mm", "33mm"], ["34mm", "32mm"]), (["32mm", "42mm"], ["33mm", "43mm"], ["34mm", "42mm"]), (["5mm", "20mm"], ["15mm", "23mm"], ["25mm", "20mm"]), (["5mm", "43mm"], ["15mm", "46mm"], ["25mm", "43mm"])] {
-            let r = s.run("pcb.route.interactive", json!({"from": from, "layer": 0, "mode": "ignore", "to_points": [mid, to]})).unwrap();
+            let r = s.run("pcb.route.interactive", json!({"from": from, "layer": 0, "mode": "ignore", "remove_loops": true, "to_points": [mid, to]})).unwrap();
             assert_eq!(r["replaced"], json!([]), "{r}");
             assert!(was.boards[0].items.iter().all(|i| s.project.boards[0].items.contains(i)), "{r}");
             s.undo();
@@ -1078,7 +1079,7 @@ mod tests {
         for extra in ON_PURPOSE {
             let (mut s, old, mine) = row(extra);
             let way = [json!(["35mm", "2mm"]), json!(["45mm", "5mm"])];
-            let r = s.run("pcb.route.interactive", json!({"from": ["25mm", "5mm"], "layer": 0, "width": "0.25mm", "mode": "ignore", "to_points": way})).unwrap();
+            let r = s.run("pcb.route.interactive", json!({"from": ["25mm", "5mm"], "layer": 0, "width": "0.25mm", "mode": "ignore", "remove_loops": true, "to_points": way})).unwrap();
             let left: Vec<u64> = s.project.boards[0].items.iter().map(|i| i.id.0).collect();
             assert!(old.iter().chain(&mine).all(|i| left.contains(i)), "{extra}: {r}");
             assert_eq!(unrouted(&mut s).len(), 0, "{extra}");

@@ -53,6 +53,7 @@ impl P {
 }
 
 mod altium;
+mod bare;
 pub mod altium_reload;
 mod dimension_more;
 mod fab_table;
@@ -541,7 +542,7 @@ cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy.
         let d = pt(a.dx.0, a.dy.0);
         let items = targets(s, a.t)?;
         drag::refuse_locked(s, &items)?;
-        for sel in items {
+        for sel in bare::with_openings(s, items) {
             transform(s, sel, &|p| p + d, 0.0)?;
         }
         Ok(json!({}))
@@ -574,7 +575,7 @@ cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) co
             let here: Vec<Sel> = items.iter().filter(|i| doc(i) == d).copied().collect();
             about.insert(d, a.about.map(P::pt).or_else(|| turn_point(s, &here, turn::SHEET_GRID, false)).unwrap_or_default());
         }
-        for sel in items {
+        for sel in bare::with_openings(s, items) {
             let (c, ang) = (about[&doc(&sel)], a.angle);
             transform(s, sel, &|p| (p - c).rotated(ang) + c, ang)?;
         }

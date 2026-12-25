@@ -55,6 +55,7 @@ struct Ctx<'a> {
     /// The enabled fab outputs of the same board that go with this one, by name: those of its own
     /// container, or of the whole job when it holds no Gerber or drill output.
     beside: Vec<(&'a str, &'a Kind)>,
+    open: &'a OpenNets<'a>,
 }
 
 impl Ctx<'_> {
@@ -89,9 +90,13 @@ fn options(s: &GerberSettings) -> Options {
     Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm), mechanical: s.mechanical.clone(), absolute: s.absolute }
 }
 
-/// The Gerber and drill files of a run, each board drawn once for all outputs with the same settings.
+/// A board by its place in the project, the settings it was drawn with, and its files.
+type DrawnBoard = (usize, GerberSettings, Rc<Vec<Plot>>);
+
+/// The Gerber and drill files of a run, each board drawn once for all outputs with the same
+/// settings, and the open nets of each board, looked for once.
 #[derive(Default)]
-struct Drawn(RefCell<Vec<(usize, GerberSettings, Rc<Vec<Plot>>)>>);
+struct Drawn(RefCell<Vec<DrawnBoard>>, RefCell<std::collections::BTreeMap<usize, Option<String>>>);
 
 impl Drawn {
     fn of(&self, board: &Board, bi: usize, s: &GerberSettings) -> Rc<Vec<Plot>> {
@@ -136,9 +141,15 @@ fn writes(kind: &Kind, name: &str) -> bool {
 /// the engine's checks): `None` for a kind it does not make.
 pub type Made<'a> = dyn Fn(&Kind, Option<&str>) -> Option<Vec<(String, Vec<u8>)>> + 'a;
 
+/// Says which nets of a board are still open, if any: found by the caller, as `Made` is.
+pub type OpenNets<'a> = dyn Fn(&Board) -> Option<String> + 'a;
+
 fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Vec<u8>)>> {
     let bi = board_index.unwrap_or(0);
     let board = &project.boards[bi];
+    if matches!(out.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::Ipc2581) {
+        warnings.extend(ctx.drawn.1.borrow_mut().entry(bi).or_insert_with(|| (ctx.open)(board)).clone());
+    }
     if matches!(out.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_)) {
         coppercraft_gerber::check_vias(board).map_err(Error::Vias)?;
         for w in coppercraft_gerber::fab_warnings(board) {
@@ -323,9 +334,10 @@ fn write_container(c: &Container, folder: &Path, generated: Vec<Generated>) -> R
 
 /// Run the job's enabled outputs for one board. `only` limits the run to the container or
 /// output of that name. An enabled output that is not implemented yet fails with
-/// [`Error::Soon`] before anything is written for it.
+/// [`Error::Soon`] before anything is written for it. No check reports are made and open nets are
+/// not looked for: commands use [`run_with`].
 pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>) -> Result<Report> {
-    run_with(job, project, board_index, out_root, only, &|_, _| None)
+    run_with(job, project, board_index, out_root, only, &|_, _| None, &|_| None)
 }
 
 /// Refuse a variant that is gone, which is never built as the base design.
@@ -334,8 +346,8 @@ pub fn variants_exist(job: &OutJob, project: &Project, only: Option<&str>) -> Re
     job.variant.as_deref().into_iter().chain(named).try_for_each(|v| crate::rows::variant_named(project, Some(v)).map(drop))
 }
 
-/// [`run`], with `made` making the check reports.
-pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made) -> Result<Report> {
+/// [`run`], with `made` making the check reports and `open` finding the nets the fab outputs warn of.
+pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made, open: &OpenNets) -> Result<Report> {
     variants_exist(job, project, only)?;
     // A project with no board yet still makes its schematic outputs (BOM, netlist, PDF, ERC) on a
     // blank board.
@@ -377,7 +389,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     let active = project.active_variant().map(|v| v.name.as_str());
     let variant = job.builds(None, active);
     let drawn = Drawn::default();
-    let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today(), drawn: &drawn, beside: vec![] };
+    let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today(), drawn: &drawn, beside: vec![], open };
     let mut report = Report::default();
     let (mut number, total) = (0usize.., job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).count());
     for c in &job.containers {

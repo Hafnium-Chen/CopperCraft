@@ -239,17 +239,18 @@ fn corpus_sheet_settings_reach_the_file() {
     let (files, _) = render(&p, &src).unwrap();
     let (mut sheets, mut wrong) = (0, 0);
     for s in &p.sheets {
-        let (_, bytes) = files.iter().find(|(n, _)| n.replace('\\', "/") == s.file.replace('\\', "/")).unwrap();
+        // Sheets may sit in folders below the project.
+        let (name, bytes) = files.iter().find(|(n, _)| Path::new(&n.replace('\\', "/")).ends_with(s.file.replace('\\', "/"))).unwrap();
         let dir = folder("corpus");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("One.SchDoc");
         std::fs::write(&file, bytes).unwrap();
         let read = import(&file).unwrap().project;
         let now = SchDoc::read(&file).unwrap();
-        let was = SchDoc::read(&src.parent().unwrap().join(&s.file)).ok();
+        let was = SchDoc::read(&src.parent().unwrap().join(name)).unwrap();
         // The records whose fonts may change are compared without them.
         let kept = |d: &SchDoc| d.objects().iter().filter(|r| !setting(r)).cloned().map(no_font).collect::<Vec<_>>();
-        let same = was.is_none_or(|w| kept(&w) == kept(&now));
+        let same = kept(&was) == kept(&now);
         sheets += 1;
         let (now, want) = (&read.sheets[0], s);
         let found = [same, now.params == want.params, close(now.size, want.size), fonts(now) == fonts(want), now.system_font == want.system_font];

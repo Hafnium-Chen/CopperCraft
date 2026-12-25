@@ -323,6 +323,30 @@ fn usb_c_duplicates_go_through_vias_when_the_back_is_blocked() {
     assert_eq!(geometry(&mut s), Vec::<String>::new());
 }
 
+/// The vias of a tie keep clear of a hole of their own net beside the spot they would take.
+#[test]
+fn usb_c_tie_vias_keep_clear_of_a_hole_of_their_own_net() {
+    let mut s = usb_c_session();
+    let id = s.project.new_id();
+    s.project.boards[0].items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: p(13.75, 1.0), b: p(13.75, 5.8), width: mm(0.3) } }.into());
+    let start = s.project.clone();
+    let pair = json!({"from": "J1", "to": "U2"});
+    s.run("pcb.route.diff_pair", pair.clone()).unwrap();
+    let spots: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind { Some((i.net, v.clone())) } else { None }).collect();
+    assert!(!spots.is_empty());
+    for (net, mut via) in spots {
+        s.project = start.clone();
+        let was = via.at;
+        (via.at, via.diameter, via.hole) = (was + p(0.0, 0.3), mm(0.4), mm(0.2));
+        let id = s.project.new_id();
+        s.project.boards[0].items.push(Item { id, origin: None, net, kind: Kind::Via(via) }.into());
+        let r = s.run("pcb.route.diff_pair", pair.clone()).unwrap();
+        assert!(r["ties"].as_array().unwrap().iter().any(|t| t["vias"] == 2), "{r}");
+        let holes: Vec<String> = coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::HoleToHole).map(|v| v.message).collect();
+        assert!(holes.is_empty(), "a hole beside {was:?}: {holes:#?}");
+    }
+}
+
 /// Parts so close that the two tracks cannot both leave their pads: the refusal says to move a part.
 #[test]
 fn parts_too_close_for_both_escapes_say_move_a_part() {

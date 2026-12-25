@@ -89,6 +89,9 @@ fn pad_shape(shape: PadShape, size: Point) -> String {
 }
 
 fn arc_el(a: &Arc, w: Coord, off: Point) -> String {
+    if a.is_dot() {
+        return line_el(a.start_point(), a.start_point(), w, off);
+    }
     let (s, e, c) = (a.start_point() - off, a.end_point() - off, a.centre - off);
     format!(
         "<Arc startX=\"{}\" startY=\"{}\" endX=\"{}\" endY=\"{}\" centerX=\"{}\" centerY=\"{}\" clockwise=\"{}\">{}</Arc>",
@@ -262,7 +265,7 @@ fn chain(edges: &[Edge]) -> Option<(Point, Vec<Step>)> {
 fn profile_polygon(tag: &str, start: Point, steps: &[Step]) -> String {
     let mut s = format!("<{tag}><PolyBegin {}/>", xy(start));
     for (p, arc) in steps {
-        match arc {
+        match arc.filter(|a| !a.is_dot()) {
             Some(a) => {
                 let _ = write!(s, "<PolyStepCurve {} centerX=\"{}\" centerY=\"{}\" clockwise=\"{}\"/>", xy(*p), mm(a.centre.x), mm(a.centre.y), a.sweep < 0.0);
             }

@@ -109,19 +109,23 @@ fn in_a_gap<'c>(board: &Board, a: &Area, by: &[&Area], copper: impl Fn() -> &'c 
     let shape = |g: &Polygon| -> Vec<Contour> { geo::polygon(&std::iter::once(g.outline.clone()).chain(g.holes.iter().cloned()).collect::<Vec<_>>()) };
     let near = |g: &&Polygon| geo::bounds(geo::polygon(std::slice::from_ref(&g.outline)).iter().flatten()).meets(&a.bounds);
     let theirs = geo::Pieces::new(by.iter().flat_map(|b| b.pour.fill.iter().filter(near).flat_map(shape)).collect());
-    let free: Vec<Contour> = a.pour.fill.iter().map(shape).filter(|g| !theirs.overlap(g)).flatten().collect();
+    let free: Vec<Vec<Contour>> = a.pour.fill.iter().map(shape).filter(|g| !theirs.overlap(g)).collect();
     if free.is_empty() {
         return false;
     }
     let s = Settings::from_board(board);
-    let mut own = vec![];
-    for c in copper().iter().filter(|c| c.layer == a.layer && c.net == a.net && !c.drilled && matches!(c.role, Role::Copper | Role::Pad | Role::Via)) {
-        if !c.item.is_some_and(|i| matches!(board.items[i].kind, Kind::Pour(_))) {
+    let own: Vec<&flat::Cu> = copper().iter().filter(|c| c.layer == a.layer && c.net == a.net && !c.drilled && matches!(c.role, Role::Copper | Role::Pad | Role::Via)).filter(|c| !c.item.is_some_and(|i| matches!(board.items[i].kind, Kind::Pour(_)))).collect();
+    // Piece by piece, each with the copper near it only: all of a big net's at once takes seconds.
+    let mut left = 0.0;
+    free.iter().any(|g| {
+        let (around, mut near) = (geo::bounds(g.iter().flatten()), vec![]);
+        for c in &own {
             // A rim narrower than the least width of a pour is no pour either.
-            c.geo.grown(s.min_width as f64, s.tolerance.max(100) as f64, &mut own);
+            c.geo.grown_near(s.min_width as f64, s.tolerance.max(100) as f64, &around, &mut near);
         }
-    }
-    !nothing(&op(&geo::union(&free), &geo::union(&own), OverlayRule::Difference))
+        left += op(&geo::union(g), &geo::union(&near), OverlayRule::Difference).iter().map(area).sum::<f64>();
+        left >= NOTHING
+    })
 }
 
 /// Mark out of date the pours below `id` that the change of its outline from `was` reaches. Their
@@ -276,9 +280,11 @@ pub fn set_orders(board: &mut Board, new: &[(Id, u32)]) {
     let s = Settings::from_board(board);
     let cu = flat::flatten(board, s.tolerance.max(100));
     let book = Book::of(board);
+    let was = apart::before(board);
+    let was = was.as_ref().map(Before::of);
     let fresh: Vec<(usize, u64)> = changed.iter().filter_map(|&(i, old)| {
         let Kind::Pour(p) = &board.items[i].kind else { return None };
-        (p.poured != 0 && stamp_as(&book, i, old, &p.fill, &s, &cu) == Some(p.poured)).then(|| Some((i, stamp(&book, i, &p.fill, &s, &cu)?)))?
+        (p.poured != 0 && (stamp_as(&book, i, old, &p.fill, &s, &cu) == Some(p.poured) || was.as_ref().is_some_and(|w| w.holds(&book, i, old, &s, &cu)))).then(|| Some((i, stamp(&book, i, &p.fill, &s, &cu)?)))?
     }).collect();
     for (i, h) in fresh {
         if let Kind::Pour(p) = &mut board.items[i].kind {

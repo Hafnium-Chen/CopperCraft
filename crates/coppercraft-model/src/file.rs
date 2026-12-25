@@ -142,6 +142,9 @@ struct SheetHeader {
     guides: Vec<sch::Guide>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     device_items: std::collections::BTreeMap<Id, sch::DeviceItem>,
+    /// Not a reason for a newer format: an export works it out where an older version dropped it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_unit: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -280,7 +283,7 @@ fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
 
 fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&SheetHeader { format: format::of_sheet(sheet).into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone(), device_items: sheet.device_items.clone() })?;
+    doc.header(&SheetHeader { format: format::of_sheet(sheet).into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone(), device_items: sheet.device_items.clone(), display_unit: sheet.display_unit })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
     let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z, was: was.get(&item.id).cloned().unwrap_or_default() }).collect();
     items.sort_by_key(|i| i.item.id);
@@ -623,7 +626,7 @@ fn parse_merged_sheet(text: &str, path: &str) -> Result<(sch::Sheet, Was), Error
     }
     let was = items.iter_mut().filter(|i| !i.was.is_empty()).map(|i| (i.item.id, std::mem::take(&mut i.was))).collect();
     let items = items.into_iter().map(|i| i.item.into()).collect();
-    let sheet = sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported, guides: h.guides, device_items: h.device_items };
+    let sheet = sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported, guides: h.guides, device_items: h.device_items, display_unit: h.display_unit };
     Ok((sheet, was))
 }
 

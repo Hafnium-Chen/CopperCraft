@@ -118,7 +118,9 @@ impl Rest {
 
     fn sheet(&mut self, a: &Sheet, b: &Sheet) {
         // The file is where it is saved, and what differs in the importer is never compared.
-        let bare = |s: &Sheet| Sheet { items: vec![], file: String::new(), ..s.clone() };
+        // An import from before the unit was read has none, which is no change.
+        let unit = a.display_unit.and(b.display_unit);
+        let bare = |s: &Sheet| Sheet { items: vec![], file: String::new(), display_unit: unit.and(s.display_unit), ..s.clone() };
         self.fields("sheet", Some(b.id), &format!("sheet {}", b.name), &fields(&bare(a)), &fields(&bare(b)));
         let name = |i: &Shared<sch::Item>| match &i.kind {
             sch::Kind::Component(c) => c.designator.clone(),
@@ -265,7 +267,7 @@ mod tests {
 
     #[test]
     fn every_field_of_a_sheet_is_told_of() {
-        let base = Sheet { id: Id(1), name: "S".into(), items: vec![wire(20).into(), wire(21).into()], ..Default::default() };
+        let base = Sheet { id: Id(1), name: "S".into(), items: vec![wire(20).into(), wire(21).into()], display_unit: Some(4), ..Default::default() };
         let full = Sheet {
             id: Id(1),
             name: "T".into(),
@@ -280,6 +282,7 @@ mod tests {
             imported: 1,
             guides: vec![sch::Guide { vertical: true, at: 5 }],
             device_items: [(Id(20), sch::DeviceItem::default())].into(),
+            display_unit: Some(1),
         };
         assert_eq!(unsaid(&base, &full, &["id", "file", "imported"], |s| Project { sheets: vec![s.into()], ..Default::default() }), [""; 0]);
     }

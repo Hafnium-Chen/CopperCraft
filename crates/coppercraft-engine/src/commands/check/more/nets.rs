@@ -122,6 +122,10 @@ fn warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
             let found = if found.is_empty() { pin().into_iter().collect() } else { found };
             v.at = c.netlist.places.get(w).map(|p| p.at).or(found.first().map(|f| f.0));
             v.items = found.into_iter().map(|f| f.1).collect();
+        } else if let Some(place) = c.netlist.places.get(w) {
+            v.fix = "draw a bus on the entry at both ends, with one range in the same order, as D[0..7]".into();
+            v.at = Some(place.at);
+            v.items = place.items.iter().map(|id| SchRef { sheet: place.sheet, id: id.0, pin: None }).collect();
         }
         out.push(v);
     }

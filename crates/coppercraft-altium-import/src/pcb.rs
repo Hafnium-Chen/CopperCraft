@@ -7,6 +7,8 @@ use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Coord, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::*;
 use coppercraft_model::{Id, Param, Project};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 pub(crate) fn nm(v: i32) -> Coord {
     ap::units_to_nm(v)
@@ -78,6 +80,11 @@ impl<'a> Ctx<'a> {
             AL::MultiLayer => Layer::MultiLayer,
             AL::Unknown(_) => Layer::Mechanical(0),
         }
+    }
+
+    /// The copper layers a via's or pad's removed pad flags `ids` name.
+    fn removed(&self, ids: Vec<u8>) -> Vec<Layer> {
+        ids.into_iter().filter(|l| self.copper.contains(l)).map(|l| self.layer(AL::from_id(l))).collect()
     }
 
     /// The layer seen from the other side of the board (for bottom-side footprints).
@@ -166,7 +173,8 @@ pub(crate) fn uneven_pads(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String
     let name = |a: &ap::Pad| owner(a.component(), n).map_or_else(|| format!("free pad {}", a.name()), |c| format!("{}.{}", part(c), a.name()));
     let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && inner(a).is_err()).map(name).collect();
     names.dedup();
-    (!names.is_empty()).then(|| format!("{file}: the inner layers of these pads differ in size or shape, or the file does not give them all, which is not imported: {}. They are drawn with the top's size there, so check the copper around them on the inner layers against Altium", names.join(", ")))
+    let more = if names.len() > 8 { format!(" and {} more", names.len() - 8) } else { String::new() };
+    (!names.is_empty()).then(|| format!("{file}: {} with different sizes or shapes on the inner layers, or not all of them in the file: {}{more}. CopperCraft keeps one inner size for a pad and draws these with the top's size there, so the inner copper at these pads can be wrong and can short: do not make fab files from a board with them in CopperCraft yet", if names.len() == 1 { "1 pad".into() } else { format!("{} pads", names.len()) }, names[..names.len().min(8)].join(", ")))
 }
 
 fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
@@ -295,8 +303,8 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
-/// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`].
-pub(crate) const BOARD_REV: u32 = SPLIT_REV;
+/// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`].
+pub(crate) const BOARD_REV: u32 = PADS_REV;
 /// The [`BOARD_REV`] from which a solder mask rule covers vias.
 pub(crate) const TENT_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
@@ -307,6 +315,8 @@ pub(crate) const PART_NAMES_REV: u32 = NAMES_REV + 1;
 pub(crate) const SPLIT_REV: u32 = PART_NAMES_REV + 1;
 /// The [`BOARD_REV`] from which objects on Mechanical 17 to 32 are read there, not on 16.
 pub(crate) const HIGH_REV: u32 = SPLIT_REV;
+/// The [`BOARD_REV`] from which the inner layers a through-hole pad was removed on are read.
+pub(crate) const PADS_REV: u32 = SPLIT_REV + 1;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -486,7 +496,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
 
 /// The mechanical layers that swap when a part is flipped (the component layer pairs of View
 /// Configuration), in the order of the file.
-fn layer_pairs(d: &PcbDoc) -> Vec<(u8, u8)> {
+pub(crate) fn layer_pairs(d: &PcbDoc) -> Vec<(u8, u8)> {
     let Some(r) = d.board() else { return vec![] };
     let layer = |n: usize, side: u8| r.get(&format!("MECHPAIR{n}L{side}"))?.trim().strip_prefix("MECHANICAL")?.parse().ok();
     (1..=32).filter_map(|n| Some((layer(n, 1)?, layer(n, 2)?))).collect()
@@ -517,6 +527,16 @@ pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
 /// names of parts go. `layer_pairs` are those it flips parts by, which an import before they were
 /// read does not have.
 pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32, layer_pairs: Vec<(u8, u8)>) -> Board {
+    let (mut b, planes) = unpoured(project, d, file, warnings, rev, layer_pairs);
+    fill_planes(&mut b, &planes, file, warnings);
+    // Altium's stored fills are current as imported: they go stale only when something changes.
+    coppercraft_pour::adopt(&mut b);
+    b
+}
+
+/// [`board_as`] without the slow part: its plane pours, whose ids come with it, are not filled,
+/// and no pour has its hash. All else is the same.
+pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32, layer_pairs: Vec<(u8, u8)>) -> (Board, Vec<Id>) {
     let cx = Ctx { high: rev >= HIGH_REV, ..Ctx::new(file, d, &layer_pairs) };
     let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), layer_pairs, imported: BOARD_REV, ..Default::default() };
 
@@ -652,7 +672,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let via = Via { at, diameter: nm(v.diameter()), hole: nm(v.hole()), from: cx.layer(v.from_layer()), to: cx.layer(v.to_layer()), mask: if rev >= MASK_REV { crate::mask::of_via(v) } else { Default::default() } };
         let via = if comp.is_some_and(|c| frames[c].pl.mirror) { via.flipped(|l| cx.flip_via(l)) } else { via };
         let new = put(&mut b, project, comp, "Vias6", i, net(v.net()), Kind::Via(via));
-        let layers: Vec<Layer> = v.unused_layer_ids().into_iter().filter(|l| cx.copper.contains(l)).map(|l| cx.layer(AL::from_id(l))).collect();
+        let layers = cx.removed(v.unused_layer_ids());
         if !layers.is_empty() {
             b.stripped.push(Stripped { id: new, pad: None, layers });
         }
@@ -665,6 +685,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         warnings.extend(crate::mask::not_kept(d).into_iter().map(|w| format!("{file}: {w}")));
     }
     warnings.extend(uneven_pads(d, file, |c| b.components[c].designator.clone()));
+    let mut pins = BTreeMap::<(Id, Option<String>), Vec<Layer>>::new();
     for (i, a) in d.pads().iter().enumerate() {
         let comp = owner(a.component(), n);
         let mut pd = pad(&cx, a);
@@ -683,8 +704,20 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             }
         }
         let netid = pd.net;
-        put(&mut b, project, comp, "Pads6", i, netid, Kind::Pad(pd));
+        let pin = comp.map(|c| (b.components[c].id, pd.name.clone()));
+        let new = put(&mut b, project, comp, "Pads6", i, netid, Kind::Pad(pd));
+        // Altium flags surface pads too, which have no inner layers to be removed on.
+        if rev >= PADS_REV && a.layer() == AL::MultiLayer {
+            let layers = cx.removed(a.unused_layer_ids());
+            let (id, pad) = pin.map_or((new, None), |(c, name)| (c, Some(name)));
+            // Pads of one name in a part share an entry: only what all of them have removed.
+            match pins.entry((id, pad)) {
+                Entry::Vacant(e) => drop(e.insert(layers)),
+                Entry::Occupied(mut e) => e.get_mut().retain(|l| layers.contains(l)),
+            }
+        }
     }
+    b.stripped.extend(pins.into_iter().filter(|(_, layers)| !layers.is_empty()).map(|((id, pad), layers)| Stripped { id, pad, layers }));
     for (i, f) in d.fills().iter().enumerate() {
         let comp = owner(f.component(), n);
         let (a, bb) = (p(f.x1(), f.y1()), p(f.x2(), f.y2()));
@@ -721,7 +754,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
                 }
             }
         }
-        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()) };
+        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()), text_box: t.text_box().map(|(w, h, justify)| TextBox { width: nm(w), height: nm(h), justify }) };
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);
@@ -799,7 +832,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         }
     }
     bodies(project, d, &cx, &frames, &mut b, warnings);
-    planes(d, &cx, &mut b, project, rev, warnings);
+    let made = planes(d, &cx, &mut b, project, rev, warnings);
     if rev >= MASK_REV {
         if rev >= TENT_REV {
             warnings.extend(crate::mask::tent_by_rule(d, &mut b).map(|w| format!("{file}: {w}")));
@@ -811,9 +844,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         }
         warnings.extend(lost.map(|w| format!("{file}: {w}")));
     }
-    // Altium's stored fills are current as imported: they go stale only when something changes.
-    coppercraft_pour::adopt(&mut b);
-    b
+    (b, made)
 }
 
 /// Component bodies, with their embedded STEP models kept as they are (saved once each under
@@ -910,16 +941,16 @@ pub(crate) fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
 
 /// Internal planes as positive copper: a pour over the board on the plane's net, kept back
 /// from the edge by the plane's pullback, with PlaneClearance and PlaneConnect as its settings,
-/// and filled here. Altium images a plane in negative: lines, fills and regions drawn on it are
+/// for [`fill_planes`] to fill. Altium images a plane in negative: lines, fills and regions drawn on it are
 /// voids, so they become cutouts. Text and footprint objects on a plane are not converted and are
 /// warned about, as is a region on another net: it may be part of a split.
 /// Altium stores each area of a split plane as a polygon on its layer, pulled back and with the
-/// split line taken out of it. Those areas are the plane, each on its own net, so they are filled
+/// split line taken out of it. Those areas are the plane, each on its own net, so they are to fill
 /// and the plane gets no pour of its own ([`split_whole`]).
 /// Each plane's pour carries only the pullback and no minimum width: its clearances and
 /// connections come from the board's PlaneClearance and PlaneConnect rules, hole by hole, when it
-/// is filled.
-fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, rev: u32, warnings: &mut Vec<String>) {
+/// is filled. Returns the pours to fill.
+fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, rev: u32, warnings: &mut Vec<String>) -> Vec<Id> {
     let rec = d.board();
     let key = |k: String| rec.and_then(|r| r.get(&k));
     let mut made = vec![];
@@ -950,7 +981,7 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, rev: u32, 
             made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
         }
     }
-    fill_planes(b, &made, cx.file, warnings);
+    made
 }
 
 /// The split areas on plane `layer`, which come from the file with no copper of their own.

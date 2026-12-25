@@ -19,6 +19,9 @@ pub mod shape {
     pub const ROUNDED_RECT: u8 = 9;
 }
 
+/// Where the size-and-shape block has its removed pad flags.
+const UNUSED: usize = 596;
+
 impl Pad {
     i32_field!(x, set_x, 13);
     i32_field!(y, set_y, 17);
@@ -90,6 +93,20 @@ impl Pad {
             s[at..at + bytes.len()].copy_from_slice(bytes);
         }
         ok
+    }
+
+    /// Mid layers (ids 2..=31) this pad has no shape on: Altium's "remove unused pad shapes". The
+    /// size-and-shape block has a flag for each layer after the corner radii, from the top (id 1);
+    /// a pad without the whole block has none.
+    pub fn unused_layer_ids(&self) -> Vec<u8> {
+        self.0.sub(5).get(UNUSED..UNUSED + 32).map_or_else(Vec::new, |f| (2..=31).filter(|id| f[*id as usize - 1] == 1).collect())
+    }
+
+    /// Set the mid layers (ids 2..=31) this pad has no shape on; other ids are ignored. False, with
+    /// nothing changed, when flags would be set in a pad without the whole block.
+    pub fn set_unused_layer_ids(&mut self, ids: &[u8]) -> bool {
+        let flags: [u8; 30] = std::array::from_fn(|k| u8::from(ids.contains(&(k as u8 + 2))));
+        self.patch_size_shape(UNUSED + 1, &flags) || !flags.contains(&1)
     }
 
     /// Give every inner layer of a pad with a size for each layer (stack mode 2) the same `size`,

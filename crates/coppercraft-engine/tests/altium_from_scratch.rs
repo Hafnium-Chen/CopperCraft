@@ -132,18 +132,21 @@ fn usb_led_board_goes_to_altium_and_back() {
         let (p, q) = (bbox(x), bbox(y));
         assert!(p.iter().zip(&q).all(|(u, v)| (u - v).abs() < 20_000), "cutout {p:?} came back as {q:?}");
     }
-    // Net classes and every rule of a kind Altium numbers come across, in order; the reader adds
-    // disabled stand-ins for kinds the file has no rule of, so ours are a prefix of its list.
+    // Net classes and every rule of a kind Altium numbers come across with its priority, in the
+    // file's own order; the reader adds disabled stand-ins, last, for kinds the file has no rule of.
     // Kinds with no Altium number are named in a warning.
     assert_eq!(b.boards[0].classes, a.boards[0].classes);
     assert_eq!(b.boards[0].pairs, a.boards[0].pairs);
     assert!(r["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap_or("").contains("ifferential")), "{}", r["warnings"]);
-    let written: Vec<&coppercraft_model::rules::Rule> = a.boards[0].rules.iter().filter(|r| r.kind().rules6_code().is_some()).collect();
+    let mut written: Vec<&coppercraft_model::rules::Rule> = a.boards[0].rules.iter().filter(|r| r.kind().rules6_code().is_some()).collect();
     assert!(!written.is_empty());
     let key = |r: &coppercraft_model::rules::Rule| (r.kind().name().to_string(), r.name().to_string(), r.enabled(), r.priority(), r.scope1().to_string(), r.scope2().to_string());
-    let back: Vec<_> = b.boards[0].rules.iter().map(key).collect();
-    assert_eq!(back[..written.len()], written.iter().map(|r| key(r)).collect::<Vec<_>>()[..]);
-    for (x, y) in written.iter().zip(&b.boards[0].rules) {
+    let mut back: Vec<_> = b.boards[0].rules.iter().take(written.len()).collect();
+    for v in [&mut written, &mut back] {
+        v.sort_by_key(|r| (r.kind().name().to_string(), r.priority()));
+    }
+    assert_eq!(back.iter().map(|r| key(r)).collect::<Vec<_>>(), written.iter().map(|r| key(r)).collect::<Vec<_>>());
+    for (x, y) in written.iter().zip(back) {
         // Altium has the table by object type in every clearance rule, empty when there is none.
         let mut x = (*x).clone();
         if x.kind() == coppercraft_model::rules::RuleKind::Clearance && x.get("OBJECTCLEARANCES").is_none() {

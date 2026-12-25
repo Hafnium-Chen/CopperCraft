@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 mod altium_link;
+pub mod bare;
 pub mod change_order;
 mod classes;
 pub mod contact;
