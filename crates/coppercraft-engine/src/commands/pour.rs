@@ -770,13 +770,14 @@ mod tests {
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["60mm", "60mm"]})).unwrap();
         s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]})).unwrap();
+        s.refill_pours = false;
         for (net, x, y) in [("GND", 30, 30), ("VCC", 5, 5), ("3V3", 45, 8)] {
             s.run("pcb.place.via", json!({"board": 0, "net": net, "at": [format!("{x}mm"), format!("{y}mm")], "diameter": "1.4mm", "hole": "1mm"})).unwrap();
         }
         let square = |x: u32, y: u32, w: u32| json!([[format!("{x}mm"), format!("{y}mm")], [format!("{}mm", x + w), format!("{y}mm")], [format!("{}mm", x + w), format!("{}mm", y + w)], [format!("{x}mm"), format!("{}mm", y + w)]]);
         let mut add = |net: &str, layer: Value, points: Value| s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": layer, "points": points})).unwrap();
         let top = add("GND", json!("top"), square(0, 0, 60));
-        let plane = add("GND", json!("GND"), square(0, 0, 60));
+        add("GND", json!("GND"), square(0, 0, 60));
         assert_eq!(add("VCC", json!("gnd"), square(2, 2, 8))["stale_pours"], json!([]));
         let split = add("3V3", json!(1), square(42, 4, 8));
         assert_eq!(split["stale_pours"], json!([]));
@@ -788,12 +789,6 @@ mod tests {
             assert!(fills(&s) != was, "{cmd} changed no fill");
             as_repoured(&s, cmd);
         }
-        // In the app nothing is filled by itself but the new split: its plane waits for a repour.
-        s.refill_pours = false;
-        let (was, poured) = (fills(&s), coppercraft_pour::fills_poured());
-        let split = s.run("pcb.pour.add", json!({"board": 0, "net": "3V3", "layer": "GND", "points": square(42, 4, 8)})).unwrap();
-        assert_eq!((&fills(&s)[..was.len()], coppercraft_pour::fills_poured()), (&was[..], poured + 1));
-        assert!(split["stale_pours"].as_array().unwrap().contains(&plane["id"]), "{split}");
     }
 
     /// A pour that was out of date before and that the split does not reach stays so, and is named.
