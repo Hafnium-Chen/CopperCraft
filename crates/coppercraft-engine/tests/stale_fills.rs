@@ -136,7 +136,9 @@ fn routing_and_fan_out_leave_the_fills_to_the_user() {
     assert!(fills(&s) == before);
     assert_eq!((&r["repoured"], &r["stale_pours"]), (&json!([]), &json!(stale(&s))), "{r}");
     assert!(!stale(&s).is_empty());
-    assert!(s.run("export.gerbers", json!({"dir": "/nowhere"})).unwrap_err().to_string().contains("out-of-date pour"));
+    // It points to the repour that leaves current pours alone: pouring all of an imported board again can lose copper.
+    let e = s.run("export.gerbers", json!({"dir": "/nowhere"})).unwrap_err().to_string();
+    assert!(e.contains("out-of-date pour") && e.contains("Repour Modified") && !e.contains("Repour All"), "{e}");
 
     let mut s = crossed();
     s.refill_pours = false;

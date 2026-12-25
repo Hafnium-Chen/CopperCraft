@@ -503,7 +503,8 @@ A project imported by an older version keeps the pin's own name: import it again
     Drill files carry the local date and time they were written.
     `export.gerbers`, `export.ipc2581`, `export.kicad` and an output job's Gerber or IPC-2581 outputs are refused, writing nothing, while a
     polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
-    `pcb.pour.repour {"board": 0}` (Tools > Polygon Pours > Repour All) fixes it.
+    `pcb.tools.polygon_pours.repour_modified {"board": 0}` (Tools > Polygon Pours > Repour Modified) fixes it and leaves the others as
+    they are. Repouring every pour of an imported board can give copper that differs from Altium's.
     The fab exports and output jobs warn, in `warnings`, of text and footprint objects drawn on an internal plane from Altium: they are
     copper in these files, while Altium cuts them out of the plane. They also say how many nets are still open, and name a few.
     Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium),

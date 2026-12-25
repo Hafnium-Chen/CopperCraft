@@ -466,7 +466,7 @@ pub fn out_of_date(project: &Project, bi: usize) -> Option<String> {
             fix.push(format!("pcb.pour.repour {{\"board\": {i}, \"ids\": [{}]}}", ids.join(", ")));
         }
     }
-    (!found.is_empty()).then(|| format!("out-of-date pour {}, so the files would have the wrong copper: repour those with {} (or Tools > Polygon Pours > Repour All)", found.join("; pour "), fix.join(" and ")))
+    (!found.is_empty()).then(|| format!("out-of-date pour {}, so the files would have the wrong copper: repour those with {} (or Tools > Polygon Pours > Repour Modified)", found.join("; pour "), fix.join(" and ")))
 }
 
 /// Recompute one pour and store its fill, with the hash [`stale`] checks it against.
