@@ -2,7 +2,7 @@
 //! read. The project has the default there, which is no edit: Altium's own is kept, and named.
 
 use coppercraft_altium::sch::Record;
-use coppercraft_model::sch::{Item, Kind, Sheet};
+use coppercraft_model::sch::{Item, Kind, Sheet, SheetFrame};
 use std::collections::BTreeSet;
 
 /// Set `was` to its default if `now` has that, as the older import would have read it. True when
@@ -47,6 +47,17 @@ pub(super) fn as_read(was: &Item, now: &Item, r: &Record, kept: &mut BTreeSet<St
     let hidden: Vec<&str> = hidden.into_iter().filter(|h| h.1).map(|h| h.0).collect();
     if !hidden.is_empty() {
         kept.insert(format!("{name} ({})", hidden.join(", ")));
+    }
+    was
+}
+
+/// The frame `was` of a sheet from before [`crate::sch::PAPER_REV`] as that import read it, to
+/// compare `sheet` with. What the project does not have of it is added to `kept`.
+pub(super) fn frame_as_read(was: &SheetFrame, sheet: &Sheet, kept: &mut BTreeSet<String>) -> SheetFrame {
+    let mut was = was.clone();
+    if sheet.imported < crate::sch::PAPER_REV {
+        let hidden = [("the sheet's colour", unread(&mut was.sheet_color, &sheet.frame.sheet_color)), ("its title block without a border", unread(&mut was.hide_border, &sheet.frame.hide_border))];
+        kept.extend(hidden.iter().filter(|h| h.1).map(|h| h.0.to_string()));
     }
     was
 }

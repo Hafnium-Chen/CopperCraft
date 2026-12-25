@@ -98,6 +98,35 @@ impl Layer {
         }
     }
 
+    /// The byte a record has for this layer: Mechanical 17 to 32 share that of 16, and the record's
+    /// V7 id or `V7_LAYER` name tells them apart.
+    pub fn byte(self) -> u8 {
+        self.id().unwrap_or(72)
+    }
+
+    /// One number for any layer, which [`Layer::from_v7_id`] reads: the one byte id, or the V7 id
+    /// of a layer without its own.
+    pub fn number(self) -> Option<u32> {
+        self.id().map(u32::from).or_else(|| self.v7_id())
+    }
+
+    /// The V7 layer id, as [`Layer::from_v7_id`] reads it; none for a layer this codec does not know.
+    pub fn v7_id(self) -> Option<u32> {
+        let id = |l: Layer| l.id().map(u32::from);
+        Some(match self {
+            Layer::Top | Layer::Mid(_) => 0x0100_0000 + id(self)?,
+            Layer::Bottom => 0x0100_FFFF,
+            Layer::Plane(n) => 0x0101_0000 + u32::from(n),
+            Layer::Mechanical(n) => 0x0102_0000 + u32::from(n),
+            Layer::DrillGuide => 0x0103_000C,
+            Layer::KeepOut => 0x0103_000D,
+            Layer::DrillDrawing => 0x0103_000E,
+            Layer::MultiLayer => 0x0103_000F,
+            Layer::Unknown(_) => return None,
+            _ => 0x0103_0000 + id(self)? - 27,
+        })
+    }
+
     /// The layers the board's saved 2D view does not show. `set` is the newer list of layer ids by
     /// group (`Signal.All~0_Signal.Include~...,16777217=1_...`, where `All~0` shows only what
     /// `Include` lists and `All~-1` everything but what `Exclude` lists); `toggles` the older
@@ -198,11 +227,15 @@ mod tests {
         for id in 1..=74u8 {
             let l = Layer::from_id(id);
             assert_eq!(l.id(), Some(id), "{l}");
+            assert_eq!(l.v7_id().map(Layer::from_v7_id), Some(l), "{l}");
         }
         assert_eq!(Layer::from_id(0), Layer::Unknown(0));
         assert_eq!(Layer::from_id(57), Layer::Mechanical(1));
         assert_eq!(Layer::from_id(74), Layer::MultiLayer);
         assert_eq!(Layer::Mechanical(20).id(), None);
+        assert_eq!(Layer::Mechanical(20).v7_id(), Some(0x0102_0014));
+        assert_eq!((Layer::Mechanical(20).byte(), Layer::Mechanical(20).number().map(Layer::from_v7_id)), (72, Some(Layer::Mechanical(20))));
+        assert_eq!((Layer::Mid(1).v7_id(), Layer::BottomOverlay.v7_id(), Layer::Unknown(0).v7_id()), (Some(0x0100_0002), Some(0x0103_0007), None));
     }
 
     #[test]
