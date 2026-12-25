@@ -90,6 +90,15 @@ pub(crate) fn document_names(dir: &Path, docs: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+/// The sheet symbols whose file name several sheets have, so the wrong one may be under them.
+fn sheets_in_doubt(p: &Project) -> Vec<String> {
+    let symbols = p.sheets.iter().flat_map(|s| s.items.iter().filter_map(move |i| if let coppercraft_model::sch::Kind::SheetSymbol(ss) = &i.kind { Some((s, ss)) } else { None }));
+    symbols.filter_map(|(sheet, ss)| {
+        let fits: Vec<&str> = coppercraft_model::frame::sheets_in_doubt(p, ss).into_iter().map(|i| p.sheets[i].file.as_str()).collect();
+        (fits.len() > 1).then(|| format!("sheet symbol {} on {} says {}, and the project has {} sheets of that name ({}). The first is used, so check the nets of this symbol; if another is meant, set the symbol's file to it in Properties", ss.name, sheet.name, ss.file, fits.len(), fits.join(", ")))
+    }).collect()
+}
+
 /// Why a sheet imported as revision `was` cannot be compared with `fresh`, an import of the same
 /// files made now, or None when it was read the same. Each revision has its own condition: what
 /// it reads differently in this project from the one before it.
@@ -297,6 +306,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         let more = if special.len() > 10 { format!(" and {} more", special.len() - 10) } else { String::new() };
         out.warnings.push(format!("{}{more}: Altium gives these parts a special type whose number CopperCraft does not know. They were imported as Standard, so they will be in the BOM; check them in Altium and set each one's Type in Properties", special[..special.len().min(10)].join(", ")));
     }
+    out.warnings.extend(sheets_in_doubt(&out.project));
     out.warnings.extend(top::choose(&mut out.project, path, &symbols));
     let sheets = out.project.clone();
     let design = coppercraft_connect::channels::parts(&sheets);

@@ -7,7 +7,7 @@ use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::{export, export_new};
 use coppercraft_model::geom::{BoardPlacement, Point, pt};
 use coppercraft_model::pcb::{Board, Component as Placed, Footprint};
-use coppercraft_model::sch::{Component, Item, Kind, Sheet};
+use coppercraft_model::sch::{Component, Item, Kind, Sheet, SheetSymbol};
 use coppercraft_model::{Id, Param, Project};
 use std::path::{Path, PathBuf};
 
@@ -135,6 +135,35 @@ fn documents_of_one_name_in_two_folders_keep_to_their_own_edits() {
     p.sheets[0].file = "Top.SchDoc".into();
     let e = export(&p, &src, &dir.join("old")).unwrap_err().to_string();
     assert!(e.contains("more than one document called Top.SchDoc") && !dir.join("old").exists(), "{e}");
+}
+
+/// A sheet over the two sheets of one name: its symbols both say Top.SchDoc.
+#[test]
+fn symbols_for_two_sheets_of_one_file_name_are_said_and_can_be_told_apart() {
+    let dir = folder("twin-symbols");
+    let (_, src) = twins(&dir);
+    let symbol = |id: u64, name: &str, y: i64| Item { id: Id(id), origin: None, style: Default::default(), kind: Kind::SheetSymbol(SheetSymbol { name: name.into(), file: "Top.SchDoc".into(), at: pt(25_400_000, y), size: pt(25_400_000, 25_400_000), ..Default::default() }) };
+    let mut main = Project::new("M");
+    main.sheets.push(Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), size: Point { x: 279_400_000, y: 215_900_000 }, items: vec![symbol(2, "One", 50_800_000).into(), symbol(3, "Two", 101_600_000).into()], ..Default::default() }.into());
+    export_new(&main, &dir.join("main")).unwrap();
+    std::fs::copy(dir.join("main/Main.SchDoc"), src.with_file_name("Main.SchDoc")).unwrap();
+    let prj = std::fs::read_to_string(&src).unwrap() + "\r\n[Document5]\r\nDocumentPath=Main.SchDoc\r\n";
+    std::fs::write(&src, prj).unwrap();
+
+    let below = |p: &Project| p.sheets.iter().find(|s| s.name == "Main").unwrap().items.iter().filter_map(|i| if let Kind::SheetSymbol(s) = &i.kind { coppercraft_connect::child_sheet(p, s) } else { None }).map(|c| p.sheets[c].file.clone()).collect::<Vec<_>>();
+    let said = |w: &[String]| w.iter().filter(|w| w.contains("2 sheets of that name (Top.SchDoc, B/Top.SchDoc)")).count();
+    let mut imp = import(&src).unwrap();
+    assert_eq!((said(&imp.warnings), below(&imp.project)), (2, vec!["Top.SchDoc".to_string(), "Top.SchDoc".into()]), "{:?}", imp.warnings);
+
+    let two = imp.project.sheets.iter_mut().flat_map(|s| s.items.iter_mut()).find_map(|i| if let Kind::SheetSymbol(s) = &mut i.kind { (s.name == "Two").then_some(s) } else { None }).unwrap();
+    two.file = "B/Top.SchDoc".into();
+    export(&imp.project, &src, &dir.join("out")).unwrap();
+    let raw = SchDoc::read(&dir.join("out/Main.SchDoc")).unwrap();
+    assert!(raw.objects().iter().any(|r| r.get_str("TEXT").as_deref() == Some("B\\Top.SchDoc")));
+    let back = import(&dir.join("out/P.PrjPcb")).unwrap();
+    let mut files = below(&back.project);
+    files.sort();
+    assert_eq!((said(&back.warnings), files), (0, vec!["B/Top.SchDoc".to_string(), "Top.SchDoc".into()]), "{:?}", back.warnings);
 }
 
 /// One beside the project file has no folder to be told apart by, so it is the one with the bare

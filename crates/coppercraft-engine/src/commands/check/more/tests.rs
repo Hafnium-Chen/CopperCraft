@@ -390,6 +390,39 @@ fn project_wide_kinds_fire() {
     assert!(v[0]["message"].as_str().unwrap().contains("Top, Stray"), "{}", v[0]);
 }
 
+/// The file is there, but so is one of that name in a folder that no symbol names.
+#[test]
+fn a_symbol_whose_file_name_two_folders_have_is_in_doubt_until_both_are_named() {
+    let mut s = top();
+    for name in ["One", "Two"] {
+        s.run("sch.sheet.add", json!({"name": name})).unwrap();
+    }
+    s.project.sheets[1].file = "Sub.SchDoc".into();
+    s.project.sheets[2].file = "B/Sub.SchDoc".into();
+    let symbol = |s: &mut Session, x: &str, file: &str| s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": [x, "3000mil"], "name": file, "file": file, "entries": []})).unwrap();
+    symbol(&mut s, "1000mil", "Sub.SchDoc");
+    let found = violations(&mut s, "ambiguous_sheet_path");
+    assert!(found.len() == 1 && found[0]["message"].as_str().unwrap().contains("Two in B/Sub.SchDoc"), "{found:?}");
+    symbol(&mut s, "5000mil", "B\\Sub.SchDoc");
+    assert_eq!(violations(&mut s, "ambiguous_sheet_path"), Vec::<Value>::new());
+}
+
+/// A bus on one side of a harness and a wire on the other: said at the wire's connector.
+#[test]
+fn a_harness_entry_whose_ends_do_not_match_is_said_at_its_connector() {
+    let mut s = top();
+    for (x, side) in [("1000mil", "right"), ("4000mil", "left")] {
+        s.run("sch.place.harness_connector", json!({"sheet": 0, "at": [x, "3000mil"], "size": ["1000mil", "1000mil"], "type": "LCD", "side": side, "entries": ["D[0..1]"]})).unwrap();
+    }
+    s.run("sch.place.signal_harness", json!({"sheet": 0, "points": [["2000mil", "2500mil"], ["4000mil", "2500mil"]]})).unwrap();
+    s.run("sch.place.bus", json!({"sheet": 0, "points": [["500mil", "2800mil"], ["1000mil", "2800mil"]]})).unwrap();
+    wire(&mut s, (5000, 2800), (5500, 2800));
+    let found: Vec<Value> = violations(&mut s, "netlist").into_iter().filter(|v| v["message"].as_str().unwrap().contains("not on a bus")).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["at"], json!({"x": 5000 * MIL, "y": 2800 * MIL}));
+    assert!(found[0]["fix"].as_str().unwrap().contains("draw a bus"));
+}
+
 #[test]
 fn bus_names_are_classified() {
     assert_eq!(bus("D0"), Bus::Plain);

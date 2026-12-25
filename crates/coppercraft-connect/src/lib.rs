@@ -13,6 +13,7 @@ pub mod directives;
 pub mod erc_kinds;
 pub mod erc_options;
 pub mod harness;
+mod harness_bus;
 mod naming;
 pub mod spelling;
 mod ties;
@@ -110,7 +111,7 @@ pub struct Place {
     pub sheet: usize,
     pub at: Point,
     pub items: Vec<coppercraft_model::Id>,
-    /// The two names that meet there.
+    /// The two names that meet there, both empty where none do.
     pub names: [String; 2],
 }
 
@@ -267,16 +268,9 @@ pub(crate) fn on(p: Point, a: Point, b: Point) -> bool {
 
 pub use coppercraft_model::contact::{entry_point, port_ends};
 
-/// The sheet a sheet symbol stands for: by file name, then file stem, then sheet name.
+/// The sheet a sheet symbol stands for (see [`coppercraft_model::frame::sheet_called`]).
 pub fn child_sheet(project: &Project, ss: &SheetSymbol) -> Option<usize> {
-    let low = |s: &str| s.to_lowercase();
-    let stem = |s: &str| low(s.rsplit_once('.').map_or(s, |x| x.0));
-    project
-        .sheets
-        .iter()
-        .position(|s| !ss.file.is_empty() && low(&s.file) == low(&ss.file))
-        .or_else(|| project.sheets.iter().position(|s| !ss.file.is_empty() && stem(&s.file) == stem(&ss.file)))
-        .or_else(|| project.sheets.iter().position(|s| !ss.name.is_empty() && low(&s.name) == low(channels::symbol_name(&ss.name))))
+    coppercraft_model::frame::sheet_called(project, &ss.file, channels::symbol_name(&ss.name))
 }
 
 fn group(uf: &mut Uf, global: &mut HashMap<(Strength, String), usize>, key: (Strength, String)) -> usize {
@@ -344,6 +338,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     };
     let hz = harness::analyse_scoped(project, local_labels, global_ports);
     let mut harness_nodes: Vec<(usize, usize, String, usize)> = vec![]; // (sheet, item, entry, node)
+    let mut harness_ends: HashMap<usize, harness_bus::End> = HashMap::new(); // by the entry's node, with what is drawn on it
     let mut signals: HashMap<(usize, &str), &str> = HashMap::new(); // the signal each `HARNESS.SIGNAL` label on a sheet names
     let label_key = |si: usize, text: &str| if local_labels { format!("{si}/{}", fold(text)) } else { fold(text) };
     let mut naming = naming::Naming::new(project);
@@ -540,6 +535,21 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         for (n, e) in ends(&buses) {
             buses_at.joined(e, Some(n)).into_iter().for_each(|m| uf.join(n, m));
         }
+        // Harness entries: whether each is on a bus, and what that is called.
+        for (_, ii, entry, n) in harness_nodes.iter().filter(|h| h.0 == si) {
+            let Some(&(_, at, false)) = points.iter().find(|p| p.0 == *n) else { continue };
+            let here = buses_at.joined(at, None).first().map(|b| uf.find(*b));
+            let drawn = match here {
+                Some(bus) => {
+                    let mut on = |n: usize| points.iter().any(|p| p.0 == n && buses_at.joined(p.1, None).first().is_some_and(|b| uf.find(*b) == bus));
+                    let ranges = names.iter().filter(|x| x.3 == si && bus_range(&x.2).is_some());
+                    harness_bus::Drawn::Bus(ranges.filter(|x| on(x.0)).map(|x| x.2.clone()).collect())
+                }
+                None if contacts.touching(*n, at, false).is_empty() => continue,
+                None => harness_bus::Drawn::Wire,
+            };
+            harness_ends.insert(*n, harness_bus::End { sheet: si, connector: sheet.items[*ii].id, at, entry: entry.clone(), drawn });
+        }
         // Directives on a bus: every range name on the same bus says which nets it holds.
         let bus_at = |p: Point| buses_at.joined(p, None).first().copied();
         let sets: Vec<(usize, usize)> = points.iter().filter(|(n, _, note)| *note && !label_nodes.contains_key(n) && !on_blanket.contains(n)).filter_map(|&(n, p, _)| Some((n, uf.find(bus_at(p)?)))).collect();
@@ -645,8 +655,13 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     // Harnesses: an entry joins the same-named entry on every connector of its signal harness.
     let mut shared: HashMap<(usize, String), (usize, &str)> = HashMap::new();
     let mut noted: Vec<(String, NetIssue, usize)> = vec![]; // what is said of the net a node is on
+    let mut places = BTreeMap::new();
+    let mut carried: BTreeMap<(usize, String), Vec<harness_bus::End>> = BTreeMap::new();
     for (si, ii, name, n) in &harness_nodes {
         if let Some(&g) = hz.group_of.get(&(*si, *ii)) {
+            if let Some(end) = harness_ends.remove(n) {
+                carried.entry((g, fold(name))).or_default().push(end);
+            }
             match shared.get(&(g, fold(name))) {
                 Some(&(m, first)) => {
                     uf.join(*n, m);
@@ -663,6 +678,20 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
     }
 
+    for ends in carried.values() {
+        let (joined, notes) = harness_bus::join(project, ends);
+        for [(sa, a), (sb, b)] in joined {
+            for (a, b) in expand(a).iter().zip(&expand(b)) {
+                let [a, b] = [(sa, a), (sb, b)].map(|(si, m)| group(&mut uf, &mut global, (Strength::Label, label_key(si, m))));
+                uf.join(a, b);
+            }
+        }
+        for n in notes {
+            places.insert(n.message.clone(), Place { sheet: n.sheet, at: n.at, items: vec![n.connector], names: Default::default() });
+            warnings.push(n.message);
+        }
+    }
+
     if naming.numbers {
         let out: HashSet<(usize, usize)> = harness_nodes.iter().filter(|(si, ii, ..)| hz.group_of.get(&(*si, *ii)).is_some_and(|g| hz.leaving.contains(&(*si, *g)))).map(|h| (h.0, uf.find(h.3))).collect();
         naming.whole.extend(names.iter().filter(|x| out.contains(&(x.3, uf.find(x.0)))).map(|x| (x.3, fold(&x.2))));
@@ -673,7 +702,6 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     type Group<'a> = (BTreeSet<PinRef>, Vec<(Strength, &'a str, usize)>);
     let mut groups: BTreeMap<usize, Group<'_>> = BTreeMap::new();
     let mut ties = None;
-    let mut places = BTreeMap::new();
     for (n, p) in pins {
         let r = uf.find(n);
         groups.entry(r).or_default().0.insert(p);
@@ -1161,6 +1189,21 @@ mod tests {
     fn symbol(sheet: &mut sch::Sheet, child: &str, at: (f64, f64), entries: &[&str]) {
         let entries = entries.iter().enumerate().map(|(i, n)| sch::SheetEntry { name: (*n).into(), side: sch::Side::Left, offset: mil(200.0 * (i as f64 + 1.0)), io: sch::PortIo::Bidirectional, ..Default::default() }).collect();
         push(sheet, Kind::SheetSymbol(sch::SheetSymbol { at: pt(mil(at.0), mil(at.1)), size: pt(mil(1000.0), mil(1000.0)), name: child.into(), file: format!("{child}.SchDoc"), entries, ..Default::default() }));
+    }
+
+    /// Two sheets both called Top.SchDoc, the second in folder B, as the Altium import names them.
+    #[test]
+    fn a_symbol_opens_the_sheet_of_its_folder_among_sheets_of_one_file_name() {
+        let mut p = Project::new("t");
+        let mut main = named("Main");
+        for (k, name) in ["One", "Two"].into_iter().enumerate() {
+            symbol(&mut main, name, (1000.0, 1000.0 + 3000.0 * k as f64), &[]);
+        }
+        p.sheets = vec![main.into(), named("Top").into(), sch::Sheet { file: "B/Top.SchDoc".into(), ..named("Top") }.into()];
+        let ss = |file: &str| SheetSymbol { name: "Any".into(), file: file.into(), ..Default::default() };
+        for (file, child) in [("Top.SchDoc", 1), ("B/Top.SchDoc", 2), ("B\\Top.SchDoc", 2), (".\\b\\top.schdoc", 2), ("B\\Top", 2), ("Top", 1)] {
+            assert_eq!(child_sheet(&p, &ss(file)), Some(child), "{file}");
+        }
     }
 
     /// Altium's documentation: labels `abc` and `ABC` are one net.
