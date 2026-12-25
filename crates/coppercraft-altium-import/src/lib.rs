@@ -96,6 +96,7 @@ pub(crate) fn document_names(dir: &Path, docs: &[PathBuf]) -> Vec<String> {
 pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
     read_otherwise(was, sch::IMPORT_REV, |rev| match rev {
         sch::NAMES_REV => shared_name(fresh),
+        sch::PAPER_REV => paper(fresh),
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -105,8 +106,31 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
     read_otherwise(was, pcb::BOARD_REV, |rev| match rev {
         pcb::NAMES_REV => shared_name(fresh),
         pcb::PART_NAMES_REV => channel_part(fresh),
+        pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)),
         _ => Some(OTHERWISE.into()),
     })
+}
+
+/// The areas of a split plane had no copper before `SPLIT_REV`.
+fn split_plane(fresh: &Project) -> Option<String> {
+    use coppercraft_model::pcb::{Kind, Layer};
+    let area = |i: &coppercraft_model::pcb::Item| matches!(&i.kind, Kind::Pour(p) if matches!(p.layer, Layer::Plane(_))) && i.origin.as_ref().is_some_and(|o| o.stream == "Polygons6");
+    let b = fresh.boards.iter().find(|b| b.items.iter().any(|i| area(i)))?;
+    Some(format!("this design was imported by an older CopperCraft, which left the split internal planes of {} without copper; import it again", b.name))
+}
+
+/// Drawings and pads on Mechanical 17 to 32 were read on 16 before `HIGH_REV`.
+fn high_mechanical(fresh: &Project) -> Option<String> {
+    use coppercraft_model::pcb::{Item, Kind, Layer};
+    let high = |i: &Item| !matches!(i.kind, Kind::Region { .. }) && i.kind.layers().iter().flatten().any(|l| matches!(l, Layer::Mechanical(17..)));
+    let b = fresh.boards.iter().find(|b| b.items.iter().any(|i| high(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(high)))?;
+    Some(format!("this design was imported by an older CopperCraft, which put what {} has on Mechanical 17 to 32 on Mechanical 16; import it again", b.name))
+}
+
+/// A sheet's colour, and a title block without a border, were not read before `PAPER_REV`.
+fn paper(fresh: &Project) -> Option<String> {
+    let s = fresh.sheets.iter().find(|s| s.frame.sheet_color.is_some() || s.frame.hide_border)?;
+    Some(format!("this design was imported by an older CopperCraft, which did not read the colour or the border setting of the sheet {}; import it again", s.name))
 }
 
 const OTHERWISE: &str = "this design was imported by another version of CopperCraft, which read the files differently";
@@ -156,6 +180,27 @@ pub(crate) fn document(dir: &Path, d: &str) -> PathBuf {
         };
     }
     at
+}
+
+/// Those of `files`, given from the folder of the `.PrjPcb` at `prj`, that it lists as documents.
+/// All of them when it cannot be read.
+pub fn still_listed(prj: &Path, files: Vec<String>) -> Vec<String> {
+    let Ok(text) = std::fs::read(prj) else { return files };
+    let dir = prj.parent().unwrap_or(Path::new("."));
+    // As Windows sees a path: `.\A.SCHDOC` is `a.SchDoc`.
+    let plain = |f: &str| {
+        let mut at: Vec<String> = vec![];
+        for step in dir.join(f.replace('\\', "/")).to_string_lossy().replace('\\', "/").split('/') {
+            match step {
+                "" | "." => {}
+                ".." => drop(at.pop()),
+                _ => at.push(step.to_lowercase()),
+            }
+        }
+        at
+    };
+    let listed: Vec<_> = prj::Prj::parse(&String::from_utf8_lossy(&text)).documents().iter().map(|d| plain(d)).collect();
+    files.into_iter().filter(|f| listed.contains(&plain(f))).collect()
 }
 
 /// A board length as it comes back from an Altium file, which counts in 2.54 nm.
@@ -219,9 +264,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let m = std::time::Instant::now();
             spent[2] += m - t;
             let b = board(&mut out.project, &doc, &name, &mut out.warnings);
-            match pcb::planes_filled(&b) {
-                0 => {}
-                n => out.info.push(format!("{name}: {n} internal plane{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" })),
+            for (n, what) in pcb::planes_filled(&b).into_iter().zip(["", " area"]).filter(|(n, _)| *n > 0) {
+                out.info.push(format!("{name}: {n} internal plane{what}{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" }));
             }
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();

@@ -8,7 +8,7 @@ mod words;
 
 pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
-pub use words::{hovered_label, label_box, text_mark};
+pub use words::{hovered_label, label_box, tailed_box, text_mark};
 
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
@@ -580,13 +580,13 @@ pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
 /// A net label in colour `ink` (its own Color, when it has one).
 fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32) {
     let (angle, anchor) = l.readable();
-    glow_text(p, xf, || words::net_label_box(l));
+    glow_text(p, xf, || words::net_label_mark(l));
     name_in(p, xf, &l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, ink);
 }
 
 /// The free text `t` of a sheet, reading `words`.
 fn free_text(p: &egui::Painter, xf: &Xf, t: &sch::Text, words: &str, ink: Color32) {
-    glow_text(p, xf, || label_box(&t.font, &sch::LabelPlace { text: words.to_string(), ..t.place() }));
+    glow_text(p, xf, || tailed_box(&t.font, &sch::LabelPlace { text: words.to_string(), ..t.place() }));
     let (h, set) = (look::text_height(t.size), sch::justify_anchor(t.justify));
     let (angle, turned) = sch::upright(t.angle, set);
     // A TrueType face turns itself to read upright. The default font turns here, inside its box.
@@ -1152,7 +1152,7 @@ fn power_port_in(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort, ink: Color32) 
     }
     if pp.show_net {
         let name = words::power_name(pp, &l);
-        glow_text(p, xf, || label_box(&pp.font.face, &sch::LabelPlace { text: sch::parse_overbar(&pp.net).0, ..name.clone() }));
+        glow_text(p, xf, || tailed_box(&pp.font.face, &sch::LabelPlace { text: sch::parse_overbar(&pp.net).0, ..name.clone() }));
         name_in(p, xf, &pp.font.face, name, ink);
     }
 }
@@ -2642,7 +2642,7 @@ impl BoardGhost {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The outline of the part or object `id`.
@@ -2709,7 +2709,7 @@ mod tests {
     }
 
     /// The shapes one frame of `draw` adds, flattened.
-    pub(super) fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
+    pub(crate) fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
         fn flat(s: Shape, out: &mut Vec<Shape>) {
             match s {
                 Shape::Vec(v) => v.into_iter().for_each(|s| flat(s, out)),

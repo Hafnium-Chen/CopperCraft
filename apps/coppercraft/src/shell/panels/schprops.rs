@@ -2,7 +2,8 @@
 //! sch.set_property.
 
 use super::len_text;
-use crate::shell::props::{Ed, Field};
+use crate::shell::props::{Ed, Field, Of};
+use coppercraft_engine::commands::NO_ERC_RULES;
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::sch;
 use egui::Ui;
@@ -95,6 +96,13 @@ pub(in crate::shell) fn shown(c: &sch::Component, name: &str) -> Option<bool> {
         Some(l) => l.iter().find(|t| t.name.eq_ignore_ascii_case(name)).map(|t| t.show_name),
         None => (name == "Designator" || (name == "Comment" && coppercraft_model::params::comment(c).is_some_and(|v| !v.is_empty()))).then_some(false),
     }
+}
+
+const EVERY_VIOLATION: &str = "Every violation here";
+
+/// What a No ERC marker can be set to waive: everything, or one kind.
+pub(in crate::shell) fn waived() -> Vec<(String, Value)> {
+    std::iter::once(("", EVERY_VIOLATION)).chain(NO_ERC_RULES.iter().copied()).map(|(id, name)| (name.into(), json!(id))).collect()
 }
 
 /// The rows for one item, in Altium's order. `one` when it is the only one selected.
@@ -237,11 +245,11 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             }
         }
         sch::Kind::NoErc { violation, .. } => {
-            let rule = violation.as_deref().map_or("Every violation here".to_string(), |kinds| {
-                let label = |kind| coppercraft_engine::commands::NO_ERC_RULES.iter().find(|(id, _)| *id == kind).map_or(kind, |(_, label)| *label);
+            let rule = violation.as_deref().map_or(EVERY_VIOLATION.to_string(), |kinds| {
+                let label = |kind| NO_ERC_RULES.iter().find(|(id, _)| *id == kind).map_or(kind, |(_, label)| *label);
                 kinds.split(',').map(|k| label(k.trim())).collect::<Vec<_>>().join(", ")
             });
-            f(g, "Violation", "violation", Ed::Info, rule);
+            f(g, "Violation", "violation", Ed::From(Of::Waived), rule);
         }
         sch::Kind::BusEntry { .. } | sch::Kind::Junction { .. } | sch::Kind::CompileMask { .. } => {}
     }
@@ -305,5 +313,17 @@ mod tests {
             l.justify = sch::Justify::TopRight;
         }
         assert_eq!(get(&l, "Justification"), "\"top_right\"");
+    }
+
+    #[test]
+    fn a_no_erc_marker_can_be_set_to_any_violation_in_its_list() {
+        let mut s = coppercraft_engine::session();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        let id = s.run("sch.place.no_erc", json!({"sheet": 0, "at": ["1000mil", "1000mil"]})).unwrap()["id"].clone();
+        for (name, value) in waived().into_iter().rev() {
+            s.run("sch.set_property", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "props": {"violation": value}})).unwrap();
+            let row = fields(&s.project.sheets[0].items[0], false, true).into_iter().find(|f| f.prop == "violation").unwrap();
+            assert_eq!((row.ed, row.now), (Ed::From(Of::Waived), name));
+        }
     }
 }

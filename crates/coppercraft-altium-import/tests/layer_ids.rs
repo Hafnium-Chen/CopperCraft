@@ -1,9 +1,9 @@
 //! A board record names its layer twice: one byte at its start, and the full number further on,
-//! which is the one Altium goes by. Our own import reads only the byte, so these tests read the
-//! bytes of the file (#1058). Hand-made boards, and the corpus when there is one.
+//! which is the one Altium goes by. Our own import reads the full number only for Mechanical 17 to
+//! 32, so these tests read the bytes of the file (#1058). Hand-made boards, and the corpus when there is one.
 
 use coppercraft_altium::ole::Compound;
-use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Prim, Primitive, PropRecord, build};
+use coppercraft_altium::pcb::{Layer as AltiumLayer, OutlineVertex, PcbDoc, Prim, Primitive, PropRecord, build};
 use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::{render, render_new};
 use coppercraft_model::geom::{Arc, Point, Polygon, pt};
@@ -247,6 +247,56 @@ fn a_flipped_part_is_on_the_other_side_with_all_it_has() {
     }
     assert_eq!(on(&now, "Pads6"), [32]);
     assert!(now.regions().iter().chain(now.shape_regions()).all(|r| r.layer_id() == 34));
+}
+
+/// Mechanical 17 to 32 have the byte of 16, and the full number names the layer.
+#[test]
+fn an_object_moved_to_a_high_mechanical_layer_has_its_full_number() {
+    let (src, p) = saved("high", &original());
+    for (k, number) in [(17, 0x0102_0011), (32, 0x0102_0020)] {
+        let mut q = p.clone();
+        q.boards[0].items.iter_mut().filter_map(|it| layer_of(&mut it.kind)).for_each(|l| *l = Layer::Mechanical(k));
+        let now = numbers(&written(&q, &src));
+        for stream in ["Tracks6", "Arcs6", "Fills6", "Texts6"] {
+            let ids: Vec<_> = now.iter().filter(|n| n.0 == stream).map(|n| (n.2, n.3)).collect();
+            assert_eq!(ids, [(72, number), (33, full(33))], "{stream}");
+        }
+    }
+}
+
+/// The byte, full number and name of the layers U1's outline is on: tracks and such, then regions.
+fn outline_of_part(d: &PcbDoc) -> (Vec<(u8, u32)>, Vec<Option<String>>) {
+    let high = |n: &(&str, usize, u8, u32)| n.2 == 72;
+    let regions = d.regions().iter().filter(|r| r.layer_id() == 72).map(|r| r.props().get("V7_LAYER"));
+    (numbers(d).into_iter().filter(high).map(|n| (n.2, n.3)).collect(), regions.collect())
+}
+
+/// U1's outline on Mechanical 31: a flipped part keeps it there over the original, and a new
+/// export has it there too. It was read as 16, which is the pair of 15.
+#[test]
+fn a_part_outline_on_a_high_mechanical_layer_keeps_its_number() {
+    let mut doc = original();
+    macro_rules! high {
+        ($($to:ident),*) => { $(assert!(doc.$to()[1].set_layer(AltiumLayer::Mechanical(31)));)* };
+    }
+    high!(tracks_mut, arcs_mut, fills_mut, texts_mut);
+    let on_31 = |r: &mut coppercraft_altium::pcb::Region| {
+        let mut props = r.props();
+        props.set("V7_LAYER", "MECHANICAL31");
+        r.set_layer_id(72);
+        r.set_props(&props);
+    };
+    on_31(&mut doc.regions_mut()[1]);
+    on_31(&mut doc.shape_regions_mut()[1]);
+    let want = (vec![(72, 0x0102_001F); 4], vec![Some("MECHANICAL31".to_string())]);
+    assert_eq!(outline_of_part(&doc), want);
+
+    let (src, mut p) = saved("outline", &doc);
+    let (files, _) = render_new(&p).unwrap();
+    let new = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    assert_eq!(outline_of_part(&new), want, "a new export");
+    p.boards[0].components[0].placement.mirror = true;
+    assert_eq!(outline_of_part(&written(&p, &src)), want, "flipped over the original");
 }
 
 /// On every real board: the same edits, and every record names one layer after them.

@@ -215,6 +215,9 @@ fn bad_repeats_and_loops_are_refused_with_the_fix() {
     // Two Repeats that both make channel 2.
     let mut s = bad("Repeat(A, 1, 2)");
     s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "name": "Repeat(B, 2, 3)", "file": "Channel", "entries": []})).unwrap();
+    let erc = s.run("sch.erc", json!({})).unwrap();
+    let v: Vec<&Value> = erc["violations"].as_array().unwrap().iter().filter(|v| ["repeated_sheet", "duplicate_sheet_index"].contains(&v["kind"].as_str().unwrap())).collect();
+    assert!(v.len() == 1 && v[0]["kind"] == "duplicate_sheet_index" && v[0]["severity"] == "error" && v[0]["message"].as_str().unwrap().contains("both make channel 2"), "{erc:#}");
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     assert!(refusal(&mut s, "pcb.update_from_schematic", json!({})).contains("both make channel 2"));
     // Channel opens Main, which opens Channel.

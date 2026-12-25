@@ -340,7 +340,7 @@ impl RuleSet {
                 RuleValues::PasteMaskExpansion(_) => RuleValues::PasteMaskExpansion(Expansion { expansion: Some(Length::ZERO) }),
                 // Fabs print silk 0.15 mm from a mask opening; coppercraft-parts' tidy clips footprints to match.
                 RuleValues::SilkToSolderMaskClearance(mut v) => {
-                    v.gap = Some(mm(0.15));
+                    (v.gap, v.to_exposed_copper) = (Some(mm(0.15)), Some(false));
                     RuleValues::SilkToSolderMaskClearance(v)
                 }
                 // Fabs gang-relieve the thinner dams between fine pitch pads (0.5 mm pitch MSOP and

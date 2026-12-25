@@ -177,6 +177,16 @@ fn find_sheet(s: &Session, v: &Value) -> Result<usize> {
     }
 }
 
+/// The ending of a sheet's file: Altium's in a design that came from Altium and goes back there.
+pub(super) fn file_ending(p: &coppercraft_model::Project) -> &'static str {
+    if p.altium.is_some() { "SchDoc" } else { "ccsch" }
+}
+
+/// The file name of a new sheet called `name`.
+pub fn file_name(p: &coppercraft_model::Project, name: &str) -> String {
+    format!("{name}.{}", file_ending(p))
+}
+
 cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet symbol for `child_sheet` (index or name) with its top left corner at `at`. A sheet entry is made for each port on the child sheet (inputs and bidirectional ports on the left, outputs on the right); `size` defaults to fit them. Without `child_sheet`, give `name`, `file` and `entries` yourself. Set `create_child` to also create the named sheet in the same undo step. Place several symbols for one child sheet, or name one `Repeat(Name, 1, 4)`, to use its circuit several times: each use gets its own parts (R1.1, R1.2).", edits: true,
     example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "child_sheet": "Power"}),
     run: |s, v| {
@@ -188,7 +198,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         }
         let (mut name, mut file) = (a.name.unwrap_or_default(), a.file.unwrap_or_default());
         if a.create_child && file.is_empty() {
-            file = format!("{}.SchDoc", coppercraft_connect::channels::symbol_name(&name));
+            file = file_name(&s.project, coppercraft_connect::channels::symbol_name(&name));
         }
         let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect();
         if let Some(c) = &a.child_sheet {
@@ -252,7 +262,7 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
         }
         let name = coppercraft_connect::channels::symbol_name(&ss.name).to_string();
         let id = s.project.new_id();
-        let file = if ss.file.is_empty() { format!("{name}.SchDoc") } else { ss.file.clone() };
+        let file = if ss.file.is_empty() { file_name(&s.project, &name) } else { ss.file.clone() };
         // The child looks like its parent: the same paper and title block.
         let (size, template) = (s.project.sheets[a.sheet].size, s.project.sheets[a.sheet].template.clone());
         s.project.sheets.push(sch::Sheet { id, name, file, size, template, ..Default::default() }.into());
@@ -568,7 +578,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction: at. No-ERC marker: violation (a kind of sch.erc or a list of them, \"\" for every one), at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -714,9 +724,14 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 k if set_font(&mut t.font, k, val_)? => {}
                 _ => return Err(unknown("text", "text, size, angle, at, justify, font, bold, italic")),
             },
-            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => match key.as_str() {
+            sch::Kind::Junction { at } => match key.as_str() {
                 "at" => *at = at_of(val_)?,
-                _ => return Err(unknown("marker", "at")),
+                _ => return Err(unknown("junction", "at")),
+            },
+            sch::Kind::NoErc { at, violation } => match key.as_str() {
+                "at" => *at = at_of(val_)?,
+                "violation" => *violation = super::check::marker_rules(val_)?,
+                _ => return Err(unknown("no-ERC marker", "violation, at")),
             },
             sch::Kind::Component(c) => {
                 let text: String = match val_ {
