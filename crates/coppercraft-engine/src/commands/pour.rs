@@ -788,6 +788,9 @@ mod tests {
             s.run(cmd, v).unwrap();
             assert!(fills(&s) != was, "{cmd} changed no fill");
             as_repoured(&s, cmd);
+        }
+    }
+
     /// In the app a changed split refills the plane it is in and no ordinary pour, nor another
     /// plane, though both wait for a repour; a via moved through all of them refills nothing.
     #[test]
