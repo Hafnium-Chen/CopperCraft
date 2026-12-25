@@ -40,6 +40,8 @@ struct Known {
     all: bool,
     /// When its pours last changed, once they have.
     changed: Option<Instant>,
+    /// When they were last asked for.
+    asked: Instant,
 }
 
 /// The marks of the boards on screen. Working them out takes a while on a big board, so it is done
@@ -49,7 +51,6 @@ struct Known {
 pub struct BlockedPours {
     known: Vec<Known>,
     job: Option<(Shared<pcb::Board>, Job<Vec<Mark>>)>,
-    asked: Option<Instant>,
 }
 
 /// The pours of `b`, each with its layer.
@@ -96,10 +97,10 @@ impl BlockedPours {
             if self.known.len() >= 8 {
                 self.known.remove(0);
             }
-            self.known.push(Known { board: b.clone(), marks: Rc::default(), all: false, changed: None });
+            self.known.push(Known { board: b.clone(), marks: Rc::default(), all: false, changed: None, asked: Instant::now() });
             self.known.len() - 1
         });
-        self.asked = Some(Instant::now());
+        self.known[at].asked = Instant::now();
         self.known[at].follow(b);
         self.take();
         let k = &self.known[at];
@@ -129,8 +130,8 @@ impl BlockedPours {
 
     /// Whether marks are still being worked out, for a picture that waits for them.
     pub(super) fn busy(&self) -> bool {
-        // Of a board no longer on screen nothing more is asked.
-        self.asked.is_some_and(|t| t.elapsed().as_secs() < 1) && (self.job.is_some() || self.known.iter().any(|k| !k.all))
+        // Nothing more is asked of a board no longer on screen.
+        self.known.iter().any(|k| !k.all && k.asked.elapsed().as_secs() < 1)
     }
 
     /// The words of [`draw`] once more, over the tint of what is selected on board `b`.
@@ -399,10 +400,13 @@ mod tests {
     fn a_change_on_another_layer_leaves_the_marks() {
         let ctx = egui::Context::default();
         let (mut s, _, v) = covered(&ctx);
+        let add = |s: &mut Shell, layer: u32| s.session.run("pcb.pour.add", json!({"board": 0, "layer": layer, "net": "GND", "points": [["2mm", "2mm"], ["5mm", "2mm"], ["5mm", "5mm"]]})).unwrap()["id"].as_u64().unwrap();
+        let bottom = add(&mut s, 1);
         settled(&ctx, &mut s);
-        let add = |s: &mut Shell, layer: u32| drop(s.session.run("pcb.pour.add", json!({"board": 0, "layer": layer, "net": "GND", "points": [["2mm", "2mm"], ["5mm", "2mm"], ["5mm", "5mm"]]})).unwrap());
-        add(&mut s, 1);
+        s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: bottom }]})).unwrap();
+        s.dispatch("edit.delete");
         assert_eq!(ids(&ask(&ctx, &mut s)), [v]);
+        assert!(!s.blocked.known[0].all, "the bottom layer is still looked at");
         add(&mut s, 0);
         assert_eq!(ask(&ctx, &mut s).len(), 0);
         assert_eq!(ids(&settled(&ctx, &mut s)), [v]);
