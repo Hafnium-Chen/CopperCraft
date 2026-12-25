@@ -148,7 +148,8 @@ fn check_levels_go_into_the_project_file_and_come_back() {
     let prj = original(&root.join("in"));
     let mut s = coppercraft_engine::session();
     s.run("project.import_altium", json!({"path": prj})).unwrap();
-    assert!(s.project.params.is_empty(), "{:?}", s.project.params);
+    // A port and no sheet symbols: the file says the Global we used, not an Automatic that Altium reads as Flat.
+    assert_eq!(s.project.params.iter().map(|p| (p.name.as_str(), p.value.as_str())).collect::<Vec<_>>(), [("NetIdentifierScope", "Global")]);
     s.run("sch.erc.set_level", json!({"kind": "net_short", "level": "Fatal Error"})).unwrap();
     s.run("sch.erc.set_matrix", json!({"a": "Passive", "b": "Unconnected", "level": "Error"})).unwrap();
     assert_eq!(export(&mut s, &root.join("out"), Some(&prj)), Vec::<String>::new());
