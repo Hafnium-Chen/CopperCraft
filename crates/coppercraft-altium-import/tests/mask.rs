@@ -224,7 +224,7 @@ fn a_solder_mask_rule_covers_the_vias_that_follow_it() {
     old.boards[0].imported = 11;
     assert!(board_read_otherwise(11, &p).is_some_and(|w| w.contains("solder mask rule")));
     let bare = |i: &mut coppercraft_model::pcb::Item, s: Sides| if let Kind::Via(v) = &mut i.kind { v.mask.open = s };
-    let mut set = |p: &mut Project, k: usize, s: Sides| {
+    let set = |p: &mut Project, k: usize, s: Sides| {
         let mut i = (*p.boards[0].items[k]).clone();
         bare(&mut i, s);
         p.boards[0].items[k] = i.into();
