@@ -74,8 +74,9 @@ mod tests {
             r.max.x - r.min.x
         };
         assert_eq!(plotted(TextFont::Stroke), coppercraft_model::stroke_font::width(text, 1_200_000));
-        // Text from Altium keeps one height a character: 16 characters, less the last gap.
-        assert_eq!(plotted(TextFont::StrokeAltium), (16 * 6 - 2) * 200_000);
+        // Text from Altium keeps one height a character: 16 characters, less the last gap and a
+        // sixth for each of the three narrow ones.
+        assert_eq!(plotted(TextFont::StrokeAltium), (16 * 6 - 2 - 3) * 200_000);
     }
 
     #[test]
