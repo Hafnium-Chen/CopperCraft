@@ -4,6 +4,7 @@
 mod par;
 mod pick;
 mod thumb;
+mod track_names;
 mod words;
 
 pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
@@ -1599,6 +1600,8 @@ pub struct BoardCache {
     shape: Tess,
     edges: Vec<Vec<Point>>,
     shown: Vec<bool>,
+    /// The parts of tracks no pad or via covers, by primitive: where their names can go.
+    free: std::cell::RefCell<std::collections::HashMap<usize, Vec<track_names::Span>>>,
 }
 
 /// Board-space bounds of a primitive, with its tessellation when it has one.
@@ -1808,7 +1811,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
     let bottom = bottom_side;
     let from_below = bottom(active) || outer_copper(active, &order) == Some(true);
     let show_holes = visible(pcb::Layer::MultiLayer);
-    let bright = |i: usize| (&cache.prims[i], lit.fade(cache.owners[i], cache.prims[i].2));
+    let bright = |i: usize| (i, lit.fade(cache.owners[i], cache.prims[i].2));
     let dim = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map_or(1.0, |x| x.dim);
     let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { dim(l) * f32::from(color(l).a()) / 255.0 };
     for l in order {
@@ -1837,7 +1840,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
             sink.flush(p);
             // Later layers and pads cover text just as they cover traces.
             let labels = shown().filter(|&i| !show_holes || drill(&cache.prims[i].1).is_none()).map(bright);
-            net_labels(p, xf, b, labels, &label_alpha);
+            net_labels(p, xf, b, cache, labels, &label_alpha);
         }
     }
     // 3D bodies as Altium draws them in 2D: each body's outline on its mechanical layer.
@@ -1866,7 +1869,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
             }
         }
         sink.flush(p);
-        net_labels(p, xf, b, drilled().map(bright), &label_alpha);
+        net_labels(p, xf, b, cache, drilled().map(bright), &label_alpha);
     }
 }
 
@@ -1882,8 +1885,9 @@ fn drill(kind: &pcb::Kind) -> Option<(Point, Coord)> {
 const PAD_TEXT_MAX: f64 = 500_000.0;
 
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
-/// inside vias, each only when it is big enough on screen to read. Each comes with how bright it is.
-fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterator<Item = (&'a Prim, f32)>, layer_alpha: &dyn Fn(pcb::Layer) -> f32) {
+/// inside vias, each only when it is big enough on screen to read. Each of `prims` (by its place in
+/// `cache`) comes with how bright it is.
+fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, prims: impl Iterator<Item = (usize, f32)>, layer_alpha: &dyn Fn(pcb::Layer) -> f32) {
     let on = |f: &std::sync::atomic::AtomicBool| f.load(std::sync::atomic::Ordering::Relaxed);
     let numbers = on(&SHOW_PAD_NUMBERS);
     let name = |n: Option<pcb::NetId>, k: &pcb::Kind| {
@@ -1896,7 +1900,9 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
     };
     // Characters of the proportional font are about 0.6 of their height wide.
     let fit = |s: &str, room: f64| room / (s.chars().count().max(1) as f64 * 0.6);
-    for ((layer, k, net), bright) in prims {
+    let mut written: Vec<track_names::Name> = vec![];
+    for (i, bright) in prims {
+        let (layer, k, net) = &cache.prims[i];
         if !matches!(k, pcb::Kind::Pad(_) | pcb::Kind::Via(_) | pcb::Kind::Track { .. }) {
             continue;
         }
@@ -1932,20 +1938,22 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
             }
             pcb::Kind::Track { a, b: e, width, .. } if xf.len(*width) >= 9.0 => {
                 let Some(s) = name(*net, k).filter(|s| !s.is_empty()) else { continue };
-                let size = *width as f64 * 0.7;
+                let size = track_names::height(*width);
                 let (label, length) = (s.chars().count() as f64 * 0.6 * size, a.distance(*e));
-                if length < label * 1.3 {
+                if length < label * track_names::ROOM {
                     continue;
                 }
-                // One name per stretch of about four label lengths, centred in each.
-                let count = (length / (label * 4.0)).floor().max(1.0) as usize;
                 let angle = upright(((e.y - a.y) as f64).atan2((e.x - a.x) as f64).to_degrees());
-                let clip = p.clip_rect().expand(xf.len(label.max(size) as Coord));
-                for i in 0..count {
-                    let t = (i as f64 + 0.5) / count as f64;
+                let half = vec2(xf.len(label as Coord), xf.len(size as Coord)) / 2.0;
+                let (places, mut left) = track_names::places(&cache.free_spans(i), label, track_names::in_view(xf, *a, *e, p.clip_rect()));
+                for along in places {
+                    let t = along / length;
                     let at = Point { x: a.x + ((e.x - a.x) as f64 * t) as Coord, y: a.y + ((e.y - a.y) as f64 * t) as Coord };
-                    if clip.contains(xf.p(at)) {
+                    let name = track_names::Name { at: xf.p(at), along: egui::Vec2::angled(-(angle as f32).to_radians()), half };
+                    if left > 0 && !written.iter().any(|w| w.meets(&name)) {
                         text(p, xf, at, s, size as Coord, Align2::CENTER_CENTER, angle, col);
+                        written.push(name);
+                        left -= 1;
                     }
                 }
             }
