@@ -200,12 +200,28 @@ pub(crate) fn not_held(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String) -
     (!said.is_empty()).then(|| format!("{file}: {}. Do not make fab files from a board with them in CopperCraft yet", said.join("; ")))
 }
 
+/// What became of polygon `i`, which is not on copper and so is no pour here; `filled` when its
+/// regions were read as shapes. A hatched one is tracks and arcs, which are read as any others.
+fn off_copper(d: &PcbDoc, i: usize, filled: bool) -> &'static str {
+    let mine = |p: Option<u16>| p.map(usize::from) == Some(i);
+    if d.polygons()[i].get_bool("SHELVED") == Some(true) {
+        "is shelved and not on a copper layer, so it was left out"
+    } else if filled || d.tracks().iter().any(|t| mine(t.polygon())) || d.arcs().iter().any(|a| mine(a.polygon())) {
+        "is not on a copper layer, so its fill was kept as a plain shape that no longer repours: to change it, edit the shape"
+    } else {
+        "is not on a copper layer and has no fill in the file, so it was left out and is missing from Gerbers made here: if it should be there, repour it in Altium, save, and import again"
+    }
+}
+
 /// What a board read before [`PADS_REV`] has otherwise, that only the file tells: pads with copper
-/// off their own place, and a mechanical layer pair counted from 0, which was left out.
+/// off their own place, filled polygons off the copper, and a mechanical layer pair counted from 0,
+/// both left out.
 pub(crate) fn misplaced(d: &PcbDoc, b: &Board) -> Option<String> {
     let layer = |k: &str| d.board()?.get(k)?.trim().strip_prefix("MECHANICAL")?.parse::<u8>().ok();
     let why = if d.pads().iter().any(|a| a.copper_offset().is_some_and(|o| o != (0, 0))) {
         "put pads whose copper is off their centre in the wrong place on"
+    } else if b.items.iter().any(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Regions6" && d.regions()[o.index as usize].polygon().is_some_and(|k| usize::from(k) < d.polygons().len()))) {
+        "left out the filled polygons that are not on a copper layer, such as silkscreen or solder mask, of"
     } else if layer("MECHPAIR0L1").zip(layer("MECHPAIR0L2")).is_some_and(|first| b.layer_pairs.first() == Some(&first)) {
         "left out the first pair of mechanical layers of"
     } else {
@@ -354,7 +370,8 @@ pub(crate) const SPLIT_REV: u32 = PART_NAMES_REV + 1;
 /// The [`BOARD_REV`] from which objects on Mechanical 17 to 32 are read there, not on 16.
 pub(crate) const HIGH_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which the inner layers a through-hole pad was removed on are read, a pad
-/// is where its copper is ([`ap::Pad::copper_offset`]), and a text has its box.
+/// is where its copper is ([`ap::Pad::copper_offset`]), a text has its box, and the fill of a polygon
+/// off the copper is kept.
 pub(crate) const PADS_REV: u32 = SPLIT_REV + 1;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
@@ -806,17 +823,23 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         put(&mut b, project, comp, "Texts6", i, None, Kind::Text(tx));
     }
 
-    // Regions: polygon fills go to their pours; board cutouts to the board; the rest are items.
+    // Regions: polygon fills go to their pours; board cutouts to the board; the rest are items, and
+    // so is the fill of a polygon off the copper, which has no pour here.
     let polys = d.polygons();
+    let on: Vec<Option<Layer>> = polys.iter().map(|pr| pr.get("LAYER").and_then(|l| AL::from_v7_name(&l)).map(|l| cx.layer(l)).filter(|l| l.is_copper())).collect();
     let mut fills: Vec<Vec<Polygon>> = vec![vec![]; polys.len()];
+    let mut kept = vec![false; polys.len()];
     for (i, r) in d.regions().iter().enumerate() {
         let poly = region_polygon(r);
         if poly.outline.len() < 3 {
             continue;
         }
         if let Some(pi) = r.polygon().map(usize::from).filter(|&k| k < polys.len()) {
-            fills[pi].push(poly);
-            continue;
+            if rev < PADS_REV || on[pi].is_some() || polys[pi].get_bool("SHELVED") == Some(true) {
+                fills[pi].push(poly);
+                continue;
+            }
+            kept[pi] = true;
         }
         let props = r.props();
         let layer = cx.layer(r.v7_layer().unwrap_or(r.layer()));
@@ -846,16 +869,16 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         warnings.push(format!("{file}: {partial} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium. A new Altium file keeps that, but here they keep out all copper, so check what DRC says is inside a keepout against Altium"));
     }
     for (i, (pr, fill)) in polys.iter().zip(fills).enumerate() {
-        let layer = pr.get("LAYER").and_then(|l| AL::from_v7_name(&l)).map(|l| cx.layer(l));
-        let Some(layer) = layer.filter(|l| l.is_copper()) else {
-            warnings.push(format!("{file}: polygon {i} is not on a copper layer and was skipped"));
+        let name = pr.get("NAME").map(|n| polygon_name(&n)).unwrap_or_else(|| format!("Polygon {i}"));
+        let Some(layer) = on[i] else {
+            warnings.push(format!("{file}: polygon {name} on {} {}", pr.get("LAYER").as_deref().unwrap_or("an unknown layer"), off_copper(d, i, kept[i])));
             continue;
         };
         let netid = pr.get_i64("NET").and_then(|v| u32::try_from(v).ok()).filter(|&v| (v as usize) < b.nets.len()).map(NetId);
         let outline = edge_points(&outline_edges(pr));
         let shelved = pr.get_bool("SHELVED") == Some(true);
         let pour = Pour {
-            name: pr.get("NAME").map(|n| polygon_name(&n)).unwrap_or_else(|| format!("Polygon {i}")),
+            name,
             layer,
             outline,
             net: netid,
