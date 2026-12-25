@@ -75,8 +75,9 @@ fn footprint<'a>(p: &'a Project, designator: &str) -> Option<&'a str> {
 
 /// Finish an export: `out` starts with the project file, written over `source` when that is given.
 /// An alternate that is new in it and one of `parts` gets its library and its symbol. The others
-/// have their name only, which a warning says. One whose pins would miss the wires is left out: Altium
-/// says nothing of it, and the pins would be on nets of their own. The file with the symbols goes along with the rest.
+/// have their name only, which a warning says. One whose pins would miss the wires, or that has none
+/// for a pin of the part, is left out: Altium says nothing of it, and the nets would be others. The
+/// file with the symbols goes along with the rest.
 pub(in crate::writeback) fn finish(project: &Project, source: Option<&Path>, parts: &[Part], (files, report): &mut Rendered) -> Result<(), Error> {
     let Some(((name, prj), docs)) = files.split_first_mut().filter(|(f, _)| super::super::ext(Path::new(&f.0)) == "prjpcb") else { return Ok(()) };
     if !any(prj) {
@@ -137,7 +138,7 @@ pub(in crate::writeback) fn finish(project: &Project, source: Option<&Path>, par
     }
     missed.reverse();
     if !missed.is_empty() {
-        report.warnings.push(format!("{name}: the alternate part of {} is left out, so the part itself is fitted there: Altium draws an alternate where the part is, and its pins would miss the wires. Give the alternate a symbol with its pins in the same places as the part's, under the same numbers, or choose one in Altium under Project > Variants", missed.join(", ")));
+        report.warnings.push(format!("{name}: the alternate part of {} is left out, so the part itself is fitted there: Altium draws an alternate where the part is, and its pins would miss wires or leave some without one. Give the alternate a symbol with its pins in the same places as the part's, under the same numbers, or choose one in Altium under Project > Variants. Until then the variant's value and order number still name the alternate, so Altium's bill of materials lists it while the sheet keeps the original part: do not order from that list before the alternate is fitted, or go back to the original part here (project.variant.alternate with an empty `part`) and export again", missed.join(", ")));
     }
     let bytes = match (used.is_empty(), was) {
         (true, None) => return Ok(()),

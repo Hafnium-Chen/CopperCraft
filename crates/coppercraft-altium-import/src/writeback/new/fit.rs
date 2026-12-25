@@ -91,13 +91,14 @@ fn net(p: &Pin) -> &str {
     p.hidden_net.as_deref().unwrap_or(&p.name)
 }
 
-/// Whether each pin of `new`, placed at `at`, ends where a pin of `own` with its number does. A
-/// hidden pin joins its net wherever it is. A library counts in steps of 10 mil.
+/// Whether each pin of `new`, placed at `at`, ends where a pin of `own` with its number does, and no
+/// pin of `own` is left over: its net would lose it. A hidden pin joins its net wherever it is. A
+/// library counts in steps of 10 mil.
 fn lands(own: &[Pin], new: &[Pin], at: Placement) -> bool {
     let on_grid = |p: Point| p.x % (10 * NM_PER_MIL) == 0 && p.y % (10 * NM_PER_MIL) == 0;
     let same = |p: &Pin, q: &Pin| p.number == q.number && p.hidden == q.hidden && if p.hidden { net(q) == p.name } else { at.apply(p.hot()) == q.hot() };
     let mut free: Vec<&Pin> = own.iter().collect();
-    new.iter().all(|p| on_grid(at.apply(p.at)) && on_grid(at.apply(p.hot())) && free.iter().position(|q| same(p, q)).map(|k| free.swap_remove(k)).is_some())
+    new.iter().all(|p| on_grid(at.apply(p.at)) && on_grid(at.apply(p.hot())) && free.iter().position(|q| same(p, q)).map(|k| free.swap_remove(k)).is_some()) && free.is_empty()
 }
 
 /// Where a symbol with the pins `new` goes in the frame of a part with the pins `own`: as it is

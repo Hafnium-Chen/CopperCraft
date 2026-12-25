@@ -365,30 +365,55 @@ fn the_pins_of_an_alternate_are_on_the_wires_of_the_part() {
     }
 }
 
-/// The pins of the resistor are 400 mil apart: one of the library with its pins elsewhere is left
-/// out by name, the part itself stays fitted, and the other lines are counted again.
+/// Check that `alternate` is left out for R3 of `p`, in a new project and over the originals: by
+/// name, with the part itself fitted, and with the other lines counted again.
+fn is_left_out(name: &str, p: &Project, alternate: coppercraft_parts::Part) {
+    let parts = [alternate];
+    let check = |(files, report): (Vec<(String, Vec<u8>)>, coppercraft_altium_import::writeback::Report), name: &str| {
+        let w: Vec<_> = report.warnings.iter().filter(|w| w.contains("R3 in Lite (RES-0603) is left out") && w.contains("Project > Variants") && w.contains("bill of materials")).collect();
+        assert!(w.len() == 1 && report.warnings.len() == 1, "{name}: {:?}", report.warnings);
+        assert!(!files.iter().any(|f| f.0.ends_with("PrjPcbVariants")), "{name}");
+        let l = lines(&save(files, &folder(name)));
+        assert!(!l.iter().any(|l| l.contains("Designator=R3|") || l.contains("Kind=2")), "{name}: {l:#?}");
+        assert!(l.contains(&"VariationCount=2".to_string()) && l.iter().any(|l| l.starts_with("Variation2=Designator=R2|")), "{name}: {l:#?}");
+        assert!(l.contains(&"ParamVariationCount=2".to_string()) && l.contains(&"ParamDesignator1=R3".to_string()), "{name}: {l:#?}");
+    };
+    check(render_new_with(p, &parts).unwrap(), name);
+    let mut plain = p.clone();
+    plain.variants[0].overrides.retain(|(_, q)| q.name != "LibReference");
+    let src = save(render_new(&plain).unwrap().0, &folder(&format!("{name}-from")));
+    let mut p = import(&src).unwrap().project;
+    p.variants[0].overrides.insert(0, set("R3", "LibReference", "RES-0603"));
+    coppercraft_connect::variants::load(&mut p);
+    check(render_with(&p, &parts, &src).unwrap(), &format!("{name}-over"));
+}
+
+/// The pins of the resistor are 400 mil apart: one of the library with its pins elsewhere is left out.
 #[test]
 fn an_alternate_that_misses_the_wires_is_left_out() {
     let mut wide = part_of_the_library("RES-0603");
     wide.symbol.pins[0].at.x -= 100 * NM_PER_MIL;
-    let p = wired(0.0, false);
-    let check = |(files, report): (Vec<(String, Vec<u8>)>, coppercraft_altium_import::writeback::Report), name: &str| {
-        let w: Vec<_> = report.warnings.iter().filter(|w| w.contains("R3 in Lite (RES-0603) is left out") && w.contains("Project > Variants")).collect();
-        assert!(w.len() == 1 && report.warnings.len() == 1, "{:?}", report.warnings);
-        assert!(!files.iter().any(|f| f.0.ends_with("PrjPcbVariants")));
-        let l = lines(&save(files, &folder(name)));
-        assert!(!l.iter().any(|l| l.contains("Designator=R3|") || l.contains("Kind=2")), "{l:#?}");
-        assert!(l.contains(&"VariationCount=2".to_string()) && l.iter().any(|l| l.starts_with("Variation2=Designator=R2|")), "{l:#?}");
-        assert!(l.contains(&"ParamVariationCount=2".to_string()) && l.contains(&"ParamDesignator1=R3".to_string()), "{l:#?}");
-    };
-    check(render_new_with(&p, std::slice::from_ref(&wide)).unwrap(), "misses");
-    let mut plain = p.clone();
-    plain.variants[0].overrides.retain(|(_, q)| q.name != "LibReference");
-    let src = save(render_new(&plain).unwrap().0, &folder("misses-from"));
-    let mut p = import(&src).unwrap().project;
-    p.variants[0].overrides.insert(0, set("R3", "LibReference", "RES-0603"));
-    coppercraft_connect::variants::load(&mut p);
-    check(render_with(&p, &[wide], &src).unwrap(), "misses-over");
+    is_left_out("misses", &wired(0.0, false), wide);
+}
+
+/// Where the alternate has no pin for one of the part's, a net would lose that pin.
+#[test]
+fn an_alternate_without_a_pin_of_the_part_is_left_out() {
+    let mut fewer = part_of_the_library("RES-0603");
+    fewer.symbol.pins.truncate(1);
+    is_left_out("fewer", &wired(0.0, false), fewer.clone());
+
+    let mut none = fewer.clone();
+    none.symbol.pins.clear();
+    is_left_out("none", &wired(0.0, false), none);
+
+    // Both pins of the part have the number of the only one of the alternate.
+    let mut p = wired(0.0, false);
+    let mut r3 = (*p.sheets[0].items[2]).clone();
+    let Kind::Component(c) = &mut r3.kind else { panic!() };
+    c.symbol.pins[1].number = c.symbol.pins[0].number.clone();
+    p.sheets[0].items[2] = r3.into();
+    is_left_out("duplicate", &p, fewer);
 }
 
 /// Public projects: an alternate in a new variant adds its line, its parameters and its symbol, and
