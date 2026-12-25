@@ -122,7 +122,7 @@ fn describe_parts(b: &pcb::Board) -> Value {
 /// After an edit, keep each board's component and pad classes on their parts, and its polygon
 /// classes on their pours: a renamed one stays in its classes and a deleted one leaves them. Then
 /// the impedance rules', the variants' and the split planes' own upkeep.
-pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
+pub(crate) fn after_edit(before: &Project, after: &mut Project, refill: bool, result: &mut Value) {
     let names = |b: &pcb::Board| b.components.iter().map(|c| (c.id, c.designator.clone())).collect::<Vec<_>>();
     for b in &mut after.boards {
         let Some(old) = before.boards.iter().find(|o| o.id == b.id) else { continue };
@@ -138,7 +138,7 @@ pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Val
     }
     super::impedance::after_edit(before, after, result);
     super::variants::after_edit(before, after, result);
-    super::pour::after_edit(before, after, result);
+    super::pour::after_edit(before, after, refill, result);
 }
 
 /// The designators of the board parts selected in `free` and `locked`, sorted.
