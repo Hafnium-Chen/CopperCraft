@@ -1,9 +1,9 @@
-//! Altium's "remove unused pad shapes" on vias. Hand-made files only.
+//! Altium's "remove unused pad shapes" on vias and through-hole pads. Hand-made files only.
 
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, build};
 use coppercraft_model::geom::pt;
-use coppercraft_model::pcb::{Kind, Layer};
+use coppercraft_model::pcb::{Kind, Layer, Stripped};
 
 #[test]
 fn flagged_mid_layers_have_no_via_pad_and_no_copper_in_the_gerber() {
@@ -42,4 +42,76 @@ fn flagged_mid_layers_have_no_via_pad_and_no_copper_in_the_gerber() {
     };
     assert_eq!(dark("in1_cu.gbr"), [false, true, true]);
     assert_eq!(dark("in2_cu.gbr"), [true, true, true]);
+}
+
+/// A 5V pin whose inner pads were removed, in copper that keeps clear of its hole only: drawn full
+/// there, the pad shorted the pin to the copper around it.
+#[test]
+fn flagged_mid_layers_have_no_through_hole_pad_and_go_back_into_the_file() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-removed-pads-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
+    doc.components_mut().push(PropRecord::from_pairs(&[("X", "0mil"), ("Y", "0mil"), ("LAYER", "TOP"), ("ROTATION", "0"), ("PATTERN", "J")]));
+    // Two pins of a part, a free pad, and two pads of one name of which one is removed: the model
+    // has one entry for both, so they stay. The last is a surface pad, which Altium flags too.
+    for (k, (name, part, flags)) in [("1", true, vec![2u8]), ("2", true, vec![]), ("3", false, vec![2, 3]), ("4", true, vec![3]), ("4", true, vec![]), ("5", true, vec![2])].into_iter().enumerate() {
+        let mut p = build::pad(name);
+        p.set_layer_id(if name == "5" { 1 } else { 74 });
+        p.set_x(1_000 * 10_000 * (k as i32 + 1));
+        p.set_shapes(1, 1, 1);
+        (p.set_top_size_x(500_000), p.set_mid_size_x(500_000), p.set_bottom_size_x(500_000));
+        (p.set_top_size_y(500_000), p.set_mid_size_y(500_000), p.set_bottom_size_y(500_000));
+        p.set_hole(if name == "5" { 0 } else { 250_000 });
+        p.set_plated(true);
+        for id in flags {
+            // As in a public Altium board: 32 flags at 596, one a layer from the top.
+            assert!(p.patch_size_shape(596 + usize::from(id) - 1, &[1]));
+        }
+        p.set_component(part.then_some(0));
+        doc.pads_mut().push(p);
+    }
+    let src = dir.join("Board.PcbDoc");
+    doc.to_compound().write(&src).unwrap();
+    let original = std::fs::read(&src).unwrap();
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    let b = &p.boards[0];
+    let part = b.components[0].id;
+    let free = b.items.iter().find(|i| matches!(i.kind, Kind::Pad(_))).unwrap().id;
+    assert_eq!(b.stripped.len(), 2, "{:?}", b.stripped);
+    assert_eq!(b.stripped_layers(part, Some("1")), [Layer::Copper(1)]);
+    assert_eq!(b.stripped_layers(free, None), [Layer::Copper(1), Layer::Copper(2)]);
+
+    let files = coppercraft_gerber::render(b, &coppercraft_gerber::Options::default());
+    let dark = |ext: &str| {
+        let (name, text) = files.iter().find(|(n, _)| n.to_lowercase().ends_with(ext)).unwrap();
+        let g = coppercraft_gerber::read::read_text(name, text);
+        [1, 2, 3, 4, 5].map(|k| g.dark_at(pt(k * 25_400_000 + 500_000, 0)))
+    };
+    assert_eq!(dark("in1_cu.gbr"), [false, true, false, true, true]);
+    assert_eq!(dark("in2_cu.gbr"), [true, true, false, true, true]);
+
+    // Written back: the same bytes when nothing changed, else the flags of the pads that changed.
+    let render = |q: &coppercraft_model::Project| {
+        let (files, report) = coppercraft_altium_import::writeback::render(q, &src).unwrap();
+        assert!(!report.warnings.iter().any(|w| w.contains("inner pads")), "{report:?}");
+        files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1
+    };
+    assert!(render(&p) == original, "an untouched board changed");
+    let mut q = p.clone();
+    q.boards[0].stripped.retain(|s| s.id != free);
+    q.boards[0].stripped.push(Stripped { id: part, pad: Some("2".into()), layers: vec![Layer::Copper(2)] });
+    let out = dir.join("out.PcbDoc");
+    std::fs::write(&out, render(&q)).unwrap();
+    let flags: Vec<_> = PcbDoc::read(&out).unwrap().pads().iter().map(|p| p.unused_layer_ids()).collect();
+    assert_eq!(flags, [vec![2], vec![3], vec![], vec![3], vec![], vec![2]]);
+
+    // A board an older version read has the pads full: it is told to import again, and an export
+    // leaves the file's flags alone.
+    let mut old = p.clone();
+    old.boards[0].imported = 11;
+    old.boards[0].stripped.clear();
+    assert!(render(&old) == original, "an older import put the removed pads back");
+    assert!(coppercraft_altium_import::board_read_otherwise(11, &p).is_some_and(|w| w.contains("import it again")));
+    std::fs::remove_dir_all(&dir).ok();
 }

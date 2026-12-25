@@ -6,6 +6,8 @@ use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRe
 use coppercraft_model::geom::{Arc, BoardPlacement, Coord, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::*;
 use coppercraft_model::{Id, Param, Project};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 pub(crate) fn nm(v: i32) -> Coord {
     ap::units_to_nm(v)
@@ -68,6 +70,11 @@ impl Ctx<'_> {
             AL::MultiLayer => Layer::MultiLayer,
             AL::Unknown(_) => Layer::Mechanical(0),
         }
+    }
+
+    /// The copper layers a via's or pad's removed pad flags `ids` name.
+    fn removed(&self, ids: Vec<u8>) -> Vec<Layer> {
+        ids.into_iter().filter(|l| self.copper.contains(l)).map(|l| self.layer(AL::from_id(l))).collect()
     }
 
     /// The layer seen from the other side of the board (for bottom-side footprints).
@@ -280,7 +287,7 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
-/// 12: see [`SPLIT_REV`] and [`HIGH_REV`].
+/// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`PADS_REV`].
 pub(crate) const BOARD_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
 pub(crate) const NAMES_REV: u32 = MASK_REV + 1;
@@ -290,6 +297,8 @@ pub(crate) const PART_NAMES_REV: u32 = NAMES_REV + 1;
 pub(crate) const SPLIT_REV: u32 = PART_NAMES_REV + 1;
 /// The [`BOARD_REV`] from which objects on Mechanical 17 to 32 are read there, not on 16.
 pub(crate) const HIGH_REV: u32 = SPLIT_REV;
+/// The [`BOARD_REV`] from which the inner layers a through-hole pad was removed on are read.
+pub(crate) const PADS_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -618,7 +627,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let via = Via { at, diameter: nm(v.diameter()), hole: nm(v.hole()), from: cx.layer(v.from_layer()), to: cx.layer(v.to_layer()), mask: if rev >= MASK_REV { crate::mask::of_via(v) } else { Default::default() } };
         let via = if comp.is_some_and(|c| frames[c].pl.mirror) { via.flipped(|l| cx.flip_via(l)) } else { via };
         let new = put(&mut b, project, comp, "Vias6", i, net(v.net()), Kind::Via(via));
-        let layers: Vec<Layer> = v.unused_layer_ids().into_iter().filter(|l| cx.copper.contains(l)).map(|l| cx.layer(AL::from_id(l))).collect();
+        let layers = cx.removed(v.unused_layer_ids());
         if !layers.is_empty() {
             b.stripped.push(Stripped { id: new, pad: None, layers });
         }
@@ -631,6 +640,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         warnings.extend(crate::mask::not_kept(d).into_iter().map(|w| format!("{file}: {w}")));
     }
     warnings.extend(uneven_pads(d, file, |c| b.components[c].designator.clone()));
+    let mut pins = BTreeMap::<(Id, Option<String>), Vec<Layer>>::new();
     for (i, a) in d.pads().iter().enumerate() {
         let comp = owner(a.component(), n);
         let mut pd = pad(&cx, a);
@@ -649,8 +659,20 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             }
         }
         let netid = pd.net;
-        put(&mut b, project, comp, "Pads6", i, netid, Kind::Pad(pd));
+        let pin = comp.map(|c| (b.components[c].id, pd.name.clone()));
+        let new = put(&mut b, project, comp, "Pads6", i, netid, Kind::Pad(pd));
+        // Altium flags surface pads too, which have no inner layers to be removed on.
+        if rev >= PADS_REV && a.layer() == AL::MultiLayer {
+            let layers = cx.removed(a.unused_layer_ids());
+            let (id, pad) = pin.map_or((new, None), |(c, name)| (c, Some(name)));
+            // Pads of one name in a part share an entry: only what all of them have removed.
+            match pins.entry((id, pad)) {
+                Entry::Vacant(e) => drop(e.insert(layers)),
+                Entry::Occupied(mut e) => e.get_mut().retain(|l| layers.contains(l)),
+            }
+        }
     }
+    b.stripped.extend(pins.into_iter().filter(|(_, layers)| !layers.is_empty()).map(|((id, pad), layers)| Stripped { id, pad, layers }));
     for (i, f) in d.fills().iter().enumerate() {
         let comp = owner(f.component(), n);
         let (a, bb) = (p(f.x1(), f.y1()), p(f.x2(), f.y2()));
