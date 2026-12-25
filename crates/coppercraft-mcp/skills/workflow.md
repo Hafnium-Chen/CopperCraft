@@ -39,7 +39,7 @@ When the Altium files change after the import (someone goes on in Altium), `proj
 The window marks such a file Changed in the Projects panel and asks. To tell the two sides apart, CopperCraft keeps a copy of the Altium files
 of the last 10 imports in its own data folder; without that copy `here` is null and the changes here cannot be kept.
 A track, arc, fill or region that Altium marks as a keepout is a keepout region here, never copper, and goes back to Altium as a keepout.
-It keeps out everything here: `warnings` counts the ones that keep out only some kinds of object in Altium. A project imported by an older
+One that keeps out only some kinds of object in Altium, such as pads, does so in `pcb.drc` too; pours and the router stay out of every keepout, and `warnings` counts these. A project imported by an older
 CopperCraft still has them as copper: import it again.
 It also names parts with a special Altium type (such as No BOM), which come in as Standard: set each one with `sch.set_property` (`type`).
 Vias and pads keep the sides Altium leaves bare of solder mask, and go back the same. A solder mask rule with Tented on covers the vias that follow it; pads, and vias with a mask setting of their own, keep theirs, and the import says so. A via made here is covered (tented) on both sides.
