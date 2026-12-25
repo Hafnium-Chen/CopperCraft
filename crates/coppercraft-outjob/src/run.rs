@@ -89,9 +89,10 @@ fn options(s: &GerberSettings) -> Options {
     Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm), mechanical: s.mechanical.clone(), absolute: s.absolute }
 }
 
-/// The Gerber and drill files of a run, each board drawn once for all outputs with the same settings.
+/// The Gerber and drill files of a run, each board drawn once for all outputs with the same
+/// settings, and the open nets of each board, looked for once.
 #[derive(Default)]
-struct Drawn(RefCell<Vec<(usize, GerberSettings, Rc<Vec<Plot>>)>>);
+struct Drawn(RefCell<Vec<(usize, GerberSettings, Rc<Vec<Plot>>)>>, RefCell<std::collections::BTreeMap<usize, Option<String>>>);
 
 impl Drawn {
     fn of(&self, board: &Board, bi: usize, s: &GerberSettings) -> Rc<Vec<Plot>> {
@@ -139,6 +140,9 @@ pub type Made<'a> = dyn Fn(&Kind, Option<&str>) -> Option<Vec<(String, Vec<u8>)>
 fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Vec<u8>)>> {
     let bi = board_index.unwrap_or(0);
     let board = &project.boards[bi];
+    if matches!(out.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::Ipc2581) {
+        warnings.extend(ctx.drawn.1.borrow_mut().entry(bi).or_insert_with(|| coppercraft_drc::open_nets(board)).clone());
+    }
     if matches!(out.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_)) {
         coppercraft_gerber::check_vias(board).map_err(Error::Vias)?;
         for w in coppercraft_gerber::fab_warnings(board) {
