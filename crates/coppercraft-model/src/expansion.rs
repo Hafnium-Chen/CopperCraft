@@ -102,16 +102,24 @@ impl<'a> Expansions<'a> {
         Expansion { mask: self.rule(&self.mask, &mut scope, item, part), paste: self.rule(&self.paste, &mut scope, item, part), ..Default::default() }
     }
 
+    /// The solder mask rule `item` comes under.
+    pub fn mask_rule(&self, item: &Item, part: Option<&Component>) -> Option<&'a Rule> {
+        self.find(&self.mask, &mut None, item, part)
+    }
+
     fn rule<'p>(&'p self, rules: &[&'a Rule], scope: &mut Option<Scope<'p>>, item: &'p Item, part: Option<&'p Component>) -> Option<Coord> {
+        self.find(rules, scope, item, part)?.length("EXPANSION").map(|l| l.0)
+    }
+
+    fn find<'p>(&'p self, rules: &[&'a Rule], scope: &mut Option<Scope<'p>>, item: &'p Item, part: Option<&'p Component>) -> Option<&'a Rule> {
         // Most boards have one rule for every pad: no need to describe the pad for it. Asked of
         // each kind's rules: the paste rules can name parts where the mask's do not.
-        let found = if rules.iter().all(|r| r.queries().0.is_all()) {
-            rules.first()
+        if rules.iter().all(|r| r.queries().0.is_all()) {
+            rules.first().copied()
         } else {
             let scope = scope.get_or_insert_with(|| self.scope(item, part));
-            rules.iter().find(|r| r.applies(scope, None))
-        };
-        found?.length("EXPANSION").map(|l| l.0)
+            rules.iter().copied().find(|r| r.applies(scope, None))
+        }
     }
 
     fn scope<'p>(&'p self, item: &'p Item, part: Option<&'p Component>) -> Scope<'p> {

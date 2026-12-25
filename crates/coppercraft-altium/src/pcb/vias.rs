@@ -93,7 +93,14 @@ impl Via {
     /// one whose mask is its own, so a covered via that follows the rules takes over the expansion
     /// they last gave it.
     pub fn own_tenting(&mut self) {
-        if self.tented() != (false, false) && self.mask_from_rule() == Some(true) {
+        if self.tented() != (false, false) {
+            self.own_mask();
+        }
+    }
+
+    /// Make the mask the via's own, with the expansion the rules last gave it.
+    pub fn own_mask(&mut self) {
+        if self.mask_from_rule() == Some(true) {
             self.patch(66, &[2]);
         }
     }
