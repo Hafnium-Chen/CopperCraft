@@ -59,6 +59,8 @@ pub enum Of {
     Drawing,
     Boards,
     Order,
+    /// What a No ERC marker waives.
+    Waived,
 }
 
 /// What the lists of the panel offer: the name and the value a command takes.
@@ -71,6 +73,7 @@ pub struct Lists {
     pub boards: Vec<(String, Value)>,
     /// The places in the pour order.
     pub order: Vec<(String, Value)>,
+    pub waived: Vec<(String, Value)>,
 }
 
 /// One row: its section, label, the property it sets, editor and current value (text for Text, Len
@@ -184,12 +187,21 @@ pub fn group(ui: &mut Ui, ruled: bool, add: impl FnOnce(&mut Ui)) {
     if ruled { rows::section(ui, add) } else { add(ui) }
 }
 
-pub fn plural(n: usize, one: &str) -> String {
-    match one {
-        _ if n == 1 => format!("{n} {one}"),
-        "bus" => format!("{n} buses"),
-        _ => format!("{n} {}s", one.strip_suffix('y').map_or(one.into(), |o| format!("{o}ie"))),
+/// "Bus Entry" for one, "Bus Entries" for more.
+pub fn kind_words(kind: &str, n: usize) -> String {
+    match kind {
+        _ if n == 1 => kind.into(),
+        "pad or shape of a part" => "pads or shapes of a part".into(),
+        k if k.ends_with('s') => format!("{k}es"),
+        k if k.ends_with("ry") => format!("{}ies", &k[..k.len() - 1]),
+        k => format!("{k}s"),
     }
+}
+
+/// "2 bus entries": how many, in a line of words.
+pub fn plural(n: usize, one: &str) -> String {
+    let name = kind_words(one, n);
+    format!("{n} {}", if one == "No ERC" { name } else { name.to_lowercase() })
 }
 
 /// A length for a line of words: "219.09 mil".
@@ -335,6 +347,7 @@ impl Look<'_> {
                     Of::Drawing => &self.lists.drawing,
                     Of::Boards => &self.lists.boards,
                     Of::Order => &self.lists.order,
+                    Of::Waived => &self.lists.waived,
                 };
                 let shown = if mixed { "Mixed" } else { &f.now };
                 if let Some(v) = rows::row(ui, label, tip, |ui| choose(ui, ui.available_width(), shown, list.iter().map(|(n, v)| (n.as_str(), *n == f.now, v)))) {
@@ -392,6 +405,7 @@ fn hint(prop: &str) -> &'static str {
         "connect" => "How pads on the net join the pour",
         "colour" | "border_colour" | "fill_colour" | "text_colour" | "border_color" | "fill_color" => "As #RRGGBB. Empty for the usual colour.",
         "mirror" => "Flip left to right",
+        "violation" => "What this marker keeps out of the electrical check",
         "locked" => "Clicks and drags leave it alone",
         "plated" => "Copper goes through the hole",
         _ => "",

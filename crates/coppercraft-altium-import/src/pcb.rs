@@ -33,11 +33,19 @@ pub(crate) struct Ctx<'a> {
     pub(crate) file: &'a str,
     /// Altium layer ids of the copper stack, top to bottom.
     pub(crate) copper: Vec<u8>,
+    /// Whether tracks, arcs, fills, texts and pads on Mechanical 17 to 32 are read there. Before
+    /// [`HIGH_REV`] they were read on 16, the layer their one byte id names.
+    pub(crate) high: bool,
 }
 
 impl Ctx<'_> {
     fn n(&self) -> u8 {
         self.copper.len().max(2) as u8
+    }
+
+    /// The layer of a record.
+    pub(crate) fn of(&self, r: &impl ap::Primitive) -> Layer {
+        self.layer(if self.high { r.layer() } else { AL::from_id(r.layer_id()) })
     }
 
     pub(crate) fn layer(&self, l: AL) -> Layer {
@@ -160,7 +168,7 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     let size = |x: i32, y: i32| if turned { p(y, x) } else { p(x, y) };
     let top = (shape(a.top_shape(), raw, 0), size(a.top_size_x(), a.top_size_y()));
     let bot = (shape(a.bottom_shape(), &[], 0), size(a.bottom_size_x(), a.bottom_size_y()));
-    let layer = cx.layer(a.layer());
+    let layer = cx.of(a);
     let i32_at = |o: usize| main.get(o..o + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     // Expansion modes (offsets 101, 102): 2 is a manual value (paste at 86, mask at 90).
     let manual = |mode: usize, at: usize| (main.get(mode) == Some(&2)).then(|| i32_at(at).map(nm)).flatten();
@@ -271,12 +279,17 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
-/// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`].
-pub(crate) const BOARD_REV: u32 = PART_NAMES_REV;
+/// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
+/// 12: see [`SPLIT_REV`] and [`HIGH_REV`].
+pub(crate) const BOARD_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
 pub(crate) const NAMES_REV: u32 = MASK_REV + 1;
 /// The [`BOARD_REV`] from which a part has the board's name for it ([`names`]), not the sheet's.
 pub(crate) const PART_NAMES_REV: u32 = NAMES_REV + 1;
+/// The [`BOARD_REV`] from which the areas of a split plane are filled ([`planes`]).
+pub(crate) const SPLIT_REV: u32 = PART_NAMES_REV + 1;
+/// The [`BOARD_REV`] from which objects on Mechanical 17 to 32 are read there, not on 16.
+pub(crate) const HIGH_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
@@ -470,7 +483,7 @@ pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
 /// names of parts go.
 pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
-    let cx = Ctx { file, copper };
+    let cx = Ctx { file, copper, high: rev >= HIGH_REV };
     let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
 
     let waived = d.compound.stream("/WaivedViolations/Header").and_then(|h| Some(u32::from_le_bytes(h.get(..4)?.try_into().ok()?))).unwrap_or(0);
@@ -588,14 +601,14 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             Some(c) => (frames[c].p(a), frames[c].p(bb)),
             None => (a, bb),
         };
-        let layer = side(comp, cx.layer(t.layer()));
+        let layer = side(comp, cx.of(t));
         put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(Kind::Track { layer, a, b: bb, width: nm(t.width()) }, t.is_keepout()));
     }
     for (i, t) in d.arcs().iter().enumerate() {
         let comp = owner(t.component(), n);
         let arc = Arc::from_angles(p(t.cx(), t.cy()), nm(t.radius()), t.start_angle(), t.end_angle());
         let arc = comp.map_or(arc, |c| frames[c].arc(arc));
-        let layer = side(comp, cx.layer(t.layer()));
+        let layer = side(comp, cx.of(t));
         put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(Kind::Arc { layer, arc, width: nm(t.width()) }, t.is_keepout()));
     }
     for (i, v) in d.vias().iter().enumerate() {
@@ -650,7 +663,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             let d = angle - fr.pl.rotation;
             angle = norm(if fr.pl.mirror { -d } else { d });
         }
-        let layer = side(comp, cx.layer(f.layer()));
+        let layer = side(comp, cx.of(f));
         put(&mut b, project, comp, "Fills6", i, net(f.net()), kept(Kind::Fill { layer, a, b: bb, angle }, f.is_keepout()));
     }
     // Texts: designator and comment strings are flagged at bytes 41 and 40 of the main block.
@@ -674,7 +687,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
                 }
             }
         }
-        let mut tx = Text { layer: cx.layer(t.layer()), at: p(t.x(), t.y()), text, height: nm(t.height()), stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()) };
+        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()) };
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);
@@ -751,7 +764,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         }
     }
     bodies(project, d, &cx, &frames, &mut b, warnings);
-    planes(d, &cx, &mut b, project, warnings);
+    planes(d, &cx, &mut b, project, rev, warnings);
     if rev >= MASK_REV {
         warnings.extend(crate::mask::keep_worked_out(d, &mut b).map(|w| format!("{file}: {w}")));
         let (bare, lost) = crate::mask::left_bare(d, &b);
@@ -860,12 +873,15 @@ pub(crate) fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
 /// Internal planes as positive copper: a pour over the board on the plane's net, kept back
 /// from the edge by the plane's pullback, with PlaneClearance and PlaneConnect as its settings,
 /// and filled here. Altium images a plane in negative: lines, fills and regions drawn on it are
-/// voids, so they become cutouts. Text and footprint objects on a plane, and split planes, are
-/// not converted and are warned about, as is a region on another net: it may be part of a split.
+/// voids, so they become cutouts. Text and footprint objects on a plane are not converted and are
+/// warned about, as is a region on another net: it may be part of a split.
+/// Altium stores each area of a split plane as a polygon on its layer, pulled back and with the
+/// split line taken out of it. Those areas are the plane, each on its own net, so they are filled
+/// and the plane gets no pour of its own ([`split_whole`]).
 /// Each plane's pour carries only the pullback and no minimum width: its clearances and
 /// connections come from the board's PlaneClearance and PlaneConnect rules, hole by hole, when it
 /// is filled.
-fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: &mut Vec<String>) {
+fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, rev: u32, warnings: &mut Vec<String>) {
     let rec = d.board();
     let key = |k: String| rec.and_then(|r| r.get(&k));
     let mut made = vec![];
@@ -874,22 +890,50 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: 
         let layer = cx.layer(AL::Plane(k));
         let name = key(format!("PLANE{k}NETNAME")).or_else(|| key(format!("LAYER{}NETNAME", l.id))).filter(|n| !n.is_empty() && n != "(No Net)");
         let netid = name.as_ref().and_then(|n| b.nets.iter().position(|x| &x.name == n)).map(|i| NetId(i as u32));
-        if netid.is_none() {
+        let areas = if rev >= SPLIT_REV { areas_on(b, layer) } else { vec![] };
+        let whole = split_whole(b, &areas, netid);
+        if netid.is_none() && !whole {
             warnings.push(format!("{}: plane {} has no net, so it fills as unconnected copper (set the pour's net, then pcb.pour.repour)", cx.file, l.name));
         }
-        warn_plane(d, b, cx.file, k, layer, &l.name, netid, warnings);
+        warn_plane(d, b, cx.file, k, layer, &l.name, netid, whole, warnings);
         // The pullback is kept per plane as PLANE<i>PULLBACK, with PLANE<i>PULLBACK.LAYER naming the plane.
         let named = (1..=32).find(|i| key(format!("PLANE{i}PULLBACK.LAYER")).is_some_and(|v| v.eq_ignore_ascii_case(&format!("PLANE{k}"))));
         let pullback = named.and_then(|i| len(key(format!("PLANE{i}PULLBACK")))).or_else(|| len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))));
         let settings = PourSettings { edge_clearance: Some(pullback.unwrap_or(508_000)), min_width: PLANE_MIN_WIDTH, ..Default::default() };
-        made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
+        for &i in &areas {
+            let it = &mut *b.items[i];
+            if let Kind::Pour(p) = &mut it.kind {
+                (p.settings, p.remove_islands) = (settings, false);
+                made.push(it.id);
+            }
+        }
+        plane_voids(b, project, layer);
+        if !whole {
+            made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
+        }
     }
     fill_planes(b, &made, cx.file, warnings);
 }
 
+/// The split areas on plane `layer`, which come from the file with no copper of their own.
+fn areas_on(b: &Board, layer: Layer) -> Vec<usize> {
+    let area = |it: &Item| matches!(&it.kind, Kind::Pour(p) if p.layer == layer && p.fill.is_empty());
+    b.items.iter().enumerate().filter(|(_, it)| area(it)).map(|(i, _)| i).collect()
+}
+
+/// Whether the `areas` are all of a plane on `net`. They are when the plane has no net of its own
+/// (Altium says "(No Net)" or "(Multiple Nets)"), or when one that is in no other is on its net.
+/// Otherwise the plane is what is left around them.
+fn split_whole(b: &Board, areas: &[usize], net: Option<NetId>) -> bool {
+    let pour = |i: usize| if let Kind::Pour(p) = &b.items[i].kind { Some(p) } else { None };
+    let inside = |p: &Pour, q: &Pour| p.outline.first().is_some_and(|&c| Polygon { outline: q.outline.clone(), holes: vec![] }.contains(c));
+    let outer = |i: usize| pour(i).is_some_and(|p| p.net == net && !areas.iter().any(|&j| j != i && pour(j).is_some_and(|q| inside(p, q))));
+    !areas.is_empty() && (net.is_none() || areas.iter().any(|&i| outer(i)))
+}
+
 /// What of internal plane `k` the import cannot bring across as Altium images it.
 #[allow(clippy::too_many_arguments)]
-fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str, netid: Option<NetId>, warnings: &mut Vec<String>) {
+fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str, netid: Option<NetId>, whole: bool, warnings: &mut Vec<String>) {
     let text = |it: &Item| matches!(&it.kind, Kind::Text(t) if t.layer == layer);
     let drawn = |it: &Item| match &it.kind {
         Kind::Track { layer: l, .. } | Kind::Arc { layer: l, .. } | Kind::Fill { layer: l, .. } => *l == layer,
@@ -903,7 +947,7 @@ fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str
     }
     let net = |n: NetId| b.nets.get(n.0 as usize).map_or("?", |n| n.name.as_str());
     let on = netid.map_or_else(|| "no net".to_string(), |n| format!("net {}", net(n)));
-    // Not checked against a real split-plane file, so anything that could be a split is warned about.
+    // No file with these was seen, so a region that could be a piece of a split is warned about.
     // The import has made the plane's regions voids by now: their nets are read from the file.
     let others: std::collections::BTreeSet<&str> = d.regions().iter().filter(|r| r.polygon().is_none() && r.v7_layer().unwrap_or(r.layer()) == AL::Plane(k)).filter_map(|r| r.net().map(|n| NetId(n.into())).filter(|&n| Some(n) != netid).map(net)).collect();
     if !others.is_empty() {
@@ -911,14 +955,13 @@ fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str
         warnings.push(format!("{file}: plane {name} ({on}) has region(s) on net {others}: this may be a split plane, which is not imported properly. They were imported as voids, as Altium reads a plane as negative, so anything meant to connect to {others} there is unconnected; do not make fab files from this board before checking that layer"));
     }
     let split = d.polygons().iter().filter(|p| p.get("LAYER").and_then(|l| AL::from_v7_name(&l)) == Some(AL::Plane(k))).count();
-    if split > 0 {
-        warnings.push(format!("{file}: plane {name} is split ({split} polygon(s) on it) and split planes are not imported properly: it was filled as one plane on {on}; do not make fab files from this board before checking that layer"));
+    if split > 0 && !whole {
+        warnings.push(format!("{file}: plane {name} ({on}) is split, and none of its {split} area(s) is the plane itself, which was not seen in a real file yet: each area was filled on its own net and the rest of the plane on {on}; do not make fab files from this board before checking that layer"));
     }
 }
 
-/// The pour standing for plane `layer`; its split lines (strokes), fills and regions become
-/// cutouts.
-fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, name: &str, netid: Option<NetId>, settings: PourSettings) -> Id {
+/// The split lines (strokes), fills and regions on plane `layer` become cutouts.
+fn plane_voids(b: &mut Board, project: &mut Project, layer: Layer) {
     let mut cuts = vec![];
     b.items.retain(|it| match &it.kind {
         Kind::Track { layer: x, a, b: e, width } if *x == layer => {
@@ -947,6 +990,10 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
     for (o, polygon) in cuts {
         b.items.push(Item { id: id(project), origin: o, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } }.into());
     }
+}
+
+/// The pour standing for all of plane `layer`.
+fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, name: &str, netid: Option<NetId>, settings: PourSettings) -> Id {
     let pour = Pour { name: format!("{name} plane"), layer, outline: edge_points(&b.outline), net: netid, order: 0, remove_islands: false, settings, fill: Default::default(), poured: 0 };
     let pid = id(project);
     b.items.push(Item { id: pid, origin: origin(file, "Board6", 0), net: netid, kind: Kind::Pour(pour) }.into());
@@ -985,14 +1032,20 @@ fn pour_not_kept(pr: &PropRecord) -> impl Iterator<Item = String> {
 /// Polygon pours keep the minimum width from their rules.
 const PLANE_MIN_WIDTH: Option<Coord> = Some(0);
 
-/// How many internal planes on this board were filled (their pours come from the Board6 record).
+/// How many internal planes on this board were filled whole (their pours come from the Board6
+/// record), and how many areas of split ones.
 /// A plane whose fill failed keeps no pour stamp and is left out: its warning says why.
-pub(crate) fn planes_filled(b: &Board) -> usize {
-    b.items.iter().filter(|i| matches!(&i.kind, Kind::Pour(p) if p.poured != 0) && i.origin.as_ref().is_some_and(|o| o.stream == "Board6")).count()
+pub(crate) fn planes_filled(b: &Board) -> [usize; 2] {
+    let filled = |i: &&coppercraft_model::Shared<Item>| matches!(&i.kind, Kind::Pour(p) if p.poured != 0 && matches!(p.layer, Layer::Plane(_)));
+    ["Board6", "Polygons6"].map(|s| b.items.iter().filter(filled).filter(|i| i.origin.as_ref().is_some_and(|o| o.stream == s)).count())
 }
 
 fn fill_planes(b: &mut Board, made: &[Id], file: &str, warnings: &mut Vec<String>) {
     let s = coppercraft_pour::Settings::from_board(b);
+    // All at once flattens the board once. If one cannot be filled the others still are.
+    if coppercraft_pour::repour_many(b, made, &s).is_ok() {
+        return;
+    }
     for &pid in made {
         if let Err(e) = coppercraft_pour::repour(b, pid, &s) {
             warnings.push(format!("{file}: a plane could not be filled: {e}"));
@@ -1029,6 +1082,7 @@ mod tests {
         // A fill on the plane, on the plane's own net: Altium images it as a void.
         b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(0)), kind: Kind::Fill { layer: Layer::Plane(0), a: pt(mm(2.0), mm(14.0)), b: pt(mm(4.0), mm(18.0)), angle: 0.0 } }.into());
         let settings = PourSettings { edge_clearance: Some(mm(0.5)), ..Default::default() };
+        plane_voids(&mut b, &mut project, Layer::Plane(0));
         let pid = add_plane(&mut b, &mut project, "t", Layer::Plane(0), "Plane1", Some(NetId(0)), settings);
         let mut w = vec![];
         fill_planes(&mut b, &[pid], "t", &mut w);
@@ -1068,6 +1122,7 @@ mod tests {
                 b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) }.into());
             }
             let settings = PourSettings { clearance: Some(mm(0.2)), edge_clearance: Some(mm(0.5)), min_width, ..Default::default() };
+            plane_voids(&mut b, &mut project, Layer::Plane(0));
             let pid = add_plane(&mut b, &mut project, "t", Layer::Plane(0), "Plane1", Some(NetId(0)), settings);
             fill_planes(&mut b, &[pid], "t", &mut vec![]);
             (b, pid)
@@ -1077,11 +1132,11 @@ mod tests {
         assert!(!neck(&fill(None).0), "the test neck is narrower than the polygon minimum width");
         let (mut b, pid) = fill(PLANE_MIN_WIDTH);
         assert!(neck(&b), "the plane keeps the neck");
-        assert_eq!(planes_filled(&b), 1);
+        assert_eq!(planes_filled(&b), [1, 0]);
         // A plane that was never filled (its repour failed) is not counted as filled.
         let mut unfilled = b.clone();
         if let Some(Kind::Pour(p)) = unfilled.items.iter_mut().find(|i| i.id == pid).map(|i| &mut i.kind) { p.poured = 0; }
-        assert_eq!(planes_filled(&unfilled), 0);
+        assert_eq!(planes_filled(&unfilled), [0, 0]);
         let rules = coppercraft_pour::Settings::from_board(&b);
         coppercraft_pour::repour(&mut b, pid, &rules).unwrap();
         assert!(neck(&b), "and keeps it after a repour");

@@ -5,6 +5,7 @@ use crate::Session;
 use coppercraft_model::sch;
 use serde_json::{Value, json};
 
+mod harness;
 mod nets;
 
 const MIL: i64 = 25_400;
@@ -277,6 +278,19 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
         ("port_no_match", |s| port(s, 3000, "input", "LONE")),
         ("unconnected_object", |s| port(s, 3000, "input", "LONE")),
         ("connection_problem", two_ports),
+        ("similar_objects", |s| {
+            port(s, 1000, "input", "A");
+            port(s, 2000, "input", "B");
+            wire(s, (900, 1000), (2500, 1000));
+        }),
+        ("power_scope", |s| {
+            port(s, 1000, "unspecified", "VIN");
+            wire(s, (1000, 1000), (500, 1000));
+            wire(s, (500, 1000), (500, 1500));
+            s.run("sch.place.power_port", json!({"sheet": 0, "at": ["500mil", "1500mil"], "net": "VCC"})).unwrap();
+            s.run("sch.sheet.add", json!({"name": "Other"})).unwrap();
+            s.run("sch.place.power_port", json!({"sheet": 1, "at": ["500mil", "1500mil"], "net": "VCC"})).unwrap();
+        }),
         ("invalid_pin_mapping", no_pad_2),
         ("harness_entry_unmatched", two_connectors),
         ("harness_type_mismatch", two_connectors),
@@ -286,6 +300,12 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
         ("repeated_sheet", |s| {
             child(s);
             s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "name": "Repeat(Ch, 4, 1)", "file": "Sub.SchDoc", "entries": []})).unwrap();
+        }),
+        ("duplicate_sheet_index", |s| {
+            child(s);
+            for (y, name) in [("3000mil", "Repeat(A, 1, 2)"), ("5000mil", "Repeat(B, 2, 3)")] {
+                s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", y], "name": name, "file": "Sub.SchDoc", "entries": []})).unwrap();
+            }
         }),
         ("under_title_block", |s| {
             let (_, block) = coppercraft_model::frame::drawing_area(&s.project, &s.project.sheets[0]).unwrap();
