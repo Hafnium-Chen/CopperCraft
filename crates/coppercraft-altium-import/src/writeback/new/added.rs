@@ -114,9 +114,10 @@ impl<'a> Added<'a> {
         Ok(out)
     }
 
-    /// The id path of the schematic part with key `key`, once its sheet is written.
-    pub fn path(&self, key: &str) -> Option<String> {
-        self.links.path(key).map(|p| p.0)
+    /// The id path of a schematic part by its key, once its sheet is written, and the path it had.
+    pub fn paths(&self) -> impl Fn(&str, &str) -> Option<String> {
+        let paths = links::Paths::new(self.project, &self.links);
+        move |key, was| paths.of(key, was).map(|p| p.0)
     }
 
     /// The new boards.

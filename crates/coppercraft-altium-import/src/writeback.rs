@@ -328,7 +328,8 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             let mut read = crate::variants::original(project, &sheets);
             read.variants = variants;
             coppercraft_connect::variants::resolve(&mut read, &ids);
-            let path = |key: &str, own: &str| if own.starts_with('\\') { Some(own.to_string()) } else { added.path(key) };
+            let paths = added.paths();
+            let path = |key: &str, own: &str| if own.starts_with('\\') { Some(own.to_string()) } else { paths(key, own) };
             let was = crate::variants::build(&read, &read.variants, path);
             let now = crate::variants::build(project, &project.variants, path);
             let (with, left) = crate::variants::patch(prj, &was, &now);
