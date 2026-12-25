@@ -1,18 +1,22 @@
-//! Classes6 follows the board's net and component classes. Altium's own superclasses (All Nets,
-//! All Components, ...) and the kinds the model does not hold (pad, layer, polygon classes) stay
+//! Classes6 follows the board's net, component, pad and polygon classes. Altium's own superclasses (All Nets,
+//! All Components, ...) and the kinds the model does not hold (layer classes, xSignals) stay
 //! as they are in the file.
 
 use super::nets::{members, set_members};
 use super::setup::set_text;
 use super::{Report, letters};
 use coppercraft_altium::pcb::{PcbDoc, PropRecord};
-use coppercraft_model::pcb::Board;
+use coppercraft_model::{Id, Origin};
+use coppercraft_model::pcb::{Board, Kind};
 
 /// Altium's KIND of a net class and of a component class.
 pub(crate) const NET: u8 = 0;
 pub(crate) const COMPONENT: u8 = 1;
 /// Altium's KIND of a differential pair class. Nothing here edits those, so a file keeps its own.
 pub(super) const PAIR: u8 = 6;
+/// Altium's KIND of a pad class and of a polygon class. Their members follow renames only.
+pub(super) const PAD: u8 = 3;
+pub(super) const POLYGON: u8 = 7;
 
 /// Whether a Classes6 record is one of the design's own classes of `kind`, not a superclass.
 pub(crate) fn own(r: &PropRecord, kind: u8) -> bool {
@@ -82,7 +86,7 @@ fn sync_kind(doc: &mut PcbDoc, kind: u8, want: &[Class], had: &[Class], file: &s
     *doc.classes_mut() = out;
 }
 
-/// Write the board's net and component classes into `doc`. `reference` is the file as the
+/// Write the board's net, component, pad and polygon classes into `doc`. `reference` is the file as the
 /// import reads it now. A board imported before component classes were read ([`CLASS_REV`])
 /// may hold none of the file's: while it has made none itself the file keeps its own
 /// ([`super::render`] refuses when it has, see [`unread`]).
@@ -95,10 +99,43 @@ pub(super) fn sync(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &st
     fn parts(b: &Board) -> Vec<Class<'_>> {
         b.component_classes.iter().map(|c| (c.name.as_str(), c.components.as_slice())).collect()
     }
+    fn pads(b: &Board) -> Vec<Class<'_>> {
+        b.pad_classes.iter().map(|c| (c.name.as_str(), c.pads.as_slice())).collect()
+    }
+    fn polygons(b: &Board) -> Vec<Class<'_>> {
+        b.polygon_classes.iter().map(|c| (c.name.as_str(), c.polygons.as_slice())).collect()
+    }
     sync_kind(doc, NET, &nets(board), &nets(reference), file, report);
     if !unread(board, doc) {
         sync_kind(doc, COMPONENT, &parts(board), &parts(reference), file, report);
     }
+    // Nothing deletes these here, so a board with none was imported before they were read.
+    let none = |b: &Board| (b.pad_classes.is_empty(), b.polygon_classes.is_empty());
+    let (had, have) = (none(reference), none(board));
+    let read = (!had.0 && have.0 || !had.1 && have.1).then(|| followed(board, reference, file));
+    let of = |unread: bool| read.as_ref().filter(|_| unread).unwrap_or(board);
+    sync_kind(doc, PAD, &pads(of(have.0)), &pads(reference), file, report);
+    sync_kind(doc, POLYGON, &polygons(of(have.1)), &polygons(reference), file, report);
+}
+
+/// `board` with the pad and polygon classes of its file, as `reference` has them, their members
+/// under the names used here. Parts and pours are matched by the record they came from.
+fn followed(board: &Board, reference: &Board, file: &str) -> Board {
+    let by_record = |b: &Board| {
+        let mut b = b.clone();
+        let mut new = u64::MAX;
+        let mut id = |o: &Option<Origin>| {
+            o.as_ref().filter(|o| o.file == file).map_or_else(|| { new -= 1; Id(new) }, |o| Id(o.index.into()))
+        };
+        b.components.iter_mut().for_each(|c| c.id = id(&c.origin));
+        b.items.iter_mut().chain(&mut b.shelved).filter(|i| matches!(i.kind, Kind::Pour(_))).for_each(|i| i.id = id(&i.origin));
+        b
+    };
+    let (mut now, was) = (by_record(board), by_record(reference));
+    (now.pad_classes, now.polygon_classes) = (was.pad_classes.clone(), was.polygon_classes.clone());
+    now.follow_components(&was);
+    now.follow_polygons(&was);
+    now
 }
 
 /// Whether the file has a component class this board cannot have read: the board was imported

@@ -82,8 +82,7 @@ fn sk_path(paths: &[&[Xy]], close: bool) -> Option<tiny_skia::Path> {
 }
 
 impl Canvas for Pixmap {
-    /// Text in the bundled Arial-metric face: the stroke font has capitals only, which makes
-    /// "1m" and "1M" look alike.
+    /// Text in the bundled Arial-metric face, as the sheet editor and Altium draw it.
     fn font_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32) -> bool {
         const FACE: &str = "Liberation Sans";
         // Outlines in thousandths of a pixel, Y up, around `at`.
@@ -242,7 +241,11 @@ impl<'a> View<'a> {
         if self.tint.hollow {
             return;
         }
-        let rgb = self.tint.fill.unwrap_or(rgb);
+        self.fill_plain(rings, self.tint.fill.unwrap_or(rgb), alpha);
+    }
+
+    /// Filled in `rgb` whatever fill the object has, as the outlines of its text are.
+    fn fill_plain(&mut self, rings: &[&[Point]], rgb: u32, alpha: u8) {
         let rs: Vec<Vec<Xy>> = rings.iter().map(|r| r.iter().map(|q| self.xy(*q)).collect()).collect();
         let refs: Vec<&[Xy]> = rs.iter().map(Vec::as_slice).collect();
         self.canvas.fill(&refs, rgb, alpha);
@@ -306,15 +309,7 @@ impl View<'_> {
         if !self.box_bottom || anchor.1 != 0.0 {
             return at;
         }
-        let descent = match font {
-            coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } if self.sx > 0.0 && self.sy > 0.0 => {
-                let m = coppercraft_shapes::ttf::em_metrics(&coppercraft_shapes::ttf::face(family, *bold, *italic));
-                -m.descender / (m.ascender - m.descender)
-            }
-            coppercraft_model::pcb::TextFont::TrueType { .. } => 0.0,
-            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => sch::EM * sch::DESCENT,
-        };
-        at + pt(0, (height as f64 * descent).round() as Coord).rotated(angle)
+        at + pt(0, coppercraft_shapes::ttf::descent(font, height)).rotated(angle)
     }
 
     /// The net or pin name `l` in `font`, its overbar markup drawn as bars over the text.
@@ -338,12 +333,12 @@ impl View<'_> {
             return self.text(text, at, height, angle, false, anchor, width, rgb);
         };
         let rgb = self.tint.color.unwrap_or(rgb);
+        let at = self.raised(font, at, height, angle, anchor);
         if self.sx > 0.0 && self.sy > 0.0 {
             let turned = upside_down(angle) && !self.as_is;
             let style = pdf::Style::new(family, *bold, *italic);
             let face = coppercraft_shapes::ttf::face(family, *bold, *italic);
             let metrics = coppercraft_shapes::ttf::em_metrics(&face);
-            let at = self.raised(font, at, height, angle, anchor);
             let size = self.len(height) / (metrics.ascender - metrics.descender) as f32;
             let (upright, anchor) = if turned {
                 (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1))
@@ -366,7 +361,7 @@ impl View<'_> {
         for poly in coppercraft_shapes::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor) {
             let mut rings: Vec<&[Point]> = vec![&poly.outline];
             rings.extend(poly.holes.iter().map(Vec::as_slice));
-            self.fill(&rings, rgb, 255);
+            self.fill_plain(&rings, rgb, 255);
         }
     }
 }
@@ -453,25 +448,9 @@ fn layer_rank(l: pcb::Layer) -> i32 {
 }
 
 /// The layers drawn when the caller names none: everything but mask and paste, which would
-/// cover the copper.
+/// cover the copper, and the layers the board itself hides.
 fn shown_by_default(l: pcb::Layer) -> bool {
     !matches!(l, pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste)
-}
-
-/// The same layer on the other side of the board.
-pub fn swap_side(l: pcb::Layer, copper: usize) -> pcb::Layer {
-    use pcb::Layer::*;
-    let last = copper.max(2) as u8 - 1;
-    match l {
-        Copper(n) => Copper(last - n.min(last)),
-        TopOverlay => BottomOverlay,
-        BottomOverlay => TopOverlay,
-        TopPaste => BottomPaste,
-        BottomPaste => TopPaste,
-        TopSolder => BottomSolder,
-        BottomSolder => TopSolder,
-        l => l.paired_mechanical(),
-    }
 }
 
 pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
@@ -487,8 +466,8 @@ pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
 
 /// A footprint's primitives placed in board space (bottom-side parts on the swapped layers).
 pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
-    let pl = c.placement.xf();
-    let side = |l: pcb::Layer| if pl.mirror { swap_side(l, copper) } else { l };
+    let (pl, place) = (c.placement.xf(), coppercraft_shapes::Place::of(c));
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(copper) } else { l };
     let mut out = vec![];
     for i in &c.footprint.items {
         let mut k = i.kind.clone();
@@ -511,9 +490,12 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
                 pad.layer = side(pad.layer);
                 pad.at = pl.apply(pad.at);
                 pad.angle = pl.angle(pad.angle);
+                if pl.mirror {
+                    pad.swap_sides();
+                }
             }
             pcb::Kind::Via(v) => *v = pcb::Via { at: pl.apply(v.at), ..if pl.mirror { v.flipped(side) } else { v.clone() } },
-            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..coppercraft_shapes::font::placed_text(t, &pl) },
+            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..place.text(t) },
             pcb::Kind::Region { layer, polygon, .. } => {
                 *layer = side(*layer);
                 polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
@@ -602,7 +584,7 @@ pub fn draw_board(v: &mut View, b: &pcb::Board, layers: Option<&[pcb::Layer]>) {
     }
     let shown = |l: pcb::Layer| match layers {
         Some(ls) => ls.contains(&l) || (l == pcb::Layer::MultiLayer && ls.iter().any(|x| x.is_copper())),
-        None => shown_by_default(l),
+        None => shown_by_default(l) && b.options.as_ref().is_none_or(|o| !o.hidden_layers.contains(&l)),
     };
     let mut order: Vec<pcb::Layer> = prims.iter().map(layer_of).collect();
     order.sort_by_key(|l| layer_rank(*l));
@@ -942,7 +924,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             sch::Kind::Wire { points, style } => v.polyline(points, if style.width.is_some() { v.len(style.width_nm(THIN)).max(v.px(1.0)) } else { thin }, style.color.unwrap_or(WIRE), 255, false),
             sch::Kind::Bus { points, style } => v.polyline(points, v.len(style.width_nm(look::BUS_W)).max(v.px(2.0)), style.color.unwrap_or(WIRE), 255, false),
             sch::Kind::SignalHarness { points, name } => {
-                v.polyline(points, v.len(look::HARNESS_W).max(v.px(4.0)), HARNESS, 255, false);
+                v.polyline(points, v.len(look::HARNESS_W).max(v.px(4.0)), item.style.color.unwrap_or(HARNESS), 255, false);
                 if let Some(q) = points.first() {
                     v.text(name, *q + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
                 }
@@ -1418,6 +1400,41 @@ mod line_tests {
         }
     }
 
+    /// Records the lowest point filled, on a canvas with no fonts and y down, as a PNG is.
+    struct Lowest(f32);
+    impl Canvas for Lowest {
+        fn stroke(&mut self, _: &[&[Xy]], _: bool, _: f32, _: u32, _: u8) {}
+        fn fill(&mut self, rings: &[&[Xy]], _: u32, _: u8) {
+            self.0 = rings.iter().copied().flatten().fold(self.0, |low, p| low.max(p.1));
+        }
+        fn disc(&mut self, _: Xy, _: f32, _: u32, _: u8) {}
+        fn ring(&mut self, _: Xy, _: f32, _: f32, _: u32) {}
+        fn hairline(&self) -> f32 {
+            1.0
+        }
+    }
+
+    /// An imported power name, net label or note stands at the same height in a PNG as in a PDF (#437).
+    #[test]
+    fn a_name_in_a_named_face_stands_as_high_in_a_png_as_in_a_pdf() {
+        const MIL: i64 = 25_400;
+        let face = coppercraft_model::pcb::TextFont::TrueType { family: "Times New Roman".into(), bold: false, italic: false };
+        let extent = Rect::new(pt(0, 0), pt(1000 * MIL, 1000 * MIL));
+        let at = pt(500 * MIL, 500 * MIL);
+        let mut port = sch::PowerPort { at, net: "VBUS".into(), style: sch::PowerStyle::Bar, angle: 90.0, show_net: true, label: pt(0, 0), font: Default::default() };
+        port.font.face = face.clone();
+        let label = sch::Label { at, text: "VBUS".into(), angle: 0.0, size: 0, justify: Default::default(), font: face };
+        for kind in [sch::Kind::PowerPort(port), sch::Kind::NetLabel(label)] {
+            let sheet = sch::Sheet { items: vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }.into()], ..Default::default() };
+            let (mut pdf, mut png) = (Lines::default(), Lowest(f32::NEG_INFINITY));
+            draw_sheet(&mut View::fit(&mut pdf, extent, (0.0, 0.0, 1000.0, 1000.0), false, false), &sheet);
+            draw_sheet(&mut View::fit(&mut png, extent, (0.0, 0.0, 1000.0, 1000.0), true, false), &sheet);
+            // VBUS has no letter below the line, so its lowest ink is the baseline. One unit is a mil.
+            let (pdf, png) = (pdf.0[0].1 as f32, 1000.0 - png.0);
+            assert!((pdf - png).abs() < 3.0, "PDF baseline {pdf}, PNG {png}");
+        }
+    }
+
     #[test]
     fn upside_down_lines_read_from_the_top_in_the_same_places() {
         let faces = [coppercraft_model::pcb::TextFont::Stroke, coppercraft_model::pcb::TextFont::TrueType { family: "Inter".into(), bold: false, italic: false }];
@@ -1601,5 +1618,40 @@ mod overbar_tests {
                 assert!((f64::from(to.0 - from.0) - fault).abs() < 1.0, "{what}: {} for {fault}", to.0 - from.0);
             }
         }
+    }
+
+    /// A part's `.Designator` text draws as its name, and a board opens without the layers it hides (#849).
+    #[test]
+    fn a_board_draws_special_strings_as_values_and_hides_its_hidden_layers() {
+        use coppercraft_model::pcb::*;
+        let text = |words: &str| Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Mechanical(13), at: pt(0, 0), text: words.into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default() }) };
+        let picture = |items: Vec<Item>, hidden: Vec<Layer>| {
+            let mut c = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "R7".into(), placement: Default::default(), footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false };
+            c.footprint.items = items;
+            let corners = [pt(-9_000_000, -9_000_000), pt(9_000_000, -9_000_000), pt(9_000_000, 9_000_000), pt(-9_000_000, 9_000_000)];
+            let outline = (0..4).map(|i| Edge::Line { a: corners[i], b: corners[(i + 1) % 4] }).collect();
+            board_png(&Board { outline, components: vec![c.into()], options: Some(BoardOptions { hidden_layers: hidden, ..Default::default() }), ..Default::default() }, None, 300).unwrap()
+        };
+        assert!(picture(vec![text(".Designator")], vec![]) == picture(vec![text("R7")], vec![]));
+        let (shown, bare) = (picture(vec![text("R7")], vec![]), picture(vec![], vec![]));
+        assert!(shown != bare && picture(vec![text("R7")], vec![Layer::Mechanical(13)]) == bare);
+    }
+
+    /// Glyphs are drawn in the text's colour whatever fill its object has: Altium's texts are not
+    /// solid, and a sheet symbol's names are not its paper (#850).
+    #[test]
+    fn text_outlines_ignore_the_fill_of_their_object() {
+        let picture = |hollow, fill| {
+            let mut pic = Pixmap::new(200, 60).unwrap();
+            let extent = Rect { min: pt(0, 0), max: pt(20_000_000, 6_000_000) };
+            let mut v = View::fit(&mut pic, extent, (0.0, 0.0, 200.0, 60.0), true, false);
+            v.tint = sch::Style { color: Some(0x0000FF), fill, hollow, ..Default::default() };
+            let font = coppercraft_model::pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: true, italic: false };
+            v.text_in(&font, "Title", pt(1_000_000, 1_000_000), 4_000_000, 0.0, (0.0, 0.0), 1.0, 0);
+            pic
+        };
+        let plain = picture(false, None);
+        assert!(plain.pixels().iter().any(|p| p.blue() > 200 && p.red() == 0));
+        assert!(picture(true, None) == plain && picture(false, Some(0xFFFF00)) == plain);
     }
 }

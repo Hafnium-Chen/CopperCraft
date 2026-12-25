@@ -5,8 +5,112 @@
 //! do their nets (`GND_1`).
 
 use crate::pcb::{Board, Edge, EmbeddedBoard, Item, Kind, NetId, Stripped};
-use crate::{Id, PartRef, Project};
+use crate::frame::Fields;
+use crate::{Id, Origin, PartRef, Project};
 use coppercraft_geom::{Arc, Placement, Point, Polygon, Rect, pt};
+
+/// What `pcb.panel.auto` made carries this origin (with the preset's name), so running it again
+/// replaces exactly those objects and leaves what was added by hand.
+pub const AUTO: &str = "pcb.panel.auto";
+
+/// Whether `pcb.panel.auto` made this item.
+pub fn is_auto(i: &Item) -> bool {
+    i.origin.as_ref().is_some_and(|o| o.file == AUTO)
+}
+
+/// Where text on a panel strip is anchored along it: its values change length, and it keeps this
+/// point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Along {
+    Left,
+    #[default]
+    Centre,
+    Right,
+}
+
+impl Along {
+    /// How much of the text lies before its anchor.
+    pub fn before(self) -> f64 {
+        match self {
+            Along::Left => 0.0,
+            Along::Centre => 0.5,
+            Along::Right => 1.0,
+        }
+    }
+}
+
+/// The origin of the text on the top or bottom strip of a panel laid out by preset `preset`.
+pub fn strip_origin(preset: &str, top: bool, along: Along) -> Origin {
+    Origin { file: AUTO.into(), stream: preset.into(), index: 1 + along as u32 + if top { 3 } else { 0 } }
+}
+
+/// The strip a panel's strip text is on (true for the top one) and how it is anchored; none for
+/// anything else.
+pub fn strip_text(i: &Item) -> Option<(bool, Along)> {
+    let n = i.origin.as_ref().filter(|o| o.file == AUTO && matches!(i.kind, Kind::Text(_)))?.index.checked_sub(1)?;
+    Some((n >= 3, *[Along::Left, Along::Centre, Along::Right].get(n as usize % 3)?)).filter(|_| n < 6)
+}
+
+/// Whether this primitive is text that shows a value or keeps an anchor other than its start.
+fn has_values(i: &Item) -> bool {
+    matches!(&i.kind, Kind::Text(t) if t.text.contains('{')) || strip_text(i).is_some()
+}
+
+/// Whether text on `b` shows a value (`{Rev}`), so what it says can change with the project.
+pub fn shows_values(b: &Board) -> bool {
+    b.items.iter().any(|i| has_values(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(has_values))
+}
+
+/// Primitive `i` with its values filled in from `f`.
+fn fill_item(i: &mut Item, f: &Fields) {
+    let along = strip_text(i).map(|x| x.1);
+    if let Kind::Text(t) = &mut i.kind {
+        *t = f.board_text(t, along.unwrap_or(Along::Left).before());
+    }
+    // It starts where it is drawn now.
+    if let Some(o) = i.origin.as_mut().filter(|_| along.is_some()) {
+        o.index = 0;
+    }
+}
+
+fn fill_values(b: &mut Board, f: &Fields) {
+    for i in b.items.iter_mut().filter(|i| has_values(i)) {
+        fill_item(i, f);
+    }
+    for c in b.components.iter_mut().filter(|c| c.footprint.items.iter().any(has_values)) {
+        c.footprint.items.iter_mut().filter(|i| has_values(i)).for_each(|i| fill_item(i, f));
+    }
+}
+
+/// Board `bi` with the values in its own text filled in, its arrays left as they are; none when no
+/// text shows a value.
+pub fn own_text(project: &Project, bi: usize) -> Option<Board> {
+    let b = project.boards.get(bi).filter(|b| shows_values(b))?;
+    let mut b = (**b).clone();
+    fill_values(&mut b, &Fields::of_board(project, bi));
+    Some(b)
+}
+
+/// `item` of board `bi` with the values in its text filled in; none when it shows none.
+pub fn own_words(project: &Project, bi: usize, item: &Item) -> Option<Kind> {
+    let mut i = Some(item).filter(|i| has_values(i))?.clone();
+    fill_item(&mut i, &Fields::of_board(project, bi));
+    Some(i.kind)
+}
+
+/// The project with the values in every board's text filled in, for files that hold panels as they
+/// are (KiCad, Altium).
+pub fn with_text(project: &Project) -> std::borrow::Cow<'_, Project> {
+    let filled: Vec<(usize, Board)> = (0..project.boards.len()).filter_map(|i| Some((i, own_text(project, i)?))).collect();
+    if filled.is_empty() {
+        return std::borrow::Cow::Borrowed(project);
+    }
+    let mut p = project.clone();
+    for (i, b) in filled {
+        p.boards[i] = b.into();
+    }
+    std::borrow::Cow::Owned(p)
+}
 
 /// The board's outline extent (empty when it has none).
 pub fn outline_box(board: &Board) -> Rect {
@@ -182,8 +286,8 @@ fn renet(k: &Kind, net: &impl Fn(NetId) -> NetId) -> Kind {
 }
 
 /// Board `bi` with its embedded board arrays stamped in: the copies' components, primitives and
-/// cutouts join the panel's own (rails, fiducials, tooling holes, breakaway features). A board
-/// with no arrays comes back unchanged. The panel's rules stay its own, so each copied pad carries
+/// cutouts join the panel's own (rails, fiducials, tooling holes, breakaway features), and every
+/// text with its values (`{Rev}`) filled in. A board with neither comes back unchanged. The panel's rules stay its own, so each copied pad carries
 /// the mask and paste expansion its board's rules give it ([`crate::expansion::applied`]). A panel whose layer count is not its boards' is refused
 /// ([`check_layers`]).
 pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
@@ -258,7 +362,18 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
             out.stripped.extend(child.stripped.iter().filter_map(|s| Some(Stripped { id: *ids.get(&s.id)?, ..s.clone() })));
         }
     }
+    if shows_values(&out) {
+        fill_values(&mut out, &Fields::of_board(project, bi));
+    }
     Ok(out)
+}
+
+/// Board `bi` as it is drawn and made: [`flatten`], without a copy of a board that is already so.
+pub fn shown(project: &Project, bi: usize) -> Result<std::borrow::Cow<'_, Board>, String> {
+    match project.boards.get(bi) {
+        Some(b) if b.arrays.is_empty() && !shows_values(b) => Ok(std::borrow::Cow::Borrowed(b)),
+        _ => flatten(project, bi).map(std::borrow::Cow::Owned),
+    }
 }
 
 fn max_id(project: &Project) -> u64 {
@@ -266,12 +381,12 @@ fn max_id(project: &Project) -> u64 {
     b.max().unwrap_or(0)
 }
 
-/// The project with board `bi` flattened, so outputs that take a project work on a panel. A copy
+/// The project with board `bi` flattened and its text filled in, so outputs that take a project work on a panel. A copy
 /// keeps its board part's key, so variants apply to it; entries for parts only on a board are
 /// copied to their copies.
 pub fn flatten_project(project: &Project, bi: usize) -> Result<Project, String> {
     let mut p = project.clone();
-    if project.boards.get(bi).is_none_or(|b| b.arrays.is_empty()) {
+    if project.boards.get(bi).is_none_or(|b| b.arrays.is_empty() && !shows_values(b)) {
         return Ok(p);
     }
     let flat = flatten(project, bi)?;
@@ -340,7 +455,7 @@ mod tests {
     fn copies_keep_their_removed_inner_pads() {
         use crate::pcb::{Layer, Via};
         let mut c = child();
-        let via = Via { at: pt(mm(4.0), mm(2.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(3) };
+        let via = Via { at: pt(mm(4.0), mm(2.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(3), mask: Default::default() };
         let inside = Item { id: Id(5), origin: None, net: Some(NetId(0)), kind: Kind::Via(via.clone()) };
         c.components[0].footprint.items.push(inside);
         c.items.push(Item { id: Id(4), origin: None, net: Some(NetId(0)), kind: Kind::Via(via) }.into());

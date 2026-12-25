@@ -5,7 +5,7 @@ use super::P;
 use super::sch_audit::{ORDER_FIELDS, order_value};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_connect::channels;
-use coppercraft_connect::variants::Index;
+use coppercraft_connect::variants::{Index, of_alternate};
 use coppercraft_model::variant::covers;
 use coppercraft_model::{Param, PartRef, Project, StoredVariant, sch};
 use serde::Deserialize;
@@ -25,6 +25,14 @@ fn find(p: &Project, v: &Value) -> Result<usize> {
         Value::String(s) => p.variants.iter().position(|x| x.name.eq_ignore_ascii_case(s.trim())).ok_or_else(|| Error::Refused(format!("there is no variant `{s}`; {}", none()))),
         _ => Err(Error::Refused(format!("`variant` is a name or an index; {}", none()))),
     }
+}
+
+/// The project with variant `name` as its active one; empty is the base design.
+pub(super) fn with_active(p: &Project, name: &str) -> Result<Project> {
+    let on = if name.trim().is_empty() { None } else { Some(find(p, &json!(name))?) };
+    let mut p = p.clone();
+    p.variants.iter_mut().enumerate().for_each(|(i, v)| v.active = Some(i) == on);
+    Ok(p)
 }
 
 use coppercraft_model::designator_key;
@@ -239,7 +247,15 @@ cmd!(ADD, "project.variant.add", "Add Variant", "Add a variant called `name`. Ev
         Ok(json!({"variant": s.project.variants.len() - 1, "name": name}))
     });
 
-cmd!(RENAME, "project.variant.rename", "Rename Variant", "Rename variant `variant` (its name or index) to `name`. Output jobs that build it by name need the new name too.", edits: true,
+/// The Output Job files beside the project that build variant `name`, or an output of it.
+fn jobs_of(project: Option<&std::path::Path>, name: &str) -> Vec<String> {
+    let Some(dir) = project.map(super::design::project_dir) else { return vec![] };
+    let builds = |f: &std::path::Path| std::fs::read_to_string(f).ok().and_then(|t| coppercraft_outjob::OutJob::parse(&t).ok())
+        .is_some_and(|j| j.variant.iter().chain(j.containers.iter().flat_map(|c| &c.outputs).filter_map(|o| o.variant.as_ref())).any(|v| v == name));
+    coppercraft_outjob::OutJob::files_in(&dir).iter().filter(|f| builds(f)).filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
+}
+
+cmd!(RENAME, "project.variant.rename", "Rename Variant", "Rename variant `variant` (its name or index) to `name`. Output jobs that build it by name stop until they have the new one: `warning` names those beside the project and how to set it.", edits: true,
     example: json!({"variant": "Lite", "name": "Basic"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -247,8 +263,13 @@ cmd!(RENAME, "project.variant.rename", "Rename Variant", "Rename variant `varian
         let a: A = params("project.variant.rename", v)?;
         let i = find(&s.project, &a.variant)?;
         let name = new_name(&s.project, &a.name, Some(i))?;
-        s.project.variants[i].name = name.clone();
-        Ok(json!({"variant": i, "name": name}))
+        let old = std::mem::replace(&mut s.project.variants[i].name, name.clone());
+        let mut r = json!({"variant": i, "name": name});
+        let jobs = jobs_of(s.path.as_deref(), &old);
+        if !jobs.is_empty() && old != name {
+            r["warning"] = json!(format!("{} still builds variant {old} and will not run until it has the new name: {}", jobs.join(", "), "outjob.set_variant {\"job\": ..., \"output\": ..., \"variant\": ...}"));
+        }
+        Ok(r)
     });
 
 cmd!(REMOVE, "project.variant.remove", "Remove Variant", "Remove variant `variant` (its name or index). When it was the active one the editors go back to the base design, with every part fitted.", edits: true,
@@ -338,9 +359,13 @@ fn variant_or_active(p: &Project, v: Option<&Value>) -> Result<usize> {
 }
 
 /// Set (or with an empty value remove) one parameter override; a part with overrides is fitted.
+/// Another alternate (a new LibReference) starts without what was said of the one before it.
 fn set_override(var: &mut StoredVariant, index: &Index, r: &PartRef, name: &str, value: &str) {
+    let alternate = name.eq_ignore_ascii_case("LibReference");
+    let same = alternate && var.overrides.iter().any(|(e, q)| e == r && q.name.eq_ignore_ascii_case(name) && q.value == value);
     var.overrides = std::mem::take(&mut var.overrides).into_iter().flat_map(|(e, q)| {
-        let left = if q.name.eq_ignore_ascii_case(name) { without(index, e, r) } else { vec![e] };
+        let about = q.name.eq_ignore_ascii_case(name) || alternate && of_alternate(&q.name) && !(same && e == *r);
+        let left = if about { without(index, e, r) } else { vec![e] };
         left.into_iter().map(move |e| (e, q.clone()))
     }).collect();
     if !value.is_empty() {
@@ -399,11 +424,11 @@ cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `de
         Ok(variant_json(&s.project, &s.project.variants[i]))
     });
 
-cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part `part` in place of `designator` in `variant` (default the active one): the variant's BOM takes that part's library reference, value (its library reference when it has none), description, order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) and Verified status, which is `no` when it was checked with another footprint than the board has. A description or order field the alternate lacks is empty in the variant, never the original's, and `warning` says when there is no number to order by. The footprint stays the same, so pick a part with the same footprint (a different value, tolerance or maker). `part: \"\"` goes back to the part itself, with all its own fields.", edits: true,
+cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part `part` in place of `designator` in `variant` (default the active one): the variant's BOM takes that part's library reference, value (its library reference when it has none), description, order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) and Verified status, which is `no` when it was checked with another footprint than the board has. A description or order field the alternate lacks is empty in the variant, never the original's, and `warning` says when there is no number to order by, or when the part's own DNP parameter keeps it out of the BOM all the same. The board keeps its footprint, so pick a part with the same one (a different value, tolerance or maker). One with another footprint is an error in the BOM and stops its export until you check that it fits and give `confirm_footprint: true`. `part: \"\"` goes back to the part itself, with all its own fields.", edits: true,
     example: json!({"variant": "Lite", "designator": "R1", "part": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { variant: Option<Value>, designator: Which, part: String }
+        struct A { variant: Option<Value>, designator: Which, part: String, #[serde(default)] confirm_footprint: bool }
         let a: A = params("project.variant.alternate", v)?;
         let i = variant_or_active(&s.project, a.variant.as_ref())?;
         const NAMES: [&str; 5] = ["LibReference", "Value", "Comment", "Description", "Verified"];
@@ -413,7 +438,7 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         if part.is_empty() {
             let var = &mut s.project.variants[i];
             for r in &refs {
-                for n in NAMES.into_iter().chain(ORDER_FIELDS) {
+                for n in NAMES.into_iter().chain(ORDER_FIELDS).chain([super::bom_checks::CONFIRMED]) {
                     set_override(var, &index, r, n, "");
                 }
             }
@@ -423,13 +448,9 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         let own = channels::parts(&s.project).project.sch_components().map(|(_, c)| c).find(|c| c.designator == designator).cloned();
         // A part only on the board has no library part to compare footprints with.
         let trust = own.as_ref().map_or(coppercraft_parts::Trust::Unverified, |c| super::choosefp::alternate_trust(s, c, &lib));
-        let other_pads = own.as_ref().and_then(|c| super::choosefp::land(s, c)).is_some_and(|p| !super::choosefp::same_pads(&p.footprint, &lib.footprint));
-        let own = own.map(|c| c.footprints.first().cloned().unwrap_or_default());
         let mut warnings = vec![];
-        if let Some(fp) = own.filter(|fp| !fp.is_empty() && *fp != lib.footprint.name) {
-            warnings.push(format!("{part} has footprint {} but {designator} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name));
-        } else if other_pads {
-            warnings.push(format!("{part} and {designator} both have a footprint named {}, but with different pads: the board keeps {designator}'s, so check the alternate fits", lib.footprint.name));
+        if let Some(fp) = own.as_ref().and_then(|c| super::choosefp::another_land(s, c, &lib)).filter(|_| !a.confirm_footprint) {
+            warnings.push(format!("{part} has footprint {} but {designator} has {fp}: the board keeps {designator}'s, so check the alternate fits, then run this again with `confirm_footprint: true`", lib.footprint.name));
         }
         // With no value the BOM shows a Comment typed for it, or its library reference.
         let value = lib.param("Value").unwrap_or_default().trim().to_string();
@@ -441,11 +462,20 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
             for n in ORDER_FIELDS {
                 set_override(var, &index, r, n, order_value(&lib, n));
             }
+            // It is this alternate that was checked, not the next one.
+            set_override(var, &index, r, super::bom_checks::CONFIRMED, if a.confirm_footprint { &lib.id } else { "" });
         }
         let var = &s.project.variants[i];
         let view = index.view(&s.project, var, None);
         if view.unorderable(&designator).is_some() {
             warnings.push(format!("{part} has no order number, so {designator} has none in variant {}'s BOM: give it one with project.variant.set_param {{\"variant\": \"{}\", \"designator\": \"{designator}\", \"name\": \"MPN\", \"value\": ...}}", var.name, var.name));
+        }
+        // Fitting an alternate does not fit a part that says itself it is not to be.
+        let on_board = || s.project.boards.iter().flat_map(|b| &b.components).find(|c| c.designator == designator).map(|c| c.params.clone());
+        let mut params = own.map(|c| c.params).or_else(on_board).unwrap_or_default();
+        view.apply(&designator, &mut params);
+        if coppercraft_outjob::is_dnp(&params) {
+            warnings.push(format!("{designator} is marked DNP, so it stays out of variant {}'s BOM: to fit it there, use project.variant.set_param {{\"variant\": \"{}\", \"designator\": \"{designator}\", \"name\": \"DNP\", \"value\": \"no\"}}", var.name, var.name));
         }
         let mut r = variant_json(&s.project, var);
         if !warnings.is_empty() {
@@ -527,7 +557,7 @@ cmd!(MEASURE, "reports.measure_distance", "Measure Distance", "The distance from
     });
 
 
-cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report table to a CSV file that a spreadsheet opens: `report` is \"bill_of_materials\" (the default), \"pick_place\" or \"component_cross_reference\". The other params go to that report, so the BOM follows the active variant unless `variant` names another (\"\" for the base design). A relative `path` is taken from the project's folder (or the working folder when unsaved). Returns the path and the row count.", edits: false, effect: Files,
+cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report table to a CSV file that a spreadsheet opens: `report` is \"bill_of_materials\" (the default), \"pick_place\" or \"component_cross_reference\". The other params go to that report, so the BOM follows the active variant unless `variant` names another (\"\" for the base design). A relative `path` is taken from the project's folder (or the working folder when unsaved). Returns the path, the row count and the report's `warnings` and `problems`. A BOM or pick and place with errors in `problems` is refused; `export_anyway: true` writes it as it is.", edits: false, effect: Files,
     example: json!({"report": "bill_of_materials", "path": "bom.csv", "board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -535,7 +565,10 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
         let a: A = params("reports.export_csv", v.clone())?;
         let id = match a.report.as_deref().unwrap_or("bill_of_materials") {
             "bill_of_materials" | "bom" => "reports.bill_of_materials",
-            "pick_place" | "pnp" => "reports.pick_place",
+            "pick_place" | "pnp" => {
+                super::needs::ready(s)?;
+                "reports.pick_place"
+            }
             "component_cross_reference" | "cross_reference" => "reports.component_cross_reference",
             r => return Err(Error::Refused(format!("there is no report `{r}`; use bill_of_materials, pick_place or component_cross_reference"))),
         };
@@ -543,6 +576,9 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
         if let Some(o) = sub.as_object_mut() {
             o.remove("report");
             o.remove("path");
+            if id != "reports.component_cross_reference" {
+                o.entry("export_anyway").or_insert(json!(false));
+            }
         }
         let t = s.run(id, sub)?;
         let field = |x: &Value| {
@@ -556,18 +592,23 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
             (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.path),
             _ => a.path.clone(),
         };
-        std::fs::write(&path, csv).map_err(|e| Error::Refused(format!("could not write {}: {e} (pick a folder you can write to)", path.display())))?;
-        Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"]}))
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, csv)).map_err(|e| Error::Refused(format!("could not write {}: {e} (pick a folder you can write to)", path.display())))?;
+        let list = |n: &str| if t[n].is_null() { json!([]) } else { t[n].clone() };
+        Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"], "warnings": list("warnings"), "problems": list("problems")}))
     });
 
-cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Output Job builds, as the Variant choice in the Output Job editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. An empty `variant` goes back to the job's variant (for an output) or the active one (for the job).", edits: false, effect: Files,
+cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Output Job builds, as the Variant choice in the Output Job editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. `variant` \"[No Variations]\" is the base design with every part, whichever variant is active. \"[Current Variant]\" (or empty, for the job) follows the project's active variant, and \"[Job Variant]\" (or empty, for an output) the job's. `builds` says what it builds now. Every output that is not the same in all variants follows it: BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM", "variant": "Lite"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { job: std::path::PathBuf, #[serde(default)] output: Option<String>, variant: String }
         let a: A = params("outjob.set_variant", v)?;
-        let variant = match a.variant.trim() {
+        let said = a.variant.trim();
+        let is = |label: &str| said.eq_ignore_ascii_case(label);
+        let variant = match said {
             "" => None,
+            _ if is("[Current Variant]") || is("[Job Variant]") => None,
+            _ if is("[No Variations]") => Some(String::new()),
             n => Some(s.project.variants[find(&s.project, &json!(n))?].name.clone()),
         };
         let path = match s.path.as_deref() { Some(p) if a.job.is_relative() => super::design::project_dir(p).join(&a.job), _ => a.job.clone() };
@@ -587,6 +628,12 @@ cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant
                 match hits.len() {
                     1 => {
                         let (c, o) = hits.remove(0);
+                        if !o.kind.follows_variant() && variant.is_some() {
+                            return Err(Error::Refused(format!("{c}/{} is the same in every variant, so it has none to choose: the outputs that follow one are BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check", o.name)));
+                        }
+                        if let Some(whole) = job.variant.as_deref().filter(|_| is("[Current Variant]")) {
+                            return Err(Error::Refused(format!("the job builds {}, and an output that names no variant follows the job: set the job to [Current Variant] first (outjob.set_variant without `output`), or name a variant here", if whole.is_empty() { "[No Variations]" } else { whole })));
+                        }
                         o.variant = variant.clone();
                         format!("{c}/{}", o.name)
                     }
@@ -596,7 +643,11 @@ cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant
             }
         };
         std::fs::write(&path, job.to_text()).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
-        Ok(json!({"job": path, "output": set, "variant": variant}))
+        let builds = match (&variant, set.as_str(), &job.variant) {
+            (Some(v), ..) | (None, _, Some(v)) => if v.is_empty() { "[No Variations]" } else { v },
+            _ => "[Current Variant]",
+        };
+        Ok(json!({"job": path, "output": set, "variant": variant, "builds": builds}))
     });
 
 /// Whether the sheets draw the same parts, units and channels in both.
@@ -713,6 +764,23 @@ mod tests {
         assert!(err.contains("Lite"), "{err}");
         let err = s.run("outjob.set_variant", json!({"job": "JLCPCB.ccoutjob", "output": "Nope", "variant": "Lite"})).unwrap_err().to_string();
         assert!(err.contains("Assembly/BOM"), "{err}");
+        // The names the editor shows are choices too: the base design is not the current variant.
+        let mut set = |output: serde_json::Value, variant: &str| s.run("outjob.set_variant", json!({"job": "JLCPCB.ccoutjob", "output": output, "variant": variant}));
+        let read = || coppercraft_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap()).unwrap();
+        let bom = || read().containers.into_iter().flat_map(|c| c.outputs).find(|o| o.name == "BOM").unwrap().variant;
+        set(json!("BOM"), "[No Variations]").unwrap();
+        assert_eq!(bom().as_deref(), Some(""));
+        let err = set(json!("BOM"), "[Current Variant]").unwrap_err().to_string();
+        assert!(err.contains("Lite") && err.contains("without `output`"), "the job names another: {err}");
+        set(json!("BOM"), "[Job Variant]").unwrap();
+        assert_eq!(bom(), None);
+        assert_eq!(set(json!(null), "[No Variations]").unwrap()["builds"], json!("[No Variations]"));
+        assert_eq!(read().variant.as_deref(), Some(""));
+        set(json!(null), "[Current Variant]").unwrap();
+        assert_eq!(read().variant, None);
+        assert_eq!(set(json!("BOM"), "[Current Variant]").unwrap()["builds"], json!("[Current Variant]"));
+        let err = set(json!("Gerber"), "Lite").unwrap_err().to_string();
+        assert!(err.contains("same in every variant"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

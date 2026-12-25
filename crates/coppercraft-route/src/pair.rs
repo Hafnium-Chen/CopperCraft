@@ -79,7 +79,10 @@ pub struct PairRules {
     /// Edge to edge gap between the two tracks.
     pub gap: Coord,
     /// The most the two lengths may differ (MatchedLengths); `None` when no rule applies.
+    /// A rule in delay units gives the length a signal covers in its time on this layer.
     pub tolerance: Option<Coord>,
+    /// The tolerance of a rule in delay units, ps.
+    pub tolerance_ps: Option<f64>,
     /// The impedance target (ohms) of the profile the DiffPairsRouting rule names.
     pub target: Option<f64>,
     /// Whether that profile solved on this layer (else the width and gap are the rule's own).
@@ -114,10 +117,9 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
         if let Some(name) = r.get("IMPEDANCEPROFILE") {
             target = board.impedance.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.target);
             if let Some(&layer) = w.layers.get(l)
-                && let Some(p) = coppercraft_model::impedance::followed(r, &board.impedance)
-                && let Some((pw, pg)) = coppercraft_model::impedance::resolve(&board.stack, &board.impedance, &p.name, layer)
+                && let Some(s) = coppercraft_model::impedance::asked(r, &board.stack, &board.impedance).into_iter().find(|s| s.layer == layer)
             {
-                (width, gap, solved) = (Some(pw), pg.or(gap), true);
+                (width, gap, solved) = (Some(s.width), s.gap.or(gap), true);
             }
         }
     }
@@ -126,11 +128,39 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
     // A "within each pair" MatchedLengths rule is the pair's skew limit; else the group rule's.
     let ml = coppercraft_model::rules::of_kind(&w.rules, &RuleKind::MatchedLengths);
     let rule = ml.iter().find(|r| coppercraft_drc::within_pair(r) && r.applies(&q, None)).or_else(|| ml.iter().find(|r| r.applies(&q, None)));
-    let tolerance = rule.and_then(|r| match r.values() {
-        RuleValues::MatchedLengths(m) => m.tolerance.map(|t| t.0),
-        _ => None,
-    });
-    PairRules { width, gap, tolerance, target, solved }
+    let (tolerance, tolerance_ps) = match rule.map(|r| r.values()) {
+        Some(RuleValues::MatchedLengths(m)) if m.use_delay == Some(true) => {
+            let speed = w.layers.get(l).and_then(|&layer| coppercraft_model::impedance::ps_per_mm(&board.stack, layer, width).ok());
+            (m.delay_tolerance.zip(speed).map(|(ps, speed)| (ps / speed * 1e6).round() as Coord), m.delay_tolerance)
+        }
+        Some(RuleValues::MatchedLengths(m)) => (m.tolerance.map(|t| t.0), None),
+        _ => (None, None),
+    };
+    PairRules { width, gap, tolerance, tolerance_ps, target, solved }
+}
+
+/// How far apart a routed pair's two nets are, and whether its MatchedLengths rule allows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Skew {
+    pub mismatch: Coord,
+    pub tolerance: Option<Coord>,
+    /// For a rule in delay units: the difference in time, which is what the rule limits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mismatch_ps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerance_ps: Option<f64>,
+    /// `None` without a rule, and when the stack does not say how fast signals travel.
+    pub matched: Option<bool>,
+}
+
+pub fn skew(board: &Board, pair: &Pair) -> Skew {
+    let PairRules { tolerance, tolerance_ps, .. } = pair_rules(board, pair, None);
+    let mismatch = (coppercraft_drc::net_length(board, pair.pos) - coppercraft_drc::net_length(board, pair.neg)).abs();
+    let Some(most) = tolerance_ps else {
+        return Skew { mismatch, tolerance, mismatch_ps: None, tolerance_ps, matched: tolerance.map(|t| mismatch <= t) };
+    };
+    let ps = coppercraft_drc::net_delays(board, [pair.pos, pair.neg]).ok().map(|d| ((d[0].ps - d[1].ps).abs() * 1e3).round() / 1e3);
+    Skew { mismatch, tolerance, mismatch_ps: ps, tolerance_ps, matched: ps.map(|d| d <= most) }
 }
 
 /// The width and gap ranges DiffPairsRouting allows on layer position `l`: (min, max) each,
@@ -173,19 +203,6 @@ pub(crate) fn max_uncoupled(w: &World, board: &Board, pair: &Pair, l: usize) -> 
         Some(RuleValues::DiffPairsRouting(d)) => d.gaps.max_uncoupled_length.map(|v| v.0),
         _ => None,
     }
-}
-
-/// Routed length of a net: its free tracks and arcs.
-pub fn net_length(board: &Board, net: NetId) -> Coord {
-    let mut len = 0.0;
-    for it in board.items.iter().filter(|i| i.net == Some(net)) {
-        match &it.kind {
-            pcb::Kind::Track { a, b, .. } => len += a.distance(*b),
-            pcb::Kind::Arc { arc, .. } => len += arc.radius as f64 * arc.sweep.abs().to_radians(),
-            _ => {}
-        }
-    }
-    len.round() as Coord
 }
 
 /// One end of a pair: the pad refs of its two nets, `"J1.A6"`.
@@ -286,11 +303,7 @@ fn pad_at(board: &Board, layers: &[Layer], r: &str) -> Result<PadAt, String> {
             _ => None,
         })
         .ok_or_else(|| format!("{des} has no pad {num}"))?;
-    let layer = match pad.layer {
-        Layer::Copper(0) if c.bottom() => layers.last().copied(),
-        Layer::MultiLayer => None,
-        l => Some(l),
-    };
+    let layer = Some(c.board_layer(pad.layer, layers.len())).filter(|l| *l != Layer::MultiLayer);
     Ok(PadAt { at: c.placement.apply(pad.at), layer, net: pad.net.or(item.net), centre: c.placement.at, reach: pad.size.x.max(pad.size.y) as f64 / 2.0 })
 }
 

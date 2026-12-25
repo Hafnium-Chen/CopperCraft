@@ -91,6 +91,7 @@ impl Shell {
         ui.add_space(4.0);
         if ui.available_width() >= WIDE {
             ui.horizontal(|ui| {
+                ui.set_min_height(CONTROL);
                 self.compare_choices(ui, 200.0, 138.0, &mut act);
                 ui.add_space(6.0);
                 self.compare_chips(ui, &mut act);
@@ -111,7 +112,10 @@ impl Shell {
                     self.compare_to(ui, wide, &mut act);
                 });
             } else {
-                ui.horizontal(|ui| self.compare_choices(ui, half - 60.0, half - 40.0, &mut act));
+                ui.horizontal(|ui| {
+                    ui.set_min_height(CONTROL);
+                    self.compare_choices(ui, half - 60.0, half - 40.0, &mut act);
+                });
             }
             if self.cmp.on.is_some() {
                 ui.horizontal_wrapped(|ui| self.compare_chips(ui, &mut act));

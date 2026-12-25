@@ -297,7 +297,8 @@ fn is(params: &[Param], footprint: &str) -> String {
     [value, footprint].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
-fn sch_object(k: &sch::Kind) -> &'static str {
+/// What a schematic object is called in a [`Change`].
+pub fn sch_object(k: &sch::Kind) -> &'static str {
     use sch::Kind::*;
     match k {
         Component(_) => "component",
@@ -457,6 +458,35 @@ fn net_moved(ba: &Board, a: Option<pcb::NetId>, bb: &Board, b: Option<pcb::NetId
     a != b && net(ba, a) != net(bb, b)
 }
 
+/// `a` with its nets numbered as in `b`, those `b` does not have at the end, and the nets that `b`
+/// has under another name (old to new). A net is known by its place in the list, which moves when
+/// one before it is added or removed.
+pub fn same_nets(a: &Board, b: &Board) -> (Board, BTreeMap<String, String>) {
+    let mut renamed = super::nets::renames(a, b);
+    // Copper that all left a net for a new one did not rename it when the net is still there.
+    renamed.retain(|old, _| b.net(old).is_none());
+    // One with nothing on it keeps its place when it is only renamed.
+    if a.nets.len() == b.nets.len() {
+        for (x, y) in a.nets.iter().zip(&b.nets).filter(|(x, y)| b.net(&x.name).is_none() && a.net(&y.name).is_none()) {
+            if !renamed.contains_key(&x.name) && !renamed.values().any(|n| *n == y.name) {
+                renamed.insert(x.name.clone(), y.name.clone());
+            }
+        }
+    }
+    let mut out = a.clone();
+    out.nets.clone_from(&b.nets);
+    let to: Vec<pcb::NetId> = a.nets.iter().map(|n| b.net(renamed.get(&n.name).unwrap_or(&n.name)).unwrap_or_else(|| {
+        out.nets.push(n.clone());
+        pcb::NetId(out.nets.len() as u32 - 1)
+    })).collect();
+    out.each_net(|n| *n = n.map(|n| to.get(n.0 as usize).copied().unwrap_or(n)));
+    // What was on a renamed net is told of by the name it had.
+    for (n, to) in a.nets.iter().zip(&to) {
+        out.nets[to.0 as usize].name.clone_from(&n.name);
+    }
+    (out, renamed)
+}
+
 fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
     use ChangeKind::*;
     let mut push = |c: Change, id: Option<Id>| out.push(c.at("board", b.id, id));
@@ -473,26 +503,34 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
     if a.cutouts != b.cutouts {
         push(named(Changed, "cutout", format!("board cutouts of {}", b.name)), None);
     }
-    for i in 0..a.nets.len().max(b.nets.len()) {
-        match (a.nets.get(i), b.nets.get(i)) {
-            (Some(x), Some(y)) if x.name != y.name => {
-                let mut parts = Parts::default();
-                parts.tell(format!("renamed to {}", y.name), "name", x.name.clone(), y.name.clone());
-                push(Change::edited("net", format!("net {}", y.name), &format!("net {}", x.name), parts), None);
-            }
-            (Some(x), None) => push(named(Removed, "net", format!("net {}", x.name)), None),
-            (None, Some(y)) => push(named(Added, "net", format!("net {}", y.name)), None),
-            _ => {}
+    let shared;
+    let a = if a.nets.iter().map(|n| &n.name).eq(b.nets.iter().map(|n| &n.name)) { a } else {
+        let (same, renamed) = same_nets(a, b);
+        for (x, y) in &renamed {
+            let mut parts = Parts::default();
+            parts.tell(format!("renamed to {y}"), "name", x.clone(), y.clone());
+            push(Change::edited("net", format!("net {y}"), &format!("net {x}"), parts), None);
         }
-    }
-    for (name, c) in by_name(&a.classes, &b.classes, |c| c.name.clone()) {
-        push(named(c, "class", format!("net class {name}")), None);
-    }
-    for (name, c) in by_name(&a.component_classes, &b.component_classes, |c| c.name.clone()) {
-        push(named(c, "class", format!("component class {name}")), None);
-    }
-    for (name, c) in by_name(&a.pair_classes, &b.pair_classes, |c| c.name.clone()) {
-        push(named(c, "class", format!("differential pair class {name}")), None);
+        for x in same.nets.iter().skip(b.nets.len()) {
+            push(named(Removed, "net", format!("net {}", x.name)), None);
+        }
+        for y in b.nets.iter().filter(|y| a.net(&y.name).is_none() && !renamed.values().any(|n| *n == y.name)) {
+            push(named(Added, "net", format!("net {}", y.name)), None);
+        }
+        shared = same;
+        &shared
+    };
+    let classes = [
+        ("net", by_name(&a.classes, &b.classes, |c| c.name.clone())),
+        ("component", by_name(&a.component_classes, &b.component_classes, |c| c.name.clone())),
+        ("differential pair", by_name(&a.pair_classes, &b.pair_classes, |c| c.name.clone())),
+        ("pad", by_name(&a.pad_classes, &b.pad_classes, |c| c.name.clone())),
+        ("polygon", by_name(&a.polygon_classes, &b.polygon_classes, |c| c.name.clone())),
+    ];
+    for (kind, changed) in classes {
+        for (name, c) in changed {
+            push(named(c, "class", format!("{kind} class {name}")), None);
+        }
     }
     for (name, c) in by_name(&a.rules, &b.rules, |r| r.name().to_string()) {
         push(named(c, "rule", format!("rule {name}")), None);
@@ -512,7 +550,7 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
                 } else if x.footprint != y.footprint {
                     let (fx, fy) = (&x.footprint.items, &y.footprint.items);
                     let nets: Vec<Detail> = if fx.len() == fy.len() { fx.iter().zip(fy).filter(|(p, q)| net_moved(a, p.net, b, q.net)).map(|(p, q)| pad_net(net(a, p.net), net(b, q.net), &q.kind)).collect() } else { vec![] };
-                    let same = fx.len() == fy.len() && fx.iter().zip(fy).all(|(p, q)| p.kind == q.kind) && x.footprint.bodies == y.footprint.bodies && x.footprint.description == y.footprint.description;
+                    let same = fx.len() == fy.len() && fx.iter().zip(fy).all(|(p, q)| p.kind == q.kind || alike(&p.kind, &q.kind)) && x.footprint.bodies == y.footprint.bodies && x.footprint.description == y.footprint.description;
                     if !nets.is_empty() {
                         parts.say.push("pad nets changed".into());
                         parts.details.extend(nets);
@@ -550,7 +588,8 @@ fn pad_net(from: String, to: String, k: &pcb::Kind) -> Detail {
     Detail { what: format!("pad {pad} net"), from, to }
 }
 
-fn pcb_object(k: &pcb::Kind) -> &'static str {
+/// What a board object is called in a [`Change`].
+pub fn pcb_object(k: &pcb::Kind) -> &'static str {
     use pcb::Kind::*;
     match k {
         Track { .. } => "track",
@@ -563,6 +602,23 @@ fn pcb_object(k: &pcb::Kind) -> &'static str {
         Pour(_) => "pour",
         Dimension(_) => "dimension",
     }
+}
+
+/// The same but for places a nanometre or two apart, which is no edit: Altium counts in 2.54 nm, so
+/// a part that only moved there comes back with its pads rounded another way.
+pub fn alike(a: &pcb::Kind, b: &pcb::Kind) -> bool {
+    use serde_json::Value;
+    fn near(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| match (k.as_str(), v.as_i64(), w.as_i64()) {
+                ("x" | "y", Some(v), Some(w)) => v.abs_diff(w) <= 2,
+                _ => near(v, w),
+            })),
+            (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| near(v, w)),
+            _ => a == b,
+        }
+    }
+    matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if near(&a, &b))
 }
 
 fn pcb_label(board: &Board, it: &pcb::Item) -> String {

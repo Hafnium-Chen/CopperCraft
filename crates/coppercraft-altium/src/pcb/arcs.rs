@@ -5,7 +5,7 @@
 
 use super::prim::{Primitive, f64_field, i32_field, prim_type};
 
-prim_type!(Arc, super::prim::kind::ARC, 0);
+prim_type!(Arc, super::prim::kind::ARC, 0, Some(52));
 
 impl Arc {
     i32_field!(cx, set_cx, 13);

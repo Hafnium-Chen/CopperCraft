@@ -140,6 +140,13 @@ static PREFS: RwLock<Option<Prefs>> = RwLock::new(None);
 #[cfg(test)]
 thread_local!(static TEST_PREFS: std::cell::RefCell<Option<Prefs>> = const { std::cell::RefCell::new(None) });
 
+/// Put the theme's colours on the app. The theme shades every other row of a table in the colour of
+/// a button, which hides the buttons and unticked boxes on those rows, so rows get a lighter shade.
+pub fn apply_theme(ctx: &egui::Context) {
+    solidcraft_theme::apply(ctx);
+    ctx.all_styles_mut(|s| s.visuals.faint_bg_color = s.visuals.panel_fill.lerp_to_gamma(s.visuals.faint_bg_color, 0.4));
+}
+
 /// The preferences in use (loaded from app data on first use).
 pub fn get() -> Prefs {
     if cfg!(test) {
@@ -626,7 +633,7 @@ impl Shell {
         cancel |= shown.close;
         if ok || apply {
             self.prefs_apply(&p);
-            solidcraft_theme::apply(ctx);
+            apply_theme(ctx);
         }
         if !(cancel || (ok && self.prefs_ui.error.is_none())) {
             self.prefs_ui.draft = Some(p);
@@ -1039,6 +1046,18 @@ fn choose<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buttons_and_boxes_show_on_shaded_rows() {
+        for dark in [false, true] {
+            solidcraft_theme::set_dark(dark);
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            let v = ctx.global_style().visuals.clone();
+            let row = v.faint_bg_color;
+            assert!(row != v.widgets.inactive.bg_fill && row != v.widgets.inactive.weak_bg_fill && row != v.panel_fill, "dark {dark}: {row:?}");
+        }
+    }
 
     #[test]
     fn defaults_match_the_editor_grids() {

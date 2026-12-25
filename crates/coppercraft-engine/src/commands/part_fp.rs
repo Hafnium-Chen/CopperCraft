@@ -30,10 +30,14 @@ pub fn sharing(path: &std::path::Path, id: &str, name: &str) -> Vec<Part> {
     if name.is_empty() || !path.exists() {
         return vec![];
     }
-    let all = coppercraft_parts::cclib::load(path).unwrap_or_default();
+    shared_in(&coppercraft_parts::cclib::load(path).unwrap_or_default(), id, name).into_iter().cloned().collect()
+}
+
+/// As [`sharing`], from the parts of a library file already read.
+pub(super) fn shared_in<'a>(all: &'a [Part], id: &str, name: &str) -> Vec<&'a Part> {
     // Of several footprints with that name in the file, the one `id` has there is the shared one.
-    let had = super::footprint::linked(&all, id, name).cloned();
-    all.into_iter().filter(|p| had.as_ref().is_none_or(|h| p.footprint == *h) && !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name) && !coppercraft_parts::starter().contains(p)).collect()
+    let had = super::footprint::linked(all, id, name);
+    all.iter().filter(|p| !name.is_empty() && had.is_none_or(|h| p.footprint == *h) && !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name) && !coppercraft_parts::starter().contains(p)).collect()
 }
 
 /// Board components with the footprint `name` (none for a blank one): (board, designator), by board then designator.
@@ -57,16 +61,25 @@ pub(super) fn shift_item(kind: &mut pcb::Kind, f: &dyn Fn(Point) -> Point) {
     }
 }
 
-/// Move every point of a footprint by `-o`, so `o` becomes its origin.
-fn shift(fp: &mut pcb::Footprint, o: Point) {
+/// Move every point of a part's footprint by `-o`, so `o` becomes its origin. Its 3D models go
+/// with it: one with no placement of its own sat on the old origin, and now says where that is.
+fn shift(p: &mut Part, o: Point) {
     let f = |p: Point| pt(p.x - o.x, p.y - o.y);
+    let carrier = (!p.model3d.is_empty()).then(|| super::part_3d::carrier(&mut p.footprint));
+    let fp = &mut p.footprint;
     fp.items.iter_mut().for_each(|i| shift_item(&mut i.kind, &f));
-    for b in &mut fp.bodies {
+    for (i, b) in fp.bodies.iter_mut().enumerate() {
         b.outline.iter_mut().for_each(|p| *p = f(*p));
+        if b.placement.is_none() && (b.has_model() || carrier == Some(i)) {
+            b.placement = Some(b.model_place());
+        }
+        if let Some(m) = &mut b.placement {
+            m.offset = f(m.offset);
+        }
     }
 }
 
-cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an open part's footprint origin, the point a board places and turns it by, as Edit > Set Reference in the PCB library editor does: to `at` (a point in the footprint as it is now), or `to` \"centre\" (the middle of the pads) or \"pin1\" (pad 1's centre). Everything in the footprint moves so that point becomes 0, 0. The part turns Unverified.", edits: true,
+cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an open part's footprint origin, the point a board places and turns it by, as Edit > Set Reference in the PCB library editor does: to `at` (a point in the footprint as it is now), or `to` \"centre\" (the middle of the pads) or \"pin1\" (pad 1's centre). Everything in the footprint, its 3D bodies and models too, moves so that point becomes 0, 0. The part turns Unverified.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "to": "centre"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -83,14 +96,14 @@ cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an o
             _ => return Err(Error::Refused("give `at` (the point that becomes the origin) or `to` (\"centre\" or \"pin1\"), not both".into())),
         };
         if o != Point::default() {
-            shift(&mut p.footprint, o);
+            shift(p, o);
             p.verified = None;
             p.checked_against.clear();
         }
         Ok(json!({"part": p.id, "moved_by": [-o.x, -o.y]}))
     });
 
-cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; part.footprint.copy first changes this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving).", edits: false, effect: Reads,
+cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; part.footprint.copy first changes this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving). `saving_changes` lists the parts whose footprint a save would change now, each with how it is `verified` and the components `placed` from it (empty when the footprint is as it was saved), and `changes` what is different from the saved copy: `what`, `was` (null when there is no value to give) and `now`. Read both before saving a footprint that several parts use.", edits: false, effect: Reads,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -100,7 +113,8 @@ cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else
         let path = save_path(s, &p.id);
         let shared: Vec<String> = path.as_deref().map(|f| sharing(f, &p.id, &p.footprint.name)).unwrap_or_default().into_iter().map(|q| q.id).collect();
         let placed: Vec<Value> = placed(s, &p.footprint.name).into_iter().map(|(b, d)| json!({"board": b, "designator": d})).collect();
-        Ok(json!({"part": p.id, "footprint": p.footprint.name, "library": path, "shared_with": shared, "placed": placed}))
+        let (saving_changes, changes) = super::fp_saving::saving(s, &p).json();
+        Ok(json!({"part": p.id, "footprint": p.footprint.name, "library": path, "shared_with": shared, "placed": placed, "saving_changes": saving_changes, "changes": changes}))
     });
 
 #[cfg(test)]
@@ -152,6 +166,42 @@ mod tests {
         s.undo();
         assert_eq!(pads(&s, "MY-FET")[0], ("1".into(), 0, 0));
         assert_eq!(s.editing[0].trust().label(), "no");
+    }
+
+    /// The model origin and height of each body, against pad 1: what must not change.
+    fn models_from_pad(s: &Session, id: &str) -> Vec<(i64, i64, i64)> {
+        let (_, x, y) = pads(s, id)[0].clone();
+        let p = s.editing.iter().find(|p| p.id == id).unwrap();
+        p.footprint.bodies.iter().map(|b| {
+            let m = b.placement.unwrap_or_default();
+            (m.offset.x - x, m.offset.y - y, b.placement.map_or(b.standoff, |m| m.dz))
+        }).collect()
+    }
+
+    #[test]
+    fn set_reference_moves_the_3d_models_with_the_pads() {
+        let mut s = crate::session();
+        draw(&mut s, "MY-FET", "MY_SOT23");
+        s.run("part.body.add", json!({"part": "MY-FET", "height": "1mm", "standoff": "0.1mm"})).unwrap();
+        s.run("part.body.add", json!({"part": "MY-FET", "height": "2mm"})).unwrap();
+        s.run("part.body.set", json!({"part": "MY-FET", "body": 2, "offset": ["2mm", "3mm"], "angle": 90, "dz": "0.2mm"})).unwrap();
+        let before = models_from_pad(&s, "MY-FET");
+        s.run("part.footprint.origin", json!({"part": "MY-FET", "to": "pin1"})).unwrap();
+        assert_eq!(models_from_pad(&s, "MY-FET")[1], before[1]);
+        let m = s.editing[0].footprint.bodies[1].placement.unwrap();
+        assert_eq!((m.offset, m.angle, m.dz), (coppercraft_model::geom::pt(1_000_000, 1_050_000), 90.0, 200_000));
+        // A plain extrusion has no model to place.
+        assert_eq!(s.editing[0].footprint.bodies[0].placement, None);
+        // A model nobody placed sat on the old origin and stays there, above its body's standoff.
+        for bodies in [2, 0] {
+            s.editing[0].model3d = "models/fet.step".into();
+            s.editing[0].footprint.bodies.truncate(bodies);
+            s.editing[0].footprint.bodies.iter_mut().for_each(|b| b.placement = None);
+            let (_, x, y) = pads(&s, "MY-FET")[0].clone();
+            s.run("part.footprint.origin", json!({"part": "MY-FET", "to": if bodies == 2 { "centre" } else { "pin1" }})).unwrap();
+            let dz = if bodies == 2 { 100_000 } else { 0 };
+            assert_eq!(models_from_pad(&s, "MY-FET")[0], (-x, -y, dz), "{bodies} bodies");
+        }
     }
 
     #[test]

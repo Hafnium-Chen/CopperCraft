@@ -30,6 +30,8 @@ pub enum Glyph {
     Panel,
     Library,
     Part,
+    Symbol,
+    Footprint,
     Net,
     Job,
     Variant,
@@ -67,6 +69,16 @@ impl Glyph {
                 &[(11., 5.5), (14., 5.5)],
                 &[(11., 10.5), (14., 10.5)],
             ],
+            Glyph::Symbol => &[&[(4., 3.), (13., 8.), (4., 13.), (4., 3.)], &[(1.5, 5.5), (4., 5.5)], &[(1.5, 10.5), (4., 10.5)], &[(13., 8.), (15., 8.)]],
+            Glyph::Footprint => &[
+                &[(5., 2.5), (11., 2.5), (11., 13.5), (5., 13.5), (5., 2.5)],
+                &[(1.5, 4.5), (4., 4.5)],
+                &[(1.5, 8.), (4., 8.)],
+                &[(1.5, 11.5), (4., 11.5)],
+                &[(12., 4.5), (14.5, 4.5)],
+                &[(12., 8.), (14.5, 8.)],
+                &[(12., 11.5), (14.5, 11.5)],
+            ],
             Glyph::Net => &[&[(2., 12.), (8., 12.), (8., 4.), (14., 4.)]],
             Glyph::Job => &[PAGE, &[(5.5, 8.), (10.5, 8.)], &[(5.5, 10.5), (10.5, 10.5)]],
             Glyph::Variant => &[&[(4., 3.), (4., 13.)], &[(4., 6.), (5.1, 7.5), (7.5, 8.), (9.9, 8.5), (11., 10.), (11., 13.)]],
@@ -82,14 +94,14 @@ impl Glyph {
         match self {
             Glyph::Project => warn_ink(t),
             Glyph::Sheet => t.accent,
-            Glyph::Board | Glyph::Panel => t.sketch_ink,
-            Glyph::Library | Glyph::Part => t.form_tab_ink,
+            Glyph::Board | Glyph::Panel | Glyph::Footprint => t.sketch_ink,
+            Glyph::Library | Glyph::Part | Glyph::Symbol => t.form_tab_ink,
             Glyph::Folder | Glyph::Net | Glyph::Job | Glyph::Variant => t.form_dim,
             Glyph::Save | Glyph::Plus | Glyph::Tick | Glyph::Folds | Glyph::Search => t.form_ink,
         }
     }
 
-    fn paint(self, p: &Painter, r: Rect, stroke: Stroke) {
+    pub fn paint(self, p: &Painter, r: Rect, stroke: Stroke) {
         let s = r.width() / 16.0;
         for line in self.lines() {
             p.add(Shape::line(line.iter().map(|&(x, y)| r.min + vec2(x * s, y * s)).collect(), stroke));
@@ -99,6 +111,17 @@ impl Glyph {
     /// Draw it in its own colour in `r`, for a table's cell.
     pub fn draw(self, p: &Painter, r: Rect) {
         self.paint(p, r, Stroke::new(1.2, self.ink(&Tokens::get())));
+    }
+}
+
+/// The ground of a row that is picked, under the pointer or has the keyboard.
+pub fn lit(ui: &Ui, row: &Response, selected: bool, round: f32) {
+    let t = Tokens::get();
+    if selected || row.hovered() || row.has_focus() || row.context_menu_opened() {
+        ui.painter().rect_filled(row.rect, round, if selected { t.accent_soft } else { t.hover });
+    }
+    if row.has_focus() {
+        ui.painter().rect_stroke(row.rect, round, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
     }
 }
 
@@ -138,6 +161,12 @@ pub enum Fold {
     Open,
 }
 
+impl Fold {
+    pub fn of(open: bool) -> Fold {
+        if open { Fold::Open } else { Fold::Shut }
+    }
+}
+
 pub struct Row<'a> {
     pub glyph: Option<Glyph>,
     pub label: &'a str,
@@ -174,18 +203,18 @@ impl<'a> Row<'a> {
         r.interact_pointer_pos().is_some_and(|p| p.x < r.rect.left() + Self::indent(depth) + 2.0)
     }
 
+    /// Whether the pointer is on the note at the right of a row.
+    pub fn on_note(r: &Response) -> bool {
+        r.interact_pointer_pos().is_some_and(|p| p.x > r.rect.right() - 90.0)
+    }
+
     /// Draw it. `tip` is what resting the pointer on the row says; on a mark, the mark says itself.
     pub fn show(&self, ui: &mut Ui, id: Id, tip: impl FnOnce() -> String) -> Response {
         let t = Tokens::get();
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
         let resp = ui.interact(r, id, Sense::click());
         resp.widget_info(|| WidgetInfo::selected(Role::Button, true, self.selected, self.said()));
-        if self.selected || resp.hovered() || resp.has_focus() || resp.context_menu_opened() {
-            ui.painter().rect_filled(r, 0.0, if self.selected { t.accent_soft } else { t.hover });
-        }
-        if resp.has_focus() {
-            ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-        }
+        lit(ui, &resp, self.selected, 0.0);
         let marks = self.marks(ui, r, &t);
         let right = marks.map_or(r.right() - RIGHT, |m| m.0.left());
         self.text(ui, r, right, &t);

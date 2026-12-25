@@ -102,6 +102,8 @@ pub enum F {
     Len(&'static str, &'static str),
     Choice(&'static str, &'static str, &'static [(&'static str, &'static str)]),
     Bool(&'static str, &'static str),
+    /// A time in picoseconds.
+    Time(&'static str, &'static str),
 }
 
 const STYLES: &[(&str, &str)] = &[("Relief", "Relief Connect"), ("Direct", "Direct Connect"), ("NoConnect", "No Connect")];
@@ -152,7 +154,7 @@ pub fn fields(k: &RuleKind) -> Vec<F> {
         K::HoleToHoleClearance => vec![Len("GAP", "Hole To Hole Clearance")],
         K::NetAntennae => vec![Len("NETANTENNAETOLERANCE", "Net Antennae Tolerance")],
         K::ComponentClearance => vec![Len("GAP", "Minimum Horizontal Clearance")],
-        K::MatchedLengths => vec![Len("TOLERANCE", "Tolerance"), Bool("CHECKNETSINDIFFPAIR", "Within each differential pair (intra-pair skew)")],
+        K::MatchedLengths => vec![Bool("USEDELAYUNITS", "Delay units (ps)"), Len("TOLERANCE", "Tolerance"), Time("DELAYTOLERANCE", "Tolerance"), Bool("CHECKNETSINDIFFPAIR", "Within each differential pair (intra-pair skew)")],
         K::Height => vec![Len("MINHEIGHT", "Minimum"), Len("PREFHEIGHT", "Preferred"), Len("MAXHEIGHT", "Maximum")],
         _ => vec![],
     }
@@ -166,8 +168,8 @@ pub fn raw(r: &Rule) -> Vec<(String, String)> {
     if !form.is_empty() && kind != RuleKind::DiffPairsRouting {
         return vec![];
     }
-    let shown = |k: &str| form.iter().any(|f| matches!(f, F::Len(key, _) | F::Choice(key, ..) | F::Bool(key, _) if *key == k));
-    r.props().iter().filter(|(k, _)| !COMMON_KEYS.contains(&k.as_str()) && !shown(k)).cloned().collect()
+    let shown = |k: &str| form.iter().any(|f| matches!(f, F::Len(key, _) | F::Choice(key, ..) | F::Bool(key, _) | F::Time(key, _) if *key == k));
+    r.props().iter().filter(|(k, _)| !COMMON_KEYS.contains(&k.as_str()) && !shown(k) && k != coppercraft_model::impedance::BASIS).cloned().collect()
 }
 
 /// Whether anything reads rules of `kind`: DRC, or the router, pours, planes and Gerbers. The rest
@@ -209,6 +211,21 @@ pub fn measure(k: &RuleKind) -> &'static str {
     }
 }
 
+/// Whether a MatchedLengths rule is held to its delay tolerance, not its length one.
+pub fn by_delay(r: &Rule) -> bool {
+    r.get("USEDELAYUNITS").and_then(parse_bool) == Some(true)
+}
+
+/// A time in ps as people write it: Altium's `50.000000` is `50`.
+pub fn time(r: &Rule, key: &str) -> Option<String> {
+    r.get(key).map(|t| t.trim().parse::<f64>().map_or_else(|_| t.to_string(), |x| x.to_string()))
+}
+
+/// Whether `f` has no effect on `r`: the tolerance a MatchedLengths rule does not use.
+pub fn unused(r: &Rule, f: &F) -> bool {
+    r.kind() == RuleKind::MatchedLengths && matches!((f, by_delay(r)), (F::Len("TOLERANCE", _), true) | (F::Time(..), false))
+}
+
 /// A rule in a few words, such as `0.15 mm` or `Not allowed`.
 pub fn summary(r: &Rule, mm: bool) -> String {
     use RuleKind as K;
@@ -237,6 +254,7 @@ pub fn summary(r: &Rule, mm: bool) -> String {
             let n = on.iter().filter(|v| **v).count();
             Some(if n == on.len() { "All".into() } else { format!("{n} of {}", on.len()) })
         }
+        K::MatchedLengths if by_delay(r) => time(r, "DELAYTOLERANCE").map(|t| format!("{t} ps")),
         K::Height => one("MAXHEIGHT"),
         K::ParallelSegment => both(number("PARALLELGAP"), number("PARALLELLIMIT"), " / "),
         K::MaximumViaCount => r.get("LIMIT").map(str::to_string),
@@ -245,7 +263,7 @@ pub fn summary(r: &Rule, mm: bool) -> String {
         _ => fields(&kind).iter().find_map(|f| match f {
             F::Len(key, _) => one(key),
             F::Choice(key, _, choices) => r.get(key).map(|v| worded(choices, v).trim_end_matches(" Connect").to_string()),
-            F::Bool(..) => None,
+            F::Bool(..) | F::Time(..) => None,
         }),
     };
     text.unwrap_or_else(|| "On".into())

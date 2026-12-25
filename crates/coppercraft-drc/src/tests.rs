@@ -62,7 +62,7 @@ fn narrow_track() {
 #[test]
 fn thin_via_ring_and_small_hole() {
     let mut b = board();
-    let via = |id, d: f64, h: f64| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter: mm(d), hole: mm(h), from: Layer::Copper(0), to: Layer::Copper(1) }) };
+    let via = |id, d: f64, h: f64| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter: mm(d), hole: mm(h), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) };
     b.items = vec![via(1, 0.5, 0.4), via(2, 0.6, 0.2)].into_iter().map(Into::into).collect();
     let v = run(&b);
     assert_eq!(kinds(&v), vec![Kind::AnnularRing, Kind::Hole]);
@@ -74,7 +74,7 @@ fn thin_via_ring_and_small_hole() {
 fn sizes_short_only_by_unit_rounding_pass() {
     let ring = Rules::default().min_annular;
     let mut b = board();
-    let via = |id, diameter, hole| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter, hole, from: Layer::Copper(0), to: Layer::Copper(1) }) };
+    let via = |id, diameter, hole| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter, hole, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) };
     let hole = Rules::default().min_hole;
     b.items = vec![via(1, hole + 2 * ring - 1, hole - 1), via(2, hole + 2 * ring - 40, hole)].into_iter().map(Into::into).collect();
     let v = run(&b);
@@ -225,7 +225,7 @@ fn a_via_without_a_pad_on_a_layer_is_only_its_barrel_there() {
     // A track of another net on the bottom layer, `gap` from the centre of a 0.6 / 0.3 via.
     let run_at = |gap: f64, stripped: bool| {
         let mut b = board();
-        let via = Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) };
+        let via = Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() };
         let mut t = track(2, n(1), (-3.0, gap), (3.0, gap), 0.2);
         if let pcb::Kind::Track { layer, .. } = &mut t.kind {
             *layer = Layer::Copper(1);
@@ -264,6 +264,53 @@ fn copper_inside_a_net_tie_may_join_its_nets() {
     let mut b = tie_part(Some("Net Tie"));
     b.items = vec![track(20, n(1), (0.0, -1.0), (0.0, 1.0), 0.2)].into_iter().map(Into::into).collect();
     assert!(kinds(&run(&b)).contains(&Kind::Short));
+}
+
+/// Altium's net ties join their pads with a region that is on no net. The tracks of both nets run
+/// up to it.
+#[test]
+fn net_tie_copper_on_no_net_clears_the_nets_it_joins_and_no_others() {
+    let hits = |kind, net, y: f64| {
+        let mut b = tie_part(Some(kind));
+        b.components[0].footprint.items[2].net = None;
+        b.items = vec![track(20, net, (1.0, y), (1.0, 3.0), 0.2)].into_iter().map(Into::into).collect();
+        run(&b).into_iter().filter(|v| v.kind == Kind::Clearance && v.items.contains(&ItemRef::Item(Id(20)))).count()
+    };
+    for y in [0.0, 0.3] {
+        assert_eq!([hits("Net Tie", n(0), y), hits("Net Tie", n(1), y)], [0, 0], "the nets it joins");
+        assert_eq!([hits("Net Tie", n(2), y), hits("Net Tie", None, y)], [1, 0], "a third net; copper on no net is not compared");
+        assert_eq!([hits("Standard", n(0), y), hits("Standard", n(1), y)], [1, 1], "a part that is no net tie");
+    }
+}
+
+/// How often a 0.2 mm track on `net` from (x, -3) to (x, 3) breaks a clearance or shorts, on a board
+/// whose one part is a net tie with this copper.
+fn hits_across_a_tie(copper: Vec<Item>, net: Option<NetId>, x: f64) -> usize {
+    let mut b = tie_part(Some("Net Tie"));
+    b.nets.extend(["C", "D"].map(|name| Net { name: name.into() }));
+    b.components[0].footprint.items = copper;
+    b.items = vec![track(20, net, (x, -3.0), (x, 3.0), 0.2)].into_iter().map(Into::into).collect();
+    run(&b).iter().filter(|v| matches!(v.kind, Kind::Clearance | Kind::Short) && v.items.contains(&ItemRef::Item(Id(20)))).count()
+}
+
+#[test]
+fn a_bridge_of_a_net_tie_clears_only_the_nets_its_own_copper_joins() {
+    // Pads 1 and 2 (A, B) joined by a bridge in two pieces, and 3 and 4 (C, D) by another.
+    let at = |y: f64| [(0.0, y), (2.0, y), (4.0, y)];
+    let ([a, m, b], [c, _, d]) = (at(0.0), at(10.0));
+    let tie = vec![pad(1, "1", n(0), a), pad(2, "2", n(1), b), pad(3, "3", n(2), c), pad(4, "4", n(3), d), track(5, None, a, m, 0.3), track(6, None, m, b, 0.3), track(7, None, c, d, 0.3)];
+    // Across the first piece only.
+    let hits: Vec<usize> = (0..4).map(|i| hits_across_a_tie(tie.clone(), n(i), 1.2)).collect();
+    assert_eq!(hits, [0, 0, 1, 1], "the A to B bridge joins neither C nor D");
+}
+
+#[test]
+fn a_pad_of_a_net_tie_on_no_net_keeps_its_clearance() {
+    // Pad 3 is on no net, away from the bridge and then on it.
+    for x in [6.0, 2.0] {
+        let tie = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(1), (4.0, 0.0)), pad(3, "3", None, (x, 0.0)), track(5, None, (0.0, 0.0), (4.0, 0.0), 0.3)];
+        assert_eq!([0, 1].map(|i| hits_across_a_tie(tie.clone(), n(i), x)), [1, 1], "pad 3 at {x}");
+    }
 }
 
 fn square(lo: f64, hi: f64) -> Vec<Edge> {
@@ -335,7 +382,7 @@ fn doubled_or_overlapping_edges_do_not_confuse_what_is_off_the_board() {
 #[test]
 fn the_annular_ring_is_the_smallest_on_any_layer_of_the_pad() {
     use coppercraft_model::pcb::{Hole, LayerStack, StackKind, StackLayer, Stripped};
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: String::new(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: String::new(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let rings = |inner: Option<Layer>, mid: f64, bottom: f64, strip: Option<Layer>| {
         let mut b = board();
         let layers = std::iter::once(Layer::Copper(0)).chain(inner).chain([Layer::Copper(9)]);
@@ -367,8 +414,8 @@ fn the_annular_ring_is_the_smallest_on_any_layer_of_the_pad() {
 fn a_blind_via_in_a_bottom_part_is_checked_on_the_layers_it_joins() {
     let on = |layer: u8| {
         let mut b = board();
-        b.stack.layers = (0..4).map(|i| pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None }).collect();
-        let via = pcb::Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) };
+        b.stack.layers = (0..4).map(|i| pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None }).collect();
+        let via = pcb::Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() };
         let placement = coppercraft_geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: true };
         let items = vec![Item { id: Id(5), origin: None, net: n(1), kind: pcb::Kind::Via(via) }];
         b.components = vec![Component { id: Id(9), origin: None, designator: "U1".into(), placement, footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into()];
@@ -380,4 +427,96 @@ fn a_blind_via_in_a_bottom_part_is_checked_on_the_layers_it_joins() {
         kinds(&run(&b)).contains(&Kind::Short)
     };
     assert_eq!([0, 1, 2, 3].map(on), [false, false, true, true]);
+}
+
+#[test]
+fn a_bare_hole_is_still_on_its_pads_net() {
+    let mut b = board();
+    let mut hole = pad(1, "1", n(0), (0.0, 0.0));
+    let pcb::Kind::Pad(p) = &mut hole.kind else { unreachable!() };
+    p.layer = Layer::MultiLayer;
+    p.hole = Some(pcb::Hole { diameter: mm(1.0), slot: None, plated: false });
+    // Copper 0.05 mm from the hole's edge: fine on the hole's own net, too close on another.
+    let near = |net| track(2, n(net), (0.65, -2.0), (0.65, 2.0), 0.2);
+    let clearance = |b: &Board| run(b).iter().filter(|v| v.kind == Kind::Clearance).count();
+    b.items = vec![hole.clone().into(), near(0).into()];
+    assert_eq!(clearance(&b), 0, "{:?}", run(&b));
+    b.items = vec![hole.clone().into(), near(1).into()];
+    assert_eq!(clearance(&b), 1, "{:?}", run(&b));
+    // The drill cuts copper that goes into the hole, whatever its net.
+    for (y, cut) in [(0.0, 1), (0.55, 1), (0.6, 0)] {
+        b.items = vec![hole.clone().into(), track(2, n(0), (-2.0, y), (2.0, y), 0.2).into()];
+        assert_eq!(clearance(&b), cut, "{y}: {:?}", run(&b));
+    }
+    // An area round the hole or ending on it stays whole; a neck across it is parted.
+    for (from, to, cut) in [((-3.0, -3.0), (3.0, 3.0), 0), ((-3.0, -3.0), (0.2, 3.0), 0), ((-3.0, -0.2), (3.0, 0.2), 1)] {
+        let area = pcb::Kind::Fill { layer: Layer::Copper(0), a: pt(mm(from.0), mm(from.1)), b: pt(mm(to.0), mm(to.1)), angle: 0.0 };
+        b.items = vec![hole.clone().into(), pcb::Item { id: Id(2), origin: None, net: n(0), kind: area }.into()];
+        assert_eq!(clearance(&b), cut, "{from:?} {to:?}: {:?}", run(&b));
+    }
+}
+
+#[test]
+fn a_bare_hole_must_not_open_the_copper_of_its_own_net() {
+    let mut hole = pad(1, "1", n(0), (0.0, 0.0));
+    let pcb::Kind::Pad(p) = &mut hole.kind else { unreachable!() };
+    p.layer = Layer::MultiLayer;
+    p.hole = Some(pcb::Hole { diameter: mm(1.0), slot: None, plated: false });
+    let fill = |id, a: (f64, f64), b: (f64, f64)| pcb::Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Fill { layer: Layer::Copper(0), a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)), angle: 0.0 } };
+    let round = |x: f64, size: f64| {
+        let mut i = pad(9, "9", n(0), (x, 0.0));
+        let pcb::Kind::Pad(p) = &mut i.kind else { unreachable!() };
+        p.size = pt(mm(size), mm(size));
+        i
+    };
+    let at = |hole: &Item, copper: Vec<pcb::Item>| {
+        let mut b = board();
+        b.items = std::iter::once(hole.clone()).chain(copper).map(Into::into).collect();
+        run(&b).iter().filter(|v| v.kind == Kind::Clearance).count()
+    };
+    let clearance = |copper| at(&hole, copper);
+    let (left, right) = (fill(2, (-3.0, -0.2), (0.3, 0.2)), fill(3, (-0.3, -0.2), (3.0, 0.2)));
+    // The two only meet where the drill goes: the net is open.
+    assert_eq!(clearance(vec![left.clone(), right.clone()]), 2);
+    // Each alone, or ending in the hole short of the other, is cut back but not parted.
+    assert_eq!(clearance(vec![left.clone()]), 0);
+    assert_eq!(clearance(vec![left.clone(), fill(3, (0.35, -0.2), (3.0, 0.2))]), 0);
+    // They also meet beside the hole, or lie on an area all round it.
+    assert_eq!(clearance(vec![fill(2, (-3.0, -2.0), (0.3, 2.0)), fill(3, (-0.3, -2.0), (3.0, 2.0))]), 0);
+    assert_eq!(clearance(vec![left, right, fill(4, (-3.0, -3.0), (3.0, 3.0))]), 0);
+    // Nothing is left of a pad or a fill in the hole, and too little of a pad whose middle is in it.
+    assert_eq!(clearance(vec![fill(2, (-0.3, -0.3), (0.3, 0.3))]), 1);
+    for (x, size, cut) in [(0.0, 0.6, 1), (0.3, 0.8, 1), (0.8, 0.8, 0)] {
+        assert_eq!(clearance(vec![round(x, size)]), cut, "{size} mm pad {x} mm off");
+    }
+    // The same for a slot, 3 mm long: a neck across one end, two that meet in it, an area along it.
+    let mut slot = hole.clone();
+    let pcb::Kind::Pad(p) = &mut slot.kind else { unreachable!() };
+    p.hole = Some(pcb::Hole { diameter: mm(1.0), slot: Some(mm(3.0)), plated: false });
+    assert_eq!(at(&slot, vec![fill(2, (1.0, -3.0), (1.2, 3.0))]), 1);
+    assert_eq!(at(&slot, vec![fill(2, (-3.0, -0.2), (0.3, 0.2)), fill(3, (-0.3, -0.2), (3.0, 0.2))]), 2);
+    assert_eq!(at(&slot, vec![fill(2, (-3.0, 0.1), (3.0, 3.0))]), 0);
+}
+
+/// `not InPolygonClass('ToEdge')` on the edge rule lets the pours of that class run to the board
+/// edge, and no other pour.
+#[test]
+fn an_edge_rule_can_leave_out_the_pours_of_a_polygon_class() {
+    let square = |x0: f64, y0: f64, x1: f64, y1: f64| vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))];
+    let pour = |id, name: &str, y: f64| {
+        let outline = square(0.1, y, 5.0, y + 2.0);
+        let fill = vec![coppercraft_geom::Polygon { outline: outline.clone(), holes: vec![] }].into();
+        Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Pour(pcb::Pour { name: name.into(), layer: Layer::Copper(0), outline, net: n(0), order: 0, remove_islands: false, settings: Default::default(), fill, poured: 0 }) }
+    };
+    let mut b = board();
+    let ring = square(0.0, 0.0, 10.0, 10.0);
+    b.outline = (0..4).map(|i| Edge::Line { a: ring[i], b: ring[(i + 1) % 4] }).collect();
+    b.items = vec![pour(1, "edge_1", 2.0).into(), pour(2, "inner", 6.0).into()];
+    let mut r = Rule::new(RuleKind::BoardOutlineClearance, "Edge", 1);
+    r.set("GAP", "0.381mm");
+    r.set_scope1("not InPolygonClass('ToEdge')");
+    b.rules = vec![r];
+    b.polygon_classes = vec![pcb::PolygonClass { name: "ToEdge".into(), polygons: vec!["Edge_1".into()] }];
+    let v: Vec<Violation> = run(&b).into_iter().filter(|v| matches!(v.kind, Kind::EdgeClearance | Kind::UncheckedScope)).collect();
+    assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [vec![ItemRef::Item(Id(2))]], "{v:?}");
 }

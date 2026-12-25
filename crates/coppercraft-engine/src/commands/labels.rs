@@ -49,6 +49,26 @@ fn find(s: &Session, designator: &str, unit: Option<u32>, which: Option<&str>) -
     Err(Error::Refused(format!("no component {designator} on any sheet")))
 }
 
+/// One of the `texts` a command takes instead of a single `designator`.
+#[derive(Deserialize)]
+struct One { designator: String, #[serde(default)] unit: Option<u32>, #[serde(default)] which: Option<String>, #[serde(default)] at: Option<P>, #[serde(default)] rotation: Option<f64> }
+
+/// The texts a command names, each where it is drawn before any of them changes: `texts`, or the
+/// one of `designator`.
+fn named(s: &Session, designator: Option<String>, unit: Option<u32>, which: Option<String>, texts: Vec<One>) -> Result<Vec<(One, Text)>> {
+    let all = match designator {
+        Some(designator) if texts.is_empty() => vec![One { designator, unit, which, at: None, rotation: None }],
+        None if !texts.is_empty() => texts,
+        _ => return Err(Error::Refused("name the text with `designator`, or several with `texts`: [{\"designator\": \"R1\"}, {\"designator\": \"R1\", \"which\": \"comment\"}]".into())),
+    };
+    all.into_iter().map(|o| find(s, &o.designator, o.unit, o.which.as_deref()).map(|t| (o, t))).collect()
+}
+
+/// The answer for one text, or the list for several.
+fn answer(mut done: Vec<serde_json::Value>) -> serde_json::Value {
+    if done.len() == 1 { done.remove(0) } else { json!({"texts": done}) }
+}
+
 fn component<'a>(s: &'a mut Session, t: &Text) -> &'a mut sch::Component {
     match &mut s.project.sheets[t.sheet].items[t.item].kind {
         sch::Kind::Component(c) => c,
@@ -98,63 +118,75 @@ fn sheet_angle(c: &sch::Component, t: &Text) -> f64 {
     style.at.map_or(t.drawn.angle, |_| c.placement.angle(style.angle)).rem_euclid(360.0).round()
 }
 
-cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designator (or its comment text, with `which`: \"comment\") by dx, dy without moving the part (`unit`: which unit of a multi-unit part, from 1). This turns the text's Autoposition off; `reset: true` turns it on again, putting the text back where it is placed by default.", edits: true,
+cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designator (or its comment text, with `which`: \"comment\") by dx, dy without moving the part (`unit`: which unit of a multi-unit part, from 1). This turns the text's Autoposition off; `reset: true` turns it on again, putting the text back where it is placed by default. `texts` ([{designator, unit, which}]) instead of `designator` moves several together, as one step.", edits: true,
     example: json!({"designator": "U1", "dx": "100mil", "dy": "200mil"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { designator: String, #[serde(default)] unit: Option<u32>, #[serde(default)] which: Option<String>, #[serde(default)] dx: Option<Len>, #[serde(default)] dy: Option<Len>, #[serde(default)] reset: bool }
+        struct A { designator: Option<String>, #[serde(default)] unit: Option<u32>, #[serde(default)] which: Option<String>, #[serde(default)] texts: Vec<One>, #[serde(default)] dx: Option<Len>, #[serde(default)] dy: Option<Len>, #[serde(default)] reset: bool }
         let a: A = params("sch.label.move", v)?;
-        let t = find(s, &a.designator, a.unit, a.which.as_deref())?;
         let by = coppercraft_model::geom::pt(a.dx.map_or(0, |l| l.0), a.dy.map_or(0, |l| l.0));
-        let c = component(s, &t);
-        let mut style = part_text::get(c, t.names().0);
-        refuse_locked(&style, &a.designator, t.comment)?;
-        if a.reset {
-            unfix(c, &t, &mut style);
-        } else if by != coppercraft_model::geom::pt(0, 0) {
-            let angle = sheet_angle(c, &t);
-            fix(c, &t, &mut style, t.drawn.at + by, angle);
+        let mut done = vec![];
+        for (one, t) in named(s, a.designator, a.unit, a.which, a.texts)? {
+            let c = component(s, &t);
+            let mut style = part_text::get(c, t.names().0);
+            refuse_locked(&style, &one.designator, t.comment)?;
+            if a.reset {
+                unfix(c, &t, &mut style);
+            } else if by != coppercraft_model::geom::pt(0, 0) {
+                let angle = sheet_angle(c, &t);
+                fix(c, &t, &mut style, t.drawn.at + by, angle);
+            }
+            part_text::set(c, t.names().0, &style);
+            done.push(json!({"designator": one.designator, "autoposition": style.at.is_none()}));
         }
-        part_text::set(c, t.names().0, &style);
-        Ok(json!({"designator": a.designator, "autoposition": style.at.is_none()}))
+        Ok(answer(done))
     });
 
-cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's designator (or its comment/value text, with `which`: \"comment\") looks on the sheet: `at` [x, y] on the sheet, `rotation` 0, 90, 180 or 270, `font` (\"stroke\" or a TrueType family, with `bold` and `italic`), `size` (text height) and `autoposition`. Setting a place or rotation turns Autoposition off; `autoposition: true` puts the text back by the part. `locked: true` keeps the text where it is: moving, turning and tidying it are refused until `locked: false`. The text still follows the part when it moves, rotates or mirrors.", edits: true,
+cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's designator (or its comment/value text, with `which`: \"comment\") looks on the sheet: `at` [x, y] on the sheet, `rotation` 0, 90, 180 or 270, `font` (\"stroke\" or a TrueType family, with `bold` and `italic`), `size` (text height) and `autoposition`. Setting a place or rotation turns Autoposition off; `autoposition: true` puts the text back by the part. `locked: true` keeps the text where it is: moving, turning and tidying it are refused until `locked: false`. The text still follows the part when it moves, rotates or mirrors. `texts` ([{designator, unit, which, at, rotation}]) instead of `designator` sets several alike, as one step, each at its own `at` and `rotation` when given.", edits: true,
     example: json!({"designator": "U1", "rotation": 90, "size": "80mil", "font": "stroke"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { designator: String, unit: Option<u32>, which: Option<String>, at: Option<P>, rotation: Option<f64>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, size: Option<Len>, autoposition: Option<bool>, locked: Option<bool> }
+        struct A { designator: Option<String>, unit: Option<u32>, which: Option<String>, #[serde(default)] texts: Vec<One>, at: Option<P>, rotation: Option<f64>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, size: Option<Len>, autoposition: Option<bool>, locked: Option<bool> }
         let a: A = params("sch.label.set", v)?;
-        if a.autoposition == Some(true) && (a.at.is_some() || a.rotation.is_some()) {
+        let turns: Vec<f64> = a.texts.iter().map(|t| t.rotation).chain([a.rotation]).flatten().collect();
+        if a.autoposition == Some(true) && (a.at.is_some() || a.texts.iter().any(|t| t.at.is_some()) || !turns.is_empty()) {
             return Err(Error::Refused("Autoposition chooses the place and rotation: leave out `autoposition`, or `at` and `rotation`".into()));
         }
-        if let Some(r) = a.rotation.filter(|r| ![0.0, 90.0, 180.0, 270.0].contains(&r.rem_euclid(360.0))) {
+        if let Some(r) = turns.iter().find(|r| ![0.0, 90.0, 180.0, 270.0].contains(&r.rem_euclid(360.0))) {
             return Err(Error::Refused(format!("rotation is 0, 90, 180 or 270, not {r}")));
         }
         if a.size.is_some_and(|l| l.0 <= 0) {
             return Err(Error::Refused("size is the text height, above 0 (such as \"100mil\")".into()));
         }
-        let t = find(s, &a.designator, a.unit, a.which.as_deref())?;
-        let c = component(s, &t);
-        let mut style = part_text::get(c, t.names().0);
-        style.font = super::board::font_arg(&style.font, a.font.as_deref(), a.bold, a.italic)?;
-        if let Some(locked) = a.locked {
-            style.locked = locked;
+        if a.at.is_some() && !a.texts.is_empty() {
+            return Err(Error::Refused("several texts cannot share one place: give each of `texts` its own `at`".into()));
         }
-        if a.at.is_some() || a.rotation.is_some() || a.autoposition.is_some() {
-            refuse_locked(&style, &a.designator, t.comment)?;
+        let mut done = vec![];
+        for (one, t) in named(s, a.designator, a.unit, a.which, a.texts)? {
+            let at = one.at.or(a.at).map(P::pt);
+            let rotation = one.rotation.or(a.rotation);
+            let c = component(s, &t);
+            let mut style = part_text::get(c, t.names().0);
+            style.font = super::board::font_arg(&style.font, a.font.as_deref(), a.bold, a.italic)?;
+            if let Some(locked) = a.locked {
+                style.locked = locked;
+            }
+            if at.is_some() || rotation.is_some() || a.autoposition.is_some() {
+                refuse_locked(&style, &one.designator, t.comment)?;
+            }
+            if let Some(l) = a.size {
+                style.size = l.0;
+            }
+            if a.autoposition == Some(true) {
+                unfix(c, &t, &mut style);
+            } else if at.is_some() || rotation.is_some() || a.autoposition == Some(false) {
+                let angle = rotation.unwrap_or_else(|| sheet_angle(c, &t));
+                fix(c, &t, &mut style, at.unwrap_or(t.drawn.at), angle);
+            }
+            part_text::set(c, t.names().0, &style);
+            done.push(json!({"designator": one.designator, "autoposition": style.at.is_none()}));
         }
-        if let Some(l) = a.size {
-            style.size = l.0;
-        }
-        if a.autoposition == Some(true) {
-            unfix(c, &t, &mut style);
-        } else if a.at.is_some() || a.rotation.is_some() || a.autoposition == Some(false) {
-            let angle = a.rotation.unwrap_or_else(|| sheet_angle(c, &t));
-            fix(c, &t, &mut style, a.at.map_or(t.drawn.at, |p| p.pt()), angle);
-        }
-        part_text::set(c, t.names().0, &style);
-        Ok(json!({"designator": a.designator, "autoposition": style.at.is_none()}))
+        Ok(answer(done))
     });
 
 cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first), never further from its own part than from another one, and at most 400 mil away. `sheet` limits it to one sheet and `designators` to some parts. Text placed by hand (Autoposition off) stays put unless `designators` names its part, which turns its Autoposition on again. Text that finds no such spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
@@ -329,6 +361,7 @@ mod tests {
     fn tidy_clears_overlapping_part_text_and_erc_warns_before() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.erc.set_level", json!({"kind": "overlapping_text", "level": "Warning"})).unwrap();
         // R3 sits close under R1: the automatic text keeps clear of it, but R1's value dragged
         // down lands on R3.
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "5.1k"})).unwrap();
@@ -405,10 +438,43 @@ mod tests {
     }
 
     #[test]
+    fn several_texts_move_and_change_as_one_step() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "5.1k"})).unwrap();
+        let drawn = |s: &Session| {
+            let sheet = &s.project.sheets[0];
+            let (d, k) = sch::component_labels_in(sheet, s.project.sch_components().next().unwrap().1);
+            [d, k.unwrap()]
+        };
+        let texts = json!([{"designator": "R1"}, {"designator": "R1", "which": "comment"}]);
+        let before = drawn(&s);
+        s.run("sch.label.move", json!({"texts": texts, "dx": "300mil", "dy": "-200mil"})).unwrap();
+        let by = coppercraft_model::geom::pt(300 * 25_400, -200 * 25_400);
+        assert_eq!(drawn(&s).map(|l| l.at), before.each_ref().map(|l| l.at + by), "both go the same way");
+        s.run("sch.label.set", json!({"texts": texts, "size": "80mil"})).unwrap();
+        assert_eq!(drawn(&s).map(|l| l.size), [80 * 25_400; 2]);
+        s.run("edit.undo", json!({})).unwrap();
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(drawn(&s), before, "one undo each");
+        // One that cannot move keeps the other in its place.
+        s.run("sch.label.set", json!({"designator": "R1", "which": "comment", "locked": true})).unwrap();
+        s.run("sch.label.move", json!({"texts": texts, "dx": "300mil"})).unwrap_err();
+        assert_eq!(drawn(&s), before);
+        for p in [json!({"dx": 1}), json!({"designator": "R1", "texts": texts}), json!({"texts": texts, "at": [0, 0]})] {
+            let e = s.run("sch.label.set", p).unwrap_err().to_string();
+            assert!(e.contains("`texts`") || e.contains("dx"), "{e}");
+        }
+        s.run("sch.label.set", json!({"texts": [{"designator": "R1", "rotation": 45}]})).unwrap_err();
+        s.run("sch.label.set", json!({"texts": [{"designator": "R1", "at": [0, 0]}], "autoposition": true})).unwrap_err();
+    }
+
+    #[test]
     fn tidy_moves_power_port_names_off_wires() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "net": "VBUS", "angle": 90})).unwrap();
+        s.run("sch.erc.set_level", json!({"kind": "overlapping_text", "level": "Warning"})).unwrap();
         // A wire running through where the name is drawn.
         s.run("sch.place.wire", json!({"sheet": 0, "points": [["600mil", "1150mil"], ["1400mil", "1150mil"]]})).unwrap();
         assert!(s.run("sch.erc", json!({})).unwrap().to_string().contains("overlapping_text"));

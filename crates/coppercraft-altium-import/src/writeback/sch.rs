@@ -8,9 +8,10 @@
 //! text frames (the sheet's font table gains an entry when none matches), moved text frames and sheet
 //! symbols (position, size, name, file and their entries). New objects are copies of one of their
 //! kind already on the sheet (a new part copies a part with the same symbol) with fresh unique
-//! ids; deleted objects go with everything they own, and OWNERINDEX is renumbered.
+//! ids, or written as on a new sheet when there is none; deleted objects go with everything they own, and OWNERINDEX is renumbered.
 
-use super::{Report, fmt_float, letters, older};
+use super::new::added::{Added, fits};
+use super::{Report, fmt_float, fonts, letters, older};
 use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Component, Item, Kind, PortIo, PowerStyle, SheetSymbol, Side, Sheet};
@@ -25,7 +26,7 @@ pub(crate) fn e5(nm: i64) -> i64 {
 
 /// Write coordinate `name` (with `name_FRAC`) as `v` in 1/100000 mil, leaving out zero parts
 /// that were not there, as Altium does.
-fn set_coord(r: &mut Record, name: &str, v: i64) {
+pub(super) fn set_coord(r: &mut Record, name: &str, v: i64) {
     let (units, frac) = (v.div_euclid(1_000_000), v.rem_euclid(1_000_000) / 10);
     let fk = format!("{name}_FRAC");
     if units != 0 || r.get(name).is_some() {
@@ -95,7 +96,7 @@ fn move_all(r: &mut Record, d: Point) {
             move_pair(r, x, y, d);
         }
     }
-    for i in 1..=r.get_i64("LOCATIONCOUNT").unwrap_or(0) {
+    for i in 1..=r.count("LOCATIONCOUNT") {
         move_pair(r, &format!("X{i}"), &format!("Y{i}"), d);
     }
 }
@@ -122,7 +123,7 @@ fn set_line_style(r: &mut Record, style: &coppercraft_model::sch::LineStyle, bus
 }
 
 /// Set a whole-number field, leaving it out when zero as Altium does.
-fn set_int(r: &mut Record, key: &str, v: i64) {
+pub(super) fn set_int(r: &mut Record, key: &str, v: i64) {
     if r.get_i64(key).unwrap_or(0) != v {
         if v == 0 { r.remove(key) } else { r.set(key, v.to_string()) }
     }
@@ -143,18 +144,18 @@ fn set_angle(r: &mut Record, key: &str, v: f64) {
     if v == 0.0 { r.remove(key) } else { r.set(key, fmt_float(v, old.as_deref().unwrap_or(""))) }
 }
 
-fn set_flag(r: &mut Record, key: &str, on: bool) {
+pub(super) fn set_flag(r: &mut Record, key: &str, on: bool) {
     if r.get_bool(key).unwrap_or(false) != on {
         if on { r.set(key, "T") } else { r.remove(key) }
     }
 }
 
-/// Text Altium can store as it is: printable ASCII without the record separator.
-fn put_text(r: &mut Record, key: &str, now: &str) -> Result<(), &'static str> {
-    if !now.bytes().all(|b| (b' '..=b'~').contains(&b) && b != b'|') {
-        return Err("texts with characters other than plain ASCII");
+/// Set a text, unless it holds the record separator or a line break.
+pub(super) fn put_text(r: &mut Record, key: &str, now: &str) -> Result<(), &'static str> {
+    if now.contains(|c: char| c == '|' || c.is_control()) {
+        return Err("texts with a | or a line break in them");
     }
-    r.set(key, now.as_bytes().to_vec());
+    r.set_text(key, now);
     Ok(())
 }
 
@@ -273,7 +274,7 @@ fn place(r: &mut Record, o: &Frame5, n: &Frame5) {
             map(r, x, y);
         }
     }
-    for i in 1..=r.get_i64("LOCATIONCOUNT").unwrap_or(0) {
+    for i in 1..=r.count("LOCATIONCOUNT") {
         map(r, &format!("X{i}"), &format!("Y{i}"));
     }
     if (o.q, o.mirror) == (n.q, n.mirror) {
@@ -320,7 +321,7 @@ fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame5, n: &F
     }
     let mut owned = descendants(kids, i);
     if owned.iter().any(|&k| !doc.objects()[k].is_text()) {
-        return Err("parts with binary records");
+        return Err(UNLIKE[1]);
     }
     owned.push(i);
     for k in owned {
@@ -357,46 +358,63 @@ fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
     out
 }
 
-/// The project part `b` was imported before pins kept their Connect To net, or placed from a
-/// library without it: Altium's own copy keeps it, so it is no difference.
-fn without_unread_nets(a: &Component, b: &Component) -> Component {
+/// The project part `b` was imported before pins kept their Connect To net and symbols their other
+/// display modes, or placed from a library without them: Altium's own copy keeps them, so they are
+/// no difference.
+fn without_unread(a: &Component, b: &Component) -> Component {
     let mut a = a.clone();
+    if b.symbol.modes.is_none() {
+        a.symbol.modes = None;
+    }
     for (p, q) in a.symbol.pins.iter_mut().zip(&b.symbol.pins).filter(|(_, q)| q.hidden_net.is_none()) {
         p.hidden_net.clone_from(&q.hidden_net);
     }
     a
 }
 
-/// `b` is `a` with only its placement, designator, parameter values, unique id and CopperCraft's
-/// own parameters (with the footprint list a footprint choice rewrites) changed.
+/// The names of a part's Altium parameters, in order.
+fn names(c: &Component) -> impl Iterator<Item = &String> {
+    c.params.iter().filter(altium_param).map(|p| &p.name)
+}
+
+/// `b` is `a` with only its placement, designator, parameters, unique id and CopperCraft's own
+/// parameters (with the footprint list a footprint choice rewrites) changed.
 fn same_part(a: &Component, b: &Component) -> bool {
-    let mut same = without_unread_nets(a, b);
+    let mut same = without_unread(a, b);
+    same.attrs = b.attrs.clone();
     same.placement = b.placement;
     same.designator.clone_from(&b.designator);
     same.unique_id.clone_from(&b.unique_id);
     if unwritten(Some(a), b).contains(&"the footprint chosen for it") {
         same.footprints.clone_from(&b.footprints);
     }
-    a.params.iter().filter(altium_param).map(|p| &p.name).eq(b.params.iter().filter(altium_param).map(|p| &p.name)) && {
-        same.params.clone_from(&b.params);
-        &same == b
-    }
+    same.params.clone_from(&b.params);
+    &same == b
 }
 
-/// Write designator and parameter values of part `i` that differ from `a`'s.
-fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
+/// Write designator and parameter values of part `i` that differ from `a`'s. What could not be
+/// written goes to `left`.
+fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, left: &mut Vec<&'static str>) {
     if a.designator != b.designator {
-        let Some(k) = doc.designator_record(i) else { return Err("designators of parts without a designator record") };
-        put_text(&mut doc.objects_mut()[k], "TEXT", &b.designator)?;
+        left.extend(match doc.designator_record(i) {
+            Some(k) => put_text(&mut doc.objects_mut()[k], "TEXT", &b.designator).err(),
+            None => Some("designators of parts without a designator record"),
+        });
     }
-    for (p, q) in a.params.iter().filter(altium_param).zip(b.params.iter().filter(altium_param)).filter(|(p, q)| p.value != q.value) {
-        let k = doc
-            .children(i)
-            .find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))
-            .ok_or("parameters the part does not store")?;
-        put_text(&mut doc.objects_mut()[k], "TEXT", &q.value)?;
+    let mut pairs: Vec<(&Param, &Param)> = vec![];
+    if names(a).eq(names(b)) {
+        pairs.extend(a.params.iter().filter(altium_param).zip(b.params.iter().filter(altium_param)));
+    } else {
+        left.push("added, deleted and renamed parameters");
+        pairs.extend(b.params.iter().filter(altium_param).filter_map(|q| Some((a.params.iter().find(|p| p.name == q.name)?, q))));
     }
-    Ok(())
+    for (p, q) in pairs.into_iter().filter(|(p, q)| p.value != q.value) {
+        let k = doc.children(i).find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)));
+        left.extend(match k {
+            Some(k) => put_text(&mut doc.objects_mut()[k], "TEXT", &q.value).err(),
+            None => Some("parameters the part does not store"),
+        });
+    }
 }
 
 /// Write a part's Type. A sheet imported before the Type was read has Standard for every part, so
@@ -408,31 +426,34 @@ fn put_part_type(r: &mut Record, kind: coppercraft_model::sch::PartType) -> Resu
     Ok(())
 }
 
-fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
+/// Write what changed of part `i` from `a` to `b`: all that can be, as its wires are written where
+/// they now are. Returns what could not be written, and whether the part is where `b` has it.
+pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> (Vec<&'static str>, bool) {
+    let mut left = vec![];
     // A Design Item ID set on the part is written. An empty one leaves the record's own alone:
     // a sheet imported before the ID was read has none, and must not wipe Altium's.
-    let id = Some(b.design_item_id()).filter(|id| !b.attrs.design_item_id.is_empty() && *id != a.design_item_id());
-    let a = &Component { attrs: coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), ..a.attrs.clone() }, ..a.clone() };
-    if let Some(id) = id {
-        put_text(&mut doc.objects_mut()[i], "DESIGNITEMID", id)?;
+    if !b.attrs.design_item_id.is_empty() && b.design_item_id() != a.design_item_id() {
+        left.extend(put_text(&mut doc.objects_mut()[i], "DESIGNITEMID", b.design_item_id()).err());
     }
     if a.attrs.kind != b.attrs.kind {
-        put_part_type(&mut doc.objects_mut()[i], b.attrs.kind)?;
+        left.extend(put_part_type(&mut doc.objects_mut()[i], b.attrs.kind).err());
     }
-    let a = &Component { attrs: coppercraft_model::sch::PartAttrs { kind: b.attrs.kind, ..a.attrs.clone() }, ..a.clone() };
-    if without_unread_nets(a, b) == *b {
-        return Ok(());
-    }
-    if a.attrs != b.attrs {
-        return Err("part locks (unlock them, or edit the SchDoc in Altium)");
+    let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, ..a.attrs.clone() };
+    if same != b.attrs {
+        left.push("part locks (unlock them, or edit the SchDoc in Altium)");
     }
     if !same_part(a, b) {
-        return Err("part symbols, footprints and parameter lists");
+        left.push("part symbols, footprints and descriptions");
     }
-    let o = Frame5::of(&doc.objects()[i], a.placement.rotation, a.placement.mirror)?;
-    let n = o.moved(b.placement.at - a.placement.at, b.placement.rotation, b.placement.mirror)?;
-    place_part(doc, kids, i, &o, &n)?;
-    part_texts(doc, i, a, b)
+    let o = Frame5::of(&doc.objects()[i], a.placement.rotation, a.placement.mirror);
+    let placed = o.and_then(|o| place_part(doc, kids, i, &o, &o.moved(b.placement.at - a.placement.at, b.placement.rotation, b.placement.mirror)?));
+    let there = placed.is_ok() || a.placement == b.placement;
+    if a.placement != b.placement {
+        left.extend(placed.err());
+    }
+    part_texts(doc, i, a, b, &mut left);
+    left.dedup();
+    (left, there)
 }
 
 const IO: [PortIo; 4] = [PortIo::Unspecified, PortIo::Output, PortIo::Input, PortIo::Bidirectional];
@@ -503,19 +524,32 @@ pub(super) fn port_text(p: &coppercraft_model::sch::Port) -> i64 {
     p.text_color.map_or(super::PORT_LINE, |c| i64::from(crate::sch::rgb(c.into())))
 }
 
-/// Whether an edit changed a font that [`write_item`] does not write.
-fn font_changed(was: &Kind, now: &Kind) -> bool {
-    match (was, now) {
-        (Kind::PowerPort(a), Kind::PowerPort(b)) => a.font != b.font,
-        (Kind::Port(a), Kind::Port(b)) => a.font != b.font,
-        (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => a.name_font != b.name_font || a.file_font != b.file_font || a.entries.iter().zip(&b.entries).any(|(p, q)| p.font != q.font),
-        _ => false,
-    }
+/// What of a sheet Altium's file does not get in full.
+pub(super) fn sheet_warnings(file: &str, sheet: &Sheet) -> Vec<String> {
+    off_sheet_warning(file, sheet).into_iter().chain(typed_parameter_warning(file, sheet)).collect()
+}
+
+/// The texts of `items`, all new in the file, that hold a `|`, which ends a value in Altium's
+/// records: they are written with a `?`.
+pub(super) fn bar_warning<'a>(file: &str, items: impl Iterator<Item = &'a Item>) -> Option<String> {
+    let has = items.filter(|i| serde_json::to_string(&i.kind).is_ok_and(|s| s.contains('|')));
+    let mut names: Vec<&str> = has.map(|i| if let Kind::Component(c) = &i.kind { c.designator.as_str() } else { i.kind.title() }).collect();
+    names.sort_unstable();
+    names.dedup();
+    (!names.is_empty()).then(|| format!("{file}: {} has a | in its texts, which Altium's records cannot hold: it was written as ?", names.join(", ")))
+}
+
+/// Parameters go out as text: where a SchDoc keeps their type is not known.
+fn typed_parameter_warning(file: &str, sheet: &Sheet) -> Option<String> {
+    let mut names: Vec<&str> = sheet.items.iter().filter_map(|i| if let Kind::ParameterSet(p) = &i.kind { Some(p.types.keys().map(String::as_str)) } else { None }).flatten().collect();
+    names.sort_unstable();
+    names.dedup();
+    (!names.is_empty()).then(|| format!("{file}: parameter {} is written without its type, so Altium has it as a String: set the type there in the directive's Properties", names.join(", ")))
 }
 
 /// Altium's off sheet connectors are not written: they go out as Unspecified ports, and Unspecified
 /// sheet entries. Names them.
-pub(super) fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
+fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
     let mut names: Vec<&str> = sheet.items.iter().flat_map(|i| match &i.kind {
         Kind::Port(p) if p.io == PortIo::OffSheet => vec![p.name.as_str()],
         Kind::SheetSymbol(s) => s.entries.iter().filter(|e| e.io == PortIo::OffSheet).map(|e| e.name.as_str()).collect(),
@@ -562,10 +596,8 @@ fn text_frame(r: &mut Record, a: &coppercraft_model::sch::TextFrame, b: &copperc
 
 /// Write one item's changes into record `i`; the error names what could not be written.
 pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
-    match (was, now) {
-        (Kind::Component(a), Kind::Component(b)) => return component(doc, kids, i, a, b),
-        (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => return sheet_symbol(doc, kids, i, a, b),
-        _ => {}
+    if let (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) = (was, now) {
+        return sheet_symbol(doc, kids, i, a, b);
     }
     let r = &mut doc.objects_mut()[i];
     if !r.is_text() {
@@ -649,11 +681,13 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
         }
         (Kind::Image(_), Kind::Image(_)) => return Err("replaced pictures"),
         (Kind::Shape(_), Kind::Shape(_)) => return Err("sheet graphics"),
+        (Kind::ParameterSet(_), Kind::ParameterSet(_)) => return Err("moved or changed net classes and other net parameters (directives)"),
+        (Kind::Blanket(_), Kind::Blanket(_)) => return Err("blankets"),
         _ => return Err("objects that changed kind"),
     }
     match (was, now) {
-        (Kind::NetLabel(a), Kind::NetLabel(b)) if a.font != b.font => set_font(doc, i, &b.font),
-        (Kind::Text(a), Kind::Text(b)) if a.font != b.font => set_font(doc, i, &b.font),
+        (Kind::NetLabel(a), Kind::NetLabel(b)) if a.font != b.font => fonts::set_face(doc, i, &b.font),
+        (Kind::Text(a), Kind::Text(b)) if a.font != b.font => fonts::set_face(doc, i, &b.font),
         _ => Ok(()),
     }
 }
@@ -668,50 +702,6 @@ pub(super) fn altium_family(family: &str) -> &str {
     }
 }
 
-/// Point object `i` (a net label, label or text frame) at the sheet's font entry for `font`, at
-/// the size and rotation its own entry has. An entry whose name maps to the same family keeps
-/// its name (an Arial text made bold stays Arial). With no matching entry the table (on the
-/// sheet record, object 0) gains one. The schematic default is Altium's Times New Roman.
-pub(super) fn set_font(doc: &mut SchDoc, i: usize, font: &coppercraft_model::pcb::TextFont) -> Result<(), &'static str> {
-    use coppercraft_model::pcb::TextFont;
-    let sheet = doc.objects().first().filter(|r| r.kind() == Some(T::Sheet) && r.is_text()).ok_or("sheets without a font table")?;
-    let count = sheet.get_i64("FONTIDCOUNT").unwrap_or(0).max(0);
-    let cur = doc.objects()[i].get_i64("FONTID").unwrap_or(1).clamp(1, count.max(1));
-    let field = |k: &str, j: i64| sheet.get_str(&format!("{k}{j}")).unwrap_or_default();
-    let flag = |k: &str, j: i64| sheet.get_bool(&format!("{k}{j}")).unwrap_or(false);
-    let cur_name = field("FONTNAME", cur);
-    let (name, bold, italic) = match font {
-        TextFont::Stroke | TextFont::StrokeAltium => ("Times New Roman".to_string(), false, false),
-        TextFont::TrueType { family, bold, italic } if crate::family_of(&cur_name) == family.as_str() && !cur_name.is_empty() => (cur_name.clone(), *bold, *italic),
-        TextFont::TrueType { family, bold, italic } => (altium_family(family).to_string(), *bold, *italic),
-    };
-    let same_cell = |j: i64| ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"].iter().all(|k| field(k, j) == field(k, cur));
-    let found = (1..=count).find(|&j| same_cell(j) && field("FONTNAME", j).eq_ignore_ascii_case(&name) && flag("BOLD", j) == bold && flag("ITALIC", j) == italic);
-    let id = match found {
-        Some(j) => j,
-        None => {
-            let j = count + 1;
-            let copy: Vec<(String, String)> = ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"].iter().filter(|k| !field(k, cur).is_empty()).map(|k| (format!("{k}{j}"), field(k, cur))).collect();
-            let sheet = &mut doc.objects_mut()[0];
-            for (k, v) in copy {
-                sheet.set(&k, v);
-            }
-            sheet.set(&format!("FONTNAME{j}"), name);
-            for (k, on) in [("BOLD", bold), ("ITALIC", italic)] {
-                if on {
-                    sheet.set(&format!("{k}{j}"), "T");
-                }
-            }
-            sheet.set("FONTIDCOUNT", j.to_string());
-            j
-        }
-    };
-    if id != cur || doc.objects()[i].get("FONTID").is_none() {
-        doc.objects_mut()[i].set("FONTID", id.to_string());
-    }
-    Ok(())
-}
-
 /// Every unique id in the file.
 fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
     doc.header.records.iter().chain(doc.additional.iter().flat_map(|a| &a.records)).filter_map(|r| r.get_str("UNIQUEID")).collect()
@@ -722,10 +712,15 @@ fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
 fn fresh(r: &mut Record, ids: &mut BTreeSet<String>, seed: &str) {
     r.remove("INDEXINSHEET");
     if r.get("UNIQUEID").is_some() {
-        let id = (0..).map(|k| letters(seed, k)).find(|id| !ids.contains(id)).unwrap_or_default();
-        ids.insert(id.clone());
-        r.set("UNIQUEID", id);
+        r.set("UNIQUEID", new_id(ids, seed));
     }
+}
+
+/// A unique id that is not in `ids` yet.
+pub(super) fn new_id(ids: &mut BTreeSet<String>, seed: &str) -> String {
+    let id = (0..).map(|k| letters(seed, k)).find(|id| !ids.contains(id)).unwrap_or_default();
+    ids.insert(id.clone());
+    id
 }
 
 /// Drop every point field of a record, before writing the new object's own.
@@ -756,6 +751,9 @@ fn pattern(t: &Kind, k: &Kind) -> bool {
         _ => std::mem::discriminant(t) == std::mem::discriminant(k),
     }
 }
+
+/// Why [`add`] can find nothing on the sheet to copy: such an object is written as on a new sheet.
+const UNLIKE: [&str; 4] = ["new parts unlike every part already on the sheet", "parts with binary records", "new objects of a kind or look the sheet has none of to copy", "new objects of this kind"];
 
 /// Append new item `it` as a copy of a like object already on the sheet.
 /// Pictures added to a sheet: their `Storage` blocks, and the file name each hash went under.
@@ -794,11 +792,11 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
                 Kind::Component(tc) if same_part(tc, c) => Some((*i, tc)),
                 _ => None,
             })
-            .ok_or("new parts unlike every part already on the sheet")?;
+            .ok_or(UNLIKE[0])?;
         let mut tree = vec![ti];
         tree.extend(descendants(kids, ti));
         if tree.iter().any(|&k| !doc.objects()[k].is_text()) {
-            return Err("parts with binary records");
+            return Err(UNLIKE[1]);
         }
         let base = doc.objects().len();
         let at: BTreeMap<usize, usize> = tree.iter().enumerate().map(|(k, &o)| (o, base + k)).collect();
@@ -825,10 +823,15 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             }
             doc.header.records.push(r);
         }
-        return part_texts(doc, base, tc, c);
+        let mut left = vec![];
+        part_texts(doc, base, tc, c, &mut left);
+        return left.first().map_or(Ok(()), |what| Err(*what));
+    }
+    if matches!(it, Kind::PowerPort(p) if p.label != Point::default()) {
+        return Err("power port label offsets");
     }
     let want = matches!(it, Kind::Text(_)).then_some(T::Label);
-    let ti = like(want).ok_or("new objects of a kind or look the sheet has none of to copy")?;
+    let ti = like(want).ok_or(UNLIKE[2])?;
     let mut r = doc.objects()[ti].clone();
     clear_points(&mut r);
     match it {
@@ -856,9 +859,6 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             set_int(&mut r, "JUSTIFICATION", super::new::justification(l.justify));
         }
         Kind::PowerPort(p) => {
-            if p.label != Point::default() {
-                return Err("power port label offsets");
-            }
             set_at(&mut r, p.at);
             put_text(&mut r, "TEXT", &p.net)?;
             set_int(&mut r, "ORIENTATION", quarter(p.angle)?);
@@ -905,15 +905,15 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             }
             set_flag(&mut r, "COLLAPSED", f.is_collapsed());
         }
-        _ => return Err("new objects of this kind"),
+        _ => return Err(UNLIKE[3]),
     }
     fresh(&mut r, ids, seed);
     doc.header.records.push(r);
     // The copy has its pattern's font; give it its own.
     let new = doc.objects().len() - 1;
     match (it, &refs.iter().find(|(i, _)| *i == ti).map(|(_, t)| &t.kind)) {
-        (Kind::NetLabel(l), Some(Kind::NetLabel(t))) if l.font != t.font => set_font(doc, new, &l.font),
-        (Kind::Text(l), Some(Kind::Text(t))) if l.font != t.font => set_font(doc, new, &l.font),
+        (Kind::NetLabel(l), Some(Kind::NetLabel(t))) if l.font != t.font => fonts::set_face(doc, new, &l.font),
+        (Kind::Text(l), Some(Kind::Text(t))) if l.font != t.font => fonts::set_face(doc, new, &l.font),
         _ => Ok(()),
     }
 }
@@ -950,22 +950,11 @@ fn left_out(file: &str, c: &Component, what: &[&str]) -> Option<String> {
 /// Write `sheet` into `doc`, the SchDoc it was imported from. `imported` is the project as that
 /// import made it (its name and parameters).
 /// Returns the new `Storage` stream when pictures were added (the caller patches it in).
-pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, report: &mut Report) -> Option<Vec<u8>> {
+pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, whole: &mut Added, report: &mut Report) -> Option<Vec<u8>> {
     let file = sheet.file.as_str();
     let mut scratch = imported.clone();
     let reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
-    let settings: Vec<&str> = [
-        ("sheet parameters", reference.params != sheet.params),
-        ("paper size", reference.size != sheet.size),
-        ("template", older::template_changed(&reference.template, sheet)),
-        ("sheet frame", reference.frame != sheet.frame),
-        ("system font", reference.system_font != sheet.system_font),
-    ].into_iter().filter(|s| s.1).map(|s| s.0).collect();
-    if !settings.is_empty() {
-        report.warnings.push(format!("{file}: changes to the {} are not written back to the SchDoc yet: make them in Altium under Document Options", settings.join(", ")));
-    }
-    report.warnings.extend(off_sheet_warning(file, sheet));
-    let mut fonts = 0;
+    report.warnings.extend(sheet_warnings(file, sheet));
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),
         _ => None,
@@ -985,8 +974,13 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     let mut kept = BTreeSet::new();
     let mut ids = unique_ids(doc);
-    let mut added = 0;
+    let new_system = reference.system_font != sheet.system_font;
+    let settings = super::settings::write(doc, &reference, sheet, &mut ids);
+    report.warnings.extend(settings.warnings);
+    let mut added = settings.added;
     let mut pics = Pictures::default();
+    // New items that nothing on the sheet is like.
+    let mut alone = vec![];
     for (n, it) in sheet.items.iter().enumerate() {
         let Some(k) = key(it) else {
             if it.origin.is_none() {
@@ -994,6 +988,13 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
                 match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
                     Ok(()) => {
                         added += doc.header.records.len() - snapshot;
+                        // It may be a copy of one with other fonts.
+                        if let Err(what) = fonts::write(doc, snapshot - 1, None, &it.kind) {
+                            *stuck.entry(what).or_default() += 1;
+                        }
+                        if matches!(it.kind, Kind::Component(_)) {
+                            whole.is_in_file(it.id, &doc.header.records[snapshot]);
+                        }
                         match (&it.kind, doc.header.records.last_mut()) {
                             (Kind::Component(c), _) => report.warnings.extend(left_out(file, c, &unwritten(None, c))),
                             // The port it is a copy of may have colours of its own.
@@ -1003,6 +1004,10 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
                             }
                             _ => {}
                         }
+                    }
+                    Err(what) if UNLIKE.contains(&what) && fits(it) => {
+                        doc.header.records.truncate(snapshot);
+                        alone.push(n);
                     }
                     Err(what) => {
                         doc.header.records.truncate(snapshot);
@@ -1017,6 +1022,9 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         };
         let Some(&was) = old.get(&k) else { continue };
         seen.insert(k.clone());
+        if matches!(it.kind, Kind::Component(_) | Kind::SheetSymbol(_)) && k.0 == "FileHeader" {
+            whole.is_in_file(it.id, &doc.objects()[k.1]);
+        }
         let as_read;
         let was = if sheet.imported < crate::sch::LOOKS_REV && k.0 == "FileHeader" {
             as_read = older::as_read(was, it, &doc.objects()[k.1], &mut kept);
@@ -1030,11 +1038,14 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         } else if was.style != it.style {
             *stuck.entry("colour, fill and line style changes on existing objects").or_default() += 1;
         }
+        if k.0 == "FileHeader"
+            && (new_system || was.kind != it.kind)
+            && let Err(what) = fonts::write(doc, k.1, Some(&was.kind), &it.kind)
+        {
+            *stuck.entry(what).or_default() += 1;
+        }
         if was.kind == it.kind {
             continue;
-        }
-        if font_changed(&was.kind, &it.kind) {
-            fonts += 1;
         }
         if k.0 != "FileHeader" {
             *stuck.entry("harness and blanket objects in /Additional").or_default() += 1;
@@ -1046,28 +1057,42 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             report.warnings.push(format!("{file}: port {} was not written back (size, style or alignment changed on an existing port, which is not written to SchDoc yet; its other edits, such as a rename, were skipped too). Edit them in Altium, or delete the port and place a new one", a.name));
             continue;
         }
+        if let (Kind::Component(a), Kind::Component(b)) = (&was.kind, &it.kind) {
+            let (left, there) = component(doc, &kids, k.1, a, b);
+            report.warnings.extend(left_out(file, b, &unwritten(Some(a), b)));
+            if !left.is_empty() {
+                let moved = if there { "" } else { ". It was moved, and its wires are written where it now is, so they may no longer meet it: check it in Altium" };
+                report.warnings.push(format!("{file}: not all of part {} was written back ({} are not written to SchDoc yet; its other edits were){moved}", b.designator, left.join(", ")));
+            }
+            continue;
+        }
         let snapshot = doc.header.records.clone();
-        let written = write_item(doc, &kids, k.1, &was.kind, &it.kind);
-        match (written, &was.kind, &it.kind) {
-            (Ok(()), Kind::Component(a), Kind::Component(b)) => report.warnings.extend(left_out(file, b, &unwritten(Some(a), b))),
-            (Ok(()), ..) => {}
-            (Err(what), was, now) => {
+        if let Err(what) = write_item(doc, &kids, k.1, &was.kind, &it.kind) {
+            doc.header.records = snapshot;
+            *stuck.entry(what).or_default() += 1;
+        }
+    }
+    if !alone.is_empty() {
+        let snapshot = doc.header.records.clone();
+        match whole.append(sheet, &alone, doc, &mut ids, report) {
+            Ok(n) => {
+                added += n;
+                report.warnings.extend(bar_warning(file, alone.iter().map(|&n| &*sheet.items[n])));
+                let parts = alone.iter().filter_map(|&n| if let Kind::Component(c) = &sheet.items[n].kind { Some(c) } else { None });
+                report.warnings.extend(parts.filter_map(|c| left_out(file, c, &unwritten(None, c).into_iter().filter(|w| w.starts_with("the footprint")).collect::<Vec<_>>())));
+            }
+            Err(e) => {
                 doc.header.records = snapshot;
-                match (was, now) {
-                    (Kind::Component(a), Kind::Component(b)) => {
-                        let moved = if a.placement == b.placement { "" } else { ". It was moved, and its wires are written where it now is, so they may no longer meet it: check it in Altium" };
-                        report.warnings.push(format!("{file}: part {} was not written back ({what} are not written to SchDoc yet){moved}", b.designator));
-                    }
-                    _ => *stuck.entry(what).or_default() += 1,
-                }
+                report.warnings.push(format!("{file}: {} new objects were not written: {e}", alone.len()));
             }
         }
     }
-    let (masks, gone): (Vec<usize>, Vec<usize>) = old.iter().filter(|(k, _)| !seen.contains(*k) && k.0 == "FileHeader").map(|(k, _)| k.1).partition(|&i| doc.objects()[i].kind() == Some(T::CompileMask));
+    let (masks, mut gone): (Vec<usize>, Vec<usize>) = old.iter().filter(|(k, _)| !seen.contains(*k) && k.0 == "FileHeader").map(|(k, _)| k.1).partition(|&i| doc.objects()[i].kind() == Some(T::CompileMask));
     if !masks.is_empty() {
         // A project imported before masks were read has none, and must not wipe Altium's.
         report.warnings.push(format!("{file}: {} compile masks that are not in this project are still in the SchDoc: if you deleted them, delete them in Altium too", masks.len()));
     }
+    gone.extend(settings.gone);
     let harness_gone = old.keys().filter(|k| !seen.contains(*k) && k.0 != "FileHeader").count();
     // Kept records sit first, in their old order, whether or not deletions renumbered them.
     let changed_among = |doc: &SchDoc, del: &BTreeSet<usize>| (0..count).filter(|i| !del.contains(i)).enumerate().filter(|&(n, i)| doc.header.records[n + 1] != before[i + 1]).count();
@@ -1096,9 +1121,6 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         }
     }
     report.warnings.extend(older::warning(file, &kept));
-    if fonts > 0 {
-        report.warnings.push(format!("{file}: changed fonts of power ports, ports, sheet symbols and sheet entries are not written back to the SchDoc yet ({fonts} objects; their other edits were not affected)"));
-    }
     for (what, n) in stuck {
         report.warnings.push(format!("{file}: {n} edited objects were not written back ({what} are not written to SchDoc yet)"));
     }
@@ -1134,6 +1156,13 @@ mod tests {
         move_at(&mut r, pt(2_540_000 / 4 * 3, 0));
         assert_eq!(r.get("LOCATION.X_FRAC"), None);
         assert_eq!(r.location(), Some((110_000_000, 40_000_000)));
+    }
+
+    #[test]
+    fn moving_a_line_adds_no_points_its_count_only_claims() {
+        let mut r = Record::from_payload(0, b"|RECORD=6|LOCATIONCOUNT=500|X1=1|Y1=2|X2=3|Y2=4\0".to_vec());
+        move_all(&mut r, pt(2_540_000, 0));
+        assert_eq!((r.get("X500"), r.vertices()[1]), (None, (13_000_000, 4_000_000)));
     }
 
     #[test]

@@ -122,10 +122,10 @@ fn head(ui: &mut Ui, title: &str, about: &str, buttons: &mut dyn FnMut(&mut Ui))
     };
     ui.add_space(6.0);
     let wide = ui.available_width();
-    if wide > 460.0 {
+    if wide > 420.0 {
         ui.horizontal_top(|ui| {
             ui.allocate_ui(vec2(wide - 240.0, 0.0), |ui| ui.vertical(text));
-            ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| buttons(ui));
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), CONTROL), egui::Layout::right_to_left(Align::Center), |ui| buttons(ui));
         });
     } else {
         ui.vertical(text);
@@ -319,7 +319,9 @@ fn files(ui: &mut Ui, d: &Changed) {
     table.show_more(ui, ROW * (d.files.len() + 1) as f32 + 2.0, None, parts::More { row: Some(&mut icon), ..Default::default() });
 }
 
-fn release(ui: &mut Ui, r: &Release, today: Date) -> Option<Act> {
+/// `home`: the project's folder, which the release's own is named from.
+fn release(ui: &mut Ui, r: &Release, home: Option<&Path>, today: Date) -> Option<Act> {
+    let dir = home.and_then(|h| r.dir.strip_prefix(h).ok()).unwrap_or(&r.dir).display();
     let mut act = None;
     head(ui, &format!("Release {}", r.name), &format!("Revision {}, {}, {}", r.short, r.author, when_in(super::history::seconds(&r.date), today)), &mut |ui| act = version_buttons(ui, &r.tag).or(act.take()));
     if !r.notes.is_empty() {
@@ -327,13 +329,13 @@ fn release(ui: &mut Ui, r: &Release, today: Date) -> Option<Act> {
         ui.add_space(6.0);
     }
     if r.exists {
-        parts::dim(ui, &format!("The files for the factory are in {}", r.dir.display()));
+        parts::dim(ui, &format!("The files for the factory are in {dir}"));
         ui.add_space(4.0);
         if parts::button(ui, "Open outputs", "Open the folder with this release's files").clicked() {
             act = Some(Act::Outputs(r.dir.clone()));
         }
     } else {
-        parts::dim(ui, &format!("Its folder {} was deleted. The files are still in the revision: Open a copy, or check out {}.", r.dir.display(), r.tag));
+        parts::dim(ui, &format!("Its folder {dir} was deleted. The files are still in the revision: Open a copy, or check out {}.", r.tag));
     }
     act
 }
@@ -344,11 +346,11 @@ impl Shell {
         let orders = &self.session.project.change_orders;
         let act = match &self.store.picked {
             Some(Pick::Order(id)) => orders.iter().position(|o| o.id == *id).and_then(|i| order(ui, i + 1, &orders[i], today)),
-            Some(Pick::Release(tag)) => history.and_then(|h| h.releases.iter().find(|r| r.tag == *tag)).and_then(|r| release(ui, r, today)),
+            Some(Pick::Release(tag)) => history.and_then(|h| h.releases.iter().find(|r| r.tag == *tag)).and_then(|r| release(ui, r, self.session.path.as_deref().and_then(Path::parent), today)),
             Some(Pick::Revision(id)) => history.and_then(|h| h.commits.iter().find(|c| c.id == *id)).zip(self.session.path.as_deref()).and_then(|(c, path)| {
                 let detail = &mut self.store.detail;
                 detail.poll(ui.ctx(), path, c, self.units_mm);
-                let next = orders.iter().position(|o| o.time() >= c.time).map(|i| format!("Next change order after this revision: ECO {}, {}.", i + 1, when_in(orders[i].time(), today)));
+                let next = orders.iter().position(|o| o.time() > c.time).map(|i| format!("Next change order after this revision: ECO {}, {}.", i + 1, when_in(orders[i].time(), today)));
                 revision(ui, c, detail.got.as_ref(), next, today)
             }),
             None => {

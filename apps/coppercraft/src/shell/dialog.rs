@@ -22,7 +22,7 @@ pub fn automated() -> bool {
     cfg!(test) || super::recovery::automated()
 }
 
-fn note(line: String) {
+pub(super) fn note(line: String) {
     LOG.with(|l| l.borrow_mut().push(line));
 }
 
@@ -153,22 +153,33 @@ pub fn launch(path: &Path) -> std::io::Result<()> {
 pub enum Size {
     /// Confirmations and one-line prompts.
     Small,
+    /// As Small, this wide, with a line under the buttons.
+    Note { width: u16, foot: &'static str },
     /// Properties and forms.
     Medium,
     /// Tables and lists: ECO, Footprint Manager, Rules, and the like.
     Large,
     /// A page with pictures beside its form, this high: the Footprint Wizard's steps.
     Wide(u16),
+    /// A list beside a page about the chosen row, this high: the stackup picker.
+    Panes(u16),
 }
 
 impl Size {
+    /// Whether it is as high as what it shows.
+    fn fits(self) -> bool {
+        matches!(self, Size::Small | Size::Note { .. })
+    }
+
     /// The opening size, capped at 90% of the window.
     pub fn of(self, ctx: &egui::Context) -> egui::Vec2 {
         let (w, h): (f32, f32) = match self {
             Size::Small => (420.0, 200.0),
+            Size::Note { width, .. } => (width.into(), 200.0),
             Size::Medium => (640.0, 480.0),
             Size::Large => (1000.0, 680.0),
             Size::Wide(h) => (1180.0, h.into()),
+            Size::Panes(h) => (1280.0, h.into()),
         };
         let r = ctx.content_rect();
         egui::vec2(w.min(r.width() * 0.9), h.min(r.height() * 0.9))
@@ -220,12 +231,20 @@ impl<K, T> Default for Kept<K, T> {
 
 impl<K: PartialEq, T> Kept<K, T> {
     pub fn get(&mut self, key: K, make: impl FnOnce() -> T) -> &T {
-        let old = self.0.take().filter(|(k, _)| *k == key);
-        &self.0.insert(old.unwrap_or_else(|| (key, make()))).1
+        self.get_with(key, |_| make())
     }
 
-    #[cfg(test)]
-    pub fn get_kept(&self) -> Option<&T> {
+    /// [`Kept::get`] for a `make` that reads the key.
+    pub fn get_with(&mut self, key: K, make: impl FnOnce(&K) -> T) -> &T {
+        let old = self.0.take().filter(|(k, _)| *k == key);
+        &self.0.insert(old.unwrap_or_else(|| {
+            let made = make(&key);
+            (key, made)
+        })).1
+    }
+
+    /// What was made last, if anything.
+    pub fn now(&self) -> Option<&T> {
         self.0.as_ref().map(|k| &k.1)
     }
 }
@@ -301,7 +320,7 @@ impl Popup<'_> {
             .frame(frame())
             .pivot(egui::Align2::CENTER_CENTER);
         window = match self.size {
-            Size::Small => window.resizable(false),
+            s if s.fits() => window.resizable(false),
             _ => window.resizable(true).default_size(s).min_size(s * 0.5).max_size(ctx.content_rect().size()),
         };
         // Read before the body: a drop-down it holds takes Esc for itself.
@@ -334,7 +353,7 @@ impl Popup<'_> {
         let keys = Keys::read(ctx);
         let r = modal(egui::Id::unique(("popup", self.id))).frame(frame()).show(ctx, |ui| {
             ui.set_width(s.x);
-            if self.size != Size::Small {
+            if !self.size.fits() {
                 ui.set_height(s.y);
             }
             self.contents(ui, s, Place::Modal, content)
@@ -349,7 +368,7 @@ impl Popup<'_> {
     /// Draws all three parts; true when the close button was pressed.
     fn contents(&self, ui: &mut egui::Ui, size: egui::Vec2, place: Place<'_>, mut content: impl FnMut(&mut egui::Ui, Part)) -> bool {
         let t = solidcraft_theme::Tokens::get();
-        let fit = self.size == Size::Small && !matches!(place, Place::Out(_));
+        let fit = self.size.fits() && !matches!(place, Place::Out(_));
         if fit {
             ui.set_width(size.x);
         }
@@ -396,11 +415,14 @@ impl Popup<'_> {
             ui.visuals_mut().override_text_color = Some(t.text_dim);
             content(ui, Part::Status);
         });
+        if let Size::Note { foot, .. } = self.size {
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 14 }).show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(foot).color(t.text_dim)).wrap()));
+        }
         close
     }
 }
 
-fn frame() -> egui::Frame {
+pub fn frame() -> egui::Frame {
     let t = solidcraft_theme::Tokens::get();
     egui::Frame::NONE.fill(t.dialog_bg).stroke(egui::Stroke::new(1.0, t.dialog_border)).corner_radius(10).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(80) })
 }
@@ -523,12 +545,23 @@ pub fn main_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Respon
 
 /// A one-line text field.
 pub fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response {
+    search(ui, text, "", width)
+}
+
+/// A one-line text field that says in `hint`, while it is empty, what it searches.
+pub fn search(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
     let edge = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
     ui.scope(|ui| {
         ui.visuals_mut().widgets.inactive.bg_stroke = edge;
-        ui.add(egui::TextEdit::singleline(text).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
+        ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
     })
     .inner
+}
+
+/// [`search`] for a filter: true while it is typed in.
+pub fn filter_field(ui: &mut egui::Ui, text: &mut String, width: f32, hint: &str) -> bool {
+    let r = search(ui, text, hint, width);
+    r.has_focus() || r.lost_focus()
 }
 
 /// Keep the cursor in a prompt's field while nothing else has it.
@@ -627,11 +660,10 @@ pub fn chip(ui: &mut egui::Ui, text: &str, count: usize, on: bool, kind: Option<
 }
 
 /// A progress bar across the width; `None` when the total is unknown, which slides a block along.
-#[allow(dead_code, reason = "the progress popup uses this next")]
-pub fn bar(ui: &mut egui::Ui, fraction: Option<f32>) {
+pub fn bar(ui: &mut egui::Ui, height: f32, fraction: Option<f32>) {
     let t = solidcraft_theme::Tokens::get();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 4, t.field);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    ui.painter().rect_filled(rect, height / 2.0, t.field);
     let (from, to) = match fraction {
         Some(f) => (0.0, f.clamp(0.0, 1.0)),
         None => {
@@ -642,7 +674,7 @@ pub fn bar(ui: &mut egui::Ui, fraction: Option<f32>) {
     };
     if to > from {
         let part = egui::Rect::from_x_y_ranges(rect.left() + rect.width() * from..=rect.left() + rect.width() * to, rect.y_range());
-        ui.painter().rect_filled(part, 4, t.accent);
+        ui.painter().rect_filled(part, height / 2.0, t.accent);
     }
 }
 

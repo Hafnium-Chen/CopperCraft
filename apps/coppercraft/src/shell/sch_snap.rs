@@ -18,7 +18,6 @@ use egui::{Color32, Stroke, vec2};
 use serde_json::json;
 
 /// What the snapping keeps between frames.
-#[derive(Default)]
 pub struct State {
     /// The wire and bus corner mode, an index into `sch_snap::CORNERS`.
     pub corner: u8,
@@ -33,8 +32,14 @@ pub struct State {
     pub turn: f64,
     /// Snap Options > Guides: the cursor jumps onto the sheet's guide lines.
     pub guides: bool,
-    /// Snap Options > Axes: the cursor lines up with nearby pin ends, wire ends and ports.
+    /// Snap Options > Axes: what is placed, drawn or moved lines up with nearby objects.
     pub axes: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self { corner: 0, corner_end: false, clicks: vec![], keep: false, turn: 0.0, guides: false, axes: true }
+    }
 }
 
 /// The sheet's guide lines, across the whole canvas.
@@ -62,6 +67,11 @@ impl Shell {
     /// Where a schematic tool puts something for a raw cursor point: the electrical hot spot in
     /// range for electrical tools, else the snap grid point.
     pub(super) fn sch_point(&self, raw: Point) -> Point {
+        self.sch_line(raw).0
+    }
+
+    /// [`Shell::sch_point`], with what it lined up with.
+    pub(super) fn sch_line(&self, raw: Point) -> super::lining::Lined {
         let range = if self.electrical_tool() { prefs::elec_range() } else { 0 };
         let sheet = self.snap_sheet();
         let (at, hot) = sch_snap::point(sheet, raw, viewcmds::sheet_step(), range);
@@ -69,15 +79,15 @@ impl Shell {
             && let Some(edge) = sheet.and_then(|sheet| sch_snap::blanket_edge(sheet, raw, range))
             && (hot.is_none() || edge.distance(raw) < at.distance(raw))
         {
-            return edge;
+            return (edge, vec![]);
         }
         // Off a hot spot, a guide line in range wins over lining up with other objects.
         if let (None, Some(sheet)) = (hot, sheet) {
             let range = prefs::elec_range_setting();
             let on_guide = if self.ssnap.guides { sch_snap::guides(sheet, at, range) } else { at };
-            return if on_guide == at && self.ssnap.axes { sch_snap::axes(sheet, at, range) } else { on_guide };
+            return if on_guide == at { self.sheet_line(sheet, raw, at) } else { (on_guide, vec![]) };
         }
-        at
+        (at, vec![])
     }
 
     /// The rest of a wire or bus from `last` to `at` in the corner mode (the other corner if
@@ -149,12 +159,14 @@ impl Shell {
 
     /// The offset of a schematic drag from `start` to `now`: the grabbed pin end lands on the
     /// grid (or a hot spot of what stays put). None off a sheet or for a dragged part label.
-    pub(super) fn sch_drag_delta(&self, start: Point, now: Point) -> Option<Point> {
+    pub(super) fn sch_drag_delta(&self, start: Point, now: Point) -> Option<super::lining::Lined> {
         if self.opts.drag_text.is_some() {
-            return self.grip_delta(start, now);
+            return self.grip_delta(start, now).map(|d| (d, vec![]));
         }
         let sheet = self.snap_sheet()?;
-        Some(sch_snap::drag_offset(sheet, &self.snap_ids(), start, now, viewcmds::sheet_step(), prefs::elec_range(), prefs::hot_spot()))
+        let ids = self.snap_ids();
+        let (d, hot) = sch_snap::drag_to(sheet, &ids, start, now, viewcmds::sheet_step(), prefs::elec_range(), prefs::hot_spot());
+        Some(if hot { (d, vec![]) } else { self.sheet_drag_line(sheet, &ids, now - start, d) })
     }
 
     /// The commands snapping owns on a sheet: Shift+Space, Shift+E, Space, X and Y on what is

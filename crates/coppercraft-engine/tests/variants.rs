@@ -77,6 +77,40 @@ fn the_active_variant_drives_bom_and_pick_and_place() {
 }
 
 #[test]
+fn several_changes_to_the_variants_are_one_undo_step() {
+    let mut s = led();
+    let change = |c: &str, p: Value| json!({"command": format!("project.variant.{c}"), "params": p});
+    let r = s.run("project.variant.update", json!({"changes": [
+        change("add", json!({"name": "Lite"})),
+        change("fit", json!({"variant": "Lite", "designators": "D1", "fitted": false})),
+        change("alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-0805"})),
+        change("set_active", json!({"variant": "Lite"})),
+    ]})).unwrap();
+    assert_eq!((&r["changes"], &r["active"]), (&json!(4), &json!("Lite")), "{r}");
+    assert!(r["warning"].as_str().unwrap().contains("confirm_footprint") && !fitted(&s, "D1"), "{r}");
+    let v = coppercraft_connect::variants::view(&s.project, None, None).unwrap();
+    let wrong = coppercraft_engine::commands::unconfirmed_footprints(&s, &v);
+    assert!(wrong.len() == 1 && wrong["R1"].contains("RES-0805"), "{wrong:?}");
+    let before = s.project.clone();
+    for (bad, want) in [
+        (json!([]), "`changes` is empty"),
+        (json!([change("rename", json!({"variant": "Lite", "name": "Basic"})), change("fit", json!({"designators": "Q7", "fitted": false}))]), "change 2 (project.variant.fit): "),
+        (json!([{"command": "sch.sheet.add", "params": {"name": "X"}}]), "not a change to a variant"),
+        (json!([change("list", json!({}))]), "not a change to a variant"),
+    ] {
+        let e = s.run("project.variant.update", json!({"changes": bad})).unwrap_err().to_string();
+        assert!(e.contains(want), "{e}");
+        assert!(s.project == before, "a refused list changes nothing");
+    }
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "RES-0805", "confirm_footprint": true})).unwrap();
+    let v = coppercraft_connect::variants::view(&s.project, None, None).unwrap();
+    assert!(coppercraft_engine::commands::unconfirmed_footprints(&s, &v).is_empty());
+    s.run("edit.undo", json!({})).unwrap();
+    s.run("edit.undo", json!({})).unwrap();
+    assert!(s.project.variants.is_empty());
+}
+
+#[test]
 fn hierarchy_and_measure() {
     let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
@@ -341,7 +375,7 @@ fn an_alternate_shows_the_comment_typed_for_it_until_another_is_chosen() {
     assert_eq!((cell(&mut s, "Lite", "Value"), cell(&mut s, "Lite", "Comment"), cell(&mut s, "", "Comment")), ("22k 1%".into(), "22k 1%".into(), "10k".into()));
     assert!(ipc(&s).contains("22k 1%"));
     s.run("project.variant.set_param", json!({"designator": "R1", "name": "Value", "value": "22k"})).unwrap();
-    assert_eq!(cell(&mut s, "Lite", "Comment"), "22k");
+    assert_eq!((cell(&mut s, "Lite", "Value"), cell(&mut s, "Lite", "Comment")), ("22k".into(), "22k 1%".into()));
     // Emptying a value does not bring the original's back, and the comment was for that alternate.
     s.run("project.variant.set_param", json!({"designator": "R1", "name": "Value", "value": ""})).unwrap();
     assert_eq!(cell(&mut s, "Lite", "Value"), "22k 1%");
@@ -465,11 +499,13 @@ fn a_comment_an_altium_variant_changes_reaches_its_bom() {
     assert!(panel_xml.contains("\"OWN\"") && !panel_xml.contains("=MPN"));
     for (d, value, _, _, want) in CASES {
         let value = own(d, value);
-        assert_eq!(base[d], [value, value], "{d} in the base design");
+        // Comment shows its own text, which only R3 (in the variant) and R8 have beside a value.
+        let (comment, note) = (if d == "R8" { "LM1117" } else { value }, if d == "R3" { "4k7" } else { want });
+        assert_eq!(base[d], [value, comment], "{d} in the base design");
         for n in 1..=2 {
-            assert_eq!(panels.each_ref().map(|p| p[&format!("{d}_{n}")].as_str()), [value, want, want], "{d}_{n} on the panel");
+            assert_eq!(panels.each_ref().map(|p| p[&format!("{d}_{n}")].as_str()), [comment, note, note], "{d}_{n} on the panel");
         }
-        assert_eq!((&bom[d], pnp[d][0].as_str()), (&vec![want.to_string(); 2], want), "{d}");
+        assert_eq!((&bom[d], pnp[d][0].as_str()), (&vec![want.to_string(), note.to_string()], note), "{d}");
         assert!(xml.contains(&format!("\"{want}\"")), "{d}: {want}");
     }
     assert!(!xml.contains("=Value") && !xml.contains("=MPN") && !xml.contains("3.3V"));
@@ -553,5 +589,5 @@ fn design_check_asks_nothing_of_a_part_the_bom_drops_and_takes_a_comment_for_a_v
     s.project.variants[0].overrides = vec![(coppercraft_model::PartRef::Legacy("R1".into()), coppercraft_model::Param { name: "DNP".into(), value: "no".into() })];
     coppercraft_connect::variants::load(&mut s.project);
     assert!(rows(&mut s, "reports.bill_of_materials", "Lite", &["Value"]).contains_key("R1"));
-    assert_eq!(order_checks(&mut s).0, false);
+    assert!(!order_checks(&mut s).0);
 }

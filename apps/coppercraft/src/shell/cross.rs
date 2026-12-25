@@ -111,11 +111,36 @@ impl Shell {
     }
 
     fn cross_counterparts(&mut self, sel: &[Sel]) -> Vec<Sel> {
-        let (edits, p) = (self.session.edits, &self.session.project);
-        let drawn = self.cross.drawn.take().filter(|d| d.0 == edits).unwrap_or_else(|| (edits, drawn_names(p)));
-        let out = counterparts_by(p, &drawn.1, sel);
-        self.cross.drawn = Some(drawn);
-        out
+        self.cross_drawn();
+        counterparts_by(&self.session.project, &self.cross.drawn.as_ref().expect("just set").1, sel)
+    }
+
+    fn cross_drawn(&mut self) -> &Names {
+        let edits = self.session.edits;
+        let drawn = self.cross.drawn.take().filter(|d| d.0 == edits).unwrap_or_else(|| (edits, drawn_names(&self.session.project)));
+        &self.cross.drawn.insert(drawn).1
+    }
+
+    /// Open the document `designator` is on, with the part selected and in view: its sheet first or
+    /// its board first, the other when it is not there. False when it is on neither.
+    pub(super) fn show_part(&mut self, designator: &str, board: usize, sheet_first: bool) -> bool {
+        let drawn = self.cross_drawn().get(designator).cloned().unwrap_or_else(|| designator.to_string());
+        let p = &self.session.project;
+        let on_board = p.boards.get(board).is_some_and(|b| b.components.iter().any(|c| c.designator == designator));
+        let sheet = p.sheets.iter().position(|s| s.items.iter().any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == drawn)));
+        self.be.jump = match sheet {
+            Some(i) if sheet_first || !on_board => {
+                self.pn_open_doc(DocKind::Schematic, i);
+                drawn
+            }
+            _ if on_board => {
+                self.pn_open_doc(DocKind::Pcb, board);
+                designator.to_string()
+            }
+            _ => return false,
+        };
+        self.be_jump();
+        true
     }
 
     /// A net highlighted on the board lights up on the sheets too (Preferences > Cross Probing).
@@ -176,15 +201,20 @@ impl Shell {
         None
     }
 
-    /// Draw the highlighted net over sheet `si`: its wires, labels, ports and pins.
+    /// Draw the highlighted net, and those the selected blanket covers, over sheet `si`: their wires, labels, ports and pins.
     pub(super) fn cross_draw_sheet(&mut self, p: &egui::Painter, xf: &view::Xf, si: usize) {
-        let Some(name) = self.cross.net.clone() else { return };
+        let mut names: std::collections::BTreeSet<String> = self.covered(si).map(|c| c.plan.nets.clone()).unwrap_or_default();
+        let bright = !names.is_empty() && self.cover_flashing(p.ctx());
+        names.extend(self.cross.net.clone());
+        if names.is_empty() {
+            return;
+        }
         let project = self.session.project.clone();
         let Some(sheet) = project.sheets.get(si) else { return };
         let n = self.sheet_netlist();
-        // Pins of the net by drawn designator: on a repeated sheet it may be any channel's.
-        let pins: std::collections::HashSet<(&str, &str)> = n.get(&name).map(|x| x.pins.iter().map(|p| (n.drawn_names.get(&p.designator).unwrap_or(&p.designator).as_str(), p.pin.as_str())).collect()).unwrap_or_default();
-        let glow = Stroke::new(xf.len(25_400 * 12).max(5.0), Color32::from_rgba_unmultiplied(0x20, 0xA0, 0xFF, 110));
+        // Pins of the nets by drawn designator: on a repeated sheet it may be any channel's.
+        let pins: std::collections::HashSet<(&str, &str)> = n.nets.iter().filter(|x| names.contains(&x.name)).flat_map(|x| &x.pins).map(|p| (n.drawn_names.get(&p.designator).unwrap_or(&p.designator).as_str(), p.pin.as_str())).collect();
+        let glow = Stroke::new(xf.len(25_400 * 12).max(5.0) * if bright { 2.0 } else { 1.0 }, Color32::from_rgba_unmultiplied(0x20, 0xA0, 0xFF, if bright { 220 } else { 110 }));
         let dot = |at: Point| p.circle_filled(xf.p(at), xf.len(25_400 * 18).max(6.0), Color32::from_rgba_unmultiplied(0x20, 0xA0, 0xFF, 140));
         for i in &sheet.items {
             match &i.kind {
@@ -196,7 +226,7 @@ impl Shell {
                         }
                     }
                 }
-                _ if !n.nets_at(si, i.id).any(|x| x == name) => {}
+                _ if !n.nets_at(si, i.id).any(|x| names.contains(x)) => {}
                 sch::Kind::Wire { points, .. } => {
                     p.add(egui::Shape::line(points.iter().map(|q| xf.p(*q)).collect(), glow));
                 }

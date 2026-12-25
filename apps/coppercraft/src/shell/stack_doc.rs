@@ -9,6 +9,16 @@ use egui::{Sense, Ui};
 pub(super) const STACK_DOC: usize = PART_DOC + PART_DOC / 16;
 const _: () = assert!(STACK_DOC > PART_DOC && STACK_DOC + 1_000_000 < super::drc_doc::DRC_DOC);
 
+/// The page of a document tab made of controls: what the panels leave free, on the page's colour.
+pub(super) fn page(ui: &mut Ui) -> Ui {
+    let t = solidcraft_theme::Tokens::get();
+    let full = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(full, 0.0, t.file_background);
+    let area = super::docking::uncovered().map(|f| f.intersect(full)).filter(|r| r.width() > 300.0 && r.height() > 200.0).unwrap_or(full).shrink(t.space_16);
+    ui.allocate_rect(full, Sense::hover());
+    ui.new_child(egui::UiBuilder::new().max_rect(area))
+}
+
 impl Shell {
     /// The tabs of the open stack managers; one whose board is gone is dropped.
     pub(super) fn st_docs(&mut self) -> Vec<(String, DocKind, usize)> {
@@ -64,12 +74,7 @@ impl Shell {
             return false;
         }
         let Some(bi) = self.st_board_of(self.docs[self.active].index) else { return false };
-        let t = solidcraft_theme::Tokens::get();
-        let full = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(full, 0.0, t.file_background);
-        let area = super::docking::uncovered().map(|f| f.intersect(full)).filter(|r| r.width() > 300.0 && r.height() > 200.0).unwrap_or(full).shrink(t.space_16);
-        ui.allocate_rect(full, Sense::hover());
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let ui = &mut page(ui);
         egui::ScrollArea::both().id_salt("layer-stack-doc").auto_shrink([false, false]).show(ui, |ui| {
             self.pn_stack(ui, bi);
             super::panel_fields::draw(ui, "panel.layer_stack_manager");

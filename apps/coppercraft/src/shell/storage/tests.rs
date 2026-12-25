@@ -53,6 +53,8 @@ fn saved(dir: &Folder) -> Shell {
     value(&mut s, "2k2");
     run(&mut s, "vcs.commit", json!({"message": "Bigger resistor\n\nThe LED was too bright."}));
     value(&mut s, "3k3");
+    // Git keeps whole seconds: say that the last one was a minute later.
+    s.session.project.change_orders.last_mut().unwrap().id += 60_000_000;
     s
 }
 
@@ -109,9 +111,9 @@ fn the_history_is_one_list_newest_first_by_kind_and_by_words() {
     let release = coppercraft_engine::commands::vcs::Release { name: "v1".into(), tag: "led-v1".into(), id: "c3".into(), short: "c3".into(), date: Timestamp::from_second(400).unwrap().to_string(), author: "Ana".into(), notes: "First order".into(), exists: true, dir: "out".into() };
     let h = History { commits: vec![commit("c3", 400, "Release v1"), commit("c2", 300, "Bigger caps"), commit("c1", 100, "First")], releases: vec![release], ..Default::default() };
     let mut order = led().session.project.change_orders[0].clone();
-    order.date = Timestamp::from_second(200).unwrap().to_string();
+    order.id = 200_000_000;
     let mut undone = order.clone();
-    (undone.id, undone.undone, undone.direction, undone.date) = (9, true, Direction::ToSchematic, Timestamp::from_second(300).unwrap().to_string());
+    (undone.id, undone.undone, undone.direction) = (300_000_000, true, Direction::ToSchematic);
     let all = rows(Some(&h), &[order, undone], jiff::civil::date(2026, 12, 19));
     // The release stands for the revision it made; an order of a revision's second is under it.
     assert_eq!(all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["v1", "c2", "ECO 2", "ECO 1", "c1"]);
@@ -143,14 +145,14 @@ fn the_panel_lists_everything_and_shows_what_is_picked() {
         let texts = settle(&ctx, &mut s, size);
         assert!(has(&texts, "The LED was too bright.") && has(&texts, "Compare with now") && has(&texts, "Open a copy"), "{texts:?}");
         let changed = s.store.detail.changed().unwrap();
-        assert!(changed.rows.iter().any(|r| r.object == "R1" && r.after.contains("2k2")), "{:?}", changed.rows);
+        assert!(changed.rows.iter().any(|r| r.object == "R1 Value" && r.after == "2k2"), "{:?}", changed.rows);
     }
     // Nothing is made again while nothing changes.
-    let settled = (s.store.history.revision, s.store.listed.get_kept().map(|l| l.rows.as_ptr()));
+    let settled = (s.store.history.revision, s.store.listed.now().map(|l| l.rows.as_ptr()));
     for _ in 0..5 {
         frame(&ctx, &mut s, WIDE, vec![]);
     }
-    assert_eq!((s.store.history.revision, s.store.listed.get_kept().map(|l| l.rows.as_ptr())), settled);
+    assert_eq!((s.store.history.revision, s.store.listed.now().map(|l| l.rows.as_ptr())), settled);
     assert!(!s.store.history.reading());
 }
 

@@ -2,9 +2,10 @@
 //! the units change, and the commands its fields run.
 
 use super::super::panels::{arrays, dimprops, trust_badge};
+use super::super::blocked_pours::Warning;
 use super::super::prop_rows as rows;
 use super::super::{Shell, fp_choose};
-use super::{Cells, Ed, Field, Lists, Look, MIXED, Set, board, coming_soon, dim, fold, plural, table};
+use super::{Cells, Ed, Field, Lists, Look, MIXED, Set, board, coming_soon, dim, fold, kind_words, plural, table};
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::NetInfo;
 use coppercraft_model::geom::Point;
@@ -58,6 +59,8 @@ pub enum Extra {
     Part { sheet: usize, item: Shared<sch::Item> },
     /// A wire, net label or port on a net.
     SheetNet { sheet: usize, id: u64, net: NetInfo },
+    /// A blanket on a sheet: the nets it covers.
+    Cover { sheet: usize },
 }
 
 #[derive(PartialEq)]
@@ -91,6 +94,8 @@ pub struct View {
     pub foot: String,
     pub extra: Extra,
     pub(super) soon: Option<&'static str>,
+    /// The pour can never fill.
+    pub(super) blocked: Option<Warning>,
 }
 
 impl View {
@@ -154,6 +159,7 @@ impl Shell {
         v.id = format!("{:x}", hash.finish());
         v.common = common(&v.groups);
         v.soon = if key.selection.len() == 1 { self.properties_kind() } else { None };
+        v.blocked = if let [Sel::Board { board, id }] = key.selection[..] { self.blocked_warning(board, id) } else { None };
         // An edit keeps the kind picked; another selection starts with everything.
         v.only = old.filter(|o| o.key.as_ref().is_some_and(|k| k.selection == key.selection)).and_then(|o| o.only).filter(|n| *n < v.groups.len());
         v.key = Some(key);
@@ -162,7 +168,7 @@ impl Shell {
         Some(Box::new(v))
     }
 
-    pub(super) fn view_props(&mut self, ui: &mut Ui) -> bool {
+    pub(in crate::shell) fn view_props(&mut self, ui: &mut Ui) -> bool {
         if self.session.selection.is_empty() {
             return false;
         }
@@ -172,7 +178,7 @@ impl Shell {
         };
         let sets = self.draw_view(ui, &mut v);
         for (group, set) in sets {
-            self.apply(&v, group, set);
+            self.apply(&v, group, &set);
         }
         self.pn.props = Some(v);
         true
@@ -181,6 +187,13 @@ impl Shell {
     fn draw_view(&mut self, ui: &mut Ui, v: &mut View) -> Vec<(Option<usize>, Set)> {
         let count: usize = v.groups.iter().map(|g| g.items.len()).sum();
         self.view_header(ui, v, count);
+        if let Some(w) = &v.blocked {
+            self.blocked_band(ui, w);
+        } else if let [Group { run: Run::Pours(board), items, .. }] = &v.groups[..]
+            && let [Sel::Board { id, .. }] = items[..]
+        {
+            self.poly_band(ui, *board, id);
+        }
         let mut out = vec![];
         let cells: &mut Cells = &mut self.pn.cells;
         let look = |group: usize| Look { group, id: &v.id, lists: &v.lists, mm: self.units_mm, note: v.note.as_ref() };
@@ -206,7 +219,7 @@ impl Shell {
         if count == 1 {
             self.view_extra(ui, v);
             if !v.foot.is_empty() {
-                rows::section(ui, |ui| rows::note(ui, &v.foot));
+                rows::section(ui, |ui| v.foot.lines().for_each(|l| rows::note(ui, l)));
             }
             if let Some(kind) = v.soon {
                 coming_soon(ui, kind);
@@ -240,8 +253,7 @@ impl Shell {
                 *only = None;
             }
             for (n, g) in v.groups.iter().enumerate() {
-                let words = plural(2, g.one);
-                let name = words.trim_start_matches("2 ");
+                let name = kind_words(g.one, 2);
                 let label = format!("{}{} {}", name[..1].to_uppercase(), &name[1..], g.items.len());
                 if rows::chip(ui, &label, &format!("Change only the {name}. The rest stay selected"), *only == Some(n)) {
                     *only = if *only == Some(n) { None } else { Some(n) };
@@ -295,6 +307,7 @@ impl Shell {
                 self.pn_sch_params(ui, *sheet, item.id.0, c);
             }
             Extra::SheetNet { sheet, id, net } => self.pn_sch_net(ui, *sheet, *id, net),
+            Extra::Cover { sheet } => self.cover_props(ui, *sheet),
             Extra::None if matches!(v.groups[0].run, Run::Items) => rows::section(ui, |ui| self.similar_button(ui)),
             Extra::None => {}
         }
@@ -322,7 +335,7 @@ impl Shell {
     }
 
     /// Run the command for one change, on `group` or on all of them.
-    fn apply(&mut self, v: &View, group: Option<usize>, set: Set) {
+    fn apply(&mut self, v: &View, group: Option<usize>, set: &Set) {
         let g = &v.groups[group.unwrap_or(0)];
         let one = g.items.first().copied();
         if set.ed == Ed::Opener {
@@ -338,13 +351,20 @@ impl Shell {
             self.engine("sch.component.set_param", json!({"sheet": sheet, "id": id, "name": name, "visible": !on}));
             return;
         }
+        if let (Run::Pours(board), "order", Some(Sel::Board { id, .. })) = (&g.run, set.prop.as_str(), one) {
+            let from = self.pour_rows(*board).iter().position(|r| r.id == id);
+            if let (Some(from), Some(to)) = (from, set.value.as_u64()) {
+                self.pour_move(*board, from, to as usize);
+            }
+            return;
+        }
         if let Run::Array = g.run {
             let Some(Sel::Board { board, id }) = one else { return };
             let Some(a) = arrays::array(&self.session.project, board, id).cloned() else { return };
             return self.array_set(board, &a, &set.prop, set.value.as_str().unwrap_or_default());
         }
         // Text of the sheet's own, such as "100mil", is read by its command.
-        let value = if matches!(g.run, Run::Sheet) && set.ed == Ed::Len { set.value.as_str().map(|t| json!(super::with_unit(t, self.units_mm))) } else { self.typed(&set) };
+        let value = if matches!(g.run, Run::Sheet) && set.ed == Ed::Len { set.value.as_str().map(|t| json!(super::with_unit(t, self.units_mm))) } else { self.typed(set) };
         let Some(value) = value else { return };
         let items = v.items(group);
         let prop = set.prop.as_str();
@@ -410,7 +430,7 @@ impl Shell {
         let v = self.view().expect("something is selected");
         let of = |rows: &[Field]| rows.iter().find(|r| r.prop == prop).map(|r| r.ed);
         let (group, ed) = of(&v.common).map(|e| (None, e)).or_else(|| (0..v.groups.len()).find_map(|n| Some((Some(n), of(&v.groups[n].rows)?)))).unwrap_or_else(|| panic!("no {prop} row"));
-        self.apply(&v, group, Set { prop: prop.into(), ed, value });
+        self.apply(&v, group, &Set { prop: prop.into(), ed, value });
         self.pn.props = Some(v);
     }
 

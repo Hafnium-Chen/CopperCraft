@@ -78,7 +78,7 @@ cmd!(DIFF_PAIR_DIRECTIVE, "sch.place.directives.differential_pair", "Differentia
                 angle: 0.0,
                 name: "Differential Pair".into(),
                 params: vec![Param { name: "DifferentialPairs".into(), value: "True".into() }],
-                hidden: vec![],
+                ..Default::default()
             }));
         }
         let pol = match a.polarity.to_ascii_lowercase().as_str() {
@@ -90,7 +90,7 @@ cmd!(DIFF_PAIR_DIRECTIVE, "sch.place.directives.differential_pair", "Differentia
             return Err(Error::Refused("give the pair a `name`; its positive and negative nets share it".into()));
         }
         let ps = vec![Param { name: "DifferentialPair".into(), value: a.name }, Param { name: "Polarity".into(), value: pol.into() }];
-        let mut out = push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet { at, angle: 0.0, name: String::new(), params: ps, hidden: vec![] }))?;
+        let mut out = push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet { at, angle: 0.0, name: String::new(), params: ps, ..Default::default() }))?;
         let netlist = coppercraft_connect::netlist(&s.project);
         let id = coppercraft_model::Id(out["id"].as_u64().unwrap_or(0));
         match super::drawing::touching_net(s, a.sheet, id, &netlist) {

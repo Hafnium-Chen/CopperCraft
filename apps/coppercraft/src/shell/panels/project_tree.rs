@@ -5,10 +5,12 @@
 use super::PART_DOC;
 use super::project_find::Hit;
 use super::project_libs::{self, Lib, LibDo, Made};
-use super::project_nodes::{At, Facts, Folds, Line, Node, What, flatten, fold_all, tree};
+use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, fold_all, tree};
 use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, TEXT, heading, tool};
-use crate::shell::{DocKind, Shell, outjob_doc, panel_fields, soon};
-use egui::{Align2, FontId, Id, Response, Stroke, Ui, vec2};
+use crate::shell::footprint_tools::{What as FpAsk, parts_text};
+use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc, panel_fields, soon};
+use coppercraft_engine::commands::footprint;
+use egui::{Align2, FontId, Id, Key, Modifiers, Response, Stroke, Ui, vec2};
 use serde_json::json;
 use solidcraft_theme::Tokens;
 use std::path::PathBuf;
@@ -21,11 +23,17 @@ enum Do {
     Close(DocKind, usize),
     Remove(DocKind, usize),
     SaveAll,
+    /// What changed in the Altium files.
+    Altium,
     OutJob(PathBuf),
+    /// A file with no row of its own above.
+    File(PathBuf),
     Command(&'static str),
     /// Make a variant active (None: the base design, every part fitted).
     Variant(Option<String>),
     Lib(LibDo),
+    /// Click a part or footprint of a library, by its key, with the keys held.
+    Pick(String, Modifiers),
     /// Fold (false) or open a row, by its key.
     Fold(String, bool),
     FoldAll,
@@ -52,6 +60,70 @@ pub struct Panel {
     /// Goes up with every fold.
     folded: u64,
     lines: Option<(LinesKey, Rc<Vec<Line>>)>,
+    /// The parts and the footprint of the libraries that are selected, by key.
+    selected: Vec<String>,
+    /// Where a Shift+click starts its run: the part clicked last without Shift.
+    anchor: String,
+    /// Scroll to the first selected row on the next frame.
+    reveal: bool,
+}
+
+/// What a line of a library is selected by.
+fn pick_key(libs: &[Lib], at: At) -> Option<String> {
+    match at {
+        At::Part(l, i) => Some(libs[l].row_key(Group::Parts, &libs[l].parts[i].id)),
+        At::Footprint(l, i) => Some(libs[l].row_key(Group::Footprints, &libs[l].footprints[i].name)),
+        _ => None,
+    }
+}
+
+impl Panel {
+    /// Open the rows `open`, then select and show the ones with these keys.
+    pub(super) fn reveal(&mut self, open: impl IntoIterator<Item = String>, keys: Vec<String>) {
+        self.folds.extend(open.into_iter().map(|k| (k, true)));
+        self.folded += 1;
+        (self.selected, self.reveal) = (keys, true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected(&self) -> &[String] {
+        &self.selected
+    }
+
+    /// A click selects a row alone. Among parts, Ctrl (Cmd on a Mac) adds it or takes it out, and
+    /// Shift takes the run from the last one.
+    fn pick(&mut self, libs: &[Lib], key: String, held: Modifiers) {
+        let part = key.contains("|Parts|");
+        if held.command && part {
+            self.selected.retain(|k| k.contains("|Parts|"));
+            match self.selected.iter().position(|k| *k == key) {
+                Some(i) => drop(self.selected.remove(i)),
+                None => self.selected.push(key.clone()),
+            }
+        } else if held.shift && part {
+            let rows: Vec<String> = self.lines.iter().flat_map(|l| l.1.iter()).filter(|l| matches!(l.at, At::Part(..))).filter_map(|l| pick_key(libs, l.at)).collect();
+            let at = |k: &str| rows.iter().position(|r| r == k);
+            if let (Some(a), Some(b)) = (at(&self.anchor), at(&key)) {
+                self.selected = rows[a.min(b)..=a.max(b)].to_vec();
+                return;
+            }
+            self.selected = vec![key.clone()];
+        } else {
+            self.selected = vec![key.clone()];
+        }
+        self.anchor = key;
+    }
+
+    /// The parts selected, `id` among them.
+    fn picked_parts(&self, id: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self.selected.iter().filter_map(|k| k.split_once("|Parts|")).map(|(_, id)| id.to_string()).collect();
+        if !ids.iter().any(|i| i == id) {
+            ids = vec![id.into()];
+        }
+        ids.sort();
+        ids.dedup();
+        ids
+    }
 }
 
 impl Panel {
@@ -98,10 +170,10 @@ impl Shell {
         let p = &self.session.project;
         let changed = |kind, i| self.document_changed(kind, i);
         let docs = (0..p.sheets.len()).filter(|&i| changed(DocKind::Schematic, i)).count() + (0..p.boards.len()).filter(|&i| changed(DocKind::Pcb, i)).count();
-        let unsaved = docs + libs.iter().filter(|l| l.parts.iter().any(|p| p.dirty)).count();
+        let unsaved = docs + libs.iter().filter(|l| l.dirty()).count();
         // A change to neither, such as a variant, is in the project file itself.
         let own = unsaved == 0 && self.session.dirty && path.is_some();
-        let facts = Facts { names: &names, order: &order, changed: &changed, libs, jobs, dir: dir.as_deref(), dirty: own || path.is_none(), checks: &self.pn.marks.checks(&self.session), git: self.pn.marks.git(), folder: &self.pn.marks.folder() };
+        let facts = Facts { names: &names, order: &order, changed: &changed, libs, jobs, dir: dir.as_deref(), dirty: own || path.is_none(), checks: &self.pn.marks.checks(&self.session), git: self.pn.marks.git(), folder: &self.pn.marks.folder(), outside: self.pn.marks.outside() };
         let nodes = Rc::new(tree(p, &facts));
         // The project's own file first: the rest are mostly in its folder.
         let files = dir.iter().flat_map(|d| [&names.project].into_iter().chain(&names.sheets).chain(&names.boards).map(|f| d.join(f))).chain(jobs.iter().cloned()).chain(libs.iter().filter_map(|l| l.path.clone()));
@@ -155,9 +227,14 @@ impl Shell {
         let status = save_status(self.pn.tree.unsaved, saved);
         toolbar(ui, &status, self.pn.tree.unsaved > 0 || !saved, &mut self.pn.find, &mut todo);
         let lines = self.pt_lines(&libs);
+        let reveal = if std::mem::take(&mut self.pn.tree.reveal) { self.pn.tree.selected.first().and_then(|k| lines.iter().position(|l| pick_key(&libs, l.at).as_ref() == Some(k))) } else { None };
         let mut renaming = self.pn.renaming.take();
         let mut list = List { shell: self, libs: &libs, status: &status, renaming: &mut renaming, todo: &mut todo };
-        egui::ScrollArea::vertical().id_salt("pn_project_list").auto_shrink([false, false]).show_rows(ui, ROW, lines.len(), |ui, shown| {
+        let mut area = egui::ScrollArea::vertical().id_salt("pn_project_list").auto_shrink([false, false]);
+        if let Some(i) = reveal {
+            area = area.vertical_scroll_offset((ROW * i as f32 - ui.available_height() / 2.0).max(0.0));
+        }
+        area.show_rows(ui, ROW, lines.len(), |ui, shown| {
             for line in &lines[shown] {
                 list.line(ui, line);
             }
@@ -183,11 +260,19 @@ impl Shell {
             }
             Do::Remove(DocKind::Schematic, i) => drop(self.engine("sch.sheet.remove", json!({"sheet": i}))),
             Do::Remove(DocKind::Pcb, i) => drop(self.engine("pcb.board.remove", json!({"board": i}))),
+            Do::Altium => self.altium_ask(),
             Do::SaveAll => drop(self.save_all()),
             Do::OutJob(job) => self.open_outjob(job),
+            // One this app has no tab for is shown in its folder, not started: a project from
+            // someone else can hold a program.
+            Do::File(path) => if gerber_doc::is_fab(&path) { self.gv_open(path) } else { outjob_doc::reveal(&path) },
             Do::Command(id) => self.dispatch(id),
             Do::Variant(v) => drop(self.engine("project.variant.set_active", json!({"variant": v}))),
             Do::Lib(what) => self.pn_lib_do(what),
+            Do::Pick(key, held) => {
+                let libs = self.pn_libs();
+                self.pn.tree.pick(&libs, key, held);
+            }
             Do::Fold(key, open) => {
                 self.pn.tree.folds.insert(key, open);
                 self.pn.tree.folded += 1;
@@ -262,7 +347,7 @@ fn new_menu(ui: &mut Ui, todo: &mut Option<Do>) {
     entry(ui, "Schematic", "", "app.new.schematic", todo);
     entry(ui, "PCB", "", "app.new.pcb", todo);
     entry(ui, "Schematic Library", "A new part in the project's library, opened in the symbol editor", "project.add_new_to_project.schematic_library", todo);
-    entry(ui, "PCB Library", "A new part in the project's library, opened at its footprint", "project.add_new_to_project.pcb_library", todo);
+    entry(ui, "PCB Library", "A new footprint in the project's library, which parts can link to", "project.add_new_to_project.pcb_library", todo);
     ui.menu_button("Output Job File", |ui| {
         for (label, id) in [("JLCPCB", "template.outjob.jlcpcb"), ("PCBWay", "template.outjob.pcbway"), ("Custom...", "template.outjob.custom")] {
             entry(ui, label, "", id, todo);
@@ -281,7 +366,7 @@ fn add_menu(ui: &mut Ui, todo: &mut Option<Do>) {
 
 /// Altium's right-click menu of a project.
 fn project_menu(ui: &mut Ui, todo: &mut Option<Do>) {
-    entry(ui, "Compile PCB Project", "", "project.compile_pcb_project", todo);
+    entry(ui, "Validate PCB Project", "", "project.compile_pcb_project", todo);
     ui.menu_button("Add New to Project", |ui| new_menu(ui, todo));
     entry(ui, "Add Existing to Project...", "A sheet, a board or a .cclib library from disk", "project.add_existing_to_project", todo);
     entry(ui, "Save Project", "", "app.save_project", todo);
@@ -314,7 +399,10 @@ impl List<'_> {
     fn line(&mut self, ui: &mut Ui, line: &Line) {
         match line.at {
             At::Node(i) => self.node(ui, &self.shell.pn.tree.nodes[i], line),
-            At::Part(lib, i) => self.part(ui, lib, i, line.depth),
+            At::Group(lib, group, n) => self.group(ui, lib, group, n, line),
+            At::Part(lib, i) => self.part(ui, lib, i, line),
+            At::Inside(lib, i, kind) => self.inside(ui, lib, i, kind, line.depth),
+            At::Footprint(lib, i) => self.footprint(ui, lib, i, line.depth),
             At::More(n) => heading(ui, &format!("{n} more: search for them"), line.depth),
             At::Heading(title) => heading(ui, title, 0),
             At::Found(i) => self.found(ui, i),
@@ -337,13 +425,24 @@ impl List<'_> {
             selected = open && self.front().is_some_and(|d| d.kind == kind && d.index == i);
         }
         // An open library shows its parts, not how many.
-        let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else { &n.note };
-        let row = Row { depth: n.depth, fold: line.fold, selected, strong: n.what == What::Project, dirty: n.dirty, note, check: line.check, git: line.git, ..Row::new(n.glyph, &n.label) };
-        let r = row.show(ui, row_id(&n.key), || self.tip(n, open));
-        if r.clicked() {
+        let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else if line.outside { "Changed" } else { &n.note };
+        let row = Row { depth: n.depth, fold: line.fold, selected, strong: n.what == What::Project, dirty: n.dirty, note, warn: line.outside, check: line.check, git: line.git, ..Row::new(n.glyph, &n.label) };
+        let r = row.show(ui, row_id(&n.key), || format!("{}{}", self.tip(n, open), if line.outside { "\nChanged in Altium: click Changed to see what" } else { "" }));
+        if r.clicked() && line.outside && Row::on_note(&r) {
+            *self.todo = Some(Do::Altium);
+        } else if r.clicked() {
             *self.todo = self.click(n, line.fold, line.fold != Fold::Leaf && Row::on_fold(&r, n.depth)).or(self.todo.take());
         }
-        r.context_menu(|ui| self.menu(ui, n, open));
+        r.context_menu(|ui| {
+            if line.outside {
+                if ui.button("Changes In Altium...").clicked() {
+                    *self.todo = Some(Do::Altium);
+                    ui.close();
+                }
+                ui.separator();
+            }
+            self.menu(ui, n, open);
+        });
     }
 
     fn name(&self, kind: DocKind, i: usize) -> String {
@@ -362,14 +461,15 @@ impl List<'_> {
             What::Sources => "The project's sheets, boards and panels".into(),
             What::Doc(..) => format!("{}{unsaved}{}", n.file, if open { "" } else { "\nClosed: click to open" }),
             What::Libraries => "The project's own library, and the ones added to it".into(),
-            What::Lib(i) if self.libs[*i].remove.is_some() && self.libs[*i].parts.is_empty() => format!("{}\nNo parts: the library file is missing or empty", n.file),
+            What::Lib(i) if self.libs[*i].remove.is_some() && self.libs[*i].parts.is_empty() && self.libs[*i].footprints.is_empty() => format!("{}\nNothing in it: the library file is missing or empty", n.file),
             What::Lib(_) => format!("{}{unsaved}", n.file),
             What::Variants => "Which parts are fitted. Right-click for Variant Management".into(),
             What::Variant(_) => format!("{}{}", n.file, if n.note.is_empty() { "\nClick to make current" } else { "" }),
             What::Outputs => "The project's Output Job files, which write the Gerber, drill and assembly files".into(),
             What::Job(_) => format!("{}\nClick to open it, where Run All writes the fab files", n.file),
             What::Files => "What else is in the project's folder".into(),
-            What::Dir(_) | What::File(_) => n.file.clone(),
+            What::Dir(_) => n.file.clone(),
+            What::File(_) => format!("{}\nClick to open it. A file this app cannot open is shown in its folder", n.file),
         }
     }
 
@@ -378,6 +478,7 @@ impl List<'_> {
             What::Doc(kind, i) if !arrow => Some(Do::Open(*kind, *i)),
             What::Variant(v) => n.note.is_empty().then(|| Do::Variant(v.clone())),
             What::Job(j) => Some(Do::OutJob(j.clone())),
+            What::File(f) => Some(Do::File(f.clone())),
             // A search shows everything open.
             _ if fold == Fold::Leaf || !self.shell.pn.find.trim().is_empty() => None,
             _ => Some(Do::Fold(n.key.clone(), fold == Fold::Shut)),
@@ -394,14 +495,14 @@ impl List<'_> {
                 entry(ui, "Add Existing to Project...", "A sheet, a board or a .cclib library from disk", "project.add_existing_to_project", self.todo);
             }
             What::Doc(kind, i) => self.doc_menu(ui, *kind, *i, open),
-            What::Libraries => project_libs::library_menu(ui, &mut ask),
+            What::Libraries => project_libs::library_menu(ui, None, &mut ask),
             What::Lib(i) => project_libs::lib_menu(ui, &self.libs[*i], &mut ask),
             What::Variants | What::Variant(_) => entry(ui, "Variant Management...", "", "project.variants", self.todo),
             What::Outputs | What::Job(_) => entry(ui, "New Output Job File", "", "app.new.output_job_file", self.todo),
             What::Files => {}
             What::Dir(p) | What::File(p) => {
                 if ui.button("Show in Folder").clicked() {
-                    crate::shell::outjob_doc::reveal(p);
+                    outjob_doc::reveal(p);
                     ui.close();
                 }
             }
@@ -427,18 +528,97 @@ impl List<'_> {
         }
     }
 
-    fn part(&mut self, ui: &mut Ui, lib: usize, i: usize, depth: usize) {
-        let part = &self.libs[lib].parts[i];
-        let selected = self.front().and_then(|d| d.index.checked_sub(PART_DOC)).and_then(|i| self.shell.session.editing.get(i)).is_some_and(|p| p.id == part.id);
-        let note = if part.symbol_only { "No footprint" } else { &part.footprint };
-        let row = Row { depth, selected, dirty: part.dirty, note, warn: part.symbol_only, ..Row::new(Glyph::Part, &part.id) };
-        let tip = || format!("{}{}{}\nClick to edit its symbol; right-click for its footprint", part.id, if note.is_empty() { String::new() } else { format!(": {note}") }, if part.dirty { " (not saved)" } else { "" });
-        let r = row.show(ui, row_id((lib, &part.id)), tip);
-        let mut ask = r.clicked().then(|| LibDo::Open(part.id.clone(), DocKind::Schematic));
-        r.context_menu(|ui| project_libs::part_menu(ui, part, &mut ask));
-        if let Some(what) = ask {
+    /// Whether the part or footprint `id` is in the front tab.
+    fn in_front(&self, id: &str) -> bool {
+        self.front().and_then(|d| d.index.checked_sub(PART_DOC)).and_then(|i| self.shell.session.editing.get(i)).is_some_and(|p| p.id.eq_ignore_ascii_case(id))
+    }
+
+    fn ask(&mut self, what: Option<LibDo>) {
+        if let Some(what) = what {
             *self.todo = Some(Do::Lib(what));
         }
+    }
+
+    /// The Parts or the Footprints of a library, with how many it lists.
+    fn group(&mut self, ui: &mut Ui, lib: usize, group: Group, n: usize, line: &Line) {
+        let key = self.libs[lib].row_key(group, "");
+        let tip = || match group {
+            Group::Parts => "The parts of this library. Each links to a footprint",
+            Group::Footprints => "The footprints of this library. Several parts can link to one",
+        };
+        let r = Row { depth: line.depth, fold: line.fold, note: &n.to_string(), ..Row::new(None, group.title()) }.show(ui, row_id(&key), || tip().into());
+        if r.clicked() && line.fold != Fold::Leaf && self.shell.pn.find.trim().is_empty() {
+            *self.todo = Some(Do::Fold(key, line.fold == Fold::Shut));
+        }
+    }
+
+    /// Select a clicked row; a right-click on one that is selected keeps them all.
+    fn pick(&mut self, ui: &Ui, r: &Response, key: &str, selected: bool) {
+        if r.clicked() || r.secondary_clicked() && !selected {
+            *self.todo = Some(Do::Pick(key.into(), if r.clicked() { ui.input(|i| i.modifiers) } else { Modifiers::NONE }));
+        }
+    }
+
+    fn part(&mut self, ui: &mut Ui, lib: usize, i: usize, line: &Line) {
+        let part = &self.libs[lib].parts[i];
+        let key = self.libs[lib].row_key(Group::Parts, &part.id);
+        let picked = self.shell.pn.tree.selected.contains(&key);
+        let linked = if part.symbol_only { "No footprint" } else { &part.footprint };
+        // Open, its footprint is on a row of its own.
+        let note = if line.fold == Fold::Open { "" } else { linked };
+        let row = Row { depth: line.depth, fold: line.fold, selected: picked || self.in_front(&part.id), dirty: part.dirty, note, warn: part.symbol_only, ..Row::new(Glyph::Part, &part.id) };
+        let tip = || format!("{}{}{}\nDouble-click to open its symbol; right-click for the rest", part.id, if linked.is_empty() { String::new() } else { format!(": {linked}") }, if part.dirty { " (not saved)" } else { "" });
+        let r = row.show(ui, row_id(&key), tip);
+        self.pick(ui, &r, &key, picked);
+        let mut ask = r.double_clicked().then(|| LibDo::Open(part.id.clone(), DocKind::Schematic));
+        if r.clicked() && ask.is_none() && Row::on_fold(&r, line.depth) {
+            *self.todo = Some(Do::Fold(key, line.fold == Fold::Shut));
+        }
+        r.context_menu(|ui| project_libs::part_menu(ui, part, self.shell.pn.tree.picked_parts(&part.id), &mut ask));
+        self.ask(ask);
+    }
+
+    /// What an open part holds: its symbol, and the footprint it links to.
+    fn inside(&mut self, ui: &mut Ui, lib: usize, i: usize, kind: DocKind, depth: usize) {
+        let part = &self.libs[lib].parts[i];
+        let (glyph, label, note, tip) = match kind {
+            DocKind::Schematic => (Glyph::Symbol, "Symbol", "", "Double-click to open it"),
+            DocKind::Pcb if part.footprint.is_empty() => (Glyph::Footprint, "No footprint", "", "Double-click to draw one"),
+            DocKind::Pcb => (Glyph::Footprint, part.footprint.as_str(), "Link", "Double-click to open the footprint it links to"),
+        };
+        let key = self.libs[lib].row_key(Group::Parts, &part.id);
+        let r = Row { depth, note, ..Row::new(glyph, label) }.show(ui, row_id((key, label)), || tip.into());
+        self.ask(r.double_clicked().then(|| LibDo::Open(part.id.clone(), kind)));
+    }
+
+    fn footprint(&mut self, ui: &mut Ui, lib: usize, i: usize, depth: usize) {
+        let l = &self.libs[lib];
+        let f = &l.footprints[i];
+        let key = l.row_key(Group::Footprints, &f.name);
+        let picked = self.shell.pn.tree.selected.contains(&key);
+        let row = Row { depth, selected: picked || self.in_front(&footprint::id_of(&f.name)), dirty: f.dirty, note: &project_libs::used(f), ..Row::new(Glyph::Footprint, &f.name) };
+        let r = row.show(ui, row_id((&key, i)), || match f.parts.is_empty() {
+            true => format!("{}: no part links to it\nDouble-click to open it", f.name),
+            false => format!("{} to {}\nDouble-click to open it", parts_text(&f.parts, "links", "link"), f.name),
+        });
+        self.pick(ui, &r, &key, picked);
+        let mut ask = r.double_clicked().then(|| LibDo::OpenFootprint(f.which.clone()));
+        if r.clicked() {
+            r.request_focus();
+        }
+        if r.has_focus() {
+            // F2 and Delete work on the row clicked last, while the pointer stays in the panel.
+            let key = |k| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+            if key(Key::F2) {
+                ask = Some(project_libs::ask(FpAsk::Rename, l, f));
+            } else if key(Key::Delete) || key(Key::Backspace) {
+                ask = Some(project_libs::ask(if f.parts.is_empty() { FpAsk::Delete } else { FpAsk::InUse }, l, f));
+            } else if !ui.rect_contains_pointer(ui.clip_rect()) {
+                r.surrender_focus();
+            }
+        }
+        r.context_menu(|ui| project_libs::footprint_menu(ui, l, f, &mut ask));
+        self.ask(ask);
     }
 
     /// A placed part or net the search found.

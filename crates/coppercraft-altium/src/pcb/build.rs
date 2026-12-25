@@ -4,7 +4,7 @@
 //! defaults Altium gives a new object (rules-driven mask and paste, stroke font). Callers set the
 //! geometry with the typed setters.
 
-use super::prim::{Prim, kind};
+use super::prim::{Prim, Primitive, kind};
 use super::record::{Record, wr};
 use super::{Arc, Body, Data, Fill, Layer, Model, OutlineVertex, Pad, PcbDoc, PropRecord, Region, Text, Track, Via, WideString};
 use crate::ole::{Compound, Stream};
@@ -29,7 +29,20 @@ fn prim(ty: u8, subs: &[Vec<u8>]) -> Prim {
 /// outline as points, arcs cut into short chords) or ShapeBasedRegions6 (vertices with their
 /// arcs, closed by the first vertex's point). An arc vertex runs from it to the next vertex.
 pub fn region(layer: u8, props: &PropRecord, outline: &[OutlineVertex], shape_based: bool) -> Region {
-    Region(prim(kind::REGION, &[outlined(layer, props, outline, shape_based)]))
+    region_with_holes(layer, props, outline, &[], shape_based)
+}
+
+/// [`region`] with `holes`, which are points in both streams.
+pub fn region_with_holes(layer: u8, props: &PropRecord, outline: &[OutlineVertex], holes: &[Vec<(i32, i32)>], shape_based: bool) -> Region {
+    let mut m = outlined(layer, props, outline, shape_based);
+    m[14..16].copy_from_slice(&(holes.len() as u16).to_le_bytes());
+    for h in holes {
+        m.extend_from_slice(&(h.len() as u32).to_le_bytes());
+        for n in h.iter().flat_map(|&(x, y)| [x, y]) {
+            m.extend_from_slice(&f64::from(n).to_le_bytes());
+        }
+    }
+    Region(prim(kind::REGION, &[m]))
 }
 
 /// A 3D body of component `component` (its index in Components6), laid out as a region: for
@@ -74,6 +87,13 @@ fn outlined(layer: u8, props: &PropRecord, outline: &[OutlineVertex], shape_base
     let mut m = main(18);
     m[0] = layer;
     m.extend_from_slice(props.raw());
+    m.extend_from_slice(&vertices(outline, shape_based));
+    m
+}
+
+/// The vertices of a region or body: their number and each of them.
+pub(super) fn vertices(outline: &[OutlineVertex], shape_based: bool) -> Vec<u8> {
+    let mut m = vec![];
     if shape_based {
         m.extend_from_slice(&(outline.len() as u32).to_le_bytes());
         // The closing copy is a plain point: as Altium writes it when the first vertex is a line,
@@ -148,7 +168,9 @@ pub fn via() -> Via {
     wr(&mut m, 42, &(2 * MIL10).to_le_bytes());
     wr(&mut m, 46, &(2 * MIL10).to_le_bytes());
     wr(&mut m, 54, &(MIL10 * 4 / 10).to_le_bytes());
-    Via(prim(kind::VIA, &[m]))
+    let mut v = Via(prim(kind::VIA, &[m]));
+    v.set_layer(Layer::MultiLayer);
+    v
 }
 
 /// Make `v` a simple-stack via: every entry of its per-layer diameter table is its diameter.
@@ -353,7 +375,6 @@ impl PcbDoc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pcb::Primitive;
 
     #[test]
     fn blank_records_read_back() {

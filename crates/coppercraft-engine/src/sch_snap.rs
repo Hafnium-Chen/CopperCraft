@@ -18,18 +18,6 @@ pub enum Hot {
     Object,
 }
 
-/// Lines `at` up with the electrical points of the sheet: x moves to a point's x when within
-/// `range` of it, and y likewise, each axis on its own (Altium's Axes snap). A point already
-/// on a hot spot is left alone by the caller.
-pub fn axes(sheet: &sch::Sheet, at: Point, range: Coord) -> Point {
-    if range <= 0 {
-        return at;
-    }
-    let pts: Vec<Point> = sheet.items.iter().flat_map(|i| item_points(i)).map(|p| p.0).collect();
-    let near = |v: Coord, f: fn(&Point) -> Coord| pts.iter().map(f).filter(|c| (c - v).abs() <= range).min_by_key(|c| (c - v).abs()).unwrap_or(v);
-    pt(near(at.x, |p| p.x), near(at.y, |p| p.y))
-}
-
 /// Moves `at` onto a guide line of the sheet when within `range` of it, each axis on its own.
 pub fn guides(sheet: &sch::Sheet, at: Point, range: Coord) -> Point {
     if range <= 0 {
@@ -270,9 +258,14 @@ fn anchor(i: &sch::Item) -> Option<Point> {
 /// point (see [`grab_point`]) lands on the electrical hot spot of what stays (within `range`),
 /// else on the grid. So a part that was off the grid comes onto it when moved.
 pub fn drag_offset(sheet: &sch::Sheet, ids: &[Id], press: Point, now: Point, grid: Coord, range: Coord, hot: bool) -> Point {
+    drag_to(sheet, ids, press, now, grid, range, hot).0
+}
+
+/// [`drag_offset`], and whether it landed on a hot spot.
+pub fn drag_to(sheet: &sch::Sheet, ids: &[Id], press: Point, now: Point, grid: Coord, range: Coord, hot: bool) -> (Point, bool) {
     let held = grab_point(sheet, ids, press, hot);
     let want = held + (now - press);
-    electrical(sheet, want, range, grid, ids).map_or_else(|| land(held, now - press, grid), |h| h.0 - held)
+    electrical(sheet, want, range, grid, ids).map_or_else(|| (land(held, now - press, grid), false), |h| (h.0 - held, true))
 }
 
 /// Parts with a pin end off the grid, by designator, with the first such pin end.
@@ -305,7 +298,7 @@ mod tests {
     /// A symbol whose origin is 30 mil off its pins (as imported symbols often are).
     fn odd_symbol() -> sch::Symbol {
         let pin = |n: &str, x: Coord| sch::Pin { number: n.into(), name: n.into(), at: pt(x, 30 * MIL), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
-        sch::Symbol { pins: vec![pin("1", -130 * MIL), pin("2", 270 * MIL)], shapes: vec![], styles: vec![] }
+        sch::Symbol { pins: vec![pin("1", -130 * MIL), pin("2", 270 * MIL)], shapes: vec![], ..Default::default() }
     }
 
     #[test]
@@ -507,16 +500,6 @@ mod tests {
         let tee = tee.unwrap();
         assert!(tee.contains(&pt(4 * G, 2 * G)), "the T follows the wire: {tee:?}");
         assert!(orthogonal(&tee));
-    }
-
-    #[test]
-    fn axes_line_up_with_electrical_points_per_axis() {
-        let mut s = session();
-        s.run("sch.place.manual_junction", json!({"sheet": 0, "at": [1000, 5000]})).unwrap();
-        let sheet = &s.project.sheets[0];
-        assert_eq!(axes(sheet, pt(1100, 9000), 200), pt(1000, 9000));
-        assert_eq!(axes(sheet, pt(1100, 5100), 200), pt(1000, 5000));
-        assert_eq!(axes(sheet, pt(1100, 5100), 0), pt(1100, 5100));
     }
 
     #[test]

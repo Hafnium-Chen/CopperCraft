@@ -55,7 +55,7 @@ fn nets(b: &Board) -> HashMap<Id, &str> {
 /// The copper of one net: how long it is, and its vias.
 fn copper(b: Option<&Board>, net: &str) -> (i64, usize) {
     let Some((b, net)) = b.and_then(|b| Some((b, b.net(net)?))) else { return (0, 0) };
-    (coppercraft_route::net_length(b, net), b.items.iter().filter(|i| i.net == Some(net) && matches!(i.kind, Item::Via(_))).count())
+    (coppercraft_drc::net_length(b, net), b.items.iter().filter(|i| i.net == Some(net) && matches!(i.kind, Item::Via(_))).count())
 }
 
 /// The rows for `changes`, which made `to` of `from`: added, then changed, then removed.
@@ -204,7 +204,7 @@ pub fn table<'r>(ui: &mut Ui, id: &str, height: f32, count: usize, row: &dyn Fn(
         rows: count,
         tip: "",
         selected: |i| picked == Some(i),
-        cell: |i: usize, c| {
+        cell: |i: usize, c: usize| {
             let r = row(i);
             let cells: [&str; 5] = [word(r.kind), &r.object, &r.before, &r.after, &r.document];
             cells[c].to_string()

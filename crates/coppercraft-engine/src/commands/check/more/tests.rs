@@ -5,6 +5,8 @@ use crate::Session;
 use coppercraft_model::sch;
 use serde_json::{Value, json};
 
+mod nets;
+
 const MIL: i64 = 25_400;
 
 fn top() -> Session {
@@ -79,6 +81,15 @@ fn connectors(s: &mut Session, type_name: &str) {
     }
 }
 
+/// Two SPI connectors on one signal harness, the first with an entry CS that its type and the other lack.
+fn two_connectors(s: &mut Session) {
+    s.run("sch.harness.type", json!({"name": "SPI", "signals": ["SCK", "MOSI"]})).unwrap();
+    let a = s.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "SPI"})).unwrap();
+    s.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["3000mil", "2000mil"], "type": "SPI", "side": "left"})).unwrap();
+    s.run("sch.place.signal_harness", json!({"sheet": 0, "points": [["2000mil", "1700mil"], ["3000mil", "1700mil"]]})).unwrap();
+    s.run("sch.place.harness_entry", json!({"sheet": 0, "id": a["id"], "name": "CS"})).unwrap();
+}
+
 /// A sheet symbol Sub on Top with entry IN, and its sheet below with port IN.
 fn child(s: &mut Session) -> Value {
     let sym = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "Sub", "file": "Sub.SchDoc", "entries": [{"name": "IN", "side": "left", "offset": "200mil", "io": "input"}]})).unwrap();
@@ -90,12 +101,11 @@ fn port(s: &mut Session, x: i64, io: &str, name: &str) {
     s.run("sch.place.port", json!({"sheet": 0, "at": [x * MIL, 1000 * MIL], "io": io, "name": name})).unwrap();
 }
 
-/// An input and an unspecified port named SIG on one wire, with the check of port types asked for.
+/// An input and an unspecified port named SIG on one wire.
 fn two_ports(s: &mut Session) {
     port(s, 1000, "input", "SIG");
     port(s, 2000, "unspecified", "SIG");
     wire(s, (900, 1000), (2500, 1000));
-    s.run("sch.erc.set_level", json!({"kind": "connection_problem", "level": "Warning"})).unwrap();
 }
 
 /// R1 from a library part whose footprint has lost pad 2.
@@ -268,6 +278,23 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
         ("unconnected_object", |s| port(s, 3000, "input", "LONE")),
         ("connection_problem", two_ports),
         ("invalid_pin_mapping", no_pad_2),
+        ("harness_entry_unmatched", two_connectors),
+        ("harness_type_mismatch", two_connectors),
+        ("harness_dangling", |s| {
+            s.run("sch.place.signal_harness", json!({"sheet": 0, "points": [["500mil", "500mil"], ["900mil", "500mil"]]})).unwrap();
+        }),
+        ("repeated_sheet", |s| {
+            child(s);
+            s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "name": "Repeat(Ch, 4, 1)", "file": "Sub.SchDoc", "entries": []})).unwrap();
+        }),
+        ("under_title_block", |s| {
+            let (_, block) = coppercraft_model::frame::drawing_area(&s.project, &s.project.sheets[0]).unwrap();
+            let at = [(block.min.x + block.max.x) / 2, (block.min.y + block.max.y) / 2];
+            s.run("sch.place.net_label", json!({"sheet": 0, "at": at, "text": "UNDER"})).unwrap();
+        }),
+        ("missing_unit", |s| {
+            s.run("sch.place.part", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "part": "OPAMP-DUAL-SOIC8", "designator": "U1", "unit": 1})).unwrap();
+        }),
         ("wire_over_pin", |s| {
             header(s, 0);
             // Leave one pin crossed: a marker waives only its own.
@@ -275,16 +302,24 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
                 s.run("sch.place.no_erc", json!({"pin": pin, "violation": "wire_over_pin"})).unwrap();
             }
         }),
+        ("corner_on_wire", |s| {
+            wire(s, (1000, 1000), (3000, 1000));
+            s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "2000mil"], ["2000mil", "1000mil"], ["2500mil", "2000mil"]]})).unwrap();
+        }),
     ]
 }
 
 #[test]
 fn each_new_kind_fires_with_a_place_and_a_fix_and_a_no_erc_marker_waives_it() {
-    let cases = waivable();
+    let cases: Vec<_> = waivable().into_iter().chain(nets::waivable()).collect();
     let mut failures: Vec<String> = vec![];
     for (kind, build) in &cases {
         let mut s = top();
         build(&mut s);
+        if ["parameter_value_conflict", "overlapping_text", "overlapping_objects"].contains(kind) {
+            assert!(violations(&mut s, kind).is_empty(), "{kind} is off until it is asked for");
+            s.run("sch.erc.set_level", json!({"kind": kind, "level": "Warning"})).unwrap();
+        }
         let found = violations(&mut s, kind);
         let Some(v) = found.first() else {
             failures.push(format!("{kind}: does not fire: {:?}", kinds(&mut s)));
@@ -347,12 +382,14 @@ fn bus_names_are_classified() {
         assert_eq!(bus(bad), Bus::Syntax, "{bad}");
     }
     assert_eq!(bus("D[-1..3]"), Bus::Negative);
+    assert_eq!((bus("D[0..4096]"), bus("D[0..999999999]")), (Bus::Wide, Bus::Wide));
+    assert!(matches!(bus("D[4095..0]"), Bus::Range { .. }));
 }
 
 #[test]
 fn a_range_one_wide_and_a_bus_with_a_suffix_are_not_bus_mistakes() {
     let mut s = top();
-    named_wire(&mut s);
+    s.run("sch.place.bus", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["3000mil", "1000mil"]]})).unwrap();
     // One wide has no direction, so it does not run against A[7..0]; a suffix is a valid bus.
     for (x, text) in [(1500, "A[3..3]"), (2000, "A[7..0]"), (2500, "D[0..7]_A")] {
         label(&mut s, (x, 1000), text);
@@ -429,6 +466,7 @@ fn markers_on_a_wire_or_for_connections_cover_more_than_their_own_point() {
     let mut s = top();
     s.run("sch.place.part", json!({"sheet": 0, "at": ["2000mil", "2000mil"], "part": "RES-0603", "designator": "R1"})).unwrap();
     label(&mut s, (1500, 4000), "LOOSE");
+    s.run("sch.erc.set_level", json!({"kind": "unconnected_pin", "level": "Error"})).unwrap();
     assert_eq!(violations(&mut s, "unconnected_pin").len(), 2);
     s.run("sch.place.no_erc", json!({"pin": "R1.1", "violation": "connections"})).unwrap();
     assert_eq!(violations(&mut s, "unconnected_pin").len(), 1, "only the marked pin");
@@ -445,6 +483,25 @@ fn a_marker_on_a_pin_end_stays_on_that_pin() {
     assert_eq!(violations(&mut s, "unconnected_wire").len(), 1);
     s.run("sch.place.no_erc", json!({"pin": "R1.1"})).unwrap();
     assert_eq!(violations(&mut s, "unconnected_wire").len(), 1, "the marker on the pin does not cover the far end of its wire");
+}
+
+#[test]
+fn a_wire_that_joins_two_names_has_a_place_and_the_level_set_for_it() {
+    let mut s = top();
+    pin_wire(&mut s);
+    let p = pin(&s, "1");
+    // Out of the side of N1 to a wire named DP, 1.5 mil short of it: Altium joins that too.
+    s.run("sch.place.wire", json!({"sheet": 0, "points": [[p.0 - 1000 * MIL, p.1], [p.0 - 1000 * MIL, p.1 + 1000 * MIL - 38_100]]})).unwrap();
+    s.run("sch.place.wire", json!({"sheet": 0, "points": [[p.0 - 2000 * MIL, p.1 + 1000 * MIL], [p.0, p.1 + 1000 * MIL]]})).unwrap();
+    s.run("sch.place.net_label", json!({"sheet": 0, "at": [p.0 - 1500 * MIL, p.1 + 1000 * MIL], "text": "DP"})).unwrap();
+    let v = violations(&mut s, "net_short");
+    assert_eq!(v.len(), 1, "{:?}", kinds(&mut s));
+    let message = v[0]["message"].as_str().unwrap();
+    assert!(message.starts_with("Wire joins DP and N1 at (") && message.ends_with(" on Top"), "{message}");
+    assert!(v[0]["severity"] == "warning" && v[0]["at"]["x"] == p.0 - 1000 * MIL && v[0]["items"].as_array().unwrap().len() == 3, "{}", v[0]);
+    assert_eq!(violations(&mut s, "unconnected_wire").len(), 0, "an end 1.5 mil off a wire is on it");
+    s.project.params.push(coppercraft_model::Param { name: "ErcLevel.net_short".into(), value: "Error".into() });
+    assert_eq!(violations(&mut s, "net_short")[0]["severity"], "error");
 }
 
 #[test]
@@ -474,7 +531,7 @@ fn waived_violations_are_listed_on_request_and_not_counted() {
     let waived = all["suppressed"].as_array().unwrap();
     assert_eq!(waived.len(), 1);
     assert_eq!(waived[0]["kind"], "floating_net_label");
-    assert_eq!(waived[0]["title"], "Net label on nothing");
+    assert_eq!(waived[0]["title"], "Floating net labels");
     assert_eq!(all["violations"], plain["violations"], "waived rows are apart from the live ones");
     assert_eq!((&all["errors"], &all["warnings"]), (&plain["errors"], &plain["warnings"]));
 }
@@ -512,11 +569,9 @@ fn a_lone_port_is_unmatched_and_unconnected_at_the_level_the_project_sets() {
 
 #[test]
 fn port_types_are_compared_on_one_sheet_only_and_by_the_connection_matrix() {
-    // Off until the project sets a level for it: an input port feeding supply pins is common.
     let mut s = top();
     two_ports(&mut s);
-    s.run("sch.erc.reset", json!({"section": "error_reporting"})).unwrap();
-    assert!(violations(&mut s, "connection_problem").is_empty());
+    assert_eq!(violations(&mut s, "connection_problem")[0]["severity"], "warning", "the level of the matrix cell");
     s.run("sch.erc.set_level", json!({"kind": "connection_problem", "level": "Error"})).unwrap();
     let bad = violations(&mut s, "connection_problem");
     assert_eq!(bad.len(), 1, "{bad:?}");

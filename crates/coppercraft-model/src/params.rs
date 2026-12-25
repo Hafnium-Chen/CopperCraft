@@ -69,6 +69,21 @@ fn indirect(c: &Component, params: &[Param], v: &str) -> String {
     }
 }
 
+/// Give a board part its schematic part's parameters, as Update PCB does (ones set only on the
+/// board stay); returns how many changed.
+pub fn follow(sheet: &[Param], board: &mut Vec<Param>) -> usize {
+    let mut changed = 0;
+    for p in sheet.iter().filter(|p| !p.name.starts_with('_')) {
+        match board.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
+            Some(q) if q.value == p.value => continue,
+            Some(q) => q.value = p.value.clone(),
+            None => board.push(p.clone()),
+        }
+        changed += 1;
+    }
+    changed
+}
+
 /// The parameter name in an indirect value, when the full value is a reference.
 pub fn reference_name(value: &str) -> Option<&str> {
     value.strip_prefix('=').map(str::trim).filter(|name| !name.is_empty() && !name.contains(' '))

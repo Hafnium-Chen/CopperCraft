@@ -3,6 +3,7 @@
 
 use super::{Len, board_mut};
 use crate::{Command, Error, params};
+use coppercraft_model::copper;
 use coppercraft_model::geom::{Coord, to_mm};
 use coppercraft_model::pcb::{self, Ply, StackKind};
 use serde::Deserialize;
@@ -34,7 +35,7 @@ fn row(i: usize, l: &pcb::StackLayer) -> Value {
     json!({"index": i, "name": l.name, "kind": kind, "thickness_mm": to_mm(l.thickness), "material": l.material, "dk": l.dielectric_constant, "type": l.ply})
 }
 
-cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one layer of the stack, picked by `layer` (its name, or its row number from the top as pcb.stackup.layer with only `board` lists them): `thickness` (\"0.2mm\"; on copper also a weight like \"1oz\"), `dk` (the dielectric constant, 4.5 for FR-4, for impedance), `material` (\"FR-4\", \"Prepreg 2116\"), `name`, or `kind` (\"signal\" or \"plane\" for copper, \"core\" or \"prepreg\" for a dielectric, which also sets its material). The board's finished thickness follows; pcb.stackup sets the layer count.", edits: true,
+cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one layer of the stack, picked by `layer` (its name, or its row number from the top as pcb.stackup.layer with only `board` lists them): `thickness` (\"0.2mm\"; on copper also a weight like \"1oz\"), `dk` (the dielectric constant, 4.5 for FR-4, for impedance), `material` (\"FR-4\", \"Prepreg 2116\"), `name`, or `kind` (\"signal\" or \"plane\" for copper: a plane takes no tracks, and one made a signal layer keeps its polygons, \"core\" or \"prepreg\" for a dielectric, which also sets its material). The board's finished thickness follows; pcb.stackup sets the layer count.", edits: true,
     example: json!({"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -46,22 +47,29 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
         let names = || b.stack.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ");
         let i = match &which {
             Value::Number(n) => n.as_u64().map(|n| n as usize).filter(|n| *n < b.stack.layers.len()),
-            Value::String(n) => b.stack.layers.iter().position(|l| l.name.eq_ignore_ascii_case(n.trim())),
+            Value::String(n) => b.stack.layers.iter().position(|l| l.name.eq_ignore_ascii_case(n.trim())).or_else(|| {
+                // "Core" is "Core 1" on a board with one core.
+                let mut hits = (0..b.stack.layers.len()).filter(|i| b.stack.layers[*i].name.strip_suffix(" 1").is_some_and(|x| x.eq_ignore_ascii_case(n.trim())));
+                hits.next().filter(|_| !b.stack.layers.iter().any(|l| l.name.eq_ignore_ascii_case(&format!("{} 2", n.trim()))))
+            }),
             _ => None,
         }
         .ok_or_else(|| Error::Refused(format!("no stack layer {which}: give a name ({}) or a row number from 0", names())))?;
-        let copper = matches!(b.stack.layers[i].kind, StackKind::Signal | StackKind::Plane);
+        let is_copper = matches!(b.stack.layers[i].kind, StackKind::Signal | StackKind::Plane);
+        let nth = b.stack.layers[..i].iter().filter(|l| l.kind == StackKind::Dielectric).count();
+        let (was, dielectric) = ((b.stack.layers[i].thickness, b.stack.layers[i].dielectric_constant), b.stack.layers[i].kind == StackKind::Dielectric);
+        let mut plane = None;
         let l = &mut b.stack.layers[i];
         if let Some(t) = &a.thickness {
             let t = weight(t).ok_or_else(|| Error::Refused(format!("thickness `{t}`: write it like \"0.2mm\", \"8mil\" or, on copper, \"1oz\"")))?;
-            let (lo, hi) = if copper { (5_000, 210_000) } else { (10_000, 3_000_000) };
+            let (lo, hi) = if is_copper { (5_000, 210_000) } else { (10_000, 3_000_000) };
             if !(lo..=hi).contains(&t) {
-                return Err(Error::Refused(format!("{:.3} mm is outside {:.3} to {:.2} mm for {} {}", to_mm(t), to_mm(lo), to_mm(hi), if copper { "copper layer" } else { "layer" }, l.name)));
+                return Err(Error::Refused(format!("{:.3} mm is outside {:.3} to {:.2} mm for {} {}", to_mm(t), to_mm(lo), to_mm(hi), if is_copper { "copper layer" } else { "layer" }, l.name)));
             }
             l.thickness = t;
         }
         if let Some(dk) = a.dk {
-            if copper {
+            if is_copper {
                 return Err(Error::Refused(format!("{} is copper, which has no Dk; give dk to a dielectric", l.name)));
             }
             if !(1.0..=15.0).contains(&dk) {
@@ -79,15 +87,27 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
             l.name = n;
         }
         if let Some(k) = a.kind.map(|k| k.to_ascii_lowercase()) {
-            match (copper, k.as_str()) {
-                (true, "signal") => l.kind = StackKind::Signal,
-                (true, "plane") => l.kind = StackKind::Plane,
+            match (is_copper, k.as_str()) {
+                (true, "signal" | "plane") => plane = Some(k == "plane"),
                 (false, "core") if l.kind == StackKind::Dielectric => (l.ply, l.material) = (Some(Ply::Core), "FR-4 Core".into()),
                 (false, "prepreg") if l.kind == StackKind::Dielectric => (l.ply, l.material) = (Some(Ply::Prepreg), "FR-4 Prepreg".into()),
                 _ => return Err(Error::Refused(format!("{} cannot be kind `{k}`: copper takes \"signal\" or \"plane\", a dielectric \"core\" or \"prepreg\"", l.name))),
             }
         }
-        let out = row(i, l);
+        let now = (l.thickness, l.dielectric_constant);
+        if let Some(plane) = plane {
+            let p = b.stack.layers[..i].iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).count();
+            copper::set_plane(b, p, plane);
+        }
+        let out = row(i, &b.stack.layers[i]);
+        if let Some(c) = b.stackup.as_mut() {
+            // A Dk given for one that was assumed fills a gap; any other change departs from the fab's page.
+            let filled = dielectric && a.dk.is_some() && c.assumed.contains(&nth);
+            if filled {
+                c.assumed.retain(|x| *x != nth);
+            }
+            c.changed |= was.0 != now.0 || (was.1 != now.1 && !filled);
+        }
         let t = b.thickness();
         if t > 3_200_000 {
             return Err(Error::Refused(format!("the board would be {:.2} mm thick; fabs build up to 3.2 mm, so make a layer thinner", to_mm(t))));
@@ -120,5 +140,34 @@ mod tests {
         let e = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Nope"})).unwrap_err().to_string();
         assert!(e.contains(&diel), "{e}");
         assert!(s.run("pcb.stackup.layer", json!({"board": 0, "layer": diel, "thickness": "4mm"})).is_err());
+    }
+
+    /// An imported plane has a number of its own. Made a signal layer it takes tracks and keeps its
+    /// polygon and vias, and made a plane again it is the one it was.
+    #[test]
+    fn an_imported_plane_made_a_signal_layer_takes_tracks() {
+        use coppercraft_model::pcb::{Kind, Layer};
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": ["Top", {"name": "GND", "kind": "plane"}, "Mid", "Bottom"]})).unwrap();
+        let rows = s.project.boards[0].stack.layers.iter_mut().filter(|l| l.name == "GND");
+        rows.for_each(|l| (l.layer, l.altium) = (Some(Layer::Plane(0)), Some(39)));
+        s.run("pcb.pour.add", json!({"board": 0, "layer": 1, "net": "GND", "settings": {"remove_islands": false}, "points": [["1mm", "1mm"], ["39mm", "1mm"], ["39mm", "29mm"], ["1mm", "29mm"]]})).unwrap();
+        let pour = |s: &crate::Session| s.project.boards[0].items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.layer) } else { None });
+        assert_eq!(pour(&s), Some(Layer::Plane(0)));
+        let route = json!({"board": 0, "layer": 1, "from": ["5mm", "5mm"], "to_points": [["20mm", "5mm"]]});
+        assert!(s.run("pcb.route.interactive", route.clone()).is_err());
+
+        s.run("pcb.stackup.layer", json!({"board": 0, "layer": "GND", "kind": "signal"})).unwrap();
+        assert_eq!(pour(&s), Some(Layer::Copper(1)));
+        s.refill_pours = false;
+        s.run("pcb.route.interactive", route).unwrap();
+        assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, Kind::Track { layer: Layer::Copper(1), .. })));
+        assert_eq!(coppercraft_pour::stale(&s.project.boards[0]).len(), 1);
+
+        s.undo();
+        s.run("pcb.stackup.layer", json!({"board": 0, "layer": "GND", "kind": "plane"})).unwrap();
+        assert_eq!(pour(&s), Some(Layer::Plane(0)));
     }
 }

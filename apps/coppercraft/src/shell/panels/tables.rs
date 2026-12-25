@@ -7,6 +7,7 @@ use crate::shell::dialog::Kept;
 use crate::shell::panel_parts::{CONTROL, Col, Editing, Table, button, SOON, empty, height_left};
 use crate::shell::panel_rows::TEXT;
 use crate::shell::prop_rows;
+use crate::shell::props::{kind_words, plural};
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{designator_key, param, pcb, sch};
@@ -225,7 +226,7 @@ impl<'a> On<'a> {
             (On::Board(..), Some(PARTS)) => vec![(Field::Name, "Designator", 88.0), (Field::Value, "Comment", 140.0), (Field::Source, "Footprint", 0.0), (Field::Layer, "Layer", 100.0)],
             (On::Board(..), Some(_)) => vec![(Field::Name, "Net", 0.0), (Field::Layer, "Layer", 120.0)],
             (On::Board(..), None) => vec![(Field::Kind, "Kind", 88.0), (Field::Name, "Designator or net", 0.0), (Field::Layer, "Layer", 120.0)],
-            (On::Sheet(..), Some(PARTS)) => vec![(Field::Name, "Designator", 88.0), (Field::Value, "Value", 140.0), (Field::Source, "Library name", 0.0)],
+            (On::Sheet(..), Some(PARTS)) => vec![(Field::Name, "Designator", 88.0), (Field::Value, "Value", 140.0), (Field::Source, "Library Reference", 0.0)],
             (On::Sheet(..), Some(_)) => vec![(Field::Name, "Name", 0.0)],
             (On::Sheet(..), None) => vec![(Field::Kind, "Kind", 120.0), (Field::Name, "Name", 0.0)],
         };
@@ -244,16 +245,6 @@ impl<'a> On<'a> {
 fn angle(a: f64) -> String {
     let s = format!("{a:.2}");
     s.trim_end_matches('0').trim_end_matches('.').into()
-}
-
-/// "Bus Entry" for one, "Bus Entries" for more.
-fn plural(kind: &str, n: usize) -> String {
-    match kind {
-        _ if n == 1 => kind.into(),
-        k if k.ends_with('s') => format!("{k}es"),
-        k if k.ends_with("ry") => format!("{}ies", &k[..k.len() - 1]),
-        k => format!("{k}s"),
-    }
 }
 
 /// The edits, document, kind, search and, when only the selection is listed, its hash.
@@ -332,7 +323,7 @@ impl List {
                     }
                 }
             });
-            let name = |k: Option<&str>| k.map_or("All kinds".into(), |k| plural(k, 2));
+            let name = |k: Option<&str>| k.map_or("All kinds".into(), |k| kind_words(k, 2));
             prop_rows::dropdown_in(ui, vec2(150.0, CONTROL), &name(self.kind), |ui| {
                 let all: usize = kinds.iter().map(|k| k.1).sum();
                 for (k, n) in std::iter::once((None, all)).chain(kinds.iter().map(|k| (Some(k.0), k.1))) {
@@ -401,11 +392,7 @@ impl Shell {
         let key = (edits, doc, list.kind, list.search.trim().to_lowercase(), list.selected.then_some(hash));
         let rows = list.make(on, &key, &selection);
         let chosen = *list.count.get((key, hash), || rows.iter().filter(|p| selection.contains(&p.sel)).count());
-        let what = match list.kind {
-            Some(k @ "No ERC") => plural(k, rows.len()),
-            k => plural(k.unwrap_or("object"), rows.len()).to_lowercase(),
-        };
-        let copy = list.choices(ui, locked, &kinds, &format!("{} {what}, {chosen} selected", rows.len()));
+        let copy = list.choices(ui, locked, &kinds, &format!("{}, {chosen} selected", plural(rows.len(), list.kind.unwrap_or("object"))));
         ui.add_space(2.0);
 
         let mut fields = on.columns(list.kind);
@@ -631,7 +618,7 @@ mod tests {
 
     #[test]
     fn more_than_one() {
-        assert_eq!(["Bus", "Bus Entry", "Via"].map(|k| plural(k, 2)), ["Buses", "Bus Entries", "Vias"]);
-        assert_eq!((plural("Via", 1), angle(90.0), angle(12.5)), ("Via".into(), "90".into(), "12.5".into()));
+        assert_eq!(["Bus", "Bus Entry", "Via"].map(|k| kind_words(k, 2)), ["Buses", "Bus Entries", "Vias"]);
+        assert_eq!((kind_words("Via", 1), angle(90.0), angle(12.5)), ("Via".into(), "90".into(), "12.5".into()));
     }
 }

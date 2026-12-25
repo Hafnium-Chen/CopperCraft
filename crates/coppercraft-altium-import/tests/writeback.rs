@@ -601,7 +601,8 @@ fn corpus_delete_round_trips() {
     assert!(infos(&doc) == want, "information records follow the deletion");
     for s in &doc.compound.streams {
         let n = s.path.trim_start_matches('/').split('/').next().unwrap_or("");
-        if !["Tracks6", "Pads6"].contains(&n) && !coppercraft_altium_import::writeback::INDEXED.contains(&n) {
+        // Those with numbers in them are checked in tests/references.rs.
+        if !["Tracks6", "Pads6", "Dimensions6"].contains(&n) && !n.contains("Viol") && !coppercraft_altium_import::writeback::INDEXED.contains(&n) {
             assert!(orig.compound.stream(&s.path) == Some(&s.data[..]), "a stream that should not change did");
         }
     }
@@ -1287,7 +1288,8 @@ fn synthetic_part_texts(path: &Path, parts: &[(&str, f64)], angle: f64) {
     for (c, (side, rotation)) in parts.iter().enumerate() {
         let y = (1000 * (c + 1)).to_string() + "mil";
         doc.components_mut().push(PropRecord::from_pairs(&[("X", "1000mil".into()), ("Y", y), ("ROTATION", rotation.to_string()), ("LAYER", side.to_string()), ("SOURCEDESIGNATOR", format!("R{c}")), ("NAMEON", "FALSE".into())]));
-        for (text, role, a) in [("AB", None, angle), ("R", Some(true), 20.0)] {
+        let name = format!("R{c}");
+        for (text, role, a) in [("AB", None, angle), (name.as_str(), Some(true), 20.0)] {
             let wide = doc.wide_strings().len() as u32;
             doc.wide_strings_mut().push(build::wide_string(wide, text));
             let mut t = build::text(text, wide, role);
@@ -1368,6 +1370,39 @@ fn part_texts_plot_at_the_records_angle_on_both_sides() {
             assert!(same_angle(now, want), "{side} part {c}: hidden designator at {now}, not {want}");
         }
     }
+}
+
+/// Altium's part height is read, kept as it is written, and only a changed one goes back.
+#[test]
+fn a_part_height_is_read_and_a_changed_one_is_written_back() {
+    use coppercraft_model::pcb::COMPONENT_HEIGHT;
+    let dir = scratch("part-heights");
+    let src = dir.join("in").join("Board.PcbDoc");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    synthetic_part_texts(&src, &[("TOP", 0.0), ("BOTTOM", 0.0), ("TOP", 0.0)], 0.0);
+    let mut doc = PcbDoc::read(&src).unwrap();
+    for (c, h) in [(0, "68.8976mil"), (1, "40mil")] {
+        doc.components_mut()[c].set("HEIGHT", h);
+    }
+    doc.to_compound().write(&src).unwrap();
+    let heights = |path: &Path| -> Vec<String> { coppercraft_altium_import::import(path).unwrap().project.boards[0].components.iter().map(|c| coppercraft_model::param(&c.params, COMPONENT_HEIGHT).unwrap().to_string()).collect() };
+    assert_eq!(heights(&src), ["68.8976mil", "40mil", "0mil"], "no height is Altium's 0");
+
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    let r = coppercraft_altium_import::writeback::export(&p, &src, &dir.join("same")).unwrap();
+    assert!(r.changed.is_empty() && r.warnings.is_empty(), "{:?} {:?}", r.changed, r.warnings);
+    // Imported before heights were read, from a design whose library has a `ComponentHeight` of its own.
+    let mut old = p.clone();
+    old.boards[0].components[1].params = vec![coppercraft_model::Param { name: "ComponentHeight".into(), value: "1.1mm".into() }];
+    let r = coppercraft_altium_import::writeback::export(&old, &src, &dir.join("old")).unwrap();
+    assert!(r.changed.is_empty(), "{:?}", r.changed);
+    assert_eq!(heights(&dir.join("old/Board.PcbDoc")), ["68.8976mil", "40mil", "0mil"]);
+    p.boards[0].components[1].params.iter_mut().find(|p| p.name == COMPONENT_HEIGHT).unwrap().value = "55mil".into();
+    let r = coppercraft_altium_import::writeback::export(&p, &src, &dir.join("edit")).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(heights(&dir.join("edit/Board.PcbDoc")), ["68.8976mil", "55mil", "0mil"]);
+    let doc = PcbDoc::read(&dir.join("edit/Board.PcbDoc")).unwrap();
+    assert_eq!(doc.components()[2].get("HEIGHT"), None, "a part without one is left as it was");
 }
 
 /// Parts R1 to R`n` with `kind` in their component record, and an ordinary C1.
@@ -1545,7 +1580,7 @@ fn copper_on_an_internal_plane_is_not_written() {
     let track = |layer| Kind::Track { layer, a: pt(0, 0), b: pt(DX, DX), width: DX };
     let outline = vec![pt(0, 0), pt(DX * 10, 0), pt(DX * 10, DX * 10)];
     let pour = Pour { name: "Fill".into(), layer: Layer::Copper(2), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
-    let via = Via { at: pt(0, 0), diameter: DX * 2, hole: DX, from: Layer::Copper(0), to: Layer::Copper(2) };
+    let via = Via { at: pt(0, 0), diameter: DX * 2, hole: DX, from: Layer::Copper(0), to: Layer::Copper(2), mask: Default::default() };
     for (k, kind) in [track(Layer::Copper(3)), track(Layer::Copper(2)), track(Layer::Plane(1)), Kind::Via(via), Kind::Pour(pour)].into_iter().enumerate() {
         b.items.push(Item { id: coppercraft_model::Id(9_999_000 + k as u64), origin: None, net: None, kind }.into());
     }
@@ -1814,4 +1849,26 @@ fn a_new_via_does_not_take_another_vias_removed_pads() {
     let back = coppercraft_altium_import::import(&dir.join("out/Board.PcbDoc")).unwrap().project;
     let b = &back.boards[0];
     assert_eq!((b.items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).count(), b.stripped.len()), (2, 1));
+}
+
+/// A net class changed here is named for what it is when it is not written.
+#[test]
+fn a_changed_net_class_is_reported_as_one() {
+    use coppercraft_altium::ole::Stream;
+    use coppercraft_altium::sch::{Record as R, RecordStream};
+    use coppercraft_model::sch::Kind;
+    let path = scratch("net-class").join("Main.SchDoc");
+    let records = [
+        "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|",
+        "|RECORD=31|FONTIDCOUNT=1|SIZE1=10|FONTNAME1=Arial|",
+        "|RECORD=43|OWNERPARTID=-1|LOCATION.X=50|LOCATION.Y=50|NAME=Net Class|",
+        "|RECORD=41|OWNERINDEX=1|OWNERPARTID=-1|TEXT=Fast|NAME=ClassName|",
+    ].map(|s| R::from_payload(0, format!("{s}\0").into_bytes())).to_vec();
+    Compound { streams: vec![Stream { path: "/FileHeader".into(), data: RecordStream { records, trailing: vec![] }.encode().unwrap() }], ..Compound::default() }.write(&path).unwrap();
+    let mut p = coppercraft_altium_import::import(&path).unwrap().project;
+    let set = p.sheets[0].items.iter_mut().find_map(|i| match &mut i.kind { Kind::ParameterSet(s) => Some(s), _ => None }).unwrap();
+    set.params[0].value = "Faster".into();
+    let (_, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+    let said = report.warnings.join("; ");
+    assert!(said.contains("net class") && !said.contains("changed kind"), "{said}");
 }

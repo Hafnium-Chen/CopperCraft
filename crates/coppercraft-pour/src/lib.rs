@@ -8,10 +8,13 @@
 mod book;
 mod flat;
 mod geo;
+mod order;
 mod plane;
+pub use geo::added;
+pub use order::{Blocked, arrange, blocked, place, place_at, set_orders, smallest_first, touched, unblock};
 pub use plane::plane_relief;
 
-use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
+use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
 use coppercraft_model::{Id, Project};
 use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_shapes::Copper;
@@ -158,6 +161,19 @@ pub fn offset_pad_border(outline: &[Point], offset: Coord) -> Vec<Point> {
         .map_or_else(Vec::new, |ring| ring.into_iter().map(geo::point).collect())
 }
 
+/// `p` with its edges moved out by `by` and round corners, or in where `by` is negative: it can
+/// then fall apart, or vanish.
+pub fn grown(p: &Polygon, by: Coord) -> Vec<Polygon> {
+    if by == 0 {
+        return vec![p.clone()];
+    }
+    let rings = geo::polygon(&[std::slice::from_ref(&p.outline), &p.holes].concat());
+    let mut band = vec![];
+    rings.iter().for_each(|r| geo::stroke_ring(r, by.abs() as f64, mm(0.001) as f64, &mut band));
+    let shapes = if by > 0 { geo::union(&[rings, band].concat()) } else { geo::op(&geo::union(&rings), &geo::union(&band), OverlayRule::Difference) };
+    shapes.into_iter().map(to_polygon).collect()
+}
+
 /// Connection style for a target with the effective pour settings already applied.
 pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Connect {
     let (explicit, fallback) = if via { (overrides.vias, settings.vias) } else { (overrides.pads, settings.pads) };
@@ -244,6 +260,10 @@ pub fn repour_many(board: &mut Board, ids: &[Id], s: &Settings) -> Result<(), Er
 pub fn repour_changed(board: &mut Board, ids: &[Id], s: &Settings) -> Result<Vec<Id>, Error> {
     repour_on(board, ids, s, true, threads())
 }
+
+/// How many points of obstacles to cut at a time. On the two AFC boards (134 and 146 pours, 10
+/// threads) this takes a repour from about 6.8 GB to 3.2 GB, in about the same time.
+const BATCH: usize = 100_000;
 
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
@@ -370,15 +390,21 @@ fn find(board: &Board, id: Id) -> Result<(usize, u32, usize), Error> {
 /// Board pours that are out of date: what they were poured from (their outline and rules, the
 /// board edge, the copper near them) or their fill changed since coppercraft-pour last poured them, or
 /// coppercraft-pour never did. Compares the hash stored on each pour with a fresh one, without pouring.
+/// An empty pour whose outline encloses nothing is never out of date: no repour can fill it.
 pub fn stale(board: &Board) -> Vec<Id> {
     if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_))) {
         return vec![];
     }
     let s = Settings::from_board(board);
-    let cu = flat::flatten(board, s.tolerance.max(100));
+    stale_among(board, &s, &flat::flatten(board, s.tolerance.max(100)))
+}
+
+/// [`stale`], with the board's copper `cu` flattened already.
+fn stale_among(board: &Board, s: &Settings, cu: &[Cu]) -> Vec<Id> {
     let book = Book::of(board);
     board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(p) if stamp(&book, i, &p.fill, &s, &cu).is_some_and(|h| h != p.poured) => Some(it.id),
+        Kind::Pour(p) if p.fill.is_empty() && on_one_line(&p.outline) => None,
+        Kind::Pour(p) if stamp(&book, i, &p.fill, s, cu).is_some_and(|h| h != p.poured) => Some(it.id),
         _ => None,
     }).collect()
 }
@@ -497,6 +523,12 @@ impl Near {
 /// plane its rules and the outlines and nets of the pours that split it. `cu` is
 /// the flattened board. None for a pour not on a copper layer. Never 0.
 fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
+    let Kind::Pour(p) = &book.board.items[idx].kind else { return None };
+    stamp_as(book, idx, p.order, fill, s, cu)
+}
+
+/// [`stamp`] as if the pour's order number were `order`, with the same pours above it.
+fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let (board, layers) = (book.board, &book.copper);
     let item = &board.items[idx];
@@ -509,7 +541,7 @@ fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> 
     };
     let tol = s.tolerance.max(100);
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    format!("{:?}|{:?}|{}|{:?}|{}|{:?}", p.layer, p.net.or(item.net), p.order, p.outline, p.remove_islands, s).hash(&mut h);
+    format!("{:?}|{:?}|{}|{:?}|{}|{:?}", p.layer, p.net.or(item.net), order, p.outline, p.remove_islands, s).hash(&mut h);
     for f in fill {
         f.outline.hash(&mut h);
         f.holes.hash(&mut h);
@@ -620,17 +652,20 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let near = Near::new(&p.outline, s, gaps.reach(), &book.connect);
     let same = |c: &Cu| net.is_some() && c.net == net;
     let clear = |c: &Cu| gaps.to(c) as f64;
-    let mut obstacles: Vec<Contour> = vec![];
+    let mut obstacles = geo::Cutter::new(allowed, BATCH);
     let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     let mut own: Vec<Contour> = vec![];
-    for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)) {
+    let mut here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)).collect();
+    // Left to right, so that what overlaps is mostly cut in the same batch.
+    here.sort_by_cached_key(|c| c.geo.bounds().0.x);
+    for c in here {
         let connect = if same(c) { connection_for(book, c, s, &p.settings) } else { Connect::Direct };
         match c.role {
-            Role::Cutout => c.geo.grown(0.0, tolf, &mut obstacles),
-            Role::KeepOut => c.geo.grown(clear(c), tolf, &mut obstacles),
-            Role::Hole(plated) if !(plated && same(c)) => c.geo.grown(clear(c), tolf, &mut obstacles),
+            Role::Cutout => obstacles.cut(|out| c.geo.grown(0.0, tolf, out)),
+            Role::KeepOut => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
+            Role::Hole(plated) if !(plated && same(c)) => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
             Role::Hole(_) => {}
-            _ if !same(c) || connect == Connect::None => c.geo.grown(clear(c), tolf, &mut obstacles),
+            _ if !same(c) || connect == Connect::None => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
             _ => {
                 c.geo.grown(0.0, tolf, &mut own);
                 if let Connect::Relief { .. } = connect {
@@ -639,7 +674,7 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
             }
         }
     }
-    let allowed = geo::op(&allowed, &geo::union(&obstacles), OverlayRule::Difference);
+    let allowed = obstacles.finish();
 
     let mut gaps = vec![];
     for (c, k) in &reliefs {

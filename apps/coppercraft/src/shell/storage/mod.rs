@@ -263,8 +263,8 @@ impl Shell {
     }
 
     fn store_body(&mut self, ui: &mut Ui, rows: &[Row], history: Option<&history::History>, today: Date) {
+        let reading = self.session.path.is_some() && self.store.history.now.is_none();
         if rows.is_empty() {
-            let reading = self.session.path.is_some() && self.store.history.now.is_none();
             let (title, text) = match self.store.chip {
                 _ if reading => ("", "Reading the history..."),
                 _ if !self.store.find.is_empty() => ("Nothing found", "No line of the history has these words."),
@@ -274,8 +274,8 @@ impl Shell {
             };
             return parts::empty(ui, title, text, |_| {});
         }
-        // Something is always picked, the newest to begin with.
-        if !self.store.picked.as_ref().is_some_and(|p| rows.iter().any(|r| r.pick == *p)) {
+        // Something is always picked, the newest to begin with: that is known once git is read.
+        if !reading && !self.store.picked.as_ref().is_some_and(|p| rows.iter().any(|r| r.pick == *p)) {
             self.store.picked = Some(rows[0].pick.clone());
         }
         let wide = ui.available_width();
@@ -300,7 +300,7 @@ impl Shell {
     fn store_list(&mut self, ui: &mut Ui, height: f32, rows: &[Row]) {
         let col = |title, width| parts::Col { title, width, right: false };
         let wide = ui.available_width();
-        let all = [col("Kind", 82.0), col("What happened", 0.0), col("Size", 66.0), col("Who", 72.0), col("When", 88.0), col("ID", 48.0)];
+        let all = [col("Kind", 82.0), col("What happened", 0.0), col("Size", 74.0), col("Who", 72.0), col("When", 88.0), col("ID", 48.0)];
         let few = [col("Kind", 78.0), col("What happened", 0.0), col("When", 88.0)];
         let narrow = wide < 520.0;
         let dim = Tokens::get().form_dim;

@@ -70,6 +70,9 @@ struct ProjectHeader {
     format: String,
     name: String,
     next_id: u64,
+    /// In the header, where a build that does not know it still opens the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    altium: Option<crate::AltiumLink>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -201,6 +204,9 @@ struct BoardHeader {
     schematic_constraints: pcb::SchematicConstraints,
     #[serde(default, skip_serializing_if = "is_zero")]
     imported: u32,
+    /// In the header, which older versions read past, not on a line of its own, which they refuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stackup: Option<pcb::ChosenStackup>,
 }
 
 #[derive(Deserialize)]
@@ -215,6 +221,8 @@ enum BoardLine {
     ComponentClass(pcb::ComponentClass),
     Pair(pcb::DiffPair),
     PairClass(pcb::PairClass),
+    PadClass(pcb::PadClass),
+    PolygonClass(pcb::PolygonClass),
     Options(pcb::BoardOptions),
     Rule(pcb::Rule),
     Component(pcb::Component),
@@ -277,7 +285,7 @@ fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&BoardHeader { format: BOARD_FORMAT.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported })?;
+    doc.header(&BoardHeader { format: BOARD_FORMAT.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone() })?;
     for l in &board.stack.layers {
         doc.line("stack", l)?;
     }
@@ -304,6 +312,12 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     }
     for c in &board.pair_classes {
         doc.line("pair_class", c)?;
+    }
+    for c in &board.pad_classes {
+        doc.line("pad_class", c)?;
+    }
+    for c in &board.polygon_classes {
+        doc.line("polygon_class", c)?;
     }
     if let Some(o) = &board.options {
         doc.line("options", o)?;
@@ -362,7 +376,7 @@ fn sanitise(name: &str, fallback: &str) -> String {
     if s.is_empty() { fallback.into() } else { s }
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -468,11 +482,13 @@ pub fn doc_names(project: &Project, saved: Option<&Path>) -> DocNames {
 struct Rendered {
     header: String,
     files: BTreeMap<String, Vec<u8>>,
+    /// Files the project names but was opened without: never written, nor removed if they are back.
+    missing: BTreeSet<String>,
 }
 
 fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> Result<Rendered, Error> {
     let mut head = Doc::default();
-    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id })?;
+    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| l.seen_from(dir)) })?;
     for p in &project.params {
         head.line("param", p)?;
     }
@@ -485,7 +501,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
     for t in &project.harness_types {
         head.line("harness_type", t)?;
     }
-    let mut files = BTreeMap::new();
+    let (mut files, mut missing) = (BTreeMap::new(), BTreeSet::new());
     let (sheet_paths, board_paths) = doc_paths(project, prev, listed, Some(dir));
     for (sheet, path) in project.sheets.iter().zip(sheet_paths) {
         head.line("sheet", &DocRef { id: sheet.id, path: path.clone() })?;
@@ -498,7 +514,11 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
     for m in &project.models {
         let path = format!("models/{}.step", m.sha256());
         head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone() })?;
-        files.insert(path, m.step.clone());
+        if m.missing() {
+            missing.insert(path);
+        } else {
+            files.insert(path, m.step.clone());
+        }
     }
     if !project.logo.is_empty() {
         head.line("logo", &LogoRef { path: LOGO_FILE.into() })?;
@@ -514,7 +534,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
         head.line("image", &LogoRef { path: path.clone() })?;
         files.insert(path, png.clone());
     }
-    Ok(Rendered { header: head.0, files })
+    Ok(Rendered { header: head.0, files, missing })
 }
 
 // ---- reading
@@ -595,7 +615,7 @@ fn parse_merged_sheet(text: &str, path: &str) -> Result<(sch::Sheet, Was), Error
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
     let (h, lines): (BoardHeader, Vec<BoardLine>) = parse_doc(text, BOARD_FORMAT, path)?;
-    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, ..Default::default() };
+    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, stackup: h.stackup, ..Default::default() };
     let mut old_rooms = vec![];
     for l in lines {
         match l {
@@ -608,6 +628,8 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::ComponentClass(v) => b.component_classes.push(v),
             BoardLine::Pair(v) => b.pairs.push(v),
             BoardLine::PairClass(v) => b.pair_classes.push(v),
+            BoardLine::PadClass(v) => b.pad_classes.push(v),
+            BoardLine::PolygonClass(v) => b.polygon_classes.push(v),
             BoardLine::Options(v) => b.options = Some(v),
             BoardLine::Rule(v) => b.rules.push(v),
             BoardLine::Component(v) => b.components.push(v.into()),
@@ -646,7 +668,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
 /// Parse a `.ccprj` and the documents it lists, relative to its folder `dir`.
 fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
     let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
-    let mut p = Project { name: head.name, next_id: head.next_id, ..Default::default() };
+    let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), ..Default::default() };
     let mut listed = vec![];
     let mut were = BTreeSet::new();
     for line in lines {
@@ -667,9 +689,13 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
                 p.boards.push(board.into());
             }
             ProjectLine::Model(m) => {
-                let step = read_bytes(read, dir, &m.path)?;
+                // A model is only looked at, so the design opens without its file: see `Model::missing`.
+                let step = match read(&dir.join(relative(&m.path)?)) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && m.path.starts_with("models/") => vec![],
+                    _ => read_bytes(read, dir, &m.path)?,
+                };
                 // The file is named by its content's hash, so a save need not hash it again.
-                let hash = m.path.strip_prefix("models/").and_then(|f| f.strip_suffix(".step")).filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+                let hash = m.path.strip_prefix("models/").and_then(|f| f.strip_suffix(".step")).filter(|h| step.is_empty() || h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
                 p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), ..Model::new(m.id, m.name, step) });
             }
             ProjectLine::Logo(l) => p.logo = read_bytes(read, dir, &l.path)?.into(),
@@ -767,6 +793,16 @@ pub fn read_board(text: &str) -> Result<pcb::Board, Error> {
     parse_board(text, "the board")
 }
 
+/// A sheet from the text of a `.ccsch`.
+pub fn read_sheet(text: &str) -> Result<sch::Sheet, Error> {
+    parse_sheet(text, "the sheet")
+}
+
+/// The text of a sheet's `.ccsch`.
+pub fn write_sheet(sheet: &sch::Sheet) -> Result<String, Error> {
+    sheet_text(sheet)
+}
+
 /// The text of a board's `.ccpcb`.
 pub fn write_board(board: &pcb::Board) -> Result<String, Error> {
     board_text(board)
@@ -830,7 +866,7 @@ fn target(project: &Project, path: &Path) -> Result<Target, Error> {
 
 /// Write `bytes` to `path` through a temporary file and a rename. Unchanged files are left
 /// alone, so their modification times stay put.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(());
     }
@@ -906,9 +942,10 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
         None if !keep_names => remove_if_present(&change_order::path_of(&header))?,
         None => {}
     }
-    // Only our own kinds of file: a hand-edited `.ccprj` cannot make a save delete anything else.
-    let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png"));
-    let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old)).collect();
+    // Only our own kinds of file in the project's own folder: a hand-edited `.ccprj`, or one from
+    // somebody else, cannot make a save delete anything else.
+    let ours = |p: &str| in_folder(p) && (has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png")));
+    let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old) && !rendered.missing.contains(old)).collect();
     if !gone.is_empty() {
         // An old name can still be a file just written, on a disk that ignores case or how
         // Unicode spells a letter: compare the files themselves, not their names.
@@ -969,6 +1006,22 @@ pub fn own_files(path: &Path) -> Vec<PathBuf> {
     let prev = std::fs::read(&file).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
     let docs: Vec<PathBuf> = prev.sheets.values().chain(prev.boards.values()).filter_map(|rel| Some(dir.join(relative(rel).ok()?))).collect();
     std::iter::once(file).chain(docs).collect()
+}
+
+/// Whether a path a project gives stays in the project's own folder.
+fn in_folder(rel: &str) -> bool {
+    Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// The sheets and boards that [`save`] of `project` to `path`, its own file, would remove: the
+/// `.ccprj` there lists them and `project` has them no more.
+pub fn removed_by_save(project: &Project, path: &Path) -> Vec<PathBuf> {
+    let names = doc_names(project, Some(path));
+    let kept: BTreeSet<String> = names.sheets.iter().chain(&names.boards).map(|n| n.to_lowercase()).collect();
+    let Ok(file) = locate(path) else { return vec![] };
+    let dir = dir_of(&file);
+    let prev = std::fs::read(&file).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    prev.sheets.values().chain(prev.boards.values()).filter(|rel| in_folder(rel) && !kept.contains(&rel.to_lowercase())).map(|rel| dir.join(rel)).filter(|f| f.is_file()).collect()
 }
 
 /// The file `open` reads for `path`: `path` itself, or a folder's single .ccprj.

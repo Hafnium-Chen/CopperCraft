@@ -28,13 +28,15 @@ pub struct BoxSel<T = Sel> {
     pub mirrored: bool,
     /// The live result and the corner it was worked out for.
     pub live: Vec<T>,
+    /// The part texts of a sheet it would select, when it takes no whole object.
+    pub texts: Vec<String>,
     last: Option<Point>,
 }
 
 impl<T> BoxSel<T> {
     pub fn new(start: Point, shift: bool, ctrl: bool) -> Self {
         let how = if ctrl { How::Toggle } else if shift { How::Add } else { How::Replace };
-        BoxSel { start, how, mirrored: false, live: vec![], last: None }
+        BoxSel { start, how, mirrored: false, live: vec![], texts: vec![], last: None }
     }
 
     /// Left to right on screen: a window.
@@ -59,11 +61,18 @@ impl<T> BoxSel<T> {
 }
 
 /// The selection after a box: `hits` replace, add to or toggle against `base`.
-pub fn combine<T: Clone + PartialEq>(base: &[T], hits: Vec<T>, how: How) -> Vec<T> {
+pub fn combine<T: Clone + Eq + std::hash::Hash>(base: &[T], hits: Vec<T>, how: How) -> Vec<T> {
+    let set = |v: &[T]| v.iter().cloned().collect::<std::collections::HashSet<T>>();
     match how {
         How::Replace => hits,
-        How::Add => base.iter().cloned().chain(hits.into_iter().filter(|h| !base.contains(h))).collect(),
-        How::Toggle => base.iter().filter(|s| !hits.contains(s)).cloned().chain(hits.iter().filter(|h| !base.contains(h)).cloned()).collect(),
+        How::Add => {
+            let had = set(base);
+            base.iter().cloned().chain(hits.into_iter().filter(|h| !had.contains(h))).collect()
+        }
+        How::Toggle => {
+            let (had, hit) = (set(base), set(&hits));
+            base.iter().filter(|s| !hit.contains(s)).cloned().chain(hits.into_iter().filter(|h| !had.contains(h))).collect()
+        }
     }
 }
 
@@ -120,27 +129,28 @@ pub fn showing(b: &pcb::Board, shown: &dyn Fn(pcb::Layer) -> bool, single: bool)
 pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(pcb::Layer) -> bool, single: bool) -> Vec<u64> {
     let on = |i: usize| f & (1 << i) != 0;
     let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
-    let touches = |id: u64, k: Option<&pcb::Kind>| match k {
-        Some(pcb::Kind::Track { a, b: e, width, .. }) => seg_hits(*a, *e, r.inflate(width / 2)),
-        Some(pcb::Kind::Via(v)) => {
+    let rings_hit = |rings: Vec<Vec<Point>>| rings.iter().any(|g| ring_hits(g, r, true));
+    let touches = |k: &pcb::Kind| match k {
+        pcb::Kind::Track { a, b: e, width, .. } => seg_hits(*a, *e, r.inflate(width / 2)),
+        pcb::Kind::Via(v) => {
             let c = pt(v.at.x.clamp(r.min.x, r.max.x), v.at.y.clamp(r.min.y, r.max.y));
             c.distance(v.at) <= (v.diameter / 2) as f64
         }
         // A pour or region is touched by its edge: a box drawn inside a ground pour leaves it alone.
-        Some(pcb::Kind::Pour(p)) => ring_hits(&p.outline, r, false),
-        Some(pcb::Kind::Region { polygon, .. }) => ring_hits(&polygon.outline, r, false),
-        _ => view::board_item_outline(b, id, 0).is_some_and(|rings| rings.iter().any(|g| ring_hits(g, r, true))),
+        pcb::Kind::Pour(p) => ring_hits(&p.outline, r, false),
+        pcb::Kind::Region { polygon, .. } => ring_hits(&polygon.outline, r, false),
+        k => view::kind_outline(k, 0).is_some_and(rings_hit),
     };
-    let take = |id: u64, k: Option<&pcb::Kind>| if window { view::board_item_box(b, id).is_some_and(within) } else { touches(id, k) };
+    let take = |k: &pcb::Kind| if window { within(view::kind_box(k)) } else { touches(k) };
     let items = b.items.iter().filter(|i| on(super::board_props::object_of(&i.kind)) && shown(view::layer_of(&i.kind)));
-    let items = items.filter(|i| take(i.id.0, Some(&i.kind))).map(|i| i.id.0);
+    let items = items.filter(|i| take(&i.kind)).map(|i| i.id.0);
     let parts = b.components.iter().filter(|c| on(0) && part_shows(b, c, shown, single));
     let part = |c: &pcb::Component| {
         if !single {
-            return take(c.id.0, None);
+            return if window { within(view::footprint_box(c)) } else { rings_hit(coppercraft_model::outline::component_rings(c, 0)) };
         }
         let rings: Vec<Vec<Point>> = part_kinds(b, c, shown).filter_map(|k| view::kind_outline(&k, 0)).flatten().collect();
-        if window { within(rings.iter().flatten().copied().collect()) } else { rings.iter().any(|g| ring_hits(g, r, true)) }
+        if window { within(rings.iter().flatten().copied().collect()) } else { rings_hit(rings) }
     };
     items.chain(parts.filter(|c| part(c)).map(|c| c.id.0)).collect()
 }
@@ -148,10 +158,11 @@ pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(
 /// The designators, comments and other texts of parts a box `r` selects, as (part, text): not those
 /// of the parts in `whole`, which come with their part.
 pub fn text_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(pcb::Layer) -> bool, whole: &[u64]) -> Vec<(u64, u64)> {
+    let whole: std::collections::HashSet<u64> = whole.iter().copied().collect();
     let mut out = vec![];
     for c in b.components.iter().filter(|c| !whole.contains(&c.id.0)) {
         for i in c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Text(_)) && super::board_props::lets(f, Some(&i.kind))) {
-            let Some((_, k @ pcb::Kind::Text(_))) = view::part_item(b, c.id.0, i.id.0) else { continue };
+            let Some(k @ pcb::Kind::Text(_)) = view::part_item_of(b, c, i.id.0) else { continue };
             let rings = view::kind_outline(&k, 0).filter(|_| shown(view::layer_of(&k))).unwrap_or_default();
             let all: Rect = rings.iter().flatten().copied().collect();
             if !all.is_empty() && if window { r.contains(all.min) && r.contains(all.max) } else { rings.iter().any(|g| ring_hits(g, r, true)) } {
@@ -204,7 +215,8 @@ impl Shell {
         } else if let Some(board) = self.board_index() {
             let shown = |l: pcb::Layer| self.can_pick(l);
             let f = super::board_props::filter();
-            self.session.project.boards.get(board).map(|bd| {
+            let own = coppercraft_model::panel::own_text(&self.session.project, board);
+            own.as_ref().or(self.session.project.boards.get(board).map(|b| &**b)).map(|bd| {
                 let ids = board_hits(bd, r, window, f, &shown, self.pn.show.single);
                 let texts = text_hits(bd, r, window, f, &shown, &ids).into_iter().map(|(id, item)| Sel::Part { board, id, item });
                 let arrays = super::panels::arrays::boxed(&self.session.project, board, r, window, f);
@@ -216,22 +228,45 @@ impl Shell {
         combine(&self.session.selection, hits, b.how)
     }
 
+    /// The part texts a box from the start to `cur` selects: only when it takes none of the `items`
+    /// and no whole objects are selected already.
+    fn box_texts(&self, b: &BoxSel, cur: Point, items: &[Sel]) -> Vec<String> {
+        let Some(s) = self.sheet_index().and_then(|i| self.session.project.sheets.get(i)) else { return vec![] };
+        if !items.is_empty() || (b.how != How::Replace && !self.session.selection.is_empty()) {
+            return vec![];
+        }
+        let (r, window) = (Rect::new(b.start, cur), b.window(cur));
+        let hits = view::sch_labels_in(s, |t| if window { r.contains(t.min) && r.contains(t.max) } else { r.intersects(&t) });
+        combine(self.picked_labels(), hits, b.how)
+    }
+
     /// Each frame while the box is out.
     pub(super) fn box_frame(&mut self, p: &egui::Painter, xf: &view::Xf, cur: Point) {
         let Some(mut b) = self.opts.boxsel.take() else { return };
+        let moved = b.last != Some(cur);
         b.frame(p, xf, cur, |b| self.box_result(b, cur));
+        if moved {
+            b.texts = self.box_texts(&b, cur, &b.live);
+        }
         self.opts.boxsel = Some(b);
     }
 
     /// Release: one `edit.select` with the result.
     pub(super) fn box_end(&mut self, b: BoxSel, end: Point) {
         let items = self.box_result(&b, end);
+        let texts = self.box_texts(&b, end, &items);
         let _ = self.session.run("edit.select", json!({"items": items}));
+        self.pick_texts(texts);
     }
 
     /// The live result, outlined as the selection would be while the box is out.
     pub(super) fn box_live(&self) -> Option<&[Sel]> {
         self.opts.boxsel.as_ref()?.shown()
+    }
+
+    /// The part texts the box would select, while it is out.
+    pub(super) fn box_texts_live(&self) -> Option<&[String]> {
+        self.opts.boxsel.as_ref().filter(|b| b.shown().is_some()).map(|b| &b.texts[..])
     }
 }
 
@@ -266,7 +301,7 @@ mod tests {
         b.items.push(track(1, pcb::Layer::Copper(0), mm(2.0, 2.0), mm(4.0, 2.0)).into());
         b.items.push(track(2, pcb::Layer::Copper(0), mm(4.0, 5.0), mm(12.0, 5.0)).into());
         b.items.push(track(3, pcb::Layer::Copper(1), mm(3.0, 3.0), mm(4.0, 3.0)).into());
-        b.items.push(item(4, pcb::Kind::Via(pcb::Via { at: mm(3.0, 4.0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) })).into());
+        b.items.push(item(4, pcb::Kind::Via(pcb::Via { at: mm(3.0, 4.0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() })).into());
         b
     }
 
@@ -369,6 +404,104 @@ mod tests {
         s.drag_begin(at(3.0, 1.0), tol);
         s.drag_end(at(14.0, 8.0));
         assert!(s.session.selection.is_empty());
+    }
+
+    #[test]
+    fn a_box_round_what_is_drawn_takes_a_power_flag_and_a_part() {
+        let mut s = shell(DocKind::Schematic);
+        let sheet = s.sheet_index().unwrap();
+        for (i, style) in ["bar", "arrow", "wave", "circle", "power_ground", "signal_ground", "earth"].into_iter().enumerate() {
+            for rotation in [0, 90, 180, 270] {
+                let at = mm(50.8 + 25.4 * i as f64, 101.6);
+                let id = s.session.run("sch.place.power_port", json!({"sheet": sheet, "at": [at.x, at.y], "net": "+3V3", "style": style, "angle": rotation})).unwrap()["id"].as_u64().unwrap();
+                let sh = &s.session.project.sheets[sheet];
+                let item = sh.items.iter().find(|i| i.id.0 == id).unwrap();
+                let b = view::sheet_item_box(item);
+                assert!(b.width().max(b.height()) < 10_000_000, "{style} {rotation}: {b:?} is much larger than the flag");
+                assert!(b.contains(at), "{style} {rotation}: its pin is part of it");
+                assert_eq!(sheet_hits(sh, b, true), vec![id], "{style} {rotation}");
+                s.session.run("edit.undo", json!({})).unwrap();
+            }
+        }
+        // A part whose origin is far off its body: the box goes round what is drawn.
+        let at = mm(101.6, 101.6);
+        let id = s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [at.x, at.y], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        let sch::Kind::Component(mut c) = s.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).unwrap().kind.clone() else { panic!() };
+        let was = view::component_box(&c);
+        let off = mm(50.8, 0.0);
+        c.symbol.pins.iter_mut().for_each(|p| p.at = p.at + off);
+        c.symbol.shapes = vec![sch::Shape::Polygon { points: vec![off, off + mm(0.0, 7.62), off + mm(2.54, 0.0)], width: 0, filled: true }];
+        let now = view::component_box(&c);
+        assert!(!now.contains(at), "{now:?} still holds the origin");
+        assert!(now.max.y >= was.min.y.max(at.y + 7_620_000), "the polygon counts");
+    }
+
+    /// Two parts with their texts, and where the texts are drawn.
+    fn two_parts(s: &mut Shell) -> usize {
+        let sheet = s.sheet_index().unwrap();
+        for (x, d) in [(4000, "R1"), (6000, "R2")] {
+            s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [format!("{x}mil"), "4000mil"], "designator": d, "value": "10k"})).unwrap();
+        }
+        // Clear of the parts, so a box can take them alone.
+        for d in ["R1", "R2"] {
+            for (which, y) in [("designator", 4700), ("comment", 4500)] {
+                s.session.run("sch.label.set", json!({"designator": d, "which": which, "at": [if d == "R1" { "4000mil" } else { "6000mil" }, format!("{y}mil")]})).unwrap();
+            }
+        }
+        s.session.run("edit.select", json!({"items": []})).unwrap();
+        sheet
+    }
+
+    fn texts(s: &Shell) -> Vec<sch::LabelPlace> {
+        let sh = &s.session.project.sheets[s.sheet_index().unwrap()];
+        sh.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c) } else { None }).flat_map(|c| { let (d, k) = sch::LabelRoom::new(sh).labels(c); [d, k.unwrap()] }).collect()
+    }
+
+    #[test]
+    fn several_part_texts_are_selected_by_box_and_shift_click_and_move_and_turn_together() {
+        let mut s = shell(DocKind::Schematic);
+        let sheet = two_parts(&mut s);
+        let (tol, before) = (50_000, texts(&s));
+        let all = view::sch_labels_in(&s.session.project.sheets[sheet], |_| true);
+        assert_eq!(all, ["D:R1", "C:R1", "D:R2", "C:R2"]);
+        let boxes: Vec<Rect> = before.iter().map(|l| view::label_box(&pcb::TextFont::Stroke, l)).collect();
+        let one = boxes[0].union(boxes[1]).inflate(300_000);
+        // Left to right, wholly inside: both texts of R1.
+        s.drag_begin(one.min, tol);
+        s.drag_end(one.max);
+        assert_eq!((s.picked_labels(), s.session.selection.len()), (&all[..2], 0));
+        // Right to left through the designators' row only: those it touches.
+        let (a, b) = (boxes[0].centre(), boxes[2].centre());
+        s.drag_begin(pt(boxes[2].max.x + 600_000, b.y), tol);
+        s.drag_end(pt(a.x, a.y + 10_000));
+        assert_eq!(s.picked_labels(), ["D:R1", "D:R2"]);
+        // Shift+click adds one and takes it out again.
+        s.opts.shift = true;
+        for n in [3, 2] {
+            s.tool_click(boxes[1].centre(), super::super::tools::Click::Left, tol);
+            assert_eq!(s.picked_labels().len(), n);
+        }
+        s.opts.shift = false;
+        // A drag of one takes the other along, as one step, and both stay selected.
+        let by = pt(5_080_000, 2_540_000);
+        s.drag_begin(a, tol);
+        s.drag_end(a + by);
+        let now = texts(&s);
+        assert_eq!([now[0].at, now[1].at, now[2].at, now[3].at], [before[0].at + by, before[1].at, before[2].at + by, before[3].at]);
+        assert_eq!(s.picked_labels().len(), 2);
+        // Space turns them as a group: side by side becomes one above the other.
+        s.dispatch("edit.rotate");
+        let turned = texts(&s);
+        assert_eq!((turned[0].at.x, (turned[0].at.y - turned[2].at.y).abs()), (turned[2].at.x, before[2].at.x - before[0].at.x));
+        assert_eq!(turned[1], before[1]);
+        for _ in 0..2 {
+            s.session.run("edit.undo", json!({})).unwrap();
+        }
+        assert_eq!(texts(&s), before, "one step each");
+        // A box that takes a whole part takes parts only, and forgets the texts.
+        s.drag_begin(pt(3000 * 25_400, 3000 * 25_400), tol);
+        s.drag_end(pt(5000 * 25_400, 5000 * 25_400));
+        assert_eq!((s.session.selection.len(), s.picked_labels().len()), (1, 0));
     }
 
     #[test]

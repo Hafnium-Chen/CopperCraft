@@ -4,7 +4,8 @@ fn scratch(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("coppercraft-vcs-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d.canonicalize().unwrap()
+    // Windows adds \\?\ to a full path, which git and the merge driver's command do not take.
+    PathBuf::from(d.canonicalize().unwrap().to_str().unwrap().trim_start_matches(r"\\?\"))
 }
 
 fn status(r: &Repo) -> Vec<(String, FileStatus)> {
@@ -180,6 +181,66 @@ fn a_project_at_the_root_commits_everything() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Issue 951: Git for Windows writes text files with CRLF line endings unless told not to. That is
+/// no change of the user's, and it is not what a revision records.
+#[test]
+fn line_endings_git_wrote_are_no_change_and_a_real_edit_still_is() {
+    let d = scratch("crlf");
+    let mut a = init(&d.join("a")).unwrap();
+    write(&d, "a/a.ccsch", "one\ntwo\n");
+    write(&d, "a/b.ccsch", "one\n");
+    write(&d, "a/kept.bat", "crlf\r\n");
+    a.commit_all("first").unwrap();
+    git_cli(&d, &["clone", "-q", "-c", "core.autocrlf=true", "a", "b"]);
+    let b = d.join("b");
+    let read = |f: &str| std::fs::read_to_string(b.join(f)).unwrap();
+    assert_eq!(read("a.ccsch"), "one\r\ntwo\r\n", "git changed the line endings");
+    let mut r = open(&b).unwrap();
+    assert!(status(&r).is_empty(), "{:?}", status(&r));
+
+    // A pull brings files with CRLF in, and the next one is not refused for them.
+    for text in ["one\nthree\n", "one\nfour\n"] {
+        write(&d, "a/a.ccsch", text);
+        a.commit_all("next").unwrap();
+        assert_eq!(r.pull(None).unwrap().files.len(), 1);
+        assert_eq!(read("a.ccsch"), text.replace('\n', "\r\n"));
+        assert!(status(&r).is_empty(), "{:?}", status(&r));
+    }
+
+    // An edit is seen with either line ending, a pull leaves it alone, and only it is recorded.
+    write(&d, "a/a.ccsch", "one\nfive\n");
+    a.commit_all("theirs").unwrap();
+    for mine in ["one\r\nmine\r\n", "one\nmine\n"] {
+        write(&b, "a.ccsch", mine);
+        assert_eq!(status(&r), [("a.ccsch".to_string(), FileStatus::Modified)]);
+        assert!(r.pull(None).unwrap_err().to_string().contains("(a.ccsch)"));
+        assert_eq!(read("a.ccsch"), mine);
+    }
+    r.discard().unwrap();
+    assert!(status(&r).is_empty());
+    write(&b, "b.ccsch", "mine\r\n");
+    write(&b, "new.ccsch", "new\r\n");
+    let files: Vec<String> = r.commit_all("mine").unwrap().files.into_iter().map(|f| f.path).collect();
+    assert_eq!(files, ["b.ccsch", "new.ccsch"]);
+    assert_eq!((r.read_at("HEAD", "b.ccsch").unwrap(), r.read_at("HEAD", "new.ccsch").unwrap()), (b"mine\n".to_vec(), b"new\n".to_vec()));
+    assert!(status(&r).is_empty() && git_cli(&b, &["status", "--porcelain"]).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Where git leaves line endings alone, changing them is a change.
+#[test]
+fn line_endings_count_where_git_does_not_convert_them() {
+    let d = scratch("lf");
+    init(&d).unwrap();
+    git_cli(&d, &["config", "core.autocrlf", "false"]);
+    write(&d, "a.ccsch", "one\n");
+    let mut r = open(&d).unwrap();
+    r.commit_all("first").unwrap();
+    write(&d, "a.ccsch", "one\r\n");
+    assert_eq!(status(&r), [("a.ccsch".to_string(), FileStatus::Modified)]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn pull_leaves_a_merge_someone_left_open() {
     let (d, r) = shared("merging");
@@ -301,6 +362,21 @@ mod merging {
         assert!(m.text.contains("{\"id\":10,\"designator\":\"D1\"") && m.text.contains("{\"id\":11,\"designator\":\"D2\""), "{}", m.text);
     }
 
+    /// The header holds the link to the Altium originals: one side's stays with the other's
+    /// changes, and two that differ are a conflict, never one of them in silence.
+    #[test]
+    fn the_link_to_the_altium_files_survives_a_merge() {
+        let link = |hash: &str| format!("\"next_id\":11,\"altium\":{{\"path\":\"../a/L.PrjPcb\",\"files\":{{\"L.PrjPcb\":\"{hash}\"}}}}");
+        let linked = edit(BASE, "\"next_id\":10", &link("aa"));
+        let other = edit(BASE, "\"next_id\":10", "\"next_id\":12") + "{\"component\":{\"id\":10,\"designator\":\"D2\",\"x\":0}}\n";
+        for (a, b) in [(&linked, &other), (&other, &linked)] {
+            let m = merge(BASE, a, b);
+            assert!(m.conflicts.is_empty() && m.text.contains("\"L.PrjPcb\":\"aa\"") && m.text.contains("\"next_id\":12"), "{}", m.text);
+        }
+        let (ours, theirs) = (edit(&linked, "aa", "bb"), edit(&linked, "aa", "cc"));
+        assert_eq!(merge(&linked, &ours, &theirs).conflicts.len(), 1);
+    }
+
     /// Issue 679.2: each side adds a document under the project's next id. Both stay listed,
     /// whichever side settles conflicts, and so do pictures, which have no id at all.
     #[test]
@@ -378,6 +454,39 @@ mod merging {
             assert_eq!(net_names(&m), ["GND", "VCC", "SCL", "SDA"]);
             assert_eq!(net_of(&m), nets(&[(10, "GND"), (11, "VCC"), (12, "SCL"), (13, "SDA"), (14, "SCL")]));
         }
+    }
+
+    /// A net put in before others moves their numbers, which is no change to the copper on them.
+    #[test]
+    fn a_net_added_before_others_is_the_only_change() {
+        let project = |b: Board| coppercraft_model::Project { boards: vec![b.into()], ..Default::default() };
+        let a = project(board(&["GND", "VCC"], &[(10, "GND"), (11, "VCC")]));
+        let b = project(board(&["AUX", "GND", "VCC"], &[(10, "GND"), (11, "VCC")]));
+        let changes = crate::diff::diff(&a, &b);
+        assert!(changes.iter().all(|c| c.object != "track"), "{:?}", changes.iter().map(|c| &c.summary).collect::<Vec<_>>());
+        let moved = project(board(&["AUX", "GND", "VCC"], &[(10, "GND"), (11, "AUX")]));
+        let ids: Vec<_> = crate::diff::diff(&a, &moved).iter().filter(|c| c.object == "track").map(|c| c.id).collect();
+        assert_eq!(ids, [Some(Id(11))]);
+    }
+
+    /// A part moved in Altium comes back with its pads a nanometre off, which is no footprint edit;
+    /// a pad on another layer or further away is.
+    #[test]
+    fn a_moved_part_whose_pads_round_another_way_only_moved() {
+        use coppercraft_model::pcb::{Component, Footprint};
+        let with = |x: i64, pad: i64, layer: Layer| {
+            let kind = Kind::Track { layer, a: pt(pad, 0), b: pt(pad, 1000), width: 100 };
+            let footprint = Footprint { items: vec![Item { id: Id(3), origin: None, net: None, kind }], ..Default::default() };
+            let placement = coppercraft_model::geom::BoardPlacement { at: pt(x, 0), rotation: 0.0, mirror: false };
+            let mut b = board(&[], &[]);
+            b.components.push(Component { id: Id(2), origin: None, designator: "C1".into(), placement, footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into());
+            coppercraft_model::Project { boards: vec![b.into()], ..Default::default() }
+        };
+        let was = with(0, 977_499, Layer::Copper(0));
+        let said = |now| crate::diff::diff(&was, &now).into_iter().map(|c| c.summary).collect::<Vec<_>>();
+        assert_eq!(said(with(1_000_000, 977_498, Layer::Copper(0))), ["C1 moved 1.0 mm"]);
+        assert_eq!(said(with(0, 977_499, Layer::Copper(1))), ["C1 footprint edited"]);
+        assert_eq!(said(with(0, 977_509, Layer::Copper(0))), ["C1 footprint edited"]);
     }
 
     /// The same track moved to different nets is still a conflict, and either choice is a real net.

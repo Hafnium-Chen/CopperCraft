@@ -189,6 +189,7 @@ pub fn rows(history: Option<&History>, orders: &[ChangeOrder], today: Date) -> V
     let mut out: Vec<Row> = orders
         .iter()
         .enumerate()
+        .rev()
         .map(|(i, o)| Row {
             pick: Pick::Order(o.id),
             what: o.title(),
@@ -217,7 +218,8 @@ pub fn rows(history: Option<&History>, orders: &[ChangeOrder], today: Date) -> V
             time: c.time,
         }));
     }
-    // A change order of the same second as a revision was saved in it.
+    // A change order of the same second as a revision was saved in it. Two of one second stay in
+    // the order they were made, the later first.
     out.sort_by_key(|r| (std::cmp::Reverse(r.time), r.pick.kind() == Kind::Order));
     out
 }

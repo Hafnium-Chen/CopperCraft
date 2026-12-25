@@ -25,6 +25,7 @@ cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one I
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.ipc2581", v)?;
+        super::needs::ready(s)?;
         let doc = document_project(s);
         if let Some(why) = coppercraft_pour::out_of_date(&doc, a.board) {
             return Err(Error::Refused(why));
@@ -33,6 +34,7 @@ cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one I
         let variant = variant_or_active(&p, a.variant);
         let mut warnings = vec![];
         let xml = coppercraft_outjob::ipc2581::write(&p, a.board, variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
+        super::bom_checks::warn(s, &p, a.board, variant.as_deref(), &mut warnings)?;
         let base = s.path.as_deref().map(project_dir).unwrap_or_default();
         let path = match a.path {
             Some(p) if p.is_relative() => base.join(p),

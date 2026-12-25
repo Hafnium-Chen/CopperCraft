@@ -768,10 +768,10 @@ mod tests {
         s.session.project.boards[0].nets = (0..5000).map(|i| pcb::Net { name: format!("NET_{i}") }).collect();
         let ctx = egui::Context::default();
         frame(&mut s, &ctx, 600.0, vec![]);
-        let kept = Rc::as_ptr(s.pn.nav.lines.get_kept().unwrap());
+        let kept = Rc::as_ptr(s.pn.nav.lines.now().unwrap());
         let shown = frame(&mut s, &ctx, 600.0, vec![]).iter().filter(|t| t.0.starts_with("NET_")).count();
         assert!((5..40).contains(&shown), "{shown}");
-        assert_eq!(Rc::as_ptr(s.pn.nav.lines.get_kept().unwrap()), kept, "the same rows as the frame before");
+        assert_eq!(Rc::as_ptr(s.pn.nav.lines.now().unwrap()), kept, "the same rows as the frame before");
     }
 
     #[test]

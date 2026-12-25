@@ -336,7 +336,7 @@ mod tests {
     /// through hole of 1 mm.
     fn plane() -> Board {
         use coppercraft_model::pcb::{Hole, LayerStack, StackKind, StackLayer};
-        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let mut b = board();
         b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
         let pcb::Kind::Pour(p) = &mut b.items[0].kind else { unreachable!() };
@@ -347,7 +347,7 @@ mod tests {
     }
 
     fn via(b: &mut Board, id: u64, net: u32, x: f64, y: f64) {
-        let v = Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+        let v = Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2), mask: Default::default() };
         b.items.push(Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Via(v) }.into());
     }
 

@@ -12,8 +12,24 @@ use coppercraft_model::file::DocNames;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Parts listed under one library; search finds the rest of a whole KiCad import.
+/// Rows listed in one group of a library; search finds the rest of a whole KiCad import.
 const SHOWN: usize = 200;
+
+/// The two lists of a library.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Group {
+    Parts,
+    Footprints,
+}
+
+impl Group {
+    pub fn title(self) -> &'static str {
+        match self {
+            Group::Parts => "Parts",
+            Group::Footprints => "Footprints",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum What {
@@ -46,6 +62,8 @@ pub(super) struct Node {
     pub dirty: bool,
     pub check: Check,
     pub git: Option<Git>,
+    /// Its Altium original was changed outside.
+    pub outside: bool,
     up: Option<usize>,
     /// The rows inside it are the ones after it, up to here.
     pub end: usize,
@@ -70,6 +88,8 @@ pub(super) struct Facts<'a> {
     pub git: &'a HashMap<PathBuf, Git>,
     /// Everything in that folder.
     pub folder: &'a [Entry],
+    /// The Altium files that were changed outside, by name.
+    pub outside: &'a [String],
 }
 
 /// A file's name without its ending.
@@ -89,7 +109,7 @@ struct Tree(Vec<Node>);
 impl Tree {
     fn add(&mut self, up: Option<usize>, what: What, key: String, glyph: impl Into<Option<Glyph>>, label: impl Into<String>) -> &mut Node {
         let depth = up.map_or(0, |u| self.0[u].depth + 1);
-        self.0.push(Node { what, key, glyph: glyph.into(), depth, label: label.into(), file: String::new(), note: String::new(), dirty: false, check: Check::default(), git: None, up, end: 0, shut: false });
+        self.0.push(Node { what, key, glyph: glyph.into(), depth, label: label.into(), file: String::new(), note: String::new(), dirty: false, check: Check::default(), git: None, outside: false, up, end: 0, shut: false });
         self.0.last_mut().expect("just added")
     }
 
@@ -104,15 +124,17 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
     let git = |file: &Path| f.dir.and_then(|d| f.git.get(&d.join(file))).copied();
     let mut t = Tree::default();
     let top = t.add(None, What::Project, "project".into(), Glyph::Project, stem(Path::new(&f.names.project)));
+    top.outside = f.outside.iter().any(|o| o.to_lowercase().ends_with(".prjpcb"));
     (top.file, top.dirty, top.git) = (f.names.project.clone(), f.dirty, git(Path::new(&f.names.project)));
 
     let sources = t.folder(0, What::Sources, "src", "Source Documents");
     t.0[sources].check = f.checks.rest;
-    let doc = |t: &mut Tree, up: usize, kind, i: usize, id: u64, name: &str, file: Option<&String>, glyph| {
+    let doc = |t: &mut Tree, up: usize, kind, i: usize, id: u64, (name, from): (&str, &str), file: Option<&String>, glyph| {
         let file = file.cloned().unwrap_or_default();
         let label = if name.trim().is_empty() { stem(Path::new(&file)) } else { bare(name).to_string() };
         let node = t.add(Some(up), What::Doc(kind, i), format!("doc:{id}"), glyph, label);
         (node.dirty, node.check, node.git) = ((f.changed)(kind, i), f.checks.doc(id), git(Path::new(&file)));
+        node.outside = f.outside.iter().any(|o| o == from);
         node.file = file;
     };
     // The row each depth of the hierarchy goes under.
@@ -120,18 +142,23 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
     for &(i, depth) in f.order {
         let Some(s) = p.sheets.get(i) else { continue };
         above.truncate(depth + 1);
-        doc(&mut t, above[above.len() - 1], DocKind::Schematic, i, s.id.0, &s.name, f.names.sheets.get(i), Glyph::Sheet);
+        doc(&mut t, above[above.len() - 1], DocKind::Schematic, i, s.id.0, (&s.name, &s.file), f.names.sheets.get(i), Glyph::Sheet);
         above.push(t.0.len() - 1);
     }
     for (i, b) in p.boards.iter().enumerate() {
-        doc(&mut t, sources, DocKind::Pcb, i, b.id.0, &b.name, f.names.boards.get(i), if b.arrays.is_empty() { Glyph::Board } else { Glyph::Panel });
+        doc(&mut t, sources, DocKind::Pcb, i, b.id.0, (&b.name, &b.file), f.names.boards.get(i), if b.arrays.is_empty() { Glyph::Board } else { Glyph::Panel });
     }
 
     let libs = t.folder(0, What::Libraries, "libs", "Component Libraries");
     for (i, l) in f.libs.iter().enumerate() {
-        let node = t.add(Some(libs), What::Lib(i), format!("lib:{}", l.remove.as_deref().unwrap_or_default()), Glyph::Library, &l.title);
-        (node.file, node.dirty, node.shut) = (l.file.clone(), l.parts.iter().any(|p| p.dirty), l.remove.is_some());
-        node.note = if l.parts.is_empty() { "Empty".into() } else { l.parts.len().to_string() };
+        let node = t.add(Some(libs), What::Lib(i), l.key(), Glyph::Library, &l.title);
+        (node.file, node.dirty, node.shut) = (l.file.clone(), l.dirty(), l.remove.is_some());
+        node.note = match (l.parts.len(), l.footprints.len()) {
+            (0, 0) => "Empty".into(),
+            (0, 1) => "1 footprint".into(),
+            (0, n) => format!("{n} footprints"),
+            (n, _) => n.to_string(),
+        };
         node.git = l.path.as_deref().and_then(git);
     }
 
@@ -201,7 +228,7 @@ impl Node {
     }
 
     fn holds_rows(&self, i: usize, libs: &[Lib]) -> bool {
-        self.end > i + 1 || matches!(self.what, What::Lib(l) if !libs[l].parts.is_empty())
+        self.end > i + 1 || matches!(self.what, What::Lib(l) if !libs[l].parts.is_empty() || !libs[l].footprints.is_empty())
     }
 }
 
@@ -209,6 +236,8 @@ impl Node {
 pub(super) fn fold_all(nodes: &[Node], libs: &[Lib], folds: &mut Folds) {
     let rows: Vec<&Node> = nodes.iter().enumerate().filter(|(i, n)| n.what != What::Project && n.holds_rows(*i, libs)).map(|(_, n)| n).collect();
     let open = !rows.iter().any(|n| n.is_open(folds));
+    // The lists in a library and its parts go back to how they start.
+    folds.retain(|k, _| !(k.starts_with("lib:") && k.contains('|')));
     folds.insert("project".into(), true);
     folds.extend(rows.iter().map(|n| (n.key.clone(), open)));
 }
@@ -216,9 +245,15 @@ pub(super) fn fold_all(nodes: &[Node], libs: &[Lib], folds: &mut Folds) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum At {
     Node(usize),
+    /// A library, and which of its lists this holds, with how many rows.
+    Group(usize, Group, usize),
     /// A library, and a part in it.
     Part(usize, usize),
-    /// This many more parts are not listed.
+    /// The symbol or the footprint link of a part.
+    Inside(usize, usize, DocKind),
+    /// A library, and a footprint in it.
+    Footprint(usize, usize),
+    /// This many more rows are not listed.
     More(usize),
     Heading(&'static str),
     /// A placed part or net the search found.
@@ -233,11 +268,42 @@ pub(super) struct Line {
     pub fold: Fold,
     pub check: Check,
     pub git: Option<Git>,
+    pub outside: bool,
 }
 
 impl Line {
     fn new(at: At, depth: usize) -> Line {
-        Line { at, depth, fold: Fold::Leaf, check: Check::default(), git: None }
+        Line { at, depth, fold: Fold::Leaf, check: Check::default(), git: None, outside: false }
+    }
+}
+
+const GROUPS: [Group; 2] = [Group::Parts, Group::Footprints];
+
+/// One list of a library, with `rows` of it: open unless it was folded, and all open in a search.
+fn list(lines: &mut Vec<Line>, lib: &Lib, (l, group): (usize, Group), depth: usize, rows: &[usize], folds: &Folds, searching: bool) {
+    if rows.is_empty() && searching {
+        return;
+    }
+    let open = searching || folds.get(&lib.row_key(group, "")).copied().unwrap_or(true);
+    let fold = if rows.is_empty() { Fold::Leaf } else { Fold::of(open) };
+    lines.push(Line { fold, ..Line::new(At::Group(l, group, rows.len()), depth) });
+    if fold != Fold::Open {
+        return;
+    }
+    for &i in rows.iter().take(SHOWN) {
+        if group == Group::Footprints {
+            lines.push(Line::new(At::Footprint(l, i), depth + 1));
+            continue;
+        }
+        // A search lists parts folded too: their footprint is on the row.
+        let open = folds.get(&lib.row_key(group, &lib.parts[i].id)).copied().unwrap_or(false);
+        lines.push(Line { fold: Fold::of(open), ..Line::new(At::Part(l, i), depth + 1) });
+        if open {
+            lines.extend([DocKind::Schematic, DocKind::Pcb].map(|kind| Line::new(At::Inside(l, i, kind), depth + 2)));
+        }
+    }
+    if rows.len() > SHOWN {
+        lines.push(Line::new(At::More(rows.len() - SHOWN), depth + 1));
     }
 }
 
@@ -251,14 +317,18 @@ pub(super) fn flatten(nodes: &[Node], libs: &[Lib], folds: &Folds, want: &str, f
         What::Dir(_) | What::File(_) => holds(&n.label, want),
         _ => holds(&n.label, want) || holds(&n.file, want),
     };
-    // The parts that match, by library; a library that matches itself shows all of its parts.
-    let parts = |n: &Node| -> Vec<(usize, usize)> {
+    // The rows of a library's list that match; a library that matches itself shows them all.
+    let rows = |n: &Node, group: Group| -> Vec<usize> {
         let What::Lib(l) = n.what else { return vec![] };
         let all = !searching || named(n);
-        libs[l].parts.iter().enumerate().filter(|(_, p)| all || holds(&p.id, want) || holds(&p.footprint, want)).map(|(i, _)| (l, i)).collect()
+        let fits = |i: &usize| all || match group {
+            Group::Parts => holds(&libs[l].parts[*i].id, want) || holds(&libs[l].parts[*i].footprint, want),
+            Group::Footprints => holds(&libs[l].footprints[*i].name, want),
+        };
+        (0..if group == Group::Parts { libs[l].parts.len() } else { libs[l].footprints.len() }).filter(fits).collect()
     };
     let mut keep = vec![!searching; nodes.len()];
-    for (i, n) in nodes.iter().enumerate().filter(|(_, n)| searching && (named(n) || !parts(n).is_empty())) {
+    for (i, n) in nodes.iter().enumerate().filter(|(_, n)| searching && (named(n) || GROUPS.iter().any(|&g| !rows(n, g).is_empty()))) {
         keep[i] = true;
         let mut up = n.up;
         while let Some(u) = up.filter(|&u| !std::mem::replace(&mut keep[u], true)) {
@@ -273,7 +343,7 @@ pub(super) fn flatten(nodes: &[Node], libs: &[Lib], folds: &Folds, want: &str, f
             i += 1;
             continue;
         }
-        let mut line = Line { check: n.check, git: n.git, ..Line::new(At::Node(i), n.depth) };
+        let mut line = Line { check: n.check, git: n.git, outside: n.outside, ..Line::new(At::Node(i), n.depth) };
         let open = searching || n.is_open(folds);
         if n.holds_rows(i, libs) {
             line.fold = if open { Fold::Open } else { Fold::Shut };
@@ -282,16 +352,18 @@ pub(super) fn flatten(nodes: &[Node], libs: &[Lib], folds: &Folds, want: &str, f
             for inside in &nodes[i + 1..n.end] {
                 line.check.add(inside.check);
                 line.git = line.git.max(inside.git);
+                line.outside |= inside.outside;
             }
             i = n.end;
             lines.push(line);
             continue;
         }
+        let fold = line.fold;
         lines.push(line);
-        let inside = parts(n);
-        lines.extend(inside.iter().take(SHOWN).map(|&(l, p)| Line::new(At::Part(l, p), n.depth + 1)));
-        if inside.len() > SHOWN {
-            lines.push(Line::new(At::More(inside.len() - SHOWN), n.depth + 1));
+        if let (What::Lib(l), Fold::Open) = (&n.what, fold) {
+            for group in GROUPS {
+                list(&mut lines, &libs[*l], (*l, group), n.depth + 1, &rows(n, group), folds, searching);
+            }
         }
         i += 1;
     }

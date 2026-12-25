@@ -44,6 +44,10 @@ impl Shared {
         change(&mut self.progress.lock().unwrap_or_else(|e| e.into_inner()));
         self.ctx.request_repaint();
     }
+
+    fn progress(&self) -> Progress {
+        self.progress.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 /// What a job has sent since the last poll.
@@ -173,6 +177,12 @@ impl<T: Send + 'static> Job<T> {
         }
     }
 
+    /// What the job says it is doing, for one that shows it in its own place.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "only updates on Windows are shown so"))]
+    pub fn progress(&self) -> Progress {
+        self.shared.progress()
+    }
+
     /// What the popup needs of this job.
     pub fn view(&self) -> View {
         View { shared: self.shared.clone(), started: self.started }
@@ -198,10 +208,6 @@ impl View {
         &self.shared.title
     }
 
-    fn progress(&self) -> Progress {
-        self.shared.progress.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
     /// The standard progress popup. The window takes no input while it is up, and for the first
     /// 0.3 s nothing is drawn. True when the user asked to stop (Cancel, the close button or
     /// Esc), which only a task that says it `can_cancel` offers.
@@ -215,7 +221,7 @@ impl View {
         }
         // The time and the moving bar change without any news from the job.
         ctx.request_repaint_after(Duration::from_millis(50));
-        let progress = self.progress();
+        let progress = self.shared.progress();
         let mut cancel = false;
         let popup = dialog::Popup { id: "job", title: self.title(), subtitle: "", size: dialog::Size::Small };
         let shown = popup.show_blocking(ctx, |ui, part| match part {
@@ -279,6 +285,11 @@ pub struct Jobs {
 impl Jobs {
     pub fn new(ctx: &egui::Context) -> Self {
         Self { ctx: ctx.clone(), running: None, patience: if cfg!(test) { Duration::MAX } else { Duration::from_millis(40) } }
+    }
+
+    /// The window's context, to start a [`Job`] of one's own with.
+    pub(super) fn ctx(&self) -> &egui::Context {
+        &self.ctx
     }
 
     /// Leave every task to later frames, as a slow one is outside the tests.
@@ -359,7 +370,7 @@ impl Shell {
         let Some(then) = self.jobs.running.as_mut().map(|r| (r.poll)()) else { return true };
         let Some(then) = then else { return false };
         self.jobs.running = None;
-        self.drag_view = None;
+        (self.drag_view, self.poly.held) = (None, None);
         then(self);
         true
     }
@@ -381,8 +392,9 @@ impl Shell {
     /// Drop the running task. Nothing has changed yet: that is what `then` would have done.
     pub(super) fn job_cancel(&mut self) {
         self.home.resuming = false;
+        self.reloaded(std::path::Path::new(""), false);
         if let Some(running) = self.jobs.running.take() {
-            self.drag_view = None;
+            (self.drag_view, self.poly.held) = (None, None);
             self.messages.push(format!("{}: cancelled, nothing was changed", running.view.title()));
         }
     }

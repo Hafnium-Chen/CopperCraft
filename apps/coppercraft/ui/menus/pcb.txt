@@ -272,7 +272,7 @@ View
   Highlight Nets                                view.highlight_nets
   Clear Highlights                              view.clear_highlights
 Project
-  Compile PCB Project                           project.compile_pcb_project
+  Validate PCB Project                          project.compile_pcb_project
   Compile Document                              project.compile_document
   Add New to Project
     Schematic                                   project.add_new_to_project.schematic

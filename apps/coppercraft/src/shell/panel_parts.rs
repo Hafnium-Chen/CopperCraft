@@ -144,12 +144,26 @@ pub fn chip(ui: &mut Ui, label: &str, count: Option<usize>, tip: &str, on: bool)
 
 /// `count` rows of [`ROW`] height, of which only those in view are drawn: `add` gets the number of
 /// each. It scrolls with the panel around it.
-pub fn list(ui: &mut Ui, count: usize, mut add: impl FnMut(&mut Ui, usize)) {
-    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), count as f32 * ROW), Sense::hover());
-    let row = |y: f32| (((y - all.top()) / ROW).max(0.0) as usize).min(count);
+pub fn list(ui: &mut Ui, count: usize, add: impl FnMut(&mut Ui, usize)) {
+    list_by(ui, count, |i| i as f32 * ROW, add);
+}
+
+/// [`list`] with rows of any height: `top` gives where each one starts, and at `count` where the
+/// last one ends.
+pub fn list_by(ui: &mut Ui, count: usize, top: impl Fn(usize) -> f32, mut add: impl FnMut(&mut Ui, usize)) {
+    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), top(count)), Sense::hover());
+    // How many rows start above `y`.
+    let above = |y: f32| {
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let mid = (low + high) / 2;
+            if top(mid) < y - all.top() { low = mid + 1 } else { high = mid }
+        }
+        low
+    };
     let clip = ui.clip_rect();
-    let seen = row(clip.top())..row(clip.bottom() + ROW);
-    let at = Rect::from_min_max(pos2(all.left(), all.top() + seen.start as f32 * ROW), all.max);
+    let seen = above(clip.top() + 0.5).saturating_sub(1)..above(clip.bottom());
+    let at = Rect::from_min_max(pos2(all.left(), all.top() + top(seen.start)), all.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(Align::Min)));
     child.spacing_mut().item_spacing.y = 0.0;
     seen.for_each(|i| add(&mut child, i));
@@ -318,8 +332,14 @@ impl<S: Fn(usize) -> bool, C: Fn(usize, usize) -> String> Table<'_, S, C> {
         let mut titles = ui.new_child(egui::UiBuilder::new().max_rect(head));
         titles.shrink_clip_rect(head);
         let line = Rect::from_min_size(head.min - vec2(out.state.clamped_offset().x, 0.0), vec2(all, ROW));
-        let arrow = |i| more.sort.filter(|s| s.0 == i).map_or("", |s| if s.1 { " \u{2191}" } else { " \u{2193}" });
-        self.line(&titles, line, &wide, |_| Tokens::get().form_dim, |i| format!("{}{}", self.cols[i].title, arrow(i)));
+        self.line(&titles, line, &wide, |_| Tokens::get().form_dim, |i| self.cols[i].title.to_string());
+        if let Some((i, up)) = more.sort.filter(|s| s.0 < self.cols.len()) {
+            // The arrow is painted: the font has no arrow glyph.
+            let (at, c, ink) = (Self::at(line, &wide, i), &self.cols[i], Tokens::get().form_dim);
+            let title = titles.painter().layout_no_wrap(c.title.into(), FontId::proportional(TEXT), ink).size().x + 9.0;
+            let (mid, tip) = (pos2(if c.right { at.right() - title } else { at.left() + title }, at.center().y), if up { -2.5 } else { 2.5 });
+            titles.painter().add(egui::Shape::convex_polygon(vec![mid + vec2(0.0, tip), mid + vec2(3.5, -tip), mid + vec2(-3.5, -tip)], ink, Stroke::NONE));
+        }
         let mut done = out.inner;
         if more.sort.is_some() {
             self.headings(&mut titles, line, &wide, &mut done);

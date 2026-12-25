@@ -154,6 +154,11 @@ impl Shell {
                 format!("the sheet {name}")
             }
         };
+        self.compare_with(label, from);
+    }
+
+    /// Compare the design with `from`, which has its ids.
+    pub(super) fn compare_with(&mut self, label: String, from: Project) {
         let changes = coppercraft_vcs::diff(&from, &self.session.project);
         self.messages.push(format!("Comparing with {label}: {} changes", changes.len()));
         self.cmp.on = Some(Compare { label, rev: None, path: self.session.path.clone(), from, to: None, changes, edits: self.session.edits, list: Default::default() });
@@ -387,7 +392,7 @@ mod tests {
         run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "2k2"}));
         run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["9000mil", "9000mil"], "designator": "R77"}));
         let routed = s.session.project.boards[0].items.iter().filter(|i| i.net.is_some() && matches!(i.kind, pcb::Kind::Track { .. })).map(|i| i.id.0).next().expect("a routed track");
-        run(&mut s, "edit.select", json!({"items": [{"board": 0, "id": routed}]}));
+        run(&mut s, "edit.select", json!({"items": [{"in": "board", "board": 0, "id": routed}]}));
         run(&mut s, "edit.delete", json!({}));
         (s, dir)
     }

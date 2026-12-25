@@ -3,6 +3,7 @@
 //! Save / Don't Save / Cancel before closing the window or the project, or opening another,
 //! with unsaved changes.
 
+use super::footprint_tools::save::Then;
 use super::{DocKey, Shell};
 use coppercraft_engine::autosave;
 use egui::ViewportCommand;
@@ -25,6 +26,8 @@ pub struct State {
     title: String,
     /// The question waiting for its answer.
     confirm: Option<Confirm>,
+    /// The project being opened again as it is on disk: its autosave goes once that worked.
+    reloading: Option<PathBuf>,
 }
 
 /// A question before a command that cannot be taken back.
@@ -82,13 +85,33 @@ pub(super) fn automated() -> bool {
     }
 }
 
+impl State {
+    /// Whether a question of this file is open.
+    pub(super) fn asks(&self) -> bool {
+        self.confirm.is_some() || self.closing.is_some()
+    }
+}
+
 impl Shell {
-    /// After opening `path` (None: a new project), offer its autosave if one is newer than its files.
+    /// After opening `path` (None: a new project), offer its autosave if it has work the files lack.
     pub(super) fn offer_recovery(&mut self, path: Option<&Path>) {
         if automated() {
             return;
         }
-        self.rec.offer = autosave::pending(&self.session, path).map(|p| (path.map(Path::to_path_buf), p));
+        let found = path.map_or_else(|| autosave::pending(&self.session, None), |p| autosave::on_open(&self.session, p));
+        // It was this window's own while the project was read.
+        if let (Some(path), Some(p)) = (path, &found) {
+            autosave::wait_for(&mut self.session, path, p);
+        }
+        self.rec.offer = found.map(|p| (path.map(Path::to_path_buf), p));
+    }
+
+    /// The project at `path` was read (`ok`) or could not be: a Reload gives up the autosave only
+    /// when it was.
+    pub(super) fn reloaded(&mut self, path: &Path, ok: bool) {
+        if self.rec.reloading.take().is_some_and(|p| ok && p == path) {
+            autosave::discard(&self.session, path);
+        }
     }
 
     /// Close the project, open another, or quit: first asking about unsaved changes (not in automated runs).
@@ -116,13 +139,34 @@ impl Shell {
     /// save was for (closing, opening another) is dropped: it can be asked for again after.
     pub(super) fn ask_changed_on_disk(&mut self, path: &Path, changed: &[String]) {
         self.rec.closing = None;
+        let removed = self.session.removed_by_save();
+        let also = if removed.is_empty() { String::new() } else { format!(", and removes {}, which the project on disk has and the design open here does not", removed.join(", ")) };
         let (files, were, them) = if let [one] = changed { (one.clone(), "was", "it") } else { (changed.join(", "), "were", "them") };
         self.confirm(Confirm {
             title: "Files Changed on Disk",
-            text: format!("{files} {were} changed by another program or git since this project was opened. Save Over replaces {them} with what is open here. Reload opens the project again as it is on disk, and loses edits you have not saved."),
+            text: format!("{files} {were} changed by another program or git since this project was opened. Save Over replaces {them} with what is open here{also}. Reload opens the project again as it is on disk, and loses edits you have not saved."),
             yes: "Save Over",
             run: ("project.save", json!({"path": path, "overwrite": true})),
             reload: Some(path.to_path_buf()),
+        });
+    }
+
+    /// An export refused as the Altium originals are not what was imported (`error`) can still
+    /// write new files: offer that.
+    pub(super) fn ask_new_altium_files(&mut self, error: &str, mut params: serde_json::Value) {
+        if !error.contains("\"new_files\": true") {
+            return;
+        }
+        if let Some(p) = params.as_object_mut() {
+            p.remove("source");
+            p.insert("new_files".into(), json!(true));
+        }
+        self.confirm(Confirm {
+            title: "The Altium Files Have Changed",
+            text: "Nothing was exported. The Altium files are not the ones this design was imported from, so your edits cannot be matched to them.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held. The originals are left as they are.".into(),
+            yes: "Write New Files",
+            run: ("export.altium", params),
+            reload: None,
         });
     }
 
@@ -153,9 +197,13 @@ impl Shell {
         }
         let Some(c) = self.rec.confirm.take() else { return };
         if go {
-            self.engine(c.run.0, c.run.1);
+            if super::engine_run::slow(c.run.0) {
+                self.engine_start(c.run.0, c.run.1);
+            } else {
+                self.engine(c.run.0, c.run.1);
+            }
         } else if let Some(path) = c.reload.filter(|_| reload) {
-            autosave::clear(&self.session);
+            self.rec.reloading = Some(path.clone());
             self.open_reporting(&path);
         }
     }
@@ -175,12 +223,16 @@ impl Shell {
         self.session.dirty || self.dirty_parts().next().is_some()
     }
 
-    /// Save the parts and the project before the session goes. False leaves it unsaved.
+    /// Save the parts and the project before the session goes. False leaves it unsaved, or
+    /// waiting for the answer to a question about a shared footprint.
     pub(super) fn save_all(&mut self) -> bool {
         if self.session.path.is_none() && !self.save_design(false) {
             return false;
         }
-        let parts = self.dirty_parts().map(str::to_string).collect();
+        let parts: std::collections::BTreeSet<String> = self.dirty_parts().map(str::to_string).collect();
+        if self.fp_ask_first(&parts, if self.rec.closing.is_some() { Then::Close } else { Then::All }) {
+            return false;
+        }
         if let Err(error) = coppercraft_engine::commands::part::save_for_tab_close(&mut self.session, &parts) {
             self.messages.push(error.to_string());
             return false;
@@ -284,7 +336,7 @@ impl Shell {
         if !super::native_menu::close_swallowed() {
             self.hold_close(ctx);
         }
-        if self.job_writing() {
+        if self.job_writing() || self.pn.fp_save.is_some() {
             return;
         }
         let choice = if let Some(after) = &self.rec.closing {
@@ -307,8 +359,7 @@ impl Shell {
             ask(ctx, "Save changes?", &text, &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
         } else if let Some((path, p)) = &self.rec.offer {
             let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "A project that was never saved".into());
-            let text = format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly{}. Recover it, or discard it and keep the files as they are?", ago(p.saved_at), with_parts(&p.parts));
-            ask(ctx, "Recover unsaved work?", &text, &[("Recover", Choice::Recover), ("Discard", Choice::Discard)])
+            ask(ctx, "Recover unsaved work?", &offer_text(&name, p), &[("Recover", Choice::Recover), ("Discard", Choice::Discard)])
         } else {
             None
         };
@@ -316,20 +367,12 @@ impl Shell {
             Some(Choice::Recover) | Some(Choice::Discard) => {
                 let Some((path, _)) = self.rec.offer.take() else { return };
                 let discard = matches!(choice, Some(Choice::Discard));
-                self.engine("project.recover", json!({"path": path, "discard": discard}));
+                let done = self.engine("project.recover", json!({"path": path, "discard": discard}));
+                // An older one, from before that, is asked about next.
+                self.rec.offer = done.and_then(|d| serde_json::from_value(d["recovery"].clone()).ok()).map(|p| (path, p));
             }
             Some(Choice::Save) => {
-                match self.rec.closing.clone() {
-                    Some(After::Tabs(docs)) => self.dt_save_before_close(&docs),
-                    _ => {
-                        let seen = self.messages.len();
-                        if !self.save_all() {
-                            self.rec.problem = self.messages.last().filter(|_| self.messages.len() > seen).cloned();
-                            return;
-                        }
-                    }
-                }
-                self.finish_guard_if_ready(ctx);
+                self.guard_save(ctx);
             }
             Some(Choice::DontSave) => {
                 if let Some(after) = self.rec.closing.take() {
@@ -339,12 +382,30 @@ impl Shell {
                     self.carry_out(ctx, after);
                 }
             }
-            Some(Choice::Cancel) => {
-                if matches!(self.rec.closing.take(), Some(After::Create)) {
-                    self.np_reopen();
+            Some(Choice::Cancel) => self.guard_cancel(),
+            None => {}
+        }
+    }
+
+    /// Save, the answer to the unsaved changes question, then go on closing.
+    pub(super) fn guard_save(&mut self, ctx: &egui::Context) {
+        match self.rec.closing.clone() {
+            Some(After::Tabs(docs)) => self.dt_save_before_close(&docs),
+            _ => {
+                let seen = self.messages.len();
+                if !self.save_all() {
+                    self.rec.problem = self.messages.last().filter(|_| self.messages.len() > seen).cloned();
+                    return;
                 }
             }
-            None => {}
+        }
+        self.finish_guard_if_ready(ctx);
+    }
+
+    /// Cancel: what was to close stays open.
+    pub(super) fn guard_cancel(&mut self) {
+        if matches!(self.rec.closing.take(), Some(After::Create)) {
+            self.np_reopen();
         }
     }
 
@@ -414,6 +475,12 @@ fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str, Choice)])
     picked.map(|i| buttons[i].1)
 }
 
+/// The question about an autosave of the project called `name`.
+fn offer_text(name: &str, p: &autosave::Pending) -> String {
+    let older = if p.older_than_files { " It is older than the saved files: recovering it replaces the newer work in them at the next save." } else { "" };
+    format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly{}.{older} Recover it, or discard it and keep the files as they are?", ago(p.saved_at), with_parts(&p.parts))
+}
+
 /// The symbols and footprints an autosave holds, for the question about it.
 fn with_parts(parts: &[String]) -> String {
     match parts {
@@ -476,6 +543,18 @@ mod tests {
         }
     }
 
+    /// A refused export offers new files, and only when the refusal says they would do.
+    #[test]
+    fn an_export_beside_changed_altium_files_offers_new_ones() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.ask_new_altium_files("the folder cannot be written", serde_json::json!({"dir": "out"}));
+        assert_eq!(s.asking(), None);
+        s.ask_new_altium_files("L.PcbDoc has changed. {\"new_files\": true} writes new files", serde_json::json!({"dir": "out", "source": "L.PrjPcb"}));
+        assert_eq!(s.asking(), Some("The Altium Files Have Changed"));
+        let run = s.rec.confirm.as_ref().map(|c| c.run.clone());
+        assert_eq!(run, Some(("export.altium", serde_json::json!({"dir": "out", "new_files": true}))));
+    }
+
     /// Saving over files something else changed asks: Cancel leaves both as they are, Reload opens
     /// what is on disk, and Save Over writes what is open.
     #[test]
@@ -496,6 +575,7 @@ mod tests {
             s.guard(super::After::Window);
             assert!(!s.save_all() && !s.quitting(), "the quit waits to be asked for again");
             assert_eq!(s.asking(), Some("Files Changed on Disk"));
+            assert!(!s.rec.confirm.as_ref().unwrap().text.contains("removes"));
             frame(&mut s, vec![]);
             let text = frame(&mut s, vec![]);
             let at = text.iter().find(|t| t.0 == button).expect("the button").1.center();
@@ -507,6 +587,86 @@ mod tests {
             assert_eq!(s.session.changed_on_disk().is_empty(), button != "Cancel", "{button}");
         }
         assert!(s.save_design(false), "nothing left to ask about");
+        // Sheets that something else added are named, as Save Over removes them.
+        let mut other = coppercraft_engine::session();
+        other.run("project.open", serde_json::json!({"path": file})).unwrap();
+        other.run("sch.sheet.add", serde_json::json!({"name": "Theirs"})).unwrap();
+        other.run("project.save", serde_json::json!({})).unwrap();
+        assert!(!s.save_design(false));
+        assert!(s.rec.confirm.take().unwrap().text.contains("removes Theirs.ccsch"));
+        s.engine("project.save", serde_json::json!({"overwrite": true})).unwrap();
+        assert!(!dir.join("Theirs.ccsch").exists());
+        // A Reload keeps the autosave until the files have opened.
+        let (autosaved, good) = (coppercraft_engine::autosave::dir_for(&file), std::fs::read_to_string(&sheet).unwrap());
+        for (text, kept) in [("<<<<<<< ours\n", true), (good.as_str(), false)] {
+            std::fs::create_dir_all(&autosaved).unwrap();
+            std::fs::write(&sheet, text).unwrap();
+            s.rec.reloading = Some(file.clone());
+            s.open_reporting(&file);
+            assert_eq!(autosaved.exists(), kept, "{text}");
+        }
+        s.rec.reloading = Some(file.clone());
+        s.job_cancel();
+        assert!(s.rec.reloading.is_none(), "a cancelled Reload is over");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two autosaves, one made while the other waited, are asked about one after the other.
+    #[test]
+    fn an_older_autosave_is_asked_about_next() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-two-autosaves-{}", std::process::id()));
+        let file = dir.join("Work.ccprj");
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine("project.save", serde_json::json!({"path": file})).unwrap();
+        for left in [2, 1] {
+            // Work here is lost in a crash, and the project is opened again.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.session.dirty = true;
+            coppercraft_engine::autosave::write(&s.session).unwrap();
+            s.session.dirty = false;
+            s.open_reporting(&file);
+            assert!(s.rec.offer.is_some(), "{left}");
+        }
+        for more in [true, false] {
+            fake::pass(&ctx, vec![], |ui| s.recovery(ui.ctx()));
+            let text = fake::pass(&ctx, vec![], |ui| s.recovery(ui.ctx())).0;
+            let at = text.iter().find(|t| t.0 == "Discard").expect("the button").1.center();
+            for events in fake::click(at) {
+                fake::pass(&ctx, events, |ui| s.recovery(ui.ctx()));
+            }
+            assert_eq!(s.rec.offer.is_some(), more);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1036: work from before the files were last saved is offered, and the question says so.
+    #[test]
+    fn work_older_than_the_files_is_offered_as_such() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-older-autosave-{}", std::process::id()));
+        let file = dir.join("Work.ccprj");
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine("project.save", serde_json::json!({"path": file})).unwrap();
+        s.engine("sch.sheet.add", serde_json::json!({"name": "Lost"})).unwrap();
+        coppercraft_engine::autosave::write(&s.session).unwrap();
+        s.session.dirty = false;
+        let mut asked = || {
+            s.open_reporting(&file);
+            fake::pass(&ctx, vec![], |ui| s.recovery(ui.ctx()));
+            let text = fake::pass(&ctx, vec![], |ui| s.recovery(ui.ctx())).0;
+            text.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        let text = asked();
+        assert!(text.contains("never saved") && !text.contains("older than the saved files"), "{text}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&file, std::fs::read(&file).unwrap()).unwrap();
+        let text = asked();
+        assert!(text.contains("older than the saved files"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

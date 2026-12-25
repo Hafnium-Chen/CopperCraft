@@ -9,7 +9,7 @@
 use super::prim::{Primitive, f64_field, i32_field, prim_type};
 use super::record::{rd_f64, rd_i32};
 
-prim_type!(Pad, super::prim::kind::PAD, 4);
+prim_type!(Pad, super::prim::kind::PAD, 4, Some(114));
 
 /// Pad shapes as stored (the `top_shape`/`mid_shape`/`bottom_shape` bytes).
 pub mod shape {
@@ -51,6 +51,13 @@ impl Pad {
     /// layer its own (the size-and-shape block).
     pub fn stack_mode(&self) -> u8 {
         self.main().get(62).copied().unwrap_or(0)
+    }
+
+    /// The (mask, paste) expansions: the pad's own, or where the rules give them the ones Altium
+    /// last worked out.
+    pub fn expansions(&self) -> (i32, i32) {
+        let m = self.main();
+        if m.len() >= 94 { (rd_i32(m, 90), rd_i32(m, 86)) } else { (0, 0) }
     }
 
     pub fn plated(&self) -> bool {

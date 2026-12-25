@@ -148,6 +148,7 @@ const SIDES: [Side; 2] = [
             ("IsPad", "Pads"),
             ("IsSmdPad", "Surface-mount pads"),
             ("IsThruPad", "Through-hole pads"),
+            ("IsComponentPad", "Pads of parts"),
             ("IsTrack", "Tracks"),
             ("IsArc", "Arcs"),
             ("IsVia", "Vias"),

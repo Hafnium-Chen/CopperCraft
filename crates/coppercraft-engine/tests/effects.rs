@@ -60,3 +60,19 @@ fn commands_that_say_they_read_change_nothing() {
     assert!(ran * 3 > reads.len() * 2, "only {ran} of {} ran", reads.len());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A list of values in the order of the fields would pass every gate that looks a parameter up by
+/// its name. Params left out still work.
+#[test]
+fn params_are_given_by_name() {
+    let mut s = coppercraft_engine::session();
+    for p in [json!(["Main"]), json!([]), json!("Main"), json!(1), json!(true)] {
+        for e in [s.run("sch.sheet.add", p.clone()), s.run_within("sch.sheet.add", p.clone())] {
+            let e = e.unwrap_err().to_string();
+            assert!(e.contains("sch.sheet.add") && e.contains("by name") && e.contains("{\"name\""), "{e}");
+        }
+    }
+    assert!(s.project.sheets.is_empty());
+    let null = s.run("project.summary", serde_json::Value::Null).map_err(|e| e.to_string());
+    assert_eq!(null, s.run("project.summary", json!({})).map_err(|e| e.to_string()));
+}

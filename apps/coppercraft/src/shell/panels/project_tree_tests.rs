@@ -1,5 +1,5 @@
 use super::*;
-use crate::shell::{home, new_project};
+use crate::shell::{dialog, home, new_project};
 use egui::{Event, Pos2, Rect, pos2};
 
 /// A shell with a bundled example open.
@@ -21,7 +21,10 @@ fn rows(s: &mut Shell) -> Vec<String> {
     let row = |l: &Line| {
         let name = match l.at {
             At::Node(i) => format!("{}{}", s.pn.tree.nodes[i].label, if s.pn.tree.nodes[i].dirty { " *" } else { "" }),
+            At::Group(_, g, n) => format!("{} {n}", g.title()),
             At::Part(lib, i) => libs[lib].parts[i].id.clone(),
+            At::Inside(lib, i, kind) => if kind == DocKind::Schematic { "Symbol".into() } else { libs[lib].parts[i].footprint.clone() },
+            At::Footprint(lib, i) => libs[lib].footprints[i].name.clone(),
             At::More(n) => format!("{n} more"),
             At::Heading(t) => t.to_string(),
             At::Found(i) => s.pn.found.as_ref().unwrap().1[i].name.clone(),
@@ -129,6 +132,11 @@ fn the_other_files_of_the_projects_folder_are_in_the_tree() {
     assert_eq!(all[from + 1..], ["    docs", "    led.cceco", "    notes.txt"], "the design's own files have their rows above");
     s.pn.find = "datasheet".into();
     assert_eq!(rows(&mut s)[1..], ["  Other Files", "    docs", "      Datasheet.pdf"]);
+    // A click opens a fab file, and shows one this app has no tab for in its folder.
+    let texts = frame(&ctx, &mut s, vec![]);
+    dialog::take_log();
+    click(&ctx, &mut s, at(&texts, "Datasheet.pdf"), egui::PointerButton::Primary);
+    assert_eq!(dialog::take_log(), [format!("would show {}", dir.join("docs/Datasheet.pdf").display())]);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -169,6 +177,28 @@ fn an_agents_check_marks_the_panel_too() {
     let board = s.session.project.boards[0].id.0;
     s.control_request("command.run", &json!({"id": "pcb.drc", "params": {"board": 0}}), false).unwrap();
     assert!(s.pn.marks.checks(&s.session).doc(board).mark().is_some());
+}
+
+/// A sheet whose Altium file was changed outside says so, and so does the folded row it is in; a
+/// click on the word asks what changed.
+#[test]
+fn a_file_changed_in_altium_is_marked() {
+    let ctx = egui::Context::default();
+    let mut s = example("rp2040-hierarchy");
+    let file = "Changed Outside.SchDoc".to_string();
+    s.session.project.sheets[0].file = file.clone();
+    frame(&ctx, &mut s, vec![]);
+    let marks = |texts: &[(String, Rect)]| texts.iter().filter(|t| t.0 == "Changed").count();
+    assert_eq!(marks(&frame(&ctx, &mut s, vec![])), 0);
+    s.pn.marks.set_outside(vec![file]);
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert_eq!(marks(&texts), 1, "{texts:?}");
+    s.pn.tree.folds.insert("src".into(), false);
+    s.pn.tree.folded += 1;
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert_eq!(marks(&texts), 1, "{texts:?}");
+    s.pn.marks.set_outside(vec![]);
+    assert_eq!(marks(&frame(&ctx, &mut s, vec![])), 0);
 }
 
 #[test]
@@ -340,7 +370,7 @@ fn libraries_open_to_their_parts_and_new_parts_are_not_saved() {
     let mut s = example("led-board");
     s.engine("part.new", json!({"id": "MY-PART", "prefix": "U"})).unwrap();
     let all = rows(&mut s);
-    assert!(all.contains(&"      MY-PART".to_string()), "{all:?}");
+    assert!(all.contains(&"        MY-PART".to_string()), "{all:?}");
     assert!(all.contains(&"    Project library *".to_string()), "{all:?}");
     let libs = s.pn_libs();
     let part = libs[0].parts.iter().find(|p| p.id == "MY-PART").unwrap();

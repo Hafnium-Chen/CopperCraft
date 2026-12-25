@@ -9,7 +9,7 @@ use super::props::PropRecord;
 use super::regions::{OutlineView, Rigid, ShapeVertex, Vertex, patch_vertex, transform_outline, with_props};
 use super::units::parse_length;
 
-prim_type!(Body, super::prim::kind::BODY, 0);
+prim_type!(Body, super::prim::kind::BODY, 0, None);
 
 impl Body {
     fn view(&self) -> OutlineView<'_> {

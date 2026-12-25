@@ -1,9 +1,11 @@
 //! Differential pairs and matched lengths: the widths of a pair's tracks, the gap where its two
 //! nets run side by side and how far they run apart (DiffPairsRouting), and nets that must be the
-//! same length within a tolerance (MatchedLengths). Only free routing counts: tracks and arcs.
+//! same length within a tolerance (MatchedLengths, by [`net_length`]). A pair's own checks look
+//! only at its free tracks and arcs.
 
 use super::*;
-use crate::routing::layer_key;
+use crate::routing::on_layer;
+use coppercraft_rules::values::MatchedLengths;
 
 /// The routed nets one MatchedLengths rule holds to the same length.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -11,15 +13,27 @@ pub struct LengthGroup {
     pub rule: String,
     /// A "within each pair" rule's pair: its group is that pair's two nets.
     pub pair: Option<String>,
+    /// The rule compares the time a signal takes, not the length.
+    pub by_delay: bool,
+    pub nets: Vec<GroupNet>,
+}
+
+/// A net under a MatchedLengths rule.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroupNet {
+    pub net: NetId,
+    /// Its length ([`net_length`]).
+    pub length: Coord,
+    /// The length that matches it to the longest net of the group, or to the slowest under a rule
+    /// in delay units. The error says why a delay is not known.
+    pub target: Result<Coord, String>,
+    /// How far below `target` the rule lets it be.
     pub tolerance: Option<Coord>,
-    /// Each net with its routed length (tracks and arcs).
-    pub nets: Vec<(NetId, Coord)>,
 }
 
 impl LengthGroup {
-    /// The length every net must reach: the longest of them.
-    pub fn target(&self) -> Coord {
-        self.nets.iter().map(|n| n.1).max().unwrap_or(0)
+    pub fn net(&self, net: NetId) -> Option<&GroupNet> {
+        self.nets.iter().find(|n| n.net == net)
     }
 }
 
@@ -38,11 +52,25 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
         .length_groups(board, &pairs)
         .into_iter()
         .map(|(rule, pair, list)| {
-            let tolerance = match rule.values() {
-                RuleValues::MatchedLengths(m) => m.tolerance.map(|t| t.0),
-                _ => None,
+            let m = matched(rule);
+            let by_delay = m.use_delay == Some(true);
+            let longest = list.iter().map(|e| e.1).fold(0.0, f64::max);
+            let nets = if by_delay {
+                let ps = net_delays(board, list.iter().map(|e| e.0));
+                let slowest = ps.iter().flatten().map(|d| d.ps).fold(0.0, f64::max);
+                list.iter().enumerate().map(|(i, e)| {
+                    let nm_per_ps = ps.as_ref().map_or(0.0, |p| p[i].nm_per_ps());
+                    GroupNet {
+                        net: e.0,
+                        length: e.1.round() as Coord,
+                        target: ps.as_ref().map(|p| (e.1 + (slowest - p[i].ps) * nm_per_ps).round() as Coord).map_err(Clone::clone),
+                        tolerance: m.delay_tolerance.filter(|_| nm_per_ps > 0.0).map(|t| (t * nm_per_ps).round() as Coord),
+                    }
+                }).collect()
+            } else {
+                list.iter().map(|e| GroupNet { net: e.0, length: e.1.round() as Coord, target: Ok(longest.round() as Coord), tolerance: m.tolerance.map(|t| t.0) }).collect()
             };
-            LengthGroup { rule: rule.name().to_string(), pair: pair.map(str::to_string), tolerance, nets: list.iter().map(|e| (e.0, e.1.round() as Coord)).collect() }
+            LengthGroup { rule: rule.name().to_string(), pair: pair.map(str::to_string), by_delay, nets }
         })
         .collect::<Vec<_>>();
     // Group rules first: a net's length target is its group's longest, not its partner's.
@@ -52,7 +80,15 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
 
 /// Whether a MatchedLengths rule checks each differential pair's two nets against each other.
 pub fn within_pair(rule: &Rule) -> bool {
-    matches!(rule.values(), RuleValues::MatchedLengths(m) if m.within_pair == Some(true))
+    matched(rule).within_pair == Some(true)
+}
+
+/// A MatchedLengths rule's values; none of them set for another kind of rule.
+fn matched(rule: &Rule) -> MatchedLengths {
+    match rule.values() {
+        RuleValues::MatchedLengths(m) => m,
+        _ => MatchedLengths::default(),
+    }
 }
 
 /// What the rules see of a track in a pair: the track, plus the pair's name.
@@ -200,9 +236,13 @@ impl<'a> Ctx<'a> {
     pub(crate) fn hispeed(&mut self, board: &Board) {
         let pairs = diff_pairs(board);
         if !of_kind(self.rules, &RuleKind::DiffPairsRouting).is_empty() {
+            // Altium: a pair's widths are for its Differential Pairs Routing rule, "and not" for a
+            // Width rule. A track that rule gives no width keeps the Width rule's verdict.
+            let mut judged = HashSet::new();
             for p in &pairs {
-                self.diff_pair(board, p);
+                self.diff_pair(board, p, &mut judged);
             }
+            self.out.retain(|v| v.kind != Kind::Width || !matches!(v.items[..], [ItemRef::Item(id)] if judged.contains(&id)));
         }
         if !of_kind(self.rules, &RuleKind::MatchedLengths).is_empty() {
             self.matched_lengths(board, &pairs);
@@ -212,8 +252,8 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Each routed net's length against its Length rule's MINLIMIT and MAXLIMIT (tracks and arcs,
-    /// as MatchedLengths measures). A net with nothing routed has no length to judge.
+    /// Each routed net's length against its Length rule's MINLIMIT and MAXLIMIT,
+    /// measured as MatchedLengths does. A net with nothing routed has no length to judge.
     fn net_lengths(&mut self, board: &Board) {
         for n in 0..board.nets.len() {
             let net = NetId(n as u32);
@@ -221,7 +261,7 @@ impl<'a> Ctx<'a> {
             let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { continue };
             let info = self.run_info(board, longest);
             let Some(rule) = applicable(self.rules, &RuleKind::Length, &info, None) else { continue };
-            let len: f64 = rs.iter().map(|r| r.len).sum();
+            let len = length::length_of(board, net);
             // unverified key: no corpus sample
             let (min, max) = (rule.length("MINLIMIT").map(|l| l.0 as f64), rule.length("MAXLIMIT").map(|l| l.0 as f64));
             let name = board.net_name(net).unwrap_or("?");
@@ -243,7 +283,7 @@ impl<'a> Ctx<'a> {
 
     /// Assign layers to the rule that routes them. A rule may cover multiple layers and
     /// its uncoupled length limit then applies to those layers together.
-    fn diff_pair(&mut self, board: &Board, p: &Pair) {
+    fn diff_pair(&mut self, board: &Board, p: &Pair, judged: &mut HashSet<Id>) {
         let (pos, neg) = (runs(board, p.pos), runs(board, p.neg));
         let mut seen = HashSet::new();
         let mut groups: Vec<(&Rule, HashMap<Layer, Coord>)> = vec![];
@@ -263,19 +303,17 @@ impl<'a> Ctx<'a> {
             }
         }
         for (rule, layers) in groups {
-            self.check_pair_rule(board, p, rule, &layers, (&pos, &neg));
+            self.check_pair_rule(board, p, rule, &layers, (&pos, &neg), judged);
         }
     }
 
-    fn check_pair_rule(&mut self, board: &Board, p: &Pair, rule: &Rule, layers: &HashMap<Layer, Coord>, (pos, neg): (&[Run], &[Run])) {
+    fn check_pair_rule(&mut self, board: &Board, p: &Pair, rule: &Rule, layers: &HashMap<Layer, Coord>, (pos, neg): (&[Run], &[Run]), judged: &mut HashSet<Id>) {
         let RuleValues::DiffPairsRouting(d) = rule.values() else { return };
         let tag = label(rule, "");
         let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
         // A rule that names an impedance profile asks for the width and gap that profile solves
         // to on each layer, not its own numbers, unless Altium solved those from the profile.
-        let solutions: Vec<_> = coppercraft_model::impedance::followed(rule, &board.impedance)
-            .map(|profile| coppercraft_model::impedance::solve(&board.stack, profile).into_iter().flatten().collect())
-            .unwrap_or_default();
+        let solutions = coppercraft_model::impedance::asked(rule, &board.stack, &board.impedance);
         let profile = |layer: Layer| solutions.iter().find(|solution| solution.layer == layer);
         let mut found = vec![];
         for r in pos.iter().chain(neg).filter(|r| layers.contains_key(&r.layer)) {
@@ -284,10 +322,13 @@ impl<'a> Ctx<'a> {
             let (min, max) = match solved {
                 Some(solution) => (Some(solution.width), Some(solution.width)),
                 None => {
-                    let Some((_, w)) = d.layers.iter().find(|(k, _)| layer_key(k) == layer_key(&lname)) else { continue };
+                    let Some(w) = self.copper.pos(r.layer).and_then(|p| on_layer(&d.layers, self.rule_layers[p].as_ref())) else { continue };
                     (w.min.map(|l| l.0), w.max.map(|l| l.0))
                 }
             };
+            if min.or(max).is_some() {
+                judged.insert(r.id);
+            }
             // Interactive routing rounds widths to 10 nm; imported profile widths allow the DRC measurement tolerance.
             let slack = if solved.is_some() { SLACK as Coord } else { 5 };
             if min.is_some_and(|m| r.width < m.saturating_sub(slack)) || max.is_some_and(|m| r.width > m.saturating_add(slack)) {
@@ -353,7 +394,7 @@ impl<'a> Ctx<'a> {
             let info = self.run_info(board, longest);
             let pair = pairs.iter().find(|p| p.pos == net || p.neg == net).map(|p| p.name.as_str());
             let q = InPair { info: &info, pair };
-            let entry = (net, rs.iter().map(|r| r.len).sum(), longest.mid(), longest.id);
+            let mut measured = None;
             // The best within-pair rule (for a net in a pair) and the best group rule, each.
             for within in [true, false] {
                 let key = if within { pair } else { None };
@@ -361,6 +402,8 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let Some(&rule) = rules.iter().find(|r| within_pair(r) == within && r.applies(&q, None)) else { continue };
+                let len = *measured.get_or_insert_with(|| length::length_of(board, net));
+                let entry = (net, len, longest.mid(), longest.id);
                 match groups.iter_mut().find(|(r, p, _)| std::ptr::eq(*r, rule) && *p == key) {
                     Some((_, _, list)) => list.push(entry),
                     None => groups.push((rule, key, vec![entry])),
@@ -373,7 +416,11 @@ impl<'a> Ctx<'a> {
     /// Nets under one MatchedLengths rule must be within its tolerance of the longest of them.
     fn matched_lengths(&mut self, board: &Board, pairs: &[Pair]) {
         for (rule, pair, list) in self.length_groups(board, pairs) {
-            let RuleValues::MatchedLengths(m) = rule.values() else { continue };
+            let m = matched(rule);
+            if m.use_delay == Some(true) {
+                self.matched_delays(board, rule, m.delay_tolerance, pair, &list);
+                continue;
+            }
             let Some(tol) = m.tolerance.map(|t| t.0 as f64) else { continue };
             let Some(&(top, top_len, _, _)) = list.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
             let tag = label(rule, &mm_str(tol as Coord));
@@ -387,12 +434,41 @@ impl<'a> Ctx<'a> {
             }
         }
     }
+
+    /// [`Self::matched_lengths`] for a rule in delay units: `tol` ps of the slowest net.
+    fn matched_delays(&mut self, board: &Board, rule: &Rule, tol: Option<f64>, pair: Option<&str>, list: &[(NetId, f64, Point, Id)]) {
+        /// Rounding of the tracks' ends to nanometres, ps.
+        const SLACK_PS: f64 = 0.001;
+        let Some(tol) = tol else { return };
+        let tag = label(rule, &format!("{tol}ps"));
+        let ps = match net_delays(board, list.iter().map(|e| e.0)) {
+            Ok(ps) => ps,
+            Err(e) => {
+                let message = format!("{tag}: the tolerance is a time, and how fast signals travel on this board is not known, so these nets are not checked: {e}");
+                // One warning for the rule, however many pairs it covers.
+                if !self.out.iter().any(|v| v.message == message) {
+                    self.out.push(Violation { kind: Kind::UncheckedScope, message, at: pt(0, 0), items: vec![] });
+                }
+                return;
+            }
+        };
+        let Some((top, slowest)) = ps.iter().map(|d| d.ps).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)) else { return };
+        let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
+        let within = pair.map(|p| format!("pair {p}: ")).unwrap_or_default();
+        for (&(net, _, at, id), d) in list.iter().zip(&ps) {
+            let short = slowest - d.ps;
+            if short > tol + SLACK_PS && d.ps > 0.0 {
+                let message = format!("{tag}: {within}net {} takes {:.3} ps, {short:.3} ps less than {} ({slowest:.3} ps); lengthen it by up to {} to within the tolerance", name(net), d.ps, name(list[top].0), mm3(short * d.nm_per_ps()));
+                self.out.push(Violation { kind: Kind::MatchedLength, message, at, items: vec![ItemRef::Item(id)] });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coppercraft_rules::values::{DiffPairGaps, DiffPairsRouting, LayerWidths, MatchedLengths};
+    use coppercraft_rules::values::{DiffPairGaps, DiffPairsRouting, LayerWidths};
     use coppercraft_rules::Length;
 
     fn board(rule: Rule) -> Board {
@@ -440,6 +516,106 @@ mod tests {
         assert!(v[0].message.contains("USB_P runs"), "{}", v[0].message);
     }
 
+    fn widths(min: f64, max: f64) -> LayerWidths {
+        LayerWidths { min: Some(Length(mm(min))), preferred: None, max: Some(Length(mm(max))) }
+    }
+
+    fn pair_rule(layers: Vec<(String, LayerWidths)>) -> Rule {
+        let mut r = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
+        r.set_values(&RuleValues::DiffPairsRouting(DiffPairsRouting { gaps: DiffPairGaps::default(), layers }));
+        r
+    }
+
+    fn width_rule(min: f64, max: f64, layers: Vec<(String, LayerWidths)>) -> Rule {
+        use coppercraft_rules::values::{Width, WidthLimits};
+        let mut r = Rule::new(RuleKind::Width, "Single", 1);
+        let limits = WidthLimits { min: Some(Length(mm(min))), max: Some(Length(mm(max))), ..Default::default() };
+        r.set_values(&RuleValues::Width(Width { limits, layers }));
+        r
+    }
+
+    /// The kind and item of each width error, from either rule.
+    fn width_errors(b: &Board) -> Vec<(Kind, ItemRef)> {
+        check(b).into_iter().filter(|v| v.kind == Kind::Width || v.message.contains("wide;")).map(|v| (v.kind, v.items[0].clone())).collect()
+    }
+
+    #[test]
+    fn a_pairs_width_is_for_its_pair_rule_and_not_for_a_width_rule() {
+        let mut b = board(pair_rule(vec![("TOPLAYER".into(), widths(0.07, 0.08))]));
+        b.rules.push(width_rule(0.1, 0.2, vec![]));
+        track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.075));
+        track(&mut b, 1, pt(mm(5.0), mm(10.3)), pt(mm(25.0), mm(10.3)), mm(0.15));
+        track(&mut b, 2, pt(mm(5.0), mm(15.0)), pt(mm(25.0), mm(15.0)), mm(0.075));
+        let item = |i: u64| ItemRef::Item(Id(i));
+        // USB_P is as its pair rule wants, USB_N fits only the Width rule, CLK is in no pair.
+        assert_eq!(width_errors(&b), [(Kind::Width, item(3)), (Kind::DiffPair, item(2))]);
+        // A pair rule that gives no width for the layer, is off, or is for other pairs, leaves
+        // the pair to the Width rule: no track goes unchecked.
+        for change in [
+            |r: &mut Rule| *r = pair_rule(vec![("BOTTOMLAYER".into(), widths(0.07, 0.08))]),
+            |r: &mut Rule| r.set_enabled(false),
+            |r: &mut Rule| r.set_scope1("InDifferentialPair('ETH')"),
+        ] {
+            let mut other = b.clone();
+            change(&mut other.rules[0]);
+            assert_eq!(width_errors(&other), [(Kind::Width, item(1)), (Kind::Width, item(3))], "{:?}", other.rules[0]);
+        }
+    }
+
+    #[test]
+    fn a_rules_width_for_one_layer_is_used_on_that_layer_alone() {
+        use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
+        // A plane under the top, then two signal layers Altium numbers the other way round.
+        let ids = [(Layer::Copper(0), 1), (Layer::Plane(0), 39), (Layer::Copper(2), 3), (Layer::Copper(3), 2), (Layer::Copper(4), 32)];
+        let row = |(layer, id)| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if id == 39 { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: Some(id) };
+        let on = |rules: Vec<Rule>| {
+            let mut b = board(rules[0].clone());
+            (b.rules, b.stack) = (rules, LayerStack { layers: ids.map(row).into() });
+            for (i, (net, l)) in [(0, 0), (0, 2), (0, 3), (0, 4), (2, 0), (2, 2), (2, 3), (2, 4)].into_iter().enumerate() {
+                let y = mm(2.0 + i as f64);
+                track(&mut b, net, pt(mm(5.0), y), pt(mm(9.0), y), mm(0.1));
+                let pcb::Kind::Track { layer, .. } = &mut b.items[i].kind else { unreachable!() };
+                *layer = Layer::Copper(l);
+            }
+            b
+        };
+        // 0.1 mm is wrong only for MIDLAYER1, which is the fourth copper layer.
+        let only = |kind, i: u64| vec![(kind, ItemRef::Item(Id(i)))];
+        let mid = |min, max| vec![("MIDLAYER1".to_string(), widths(min, max)), ("MIDLAYER7".to_string(), widths(9.0, 9.0))];
+        let single = on(vec![width_rule(0.05, 0.5, mid(0.2, 0.3))]);
+        let found = width_errors(&single);
+        assert_eq!(found, [only(Kind::Width, 3), only(Kind::Width, 7)].concat());
+        let all: Vec<_> = ["TOPLAYER", "MIDLAYER1", "MIDLAYER2", "BOTTOMLAYER"].map(|l| (l.to_string(), if l == "MIDLAYER1" { widths(0.2, 0.3) } else { widths(0.1, 0.1) })).into();
+        assert_eq!(width_errors(&on(vec![pair_rule(all), width_rule(0.05, 0.5, vec![])])), only(Kind::DiffPair, 3));
+        // A value the layer leaves out is the whole rule's: 0.1 mm is under 0.15 there and not elsewhere.
+        let some = LayerWidths { max: Some(Length(mm(0.3))), ..Default::default() };
+        assert_eq!(width_errors(&on(vec![width_rule(0.15, 0.5, vec![("MIDLAYER1".into(), some)])])).len(), 8);
+        // New tracks and the width picker follow the same limits.
+        let world = crate::world::World::new(&single);
+        let range = |l: usize| world.width_range(&world.info(&single, ObjectKind::Track, Some(NetId(2)), Some(l), None));
+        assert_eq!([2, 3].map(range), [(Some(mm(0.05)), Some(mm(0.5))), (Some(mm(0.2)), Some(mm(0.3)))]);
+        // RoutingLayers names layers the same way.
+        let mut allowed = Rule::new(RuleKind::RoutingLayers, "Layers", 1);
+        allowed.set("MID LAYER 1_V5", "FALSE");
+        let off: Vec<_> = check(&on(vec![allowed])).into_iter().filter(|v| v.kind == Kind::RoutingLayer).map(|v| v.items[0].clone()).collect();
+        assert_eq!(off, [3, 7].map(|i| ItemRef::Item(Id(i))));
+    }
+
+    #[test]
+    fn a_board_whose_layer_numbers_were_not_kept_says_what_is_not_checked() {
+        let mut b = board(width_rule(0.05, 0.5, vec![("MIDLAYER1".into(), widths(0.2, 0.3))]));
+        let row = |i| coppercraft_model::pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: coppercraft_model::pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        b.stack.layers = (0..4).map(row).collect();
+        track(&mut b, 2, pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0)), mm(0.1));
+        let pcb::Kind::Track { layer, .. } = &mut b.items[0].kind else { unreachable!() };
+        *layer = Layer::Copper(1);
+        assert_eq!(width_errors(&b).len(), 1, "a board made here counts its layers from the top");
+        b.imported = 9;
+        assert!(width_errors(&b).is_empty());
+        let said: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::UncheckedScope).map(|v| v.message).collect();
+        assert!(said.len() == 1 && said[0].contains("Single") && said[0].contains("import the Altium board again"), "{said:?}");
+    }
+
     #[test]
     fn a_net_outside_its_length_rules_limits_is_flagged() {
         let mut r = Rule::new(RuleKind::Length, "Length", 1);
@@ -469,8 +645,8 @@ mod tests {
     fn a_rule_naming_an_impedance_profile_takes_its_width_and_gap() {
         use coppercraft_model::impedance::{resolve, ImpedanceProfile};
         use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
-        let cu = |n: u8, kind| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{}", n + 1), kind, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None };
-        let diel = StackLayer { layer: None, name: "Diel".into(), kind: StackKind::Dielectric, thickness: 200_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None };
+        let cu = |n: u8, kind| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{}", n + 1), kind, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None };
+        let diel = StackLayer { layer: None, name: "Diel".into(), kind: StackKind::Dielectric, thickness: 200_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None, altium: None };
         let stack = LayerStack { layers: vec![cu(0, StackKind::Signal), diel, cu(1, StackKind::Plane)] };
         let profile = ImpedanceProfile { name: "90R".into(), differential: true, target: 90.0, gap: Some(mm(0.2)), ..Default::default() };
         let (pw, pg) = resolve(&stack, std::slice::from_ref(&profile), "90R", Layer::Copper(0)).expect("solves on the top layer");
@@ -557,7 +733,7 @@ mod tests {
     fn nets_under_a_matched_lengths_rule_stay_within_its_tolerance() {
         let mut r = Rule::new(RuleKind::MatchedLengths, "MatchedLengths", 1);
         r.set_scope1("InDifferentialPair('USB')");
-        r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(0.5))), within_pair: None }));
+        r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(0.5))), within_pair: None, ..Default::default() }));
         let mut b = board(r);
         track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.2));
         track(&mut b, 1, pt(mm(5.0), mm(11.0)), pt(mm(24.7), mm(11.0)), mm(0.2));
@@ -576,7 +752,7 @@ mod tests {
         let ml = |name: &str, priority, tol: f64, within| {
             let mut r = Rule::new(RuleKind::MatchedLengths, name, priority);
             r.set_scope1("All");
-            r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(tol))), within_pair: Some(within) }));
+            r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(tol))), within_pair: Some(within), ..Default::default() }));
             r
         };
         let mut b = board(ml("Skew", 1, 0.1, true));
@@ -599,5 +775,63 @@ mod tests {
         let groups = length_groups(&b);
         assert_eq!(groups.iter().filter(|g| g.pair.is_some()).count(), 2, "one skew group per pair");
         assert_eq!(groups.iter().filter(|g| g.pair.is_none()).map(|g| g.nets.len()).sum::<usize>(), 4);
+    }
+    /// A 4-layer stack with a Dk everywhere: the outer layers are faster than the inner ones.
+    fn stack() -> LayerStack {
+        let copper = |n, kind| pcb::StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        let core = || pcb::StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: 200_000, material: String::new(), dielectric_constant: Some(4.2), ply: None, altium: None };
+        LayerStack { layers: vec![copper(0, StackKind::Signal), core(), copper(1, StackKind::Signal), core(), copper(2, StackKind::Plane), core(), copper(3, StackKind::Signal)] }
+    }
+
+    /// Altium's keys as the public OAK-D board has them: the 1 mil tolerance is a leftover.
+    fn delay_rule(ps: &str, within: bool) -> Rule {
+        let mut r = Rule::new(RuleKind::MatchedLengths, "MIPI", 1);
+        r.set_scope1("InDifferentialPair('USB')");
+        for (k, v) in [("TOLERANCE", "1mil"), ("USEDELAYUNITS", "TRUE"), ("DELAYTOLERANCE", ps), ("CHECKNETSINDIFFPAIR", if within { "TRUE" } else { "FALSE" })] {
+            r.set(k, v);
+        }
+        r
+    }
+
+    #[test]
+    fn a_rule_in_delay_units_compares_times_not_lengths() {
+        for within in [false, true] {
+            let mut b = board(delay_rule("1", within));
+            b.stack = stack();
+            // 0.15 mm apart on one layer: over the leftover 1 mil, but only about 0.9 ps.
+            track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.127));
+            track(&mut b, 1, pt(mm(5.0), mm(11.0)), pt(mm(24.85), mm(11.0)), mm(0.127));
+            assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+            // The same lengths, with one net on the slower inner layer.
+            let pcb::Kind::Track { layer, .. } = &mut b.items[1].kind else { unreachable!() };
+            *layer = Layer::Copper(1);
+            let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::MatchedLength).collect();
+            assert_eq!(v.len(), 1, "{v:?}");
+            assert!(v[0].message.contains("1ps: ") && v[0].message.contains("net USB_P takes") && v[0].message.contains("ps less than USB_N"), "{}", v[0].message);
+            // Drawn to its target length, the net is as slow as its partner.
+            let group = length_groups(&b).remove(0);
+            let net = group.net(NetId(0)).unwrap();
+            assert!(group.by_delay && net.tolerance.is_some_and(|t| t > mm(0.15) && t < mm(0.2)), "{net:?}");
+            let goal = *net.target.as_ref().unwrap();
+            assert!(goal > mm(21.0), "{goal}");
+            let pcb::Kind::Track { b: e, .. } = &mut b.items[0].kind else { unreachable!() };
+            e.x = mm(5.0) + goal;
+            let ps = net_delays(&b, [NetId(0), NetId(1)]).unwrap();
+            assert!((ps[0].ps - ps[1].ps).abs() < 0.001 && kinds(&b).is_empty(), "{ps:?}");
+        }
+    }
+
+    #[test]
+    fn a_rule_in_delay_units_is_not_judged_by_its_leftover_length() {
+        let mut b = board(delay_rule("1", false));
+        b.stack = stack();
+        b.stack.layers[1].dielectric_constant = None;
+        track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.127));
+        track(&mut b, 1, pt(mm(5.0), mm(11.0)), pt(mm(15.0), mm(11.0)), mm(0.127));
+        let v = check(&b);
+        assert!(!v.iter().any(|v| v.kind == Kind::MatchedLength), "{v:?}");
+        let w: Vec<_> = v.iter().filter(|v| v.kind == Kind::UncheckedScope).collect();
+        assert!(w.len() == 1 && w[0].message.contains("has no Dk: set it with pcb.stackup.layer"), "{w:?}");
+        assert!(length_groups(&b)[0].nets[0].target.is_err());
     }
 }

@@ -14,7 +14,7 @@ use super::prim::{Primitive, prim_type};
 use super::props::PropRecord;
 use super::record::{Record, rd_f64, rd_i32, rd_u32, wr};
 
-prim_type!(Region, super::prim::kind::REGION, 0);
+prim_type!(Region, super::prim::kind::REGION, 0, None);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {
@@ -266,6 +266,15 @@ impl Region {
 
     pub fn holes(&self, shape_based: bool) -> Option<Vec<Vec<Vertex>>> {
         self.view().holes(shape_based)
+    }
+
+    /// Give the region another outline; its properties and holes stay.
+    pub fn set_outline(&mut self, shape_based: bool, outline: &[super::OutlineVertex]) {
+        let (v, sub) = (self.view(), self.main());
+        let mut out = sub[..v.count_at()].to_vec();
+        out.extend(super::build::vertices(outline, shape_based));
+        out.extend_from_slice(sub.get(v.holes_at(shape_based)..).unwrap_or(&[]));
+        self.0.replace_sub(0, &out);
     }
 
     /// Move outline vertex `i` in place. Returns false if `i` is out of range.

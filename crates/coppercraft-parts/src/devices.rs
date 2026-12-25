@@ -122,7 +122,7 @@ fn inductor_symbol() -> Symbol {
 
 fn fiducial_symbol() -> Symbol {
     // The placed component designator already labels this circle.
-    Symbol { pins: vec![], shapes: vec![Shape::Ellipse { centre: mils(0.0, 0.0), radius: mils(40.0, 40.0), width: LINE, filled: true }], styles: vec![] }
+    Symbol { pins: vec![], shapes: vec![Shape::Ellipse { centre: mils(0.0, 0.0), radius: mils(40.0, 40.0), width: LINE, filled: true }], ..Default::default() }
 }
 
 /// A small circle on one pin. Its designator says all there is to say, so the pin has no text.
@@ -130,7 +130,7 @@ fn test_point_symbol() -> Symbol {
     Symbol {
         pins: vec![Pin { hide_number: true, hide_name: true, ..pin("1", "TP", mils(0.0, 0.0), 270.0, mil(100.0)) }],
         shapes: vec![Shape::Ellipse { centre: mils(0.0, 40.0), radius: mils(40.0, 40.0), width: LINE, filled: true }],
-        styles: vec![],
+        ..Default::default()
     }
 }
 

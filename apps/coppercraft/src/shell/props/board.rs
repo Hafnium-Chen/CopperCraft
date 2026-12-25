@@ -6,6 +6,7 @@ use super::view::{Extra, Group, Run, View};
 use super::{Ed, Field, Lists, MIXED, NO_NET, Of, plural};
 use crate::view;
 use coppercraft_engine::Sel;
+use coppercraft_engine::commands::polygon_vertex::corners_of;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::{self, Kind, Layer, NetId};
 use coppercraft_model::{Id, panel, part_text};
@@ -160,9 +161,9 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, f: &mut Rows) {
             f.at("Shape", ["Size X", "Size Y"], ["size_x", "size_y"], p.size);
         }
         Kind::Pour(p) => {
-            f.add(G, "Name", "name", Ed::Text, V::Word(p.name.clone()));
-            f.add(G, "Layer", "layer", Ed::From(Of::Copper), V::Layer(p.layer));
             f.add(G, "Net", "net", Ed::Net, V::Net(net));
+            f.add(G, "Layer", "layer", Ed::From(Of::Copper), V::Layer(p.layer));
+            f.add(G, "Name", "name", Ed::Text, V::Word(p.name.clone()));
             let connect = match p.settings.pads {
                 None => 0,
                 Some(pcb::PourConnect::Relief { angle, .. }) => 1 + usize::from(angle != 0.0),
@@ -289,10 +290,11 @@ impl Shell {
             print: of(&|l| matches!(l, Layer::Copper(_) | Layer::TopOverlay | Layer::BottomOverlay)),
             drawing: of(&|l| !matches!(l, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer)),
             boards: self.session.project.boards.iter().enumerate().filter(|(n, b)| *n != board && b.arrays.is_empty()).map(|(_, b)| (b.name.clone(), json!(b.file))).collect(),
+            order: vec![],
         }
     }
 
-    fn write(&self, b: &pcb::Board, r: Row, read_only: bool) -> Field {
+    fn write(&self, b: &pcb::Board, r: &Row, read_only: bool) -> Field {
         let now = match &r.now {
             None => MIXED.into(),
             Some(V::Len(v)) => len_text(*v, self.units_mm),
@@ -381,7 +383,7 @@ impl Shell {
                 What::Primitive => Run::Nothing,
                 _ => Run::Items,
             };
-            Group { one, rows: k.rows.0.into_iter().map(|r| self.write(b, r, kind == What::Primitive)).collect(), items: k.items, run }
+            Group { one, rows: k.rows.0.into_iter().map(|r| self.write(b, &r, kind == What::Primitive)).collect(), items: k.items, run }
         }).collect();
         let mut v = View { groups, lists: self.board_lists(board), ..Default::default() };
         if let [s] = *sel {
@@ -428,6 +430,10 @@ impl Shell {
                             v.title = format!("Pad {}", p.name);
                         }
                     }
+                    Kind::Pour(p) => {
+                        under.push(format!("{} Layer", self.layer_name(p.layer).trim_end_matches(" Layer")));
+                        order_row(v, b, i.id);
+                    }
                     Kind::Text(_) => under = vec![format!("On {}", b.name)],
                     Kind::Dimension(d) => {
                         under = vec![format!("On {}", b.name)];
@@ -437,11 +443,12 @@ impl Shell {
                     }
                     _ => {}
                 }
+                corners_row(v, &i.kind);
                 v.under = under.join(", ");
                 if let (Some((n, name)), Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_)) = (net, &i.kind) {
                     let on = |i: &&pcb::Item| matches!(i.kind, Kind::Pad(_)) && net_of(i) == Some(n);
                     let pads = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items)).filter(on).count();
-                    v.extra = Extra::Net { board, name: name.into(), about: format!("{}, {}", spaced(coppercraft_route::net_length(b, n)), plural(pads, "pad")) };
+                    v.extra = Extra::Net { board, name: name.into(), about: format!("{}, {}", spaced(coppercraft_drc::net_length(b, n)), plural(pads, "pad")) };
                 }
             }
             Sel::Board { id, .. } if let Some(c) = places.part(id) => {
@@ -467,6 +474,26 @@ impl Shell {
             Sel::Sheet { .. } => {}
         }
     }
+}
+
+/// How many corners a polygon has, and what its grips do.
+fn corners_row(v: &mut View, k: &Kind) {
+    let Some((ring, _)) = corners_of(k) else { return };
+    let rows = &mut v.groups[0].rows;
+    let at = rows.iter().position(|r| r.label == "Layer").map_or(rows.len(), |n| n + 1);
+    rows.insert(at, Field { section: "General", label: "Corners".into(), prop: String::new(), ed: Ed::Info, now: ring.len().to_string() });
+    v.foot = "Round grip: slide the edge. Its neighbours keep their angle.\nSquare grip: move one corner.\nShift with a round grip: add a corner. Delete while holding a square one: remove it.\nCtrl: off the grid. Esc: put it back.".into();
+}
+
+/// The pour's place among all of the board's, as Polygon Pour Manager numbers them.
+fn order_row(v: &mut View, b: &pcb::Board, id: Id) {
+    let ids = coppercraft_pour::pour_ids(b);
+    let place = |n: usize| format!("{} of {}", n + 1, ids.len());
+    let Some(now) = ids.iter().position(|i| *i == id).map(place) else { return };
+    let rows = &mut v.groups[0].rows;
+    let at = rows.iter().position(|r| r.prop == "name").map_or(rows.len(), |n| n + 1);
+    rows.insert(at, Field { section: "General", label: "Pour order".into(), prop: "order".into(), ed: Ed::From(Of::Order), now });
+    v.lists.order = (0..ids.len()).map(|n| (place(n), json!(n))).collect();
 }
 
 /// What the Width rule asks of copper on `net`.

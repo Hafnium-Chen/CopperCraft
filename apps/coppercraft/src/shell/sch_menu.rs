@@ -148,6 +148,9 @@ impl Shell {
             self.open_clicked_sheet_symbol(sheet, id);
         } else {
             self.sch_select(hit);
+            if self.covered(sheet).is_some() {
+                self.cover_flash();
+            }
             self.dispatch("edit.properties");
         }
     }

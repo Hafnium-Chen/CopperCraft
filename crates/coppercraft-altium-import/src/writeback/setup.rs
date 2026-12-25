@@ -6,8 +6,9 @@ use super::{Report, letters};
 use crate::pcb::{STACK_REV, Ctx, checked_kinds, stack_rev1, stack_rows};
 use coppercraft_altium::pcb::stack::{CORE, PREPREG};
 use coppercraft_altium::pcb::{PcbDoc, PropRec, Record, RuleRecord, build::mil, nm_to_units, units};
+use coppercraft_model::impedance;
 use coppercraft_model::pcb::{Board, Layer, Ply, StackKind, StackLayer};
-use coppercraft_model::rules::{Rule, query::nets_named};
+use coppercraft_model::rules::{Rule, RuleKind, query::nets_named};
 use std::collections::BTreeSet;
 
 fn ascii(v: &str) -> bool {
@@ -31,8 +32,33 @@ pub(super) fn set_text<const P: usize>(rec: &mut PropRec<P>, key: &str, value: &
     true
 }
 
+/// A Clearance rule's gaps by object type. Altium always writes the key, empty when there are none
+/// (39 rules in nine public boards).
+const TABLE: &str = "OBJECTCLEARANCES";
+
+/// Give a Clearance rule without the key an empty table, where Altium's file `has` one: a rule made
+/// here has none, nor has one changed before `Rule::set_gap` emptied it instead of removing it.
+fn with_table(r: &mut Rule, has: bool) {
+    if has && r.kind() == RuleKind::Clearance && r.get(TABLE).is_none() {
+        r.set(TABLE, "");
+    }
+}
+
+/// Make Altium's second copy of a Clearance rule's gap the same as `GAP`, which is the one we check.
+fn one_gap(r: &mut Rule) {
+    if r.kind() == RuleKind::Clearance
+        && let Some(gap) = r.get("GAP").map(str::to_string)
+        && r.length("GAP") != r.length("GENERICCLEARANCE")
+    {
+        r.set("GENERICCLEARANCE", gap);
+    }
+}
+
 /// A Rules6 record of kind number `code` holding `r`'s properties.
 pub(super) fn rule_record(code: u16, r: &Rule) -> RuleRecord {
+    let mut r = r.clone();
+    one_gap(&mut r);
+    with_table(&mut r, true);
     let mut raw = RuleRecord::from_pairs(r.props()).raw().to_vec();
     raw[..2].copy_from_slice(&code.to_le_bytes());
     RuleRecord::from_raw(raw)
@@ -42,8 +68,16 @@ pub(super) fn rule_record(code: u16, r: &Rule) -> RuleRecord {
 // Rules
 
 /// Properties of ours on a rule: whether Altium's batch check covers its kind, the impedance
-/// profile by name (Altium's own keys point at it by id), and [`BOUNDARY`].
-const OURS: [&str; 3] = ["DRCCHECK", "IMPEDANCEPROFILE", BOUNDARY];
+/// profile by name (Altium's own keys point at it by id) and what its sizes are for, and [`BOUNDARY`].
+const OURS: [&str; 4] = ["DRCCHECK", "IMPEDANCEPROFILE", impedance::BASIS, BOUNDARY];
+
+/// What to say of a rule from Altium whose sizes in the file are not those it now asks for. They
+/// are not written: Altium takes them from its own solution of the profile.
+pub(super) fn stale_sizes(r: &Rule, b: &Board) -> Option<String> {
+    let on: Vec<&str> = impedance::sources(r, &b.stack, &b.impedance).into_iter().filter(|(_, s)| *s != impedance::Source::Altium)
+        .filter_map(|(l, _)| b.stack.layers.iter().find(|x| x.layer == Some(l)).map(|x| x.name.as_str())).collect();
+    (!on.is_empty()).then(|| format!("its impedance sizes on {}: the file keeps those Altium worked out for an earlier stack or profile (have Altium work them out again under Design > Layer Stack Manager > Impedance)", on.join(", ")))
+}
 
 /// Component Clearance's "Check clearance by component boundary". No Altium file seen so far shows
 /// a key for it (66 such rules in 42 public boards), so it is reported, not written.
@@ -120,11 +154,18 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
     let mut changed = 0;
     for (r, k) in rules.iter().zip(&pairs).filter_map(|(r, k)| Some((r, (*k)?))) {
         let old = &was[k];
+        if let Some(what) = stale_sizes(r, board).filter(|w| stale_sizes(old, reference).as_ref() != Some(w)) {
+            unwritten.push((r.name().into(), what));
+        }
         if r == old {
             continue;
         }
         let mut now = r.clone();
         let differs = |key: &str| r.get(key) != old.get(key) && !(first_import && r.get(key).is_none());
+        if differs("GAP") {
+            one_gap(&mut now);
+            with_table(&mut now, old.get(TABLE).is_some());
+        }
         if differs("DRCCHECK") {
             unwritten.push((r.name().into(), "whether the batch check covers it (Altium sets that per kind, under Tools > Design Rule Check)".into()));
         }
@@ -151,13 +192,11 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         changed += usize::from(*rec != before);
     }
     let kept: BTreeSet<usize> = pairs.iter().flatten().copied().collect();
-    let gone = (0..was.len()).filter(|k| !kept.contains(k)).count();
+    let removed: BTreeSet<usize> = (0..was.len()).filter(|k| !kept.contains(k)).collect();
+    let gone = removed.len();
     if gone > 0 {
-        let mut k = 0;
-        doc.rules_mut().retain(|_| {
-            k += 1;
-            k > was.len() || kept.contains(&(k - 1))
-        });
+        super::remove_at(doc.rules_mut(), &removed);
+        super::close_up(doc, "Rule", &removed);
     }
     let mut ids: BTreeSet<String> = doc.rules().iter().filter_map(|r| r.get("UNIQUEID")).collect();
     let mut added = 0;
@@ -202,7 +241,17 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         }
     }
     report.lost(file, "the design rules", unwritten);
+    waivers(board, file, report);
     missing_nets(doc, board, reference, file, report);
+}
+
+/// Warn that the violations accepted here stay here: Altium ties a waiver to objects by their
+/// place in its file and to a portal account, which ours do not have.
+pub(super) fn waivers(board: &Board, file: &str, report: &mut Report) {
+    let n = board.options.as_ref().map_or(0, |o| o.waivers.len());
+    if n > 0 {
+        report.warnings.push(format!("{file}: {n} waived design rule violation(s) are not written: Altium's check lists them again, so waive them there"));
+    }
 }
 
 fn has_net(b: &Board, net: &str) -> bool {
@@ -373,7 +422,6 @@ pub(super) fn mask_keys(board: &Board, rec: &mut coppercraft_altium::pcb::PropRe
 mod tests {
     use super::*;
     use coppercraft_model::pcb::Net;
-    use coppercraft_model::rules::RuleKind;
 
     #[test]
     fn a_net_gone_from_the_board_is_told_unless_the_original_lacked_it_too() {

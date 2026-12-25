@@ -75,8 +75,8 @@ pub(super) fn footprint_changes(b: &pcb::Board, c: &pcb::Component, part: &coppe
     let mut new = part.footprint.clone();
     // A footprint the board cannot take compares as it is; updating then says why.
     let _ = super::stackup::onto_board(&mut new, b);
-    if embeddable(part) && let Some(id) = old.bodies.iter().find_map(|b| b.model) && new.bodies.is_empty() {
-        super::part_3d::link_model(&mut new, id);
+    if embeddable(part) && old.bodies.iter().any(|b| b.model.is_some()) {
+        super::part_3d::carrier(&mut new);
     }
     let new = &new;
     let pads = |f: &pcb::Footprint| -> Vec<pcb::Pad> {
@@ -113,7 +113,7 @@ pub(super) fn footprint_changes(b: &pcb::Board, c: &pcb::Component, part: &coppe
         if count { what.push("count") }
         changed.push(json!({"pad": first.name, "changes": what}));
     }
-    let strip = |f: &pcb::Footprint| f.bodies.iter().cloned().map(|mut b| { b.model = None; b }).collect::<Vec<_>>();
+    let strip = |f: &pcb::Footprint| f.bodies.iter().cloned().map(|mut b| { b.model = None; b.file.clear(); b }).collect::<Vec<_>>();
     let bodies = strip(old) != strip(new);
     let drawn = !same_shapes(&graphics(old, c), graphics(new, c));
     if added.is_empty() && removed.is_empty() && changed.is_empty() && !drawn && !bodies && !model_to_embed {
@@ -130,7 +130,10 @@ fn embeddable(part: &coppercraft_parts::Part) -> bool {
 
 /// Does the library part carry a 3D model the board footprint does not have yet?
 pub(super) fn model_missing(part: &coppercraft_parts::Part, on_board: &pcb::Footprint) -> bool {
-    embeddable(part) && !on_board.bodies.iter().any(|b| b.model.is_some())
+    let named = part.footprint.bodies.iter().filter(|b| !b.file.is_empty()).count();
+    // A `${VAR}` model of its own is on the board only when a body places one.
+    let own = embeddable(part) || (!part.model3d.is_empty() && (named > 0 || part.footprint.bodies.iter().any(|b| b.placement.is_some())));
+    on_board.bodies.iter().filter(|b| b.has_model()).count() < usize::from(own) + named
 }
 
 /// Pin numbers that sit in each other's places on the sheet and in the library, as after a pin
