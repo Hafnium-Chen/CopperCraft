@@ -280,6 +280,9 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
    `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
    stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
+   A track, arc or fill drawn on the `keepout` layer keeps copper away by the Clearance rule's distance too: `keep_out` then
+   gives the distance, for pours as well. Pours and the router do not see such a line, so run pcb.drc after them. Planes and
+   copper text may cross it, and so may copper with a Clearance rule of gap 0 for `IsKeepOut`.
    (In the app, a tool that takes two points, on a sheet or a board, takes two clicks or one drag. Esc or a right click
    during the drag drops the shape and keeps the tool.)
    A fill goes on any layer (`"layer": "top_paste"`, `"mechanical1"`); only copper takes a `net`. For any shape use
