@@ -222,6 +222,8 @@ cmd!(FAB_FILES_REPORT, "reports.fab_files", "Read Back Fab Files", "Read fabrica
 #[cfg(test)]
 mod tests {
     use crate::Session;
+    use coppercraft_model::geom::Point;
+    use coppercraft_model::pcb::{Kind, Layer};
     use serde_json::json;
 
     /// The Gerber warning counts vias as vias, and the command it names lists every stroke with
@@ -233,9 +235,12 @@ mod tests {
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
         s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
-        let coppercraft_model::pcb::Kind::Via(v) = &mut s.project.boards[0].items[0].kind else { panic!("no via") };
+        let Kind::Via(v) = &mut s.project.boards[0].items[0].kind else { panic!("no via") };
         v.mask.open.top = true;
-        s.run("pcb.place.line", json!({"board": 0, "layer": "top_silk", "points": [["3mm", "5mm"], ["7mm", "5mm"]], "width": "0.15mm"})).unwrap();
+        let mut line = (*s.project.boards[0].items[0]).clone();
+        (line.id, line.net) = (coppercraft_model::Id(9_999), None);
+        line.kind = Kind::Track { layer: Layer::TopOverlay, a: Point { x: 3_000_000, y: 5_000_000 }, b: Point { x: 7_000_000, y: 5_000_000 }, width: 150_000 };
+        s.project.boards[0].items.push(line.into());
         let r = s.run("reports.silkscreen_cut", json!({})).unwrap();
         assert_eq!((&r["top"], &r["bottom"]["strokes"]), (&json!({"strokes": 1, "over": {"pad": 0, "via": 1, "drawn": 0}}), &json!(0)));
         assert_eq!((&r["cut"][0]["at"], &r["cut"][0]["over"], &r["capped"]), (&json!({"x": 5_000_000, "y": 5_000_000}), &json!(["via"]), &json!(false)));
