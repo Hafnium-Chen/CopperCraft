@@ -41,6 +41,7 @@ mod hierarchy;
 mod hole_keepout;
 mod missing_buttons;
 mod models_3d;
+mod import_footprint;
 mod no_footprint;
 mod npth_connect;
 mod npth_copper;
