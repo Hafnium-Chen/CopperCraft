@@ -28,7 +28,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
             // KiCad would draw a via on a layer the stack lacks as going right through.
             coppercraft_gerber::check_vias(b).map_err(Error::Refused)?;
         }
-        let mut f = coppercraft_kicad::write_project(&coppercraft_model::panel::with_text(&s.project), &dir, &name).map_err(|e| Error::Refused(format!("could not write the KiCad project: {e}")))?;
+        let mut f = coppercraft_kicad::write_project(&coppercraft_model::panel::with_text(&s.project, true), &dir, &name).map_err(|e| Error::Refused(format!("could not write the KiCad project: {e}")))?;
         // KiCad has no embedded boards: a panel is written with its outline and rails alone.
         for b in s.project.boards.iter().filter(|b| !b.arrays.is_empty()) {
             let mut boards: Vec<String> = b.arrays.iter().map(|a| format!("`{}`", a.child)).collect();

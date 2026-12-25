@@ -55,19 +55,28 @@ pub fn strip_text(i: &Item) -> Option<(bool, Along)> {
 }
 
 /// Whether this primitive is text that shows a value or keeps an anchor other than its start.
-fn has_values(i: &Item) -> bool {
-    matches!(&i.kind, Kind::Text(t) if t.text.contains('{')) || strip_text(i).is_some()
+/// Text of the board itself also shows parameters as Altium does (`dots`, `.Name`); a part's shows
+/// its part's ([`crate::part_text::special`]).
+fn has_values(i: &Item, dots: bool) -> bool {
+    matches!(&i.kind, Kind::Text(t) if t.text.contains('{') || dots && crate::part_text::dot_names(&t.text).next().is_some()) || strip_text(i).is_some()
 }
 
 /// Whether text on `b` shows a value (`{Rev}`), so what it says can change with the project.
 pub fn shows_values(b: &Board) -> bool {
-    b.items.iter().any(|i| has_values(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(has_values))
+    shows(b, true)
+}
+
+fn shows(b: &Board, dots: bool) -> bool {
+    b.items.iter().any(|i| has_values(i, dots)) || b.components.iter().any(|c| c.footprint.items.iter().any(|i| has_values(i, false)))
 }
 
 /// Primitive `i` with its values filled in from `f`.
-fn fill_item(i: &mut Item, f: &Fields) {
+fn fill_item(i: &mut Item, f: &Fields, dots: bool) {
     let along = strip_text(i).map(|x| x.1);
     if let Kind::Text(t) = &mut i.kind {
+        if dots {
+            t.text = f.fill_dots(&t.text, t.text_box.is_some());
+        }
         *t = f.board_text(t, along.unwrap_or(Along::Left).before());
     }
     // It starts where it is drawn now.
@@ -76,35 +85,39 @@ fn fill_item(i: &mut Item, f: &Fields) {
     }
 }
 
-fn fill_values(b: &mut Board, f: &Fields) {
-    for i in b.items.iter_mut().filter(|i| has_values(i)) {
-        fill_item(i, f);
+fn fill_values(b: &mut Board, f: &Fields, dots: bool) {
+    for i in b.items.iter_mut().filter(|i| has_values(i, dots)) {
+        fill_item(i, f, dots);
     }
-    for c in b.components.iter_mut().filter(|c| c.footprint.items.iter().any(has_values)) {
-        c.footprint.items.iter_mut().filter(|i| has_values(i)).for_each(|i| fill_item(i, f));
+    for c in b.components.iter_mut().filter(|c| c.footprint.items.iter().any(|i| has_values(i, false))) {
+        c.footprint.items.iter_mut().filter(|i| has_values(i, false)).for_each(|i| fill_item(i, f, false));
     }
 }
 
 /// Board `bi` with the values in its own text filled in, its arrays left as they are; none when no
 /// text shows a value.
 pub fn own_text(project: &Project, bi: usize) -> Option<Board> {
-    let b = project.boards.get(bi).filter(|b| shows_values(b))?;
+    own(project, bi, true)
+}
+
+fn own(project: &Project, bi: usize, dots: bool) -> Option<Board> {
+    let b = project.boards.get(bi).filter(|b| shows(b, dots))?;
     let mut b = (**b).clone();
-    fill_values(&mut b, &Fields::of_board(project, bi));
+    fill_values(&mut b, &Fields::of_board(project, bi), dots);
     Some(b)
 }
 
 /// `item` of board `bi` with the values in its text filled in; none when it shows none.
 pub fn own_words(project: &Project, bi: usize, item: &Item) -> Option<Kind> {
-    let mut i = Some(item).filter(|i| has_values(i))?.clone();
-    fill_item(&mut i, &Fields::of_board(project, bi));
+    let mut i = Some(item).filter(|i| has_values(i, true))?.clone();
+    fill_item(&mut i, &Fields::of_board(project, bi), true);
     Some(i.kind)
 }
 
 /// The project with the values in every board's text filled in, for files that hold panels as they
-/// are (KiCad, Altium).
-pub fn with_text(project: &Project) -> std::borrow::Cow<'_, Project> {
-    let filled: Vec<(usize, Board)> = (0..project.boards.len()).filter_map(|i| Some((i, own_text(project, i)?))).collect();
+/// are (KiCad, Altium). Altium fills in its own `.Name`s, so for it they stay as typed (`dots` false).
+pub fn with_text(project: &Project, dots: bool) -> std::borrow::Cow<'_, Project> {
+    let filled: Vec<(usize, Board)> = (0..project.boards.len()).filter_map(|i| Some((i, own(project, i, dots)?))).collect();
     if filled.is_empty() {
         return std::borrow::Cow::Borrowed(project);
     }
@@ -421,7 +434,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
         }
     }
     if shows_values(&out) {
-        fill_values(&mut out, &Fields::of_board(project, bi));
+        fill_values(&mut out, &Fields::of_board(project, bi), true);
     }
     Ok(out)
 }

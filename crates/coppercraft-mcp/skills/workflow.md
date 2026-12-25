@@ -655,6 +655,8 @@ A project imported by an older version keeps the pin's own name: import it again
     are filled in the same everywhere: 2D, 3D, Gerbers, PDFs and `screenshot`. Lengths read "124 mm". `{Rev}` is the project's `Revision`
     parameter, else its newest revision, else the git commit. A name there is no value for is refused with the list of known ones. On a plain
     board the panel values are those of a panel of one. KiCad and Altium exports hold the words, not the values.
+    Text from an Altium design may name a project parameter Altium's way: `.rev` as the whole text, or among other words in a text with a box.
+    It is filled in the same way; the saved design and Altium exports keep the name. A name with no value is made as typed, and the fab outputs' `warnings` say what to set.
     Then run every output on the panel's board: Gerbers (plus a `V_Score` Gerber), drill, IPC-2581, STEP, PnP
     with designators `R1_1`, `R1_2`..., BOM quantities times the copies, the fab drawing with the array and dashed
     V-scores. Each copy's pads keep the solder and paste mask expansion of their own board's rules; the panel's rules

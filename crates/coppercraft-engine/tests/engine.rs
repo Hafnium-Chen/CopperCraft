@@ -27,6 +27,7 @@ mod component_classes;
 mod contribute;
 mod copper_text;
 mod diff_pair;
+mod dot_text;
 mod drawing;
 mod drc_report;
 mod edit_builtin_footprint;

@@ -299,7 +299,7 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         // A value shows as what it stands for now.
         let values = coppercraft_model::frame::Fields::of_board(&s.project, a.board);
         super::strip_text::check(&s.project, &values, &a.text)?;
-        let width = text_width(&values.fill_board(&a.text), &font, height);
+        let width = text_width(&values.fill_board(&values.fill_dots(&a.text, false)), &font, height);
         let at = if mirror { a.at.pt() + pt(width, 0).rotated(angle) } else { a.at.pt() };
         push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, stroke, angle, mirror, font, text_box: None }))
     });
