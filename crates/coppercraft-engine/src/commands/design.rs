@@ -360,7 +360,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     let bare: HashSet<String> = wants.iter().zip(&found).filter(|(_, p)| p.is_none()).map(|(w, _)| w.part.designator.clone()).collect();
     let no_footprint: Vec<String> = wants.iter().filter(|w| w.part.attrs.kind.on_board() && bare.contains(&w.part.designator)).map(|w| w.part.designator.clone()).collect();
     let sheet_of: Vec<(usize, usize)> = wants.iter().map(|w| w.block).collect();
-    let wanted: Vec<sch::Component> = wants.iter().map(|w| w.part.clone()).collect();
+    let (wanted, no_comment): (Vec<sch::Component>, Vec<Option<String>>) = wants.iter().map(|w| super::channels::with_shown_comment(&w.part)).unzip();
     // A chosen footprint is never quietly swapped for the part's own. A part whose footprint is
     // nowhere to be found is left off, and the change order says why.
     let why = |c: &sch::Component| match super::choosefp::chosen_id(c) {
@@ -374,6 +374,14 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     };
     let lost: Vec<(&sch::Component, String)> = wanted.iter().filter(|c| c.attrs.kind.on_board() && bare.contains(&c.designator)).filter_map(|c| Some((c, why(c)?))).collect();
     let mut more_warnings: Vec<String> = lost.iter().filter(|(c, _)| super::choosefp::chosen_id(c).is_some()).map(|(_, w)| w.clone()).collect();
+    let mut unread: Vec<String> = wanted.iter().zip(no_comment).filter(|(c, _)| c.attrs.kind.on_board()).filter_map(|(c, named)| Some(format!("{} ({})", c.designator, named?))).collect();
+    unread.dedup();
+    if !unread.is_empty() {
+        let more = unread.len().saturating_sub(10);
+        unread.truncate(10);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        more_warnings.push(format!("the comment of {}{more} names a parameter that the part does not have, so the board keeps the comment it has: add the parameter to the schematic part, or give the part another Comment (sch.set_param)", unread.join(", ")));
+    }
     // Footprint names that several footprints with different pads have.
     let names: std::collections::HashSet<String> = parts.iter().map(|p: &coppercraft_parts::Part| p.footprint.name.to_lowercase()).collect();
     let twins: std::collections::HashSet<String> = super::footprint::by_name(s, |n| names.contains(n)).into_iter().filter(|(_, v)| super::footprint::by_pads(v).len() > 1).map(|(n, _)| n).collect();
