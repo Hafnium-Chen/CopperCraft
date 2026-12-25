@@ -213,6 +213,18 @@ fn an_internal_plane_is_a_plane_with_its_net_splits_and_voids() {
     assert_eq!(planes(&there_and_back("planes-twice", &back).2.boards[0]), was);
 }
 
+/// Altium keeps the line along an edge of the board only when the outline has that edge, and the
+/// last one is there only when the first vertex comes again.
+#[test]
+fn the_outline_of_a_new_board_is_closed() {
+    let p = read(&folder("closed"), &original());
+    let (doc, _, back) = there_and_back("closed-new", &p);
+    let ring = doc.board_outline();
+    assert_eq!(ring.len(), 5);
+    assert_eq!((ring[0].x, ring[0].y), (ring[4].x, ring[4].y));
+    assert_eq!(back.boards[0].outline, p.boards[0].outline);
+}
+
 /// The rows a current Altium reads the stack from say what the older keys say. Without them it
 /// shows a plane of a new file with no net.
 #[test]

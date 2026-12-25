@@ -220,7 +220,11 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     nb.file = file.into();
     let planes = super::planes::prepare(&mut nb, file, report);
     let mut joined = vec![];
-    let mut record = build::board_record(&copper(&nb.stack.layers, b, &mut joined)?, &outline(&b.outline));
+    let mut ring = outline(&b.outline);
+    // Altium repeats the first vertex at the end. Without it the last edge is none to it, and it
+    // drops the line there that keeps each plane back from the board's edge.
+    ring.extend(ring.first().cloned().map(|v| OutlineVertex { arc: None, ..v }));
+    let mut record = build::board_record(&copper(&nb.stack.layers, b, &mut joined)?, &ring);
     if !joined.is_empty() {
         report.warnings.push(format!("{file}: the dielectric plies below {} are written as one of their total thickness, with the first one's material and Dk: split them in Altium under Design > Layer Stack Manager", joined.join(", ")));
     }
