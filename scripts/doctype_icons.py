@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Document type icons: one SVG per file type, then PNGs for the app and an .icns per type for Finder.
 
-    python3 scripts/doctype_icons.py      (macOS: needs swiftc and iconutil)
+    python3 scripts/doctype_icons.py [NAME...]    (macOS: needs swiftc and iconutil)
 
 Every icon is the same white page with a folded corner, a glyph and a band in the type's colour,
 drawn on a 64 unit grid so one unit stroke stays crisp at 16 px. Outputs, all committed:
@@ -16,12 +16,15 @@ OUT = os.path.join(ROOT, "apps", "coppercraft", "assets", "doctypes")
 PAGE = "M16 4 H40 L52 16 V56 A4 4 0 0 1 48 60 H16 A4 4 0 0 1 12 56 V8 A4 4 0 0 1 16 4 Z"
 FOLD = "M40 4 V12 A4 4 0 0 0 44 16 H52"
 
+# The CopperCraft mark (74 x 64 units) and its copper, also used by apps/coppercraft/assets/brand/brand.py.
+COPPER = "#d9793a"
+BODY = "M22 4h28L40 20H29l-9 12 9 12h11l10 16H22L2 32z"
+CUTS = "M54 4h18L62 20H44zM44 44h18l10 16H54z"
+
 # name: (colour, glyph drawn in that colour as `c`)
 TYPES = {
-    "project": ("#c9622b", """
-      <path d="M19 38 H27 L38 27" fill="none" stroke="{c}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-      <rect x="15" y="33" width="10" height="10" rx="2" fill="{c}"/>
-      <circle cx="39" cy="26" r="7" fill="{c}"/><circle cx="39" cy="26" r="2.8" fill="#fff"/>"""),
+    "project": (COPPER, f"""
+      <g transform="translate(14 17.5) scale(0.46)"><path fill="#14110f" d="{BODY}"/><path fill="{{c}}" d="{CUTS}"/></g>"""),
     "schematic": ("#2f6bd0", """
       <path d="M15 31 H20 L23 23 L28 39 L32 23 L36 39 L41 23 L44 31 H49" fill="none" stroke="{c}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>"""),
     "pcb": ("#1c8f4c", """
@@ -70,40 +73,56 @@ SWIFT = r"""
 import AppKit
 let a = CommandLine.arguments
 let img = NSImage(contentsOf: URL(fileURLWithPath: a[1]))!
-let px = Int(a[3])!
-let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+let w = Int(a[3])!, h = Int(a[4])!
+let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
 NSGraphicsContext.saveGraphicsState()
 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 NSGraphicsContext.current!.imageInterpolation = .high
-img.draw(in: NSRect(x: 0, y: 0, width: px, height: px))
+img.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
 NSGraphicsContext.restoreGraphicsState()
 try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: a[2]))
 """
 
 
+class Renderer:
+    """Draws an SVG text as a PNG file, with AppKit."""
+
+    def __enter__(self):
+        self.tmp = tempfile.mkdtemp()
+        self.tool, self.svg = os.path.join(self.tmp, "render"), os.path.join(self.tmp, "in.svg")
+        with open(self.tool + ".swift", "w") as f:
+            f.write(SWIFT)
+        subprocess.run(["swiftc", "-O", self.tool + ".swift", "-o", self.tool], check=True)
+        return self
+
+    def __exit__(self, *_):
+        shutil.rmtree(self.tmp)
+
+    def png(self, text, out, w, h=None):
+        with open(self.svg, "w") as f:
+            f.write(text)
+        subprocess.run([self.tool, self.svg, out, str(w), str(h or w)], check=True)
+
+
 def main():
     for d in ("", "png", "icns"):
         os.makedirs(os.path.join(OUT, d), exist_ok=True)
-    tmp = tempfile.mkdtemp()
-    try:
-        with open(os.path.join(tmp, "r.swift"), "w") as f:
-            f.write(SWIFT)
-        render = os.path.join(tmp, "render")
-        subprocess.run(["swiftc", "-O", os.path.join(tmp, "r.swift"), "-o", render], check=True)
+    only = sys.argv[1:]
+    with Renderer() as r:
         for name, (colour, glyph) in TYPES.items():
-            src = os.path.join(OUT, name + ".svg")
-            with open(src, "w") as f:
-                f.write(svg(colour, glyph))
-            subprocess.run([render, src, os.path.join(OUT, "png", name + ".png"), "32"], check=True)
-            iconset = os.path.join(tmp, name + ".iconset")
+            if only and name not in only:
+                continue
+            text = svg(colour, glyph)
+            with open(os.path.join(OUT, name + ".svg"), "w") as f:
+                f.write(text)
+            r.png(text, os.path.join(OUT, "png", name + ".png"), 32)
+            iconset = os.path.join(r.tmp, name + ".iconset")
             os.makedirs(iconset)
             for size in (16, 32, 128, 256, 512):
-                subprocess.run([render, src, os.path.join(iconset, f"icon_{size}x{size}.png"), str(size)], check=True)
-                subprocess.run([render, src, os.path.join(iconset, f"icon_{size}x{size}@2x.png"), str(size * 2)], check=True)
+                r.png(text, os.path.join(iconset, f"icon_{size}x{size}.png"), size)
+                r.png(text, os.path.join(iconset, f"icon_{size}x{size}@2x.png"), size * 2)
             subprocess.run(["iconutil", "-c", "icns", iconset, "-o", os.path.join(OUT, "icns", name + ".icns")], check=True)
             print(name)
-    finally:
-        shutil.rmtree(tmp)
 
 
 if __name__ == "__main__":

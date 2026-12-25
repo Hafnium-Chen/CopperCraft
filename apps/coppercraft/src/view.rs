@@ -4,6 +4,7 @@
 mod par;
 mod pick;
 mod thumb;
+mod track_names;
 mod words;
 
 pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
@@ -12,6 +13,7 @@ pub use words::{hovered_label, label_box, tailed_box, text_mark};
 
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
+use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{Id, part_text, pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
@@ -1169,6 +1171,24 @@ pub struct LayerLook {
     pub layer: pcb::Layer,
     pub color: Color32,
     pub visible: bool,
+    /// How strongly the layer is drawn: less than 1 fades it.
+    pub dim: f32,
+}
+
+impl LayerLook {
+    pub fn new(layer: pcb::Layer, color: Color32, visible: bool) -> Self {
+        Self { layer, color, visible, dim: 1.0 }
+    }
+
+    /// `color` as strong as `dim`: see-through, and opaque as it would look over the grey `ground`. Tracks,
+    /// pads and text take the second, so where two of them overlap (every corner of a track) the layer
+    /// stays one even colour. A pour is one shape, so it can stay see-through and show the layers under it.
+    fn dimmed(color: Color32, dim: f32, ground: u8) -> (Color32, Color32) {
+        let c = color.gamma_multiply(dim);
+        let rest = f32::from(ground) * (1.0 - dim) * f32::from(color.a()) / 255.0;
+        let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| v.saturating_add(rest.round() as u8));
+        (c, Color32::from_rgba_premultiplied(r, g, b, color.a()))
+    }
 }
 
 /// The colour layer `l` is drawn in: the user's (Preferences > Layer Colors), else the default.
@@ -1263,7 +1283,7 @@ impl BoardCache {
 
 /// Every primitive on the board with its layer, footprints included, in board space.
 fn primitives(b: &pcb::Board, special: bool) -> Vec<Prim> {
-    let copper = b.stack.copper_count();
+    let flip = b.flip();
     let mut out: Vec<Prim> = vec![];
     for i in &b.items {
         out.push((layer_of(&i.kind), i.kind.clone(), i.net));
@@ -1272,7 +1292,7 @@ fn primitives(b: &pcb::Board, special: bool) -> Vec<Prim> {
     out.extend(coppercraft_gerber::table::board_kinds(b).into_iter().map(|k| (layer_of(&k), k, None)));
     for c in &b.components {
         for i in &c.footprint.items {
-            let k = placed_kind(c, &i.kind, copper, special);
+            let k = placed_kind(c, &i.kind, flip, special);
             let net = match &k {
                 pcb::Kind::Pad(pad) => pad.net.or(i.net),
                 _ => i.net,
@@ -1294,10 +1314,10 @@ fn owners(b: &pcb::Board, count: usize) -> Vec<Owner> {
 }
 
 /// A primitive of a placed part's footprint in board space, on the layer it lands on.
-pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, copper: usize, special: bool) -> pcb::Kind {
+pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip, special: bool) -> pcb::Kind {
     let pl = c.placement.xf();
     let mut k = k.clone();
-    let side = |l: pcb::Layer| if pl.mirror { l.other_side(copper) } else { l };
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(flip) } else { l };
     match &mut k {
         pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
         pcb::Kind::Arc { layer, arc, .. } => {
@@ -1581,6 +1601,8 @@ pub struct BoardCache {
     shape: Tess,
     edges: Vec<Vec<Point>>,
     shown: Vec<bool>,
+    /// Where names on tracks and pads can go, by primitive.
+    free: std::cell::RefCell<std::collections::HashMap<usize, track_names::Covers>>,
 }
 
 /// Board-space bounds of a primitive, with its tessellation when it has one.
@@ -1740,6 +1762,10 @@ pub struct Lit<'a> {
     pub rest: f32,
 }
 
+/// The grey a dimmed layer fades into: about what the pours of the other layers add up to, so dimmed
+/// tracks read as faded and not as dark holes in them.
+const DIM_GROUND: u8 = 0x48;
+
 /// How bright the rest is while it is only dimmed.
 pub const DIMMED: f32 = 0.22;
 
@@ -1786,40 +1812,46 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
     let bottom = bottom_side;
     let from_below = bottom(active) || outer_copper(active, &order) == Some(true);
     let show_holes = visible(pcb::Layer::MultiLayer);
-    let bright = |i: usize| (&cache.prims[i], lit.fade(cache.owners[i], cache.prims[i].2));
-    let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { f32::from(color(l).a()) / 255.0 };
-    for l in order {
+    let bright = |i: usize| (i, lit.fade(cache.owners[i], cache.prims[i].2));
+    let dim = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map_or(1.0, |x| x.dim);
+    let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { dim(l) * f32::from(color(l).a()) / 255.0 };
+    for (n, &l) in order.iter().enumerate() {
         if !visible(l) {
             continue;
         }
         // Bottom overlay, paste, mask and courtyards read dimmed through the board while working from the
         // top, as in Altium, so the far side's silk does not mix with top copper into a red ghost.
-        let c = if bottom(l) && !from_below { color(l).gamma_multiply(0.35) } else { color(l) };
+        let far = bottom(l) && !from_below;
+        let (sheer, solid) = LayerLook::dimmed(color(l), dim(l) * if far { 0.35 } else { 1.0 }, if far { 0 } else { DIM_GROUND });
+        // Masks and paste lie over the copper of their side, which has to show through them.
+        let over = matches!(l, pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste);
         let Some((_, indices)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
         let pads_start = indices.partition_point(|&i| !matches!(cache.prims[i].1, pcb::Kind::Pad(_) | pcb::Kind::Via(_)));
         let (traces, pads) = indices.split_at(pads_start);
+        let later: Vec<pcb::Layer> = order[n + 1..].iter().copied().filter(|l| visible(*l)).collect();
         for group in [traces, pads] {
             let shown = || group.iter().copied().filter(|&i| cache.shown[i]);
             for i in shown() {
                 let (_, k, net) = &cache.prims[i];
                 let a = opacity(k);
                 if a > 0.0 {
+                    let c = if over || matches!(k, pcb::Kind::Pour(_)) { sheer } else { solid };
                     prim(&mut sink, xf, k, cache.tess[i].as_ref(), c, lit.fade(cache.owners[i], *net) * a);
                 }
             }
             sink.flush(p);
             // Later layers and pads cover text just as they cover traces.
             let labels = shown().filter(|&i| !show_holes || drill(&cache.prims[i].1).is_none()).map(bright);
-            net_labels(p, xf, b, labels, &label_alpha);
+            net_labels(p, xf, b, cache, labels, &later, &label_alpha);
         }
     }
     // 3D bodies as Altium draws them in 2D: each body's outline on its mechanical layer.
     if SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed) {
-        let copper = b.stack.copper_count();
+        let flip = b.flip();
         for c in &b.components {
             let pl = c.placement.xf();
             for body in c.footprint.bodies.iter().filter(|x| x.outline.len() > 2) {
-                let l = if pl.mirror { body.layer.other_side(copper) } else { body.layer };
+                let l = if pl.mirror { body.layer.other_side(flip) } else { body.layer };
                 if visible(l) {
                     p.add(closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))), Stroke::new(1.0, color(l))));
                 }
@@ -1839,7 +1871,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
             }
         }
         sink.flush(p);
-        net_labels(p, xf, b, drilled().map(bright), &label_alpha);
+        net_labels(p, xf, b, cache, drilled().map(bright), &[], &label_alpha);
     }
 }
 
@@ -1855,8 +1887,9 @@ fn drill(kind: &pcb::Kind) -> Option<(Point, Coord)> {
 const PAD_TEXT_MAX: f64 = 500_000.0;
 
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
-/// inside vias, each only when it is big enough on screen to read. Each comes with how bright it is.
-fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterator<Item = (&'a Prim, f32)>, layer_alpha: &dyn Fn(pcb::Layer) -> f32) {
+/// inside vias, each only when it is big enough on screen to read. Each of `prims` (by its place in
+/// `cache`) comes with how bright it is; the layers in `over` are drawn over them.
+fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, prims: impl Iterator<Item = (usize, f32)>, over: &[pcb::Layer], layer_alpha: &dyn Fn(pcb::Layer) -> f32) {
     let on = |f: &std::sync::atomic::AtomicBool| f.load(std::sync::atomic::Ordering::Relaxed);
     let numbers = on(&SHOW_PAD_NUMBERS);
     let name = |n: Option<pcb::NetId>, k: &pcb::Kind| {
@@ -1869,7 +1902,9 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
     };
     // Characters of the proportional font are about 0.6 of their height wide.
     let fit = |s: &str, room: f64| room / (s.chars().count().max(1) as f64 * 0.6);
-    for ((layer, k, net), bright) in prims {
+    let mut written: Vec<track_names::Name> = vec![];
+    for (i, bright) in prims {
+        let (layer, k, net) = &cache.prims[i];
         if !matches!(k, pcb::Kind::Pad(_) | pcb::Kind::Via(_) | pcb::Kind::Track { .. }) {
             continue;
         }
@@ -1892,8 +1927,14 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
                 // Capped, as Altium does, so a big pad (a mounting hole) gets small text in its
                 // middle rather than letters as big as the pad.
                 let size = lines.iter().map(|s| fit(s, long * room)).fold((short * room * 0.7 / n.max(1.0)).min(PAD_TEXT_MAX), f64::min);
+                let mut middle = Some(pad.at);
+                if over.contains(&pcb::Layer::MultiLayer) {
+                    let widest = lines.iter().map(|s| s.chars().count()).max().unwrap_or(0) as f64 * 0.6 * size;
+                    middle = cache.pad_spot(i, pad.at, angle, (long * room, short * room), (widest, n * size * 1.1));
+                }
+                let Some(middle) = middle else { continue };
                 for (i, s) in lines.iter().enumerate() {
-                    let at = Point::polar(pad.at, (((n - 1.0) / 2.0 - i as f64) * size * 1.1) as Coord, angle + 90.0);
+                    let at = Point::polar(middle, (((n - 1.0) / 2.0 - i as f64) * size * 1.1) as Coord, angle + 90.0);
                     text(p, xf, at, s, size as Coord, Align2::CENTER_CENTER, angle, col);
                 }
             }
@@ -1905,20 +1946,24 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
             }
             pcb::Kind::Track { a, b: e, width, .. } if xf.len(*width) >= 9.0 => {
                 let Some(s) = name(*net, k).filter(|s| !s.is_empty()) else { continue };
-                let size = *width as f64 * 0.7;
+                let size = track_names::height(*width);
                 let (label, length) = (s.chars().count() as f64 * 0.6 * size, a.distance(*e));
-                if length < label * 1.3 {
+                if length < label * track_names::ROOM {
                     continue;
                 }
-                // One name per stretch of about four label lengths, centred in each.
-                let count = (length / (label * 4.0)).floor().max(1.0) as usize;
                 let angle = upright(((e.y - a.y) as f64).atan2((e.x - a.x) as f64).to_degrees());
-                let clip = p.clip_rect().expand(xf.len(label.max(size) as Coord));
-                for i in 0..count {
-                    let t = (i as f64 + 0.5) / count as f64;
+                let half = vec2(xf.len(label as Coord), xf.len(size as Coord)) / 2.0;
+                let view = track_names::in_view(xf, *a, *e, p.clip_rect());
+                let [clear, free] = cache.free_spans(i, over).map(|free| track_names::places(&free, label, view));
+                let (places, mut left) = if clear.0.is_empty() { free } else { clear };
+                for along in places {
+                    let t = along / length;
                     let at = Point { x: a.x + ((e.x - a.x) as f64 * t) as Coord, y: a.y + ((e.y - a.y) as f64 * t) as Coord };
-                    if clip.contains(xf.p(at)) {
+                    let name = track_names::Name { at: xf.p(at), along: egui::Vec2::angled(-(angle as f32).to_radians()), half };
+                    if left > 0 && !written.iter().any(|w| w.meets(&name)) {
                         text(p, xf, at, s, size as Coord, Align2::CENTER_CENTER, angle, col);
+                        written.push(name);
+                        left -= 1;
                     }
                 }
             }
@@ -2311,7 +2356,7 @@ pub fn part_item(b: &pcb::Board, id: u64, item: u64) -> Option<(&pcb::Component,
 /// One primitive of the part `c`, as [`part_item`] gives it.
 pub fn part_item_of(b: &pcb::Board, c: &pcb::Component, item: u64) -> Option<pcb::Kind> {
     let i = c.footprint.items.iter().find(|i| i.id.0 == item)?;
-    let mut k = placed_kind(c, &i.kind, b.stack.copper_count(), true);
+    let mut k = placed_kind(c, &i.kind, b.flip(), true);
     if let pcb::Kind::Pad(p) = &mut k {
         p.net = p.net.or(i.net);
     }
@@ -2434,7 +2479,7 @@ pub fn pads_near(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer
     let half = |pad: &pcb::Pad| pad.size.x.max(pad.size.y) / 2;
     // `slack` is for the rounding of a point brought into a part's own frame.
     let close = move |at: Point, q: Option<Point>, half: Coord, slack: Coord| near.zip(q).is_none_or(|((_, d), q)| q.distance(at) <= (half.max(d) + slack) as f64);
-    let copper = b.stack.copper_count();
+    let flip = b.flip();
     let q = near.map(|n| n.0);
     let free = b.items.iter().filter_map(|i| match &i.kind {
         pcb::Kind::Pad(pad) if close(pad.at, q, half(pad), 0) && of(i.id) && on(pad.layer) => Some((pad.at, half(pad), i.net)),
@@ -2443,7 +2488,7 @@ pub fn pads_near(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer
     let placed = b.components.iter().filter(|c| of(c.id)).flat_map(|c| {
         let xf = c.placement.xf();
         let q = q.map(|q| xf.unapply(q));
-        let side = move |l: pcb::Layer| if xf.mirror { l.other_side(copper) } else { l };
+        let side = move |l: pcb::Layer| if xf.mirror { l.other_side(flip) } else { l };
         c.footprint.items.iter().filter_map(move |i| match &i.kind {
             pcb::Kind::Pad(pad) if close(pad.at, q, half(pad), 10) && on(side(pad.layer)) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
             _ => None,
@@ -2533,10 +2578,10 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<coppercraft_model::geom
 
 /// The box around everything in `ids`, in one pass over the board.
 pub fn owners_box(b: &pcb::Board, ids: &std::collections::HashSet<Owner>) -> Option<coppercraft_model::geom::Rect> {
-    let copper = b.stack.copper_count();
+    let flip = b.flip();
     let parts = b.components.iter().flat_map(|c| {
         let whole = ids.contains(&(c.id.0, 0)).then(|| footprint_box(c));
-        let some = c.footprint.items.iter().filter(|i| ids.contains(&(c.id.0, i.id.0))).map(move |i| kind_box(&placed_kind(c, &i.kind, copper, false)));
+        let some = c.footprint.items.iter().filter(|i| ids.contains(&(c.id.0, i.id.0))).map(move |i| kind_box(&placed_kind(c, &i.kind, flip, false)));
         whole.into_iter().chain(some)
     });
     b.items.iter().filter(|i| ids.contains(&(i.id.0, 0))).map(|i| kind_box(&i.kind)).chain(parts).reduce(|a, b| a.union(b))
@@ -3103,6 +3148,33 @@ pub(crate) mod tests {
         }
     }
 
+    /// A faded layer has one even colour: its tracks and pads are opaque in a faded colour, so they do not
+    /// add up where they overlap. A pour, one shape, stays see-through for the layers under it.
+    #[test]
+    fn a_dimmed_layer_does_not_brighten_where_its_copper_overlaps() {
+        let (l, mm) = (pcb::Layer::Copper(1), 1_000_000);
+        let track = |a, b| pcb::Kind::Track { layer: l, a, b, width: mm / 4 };
+        let square = vec![pt(0, 0), pt(mm, 0), pt(mm, mm), pt(0, mm)];
+        let pour = pcb::Kind::Pour(pcb::Pour {
+            name: "P".into(), layer: l, fill: vec![coppercraft_model::geom::Polygon::new(square.clone())].into(),
+            outline: square, net: None, order: 0, remove_islands: false, settings: Default::default(), poured: 0,
+        });
+        let kinds = [track(pt(0, 0), pt(mm, 0)), track(pt(mm, 0), pt(mm, mm)), pour];
+        let items = kinds.into_iter().zip(1..).map(|(kind, id)| pcb::Item { id: coppercraft_model::Id(id), origin: None, net: None, kind }.into()).collect();
+        let b = pcb::Board { items, ..Default::default() };
+        let xf = Xf { screen: Pos2::new(350.0, 350.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let looks = [LayerLook { dim: 0.4, ..LayerLook::new(l, rgb(0x0000FF), true) }];
+        let shapes = scene(|p| board(p, &xf, &b, &looks, pcb::Layer::Copper(0), None));
+        let copper: Vec<Color32> = shapes.iter().filter_map(|s| match s {
+            Shape::Circle(c) => Some(c.fill),
+            _ => None,
+        }).collect();
+        let want = rgb(0x0000FF).gamma_multiply(0.4);
+        let grey = (0.6 * f32::from(DIM_GROUND)).round() as u8;
+        assert_eq!(copper, [Color32::from_rgb(grey, grey, want.b() + grey); 4]);
+        assert!(shapes.iter().any(|s| matches!(s, Shape::Mesh(m) if m.vertices.iter().any(|v| v.color.a() == want.a()))));
+    }
+
     /// An internal plane covers the whole board, so it is painted at its own depth in the stack:
     /// under the copper, silk and drawings above it, whichever layer is active.
     #[test]
@@ -3168,7 +3240,7 @@ pub(crate) mod tests {
     fn three_d_bodies_draw_their_outline_and_hide_with_the_view_option() {
         let b = bodied();
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
-        let mech = |visible: bool| [LayerLook { layer: pcb::Layer::Mechanical(13), color: rgb(0xFF00FF), visible }];
+        let mech = |visible: bool| [LayerLook::new(pcb::Layer::Mechanical(13), rgb(0xFF00FF), visible)];
         let paths = |looks: &[LayerLook]| scene(|p| board(p, &xf, &b, looks, pcb::Layer::Copper(0), None)).iter().filter(|s| matches!(s, Shape::Path(_))).count();
         assert_eq!(paths(&mech(true)), 1, "the body's outline");
         assert_eq!(paths(&mech(false)), 0, "hidden with its layer");
@@ -3320,10 +3392,10 @@ pub(crate) mod tests {
         let xf = Xf { screen: Pos2::new(350.0, 350.0), centre: Pos2::ZERO, zoom: 1.0 };
         let shapes = |active, inner_visible| {
             let looks = [
-                LayerLook { layer: top, color: rgb(0xFF0000), visible: true },
-                LayerLook { layer: inner, color: rgb(0x0000FF), visible: inner_visible },
-                LayerLook { layer: multi, color: rgb(0xC0C0C0), visible: true },
-                LayerLook { layer: pcb::Layer::TopSolder, color: rgb(0x00FF00), visible: true },
+                LayerLook::new(top, rgb(0xFF0000), true),
+                LayerLook::new(inner, rgb(0x0000FF), inner_visible),
+                LayerLook::new(multi, rgb(0xC0C0C0), true),
+                LayerLook::new(pcb::Layer::TopSolder, rgb(0x00FF00), true),
             ];
             scene(|p| board(p, &xf, &b, &looks, active, None))
         };

@@ -100,6 +100,7 @@ fn board() -> Board {
     ];
     Board {
         schematic_constraints: Default::default(),
+        copied: Default::default(),
         component_classes: vec![],
         pair_classes: vec![],
         pad_classes: vec![],
@@ -126,6 +127,7 @@ fn board() -> Board {
         shelved: vec![],
         tables: vec![],
         impedance: vec![],
+        layer_pairs: vec![],
         pairs: vec![],
         options: None,
         nets: vec![Net { name: "GND".into() }, Net { name: "SIG".into() }],

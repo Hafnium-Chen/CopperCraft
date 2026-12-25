@@ -95,7 +95,7 @@ fn round10(c: Coord) -> Coord {
 
 /// The width, gap and length tolerance for a pair on a layer (default the top layer).
 pub fn pair_rules(board: &Board, pair: &Pair, layer: Option<Layer>) -> PairRules {
-    let w = World::new(board);
+    let w = World::rules_only(board);
     let l = layer.and_then(|l| w.layer_pos(l)).unwrap_or(0);
     rules_with(&w, board, pair, l)
 }

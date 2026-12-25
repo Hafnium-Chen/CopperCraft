@@ -222,9 +222,9 @@ impl Shell {
                 }
             }
             self.pn_dev();
-            self.dev_clicks();
-        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() && !self.dev_opening() {
-            self.dev_clicks();
+            self.dev_clicks(ctx);
+        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() && !self.dev_opening(ctx) {
+            self.dev_clicks(ctx);
         }
         if self.dev.refused.is_some() {
             std::process::exit(2);
@@ -236,7 +236,7 @@ impl Shell {
         left
     }
 
-    fn dev_clicks(&mut self) {
+    fn dev_clicks(&mut self, ctx: &egui::Context) {
         let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
         let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
         if let Err(why) = self.dev.clicks.iter().try_for_each(|c| lint(c.trim())) {
@@ -254,7 +254,7 @@ impl Shell {
                 return;
             }
             // The steps after one that opens a large document wait until it is on screen.
-            if self.dev_opening() {
+            if self.dev_opening(ctx) {
                 self.dev.clicks = steps.collect();
                 return;
             }
@@ -263,12 +263,12 @@ impl Shell {
 
     /// A project or board is being opened in the background, and the run shows it, not the notice
     /// (`COPPERCRAFT_SHOT_OPENING=1` takes the picture of the notice).
-    fn dev_opening(&self) -> bool {
+    fn dev_opening(&self, ctx: &egui::Context) -> bool {
         let task = self.job_running() || super::outjob_doc::checking() || self.sheet_marks.busy() || self.project_options.as_ref().is_some_and(|o| o.busy());
         match std::env::var("COPPERCRAFT_SHOT_OPENING").as_deref() {
-            Ok("task") => self.board_open.busy() || (task && !self.dev.clicks.is_empty()),
+            Ok("task") => self.board_open.busy(ctx) || (task && !self.dev.clicks.is_empty()),
             Ok(_) => false,
-            Err(_) => task || self.board_open.busy(),
+            Err(_) => task || self.board_open.busy(ctx),
         }
     }
 
@@ -281,7 +281,7 @@ impl Shell {
     /// The steps that are one fixed word. False when `c` is not one of them.
     fn dev_word(&mut self, c: &str) -> bool {
         match c {
-            "wizard:create" => drop(self.wizard_create()),
+            "wizard:create" => self.wizard_create(),
             "find:go" => self.find_go(),
             "replace:go" => self.replace_go(),
             "eco:validate" => self.eco_validate(),
@@ -341,7 +341,7 @@ impl Shell {
             self.open_find(true);
             self.findbox.with = t.to_string();
         } else if let Some(path) = c.strip_prefix("save:") {
-            self.engine("project.save", serde_json::json!({"path": path.trim(), "overwrite": true}));
+            self.engine_start("project.save", serde_json::json!({"path": path.trim(), "overwrite": true}));
         } else if let Some(path) = c.strip_prefix("open:") {
             self.open_or_ask(path.trim().into());
         } else if let Some(id) = c.strip_prefix("edit:") {
@@ -425,7 +425,7 @@ impl Shell {
             return;
         }
         // The steps need the document that is still opening.
-        if self.dev.frame == 4 && self.dev_opening() {
+        if self.dev.frame == 4 && self.dev_opening(ctx) {
             return;
         }
         self.dev.frame += 1;
@@ -445,7 +445,7 @@ impl Shell {
             return;
         }
         // A 3D timing run counts its frames once the models are in.
-        if self.dev.frame < self.dev.quiet + 5 || super::view3d::loading() || self.dev_opening() {
+        if self.dev.frame < self.dev.quiet + 5 || super::view3d::loading() || self.dev_opening(ctx) {
             return;
         }
         let Some(f) = self.dev.fps.as_mut() else { return };
@@ -575,7 +575,7 @@ impl Shell {
             );
         }
         // A shot of the 3D view waits for its models, which arrive in the background.
-        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !self.dev_opening()))
+        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !self.dev_opening(ctx)))
             && let Some(path) = self.dev.shot.take()
         {
             self.dev.shooting = true;
@@ -676,7 +676,7 @@ mod tests {
 
     fn run(s: &mut Shell, clicks: &str) {
         s.dev.clicks = clicks.split(';').map(str::to_string).collect();
-        s.dev_clicks();
+        s.dev_clicks(&egui::Context::default());
     }
 
     fn tracks(s: &Shell) -> usize {

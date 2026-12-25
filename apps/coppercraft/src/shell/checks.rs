@@ -48,10 +48,11 @@ pub(super) fn erc_target(project: &Project, violation: &serde_json::Value) -> Op
     })
 }
 
-/// The ratsnest of `b`, worked out again only when the board differs from the cached one.
-pub fn rats<'a>(cache: &'a mut Option<(pcb::Board, Vec<Rat>)>, b: &pcb::Board) -> &'a [Rat] {
-    if cache.as_ref().is_none_or(|c| c.0 != *b) {
-        *cache = Some((b.clone(), coppercraft_drc::ratsnest(b)));
+/// The ratsnest of `b`, worked out again only when the board differs from the cached one. `before`
+/// is the board as it was at the start of the drag that `b` shows.
+pub fn rats<'a>(cache: &'a mut super::board_open::Rats, b: &pcb::Board, before: Option<&pcb::Board>) -> &'a [Rat] {
+    if cache.as_ref().is_none_or(|c| c.2 != before.is_some() || c.0 != *b) {
+        *cache = Some((b.clone(), before.map_or_else(|| coppercraft_drc::ratsnest(b), |old| coppercraft_drc::ratsnest_in_drag(b, old)), before.is_some()));
     }
     &cache.as_ref().unwrap().1
 }

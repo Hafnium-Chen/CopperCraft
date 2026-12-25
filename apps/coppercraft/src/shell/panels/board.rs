@@ -160,6 +160,7 @@ pub(in crate::shell) fn layer_looks(layers: &[crate::shell::Layer], active: usiz
         .map(|l| {
             let current = Some(l.id) == active || l.id == pcb::Layer::MultiLayer;
             let faded = matches!(l.id, pcb::Layer::Copper(_) | pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste);
+            let mut dim = 1.0;
             let (color, shown) = match (s.single && !current, s.single_style) {
                 (true, super::SingleStyle::Hide) => (l.color, false),
                 (true, super::SingleStyle::GrayScale) => {
@@ -167,10 +168,13 @@ pub(in crate::shell) fn layer_looks(layers: &[crate::shell::Layer], active: usiz
                     (egui::Color32::from_gray(((0.3 * r + 0.59 * g + 0.11 * b) * 0.5) as u8), true)
                 }
                 (true, super::SingleStyle::Monochrome) => (egui::Color32::from_gray(0x48), true),
-                _ if s.dim && !current && faded => (l.color.gamma_multiply(super::DIM), true),
+                _ if s.dim && !current && faded => {
+                    dim = super::DIM;
+                    (l.color, true)
+                }
                 _ => (l.color, true),
             };
-            view::LayerLook { layer: l.id, color, visible: l.visible && shown }
+            view::LayerLook { layer: l.id, color, visible: l.visible && shown, dim }
         })
         .collect()
 }
@@ -191,7 +195,8 @@ mod tests {
         let mut show = Show::default();
         let looks = super::layer_looks(&layers, top, &show);
         assert_eq!(get(&looks, Copper(0)), (colour(Copper(0)), true));
-        assert_eq!(get(&looks, bottom), (colour(bottom).gamma_multiply(super::super::DIM), true));
+        let dims = |id| looks.iter().find(|l| l.layer == id).map(|l| l.dim);
+        assert_eq!((get(&looks, bottom), dims(bottom), dims(Copper(0))), ((colour(bottom), true), Some(super::super::DIM), Some(1.0)));
         assert_eq!(get(&looks, TopOverlay), (colour(TopOverlay), true));
         show.dim = false;
         show.single = true;

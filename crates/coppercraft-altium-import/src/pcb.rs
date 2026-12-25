@@ -3,6 +3,7 @@
 
 use crate::{id, origin};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
+use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Coord, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::*;
 use coppercraft_model::{Id, Param, Project};
@@ -36,9 +37,18 @@ pub(crate) struct Ctx<'a> {
     /// Whether tracks, arcs, fills, texts and pads on Mechanical 17 to 32 are read there. Before
     /// [`HIGH_REV`] they were read on 16, the layer their one byte id names.
     pub(crate) high: bool,
+    /// The board from its other side, for the layers of a flipped part.
+    pub(crate) flip: Flip,
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    /// Of a board in `d` whose component layer pairs are `pairs`.
+    pub(crate) fn new(file: &'a str, d: &PcbDoc, pairs: &[(u8, u8)]) -> Ctx<'a> {
+        let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
+        let flip = Flip::new(copper.len(), pairs);
+        Ctx { file, copper, high: true, flip }
+    }
+
     fn n(&self) -> u8 {
         self.copper.len().max(2) as u8
     }
@@ -72,7 +82,7 @@ impl Ctx<'_> {
 
     /// The layer seen from the other side of the board (for bottom-side footprints).
     pub(crate) fn flip(&self, l: Layer) -> Layer {
-        l.other_side(self.n().into())
+        l.other_side(self.flip)
     }
 
     /// The place of copper layer `l` in the stack, as [`coppercraft_model::copper::position`].
@@ -195,6 +205,11 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
 /// Outline vertices of a property record (`VXn`, `VYn`, `KINDn` with arc `CXn`, `CYn`, `Rn`,
 /// `SAn`, `EAn`): straight or arc edges from each vertex to the next.
 fn outline_edges(r: &PropRecord) -> Vec<Edge> {
+    numbered_edges(r).into_iter().map(|(_, e)| e).collect()
+}
+
+/// [`outline_edges`], each with the number of the vertex it starts from.
+pub(crate) fn numbered_edges(r: &PropRecord) -> Vec<(usize, Edge)> {
     let n = r.pairs().iter().filter(|(k, _)| k.strip_prefix("VX").is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))).count();
     let r = r.values();
     let at = |i: usize| -> Option<Point> { Some(pt(len(r.get(&format!("VX{i}")))?, len(r.get(&format!("VY{i}")))?)) };
@@ -208,12 +223,12 @@ fn outline_edges(r: &PropRecord) -> Vec<Edge> {
             // Run the arc from this vertex to the next.
             let arc = if arc.start_point().distance(a) <= arc.end_point().distance(a) { arc } else { Arc { start: arc.end_angle(), sweep: -arc.sweep, ..arc } };
             if rad > 0 {
-                out.push(Edge::Arc { arc });
+                out.push((i, Edge::Arc { arc }));
                 continue;
             }
         }
         if a != b {
-            out.push(Edge::Line { a, b });
+            out.push((i, Edge::Line { a, b }));
         }
     }
     out
@@ -280,8 +295,10 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
-/// 12: see [`SPLIT_REV`] and [`HIGH_REV`].
+/// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`].
 pub(crate) const BOARD_REV: u32 = SPLIT_REV;
+/// The [`BOARD_REV`] from which a solder mask rule covers vias.
+pub(crate) const TENT_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
 pub(crate) const NAMES_REV: u32 = MASK_REV + 1;
 /// The [`BOARD_REV`] from which a part has the board's name for it ([`names`]), not the sheet's.
@@ -464,7 +481,24 @@ fn font_of(tt: Option<(String, bool, bool)>) -> coppercraft_model::pcb::TextFont
 }
 
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
-    board_as(project, d, file, warnings, BOARD_REV)
+    board_as(project, d, file, warnings, BOARD_REV, layer_pairs(d))
+}
+
+/// The mechanical layers that swap when a part is flipped (the component layer pairs of View
+/// Configuration), in the order of the file.
+fn layer_pairs(d: &PcbDoc) -> Vec<(u8, u8)> {
+    let Some(r) = d.board() else { return vec![] };
+    let layer = |n: usize, side: u8| r.get(&format!("MECHPAIR{n}L{side}"))?.trim().strip_prefix("MECHANICAL")?.parse().ok();
+    (1..=32).filter_map(|n| Some((layer(n, 1)?, layer(n, 2)?))).collect()
+}
+
+/// Write them into the record of a new board. One without pairs of its own is left without, as
+/// importing it gives the same board.
+pub(crate) fn write_layer_pairs(r: &mut PropRecord, b: &Board) {
+    for (n, (one, other)) in (1..).zip(&b.layer_pairs) {
+        r.set(&format!("MECHPAIR{n}L1"), &format!("MECHANICAL{one}"));
+        r.set(&format!("MECHPAIR{n}L2"), &format!("MECHANICAL{other}"));
+    }
 }
 
 /// What the board calls each part: the text of its designator. On a repeated sheet that is the
@@ -480,11 +514,11 @@ pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
 }
 
 /// The board as import revision `rev` read it, as far as keepouts ([`crate::keepout`]) and the
-/// names of parts go.
-pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> Board {
-    let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
-    let cx = Ctx { file, copper, high: rev >= HIGH_REV };
-    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
+/// names of parts go. `layer_pairs` are those it flips parts by, which an import before they were
+/// read does not have.
+pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32, layer_pairs: Vec<(u8, u8)>) -> Board {
+    let cx = Ctx { high: rev >= HIGH_REV, ..Ctx::new(file, d, &layer_pairs) };
+    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), layer_pairs, imported: BOARD_REV, ..Default::default() };
 
     let waived = d.compound.stream("/WaivedViolations/Header").and_then(|h| Some(u32::from_le_bytes(h.get(..4)?.try_into().ok()?))).unwrap_or(0);
     if waived > 0 {
@@ -767,6 +801,9 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     bodies(project, d, &cx, &frames, &mut b, warnings);
     planes(d, &cx, &mut b, project, rev, warnings);
     if rev >= MASK_REV {
+        if rev >= TENT_REV {
+            warnings.extend(crate::mask::tent_by_rule(d, &mut b).map(|w| format!("{file}: {w}")));
+        }
         warnings.extend(crate::mask::keep_worked_out(d, &mut b).map(|w| format!("{file}: {w}")));
         let (bare, lost) = crate::mask::left_bare(d, &b);
         for (comp, i, netid, kind) in bare {

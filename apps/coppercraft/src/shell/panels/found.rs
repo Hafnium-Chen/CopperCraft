@@ -211,7 +211,7 @@ impl<'a> Objects<'a> {
         }
         let of = o.get("pad").or_else(|| o.get("part"))?;
         let c = self.parts.get(of["designator"].as_str()?)?;
-        let side = |l: pcb::Layer| if c.placement.mirror { l.other_side(self.b.stack.copper_count()) } else { l };
+        let side = |l: pcb::Layer| if c.placement.mirror { l.other_side(self.b.flip()) } else { l };
         if let Some(pad) = of["pad"].as_str() {
             let i = c.footprint.items.iter().find_map(|i| match &i.kind {
                 pcb::Kind::Pad(p) if p.name == pad => Some((p, p.net.or(i.net))),

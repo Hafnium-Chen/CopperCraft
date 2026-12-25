@@ -690,10 +690,11 @@ pub(crate) fn drc(p: &coppercraft_model::Project, b: &coppercraft_model::pcb::Bo
         BodyKind::Box => SlabKind::Box,
     });
     coppercraft_drc::body_clearance(b, &bodies, &|i, j, reach, up| exact.distance(which(i), which(j), reach, up), &mut found);
-    super::drc_waive::split(b, found)
+    let by_box = coppercraft_drc::judged_by_box(b, &bodies).into_iter().map(|i| b.components[i].designator.clone()).collect();
+    super::drc_waive::Found { by_box, ..super::drc_waive::split(b, found) }
 }
 
-cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour) and one `pour_blocked` warning per pour that can never fill because pours of other nets above it cover all of it (pcb.pour.unblock fixes the order). Violations accepted with pcb.drc.waive are not counted: they are under `waived` with their `reason`, and `lapsed_waivers` lists waivers whose violation is gone or has changed.", edits: false, effect: Reads,
+cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge; on an Altium board whose rule tests 3D bodies, a part with a height but no body counts as a box round its footprint, and `judged_by_box` counts and names those) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour) and one `pour_blocked` warning per pour that can never fill because pours of other nets above it cover all of it (pcb.pour.unblock fixes the order). Violations accepted with pcb.drc.waive are not counted: they are under `waived` with their `reason`, and `lapsed_waivers` lists waivers whose violation is gone or has changed.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -739,6 +740,10 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         let mut out = json!({"count": count, "errors": errors, "shown": shown, "capped": shown < count, "kinds": kinds, "violations": violations, "stale_pours": stale, "rules": rules, "waived": waived, "lapsed_waivers": found.lapsed});
         if shown < count {
             out["message"] = json!(format!("showing {shown} of {count} violations; this list is not complete: pass \"limit\": 0 for all"));
+        }
+        if !found.by_box.is_empty() {
+            let n = found.by_box.len();
+            out["judged_by_box"] = json!({"count": n, "parts": found.by_box.iter().take(20).collect::<Vec<_>>(), "message": format!("{n} part(s) have a height but no 3D body, so component clearance took a box round the footprint for them, as Altium does: a part wider than its footprint can touch a neighbour unseen. Give the part a 3D body (part.body.add), or look at those parts yourself")});
         }
         Ok(out)
     });

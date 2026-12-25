@@ -1,7 +1,8 @@
 //! The settings of a sheet itself, Altium's Document Options: paper size, border, title block,
 //! zones, paper colour and the sheet's parameters.
 
-use super::sch::{e5, new_id, put_text, set_coord, set_flag, set_int};
+use super::ends::e5;
+use super::sch::{new_id, put_text, set_coord, set_flag, set_int};
 use super::older;
 use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
 use coppercraft_model::sch::Sheet;

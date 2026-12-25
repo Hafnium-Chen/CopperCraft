@@ -45,7 +45,8 @@ pub fn harness_entry_point(c: &HarnessConnector, e: &HarnessEntry) -> Point {
     on_edge(c.at, c.size, harness_entry_side(c), e.offset)
 }
 
-fn on_edge(at: Point, size: Point, side: Side, offset: i64) -> Point {
+/// The point `offset` down (or along) a side of the box with its top left at `at`.
+pub fn on_edge(at: Point, size: Point, side: Side, offset: i64) -> Point {
     match side {
         Side::Left => pt(at.x, at.y - offset),
         Side::Right => pt(at.x + size.x, at.y - offset),

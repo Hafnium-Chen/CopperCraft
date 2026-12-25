@@ -137,6 +137,29 @@ impl Netlist {
     }
 }
 
+/// The net each pin is on, for a caller that asks about many pins of one [`Netlist`].
+pub struct PinNets<'a> {
+    of: HashMap<(&'a str, &'a str), &'a Net>,
+    netlist: &'a Netlist,
+}
+
+impl<'a> PinNets<'a> {
+    pub fn new(netlist: &'a Netlist) -> PinNets<'a> {
+        let mut of = HashMap::new();
+        for net in &netlist.nets {
+            for p in &net.pins {
+                of.entry((p.designator.as_str(), p.pin.as_str())).or_insert(net);
+            }
+        }
+        PinNets { of, netlist }
+    }
+    /// The same net as [`Netlist::net_of`].
+    pub fn get(&self, designator: &str, pin: &str) -> Option<&'a Net> {
+        let find = |d: &str| self.of.get(&(d, pin)).copied();
+        find(designator).or_else(|| find(self.netlist.first_channel.get(designator)?))
+    }
+}
+
 struct Uf(Vec<usize>);
 impl Uf {
     fn add(&mut self) -> usize {
@@ -901,6 +924,21 @@ mod tests {
     fn wire(sheet: &mut sch::Sheet, pts: &[(f64, f64)]) {
         let points = pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect();
         sheet.items.push(sch::Item { id: Id(sheet.items.len() as u64 + 1), origin: None, style: Default::default(), kind: Kind::Wire { points, style: Default::default() } }.into());
+    }
+    #[test]
+    fn pin_nets_finds_what_net_of_does() {
+        let pin = |d: &str, p: &str| PinRef { designator: d.into(), pin: p.into() };
+        let net = |name: &str, pins: Vec<PinRef>| Net { name: name.into(), pins };
+        // R2.1 is on two nets, and R1 is drawn once for its channels R1.1 and R1.2.
+        let n = Netlist {
+            nets: vec![net("A", vec![pin("R1.1", "1"), pin("R2", "1")]), net("B", vec![pin("R2", "1"), pin("R1.2", "1"), pin("R1.1", "2")])],
+            first_channel: BTreeMap::from([("R1".into(), "R1.1".into())]),
+            ..Default::default()
+        };
+        let all = PinNets::new(&n);
+        for (d, p, want) in [("R2", "1", Some("A")), ("R1.2", "1", Some("B")), ("R1", "1", Some("A")), ("R1", "2", Some("B")), ("R1", "3", None), ("R3", "1", None)] {
+            assert_eq!((all.get(d, p).map(|n| n.name.as_str()), n.net_of(d, p)), (want, want), "{d}.{p}");
+        }
     }
     /// Altium's coordinates round to a few nanometres, up to 275 nm on LimeSDR-USB 1v4, so what
     /// meets on its sheet can be that far apart here. A real gap stays a gap.

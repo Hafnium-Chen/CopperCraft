@@ -674,7 +674,7 @@ impl Shell {
         } else {
             let b = preview3d::one_part_board(format!("{}?", part.prefix), part.footprint.clone(), vec![]);
             // Drawn in this order: mask and paste, copper, then silk and courtyard on top.
-            let looks = FP_LAYERS.map(|(layer, visible)| view::LayerLook { layer, color: view::layer_color(layer, 2), visible });
+            let looks = FP_LAYERS.map(|(layer, visible)| view::LayerLook::new(layer, view::layer_color(layer, 2), visible));
             view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
             // The datasheet's recommended pads as outlines over ours, to see the difference.
             if self.pn.pe.land {

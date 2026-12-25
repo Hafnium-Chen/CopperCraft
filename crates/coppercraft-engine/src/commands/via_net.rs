@@ -10,11 +10,11 @@ use coppercraft_model::pcb;
 /// whose copper it lands in.
 pub fn touching_nets(b: &pcb::Board, at: Point, diameter: Coord) -> Vec<pcb::NetId> {
     let r = diameter as f64 / 2.0;
-    let last = b.stack.copper_count().max(2) as u8 - 1;
+    let flip = b.flip();
     let free = b.items.iter().map(|i| (i.kind.clone(), i.net));
     let parts = b.components.iter().flat_map(|c| {
         let pl = c.placement.xf();
-        c.footprint.items.iter().map(move |i| (super::convert::placed(&i.kind, &pl, last, &c.designator), i.net))
+        c.footprint.items.iter().map(move |i| (super::convert::placed(&i.kind, &pl, flip, &c.designator), i.net))
     });
     let mut nets: Vec<pcb::NetId> = free.chain(parts).filter_map(|(k, net)| {
         let hit = match &k {

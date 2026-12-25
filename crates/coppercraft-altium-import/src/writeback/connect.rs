@@ -32,6 +32,8 @@ struct Values {
     clearance: i32,
     paste: i32,
     mask: i32,
+    /// The mask rule covers a side.
+    tents: bool,
 }
 
 impl<'a> Rules<'a> {
@@ -66,6 +68,7 @@ impl<'a> Rules<'a> {
             clearance: length(first(&self.clearance), "CLEARANCE", 20 * MIL),
             paste: length(first(&self.paste), "EXPANSION", 0),
             mask: length(first(&self.mask), "EXPANSION", 4 * MIL),
+            tents: first(&self.mask).is_some_and(|r| !crate::mask::tents(r).is_none()),
         }
     }
 
@@ -107,6 +110,9 @@ impl<'a> Rules<'a> {
                     t.patch(54, &mask.to_le_bytes());
                     t.patch(242, &mask.to_le_bytes());
                     t.own_tenting();
+                    if v.tents {
+                        t.own_mask();
+                    }
                 }
             }
             _ => {}

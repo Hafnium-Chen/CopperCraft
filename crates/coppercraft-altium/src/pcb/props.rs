@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use super::{OutlineArc, OutlineVertex};
 use super::record::{Record, rd_u32};
 use crate::sch::{decode_cp1252, encode_cp1252};
 
@@ -154,6 +155,17 @@ impl<const P: usize> PropRec<P> {
             "FALSE" | "F" | "0" => Some(false),
             _ => None,
         }
+    }
+
+    /// The outline of a Board6 or Polygons6 record: its vertices (`VXn`, `VYn`, `KINDn`), an arc
+    /// from the ones that have one.
+    pub fn outline(&self) -> Vec<OutlineVertex> {
+        let n = self.pairs().iter().filter(|(k, _)| k.strip_prefix("VX").is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).count();
+        let v = self.values();
+        let len = |k: &str, i: usize| v.get(&format!("{k}{i}")).and_then(|t| super::units::parse_length(&t)).unwrap_or(0);
+        let num = |k: &str, i: usize| v.get(&format!("{k}{i}")).and_then(|t| t.trim().parse().ok()).unwrap_or(0.0);
+        let arc = |i| OutlineArc { cx: len("CX", i), cy: len("CY", i), radius: len("R", i), start_angle: num("SA", i), end_angle: num("EA", i) };
+        (0..n).map(|i| OutlineVertex { x: len("VX", i), y: len("VY", i), arc: (num("KIND", i) == 1.0).then(|| arc(i)) }).collect()
     }
 
     pub fn contains(&self, key: &str) -> bool {

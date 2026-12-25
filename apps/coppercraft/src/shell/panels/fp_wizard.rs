@@ -586,7 +586,7 @@ pub(in crate::shell) fn draw_land(p: &egui::Painter, room: Rect, fp: &pcb::Footp
     let zoom = (room.width() / mil(ext.width()).max(1.0)).min(room.height() / mil(ext.height()).max(1.0));
     let xf = view::Xf { screen: room.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
     let b = one_part_board(String::new(), fp.clone(), vec![]);
-    let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: true }).collect();
+    let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook::new(*l, view::layer_color(*l, 2), true)).collect();
     view::board(p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
     (xf, Rect::from_two_pos(xf.p(ext.min), xf.p(ext.max)))
 }

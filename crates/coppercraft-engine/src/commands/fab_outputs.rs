@@ -7,6 +7,7 @@ use super::pdf::document_project;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::pcb::{Kind, Layer};
 use coppercraft_model::Project;
+use coppercraft_gerber::Opener;
 use coppercraft_outjob::{Container, OutJob, Output};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&EXPORT_NC_DRILL, &EXPORT_PICK_AND_PLACE, &EXPORT_NETLIST, &TEST_POINT_REPORT, &FAB_FILES_REPORT]
+    vec![&EXPORT_NC_DRILL, &EXPORT_PICK_AND_PLACE, &EXPORT_NETLIST, &TEST_POINT_REPORT, &FAB_FILES_REPORT, &SILKSCREEN_CUT]
 }
 
 #[derive(Deserialize)]
@@ -148,6 +149,33 @@ cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write
         Ok(json!({"path": path, "test_points": rows.len(), "nets_probed": probed.len(), "nets_without_test_point": missing, "warnings": warnings}))
     });
 
+cmd!(SILKSCREEN_CUT, "reports.silkscreen_cut", "Silkscreen Cut Away", "Lists every silkscreen stroke of board `board` that crosses a solder mask opening, where the Gerber files leave the ink out because it cannot print on bare copper. Each has `at` (nm, where it crosses), `side`, `over` (what opened the mask there: `pad`, `via`, or `drawn` for a shape on the mask layer), and what drew it: the `part` it belongs to and the object's `id`. `top` and `bottom` count the strokes, and how many cross each kind (one over a pad and a via counts for both). At most `limit` are listed (default 500, 0 for all); the counts are always complete.", edits: false, effect: Reads,
+    example: json!({"board": 0, "limit": 500}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, limit: Option<usize> }
+        let a: A = params("reports.silkscreen_cut", v)?;
+        if a.board >= s.project.boards.len() {
+            return Err(Error::Refused(format!("no board {}", a.board)));
+        }
+        let b = coppercraft_model::panel::flatten(&s.project, a.board).map_err(Error::Refused)?;
+        let cuts = coppercraft_gerber::silk_cuts(&b, &Default::default());
+        let kinds = [(Opener::Pad, "pad"), (Opener::Via, "via"), (Opener::Drawn, "drawn")];
+        let count = |side: usize| {
+            let on = || cuts.iter().filter(move |c| c.side == side);
+            let over: serde_json::Map<String, Value> = kinds.iter().map(|(k, name)| ((*name).into(), on().filter(|c| c.over.contains(k)).count().into())).collect();
+            json!({"strokes": on().count(), "over": over})
+        };
+        let limit = a.limit.filter(|&n| n > 0).unwrap_or(if a.limit.is_some() { usize::MAX } else { 500 });
+        let list: Vec<Value> = cuts.iter().take(limit).map(|c| {
+            let over: Vec<&str> = kinds.iter().filter(|(k, _)| c.over.contains(k)).map(|k| k.1).collect();
+            let part = c.part.and_then(|k| b.components.get(k)).map(|p| &p.designator);
+            let side = ["top", "bottom"][c.side];
+            json!({"at": c.at, "side": side, "over": over, "part": part, "id": c.item.0})
+        }).collect();
+        Ok(json!({"top": count(0), "bottom": count(1), "capped": list.len() < cuts.len(), "cut": list}))
+    });
+
 #[derive(Deserialize)]
 struct R {
     path: PathBuf,
@@ -194,7 +222,32 @@ cmd!(FAB_FILES_REPORT, "reports.fab_files", "Read Back Fab Files", "Read fabrica
 #[cfg(test)]
 mod tests {
     use crate::Session;
+    use coppercraft_model::geom::Point;
+    use coppercraft_model::pcb::{Kind, Layer};
     use serde_json::json;
+
+    /// The Gerber warning counts vias as vias, and the command it names lists every stroke with
+    /// its place, also with the silkscreen rule off, when `pcb.drc` says nothing.
+    #[test]
+    fn silkscreen_cut_over_a_via_is_listed_by_the_command_the_warning_names() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-silkcut-{}", std::process::id()));
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let Kind::Via(v) = &mut s.project.boards[0].items[0].kind else { panic!("no via") };
+        v.mask.open.top = true;
+        let mut line = (*s.project.boards[0].items[0]).clone();
+        (line.id, line.net) = (coppercraft_model::Id(9_999), None);
+        line.kind = Kind::Track { layer: Layer::TopOverlay, a: Point { x: 3_000_000, y: 5_000_000 }, b: Point { x: 7_000_000, y: 5_000_000 }, width: 150_000 };
+        s.project.boards[0].items.push(line.into());
+        let r = s.run("reports.silkscreen_cut", json!({})).unwrap();
+        assert_eq!((&r["top"], &r["bottom"]["strokes"]), (&json!({"strokes": 1, "over": {"pad": 0, "via": 1, "drawn": 0}}), &json!(0)));
+        assert_eq!((&r["cut"][0]["at"], &r["cut"][0]["over"], &r["capped"]), (&json!({"x": 5_000_000, "y": 5_000_000}), &json!(["via"]), &json!(false)));
+        let w = s.run("export.gerbers", json!({"dir": dir})).unwrap()["warnings"].to_string();
+        assert!(w.contains("(1 over vias)") && w.contains("reports.silkscreen_cut"), "{w}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Every Fabrication and Assembly Outputs command writes its file for the LED board.
     #[test]

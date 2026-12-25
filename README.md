@@ -1,4 +1,4 @@
-![CopperCraft](docs/images/header.webp)
+![CopperCraft](docs/images/header.svg)
 
 # CopperCraft
 

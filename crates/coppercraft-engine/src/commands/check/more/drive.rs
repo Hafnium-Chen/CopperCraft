@@ -5,7 +5,7 @@
 
 use super::Ctx;
 use crate::commands::check::{ErcViolation, PinInfo, SchRef};
-use coppercraft_connect::{Net, PinRef};
+use coppercraft_connect::{Net, PinNets, PinRef};
 use coppercraft_model::sch::PinType;
 use std::collections::{HashMap, HashSet};
 
@@ -13,6 +13,7 @@ struct Drive<'a> {
     c: &'a Ctx<'a>,
     /// The pins of each part.
     parts: HashMap<&'a str, Vec<&'a str>>,
+    nets: PinNets<'a>,
 }
 
 /// The letters a designator starts with.
@@ -46,7 +47,7 @@ impl<'a> Drive<'a> {
                 ("TP", [_]) => false,
                 (kind @ ("R" | "L" | "FB" | "C"), [a, b]) => {
                     let other = if *a == r.pin { b } else { a };
-                    self.c.netlist.net_of(&r.designator, other).and_then(|n| self.c.netlist.get(n)).is_some_and(|n| self.driven(n, seen, through_capacitor || kind == "C"))
+                    self.nets.get(&r.designator, other).is_some_and(|n| self.driven(n, seen, through_capacitor || kind == "C"))
                 }
                 _ => true,
             }
@@ -59,7 +60,7 @@ pub(super) fn check(c: &Ctx, out: &mut Vec<ErcViolation>) {
     for (d, n) in c.pins.keys() {
         parts.entry(d).or_default().push(n);
     }
-    let drive = Drive { c, parts };
+    let drive = Drive { c, parts, nets: PinNets::new(c.netlist) };
     let item = |r: &PinRef, pi: &PinInfo| SchRef { sheet: pi.sheet, id: pi.id, pin: Some(format!("{}.{}", r.designator, r.pin)) };
     for net in &c.netlist.nets {
         let pins: Vec<(&PinRef, &PinInfo)> = net.pins.iter().filter_map(|r| Some((r, drive.kind(r)?))).collect();

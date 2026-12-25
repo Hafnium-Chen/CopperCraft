@@ -79,6 +79,9 @@ pub struct Info {
     pub part_classes: Vec<String>,
     pub pad_classes: Vec<String>,
     pub component: Option<String>,
+    /// On a panel, the net's and the part's names on the board this copy is of.
+    pub net_on_board: Option<String>,
+    pub component_on_board: Option<String>,
     pub footprint: Option<String>,
     pub layer: Option<String>,
     pub polygon: Option<String>,
@@ -95,7 +98,7 @@ impl Info {
     pub fn new(kind: ObjectKind) -> Info {
         let pad_classes = if kind == ObjectKind::Pad { vec![ALL_PADS.into()] } else { vec![] };
         let polygon_classes = if kind == ObjectKind::Polygon { vec![ALL_POLYGONS.into()] } else { vec![] };
-        Info { kind, polygon_classes, through: false, net: None, classes: vec![], pair: None, pair_classes: vec![], classed: Classed::default(), part_classes: vec![], pad_classes, component: None, footprint: None, layer: None, polygon: None, name: None, hole: None, keepout: false }
+        Info { kind, polygon_classes, through: false, net: None, classes: vec![], pair: None, pair_classes: vec![], classed: Classed::default(), part_classes: vec![], pad_classes, component: None, net_on_board: None, component_on_board: None, footprint: None, layer: None, polygon: None, name: None, hole: None, keepout: false }
     }
 
     /// This object on `net`.
@@ -104,7 +107,7 @@ impl Info {
         let Some((n, name)) = net.and_then(|n| Some((n, board.net_name(n)?))) else { return Info { classed, ..self } };
         let (classes, pair) = nets.nets.get(n.0 as usize).cloned().unwrap_or_default();
         let pair_classes = pair.as_ref().and_then(|p| nets.pair_classes.get(p)).cloned().unwrap_or_default();
-        Info { net: Some(name.to_string()), classes, pair, pair_classes, classed, ..self }
+        Info { net: Some(name.to_string()), net_on_board: board.copied.nets.get(name).cloned(), classes, pair, pair_classes, classed, ..self }
     }
 
     /// A whole part: its designator, footprint, side and component classes.
@@ -113,7 +116,7 @@ impl Info {
     }
 
     fn of(self, board: &Board, c: &Component) -> Info {
-        Info { part_classes: board.component_classes_of(&c.designator), component: Some(c.designator.clone()), footprint: Some(c.footprint.name.clone()), ..self }
+        Info { part_classes: board.component_classes_of(&c.designator), component: Some(c.designator.clone()), component_on_board: board.copied.parts.get(&c.designator).cloned(), footprint: Some(c.footprint.name.clone()), ..self }
     }
 
     /// A free object of the board, or one of the part `comp`.
@@ -184,6 +187,12 @@ impl ObjectInfo for Info {
     }
     fn component(&self) -> Option<&str> {
         self.component.as_deref()
+    }
+    fn net_on_board(&self) -> Option<&str> {
+        self.net_on_board.as_deref()
+    }
+    fn component_on_board(&self) -> Option<&str> {
+        self.component_on_board.as_deref()
     }
     fn component_classes(&self) -> &[String] {
         &self.part_classes

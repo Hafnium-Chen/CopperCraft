@@ -27,6 +27,7 @@ struct Scope<'a> {
     hole: Option<Coord>,
     part: Option<&'a Component>,
     net: Option<&'a str>,
+    copied: &'a crate::panel::Copied,
     classes: Vec<String>,
     part_classes: Vec<String>,
     /// Altium's built-in `All Pads` class holds every pad.
@@ -45,6 +46,12 @@ impl ObjectInfo for Scope<'_> {
     }
     fn net_classes(&self) -> &[String] {
         &self.classes
+    }
+    fn net_on_board(&self) -> Option<&str> {
+        self.net.and_then(|n| self.copied.nets.get(n)).map(String::as_str)
+    }
+    fn component_on_board(&self) -> Option<&str> {
+        self.part.and_then(|c| self.copied.parts.get(&c.designator)).map(String::as_str)
     }
     fn component_classes(&self) -> &[String] {
         &self.part_classes
@@ -102,16 +109,24 @@ impl<'a> Expansions<'a> {
         Expansion { mask: self.rule(&self.mask, &mut scope, item, part), paste: self.rule(&self.paste, &mut scope, item, part), ..Default::default() }
     }
 
+    /// The solder mask rule `item` comes under.
+    pub fn mask_rule(&self, item: &Item, part: Option<&Component>) -> Option<&'a Rule> {
+        self.find(&self.mask, &mut None, item, part)
+    }
+
     fn rule<'p>(&'p self, rules: &[&'a Rule], scope: &mut Option<Scope<'p>>, item: &'p Item, part: Option<&'p Component>) -> Option<Coord> {
+        self.find(rules, scope, item, part)?.length("EXPANSION").map(|l| l.0)
+    }
+
+    fn find<'p>(&'p self, rules: &[&'a Rule], scope: &mut Option<Scope<'p>>, item: &'p Item, part: Option<&'p Component>) -> Option<&'a Rule> {
         // Most boards have one rule for every pad: no need to describe the pad for it. Asked of
         // each kind's rules: the paste rules can name parts where the mask's do not.
-        let found = if rules.iter().all(|r| r.queries().0.is_all()) {
-            rules.first()
+        if rules.iter().all(|r| r.queries().0.is_all()) {
+            rules.first().copied()
         } else {
             let scope = scope.get_or_insert_with(|| self.scope(item, part));
-            rules.iter().find(|r| r.applies(scope, None))
-        };
-        found?.length("EXPANSION").map(|l| l.0)
+            rules.iter().copied().find(|r| r.applies(scope, None))
+        }
     }
 
     fn scope<'p>(&'p self, item: &'p Item, part: Option<&'p Component>) -> Scope<'p> {
@@ -129,7 +144,7 @@ impl<'a> Expansions<'a> {
         let own = name.zip(part).map_or_else(Vec::new, |(n, c)| self.board.pad_classes_of(&c.designator, n));
         let pad_classes = name.map(|_| "All Pads".to_string()).into_iter().chain(own).collect();
         let through = matches!(&item.kind, Kind::Via(v) if copper::through(&self.layers, v));
-        Scope { kind, name, hole, part, net, classes, part_classes, pad_classes, through, layer }
+        Scope { kind, name, hole, part, net, copied: &self.board.copied, classes, part_classes, pad_classes, through, layer }
     }
 }
 

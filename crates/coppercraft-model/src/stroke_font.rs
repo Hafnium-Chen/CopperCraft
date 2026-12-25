@@ -12,7 +12,7 @@ const HEIGHT: f64 = 6.0;
 /// Between the centre lines of neighbouring glyphs, in grid units: 0.3 mm on 1 mm text, which
 /// leaves one stroke width of clear space at the default 0.15 mm stroke.
 const GAP: f64 = 1.8;
-/// Altium's advance: one text height a character.
+/// Altium's advance: one text height a character, but for the [`narrow`] ones.
 const ADVANCE: f64 = HEIGHT;
 /// A space's own width.
 const SPACE: f64 = 3.2;
@@ -118,6 +118,19 @@ fn glyph(c: char) -> &'static str {
     }
 }
 
+/// The characters that Altium's Default stroke font sets closer, 5 units on: how far left of its
+/// place in a 4 unit cell each starts, and how wide it is. Measured on the Gerbers Altium made of
+/// two public boards (LimeSDR-USB 1v4 and LimeSDR-QPCIe 1v2), where the capitals, the other digits,
+/// `+ - _ # ,` and the space take 6. The rest are not on those boards and keep 6.
+fn narrow(c: char) -> Option<(f64, f64)> {
+    match c {
+        '1' => Some((0.0, 2.0)),
+        'I' => Some((1.0, 2.0)),
+        '.' => Some((1.5, 1.0)),
+        _ => None,
+    }
+}
+
 /// The glyph's polylines in grid units.
 fn lines(c: char) -> impl Iterator<Item = Vec<(f64, f64)>> {
     glyph(c).split('|').filter(|l| !l.is_empty()).map(|line| {
@@ -135,11 +148,13 @@ fn layout(text: &str, altium: bool, mut draw: impl FnMut(&[(f64, f64)])) -> f64 
         let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
         if altium {
             // Each glyph where it sits in its 4 unit cell, a cell every 6 units.
+            let (left, wide) = narrow(c).unwrap_or((0.0, 4.0));
             for line in &mut glyph {
-                line.iter_mut().for_each(|p| p.0 += pen);
+                line.iter_mut().for_each(|p| p.0 += pen - left);
                 draw(line);
             }
-            (pen, end) = (pen + ADVANCE, pen + ADVANCE - 2.0);
+            end = pen + wide;
+            pen += if wide < 4.0 { ADVANCE - 1.0 } else { ADVANCE };
             continue;
         }
         if lo > hi {
@@ -268,13 +283,28 @@ mod tests {
     }
 
     #[test]
-    fn altium_spacing_is_one_height_a_character() {
+    fn altium_spacing_is_that_of_its_default_stroke_font() {
         let h = 6_000_000;
-        for (text, n) in [("1", 1), ("R1.1", 4), ("A B ", 4)] {
-            assert_eq!(width_spaced(text, h, true), (6 * n - 2) * 1_000_000, "{text:?}");
+        // Where the characters start and how far the text reaches on Altium's own Gerbers.
+        for (text, starts, end) in [
+            ("C230", vec![0, 6, 12, 18], 22),
+            ("J13", vec![0, 6, 11], 15),
+            ("IC4", vec![0, 5, 11], 15),
+            ("6V-12V", vec![0, 6, 12, 18, 23, 29], 33),
+            ("3.3V", vec![0, 6, 11, 17], 21),
+            ("DDR3 BOT", vec![0, 6, 12, 18, 24, 30, 36, 42], 46),
+            ("1", vec![0], 2),
+        ] {
+            assert_eq!(width_spaced(text, h, true), end * 1_000_000, "{text:?}");
+            let all = strokes_spaced(text, h, false, true);
+            assert!(reach(&all) <= end * 1_000_000, "{text:?}");
+            // The last character starts in its own place.
+            let last = strokes(&text[text.len() - 1..], h, false).len();
+            let from = all[all.len() - last..].iter().flat_map(|(a, b)| [a.x, b.x]).min().unwrap();
+            assert!((0..=1_000_000).contains(&(from - starts.last().unwrap() * 1_000_000)), "{text:?}: {from}");
         }
         // The dot sits in its cell, not against its neighbours.
-        let dot = strokes_spaced("1.", h, false, true);
+        let dot = strokes_spaced("2.", h, false, true);
         assert!(dot.last().unwrap().0.x > 6_000_000);
         assert!(width("R1.1", h) < width_spaced("R1.1", h, true));
     }

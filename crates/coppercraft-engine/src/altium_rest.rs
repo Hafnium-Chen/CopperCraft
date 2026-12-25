@@ -48,6 +48,7 @@ fn words(field: &str) -> String {
         "guides" => "guide lines",
         "impedance" => "impedance profiles",
         "keepout_kinds" => "what keepouts keep out",
+        "layer_pairs" => "mechanical layer pairs",
         "options" => "board options",
         "params" => "parameters",
         "pairs" => "differential pairs",
@@ -248,12 +249,14 @@ mod tests {
             items: vec![pad(21).into()],
             fab: Some(pcb::FabSpec::default()),
             arrays: one(json!({"id": 30, "child": "D", "at": pt(0, 0), "rows": 1, "cols": 1, "spacing": pt(1, 1)})),
+            copied: Default::default(),
             unions: vec![pcb::Union { id: Id(31), members: vec![Id(10), Id(20)] }],
             stripped: vec![pcb::Stripped { id: Id(20), pad: None, layers: vec![Layer::Copper(1)] }],
             keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via] }],
             shelved: vec![pad(22).into()],
             tables: vec![pcb::FabTable { id: Id(32), kind: pcb::TableKind::Drill, layer: Layer::Mechanical(1), at: pt(0, 0), height: 1 }],
             impedance: vec![ImpedanceProfile::default()],
+            layer_pairs: vec![(2, 3)],
             imported: 1,
         };
         // `file` is where it is saved. A design read by another importer is refused before this.

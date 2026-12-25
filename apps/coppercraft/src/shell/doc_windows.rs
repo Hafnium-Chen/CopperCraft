@@ -349,7 +349,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             shell.session.track_document_saves();
-            shell.engine("project.save", json!({"path": dir.join("Led.ccprj")})).unwrap();
+            shell.engine_now("project.save", json!({"path": dir.join("Led.ccprj")})).unwrap();
             shell.rebuild_docs();
             shell.home.active = false;
             shell.dev.frame = 1;
@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(rig.shell.active, rig.sheet, "a key in the main window is for its document");
         assert!(rig.board_part("R1").is_some(), "undone from the other window");
         rig.shell.session.dirty = true;
-        rig.shell.engine("project.save", json!({"path": rig.dir.join("Led.ccprj")})).unwrap();
+        rig.shell.engine_now("project.save", json!({"path": rig.dir.join("Led.ccprj")})).unwrap();
         (0..2).for_each(|_| rig.main(vec![]));
         assert!(!rig.title().ends_with('*'), "{}", rig.title());
 

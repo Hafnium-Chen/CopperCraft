@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 
+mod format;
 mod seen;
 pub use seen::Seen;
 
@@ -46,11 +47,10 @@ pub const PROJECT_EXT: &str = "ccprj";
 pub const SHEET_EXT: &str = "ccsch";
 pub const BOARD_EXT: &str = "ccpcb";
 pub const PROJECT_FORMAT: &str = "ccprj 1";
-pub const SHEET_FORMAT: &str = "ccsch 1";
-/// The newest board format. A board is written in it only when it has lines that 0.1.3 cannot read
-/// (pad and polygon classes), and in [`BOARD_FORMAT_1`] otherwise; both are read.
+/// The newest formats of a sheet and a board. A file has the lowest number that keeps all it
+/// holds: see [`format`].
+pub const SHEET_FORMAT: &str = "ccsch 2";
 pub const BOARD_FORMAT: &str = "ccpcb 2";
-const BOARD_FORMAT_1: &str = "ccpcb 1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -210,6 +210,9 @@ struct BoardHeader {
     /// In the header, which older versions read past, not on a line of its own, which they refuse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stackup: Option<pcb::ChosenStackup>,
+    /// In the header for the same reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layer_pairs: Vec<(u8, u8)>,
 }
 
 #[derive(Deserialize)]
@@ -277,7 +280,7 @@ fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
 
 fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone(), device_items: sheet.device_items.clone() })?;
+    doc.header(&SheetHeader { format: format::of_sheet(sheet).into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone(), device_items: sheet.device_items.clone() })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
     let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z, was: was.get(&item.id).cloned().unwrap_or_default() }).collect();
     items.sort_by_key(|i| i.item.id);
@@ -289,8 +292,7 @@ fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
     let mut doc = Doc::default();
-    let format = if board.pad_classes.is_empty() && board.polygon_classes.is_empty() { BOARD_FORMAT_1 } else { BOARD_FORMAT };
-    doc.header(&BoardHeader { format: format.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone() })?;
+    doc.header(&BoardHeader { format: format::of_board(board).into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone(), layer_pairs: board.layer_pairs.clone() })?;
     for l in &board.stack.layers {
         doc.line("stack", l)?;
     }
@@ -573,13 +575,15 @@ fn format_of(first: &str, path: &str) -> Result<String, Error> {
 }
 
 fn check_format(found: &str, want: &str, path: &str) -> Result<(), Error> {
-    if found == want || want == BOARD_FORMAT && found == BOARD_FORMAT_1 {
+    if found == want {
         return Ok(());
     }
+    let number = |v: &str| v.parse::<u32>().unwrap_or(0);
     let (want_kind, want_ver) = want.split_once(' ').expect("format tags are `kind N`");
     match found.split_once(' ') {
-        Some((kind, ver)) if kind == want_kind && ver.parse::<u32>().unwrap_or(0) > want_ver.parse::<u32>().unwrap_or(0) => {
-            Err(format_err(format!("{path} was saved by a newer CopperCraft (format `{found}`, this build reads `{want}`)")))
+        Some((kind, ver)) if kind == want_kind && (1..=number(want_ver)).contains(&number(ver)) => Ok(()),
+        Some((kind, ver)) if kind == want_kind && number(ver) > number(want_ver) => {
+            Err(format_err(format!("{path} was saved by a newer CopperCraft and holds things this version would lose (format `{found}`, this build reads `{want}`): update CopperCraft to open it")))
         }
         _ => Err(format_err(format!("{path}: format `{found}` is not `{want}`"))),
     }
@@ -625,7 +629,7 @@ fn parse_merged_sheet(text: &str, path: &str) -> Result<(sch::Sheet, Was), Error
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
     let (h, lines): (BoardHeader, Vec<BoardLine>) = parse_doc(text, BOARD_FORMAT, path)?;
-    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, stackup: h.stackup, ..Default::default() };
+    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, stackup: h.stackup, layer_pairs: h.layer_pairs, ..Default::default() };
     let mut old_rooms = vec![];
     for l in lines {
         match l {

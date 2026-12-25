@@ -64,7 +64,7 @@ impl Board {
 }
 
 /// The pad of a pad class's member (`U1-3`) when it is one of the part `designator`.
-fn pad_part<'a>(member: &'a str, designator: &str) -> Option<&'a str> {
+pub(crate) fn pad_part<'a>(member: &'a str, designator: &str) -> Option<&'a str> {
     let (part, pad) = member.split_at_checked(designator.len())?;
     pad.strip_prefix('-').filter(|_| part.eq_ignore_ascii_case(designator))
 }

@@ -62,6 +62,8 @@ pub struct Prefs {
     /// Interactive Routing started on a differential pair asks once per session (Route as pair or
     /// Single track) and keeps the answer; off asks every time.
     pub pair_remember: bool,
+    /// A finished route takes the place of the older routing it makes redundant. Off by default: it can remove a track that is still needed.
+    pub remove_loops: bool,
     /// Auto-Increment During Placement: Primary steps net labels, ports and sheet entries, Secondary steps pin numbers in the part editor. Negative counts down.
     pub auto_primary: i64,
     pub auto_secondary: i64,
@@ -103,6 +105,7 @@ impl Default for Prefs {
             cross_net: true,
             key_feedback: true,
             pair_remember: true,
+            remove_loops: false,
             auto_primary: 1,
             auto_secondary: 1,
             page: Default::default(),
@@ -366,6 +369,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         cross_net: flag("cross_highlight_nets", d.cross_net),
         key_feedback: flag("shortcut_feedback", d.key_feedback),
         pair_remember: flag("remember_pair_route_choice", d.pair_remember),
+        // Not the old key `remove_loops`: that saved `true` for everyone while it was the default.
+        remove_loops: flag("auto_remove_loops", d.remove_loops),
         auto_primary: v["auto_increment_primary"].as_i64().unwrap_or(d.auto_primary),
         auto_secondary: v["auto_increment_secondary"].as_i64().unwrap_or(d.auto_secondary),
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
@@ -399,6 +404,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "output_dir": p.output_dir,
         "layer_colors": colors,
         "cross_select": p.cross_select,
+        "auto_remove_loops": p.remove_loops,
         "cross_highlight_nets": p.cross_net,
         "shortcut_feedback": p.key_feedback,
         "remember_pair_route_choice": p.pair_remember,
@@ -763,6 +769,9 @@ impl Shell {
                     choose(ui, "prefs-board-grid", &mut p.board_grid, &BOARD_GRIDS);
                     ui.end_row();
                 });
+                ui.add_space(12.0);
+                title(ui, "Interactive Routing", "What finishing a route does to the net's older tracks.");
+                ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("Off by default. A new route between two places an older one already joined replaces it. It can remove a track that is still needed, so check for unrouted nets after. Off keeps both routes.");
                 ui.add_space(12.0);
                 title(ui, "Differential Pairs", "Interactive Routing (P,T) started on a net of a pair offers Route as pair (P,I) or Single track.");
                 ui.checkbox(&mut p.pair_remember, "Remember the choice until CopperCraft closes");
@@ -1131,6 +1140,7 @@ mod tests {
             cross_select: false,
             cross_net: false,
             key_feedback: false,
+            remove_loops: true,
             pair_remember: false,
             auto_primary: -2,
             auto_secondary: 5,
@@ -1161,6 +1171,13 @@ mod tests {
         assert_eq!(from_json(&json!({"update_channel": "https://example.com/feed.xml"})).update_channel, None, "only the two channels");
         assert!(!from_json(&json!({})).sheet_grid_visible);
         assert!(from_json(&json!({"sheet_grid_visible": true})).sheet_grid_visible, "turning it on is remembered");
+    }
+
+    #[test]
+    fn loop_removal_is_off_until_turned_on() {
+        assert!(!Prefs::default().remove_loops);
+        assert!(!from_json(&json!({"remove_loops": true})).remove_loops, "saved while on was the default, not chosen");
+        assert!(from_json(&json!({"auto_remove_loops": true})).remove_loops, "turning it on is remembered");
     }
 
     #[test]

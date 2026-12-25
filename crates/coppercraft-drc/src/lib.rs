@@ -23,12 +23,12 @@ mod vias;
 mod select;
 pub mod world;
 
-pub use bodies::{BodyKind, BodyShape, Closest, body_clearance};
+pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
 pub use hispeed::{GroupNet, LengthGroup, length_groups, within_pair};
 pub use length::{Delay, net_delays, net_length};
 pub use routing::acute_angles;
-pub use rats::{Rat, ratsnest};
+pub use rats::{Rat, ratsnest, ratsnest_in_drag};
 pub use select::query;
 pub use world::Info;
 

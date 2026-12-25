@@ -124,6 +124,49 @@ fn a_track_lines_up_only_with_its_own_net() {
     assert!(on_grid(other) && guides.is_empty(), "{other:?}");
 }
 
+/// A route on net A with its own copper about: a long pad turned 30 degrees, a track, and a via of
+/// net B close beside the pad (#698).
+#[test]
+fn a_track_being_routed_lands_on_its_own_net_first() {
+    let mut s = board();
+    let item = |id: u64, net: u32, kind: pcb::Kind| pcb::Item { id: Id(id), origin: None, net: Some(pcb::NetId(net)), kind }.into();
+    let via = |at: Point| pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() });
+    let track = |layer: u8, y: Coord| pcb::Kind::Track { layer: pcb::Layer::Copper(layer), a: pt(30 * MM + OFF, y), b: pt(40 * MM + OFF, y), width: 250_000 };
+    let middle = pt(20 * MM + OFF, 10 * MM + OFF);
+    let corner = middle + pt(1_900_000, 400_000).rotated(30.0);
+    let pad = pcb::Pad { name: "1".into(), at: middle, angle: 30.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(4 * MM, MM), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(pcb::NetId(0)) };
+    let b = &mut *s.session.project.boards[0];
+    b.nets = ["A", "B"].map(|n| pcb::Net { name: n.into() }).to_vec();
+    // The start is a via of A; B's via is nearer to the pad's corner than the pad's middle is.
+    b.items.extend([item(9_001, 0, via(pt(5 * MM, 5 * MM))), item(9_002, 0, pcb::Kind::Pad(pad)), item(9_003, 1, via(corner + pt(250_000, 0))), item(9_004, 0, track(0, 10 * MM + OFF)), item(9_005, 0, track(1, 20 * MM + OFF))]);
+    s.session.edits += 1;
+    s.tool = Tool::Route { points: vec![], net: None, layer: 0 };
+    s.tool_click(pt(5 * MM, 5 * MM), Click::Left, 1_000);
+    assert!(s.live.is_some(), "a route on A");
+    let a = Some(Some("A".to_string()));
+    let on_track = pt(34 * MM + 7_000, 10 * MM + OFF);
+    for (raw, want, why) in [
+        (corner, middle, "over the pad's corner, with B's via nearer"),
+        (pt(30 * MM + OFF - 80_000, 10 * MM + OFF + 60_000), pt(30 * MM + OFF, 10 * MM + OFF), "near a track's end, off the grid"),
+        (on_track + pt(0, 90_000), on_track, "along a track"),
+    ] {
+        assert_eq!((s.board_snap(raw, 1_000), s.route_target(raw, 1_000)), ((want, a.clone()), Some(want)), "{why}");
+    }
+    // The track on the other layer is not under this one, and nothing else is near.
+    let other = pt(34 * MM + 7_000, 20 * MM + OFF + 90_000);
+    assert_eq!(s.route_target(other, 1_000), None);
+    // Ctrl leaves the grid, and still lands on copper.
+    assert!(s.board_snap(other, 1_000).0 != other);
+    s.opts.ctrl = true;
+    assert_eq!(s.board_snap(other, 1_000), (other, None));
+    assert_eq!(s.board_snap(corner, 1_000), (middle, a));
+    s.opts.ctrl = false;
+    // The click on the pad's corner ends the route in the pad's middle.
+    s.tool_click(corner, Click::Left, 1_000);
+    assert!(s.live.is_none(), "the route ended");
+    assert!(s.session.project.boards[0].items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { a, b, .. } if *a == middle || *b == middle)), "a track ends there");
+}
+
 #[test]
 fn a_part_lines_up_by_its_box_and_at_equal_gaps() {
     let mut s = board();
@@ -145,6 +188,26 @@ fn a_part_lines_up_by_its_box_and_at_equal_gaps() {
     let (at, guides) = s.tool_line(to, 1_000);
     assert!(!guides.is_empty());
     assert_eq!(s.board_part_origin("RES-0603", 0.0, at).y, a.y);
+}
+
+#[test]
+fn a_dragged_track_does_not_jump_to_the_edge_of_a_pour() {
+    let mut s = board();
+    let (y, edge) = (30 * MM, 33 * MM + OFF);
+    let id = 9_000;
+    let kind = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(30 * MM, y), b: pt(36 * MM, y), width: 200_000 };
+    s.session.project.boards[0].items.push(pcb::Item { id: Id(id), origin: None, net: None, kind }.into());
+    s.session.project.boards[0].nets = vec![pcb::Net { name: "GND".into() }];
+    s.session.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "top", "points": [[28 * MM, 25 * MM], [40 * MM, 25 * MM], [40 * MM, edge], [28 * MM, edge]]})).unwrap();
+    let from = pt(33 * MM, y);
+    let sweep = |s: &Shell| (1..80).map(|k| {
+        let by = pt(0, k * 50_000);
+        s.board_drag_line(&[Id(id)], from, from + by, sch_snap::snap(by, super::super::board_props::step())).0
+    }).collect::<Vec<_>>();
+    let poured = sweep(&s);
+    let b = &mut *s.session.project.boards[0];
+    b.items.retain(|i| !matches!(i.kind, pcb::Kind::Pour(_)));
+    assert_eq!(poured, sweep(&s));
 }
 
 #[test]
