@@ -176,6 +176,8 @@ static KIT: kit::IconSet = kit::IconSet::new(kit::IconData {
     role_source_hex: &["#000000"],
     palette: [&[[0, 0, 0]], &[[255, 255, 255]]],
     masters: &[
+        ("chevron_right", "tool", "<svg><path d='M24 14L42 32L24 50' stroke='currentColor' stroke-width='7'/></svg>"),
+        ("chevron_down", "tool", "<svg><path d='M14 24L32 42L50 24' stroke='currentColor' stroke-width='7'/></svg>"),
         ("plus", "tool", "<svg><path d='M32 12L32 52M12 32L52 32' stroke='currentColor' stroke-width='6'/></svg>"),
         ("send", "tool", "<svg><path d='M32 54L32 12M14 30L32 12L50 30' stroke='currentColor' stroke-width='6'/></svg>"),
         ("stop", "tool", "<svg><path d='M16 16L48 16L48 48L16 48Z' fill='currentColor'/></svg>"),
