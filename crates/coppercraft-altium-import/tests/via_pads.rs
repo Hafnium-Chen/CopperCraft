@@ -95,6 +95,8 @@ fn flagged_mid_layers_have_no_through_hole_pad_and_go_back_into_the_file() {
     // but not closer to the hole than the clearance.
     let near = |pin: i64, x: i64| {
         let mut b = b.clone();
+        // The import turns off the rules the file lacks; without any, DRC has its own.
+        b.rules.clear();
         b.nets = ["A", "B"].map(|n| Net { name: n.into() }).into();
         for i in b.components[0].footprint.items.iter_mut() {
             i.net = Some(NetId(0));
