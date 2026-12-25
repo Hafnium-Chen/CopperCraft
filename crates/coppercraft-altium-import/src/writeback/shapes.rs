@@ -44,14 +44,14 @@ enum Still {
     /// It moved whole.
     Moved(Point),
     /// What it was and what it is now.
-    Changed(Kind, Kind),
+    Changed(Box<(Kind, Kind)>),
 }
 
 fn still_drawn(stream: &str, now: &Kind, was: &Kind) -> Option<Still> {
     let (Kind::Region { layer, polygon, kind: RegionKind::KeepOut }, Kind::Region { layer: l, polygon: p, kind: RegionKind::KeepOut }) = (now, was) else { return None };
     match keepout::shift(polygon, p) {
         Some(by) if layer == l => Some(Still::Moved(by)),
-        _ if layer.is_copper() => Some(Still::Changed(keepout::drawn(stream, *l, p)?, keepout::drawn(stream, *layer, polygon)?)),
+        _ if layer.is_copper() => Some(Still::Changed(Box::new((keepout::drawn(stream, *l, p)?, keepout::drawn(stream, *layer, polygon)?)))),
         _ => None,
     }
 }
@@ -65,7 +65,8 @@ pub(super) fn edit_keepout(doc: &mut PcbDoc, cv: &Conv, (stream, i): (&str, usiz
             move_keepout(doc, cv, stream, i, &Move { old: Placement::default(), new: Placement { at, ..Placement::default() } });
             true
         }
-        Some(Still::Changed(a, b)) => {
+        Some(Still::Changed(kinds)) => {
+            let (a, b) = *kinds;
             let of = |kind| fields(cv, &Item { kind, ..now.clone() }, pl);
             let (Ok(a), Ok(b)) = (of(a), of(b)) else { return false };
             for (k, (_, b)) in a.iter().zip(&b).enumerate().filter(|(_, (a, b))| a != b) {

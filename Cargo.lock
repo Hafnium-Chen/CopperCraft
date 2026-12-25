@@ -881,6 +881,7 @@ dependencies = [
  "coppercraft-pour",
  "coppercraft-shapes",
  "flate2",
+ "i_overlay",
  "image",
  "serde_json",
  "thiserror 2.0.21",
