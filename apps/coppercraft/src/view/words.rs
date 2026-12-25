@@ -39,11 +39,19 @@ pub fn label_box(font: &TextFont, l: &LabelPlace) -> Rect {
     sch::label_rect_wide(l, width)
 }
 
-/// [`label_box`] with room for the tails of letters such as g, on the side of the baseline they hang from.
+/// How far letters such as f and l stand above the capitals, as a part of their em.
+const TALL: f64 = 0.1;
+
+/// [`label_box`] with room for the tails of letters such as g, on the side of the baseline they hang
+/// from, and for letters taller than the capitals where there are any.
 pub fn tailed_box(font: &TextFont, l: &LabelPlace) -> Rect {
     let turned = if l.flipped { l.angle + 180.0 } else { l.angle };
-    let (r, tail) = (label_box(font, l), pt(0, -(l.size as f64 * sch::EM * sch::DESCENT).round() as Coord).rotated(turned));
-    r.union(Rect::new(r.min + tail, r.max + tail))
+    let r = label_box(font, l);
+    let tall = if l.text.contains(['b', 'd', 'f', 'h', 'i', 'j', 'k', 'l', 't']) { TALL } else { 0.0 };
+    [-sch::DESCENT, tall].into_iter().fold(r, |all, em| {
+        let out = pt(0, (l.size as f64 * sch::EM * em).round() as Coord).rotated(turned);
+        all.union(Rect::new(r.min + out, r.max + out))
+    })
 }
 
 /// A net label's letters as [`label_box`] takes them, without the marks for its overbars.
@@ -190,7 +198,8 @@ mod tests {
             let marked = draw(&[1]);
             let boxes: Vec<_> = marked.iter().filter_map(|s| if let Shape::Rect(r) = s { Some(r) } else { None }).collect();
             assert_eq!(boxes.len(), 1, "{:?}", sheet.items[0].kind);
-            let (mark, letters) = (boxes[0].rect, ink(&marked));
+            // Its line is drawn outside it.
+            let (mark, letters) = (boxes[0].rect.expand(boxes[0].stroke.width), ink(&marked));
             assert!(boxes[0].fill.a() > 0 && mark.contains_rect(letters), "{mark:?} is not round {letters:?}, {:?}", sheet.items[0].kind);
             assert!(draw(&[]).is_empty());
         }
