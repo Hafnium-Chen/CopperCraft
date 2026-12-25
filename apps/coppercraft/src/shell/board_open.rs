@@ -9,7 +9,7 @@ use coppercraft_drc::Rat;
 use coppercraft_model::pcb;
 
 /// The ratsnest kept by the shell: the board it is of, and its lines.
-pub(super) type Rats = Option<(pcb::Board, Vec<Rat>)>;
+pub(super) type Rats = Option<(pcb::Board, Vec<Rat>, bool)>;
 
 /// What the thread sends back: the cache, and the ratsnest when it is shown.
 type Built = (BoardCache, Rats);
@@ -98,7 +98,7 @@ impl BoardOpen {
                 let lines = scope.spawn(|| whole.as_ref().map(coppercraft_drc::ratsnest));
                 (BoardCache::build(key, &drawn), lines.join().ok().flatten())
             });
-            (built, whole.zip(lines))
+            (built, whole.zip(lines).map(|(b, l)| (b, l, false)))
         };
         self.job = Some((key, Job::start(&format!("Opening {}", board.name), ctx, work)));
         None
