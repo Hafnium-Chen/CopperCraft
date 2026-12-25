@@ -38,6 +38,8 @@ pub fn original(project: &Project, sheets: &[Shared<Sheet>]) -> Project {
     let mut names: BTreeMap<String, (String, String)> = BTreeMap::new();
     for old in sheets {
         let Some(at) = p.sheets.iter().position(|s| s.file.eq_ignore_ascii_case(&old.file)) else { continue };
+        // A part drawn since can have the name of one that was deleted.
+        p.sheets[at].items.retain(|i| !matches!(i.kind, Kind::Component(_)) || i.origin.is_some() && old.items.iter().any(|w| w.origin == i.origin));
         for was in &old.items {
             let Kind::Component(w) = &was.kind else { continue };
             let twin = p.sheets[at].items.iter().position(|i| i.origin.is_some() && i.origin == was.origin && matches!(i.kind, Kind::Component(_)));

@@ -422,6 +422,27 @@ fn swapped_names_and_a_deleted_part_are_followed() {
     assert!(values.iter().any(|(d, q)| d == "R4" && q.value == "22k") && values.iter().any(|(d, q)| d == "R3" && q.value == "1k"), "{values:?}");
 }
 
+/// R4 is deleted and another part drawn that is called R4 too: it does not get the value of the old
+/// one. An R4 that nobody touched keeps it.
+#[test]
+fn a_new_part_with_the_name_of_a_deleted_one_has_none_of_its_values() {
+    let src = save(render_new(&design()).unwrap().0, &folder("redrawn-from"));
+    let kept = import(&src).unwrap().project;
+    let r4 = |p: &Project| given(p)[0].iter().filter(|(d, ..)| d == "R4").map(|(.., v)| v.clone()).collect::<Vec<_>>();
+    assert_eq!(r4(&kept), ["1k"]);
+    let mut redrawn = kept.clone();
+    redrawn.sheets[0].items.retain(|i| !matches!(&i.kind, Kind::Component(c) if c.designator == "R4"));
+    let mut new = part(20, "R4");
+    new.id = redrawn.new_id();
+    redrawn.sheets[0].items.push(new.into());
+    assert!(r4(&redrawn).is_empty());
+    for (p, name) in [(&kept, "redrawn-not"), (&redrawn, "redrawn")] {
+        let to = save(render(p, &src).unwrap().0, &folder(name));
+        assert_eq!(by_position(&to), given(p), "{name}: {:#?}", lines(&to));
+        assert_eq!(given(&import(&to).unwrap().project), given(p), "{name}: our own import");
+    }
+}
+
 #[test]
 fn what_a_line_cannot_hold_is_named() {
     let mut p = design();
