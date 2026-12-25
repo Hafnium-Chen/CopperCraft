@@ -124,12 +124,12 @@ fn full_stack(inner: &[&dyn Fn(usize) -> i32]) -> PcbDoc {
         p.set_layer_id(74);
         p.set_x(1_000_000 * (n as i32 + 1));
         p.set_shapes(1, 1, 1);
-        // The middle size, which this kind of stack does not use.
+        // The middle size is Mid-Layer 1's, and entry `k` of the block is Mid-Layer `k + 2`'s.
         p.set_top_size_x(800_000);
-        p.set_mid_size_x(700_000);
+        p.set_mid_size_x(size(0));
         p.set_bottom_size_x(800_000);
         p.set_top_size_y(800_000);
-        p.set_mid_size_y(700_000);
+        p.set_mid_size_y(size(0));
         p.set_bottom_size_y(800_000);
         p.set_hole(300_000);
         p.set_plated(true);
@@ -185,6 +185,7 @@ fn a_size_for_each_layer_is_read_where_the_inner_ones_agree_and_named_where_not(
     let (now, back) = reread(&q);
     assert_eq!(pads(&back.boards[0]), pads(&q.boards[0]));
     assert_eq!((now.pads()[1].top_size_x(), inner(&now, 1)), (1_000_000, inner(&doc, 1)));
+    assert_eq!((now.pads()[0].mid_size_x(), now.pads()[0].mid_shape()), (400_000, 2), "Mid-Layer 1 too");
 
     // One size for inner layers that differ in the file is not written, and says so.
     let mut q = p.clone();
@@ -211,5 +212,55 @@ fn many_uneven_pads_are_counted_and_the_warning_says_not_to_make_fab_files() {
     assert!(few.contains("8 pads") && few.contains("free pad 8.") && !few.contains("more"), "{few}");
     assert!(many.contains("11 pads") && many.contains("free pad 8 and 3 more.") && !many.contains("free pad 9"), "{many}");
     assert!(many.contains("inner copper") && many.contains("do not make fab files"), "{many}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Mid-Layer 1 is not among the block's 29: a pad that differs there alone is named too, where the
+/// board has that layer.
+#[test]
+fn a_pad_that_differs_on_the_first_inner_layer_alone_is_named() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-first-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("Board.PcbDoc");
+    let said = |stack: [(&str, &str); 3]| {
+        let mut d = full_stack(&[&|_| 600_000, &|_| 600_000]);
+        d.pads_mut()[1].set_mid_size_x(800_000);
+        d.pads_mut()[1].set_mid_size_y(800_000);
+        *d.board_records_mut() = vec![PropRecord::from_pairs(&stack)];
+        d.to_compound().write(&src).unwrap();
+        coppercraft_altium_import::import(&src).unwrap().warnings.into_iter().filter(|w| w.contains("inner layers")).collect::<Vec<_>>()
+    };
+    let w = said([("LAYER1NEXT", "2"), ("LAYER2NEXT", "32"), ("LAYER32NEXT", "0")]);
+    assert!(w.len() == 1 && w[0].contains("1 pad ") && w[0].contains("free pad 2") && w[0].contains("short to pours") && w[0].contains("do not make fab files from this board"), "{w:?}");
+    assert_eq!(said([("LAYER1NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]), [""; 0]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Its inner sizes stay in the file when the pad is edited here, and a new inner size is refused, but
+/// not on a board without that layer, where the odd size is not used.
+#[test]
+fn a_pad_that_differs_on_the_first_inner_layer_alone_keeps_its_inner_sizes() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-first-back-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("Board.PcbDoc");
+    let edited = |has_first: bool, change: &dyn Fn(&mut Pad)| {
+        let mut d = full_stack(&[&|_| 800_000]);
+        d.pads_mut()[0].set_mid_size_x(500_000);
+        d.pads_mut()[0].set_mid_size_y(500_000);
+        if !has_first {
+            *d.board_records_mut() = vec![PropRecord::from_pairs(&[("LAYER1NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")])];
+        }
+        d.to_compound().write(&src).unwrap();
+        let mut q = coppercraft_altium_import::import(&src).unwrap().project;
+        edit(&mut q, 0, change);
+        let (files, report) = coppercraft_altium_import::writeback::render(&q, &src).unwrap();
+        let d = PcbDoc::from_bytes(&files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+        let (a, s) = (&d.pads()[0], d.pads()[0].size_and_shape().unwrap());
+        ((a.top_size_x(), a.mid_size_x(), a.mid_size_y(), s.size_x(0), s.size_x(28)), report.warnings.iter().any(|w| w.contains("inner size of pad 1 was not written back")))
+    };
+    let top = |p: &mut Pad| p.size = pt(2_540_000, 2_540_000);
+    let inner = |p: &mut Pad| p.mid = Some((PadShape::Round, pt(1_016_000, 1_016_000)));
+    let got = [edited(true, &top), edited(true, &inner), edited(false, &inner)];
+    assert_eq!(got, [((1_000_000, 500_000, 500_000, 800_000, 800_000), false), ((800_000, 500_000, 500_000, 800_000, 800_000), true), ((800_000, 400_000, 400_000, 400_000, 400_000), false)]);
     std::fs::remove_dir_all(&dir).ok();
 }

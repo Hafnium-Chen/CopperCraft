@@ -6,7 +6,7 @@ use crate::keepout;
 use coppercraft_altium::pcb::{self as ap, PcbDoc, Primitive};
 use coppercraft_model::geom::{Placement, Point};
 use coppercraft_model::pcb::{Board, Item, Kind, Layer, RegionKind};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a region's record calls its kind. `None` for one that a file cannot have on `layer`.
 pub(super) fn code(kind: RegionKind, layer: Layer) -> Option<&'static str> {
@@ -37,6 +37,25 @@ pub(super) fn remade(board: &Board, reference: &Board, file: &str) -> Option<Boa
     free.into_iter().for_each(|k| out.items[k].origin = None);
     own.into_iter().for_each(|(c, k)| out.components[c].footprint.items[k].origin = None);
     Some(out)
+}
+
+/// The polygons off the copper whose fill, a shape here, was moved, changed or deleted since `reference`:
+/// each is still in the file as it was, and Altium pours it there again. By name, layer and place.
+pub(super) fn old_polygons(doc: &PcbDoc, board: &Board, reference: &Board, file: &str) -> Option<String> {
+    let (cur, origin) = (by_origin(board, file), reference.options.as_ref().map(|o| o.origin).unwrap_or_default());
+    let mut found = BTreeMap::new();
+    for (key, (was, at)) in by_origin(reference, file) {
+        let Kind::Region { polygon, .. } = &was.kind else { continue };
+        let Some(k) = doc.regions().get(key.1 as usize).filter(|_| key.0 == "Regions6").and_then(|r| r.polygon()) else { continue };
+        let Some(rec) = doc.polygons().get(usize::from(k)) else { continue };
+        if cur.get(&key).is_none_or(|(now, to)| (&now.kind, to) != (&was.kind, &at)) {
+            let c = at.unwrap_or_default().apply(polygon.bbox().centre()) - origin;
+            let name = rec.get("NAME").map_or_else(|| format!("Polygon {k}"), |n| crate::pcb::polygon_name(&n));
+            found.entry(k).or_insert_with(|| format!("{name} on {} at {:.3}, {:.3} mm", rec.get("LAYER").unwrap_or_default(), c.x as f64 / 1e6, c.y as f64 / 1e6));
+        }
+    }
+    let more = if found.len() > 8 { format!(" and {} more", found.len() - 8) } else { String::new() };
+    (!found.is_empty()).then(|| format!("{} shape(s) that Altium poured from a polygon were moved, changed or deleted here, but the polygons are still in the Altium file as they were, and a repour there brings the old shapes back: move or delete these polygons in Altium too: {}{more}", found.len(), found.into_values().take(8).collect::<Vec<_>>().join(", ")))
 }
 
 /// How an edited keepout is still the track, arc or fill it was read from.

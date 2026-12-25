@@ -152,7 +152,8 @@ pub(crate) fn inner(a: &ap::Pad) -> Result<Option<(PadShape, Point)>, ()> {
     match a.stack_mode() {
         1 => Ok(Some((shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()))).filter(real)),
         2 => {
-            // Which entry is which layer is not documented, so only all alike is sure to be right.
+            // Entry `k` is Mid-Layer `k + 2`'s, by Altium's number and not by place in the stack. Mid-Layer
+            // 1 is the record's own middle size, which [`uneven_pads`] looks at.
             let s = a.size_and_shape().ok_or(())?;
             let at = |k: usize| (shape(s.shape(k), raw, k + 1), size(s.size_x(k), s.size_y(k)));
             let first = at(0);
@@ -171,10 +172,18 @@ pub(crate) fn uneven_pads(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String
     }
     let n = d.components().len();
     let name = |a: &ap::Pad| owner(a.component(), n).map_or_else(|| format!("free pad {}", a.name()), |c| format!("{}.{}", part(c), a.name()));
-    let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && inner(a).is_err()).map(name).collect();
+    let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && (inner(a).is_err() || first_apart(d, a))).map(name).collect();
     names.dedup();
     let (count, names) = some_of(&names)?;
-    Some(format!("{file}: {count} with different sizes or shapes on the inner layers, or not all of them in the file: {names}. CopperCraft keeps one inner size for a pad and draws these with the top's size there, so the inner copper at these pads can be wrong and can short: do not make fab files from a board with them in CopperCraft yet"))
+    Some(format!("{file}: {count} with different sizes or shapes on the inner layers, or not all of them in the file: {names}. CopperCraft keeps one inner size for a pad, so the inner copper at these pads can be wrong here and in Gerbers, and can short to pours and tracks: do not make fab files from this board in CopperCraft yet"))
+}
+
+/// Whether pad `a` has another size or shape on Mid-Layer 1, on a board that has it, than on the layer
+/// after: it is not in the block that [`inner`] reads for a stack with a size for each layer.
+pub(crate) fn first_apart(d: &PcbDoc, a: &ap::Pad) -> bool {
+    let apart = a.stack_mode() == 2 && a.size_and_shape().is_some_and(|s| (s.size_x(0), s.size_y(0), s.shape(0)) != (a.mid_size_x(), a.mid_size_y(), a.mid_shape()));
+    let on_board = || { let copper = d.copper_layers(); copper.len() < 2 || copper.iter().any(|l| l.id == 2) };
+    apart && on_board()
 }
 
 /// How many pads `names` are, and the first few of them; None for none.
@@ -191,21 +200,42 @@ pub(crate) fn not_held(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String) -
     let off = |a: &ap::Pad| format!("{} by {:.3} mm", name(a), a.furthest_offset() * 2.54e-6);
     let square = |a: &&ap::Pad| a.hole() > 0 && a.size_and_shape().is_some_and(|s| s.hole_shape() == 1);
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
-    let vias = d.vias().iter().filter(|v| v.uneven(copper.iter().copied())).count();
+    let origin = d.board().and_then(|r| Some(pt(len(r.get("ORIGINX"))?, len(r.get("ORIGINY"))?))).unwrap_or_default();
+    let via = |v: &ap::Via| {
+        let (at, net) = (p(v.x(), v.y()) - origin, v.net().and_then(|n| d.nets().get(usize::from(n))?.get("NAME")));
+        format!("{} at {:.3}, {:.3} mm", net.as_deref().unwrap_or("no net"), at.x as f64 / 1e6, at.y as f64 / 1e6)
+    };
+    let vias: Vec<String> = d.vias().iter().filter(|v| v.uneven(copper.iter().copied())).map(via).collect();
     let said: Vec<String> = [
         some_of(&d.pads().iter().filter(|a| a.copper_offset().is_none()).map(off).collect::<Vec<_>>()).map(|(count, names)| format!("{count} with copper that is not centred on the hole, or not in the same place on every layer ({names}): it is drawn centred here, so the copper, solder mask and paste are off by that much")),
         some_of(&d.pads().iter().filter(square).map(name).collect::<Vec<_>>()).map(|(count, names)| format!("{count} with a square hole ({names}): it is round here, so a square pin may not fit")),
-        (vias > 0).then(|| format!("{vias} via{} with different diameters on different layers: one diameter is used on all of them here, so the copper can short or be too thin", if vias == 1 { "" } else { "s" })),
+        some_of(&vias).map(|(count, names)| format!("{} with different diameters on different layers ({names}): one diameter is used on all of them here, so the inner copper can be wrong here and in Gerbers, and can short to pours and tracks or be too thin", count.replace("pad", "via"))),
     ].into_iter().flatten().collect();
     (!said.is_empty()).then(|| format!("{file}: {}. Do not make fab files from a board with them in CopperCraft yet", said.join("; ")))
 }
 
+/// What became of polygon `i`, which is not on copper and so is no pour here; `filled` when its
+/// regions were read as shapes. A hatched one is tracks and arcs, which are read as any others.
+fn off_copper(d: &PcbDoc, i: usize, filled: bool) -> &'static str {
+    let mine = |p: Option<u16>| p.map(usize::from) == Some(i);
+    if d.polygons()[i].get_bool("SHELVED") == Some(true) {
+        "is shelved and not on a copper layer, so it was left out"
+    } else if filled || d.tracks().iter().any(|t| mine(t.polygon())) || d.arcs().iter().any(|a| mine(a.polygon())) {
+        "is not on a copper layer, so its fill was kept as a plain shape that no longer repours: to change it, edit the shape"
+    } else {
+        "is not on a copper layer and has no fill in the file, so it was left out and is missing from Gerbers made here: if it should be there, repour it in Altium, save, and import again"
+    }
+}
+
 /// What a board read before [`PADS_REV`] has otherwise, that only the file tells: pads with copper
-/// off their own place, and a mechanical layer pair counted from 0, which was left out.
+/// off their own place, filled polygons off the copper, and a mechanical layer pair counted from 0,
+/// both left out.
 pub(crate) fn misplaced(d: &PcbDoc, b: &Board) -> Option<String> {
     let layer = |k: &str| d.board()?.get(k)?.trim().strip_prefix("MECHANICAL")?.parse::<u8>().ok();
     let why = if d.pads().iter().any(|a| a.copper_offset().is_some_and(|o| o != (0, 0))) {
         "put pads whose copper is off their centre in the wrong place on"
+    } else if b.items.iter().any(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Regions6" && d.regions()[o.index as usize].polygon().is_some_and(|k| usize::from(k) < d.polygons().len()))) {
+        "left out the filled polygons that are not on a copper layer, such as silkscreen or solder mask, of"
     } else if layer("MECHPAIR0L1").zip(layer("MECHPAIR0L2")).is_some_and(|first| b.layer_pairs.first() == Some(&first)) {
         "left out the first pair of mechanical layers of"
     } else {
@@ -354,7 +384,8 @@ pub(crate) const SPLIT_REV: u32 = PART_NAMES_REV + 1;
 /// The [`BOARD_REV`] from which objects on Mechanical 17 to 32 are read there, not on 16.
 pub(crate) const HIGH_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which the inner layers a through-hole pad was removed on are read, a pad
-/// is where its copper is ([`ap::Pad::copper_offset`]), and a text has its box.
+/// is where its copper is ([`ap::Pad::copper_offset`]), a text has its box, and the fill of a polygon
+/// off the copper is kept.
 pub(crate) const PADS_REV: u32 = SPLIT_REV + 1;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
@@ -806,17 +837,23 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         put(&mut b, project, comp, "Texts6", i, None, Kind::Text(tx));
     }
 
-    // Regions: polygon fills go to their pours; board cutouts to the board; the rest are items.
+    // Regions: polygon fills go to their pours; board cutouts to the board; the rest are items, and
+    // so is the fill of a polygon off the copper, which has no pour here.
     let polys = d.polygons();
+    let on: Vec<Option<Layer>> = polys.iter().map(|pr| pr.get("LAYER").and_then(|l| AL::from_v7_name(&l)).map(|l| cx.layer(l)).filter(|l| l.is_copper())).collect();
     let mut fills: Vec<Vec<Polygon>> = vec![vec![]; polys.len()];
+    let mut kept = vec![false; polys.len()];
     for (i, r) in d.regions().iter().enumerate() {
         let poly = region_polygon(r);
         if poly.outline.len() < 3 {
             continue;
         }
         if let Some(pi) = r.polygon().map(usize::from).filter(|&k| k < polys.len()) {
-            fills[pi].push(poly);
-            continue;
+            if rev < PADS_REV || on[pi].is_some() || polys[pi].get_bool("SHELVED") == Some(true) {
+                fills[pi].push(poly);
+                continue;
+            }
+            kept[pi] = true;
         }
         let props = r.props();
         let layer = cx.layer(r.v7_layer().unwrap_or(r.layer()));
@@ -846,16 +883,16 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         warnings.push(format!("{file}: {partial} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium. A new Altium file keeps that, but here they keep out all copper, so check what DRC says is inside a keepout against Altium"));
     }
     for (i, (pr, fill)) in polys.iter().zip(fills).enumerate() {
-        let layer = pr.get("LAYER").and_then(|l| AL::from_v7_name(&l)).map(|l| cx.layer(l));
-        let Some(layer) = layer.filter(|l| l.is_copper()) else {
-            warnings.push(format!("{file}: polygon {i} is not on a copper layer and was skipped"));
+        let name = pr.get("NAME").map(|n| polygon_name(&n)).unwrap_or_else(|| format!("Polygon {i}"));
+        let Some(layer) = on[i] else {
+            warnings.push(format!("{file}: polygon {name} on {} {}", pr.get("LAYER").as_deref().unwrap_or("an unknown layer"), off_copper(d, i, kept[i])));
             continue;
         };
         let netid = pr.get_i64("NET").and_then(|v| u32::try_from(v).ok()).filter(|&v| (v as usize) < b.nets.len()).map(NetId);
         let outline = edge_points(&outline_edges(pr));
         let shelved = pr.get_bool("SHELVED") == Some(true);
         let pour = Pour {
-            name: pr.get("NAME").map(|n| polygon_name(&n)).unwrap_or_else(|| format!("Polygon {i}")),
+            name,
             layer,
             outline,
             net: netid,
