@@ -256,7 +256,7 @@ pub fn on_grid(nm: coppercraft_model::geom::Coord) -> coppercraft_model::geom::C
 pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
     let mut out = Imported { project: Project::new(&stem), ..Imported::default() };
-    let mut unique_ids = std::collections::BTreeMap::new();
+    let (mut file, mut unique_ids) = (None, std::collections::BTreeMap::new());
     // The file with the symbols of the alternate parts goes with the project file.
     let mut symbols = None;
     let docs: Vec<PathBuf> = match ext(path).as_str() {
@@ -282,6 +282,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             if docs.is_empty() {
                 return Err(Error::Empty(file_name(path)));
             }
+            file = Some(prj);
             docs
         }
         "schdoc" | "pcbdoc" => vec![path.to_path_buf()],
@@ -329,6 +330,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     }
     out.warnings.extend(sheets_in_doubt(&out.project));
     out.warnings.extend(top::choose(&mut out.project, path, &symbols));
+    file.iter().for_each(|prj| prj.settle_scope(&mut out.project));
     let sheets = out.project.clone();
     let design = coppercraft_connect::channels::parts(&sheets);
     let part_of_it = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(&sheets));

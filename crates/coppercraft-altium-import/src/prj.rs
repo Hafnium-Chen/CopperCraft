@@ -45,6 +45,14 @@ impl Prj {
         self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Design")).find_map(|(_, kv)| get(kv, key))
     }
 
+    /// Set Flat where Altium's Automatic means that and ours does not, once `p` has its sheets.
+    pub fn settle_scope(&self, p: &mut Project) {
+        if net_scope(p) == NetScope::Automatic && self.scope_mode().is_none_or(|m| scope_of(m).is_some()) && coppercraft_connect::ports_alone(p) {
+            p.params.retain(|q| !q.name.eq_ignore_ascii_case(SCOPE_PARAM));
+            p.params.insert(0, Param { name: SCOPE_PARAM.into(), value: NetScope::Flat.name().into() });
+        }
+    }
+
     /// A warning when the project sets a net identifier scope Altium does not document.
     pub fn scope_warning(&self, p: &Project) -> Option<String> {
         let mode = self.scope_mode()?;
@@ -197,6 +205,17 @@ fn scope_of(mode: &str) -> Option<NetScope> {
 /// The `HierarchyMode` line for `scope`.
 pub fn scope_line(scope: NetScope) -> String {
     format!("HierarchyMode={}", SCOPES.iter().position(|s| *s == scope).unwrap_or(0))
+}
+
+/// The scope the project file `file` should say for `project`. An Automatic that Altium reads as the
+/// Flat of `project` stays.
+pub fn scope_for(file: &[u8], project: &Project) -> NetScope {
+    let mut was = Project::new("");
+    Prj::parse(&String::from_utf8_lossy(file)).apply(&mut was);
+    match (coppercraft_connect::altium_scope(project), net_scope(&was)) {
+        (NetScope::Flat, NetScope::Automatic) if coppercraft_connect::ports_alone(project) => NetScope::Automatic,
+        (scope, _) => scope,
+    }
 }
 
 /// The project file with its scope set to `scope`: that one line changed or added, every other

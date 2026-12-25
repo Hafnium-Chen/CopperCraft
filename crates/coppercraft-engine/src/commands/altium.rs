@@ -67,7 +67,7 @@ fn remember_export(s: &crate::Session, dir: &std::path::Path, files: &[String]) 
     Some(format!("what is new in these files could not be remembered ({e}): an object made here and then moved in Altium will be there twice when the files are loaded again"))
 }
 
-cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as Altium files into the folder `dir`, starting from the Altium originals it was imported from (`source`, default the file given to project.import_altium, which the saved project remembers with a hash of each file. Refused when those files have changed since; a `source` that was moved is remembered in its new place; `new_files`: true writes new files without them). Only what was edited changes: an untouched board comes back byte for byte, a moved track changes only that track's record. Written back on boards: tracks, arcs, vias and fills (position, size, layer, net), vias' removed inner pad shapes (where the via's record is the long form that can hold them; otherwise `warnings` says where), pads (position, size, shape, net, name, mask and paste expansion), texts (position, height, stroke, layer, net, mirror, string), component designators (their designator texts follow), comments, descriptions and locks, component moves, rotations and flips to the other side with everything they own, pours (net, name, order, island removal, a moved vertex or a moved pour; the fill stays as Altium poured it, so repour in Altium as `warnings` says), deleted primitives, deleted components with everything they own, components with another footprint, the board outline and cutouts (`warnings` names an outline that is not closed or is of a rigid-flex board), and new objects: tracks, arcs, vias, pads, fills, texts, pours, nets and components with their footprints. On sheets: parts moved, rotated or mirrored with their designators and parameter values, wires, buses, junctions, net labels, power ports, ports, texts and sheet symbols with their entries, deleted objects (with what they own), the sheet's parameters, paper size, template, zones, margin, paper colour and system font, the fonts of labels, texts, ports, power ports and sheet symbols, and new wires, labels, ports, power ports, texts, parts, sheet symbols and other objects. Texts can hold any character but a | or a line break. A part with an edit that cannot be written gets its other edits, and `warnings` names the one left out. Sheets and boards added since the import become new files, listed in the project file. On boards also the design rules (changed, added and deleted) and the layer stack's names, thicknesses, materials, Dk and core or prepreg types. In the project file the levels of the electrical checks, the connection matrix and the variants are written, where they were changed. An alternate part from the library goes with its symbol in the .PrjPcbVariants file beside the project file: keep the two together. All files are written together: if one cannot be, those in `dir` stay as they were. A board whose copper layer count no longer matches its original is refused, as copper layers are not added to or removed from the file. A design that did not come from Altium (no `source`) is written from scratch instead: a .PrjPcb, a .SchDoc per sheet (parts with their symbols, pins, parameters and footprint links, wires, buses, junctions, net labels, power ports, ports, sheet symbols, texts and graphics) and a .PcbDoc per board (layer stack, outline, board cutouts, nets, net classes, design rules, components with their pads and 3D bodies with embedded STEP models, tracks, arcs, vias, fills, texts and pours, which Altium fills on the next repour; differential pairs and signal integrity rules are left out). `unwritten` lists each design rule and layer stack edit the file cannot hold (file, object, what), such as a dielectric added to the stack or a signal layer made a plane. `warnings` lists what was not written back: edits that cannot be written yet (a sheet's border colour and hidden zones), a sheet template that Altium does not have (the sheet shows its nearest there), new harness objects on a sheet that Altium made, sheets and boards removed since the import (still copied), off-sheet connectors (written as Unspecified ports) and, from scratch, the embedded copies of a panel. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false, effect: Files,
+cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as Altium files into the folder `dir`, starting from the Altium originals it was imported from (`source`, default the file given to project.import_altium, which the saved project remembers with a hash of each file. Refused when those files have changed since; a `source` that was moved is remembered in its new place; `new_files`: true writes new files without them). Only what was edited changes: an untouched board comes back byte for byte, a moved track changes only that track's record. Written back on boards: tracks, arcs, vias and fills (position, size, layer, net), vias' removed inner pad shapes (where the via's record is the long form that can hold them; otherwise `warnings` says where), pads (position, size, shape, net, name, mask and paste expansion), texts (position, height, stroke, layer, net, mirror, string), component designators (their designator texts follow), comments, descriptions and locks, component moves, rotations and flips to the other side with everything they own, pours (net, name, order, island removal, a moved vertex or a moved pour; the fill stays as Altium poured it, so repour in Altium as `warnings` says), deleted primitives, deleted components with everything they own, components with another footprint, the board outline and cutouts (`warnings` names an outline that is not closed or is of a rigid-flex board), and new objects: tracks, arcs, vias, pads, fills, texts, pours, nets and components with their footprints. On sheets: parts moved, rotated or mirrored with their designators and parameter values, wires, buses, junctions, net labels, power ports, ports, texts and sheet symbols with their entries, deleted objects (with what they own), the sheet's parameters, paper size, template, zones, margin, paper colour and system font, the fonts of labels, texts, ports, power ports and sheet symbols, and new wires, labels, ports, power ports, texts, parts, sheet symbols and other objects. Texts can hold any character but a | or a line break. A part with an edit that cannot be written gets its other edits, and `warnings` names the one left out. Sheets and boards added since the import become new files, listed in the project file. On boards also the design rules (changed, added and deleted) and the layer stack's names, thicknesses, materials, Dk and core or prepreg types. In the project file the levels of the electrical checks, the connection matrix and the variants are written, where they were changed. An alternate part from the library goes with its symbol in the .PrjPcbVariants file beside the project file: keep the two together. All files are written together: if one cannot be, those in `dir` stay as they were. A board whose copper layer count no longer matches its original is refused, as copper layers are not added to or removed from the file. A design that did not come from Altium (no `source`) is written from scratch instead: a .PrjPcb, a .SchDoc per sheet (parts with their symbols, pins, parameters and footprint links, wires, buses, junctions, net labels, power ports, ports, sheet symbols, texts and graphics) and a .PcbDoc per board (layer stack, outline, board cutouts, nets, net classes, design rules, components with their pads and 3D bodies with embedded STEP models, tracks, arcs, vias, fills, texts and pours, which Altium fills on the next repour; differential pairs and signal integrity rules are left out). `unwritten` lists each design rule and layer stack edit the file cannot hold (file, object, what), such as a dielectric added to the stack or a signal layer made a plane. `warnings` lists what was not written back: edits that cannot be written yet (a sheet's border colour and hidden zones), a sheet template that Altium does not have (the sheet shows its nearest there), new harness objects on a sheet that Altium made, sheets and boards removed since the import (still copied), off-sheet connectors (written as Unspecified ports), the ports and sheet entries of a project made here whose bus Altium joins to other nets (it pairs `D[8..15]` with `D[0..15]` from the first net on, not by number) and, from scratch, the embedded copies of a panel. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false, effect: Files,
     example: json!({"dir": "altium-out"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -95,6 +95,7 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         }
         .map_err(|e| Error::Refused(format!("could not write the Altium files: {e}")))?;
         let mut r = r;
+        r.warnings.extend(coppercraft_connect::netlist(&s.project).altium_differs);
         r.warnings.extend(remember_export(s, &dir, &r.files));
         Ok(json!({ "dir": dir, "files": r.files, "changed": r.changed, "added": r.added, "deleted": r.deleted, "warnings": r.warnings,
             "unwritten": r.unwritten.iter().map(|u| json!({"file": u.file, "object": u.object, "what": u.what})).collect::<Vec<_>>() }))
@@ -620,6 +621,60 @@ mod tests {
         for f in r["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()) {
             assert!(std::fs::read(out.join(f)).unwrap() == std::fs::read(out.join("again").join(f)).unwrap(), "{f} changed");
         }
+        std::fs::remove_dir_all(&out).ok();
+    }
+
+    /// Two sheets with ports and no sheet symbols: Altium's Automatic is Flat there and ours Global.
+    #[test]
+    fn ports_without_sheet_symbols_join_the_same_nets_in_altium() {
+        let out = std::env::temp_dir().join(format!("coppercraft-portscope-{}", std::process::id()));
+        std::fs::remove_dir_all(&out).ok();
+        let mut s = crate::session();
+        for (k, (name, part)) in [("One", "R1"), ("Two", "R2")].into_iter().enumerate() {
+            s.run("sch.sheet.add", json!({"name": name})).unwrap();
+            s.run("sch.place.part", json!({"sheet": k, "part": "RES-0603", "designator": part, "at": ["1000mil", "1000mil"]})).unwrap();
+            s.run("sch.place.wire", json!({"sheet": k, "points": [["1200mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap();
+            s.run("sch.place.net_label", json!({"sheet": k, "text": "LOC", "at": ["1500mil", "1000mil"]})).unwrap();
+            s.run("sch.place.port", json!({"sheet": k, "at": ["3000mil", "3000mil"], "name": "P", "io": "input"})).unwrap();
+        }
+        let joined = |s: &Session| coppercraft_connect::netlist(&s.project).nets.iter().any(|n| n.pins.len() == 2);
+        let line = |dir: &str, s: &mut Session| {
+            let r = s.run("export.altium", json!({"dir": out.join(dir)})).unwrap();
+            assert!(!r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
+            let file = out.join(dir).join(r["files"].as_array().unwrap().iter().filter_map(|f| f.as_str()).find(|f| f.ends_with(".PrjPcb")).unwrap());
+            let text = std::fs::read_to_string(&file).unwrap();
+            (file, text.lines().find(|l| l.starts_with("HierarchyMode")).unwrap().to_string(), text)
+        };
+        assert!(joined(&s), "a project made here keeps its nets");
+        let (file, mode, text) = line("made", &mut s);
+        assert_eq!(mode, "HierarchyMode=3");
+        std::fs::write(&file, text.replace("HierarchyMode=3", "HierarchyMode=0")).unwrap();
+        let mut back = crate::session();
+        back.run("project.import_altium", json!({"path": file})).unwrap();
+        assert_eq!(coppercraft_connect::net_scope(&back.project), coppercraft_connect::NetScope::Flat);
+        assert!(!joined(&back), "Altium keeps the labels on their sheets");
+        assert_eq!(line("same", &mut back).1, "HierarchyMode=0", "Altium reads that as Flat already");
+        back.run("sch.set_net_scope", json!({"scope": "Automatic"})).unwrap();
+        assert!(joined(&back));
+        assert_eq!(line("wide", &mut back).1, "HierarchyMode=3");
+        std::fs::remove_dir_all(&out).ok();
+    }
+
+    /// Altium pairs the nets of a bus by place, so D0 of one sheet would be on D1 of the other.
+    #[test]
+    fn a_bus_that_altium_joins_otherwise_is_said() {
+        let out = std::env::temp_dir().join(format!("coppercraft-busorder-{}", std::process::id()));
+        std::fs::remove_dir_all(&out).ok();
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.bus", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["3000mil", "1000mil"]]})).unwrap();
+        let label = s.run("sch.place.net_label", json!({"sheet": 0, "text": "D[0..15]", "at": ["1500mil", "1000mil"]})).unwrap();
+        s.run("sch.place.port", json!({"sheet": 0, "at": ["3000mil", "1000mil"], "name": "D[8..15]"})).unwrap();
+        let said = |s: &mut Session, dir: &str| s.run("export.altium", json!({"dir": out.join(dir)})).unwrap()["warnings"].to_string();
+        let w = said(&mut s, "wide");
+        assert!(w.contains("port D[8..15] at") && w.contains("labelled D[0..15]") && w.contains("with a net label D[8..15]"), "{w}");
+        s.run("sch.set_property", json!({"sheet": 0, "id": label["id"], "name": "text", "value": "D[8..15]"})).unwrap();
+        assert!(!said(&mut s, "own").contains("D[8..15]"));
         std::fs::remove_dir_all(&out).ok();
     }
 

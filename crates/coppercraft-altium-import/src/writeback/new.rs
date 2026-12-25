@@ -85,7 +85,7 @@ pub fn render_new_with(project: &Project, parts: &[coppercraft_parts::Part]) -> 
     for (board, file) in project.boards.iter().zip(&board_files) {
         files.push((file.clone(), added::board(project, board, file, &links, &mut report)?));
     }
-    let scope = crate::prj::scope_line(coppercraft_connect::net_scope(project));
+    let scope = crate::prj::scope_line(coppercraft_connect::altium_scope(project));
     let naming: String = coppercraft_connect::NAMING_PARAMS.iter().map(|n| crate::prj::naming_line(project, n) + "\r\n").collect();
     let format = coppercraft_model::param(&project.params, coppercraft_connect::channel_names::FORMAT_PARAM).map(|f| format!("{}={f}\r\n", coppercraft_connect::channel_names::FORMAT_PARAM)).unwrap_or_default();
     let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\n{naming}{format}ChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");

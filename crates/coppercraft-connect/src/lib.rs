@@ -7,6 +7,8 @@
 //! label, then a power port, a port, a sheet entry, or the first pin.
 
 pub mod built;
+pub mod bus_ends;
+mod bus_shorts;
 pub mod channel_names;
 pub mod channels;
 pub mod directives;
@@ -21,6 +23,7 @@ pub mod top;
 pub mod variants;
 pub mod xref;
 
+use bus_shorts::{BusNets, member};
 use coppercraft_model::Project;
 use coppercraft_model::contact::{Contacts, Lines, Part};
 use coppercraft_model::geom::{Point, distance_to_segment, to_mm};
@@ -87,6 +90,9 @@ pub struct Netlist {
     /// `D[0..7]`). None when the bus has no range, or no pins on its nets.
     #[serde(skip)]
     pub bus_directives: BTreeMap<(usize, coppercraft_model::Id), Vec<String>>,
+    /// In a project made here, the ports and sheet entries whose bus Altium joins to other nets, in words.
+    #[serde(skip)]
+    pub altium_differs: BTreeSet<String>,
     /// The drawn sheet of each compiled one: a sheet used by several channels is compiled once for
     /// each. The first channel keeps the drawn sheet's index, so `items` finds it directly.
     #[serde(skip)]
@@ -294,6 +300,27 @@ fn effective_scope(project: &Project) -> NetScope {
     }
 }
 
+/// Whether the sheets have ports and no sheet symbols, where Altium's Automatic is Flat and ours is
+/// Global. Off-sheet connectors alone make it Global in Altium too.
+pub fn ports_alone(project: &Project) -> bool {
+    no_symbols_but(project, |k| matches!(k, Kind::Port(p) if p.io != coppercraft_model::sch::PortIo::OffSheet))
+}
+
+fn no_symbols_but(project: &Project, port: fn(&Kind) -> bool) -> bool {
+    let compiled = compiled(project);
+    let any = |f: fn(&Kind) -> bool| compiled.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
+    compiled.sheets.len() > 1 && any(port) && !any(|k| matches!(k, Kind::SheetSymbol(_)))
+}
+
+/// The scope a project file for Altium says, so that Altium joins the sheets as we do. The export
+/// writes off-sheet connectors as ports, so they count.
+pub fn altium_scope(project: &Project) -> NetScope {
+    match net_scope(project) {
+        NetScope::Automatic if no_symbols_but(project, |k| matches!(k, Kind::Port(_))) => NetScope::Global,
+        scope => scope,
+    }
+}
+
 /// Whether net labels stay on their sheet.
 pub fn hierarchical(project: &Project) -> bool {
     effective_scope(project) != NetScope::Global
@@ -329,7 +356,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut pset_items: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
     // Parameter sets whose tip sits on a blanket edge belong to the blanket, not to a net.
     let mut on_blanket: HashSet<usize> = HashSet::new();
-    let mut bus_sets: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new(); // the net labels of the bus each is on
+    let mut bus_sets: BTreeMap<usize, BTreeSet<(Strength, String)>> = BTreeMap::new(); // the nets of the bus each is on
     let scope = effective_scope(project);
     let local_labels = scope != NetScope::Global;
     let global_ports = matches!(scope, NetScope::Flat | NetScope::Global);
@@ -353,6 +380,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut ports: Vec<(usize, String, usize, bool)> = vec![];
     let mut entries: Vec<(usize, usize, String, usize, bool)> = vec![]; // (sheet, child, name, node, on bus)
     let mut symbol_notes: Vec<(usize, String, Option<usize>)> = vec![];
+    let mut places = BTreeMap::new();
     let mut loose_labels = std::collections::BTreeSet::new();
     let mut item_nodes: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
     let mut port_nodes = Vec::new();
@@ -364,7 +392,12 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(fold(&p.net)) } else { None }).collect()
     };
 
+    let (mut bus_nets, mut bus_notes) = (BusNets::new(), vec![]);
+    let (by_place, mut altium_differs) = (project.sheets_from_altium(), BTreeSet::new());
+    let mut matched: HashSet<usize> = HashSet::new(); // the ports and entries whose bus says their nets
+
     for (si, sheet) in project.sheets.iter().enumerate() {
+        let own_names = names.len();
         // Every connectable thing on this sheet: (node, kind of contact).
         let mut wires: Vec<(usize, &[Point])> = vec![];
         let mut label_nodes: HashMap<usize, coppercraft_model::Id> = HashMap::new();
@@ -444,6 +477,9 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     if global_ports || p.io == coppercraft_model::sch::PortIo::OffSheet {
                         let g = group(&mut uf, &mut global, (Strength::Port, fold(&p.name)));
                         uf.join(n, g);
+                        for i in 0..if bus_range(&p.name).is_some() { expand(&p.name).len() } else { 0 } {
+                            bus_nets.join(&mut uf, &mut global, (Strength::Port, format!("{}/{i}", fold(&p.name))), member(n, i));
+                        }
                     }
                     let ends = port_ends(p);
                     points.extend(ends.iter().map(|e| (n, *e, false)));
@@ -554,10 +590,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let bus_at = |p: Point| buses_at.joined(p, None).first().copied();
         let sets: Vec<(usize, usize)> = points.iter().filter(|(n, _, note)| *note && !label_nodes.contains_key(n) && !on_blanket.contains(n)).filter_map(|&(n, p, _)| Some((n, uf.find(bus_at(p)?)))).collect();
         bus_sets.extend(sets.iter().map(|s| (s.0, BTreeSet::new())));
-        for (n, _, name, _) in names.iter().filter(|x| !sets.is_empty() && x.3 == si && bus_range(&x.2).is_some()) {
+        for (n, strength, name, _) in names.iter().filter(|x| !sets.is_empty() && x.3 == si && bus_range(&x.2).is_some()) {
             let on: Vec<usize> = points.iter().filter(|p| p.0 == *n).filter_map(|p| bus_at(p.1)).map(|b| uf.find(b)).collect();
             for (set, _) in sets.iter().filter(|s| on.contains(&s.1)) {
-                bus_sets.entry(*set).or_default().extend(expand(name).iter().map(|m| label_key(si, m)));
+                bus_sets.entry(*set).or_default().extend(expand(name).iter().enumerate().map(|(i, m)| if *strength == Strength::Label { (Strength::Label, label_key(si, m)) } else { member(*n, i) }));
             }
         }
         for (n, _, name, _) in names.iter().filter(|x| naming.numbers && x.3 == si && bus_range(&x.2).is_some()) {
@@ -565,6 +601,19 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 naming.whole.extend(expand(name).iter().map(|m| (si, fold(m))));
             }
         }
+        let harnessed = harness_nodes.iter().filter(|h| h.0 == si).map(|h| h.3).collect();
+        let opens = sheet_entries.iter().map(|e| (e.0, project.sheets[e.1].name.as_str())).collect();
+        let bus_ends::Joined { joins: joined, notes, differs, ends } = bus_ends::on_sheet(sheet, by_place, &opens, &names[own_names..], &points, [&buses_at, &contacts.wires], &harnessed, &mut uf);
+        altium_differs.extend(differs);
+        matched.extend(joined.iter().map(|j| j.0.0).chain(notes.iter().map(|n| n.node)));
+        for ((n, i), to) in joined {
+            bus_nets.join(&mut uf, &mut global, member(n, i), match to {
+                bus_ends::To::Label(m) => (Strength::Label, label_key(si, &m)),
+                bus_ends::To::Member(n, i) => member(n, i),
+            });
+        }
+        let shorts = bus_nets.sheet(si, ends, &notes);
+        bus_notes.extend(notes.into_iter().chain(shorts).map(|n| (si, n)));
         // A label on bare sheet, or only on another label or a parameter set, names nothing here.
         for &(n, p, _) in &points {
             if let Some(&id) = label_nodes.get(&n) && !names_net[&p] && !buses_at.near(p, None) {
@@ -580,10 +629,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
     }
 
-    // Flat bus ports carry matching member nets across sheets even though their labels are local.
+    // Flat bus ports carry matching member nets across sheets even though their labels are local,
+    // where no bus on the port says which nets it has.
     if scope == NetScope::Flat {
         let mut bus_members = HashMap::new();
-        for (sheet, name, _, _) in &ports {
+        for (sheet, name, ..) in ports.iter().filter(|p| !matched.contains(&p.2)) {
             let name = fold(name);
             let Some((prefix, first, last, suffix)) = bus_range(&name) else { continue };
             let range = first.min(last)..=first.max(last);
@@ -593,16 +643,16 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 let Some(digits) = text.strip_prefix(prefix).and_then(|text| text.strip_suffix(suffix)) else { continue };
                 let Ok(index) = digits.parse::<i64>() else { continue };
                 if range.contains(&index) && digits == index.to_string() {
-                    let local = group(&mut uf, &mut global, (Strength::Label, label_key(*sheet, &label.text)));
-                    let shared = *bus_members.entry((name.clone(), index)).or_insert(local);
-                    uf.join(local, shared);
+                    let local = (Strength::Label, label_key(*sheet, &label.text));
+                    let shared = bus_members.entry((name.clone(), index)).or_insert_with(|| local.clone()).clone();
+                    bus_nets.join(&mut uf, &mut global, local, shared);
                 }
             }
         }
     }
 
-    // Hierarchy: a sheet entry is the port of the same name on the sheet below it. A bus entry
-    // also joins each member net (D[0..7] -> D0..D7) of the two sheets.
+    // Hierarchy: a sheet entry is the port of the same name on the sheet below it. The members
+    // of a bus entry join those of the port, each with the nets of the bus drawn on it ([`bus_ends`]).
     for (si, name, child) in &symbol_notes {
         if child.is_none() {
             warnings.push(format!("sheet symbol {name} on {}: no sheet to open (check its file name)", project.sheets[*si].name));
@@ -618,12 +668,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             uf.join(*node, *pnode);
             if bus_range(name).is_some() {
                 if !(*on_bus && *port_on_bus) {
-                    warnings.push(format!("bus {name} between {} and {} is not drawn on a bus at both ends", project.sheets[*si].name, project.sheets[*child].name));
+                    warnings.push(format!("bus {name} between {} and {} is not drawn on a bus at both ends, so its nets are not joined there", project.sheets[*si].name, project.sheets[*child].name));
                 }
-                for m in expand(name) {
-                    let a = group(&mut uf, &mut global, (Strength::Label, label_key(*si, &m)));
-                    let b = group(&mut uf, &mut global, (Strength::Label, label_key(*child, &m)));
-                    uf.join(a, b);
+                for i in 0..expand(name).len() {
+                    bus_nets.join(&mut uf, &mut global, member(*node, i), member(*pnode, i));
                 }
             }
         }
@@ -655,7 +703,6 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     // Harnesses: an entry joins the same-named entry on every connector of its signal harness.
     let mut shared: HashMap<(usize, String), (usize, &str)> = HashMap::new();
     let mut noted: Vec<(String, NetIssue, usize)> = vec![]; // what is said of the net a node is on
-    let mut places = BTreeMap::new();
     let mut carried: BTreeMap<(usize, String), Vec<harness_bus::End>> = BTreeMap::new();
     for (si, ii, name, n) in &harness_nodes {
         if let Some(&g) = hz.group_of.get(&(*si, *ii)) {
@@ -682,14 +729,20 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let (joined, notes) = harness_bus::join(project, ends);
         for [(sa, a), (sb, b)] in joined {
             for (a, b) in expand(a).iter().zip(&expand(b)) {
-                let [a, b] = [(sa, a), (sb, b)].map(|(si, m)| group(&mut uf, &mut global, (Strength::Label, label_key(si, m))));
-                uf.join(a, b);
+                bus_nets.join(&mut uf, &mut global, (Strength::Label, label_key(sa, a)), (Strength::Label, label_key(sb, b)));
             }
         }
         for n in notes {
             places.insert(n.message.clone(), Place { sheet: n.sheet, at: n.at, items: vec![n.connector], names: Default::default() });
             warnings.push(n.message);
         }
+    }
+
+    bus_notes.extend(bus_nets.shorts(0));
+    let end_items: HashMap<usize, coppercraft_model::Id> = if bus_notes.is_empty() { HashMap::new() } else { port_nodes.iter().map(|p| (p.2, p.1)).chain(entry_nodes.iter().map(|e| (e.1, e.0.1))).collect() };
+    for (sheet, n) in bus_notes {
+        places.insert(n.message.clone(), Place { sheet, at: n.at, items: end_items.get(&n.node).copied().into_iter().collect(), names: Default::default() });
+        warnings.push(n.message);
     }
 
     if naming.numbers {
@@ -818,7 +871,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut bus_nets: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for (n, labels) in bus_sets {
         if !root_name.contains_key(&uf.find(n)) {
-            let nets: BTreeSet<String> = labels.into_iter().filter_map(|l| root_name.get(&uf.find(*global.get(&(Strength::Label, l))?)).cloned()).collect();
+            let nets: BTreeSet<String> = labels.into_iter().filter_map(|l| root_name.get(&uf.find(*global.get(&l)?)).cloned()).collect();
             bus_nets.insert(n, nets.into_iter().collect());
         }
     }
@@ -853,7 +906,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             }
         }
     }
-    Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names(), places, unsure }
+    Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names(), places, unsure, altium_differs }
 }
 
 /// A point as messages give it.
@@ -918,6 +971,8 @@ fn meet(a: &[Point], b: &[Point]) -> bool {
     ends(a, b) || ends(b, a)
 }
 
+#[cfg(test)]
+mod bus_ends_tests;
 #[cfg(test)]
 mod contact_tests;
 
