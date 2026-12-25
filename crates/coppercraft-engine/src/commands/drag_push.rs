@@ -17,7 +17,7 @@ pub(super) fn snapshot(s: &Session, board: usize) -> HashMap<Id, pcb::Kind> {
 /// many lines and vias moved. What is pushed goes ahead of the drag `d`, as in Altium.
 pub(super) fn push_changed(s: &mut Session, board: usize, before: &HashMap<Id, pcb::Kind>, d: Point) -> Result<usize> {
     let b = board_mut(s, board)?;
-    let keep: Vec<Id> = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Via(_)) && before.get(&i.id) != Some(&i.kind)).map(|i| i.id).collect();
+    let keep: Vec<coppercraft_route::Dragged> = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Via(_)) && before.get(&i.id) != Some(&i.kind)).map(|i| (i.id, before.get(&i.id).and_then(coppercraft_route::ends))).collect();
     if keep.is_empty() {
         return Ok(0);
     }
