@@ -134,6 +134,11 @@ impl Geo {
     pub fn contains(&self, p: Point) -> bool {
         self.filled_contains(p) || self.r > 0.0 && self.segs.iter().any(|&(a, b)| project(p, a, b).0 <= self.r)
     }
+
+    /// Whether `p` is on this copper or its edge, which a rounded corner may miss by half a nanometre.
+    pub fn reaches(&self, p: Point) -> bool {
+        self.filled_contains(p) || self.segs.iter().any(|&(a, b)| project(p, a, b).0 <= self.r + 0.5)
+    }
 }
 
 /// A pad's shape, drawn from inside: see [`Corners`].

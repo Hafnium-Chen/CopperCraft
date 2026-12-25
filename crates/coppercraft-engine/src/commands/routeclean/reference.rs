@@ -1,11 +1,18 @@
 //! Loop removal as it was before it was made fast: every question is answered from scratch. The
-//! tests hold the fast code to its answers. Nothing else uses it.
+//! tests hold the fast code to its answers. Nothing else uses it. It takes a pad for its upright
+//! box, so it is right only where the pads are rectangles square to the board.
 
 use coppercraft_drc::ItemRef;
 use coppercraft_drc::world::{Shape, World};
 use coppercraft_model::geom::{Coord, Point, Rect, distance_to_segment};
 use coppercraft_model::{Id, copper, pcb};
 use std::collections::{BTreeMap, BTreeSet};
+
+thread_local!(
+    /// Join a track to the pad, via or point where a track it touches ends, though it may not reach
+    /// that itself. This opened nets.
+    pub(super) static OLD_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+);
 
 /// The pad and via payloads only tell nodes apart.
 #[allow(dead_code)]
@@ -178,7 +185,8 @@ fn part_way(b: &pcb::Board, world: &World, net: pcb::NetId, g: &mut Graph) -> Ve
     for (e, run) in runs.iter().enumerate() {
         for (other, r) in runs.iter().enumerate().filter(|(o, r)| *o != e && r.layer == run.layer && r.bbox.intersects(&run.bbox)) {
             for (p, n) in [(r.line[0], g.edges[other].1[0]), (r.line[r.line.len() - 1], g.edges[other].1[1])] {
-                if run.joined_at(p, r.width) {
+                let least = || runs.iter().zip(&g.edges).filter(|(_, e)| e.1.contains(&n)).map(|(r, _)| r.width).min().unwrap_or(0);
+                if run.joined_at(p, r.width) && (OLD_LINKS.get() || matches!(g.nodes[n], Node::Free(..)) && run.distance(p) <= (run.width + least()) as f64 / 2.0) {
                     mids[e].push(n);
                 }
             }

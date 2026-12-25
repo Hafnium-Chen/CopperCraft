@@ -112,10 +112,13 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> 
         area.add(p);
     }
     let new = ch.apply(b, &mut ids.into_iter());
-    let removed = if replace { super::routeclean::auto::replaced(s, board, &new)? } else { vec![] };
-    let pours = repour_crossed(board_mut(s, board)?, area, refill)?;
+    let (removed, kept) = if replace { super::routeclean::auto::replaced(s, board, &new)? } else { (vec![], false) };
+    let b = board_mut(s, board)?;
+    let pours = repour_crossed(b, area, refill)?;
+    let net = b.items.iter().find(|i| new.contains(&i.id)).and_then(|i| b.net_name(i.net?));
     Ok(json!({
         "replaced": removed,
+        "kept_nets": net.filter(|_| kept).into_iter().collect::<Vec<_>>(),
         "repoured": pours.repoured,
         "stale_pours": pours.stale,
         "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),

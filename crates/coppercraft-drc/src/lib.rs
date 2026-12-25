@@ -708,22 +708,8 @@ impl<'a> Ctx<'a> {
     /// side on each layer: the sides with nothing joined to them are left out when another has,
     /// and count as one when none has.
     fn pad_islands(&self, uf: &mut Uf) -> Vec<(usize, usize)> {
-        let mut size: HashMap<usize, usize> = HashMap::new();
-        for i in 0..self.objs.len() {
-            *size.entry(uf.find(i)).or_default() += 1;
-        }
-        let pads: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].is_pad && self.objs[i].net.is_some()).collect();
-        let mut out = vec![];
-        for sides in pads.chunk_by(|&a, &b| self.objs[a].owner == self.objs[b].owner) {
-            let mut roots: Vec<(usize, usize)> = sides.iter().map(|&i| (uf.find(i), i)).collect();
-            if self.unplated.contains(&self.objs[sides[0]].owner) && roots.iter().any(|(r, _)| size[r] > 1) {
-                roots.retain(|(r, _)| size[r] > 1);
-            } else {
-                roots.truncate(1);
-            }
-            out.extend(roots);
-        }
-        out
+        let pads = self.objs.iter().enumerate().filter(|(_, o)| o.is_pad && o.net.is_some()).map(|(i, o)| (o.owner, i)).collect();
+        pad_islands(pads, &self.unplated, uf)
     }
 
     /// The nets that each piece of net tie copper on no net joins: those of the tie's pads that it
@@ -939,6 +925,25 @@ impl Ord for ItemRef {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.to_string().cmp(&other.to_string())
     }
+}
+
+/// The islands of `pads`, given as owner and object, one owner's together: see [`Ctx::pad_islands`].
+fn pad_islands(pads: Vec<(usize, usize)>, unplated: &HashSet<usize>, uf: &mut Uf) -> Vec<(usize, usize)> {
+    let mut size: HashMap<usize, usize> = HashMap::new();
+    for i in 0..uf.0.len() {
+        *size.entry(uf.find(i)).or_default() += 1;
+    }
+    let mut out = vec![];
+    for sides in pads.chunk_by(|a, b| a.0 == b.0) {
+        let mut roots: Vec<(usize, usize)> = sides.iter().map(|&(_, i)| (uf.find(i), i)).collect();
+        if unplated.contains(&sides[0].0) && roots.iter().any(|(r, _)| size[r] > 1) {
+            roots.retain(|(r, _)| size[r] > 1);
+        } else {
+            roots.truncate(1);
+        }
+        out.extend(roots);
+    }
+    out
 }
 
 struct Uf(Vec<usize>);
