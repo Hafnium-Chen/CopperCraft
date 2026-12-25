@@ -156,12 +156,16 @@ fn square_holes_and_vias_with_a_size_for_each_layer_are_named() {
     let dir = dir("held");
     let said = |square: bool, mode: u8, inner: i32| {
         let mut d = doc();
-        d.board_records_mut()[0] = PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "32"), ("LAYER32NEXT", "0")]);
+        d.board_records_mut()[0] = PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "32"), ("LAYER32NEXT", "0"), ("ORIGINX", "100mil"), ("ORIGINY", "50mil")]);
+        d.nets_mut().push(PropRecord::from_pairs(&[("NAME", "GND")]));
         d.pads_mut().iter_mut().for_each(|p| assert!(p.patch_size_shape(275, &[0; 256]) && p.patch_size_shape(262, &[u8::from(square && p.hole() > 0)])));
         let mut v = build::via();
         v.set_diameter(240_000);
         v.set_hole(120_000);
         v.set_layers(1, 32);
+        v.set_net(Some(0));
+        v.set_x(2_000_000);
+        v.set_y(1_000_000);
         let main = v.prim_mut().sub_mut(0);
         assert!(main.len() >= 203, "{}", main.len());
         main[74] = mode;
@@ -176,7 +180,7 @@ fn square_holes_and_vias_with_a_size_for_each_layer_are_named() {
     };
     assert_eq!((said(false, 2, 240_000), said(false, 0, 300_000)), (vec![], vec![]));
     let both = said(true, 2, 300_000);
-    assert!(both.len() == 1 && both[0].contains("1 pad with a square hole (free pad 4)") && both[0].contains("1 via with different diameters"), "{both:?}");
+    assert!(both.len() == 1 && both[0].contains("1 pad with a square hole (free pad 4)") && both[0].contains("1 via with different diameters on different layers (GND at 2.540, 1.270 mm)"), "{both:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -152,7 +152,8 @@ pub(crate) fn inner(a: &ap::Pad) -> Result<Option<(PadShape, Point)>, ()> {
     match a.stack_mode() {
         1 => Ok(Some((shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()))).filter(real)),
         2 => {
-            // Which entry is which layer is not documented, so only all alike is sure to be right.
+            // Entry `k` is Mid-Layer `k + 2`'s, by Altium's number and not by place in the stack. Mid-Layer
+            // 1 is the record's own middle size, which [`uneven_pads`] looks at.
             let s = a.size_and_shape().ok_or(())?;
             let at = |k: usize| (shape(s.shape(k), raw, k + 1), size(s.size_x(k), s.size_y(k)));
             let first = at(0);
@@ -171,10 +172,12 @@ pub(crate) fn uneven_pads(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String
     }
     let n = d.components().len();
     let name = |a: &ap::Pad| owner(a.component(), n).map_or_else(|| format!("free pad {}", a.name()), |c| format!("{}.{}", part(c), a.name()));
-    let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && inner(a).is_err()).map(name).collect();
+    // Mid-Layer 1 is not in the block that [`inner`] reads for a stack with a size for each layer.
+    let first = |a: &ap::Pad| a.stack_mode() == 2 && (copper.len() < 2 || copper.iter().any(|l| l.id == 2)) && a.size_and_shape().is_some_and(|s| (s.size_x(0), s.size_y(0), s.shape(0)) != (a.mid_size_x(), a.mid_size_y(), a.mid_shape()));
+    let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && (inner(a).is_err() || first(a))).map(name).collect();
     names.dedup();
     let (count, names) = some_of(&names)?;
-    Some(format!("{file}: {count} with different sizes or shapes on the inner layers, or not all of them in the file: {names}. CopperCraft keeps one inner size for a pad and draws these with the top's size there, so the inner copper at these pads can be wrong and can short: do not make fab files from a board with them in CopperCraft yet"))
+    Some(format!("{file}: {count} with different sizes or shapes on the inner layers, or not all of them in the file: {names}. CopperCraft keeps one inner size for a pad, so the inner copper at these pads can be wrong here and in Gerbers, and can short to pours and tracks: do not make fab files from this board in CopperCraft yet"))
 }
 
 /// How many pads `names` are, and the first few of them; None for none.
@@ -191,11 +194,16 @@ pub(crate) fn not_held(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String) -
     let off = |a: &ap::Pad| format!("{} by {:.3} mm", name(a), a.furthest_offset() * 2.54e-6);
     let square = |a: &&ap::Pad| a.hole() > 0 && a.size_and_shape().is_some_and(|s| s.hole_shape() == 1);
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
-    let vias = d.vias().iter().filter(|v| v.uneven(copper.iter().copied())).count();
+    let origin = d.board().and_then(|r| Some(pt(len(r.get("ORIGINX"))?, len(r.get("ORIGINY"))?))).unwrap_or_default();
+    let via = |v: &ap::Via| {
+        let (at, net) = (p(v.x(), v.y()) - origin, v.net().and_then(|n| d.nets().get(usize::from(n))?.get("NAME")));
+        format!("{} at {:.3}, {:.3} mm", net.as_deref().unwrap_or("no net"), at.x as f64 / 1e6, at.y as f64 / 1e6)
+    };
+    let vias: Vec<String> = d.vias().iter().filter(|v| v.uneven(copper.iter().copied())).map(via).collect();
     let said: Vec<String> = [
         some_of(&d.pads().iter().filter(|a| a.copper_offset().is_none()).map(off).collect::<Vec<_>>()).map(|(count, names)| format!("{count} with copper that is not centred on the hole, or not in the same place on every layer ({names}): it is drawn centred here, so the copper, solder mask and paste are off by that much")),
         some_of(&d.pads().iter().filter(square).map(name).collect::<Vec<_>>()).map(|(count, names)| format!("{count} with a square hole ({names}): it is round here, so a square pin may not fit")),
-        (vias > 0).then(|| format!("{vias} via{} with different diameters on different layers: one diameter is used on all of them here, so the copper can short or be too thin", if vias == 1 { "" } else { "s" })),
+        some_of(&vias).map(|(count, names)| format!("{} with different diameters on different layers ({names}): one diameter is used on all of them here, so the inner copper can be wrong here and in Gerbers, and can short to pours and tracks or be too thin", count.replace("pad", "via"))),
     ].into_iter().flatten().collect();
     (!said.is_empty()).then(|| format!("{file}: {}. Do not make fab files from a board with them in CopperCraft yet", said.join("; ")))
 }
