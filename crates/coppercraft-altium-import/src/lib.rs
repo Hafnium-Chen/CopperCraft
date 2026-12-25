@@ -158,6 +158,27 @@ pub(crate) fn document(dir: &Path, d: &str) -> PathBuf {
     at
 }
 
+/// Those of `files`, given from the folder of the `.PrjPcb` at `prj`, that it lists as documents.
+/// All of them when it cannot be read.
+pub fn still_listed(prj: &Path, files: Vec<String>) -> Vec<String> {
+    let Ok(text) = std::fs::read(prj) else { return files };
+    let dir = prj.parent().unwrap_or(Path::new("."));
+    // As Windows sees a path: `.\A.SCHDOC` is `a.SchDoc`.
+    let plain = |f: &str| {
+        let mut at: Vec<String> = vec![];
+        for step in dir.join(f.replace('\\', "/")).to_string_lossy().replace('\\', "/").split('/') {
+            match step {
+                "" | "." => {}
+                ".." => drop(at.pop()),
+                _ => at.push(step.to_lowercase()),
+            }
+        }
+        at
+    };
+    let listed: Vec<_> = prj::Prj::parse(&String::from_utf8_lossy(&text)).documents().iter().map(|d| plain(d)).collect();
+    files.into_iter().filter(|f| listed.contains(&plain(f))).collect()
+}
+
 /// A board length as it comes back from an Altium file, which counts in 2.54 nm.
 pub fn on_grid(nm: coppercraft_model::geom::Coord) -> coppercraft_model::geom::Coord {
     use coppercraft_altium::pcb::units::{nm_to_units, units_to_nm};
