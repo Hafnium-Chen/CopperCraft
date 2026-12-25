@@ -89,6 +89,15 @@ impl Via {
         }
     }
 
+    /// Say what covers the via, after a change of its mask: Altium follows the tenting flags only of
+    /// one whose mask is its own, so a covered via that follows the rules takes over the expansion
+    /// they last gave it.
+    pub fn own_tenting(&mut self) {
+        if self.tented() != (false, false) && self.mask_from_rule() == Some(true) {
+            self.patch(66, &[2]);
+        }
+    }
+
     pub fn set_layers(&mut self, from: u8, to: u8) {
         self.patch(29, &[from, to]);
     }
