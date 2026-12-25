@@ -592,6 +592,10 @@ fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings,
         for kind in [RuleKind::PlaneClearance, RuleKind::PlaneConnect] {
             format!("{:?}", of_kind(&board.rules, &kind)).hash(&mut h);
         }
+        // A plane saved before the values for pads and vias apart were read has the wrong joins.
+        if of_kind(&board.rules, &RuleKind::PlaneConnect).iter().any(|r| coppercraft_model::rules::values::PlaneConnect::is_apart(r)) {
+            "pads and vias apart".hash(&mut h);
+        }
         for it in &board.items {
             if let Kind::Pour(q) = &it.kind && layers.pos(q.layer) == Some(layer) {
                 q.outline.hash(&mut h);

@@ -304,3 +304,19 @@ fn corpus_rules6_round_trip() {
     }
     assert!(n > 0);
 }
+
+/// A PlaneConnect rule with values for pads and vias apart takes a value given for both in each,
+/// or the change would do nothing.
+#[test]
+fn a_value_for_both_reaches_pads_and_vias_apart() {
+    let mut r = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+    r.set("PAD.PLANECONNECTSTYLE", "Relief");
+    r.set("VIA.PLANECONNECTSTYLE", "Direct");
+    r.set_everywhere("PLANECONNECTSTYLE", "NoConnect");
+    for k in ["PLANECONNECTSTYLE", "PAD.PLANECONNECTSTYLE", "VIA.PLANECONNECTSTYLE"] {
+        assert_eq!(r.get(k), Some("NoConnect"), "{k}");
+    }
+    let mut old = Rule::new(RuleKind::PlaneConnect, "Old", 1);
+    old.set_everywhere("PLANECONNECTSTYLE", "Direct");
+    assert!(old.get("VIA.PLANECONNECTSTYLE").is_none(), "a rule with one value for both keeps one");
+}

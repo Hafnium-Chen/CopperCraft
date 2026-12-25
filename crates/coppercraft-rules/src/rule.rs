@@ -138,11 +138,19 @@ impl Rule {
 
     /// Set `key`. One of a Width rule's overall limits is for every layer, so the rule's own
     /// widths for single layers take it too. Returns those it replaces that were neither the old
-    /// limit nor the new one, by key.
+    /// limit nor the new one, by key. A PlaneConnect rule's values for pads and vias apart take a
+    /// value for both.
     pub fn set_everywhere(&mut self, key: &str, value: &str) -> Vec<(String, String)> {
         let nm = |v: &str| crate::units::parse_length(v);
         let same = [self.get(key).and_then(nm), nm(value)];
         self.set(key, value);
+        if self.kind() == RuleKind::PlaneConnect {
+            for own in crate::values::PlaneConnect::APART.map(|p| format!("{p}{key}")) {
+                if self.get(&own).is_some() {
+                    self.set(&own, value);
+                }
+            }
+        }
         let end = match key {
             "MINLIMIT" => "_MINWIDTH",
             "PREFEREDWIDTH" => "_PREFWIDTH",

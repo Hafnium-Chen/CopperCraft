@@ -220,6 +220,29 @@ values!(
         air_gap: Length = "RELIEFAIRGAP",
     }
 );
+
+impl PlaneConnect {
+    /// What newer Altium files put before the keys of the values for pads, and of those for vias.
+    pub const APART: [&str; 2] = ["PAD.", "VIA."];
+
+    /// The values of `r` for vias, or for pads: their own where it has them, else those for both.
+    pub fn of(r: &Rule, via: bool) -> Self {
+        let both = Self::read(r);
+        let own = |key: &str| format!("{}{key}", Self::APART[usize::from(via)]);
+        PlaneConnect {
+            style: read(r, &own("PLANECONNECTSTYLE")).or(both.style),
+            expansion: read(r, &own("RELIEFEXPANSION")).or(both.expansion),
+            entries: read(r, &own("RELIEFENTRIES")).or(both.entries),
+            conductor_width: read(r, &own("RELIEFCONDUCTORWIDTH")).or(both.conductor_width),
+            air_gap: read(r, &own("RELIEFAIRGAP")).or(both.air_gap),
+        }
+    }
+
+    /// Whether `r` has values for pads and vias apart.
+    pub fn is_apart(r: &Rule) -> bool {
+        r.props().iter().any(|(k, _)| Self::APART.iter().any(|p| k.starts_with(p)))
+    }
+}
 values!(PlaneClearance { clearance: Length = "CLEARANCE" });
 values!(
     PolygonConnect {

@@ -781,6 +781,34 @@ fn a_split_stored_by_copper_number_still_splits_the_plane() {
     }
 }
 
+/// Newer Altium files give a PlaneConnect rule one set of values for pads and one for vias. Vias
+/// close together that should join directly were cut off from the plane by reliefs.
+#[test]
+fn a_plane_rule_joins_pads_and_vias_apart() {
+    use coppercraft_model::pcb::{Pad, PadShape};
+    let on_plane = |own: &[(&str, &str)]| {
+        let mut b = plane_board();
+        let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        add_via(&mut b, 7.0, 0);
+        let hole = Some(coppercraft_model::pcb::Hole { diameter: mm(0.3), slot: None, plated: true });
+        let pad = Pad { name: "1".into(), at: pt(mm(3.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole, net: Some(NetId(0)) };
+        let pad_id = next_id(&b);
+        b.items.push(Item { id: pad_id, origin: None, net: Some(NetId(0)), kind: Kind::Pad(pad) }.into());
+        let mut r = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+        for (k, v) in own {
+            r.set(k, *v);
+        }
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        // The default relief's air gap is 0.658 to 0.912 mm from the hole's centre.
+        [3.0, 7.0].map(|x| inside(stored(&b, id), pt(mm(x + 0.78), mm(5.0))))
+    };
+    assert_eq!(on_plane(&[("PAD.PLANECONNECTSTYLE", "Relief"), ("VIA.PLANECONNECTSTYLE", "Direct")]), [false, true], "relieved pad, direct via");
+    assert_eq!(on_plane(&[("PAD.PLANECONNECTSTYLE", "Direct"), ("VIA.PLANECONNECTSTYLE", "Relief")]), [true, false], "direct pad, relieved via");
+    assert_eq!(on_plane(&[("PLANECONNECTSTYLE", "Direct")]), [true, true], "one value for both");
+    assert_eq!(on_plane(&[("VIA.PLANECONNECTSTYLE", "Relief"), ("VIA.RELIEFEXPANSION", "40mil"), ("PAD.PLANECONNECTSTYLE", "Relief")]), [false, true], "the via's own expansion");
+}
+
 /// A plane rule for a net class reaches a hole through its net's class, so putting the net in
 /// the class makes the plane out of date. A class no plane rule names does not.
 #[test]
