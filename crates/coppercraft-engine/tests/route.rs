@@ -486,6 +486,21 @@ fn fanout_keeps_its_via_out_of_a_slot_of_the_same_net() {
     assert!(why.contains("the hole of J1.1 (B)") && why.contains("HoleToHoleClearance"), "{why}");
 }
 
+/// A round through-hole pad of the same net where the pad's via would go.
+#[test]
+fn fanout_keeps_its_via_out_of_a_through_hole_pad_of_the_same_net() {
+    let mut s = session();
+    soic(&mut s);
+    part(&mut s, "J1", p(15.0 - 0.635, 5.8), 1, 1.0, true);
+    let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
+    assert_eq!(hole_errors(&s), Vec::<String>::new(), "{r}");
+    // Every pad is accounted for: fanned out, or skipped by name.
+    let named = |k: &str| r[k].as_array().unwrap().iter().map(|x| x.get("pad").unwrap_or(x).as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let mut all = [named("fanned"), named("skipped")].concat();
+    all.sort();
+    assert_eq!(all, ["U1.2", "U1.4", "U1.7"], "{r}");
+}
+
 /// Two pads of one net that face each other: the second via keeps clear of the first one's hole.
 #[test]
 fn fanout_vias_of_one_command_keep_clear_of_each_other() {
