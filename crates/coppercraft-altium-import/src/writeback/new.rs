@@ -1116,6 +1116,7 @@ pub(super) fn mask_record(a: Point, b: Point) -> Record {
 pub(super) mod added;
 pub(super) mod alternates;
 mod compile;
+mod fit;
 mod harness;
 mod libs;
 mod links;

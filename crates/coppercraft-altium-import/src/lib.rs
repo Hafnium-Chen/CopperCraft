@@ -61,6 +61,17 @@ pub struct Imported {
     pub warnings: Vec<String>,
     /// Things worth knowing about the import that need no action.
     pub info: Vec<String>,
+    /// Boards an older import read otherwise in a way the project does not show: the file, and why.
+    misplaced: Vec<(String, String)>,
+}
+
+impl Imported {
+    /// Why this import, made now, cannot be compared with `ours`, an older one of the same files,
+    /// as far as only the files tell. [`board_read_otherwise`] has the rest.
+    pub fn read_otherwise(&self, ours: &Project) -> Option<String> {
+        let older = |file: &str| ours.boards.iter().any(|b| b.imported < pcb::PADS_REV && base_name(&b.file).eq_ignore_ascii_case(base_name(file)));
+        self.misplaced.iter().find(|(file, _)| older(file)).map(|(_, why)| why.clone())
+    }
 }
 
 pub(crate) fn origin(file: &str, stream: &str, index: usize) -> Option<Origin> {
@@ -116,7 +127,7 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::NAMES_REV => shared_name(fresh),
         pcb::PART_NAMES_REV => channel_part(fresh),
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
-        pcb::PADS_REV => removed_pads(fresh),
+        pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -141,6 +152,14 @@ fn removed_pads(fresh: &Project) -> Option<String> {
     let pad = |b: &coppercraft_model::pcb::Board, s: &coppercraft_model::pcb::Stripped| s.pad.is_some() || b.items.iter().any(|i| i.id == s.id && matches!(i.kind, Kind::Pad(_)));
     let b = fresh.boards.iter().find(|b| b.stripped.iter().any(|s| pad(b, s)))?;
     Some(format!("this design was imported by an older CopperCraft, which drew through-hole pads of {} on inner layers they were removed on, where they can short to other copper; import it again", b.name))
+}
+
+/// A text did not have its box before `PADS_REV`.
+fn boxed_text(fresh: &Project) -> Option<String> {
+    use coppercraft_model::pcb::{Item, Kind};
+    let boxed = |i: &Item| matches!(&i.kind, Kind::Text(t) if t.text_box.is_some());
+    let b = fresh.boards.iter().find(|b| b.items.iter().any(|i| boxed(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(boxed)))?;
+    Some(format!("this design was imported by an older CopperCraft, which did not read the boxes that texts of {} are in; import it again", b.name))
 }
 
 /// Drawings and pads on Mechanical 17 to 32 were read on 16 before `HIGH_REV`.
@@ -297,6 +316,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             for (n, what) in pcb::planes_filled(&b).into_iter().zip(["", " area"]).filter(|(n, _)| *n > 0) {
                 out.info.push(format!("{name}: {n} internal plane{what}{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" }));
             }
+            out.misplaced.extend(pcb::misplaced(&doc, &b).map(|why| (name.clone(), why)));
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
         }
