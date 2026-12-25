@@ -246,6 +246,7 @@ mod tests {
             items: vec![pad(21).into()],
             fab: Some(pcb::FabSpec::default()),
             arrays: one(json!({"id": 30, "child": "D", "at": pt(0, 0), "rows": 1, "cols": 1, "spacing": pt(1, 1)})),
+            copied: Default::default(),
             unions: vec![pcb::Union { id: Id(31), members: vec![Id(10), Id(20)] }],
             stripped: vec![pcb::Stripped { id: Id(20), pad: None, layers: vec![Layer::Copper(1)] }],
             shelved: vec![pad(22).into()],
