@@ -91,6 +91,21 @@ impl Default for Show {
     }
 }
 
+/// The single layer modes in the order Shift+S goes through them. The first is off.
+pub const SINGLE_MODES: [&str; 4] = ["Off", "Hide Other Layers", "Gray Scale Other Layers", "Monochrome Other Layers"];
+
+impl Show {
+    /// The current mode, as an index into `SINGLE_MODES`.
+    pub fn single_mode(&self) -> usize {
+        if self.single { 1 + self.single_style as usize } else { 0 }
+    }
+
+    pub fn set_single_mode(&mut self, mode: usize) {
+        self.single = mode > 0;
+        self.single_style = [SingleStyle::Hide, SingleStyle::Hide, SingleStyle::GrayScale, SingleStyle::Monochrome][mode];
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum PcbMode {
     #[default]

@@ -2,7 +2,7 @@
 //! and a colour each, system colours) and a View Options tab (single layer mode, object visibility
 //! and transparency, net names). On a schematic, what the sheet shows.
 
-use super::SingleStyle;
+use super::SINGLE_MODES;
 use super::params::eye;
 use crate::shell::eco::view::bold;
 use crate::shell::panel_parts::{CONTROL, empty, field, fold, section};
@@ -170,12 +170,8 @@ impl Shell {
     fn vc_options(&mut self, ui: &mut Ui) {
         let s = &mut self.pn.show;
         section(ui, "General Settings", None, None);
-        let modes = ["Off", "Hide Other Layers", "Gray Scale Other Layers", "Monochrome Other Layers"];
-        let styles = [SingleStyle::Hide, SingleStyle::GrayScale, SingleStyle::Monochrome];
-        let now = if s.single { 1 + styles.iter().position(|x| *x == s.single_style).unwrap_or(0) } else { 0 };
-        if let Some(i) = field(ui, "Single Layer Mode", "Shift+S turns it on and off", |ui, width| choice(ui, width, Some(now), &modes)) {
-            s.single = i > 0;
-            s.single_style = styles[i.max(1) - 1];
+        if let Some(i) = field(ui, "Single Layer Mode", "Shift+S goes to the next mode", |ui, width| choice(ui, width, Some(s.single_mode()), &SINGLE_MODES)) {
+            s.set_single_mode(i);
         }
         if let Some(on) = toggle_in(ui, ROW, &format!("Dim inactive layers ({:.0}%)", super::DIM * 100.0), "Draw every other copper, mask and paste layer faintly so the current one stands out", s.dim) {
             s.dim = on;

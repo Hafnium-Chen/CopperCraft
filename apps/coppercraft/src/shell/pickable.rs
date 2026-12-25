@@ -89,6 +89,21 @@ mod tests {
     }
 
     #[test]
+    fn shift_s_goes_through_the_single_layer_modes_and_back_to_all_layers() {
+        use super::super::panels::SINGLE_MODES;
+        let (mut s, _) = shell();
+        let seen: Vec<_> = (0..4)
+            .map(|_| {
+                s.dispatch("pcb.view.single_layer_mode");
+                let show = &s.pn.show;
+                assert!(s.messages.last().unwrap().ends_with(SINGLE_MODES[show.single_mode()]), "{:?}", s.messages.last());
+                (show.single, show.single_style, show.single_mode())
+            })
+            .collect();
+        assert_eq!(seen, [(true, SingleStyle::Hide, 1), (true, SingleStyle::GrayScale, 2), (true, SingleStyle::Monochrome, 3), (false, SingleStyle::Hide, 0)]);
+    }
+
+    #[test]
     fn a_box_in_single_layer_mode_takes_only_the_shown_layer() {
         styles(|s, [top, bottom, via, r1, j1], style| {
             let all = (pt(5 * MM, -5 * MM), pt(50 * MM, 30 * MM));
