@@ -229,7 +229,8 @@ fn tie_one(b: &Board, net: NetId, d: &PadOn, m: Point, reach: f64, lp: usize, wi
     // Via pair: a stub from each end along one of eight directions to a via, linked on an outer layer.
     let vinfo = ix.world.info(b, ObjectKind::Via, Some(net), None, Some(via.1));
     let vfields: Vec<Field> = (0..layers.len()).map(|l| Field::new(&ix, l, via.0, &vinfo, Some(net), &none, &[])).collect();
-    let via_ok = |p: Point| vfields.iter().all(|vf| vf.clear(p, p));
+    let hole = |p: Point| ix.world.via_hole(p, via.1, &vinfo, Some(net));
+    let via_ok = |p: Point| vfields.iter().all(|vf| vf.clear(p, p)) && ix.world.hole_clash(&hole(p), &ix.world.holes).is_none();
     // Via spots near each end, reached by a short walkaround on the pair's layer.
     let spots = |from: Point| -> Vec<(f64, Vec<Point>, Point)> {
         let mut grid = vec![];
@@ -262,7 +263,7 @@ fn tie_one(b: &Board, net: NetId, d: &PadOn, m: Point, reach: f64, lp: usize, wi
     let mut combos: Vec<(f64, usize, usize)> = vec![];
     for (i, a) in s1.iter().enumerate() {
         for (j, c) in s2.iter().enumerate() {
-            if a.2.distance(c.2) >= gap {
+            if a.2.distance(c.2) >= gap && ix.world.hole_clash(&hole(a.2), [&hole(c.2)]).is_none() {
                 combos.push((a.0 + c.0 + a.2.distance(c.2), i, j));
             }
         }

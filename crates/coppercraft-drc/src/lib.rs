@@ -5,6 +5,7 @@
 
 mod bodies;
 mod connect;
+mod drills;
 mod fab;
 mod geom;
 mod hispeed;

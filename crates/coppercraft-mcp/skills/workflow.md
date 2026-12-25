@@ -319,7 +319,9 @@ A project imported by an older version keeps the pin's own name: import it again
    there the same commands leave the fills alone and list the pours to repour in `stale_pours`.
    Fan out an IC's ground pads to a plane or the other side with `pcb.fanout {"net": "GND", "component": "U1"}`:
    a short stub and a via per SMD pad on the net, straight out from the part (`layer` picks where the via leads,
-   `gap` the pad-to-via spacing). Pads with no room come back in `skipped` with the reason.
+   `gap` the pad-to-via spacing). Pads with no room come back in `skipped` with the reason. Every via a command places
+   by itself (fanout, stitching, a route's layer change) keeps the HoleToHoleClearance rule from all holes and slots,
+   those of its own net too; a layer change on a plated hole of the net uses that hole and adds no via.
    **Differential pairs (USB D+/D-).** Route both nets together with `pcb.route.diff_pair {"from": "J1", "to": "U1"}`:
    two tracks side by side at the DiffPairsRouting rule's width and gap, going around other copper as one, with
    short stubs into the pads. A rule with an `IMPEDANCEPROFILE` property (a blanket's "90R diff") routes at the

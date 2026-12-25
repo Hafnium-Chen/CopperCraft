@@ -2,6 +2,7 @@
 //! with DRC exactly (the interactive router).
 
 use super::*;
+pub use crate::drills::Drill;
 pub use crate::geom::{Geo as Shape, distance};
 use coppercraft_model::copper::rule_layers;
 use coppercraft_rules::values::LayerWidths;
@@ -26,6 +27,8 @@ pub struct World {
     pub layers: Vec<Layer>,
     pub objs: Vec<Copper>,
     pub infos: Vec<Info>,
+    /// Every drilled hole and slot, plated or not.
+    pub holes: Vec<Drill>,
     nets: Nets,
     /// The rules DRC uses ([`effective_rules`]).
     pub rules: Vec<Rule>,
@@ -38,6 +41,17 @@ pub struct World {
     /// The layer stack and impedance profiles, for rules that name a profile.
     pub stack: coppercraft_model::pcb::LayerStack,
     pub impedance: Vec<coppercraft_model::impedance::ImpedanceProfile>,
+}
+
+/// A hole a new one would come too close to (HoleToHoleClearance).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoleClash {
+    pub key: ItemRef,
+    pub net: Option<NetId>,
+    /// Edge to edge; not positive when they overlap.
+    pub distance: f64,
+    /// What the rule asks for.
+    pub gap: Coord,
 }
 
 /// An area copper must stay out of.
@@ -92,15 +106,16 @@ fn keepouts(board: &Board, layers: &[Layer]) -> Vec<KeepOut> {
 impl World {
     pub fn new(board: &Board) -> World {
         let cx = Ctx::flatten(board, &[]);
+        let holes = cx.drills();
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
         let keepouts = keepouts(board, &cx.copper.0);
-        World { objs, infos: cx.infos, edges: crate::material::Material::of(board).edges(), keepouts, ..World::rules_only(board) }
+        World { objs, holes, infos: cx.infos, edges: crate::material::Material::of(board).edges(), keepouts, ..World::rules_only(board) }
     }
 
     /// The board's layers, nets and rules with none of its copper, keepouts or edges: all it takes
     /// to ask what the rules say of a net, and quick enough for each move of a drag.
     pub fn rules_only(board: &Board) -> World {
-        World { layers: shapes::Copper::of(board).0, objs: vec![], infos: vec![], nets: Nets::of(board), rules: effective_rules(board), edges: Default::default(), keepouts: vec![], rule_layers: rule_layers(board), stack: board.stack.clone(), impedance: board.impedance.clone() }
+        World { layers: shapes::Copper::of(board).0, objs: vec![], infos: vec![], holes: vec![], nets: Nets::of(board), rules: effective_rules(board), edges: Default::default(), keepouts: vec![], rule_layers: rule_layers(board), stack: board.stack.clone(), impedance: board.impedance.clone() }
     }
 
     /// Position of a copper layer in the stack (top is 0).
@@ -117,6 +132,20 @@ impl World {
     /// The clearance DRC asks between two objects on different nets.
     pub fn clearance(&self, a: &Info, b: &Info) -> Coord {
         copper_clearance(&self.rules, a, b)
+    }
+
+    /// The hole of a new through via of `net` at `at`; `info` is the via's.
+    pub fn via_hole(&self, at: Point, hole: Coord, info: &Info, net: Option<NetId>) -> Drill {
+        Drill { geo: Shape::capsule(at, at, hole), net, key: ItemRef::Item(Id::default()), info: info.clone(), span: (0, self.layers.len().saturating_sub(1)), plated: true }
+    }
+
+    /// The first of `others` that DRC would call too close to the hole `new`, on any net.
+    pub fn hole_clash<'a>(&self, new: &Drill, others: impl IntoIterator<Item = &'a Drill>) -> Option<HoleClash> {
+        let near = new.geo.bbox.inflate(crate::drills::reach(&self.rules));
+        others.into_iter().filter(|o| near.intersects(&o.geo.bbox)).find_map(|o| {
+            let c = crate::drills::too_close(&self.rules, new, o)?;
+            Some(HoleClash { key: o.key.clone(), net: o.net, distance: c.distance, gap: c.gap })
+        })
     }
 
     /// The clearance DRC asks between an object and the board edge.
