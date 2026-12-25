@@ -43,6 +43,11 @@ pub struct Sheet {
     /// value set here from one the file changed.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub device_items: std::collections::BTreeMap<Id, DeviceItem>,
+    /// The unit Altium shows the sheet in, by Altium's number (0 mil, 1 mm, 4 its default of
+    /// 10 mil). It decides how near a wire must end to a pin to connect. `None` for a sheet made
+    /// here or imported before this was read: the export then goes by where things are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_unit: Option<u8>,
 }
 
 /// One object of a device sheet as its file had it when the sheet was last read.
