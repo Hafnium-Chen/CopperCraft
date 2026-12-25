@@ -259,11 +259,11 @@ fn only_pours_differ(board: &Board, was: &Board) -> bool {
     board.nets.starts_with(&was.nets) && rest(board) == rest(was)
 }
 
-/// Altium does not pour an internal plane: it follows its splits at once. Bring the planes of
-/// `board` up to date where a pour on one came, went, moved or changed its net since `was`. Pours
-/// that are out of date near where it was or is are refilled. The rest keep their fill, and stay
-/// up to date if they were and nothing but pours changed. Returns the pours this brought up to date.
-pub fn resplit(board: &mut Board, was: &Board) -> Result<Vec<Id>, Error> {
+/// Bring the planes of `board` up to date where a pour on one came, went, moved or changed its net
+/// since `was`. With `refill`, pours that are out of date near where it was or is are refilled;
+/// without it they wait for a repour. The rest keep their fill, and stay up to date if they were
+/// and nothing but pours changed. Returns the pours this brought up to date.
+pub fn resplit(board: &mut Board, was: &Board, refill: bool) -> Result<Vec<Id>, Error> {
     let (old, new) = (on_planes(was), on_planes(board));
     let moved = |a: &BTreeMap<Id, Placed>, b: &BTreeMap<Id, Placed>| a.iter().filter(|(id, x)| b.get(id) != Some(x)).map(|(_, x)| (x.0, around(x))).collect::<Vec<_>>();
     let changed = [moved(&old, &new), moved(&new, &old)].concat();
@@ -292,8 +292,11 @@ pub fn resplit(board: &mut Board, was: &Board) -> Result<Vec<Id>, Error> {
     } else {
         far.clear();
     }
-    let s = Settings::from_board(board);
-    let mut done = repour_changed(board, &near, &s)?;
+    let mut done = vec![];
+    if refill {
+        let s = Settings::from_board(board);
+        done = repour_changed(board, &near, &s)?;
+    }
     if !far.is_empty() {
         restamp(board, &far);
     }
