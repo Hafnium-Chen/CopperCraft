@@ -530,7 +530,7 @@ impl Shell {
                 }
                 None => {
                     let name = self.next_schematic_name();
-                    self.engine("sch.place.sheet_symbol", json!({"sheet": sheet, "at": [at.x, at.y], "name": name, "file": format!("{name}.SchDoc")}));
+                    self.engine("sch.place.sheet_symbol", json!({"sheet": sheet, "at": [at.x, at.y], "name": name, "file": coppercraft_engine::commands::sheet_file_name(&self.session.project, &name)}));
                 }
             },
             Tool::SheetEntry => match self.sch_entry_placement(sheet, raw) {

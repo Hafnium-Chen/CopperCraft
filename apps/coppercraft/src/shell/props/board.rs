@@ -290,7 +290,7 @@ impl Shell {
             print: of(&|l| matches!(l, Layer::Copper(_) | Layer::TopOverlay | Layer::BottomOverlay)),
             drawing: of(&|l| !matches!(l, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer)),
             boards: self.session.project.boards.iter().enumerate().filter(|(n, b)| *n != board && b.arrays.is_empty()).map(|(_, b)| (b.name.clone(), json!(b.file))).collect(),
-            order: vec![],
+            ..Default::default()
         }
     }
 

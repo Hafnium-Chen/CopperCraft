@@ -178,7 +178,7 @@ impl CoppercraftTools {
                     Err(e) => return text_result(e, true),
                 };
                 let b = &*flat;
-                let layers = match parse_layers(&a["layers"], b.stack.copper_count().max(2)) {
+                let layers = match parse_layers(&a["layers"], b) {
                     Ok(l) => l,
                     Err(e) => return text_result(e, true),
                 };
@@ -225,29 +225,23 @@ fn mil(c: i64) -> f64 {
     c as f64 / 25_400.0
 }
 
-/// Layers by name: "top", "bottom", "copper1" / {"copper": 1}, "top_overlay", "silk", "multi_layer"...
-fn parse_layers(v: &Value, copper: usize) -> Result<Option<Vec<pcb::Layer>>, String> {
+/// The board's layers in `v`: what the commands take, the short name "copper1", and the groups
+/// "copper", "silk" and "multi". A layer the board does not have is refused, as the commands do.
+fn parse_layers(v: &Value, b: &pcb::Board) -> Result<Option<Vec<pcb::Layer>>, String> {
     let Some(list) = v.as_array() else { return Ok(None) };
     let mut out = vec![];
     for item in list {
-        if let Ok(l) = serde_json::from_value::<pcb::Layer>(item.clone()) {
-            out.push(l);
-            continue;
+        let name = item.as_str().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+        match name.as_str() {
+            "copper" => out.extend(coppercraft_model::copper::layers(b)),
+            "silk" | "overlay" => out.extend([pcb::Layer::TopOverlay, pcb::Layer::BottomOverlay]),
+            "multi" | "multilayer" => out.push(pcb::Layer::MultiLayer),
+            "all" => return Err("name the layers to draw, such as \"copper\" and \"silk\", or leave `layers` out for all but mask and paste".into()),
+            n => {
+                let number = n.strip_prefix("copper").and_then(|d| d.parse::<u8>().ok()).map(|n| json!({"copper": n}));
+                out.push(coppercraft_engine::commands::layer_of(b, number.as_ref().unwrap_or(item)).map_err(|e| e.to_string())?);
+            }
         }
-        let name = item.as_str().map(|s| s.to_ascii_lowercase().replace([' ', '-'], "_")).unwrap_or_default();
-        let last = (copper - 1) as u8;
-        let layers: Vec<pcb::Layer> = match name.as_str() {
-            "top" | "top_layer" => vec![pcb::Layer::Copper(0)],
-            "bottom" | "bottom_layer" => vec![pcb::Layer::Copper(last)],
-            "copper" => (0..=last).map(pcb::Layer::Copper).collect(),
-            "silk" | "overlay" => vec![pcb::Layer::TopOverlay, pcb::Layer::BottomOverlay],
-            "multi" | "multilayer" => vec![pcb::Layer::MultiLayer],
-            n => match n.strip_prefix("copper").and_then(|d| d.parse::<u8>().ok()) {
-                Some(i) => vec![pcb::Layer::Copper(i)],
-                None => return Err(format!("unknown layer {item}: use \"top\", \"bottom\", \"copper\", \"copper1\", \"silk\", \"top_overlay\", \"multi_layer\" or {{\"copper\": n}}")),
-            },
-        };
-        out.extend(layers);
     }
     Ok(Some(out))
 }

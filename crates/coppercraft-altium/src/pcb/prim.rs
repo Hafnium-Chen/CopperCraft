@@ -134,8 +134,11 @@ pub trait Primitive: Sized {
         self.main().first().copied().unwrap_or(0)
     }
 
+    /// The layer. Mechanical 17 to 32 have the byte of 16, and only their V7 id tells them apart.
     fn layer(&self) -> Layer {
-        Layer::from_id(self.layer_id())
+        let l = Layer::from_id(self.layer_id());
+        let full = || Self::V7_ID.filter(|at| at + 4 <= self.main().len()).map(|at| Layer::from_v7_id(rd_u32(self.main(), at)));
+        if l == Layer::Mechanical(16) && let Some(high @ Layer::Mechanical(17..)) = full() { high } else { l }
     }
 
     /// Set the layer by its one byte id, and the V7 id with it.
@@ -146,15 +149,16 @@ pub trait Primitive: Sized {
         }
     }
 
-    /// Set the layer; returns false (and changes nothing) if it has no one byte id.
+    /// Set the layer; returns false (and changes nothing) if this record cannot name it.
     fn set_layer(&mut self, layer: Layer) -> bool {
-        match layer.id() {
-            Some(id) => {
-                self.set_layer_id(id);
-                true
-            }
-            None => false,
+        if let Some(id) = layer.id() {
+            self.set_layer_id(id);
+            return true;
         }
+        let (Some(at), Some(v7)) = (Self::V7_ID.filter(|at| at + 4 <= self.main().len()), layer.v7_id()) else { return false };
+        self.patch(0, &[layer.byte()]);
+        self.patch(at, &v7.to_le_bytes());
+        true
     }
 
     fn flags(&self) -> u16 {

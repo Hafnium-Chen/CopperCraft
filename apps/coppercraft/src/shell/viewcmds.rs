@@ -229,7 +229,7 @@ impl Shell {
                     dlg = dlg.set_directory(dir);
                 }
                 if let Some(path) = dlg.pick_file() {
-                    self.engine("project.add_existing_to_project", json!({"path": path}));
+                    self.engine_start("project.add_existing_to_project", json!({"path": path}));
                 }
             }
             "project.project_options" | "sch.tools.net_identifier_scope" => self.project_options_open(None),

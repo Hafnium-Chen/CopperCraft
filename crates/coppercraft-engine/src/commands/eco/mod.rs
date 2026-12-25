@@ -7,7 +7,7 @@ mod forward;
 #[cfg(test)]
 mod tests;
 
-pub(super) use forward::{describe, settle};
+pub(super) use forward::{describe, drop_nets, settle};
 use crate::{Error, Result, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ pub enum Kind {
     SwapPins,
     AddNet,
     ChangePadNet,
+    RemoveNet,
     RemoveDifferentialPair,
     AddDifferentialPair,
     AddNetClass,
@@ -49,6 +50,7 @@ impl Kind {
             Self::SwapPins => "Swap Pins",
             Self::AddNet => "Add Nets",
             Self::ChangePadNet => "Change Pad Nets",
+            Self::RemoveNet => "Remove Nets",
             Self::RemoveDifferentialPair => "Remove Differential Pairs",
             Self::AddDifferentialPair => "Add Differential Pairs",
             Self::AddNetClass => "Add Net Classes",
