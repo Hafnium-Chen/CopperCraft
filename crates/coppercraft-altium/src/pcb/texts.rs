@@ -60,6 +60,8 @@ impl Text {
 
     /// Makes the text TrueType in `font` (name, bold, italic), or stroke with `None` (the stroke
     /// font and the stored font name are kept). False if the record is too short to hold a font.
+    /// Byte 160 says TrueType a second time: 1 in every TrueType text Altium wrote and 0 in every
+    /// stroke text. A reader that goes by it draws the text in its stroke font without it.
     pub fn set_true_type(&mut self, font: Option<(&str, bool, bool)>) -> bool {
         if self.main().len() < 110 {
             return false;
@@ -70,6 +72,9 @@ impl Text {
                 self.patch(46, &super::build::utf16_64(name));
             }
             None => self.patch(43, &[0, 0, 0]),
+        }
+        if self.main().len() > 160 {
+            self.patch(160, &[u8::from(font.is_some())]);
         }
         true
     }
@@ -116,7 +121,9 @@ mod tests {
         assert_eq!(t.true_type(), None, "barcode text");
         assert!(t.set_true_type(Some(("JetBrains Mono", false, true))));
         assert_eq!(t.true_type(), Some(("JetBrains Mono".into(), false, true)));
+        assert_eq!(t.main()[160], 1, "the second mark");
         assert!(t.set_true_type(None));
         assert_eq!(t.true_type(), None, "back to stroke");
+        assert_eq!(t.main()[160], 0, "the second mark goes too");
     }
 }
