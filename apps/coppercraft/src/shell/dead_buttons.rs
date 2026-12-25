@@ -89,6 +89,9 @@ fn every_built_command_does_something() {
         for (kind, menu) in &shown {
             let kind = *kind;
             let mut s = shell(kind);
+            // Planning and 3D outlast a shell: left on, planning refuses every board command after it.
+            s.dispatch("view.2d_layout_mode");
+            assert!(!s.plan_on());
             let (before, docs) = (s.messages.len(), s.docs.len());
             dialog::take_log();
             match catch_unwind(AssertUnwindSafe(|| s.dispatch(id))) {
