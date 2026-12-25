@@ -100,6 +100,7 @@ fn board() -> Board {
     ];
     Board {
         schematic_constraints: Default::default(),
+        copied: Default::default(),
         component_classes: vec![],
         pair_classes: vec![],
         pad_classes: vec![],

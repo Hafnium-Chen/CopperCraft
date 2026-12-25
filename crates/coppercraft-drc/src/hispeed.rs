@@ -110,6 +110,12 @@ impl ObjectInfo for InPair<'_> {
     fn component(&self) -> Option<&str> {
         self.info.component()
     }
+    fn net_on_board(&self) -> Option<&str> {
+        self.info.net_on_board()
+    }
+    fn component_on_board(&self) -> Option<&str> {
+        self.info.component_on_board()
+    }
     fn component_classes(&self) -> &[String] {
         self.info.component_classes()
     }

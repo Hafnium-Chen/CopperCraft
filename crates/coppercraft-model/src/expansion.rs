@@ -27,6 +27,7 @@ struct Scope<'a> {
     hole: Option<Coord>,
     part: Option<&'a Component>,
     net: Option<&'a str>,
+    copied: &'a crate::panel::Copied,
     classes: Vec<String>,
     part_classes: Vec<String>,
     /// Altium's built-in `All Pads` class holds every pad.
@@ -45,6 +46,12 @@ impl ObjectInfo for Scope<'_> {
     }
     fn net_classes(&self) -> &[String] {
         &self.classes
+    }
+    fn net_on_board(&self) -> Option<&str> {
+        self.net.and_then(|n| self.copied.nets.get(n)).map(String::as_str)
+    }
+    fn component_on_board(&self) -> Option<&str> {
+        self.part.and_then(|c| self.copied.parts.get(&c.designator)).map(String::as_str)
     }
     fn component_classes(&self) -> &[String] {
         &self.part_classes
@@ -137,7 +144,7 @@ impl<'a> Expansions<'a> {
         let own = name.zip(part).map_or_else(Vec::new, |(n, c)| self.board.pad_classes_of(&c.designator, n));
         let pad_classes = name.map(|_| "All Pads".to_string()).into_iter().chain(own).collect();
         let through = matches!(&item.kind, Kind::Via(v) if copper::through(&self.layers, v));
-        Scope { kind, name, hole, part, net, classes, part_classes, pad_classes, through, layer }
+        Scope { kind, name, hole, part, net, copied: &self.board.copied, classes, part_classes, pad_classes, through, layer }
     }
 }
 
