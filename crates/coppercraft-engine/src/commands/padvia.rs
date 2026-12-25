@@ -597,13 +597,11 @@ mod tests {
         let mut t = s.project.clone();
         t.boards[0].stripped[0].layers.truncate(1);
         assert!(super::kicad_pads_warning(&t).is_some());
-        // A new Altium file's via records are the short form, so vias and pads are all named.
-        // One for each pad: pads of one part that share a name share one entry.
+        // A new Altium file's via records are the short form, with no place for the flags, so the
+        // vias are named. Its pad records have one, so the pads are not.
         let b = &s.project.boards[0];
-        let n: usize = b.stripped.iter().filter(|x| !x.layers.is_empty()).map(|x| match &x.pad {
-            Some(name) => b.components.iter().filter(|c| c.id == x.id).flat_map(|c| &c.footprint.items).filter(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == *name)).count(),
-            None => 1,
-        }).sum();
+        let n = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Via(_)) && !b.stripped_layers(i.id, None).is_empty()).count();
+        assert!(n > 0 && b.stripped.iter().any(|x| x.pad.is_some() && !x.layers.is_empty()));
         let r = s.run("export.altium", json!({"dir": dir.join("altium")})).unwrap();
         assert!(r["warnings"].to_string().contains(&format!("{n} vias or through-hole pads")), "{n}: {r}");
         // Layer 2 of 4 becomes the bottom of 2: no pad there may stay removed.
