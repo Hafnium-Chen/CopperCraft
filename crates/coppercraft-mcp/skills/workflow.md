@@ -290,7 +290,7 @@ A project imported by an older version keeps the pin's own name: import it again
    `"by": [dx, dy]`, `"points": [..]` or `"delete": true` moves, reshapes or deletes one. A keepout line is
    `pcb.place.keepout_track {"board": 0, "points": [..], "width": "0.25mm"}`. Layer names: top, bottom, inner1..,
    top_overlay, top_paste, top_solder, mechanical1..32, keepout, multilayer (and the bottom_ ones).
-   Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd; a bottom-side part's shows on Mechanical 16) and silk
+   Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd; a bottom-side part's shows on Mechanical 16, or as the layer pairs of an imported Altium board have it) and silk
    that stays 0.15 mm clear of each pad's mask opening (the starter SilkToSolderMaskClearance) (LEDs keep a cathode bar beside pad 1). Place connectors a cable plugs into (USB, barrel jack, RJ45, card edge) with the
    footprint's board edge mark (Mechanical 14) on the outline, or the front of the body when it has no mark. The HRO
    USB-C mark, from HRO's drawing, is 3.185 mm from the origin, away from the contact pads: at y = 3.185 mm,

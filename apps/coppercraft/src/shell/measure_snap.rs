@@ -198,7 +198,7 @@ pub fn find(b: &pcb::Board, raw: Point, tol: Coord, o: &Snap, seen: &dyn Fn(pcb:
     }
     let wants = |name: &str| SNAP_KINDS.iter().position(|k| *k == name).is_some_and(|i| on(o.kinds, i));
     let mut s = Search { raw, reach: tol.max(o.distance) as f64, point: None, edge: None, body: None };
-    let copper = b.stack.copper_count();
+    let flip = b.flip();
     for c in &b.components {
         // A placement only moves, turns and mirrors, so distances from the footprint's origin hold.
         let radius = c.footprint.items.iter().filter_map(|i| extent(&i.kind)).map(|(at, r)| pt(0, 0).distance(at) + r).fold(0.0, f64::max);
@@ -207,7 +207,7 @@ pub fn find(b: &pcb::Board, raw: Point, tol: Coord, o: &Snap, seen: &dyn Fn(pcb:
         }
         let name = |p: &pcb::Pad| format!("{}.{}", c.designator, p.name);
         let mut there = false;
-        for kind in coppercraft_render::placed(c, copper) {
+        for kind in coppercraft_render::placed(c, flip) {
             there |= seen(view::layer_of(&kind));
             s.item(&kind, &name, o.kinds, seen);
         }
@@ -274,7 +274,7 @@ mod tests {
         is(50_000, -30_000, pt(0, 0), "Board corner");
         is(7 * MM, 20 * MM + 100_000, pt(7 * MM, 20 * MM), "Board edge");
         is(10 * MM + 20_000, 10 * MM + 20_000, pt(10 * MM, 10 * MM), "R1 origin");
-        let pad = coppercraft_render::placed(&b.components[0], 2).into_iter().find_map(|k| if let pcb::Kind::Pad(p) = k { Some(p) } else { None }).unwrap();
+        let pad = coppercraft_render::placed(&b.components[0], 2usize).into_iter().find_map(|k| if let pcb::Kind::Pad(p) = k { Some(p) } else { None }).unwrap();
         let name = format!("R1.{}", pad.name);
         is(pad.at.x + 30_000, pad.at.y, pad.at, &format!("{name} centre"));
         let h = find(&b, pt(pad.at.x, pad.at.y + pad.size.y / 2 + 40_000), 0, &o, &|_| true).unwrap();

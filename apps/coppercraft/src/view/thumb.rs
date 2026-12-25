@@ -2,6 +2,7 @@
 //! by the board's own [`prim`], and then only moved into place each frame.
 
 use super::{NM_PER_MIL, Sink, Tess, Xf, drill, kind_outline, layer_of, part_item, placed_kind, prim, rgb};
+use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Point, Polygon, Rect};
 use coppercraft_model::pcb::{self, Kind, Layer};
 use egui::{Color32, Shape, Vec2, pos2, vec2};
@@ -24,7 +25,7 @@ pub fn thumb(b: &pcb::Board, own: Option<&Kind>, id: u64, item: Option<u64>, nea
         Some(item) => part_item(b, id, item).map(|(_, k)| k).into_iter().collect(),
         None => match own {
             Some(k) => vec![k.clone()],
-            None => b.components.iter().find(|c| c.id.0 == id).map(|c| part(c, b.stack.copper_count())).unwrap_or_default(),
+            None => b.components.iter().find(|c| c.id.0 == id).map(|c| part(c, b.flip())).unwrap_or_default(),
         },
     };
     thumb_of(&kinds, near, colour)
@@ -50,7 +51,7 @@ pub fn thumb_of(kinds: &[Kind], near: Point, colour: &dyn Fn(Layer) -> Color32) 
 }
 
 /// What a part is known by at this size: its pads and silkscreen lines, or everything it has.
-fn part(c: &pcb::Component, copper: usize) -> Vec<Kind> {
+fn part(c: &pcb::Component, flip: Flip) -> Vec<Kind> {
     let all = || c.footprint.items.iter().map(|i| &i.kind).filter(|k| !matches!(k, Kind::Text(_)));
     let main = |k: &&Kind| matches!(k, Kind::Pad(_)) || matches!(layer_of(k), Layer::TopOverlay | Layer::BottomOverlay);
     let mut kinds: Vec<&Kind> = all().filter(main).collect();
@@ -58,7 +59,7 @@ fn part(c: &pcb::Component, copper: usize) -> Vec<Kind> {
         kinds = all().collect();
     }
     let step = kinds.len().div_ceil(MOST).max(1);
-    kinds.into_iter().step_by(step).map(|k| placed_kind(c, k, copper, false)).collect()
+    kinds.into_iter().step_by(step).map(|k| placed_kind(c, k, flip, false)).collect()
 }
 
 fn view_of(kinds: &[Kind], near: Point) -> Option<Xf> {

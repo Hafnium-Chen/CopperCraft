@@ -93,7 +93,7 @@ pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&I
     if !same && plane(layer) && *kind != RegionKind::Cutout {
         return Err("its new layer is an internal plane, which Altium reads as negative, so it would cut the plane");
     }
-    let on = footprint_layer(doc, file, pl.unwrap_or_default(), *layer).ok_or("the file has no such layer")?;
+    let on = footprint_layer(doc, file, pl.filter(|p| p.mirror).map(|_| cv.cx.flip), *layer).ok_or("the file has no such layer")?;
     if polygon.outline.len() < 3 {
         return Err("it has no area");
     }

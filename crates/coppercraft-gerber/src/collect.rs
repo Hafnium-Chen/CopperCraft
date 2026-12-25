@@ -4,6 +4,7 @@ use crate::Options;
 use crate::gbr::{Ap, Attr, Prim};
 use coppercraft_geom::{Coord, Point, Polygon, pt};
 use coppercraft_model::expansion::Expansions;
+use coppercraft_model::flip::Flip;
 use coppercraft_model::outline::oriented_box;
 use coppercraft_model::pcb::*;
 use coppercraft_shapes::{Copper, Corners, Drill, Place, Removed, Shape, corner_radius, font, octagon, rounded_rect, slot_length, span_name};
@@ -62,6 +63,7 @@ enum Target {
 
 struct Ctx<'a> {
     copper: Copper,
+    flip: Flip,
     /// The mask and paste growth of the pad or via being collected: its own, else its rule's, else the
     /// options'.
     mask_exp: Coord,
@@ -166,6 +168,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
     let removed = Removed::of(board);
     let mut cx = Ctx {
         copper,
+        flip: board.flip(),
         mask_exp: opts.mask_expansion,
         paste_exp: opts.paste_expansion,
         tented: Sides::default(),
@@ -276,7 +279,7 @@ impl Ctx<'_> {
             Layer::BottomPaste => vec![Target::Paste(flip(1))],
             l if l == Layer::OUTLINE_MARKS => vec![Target::Edge],
             // A bottom-side part's courtyard is on the paired layer.
-            l => match if mirror { l.paired_mechanical() } else { l } {
+            l => match if mirror { self.flip.paired(l) } else { l } {
                 Layer::Mechanical(n) => vec![Target::Mech(n)],
                 _ => vec![],
             },

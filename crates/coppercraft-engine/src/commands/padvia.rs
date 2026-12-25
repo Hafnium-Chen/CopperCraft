@@ -125,7 +125,7 @@ cmd!(OUTLINE, "pcb.tools.outline_selected_objects", "Outline Selected Objects", 
         };
         let width = a.width.map_or(200_000, |w| w.0);
         let gap = a.gap.map_or(0, |g| g.0) + width / 2;
-        let last = (b.stack.copper_count().max(2) - 1) as u8;
+        let flip = b.flip();
         let mut contours: Vec<Contour> = vec![];
         for i in b.items.iter().filter(|i| ids.contains(&i.id.0)) {
             shapes(&i.kind, gap, &mut contours);
@@ -133,7 +133,7 @@ cmd!(OUTLINE, "pcb.tools.outline_selected_objects", "Outline Selected Objects", 
         for c in b.components.iter().filter(|c| ids.contains(&c.id.0)) {
             let pl = c.placement.xf();
             for i in c.footprint.items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Text(_))) {
-                shapes(&super::convert::placed(&i.kind, &pl, last, &c.designator), gap, &mut contours);
+                shapes(&super::convert::placed(&i.kind, &pl, flip, &c.designator), gap, &mut contours);
             }
         }
         if contours.is_empty() {
@@ -400,8 +400,8 @@ pub(super) fn kicad_pads_warning(p: &coppercraft_model::Project) -> Option<Strin
     for b in &p.boards {
         let at = spots(b);
         let inner = inner_layers(b);
-        let last = b.stack.copper_count().max(2) as u8 - 1;
-        let in_parts = b.components.iter().flat_map(|c| c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Via(_))).map(move |i| (i.id, super::convert::placed(&i.kind, &c.placement.xf(), last, ""))));
+        let flip = b.flip();
+        let in_parts = b.components.iter().flat_map(|c| c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Via(_))).map(move |i| (i.id, super::convert::placed(&i.kind, &c.placement.xf(), flip, ""))));
         let vias: std::collections::HashMap<Id, pcb::Via> = b.items.iter().map(|i| (i.id, i.kind.clone())).chain(in_parts).filter_map(|(id, k)| match k {
             pcb::Kind::Via(v) => Some((id, v)),
             _ => None,

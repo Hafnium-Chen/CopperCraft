@@ -319,7 +319,7 @@ pub(super) fn ply_code(p: Ply) -> u8 {
 }
 
 pub(super) fn write_stack(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
-    let cx = Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect(), high: true };
+    let cx = Ctx::new(file, doc, &board.layer_pairs);
     let read = stack_rows(doc, &cx);
     let (now, was) = (&board.stack.layers, &read.stack.layers);
     // A project from an older import has the stack as that import read it.

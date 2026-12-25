@@ -210,6 +210,9 @@ struct BoardHeader {
     /// In the header, which older versions read past, not on a line of its own, which they refuse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stackup: Option<pcb::ChosenStackup>,
+    /// In the header for the same reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layer_pairs: Vec<(u8, u8)>,
 }
 
 #[derive(Deserialize)]
@@ -290,7 +293,7 @@ fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
     let mut doc = Doc::default();
     let format = if board.pad_classes.is_empty() && board.polygon_classes.is_empty() { BOARD_FORMAT_1 } else { BOARD_FORMAT };
-    doc.header(&BoardHeader { format: format.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone() })?;
+    doc.header(&BoardHeader { format: format.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone(), layer_pairs: board.layer_pairs.clone() })?;
     for l in &board.stack.layers {
         doc.line("stack", l)?;
     }
@@ -625,7 +628,7 @@ fn parse_merged_sheet(text: &str, path: &str) -> Result<(sch::Sheet, Was), Error
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
     let (h, lines): (BoardHeader, Vec<BoardLine>) = parse_doc(text, BOARD_FORMAT, path)?;
-    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, stackup: h.stackup, ..Default::default() };
+    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, stackup: h.stackup, layer_pairs: h.layer_pairs, ..Default::default() };
     let mut old_rooms = vec![];
     for l in lines {
         match l {

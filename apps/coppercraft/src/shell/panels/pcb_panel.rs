@@ -105,7 +105,7 @@ fn primitives(b: &pcb::Board, board: usize, of: Of) -> Vec<Primitive> {
         let layer = kind_layer(k).map_or_else(|| "Multi-Layer".into(), |l| view::layer_name(l, copper));
         Primitive { sel, name, layer, size: kind_size(k) }
     };
-    let on_part = |c: &pcb::Component, i: &pcb::Item, name| row(Sel::Part { board, id: c.id.0, item: i.id.0 }, name, &view::placed_kind(c, &i.kind, copper, false));
+    let on_part = |c: &pcb::Component, i: &pcb::Item, name| row(Sel::Part { board, id: c.id.0, item: i.id.0 }, name, &view::placed_kind(c, &i.kind, b.flip(), false));
     match of {
         Of::Net(net) => {
             let mut out: Vec<Primitive> = pads(b).filter(|p| p.3 == Some(net)).filter_map(|(c, i, p, _)| Some((c?, i, p))).map(|(c, i, p)| on_part(c, i, format!("Pad {}.{}", c.designator, p.name))).collect();

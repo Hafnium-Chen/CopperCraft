@@ -4,6 +4,7 @@
 use super::nettools::{layer_label, layer_of};
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, Sel, Session, params};
+use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, Placement};
 use coppercraft_model::{Id, pcb};
 use serde::Deserialize;
@@ -111,8 +112,8 @@ cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Conve
 
 /// A footprint primitive placed on the board by `pl`: moved, turned and, on the bottom, mirrored
 /// onto the bottom layers.
-pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) -> pcb::Kind {
-    let side = |l: pcb::Layer| if pl.mirror { l.other_side(last as usize + 1) } else { l };
+pub(super) fn placed(k: &pcb::Kind, pl: &Placement, flip: Flip, designator: &str) -> pcb::Kind {
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(flip) } else { l };
     let arc = |a: &Arc| Arc { centre: pl.apply(a.centre), start: pl.angle(a.start), sweep: if pl.mirror { -a.sweep } else { a.sweep }, radius: a.radius };
     let mut k = k.clone();
     match &mut k {
@@ -170,14 +171,14 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
         if let Some(c) = comps.iter().map(|&k| &b.components[k]).find(|c| c.locked) {
             return Err(Error::Refused(format!("{} is locked: unlock it in its properties first", c.designator)));
         }
-        let last = (b.stack.copper_count().max(2) - 1) as u8;
+        let flip = b.flip();
         let mut made: Vec<(String, Id, Vec<pcb::Item>)> = vec![];
         for &k in &comps {
             let c = &b.components[k];
             let pl = c.placement.xf();
             made.push((c.designator.clone(), c.id, c.footprint.items.iter().map(|i| {
                 let mut i = i.clone();
-                i.kind = placed(&i.kind, &pl, last, &c.designator);
+                i.kind = placed(&i.kind, &pl, flip, &c.designator);
                 if let pcb::Kind::Pad(p) = &i.kind {
                     i.net = i.net.or(p.net);
                 }
