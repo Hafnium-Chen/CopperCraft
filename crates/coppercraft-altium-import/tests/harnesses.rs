@@ -10,6 +10,7 @@ use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::sch::{HarnessConnector, HarnessEntry, HarnessType, Item, Kind, Port, Sheet, SheetEntry, SheetSymbol, Side, Style};
 use coppercraft_model::{Id, Project};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// Hundreds of mils.
 const STEP: i64 = 2_540_000;
@@ -176,10 +177,13 @@ fn corpus_harnesses_are_all_written() {
     for (n, prj) in coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().enumerate() {
         let imp = import(&prj).unwrap();
         let (files, _) = render_new(&imp.project).unwrap();
+        // Where the originals are: sheets may sit in folders below the project.
+        let originals: Vec<_> = render(&imp.project, &prj).unwrap().0.into_iter().map(|f| f.0.replace('\\', "/")).collect();
         let (mut count, mut types, mut wrong) = (BTreeMap::new(), [0; 3], 0);
         for f in files.iter().filter(|f| f.0.ends_with(".SchDoc")) {
-            let Some(path) = coppercraft_altium::corpus_files(&["SchDoc"]).into_iter().find(|p| p.file_name().is_some_and(|x| x.to_string_lossy() == f.0)) else { panic!("project {n}: a sheet file is not found") };
-            let (old, new) = (SchDoc::read(&path).unwrap(), doc(&f.1));
+            let found: Vec<_> = originals.iter().filter(|p| Path::new(p).ends_with(&f.0)).collect();
+            let [path] = found[..] else { panic!("project {n}: {} files are called what a sheet is", found.len()) };
+            let (old, new) = (SchDoc::read(&prj.parent().unwrap().join(path)).unwrap(), doc(&f.1));
             let harness = |d: &SchDoc| {
                 let all = extra(d);
                 let mut v: Vec<_> = all.iter().filter(|r| matches!(r.get_i64("RECORD"), Some(215..=218))).map(|r| said(all, r)).collect();
