@@ -340,6 +340,11 @@ struct BomLine {
 /// Write the IPC-2581C document for board `bi`. `variant` decides which parts are populated;
 /// `when` is the creation time (`YYYY-MM-DDTHH:MM:SS`).
 pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>) -> Result<String, String> {
+    write_with(project, bi, variant, when, &coppercraft_gerber::Options::default(), warnings)
+}
+
+/// [`write`], with the mask and paste openings of `opts`.
+pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &str, opts: &coppercraft_gerber::Options, warnings: &mut Vec<String>) -> Result<String, String> {
     let board = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi} in the project (it has {})", project.boards.len()))?;
     if board.outline.is_empty() {
         return Err("the board has no outline (Design > Board Shape first)".into());
@@ -356,7 +361,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     let (layers, copper, [ts, tp, tm, bm, bp, bs]) = layer_defs(board);
     let top = layers[copper[0]].name.clone();
     let bottom = layers[*copper.last().unwrap_or(&copper[0])].name.clone();
-    let c = coppercraft_gerber::collect(board, &coppercraft_gerber::Options::default());
+    let c = coppercraft_gerber::collect(board, opts);
 
     // Packages, one per distinct footprint, then the components placed from them.
     let mut pkg_of: BTreeMap<String, String> = BTreeMap::new();

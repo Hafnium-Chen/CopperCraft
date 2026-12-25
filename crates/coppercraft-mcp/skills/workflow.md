@@ -482,6 +482,8 @@ A project imported by an older version keeps the pin's own name: import it again
     Mechanical 9), except the assembly drawing (13), board-edge marks (14) and courtyards (15, and 16 for bottom-side parts),
     which a fab does not build; Mechanical 16 is still written when the board has its own objects on it, such as fab notes; `export.gerbers {"mechanical": [1, 15, 16]}` plots only those (courtyards included), and an
     outjob's Gerber settings take `layers` (file suffixes to keep), `exclude` (suffixes to drop) and `mechanical`.
+    A suffix no Gerber has is refused with the ones there are; one this board has nothing on gives a warning.
+    An outjob's Gerber job file and fab notes list the files its Gerber and drill outputs write, and no others.
     Drill files carry the local date and time they were written.
     `export.gerbers`, `export.ipc2581`, `export.kicad` and an output job's Gerber or IPC-2581 outputs are refused, writing nothing, while a
     polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
@@ -581,7 +583,7 @@ A project imported by an older version keeps the pin's own name: import it again
     mask, paste and legend, drills and slots, profile, packages, components, netlist, BOM with MPNs; `variant` marks
     unfitted parts `populate="false"`). Some fabs and assemblers take it in place of Gerbers + BOM + pick and place.
     Optional `path` as for the PDFs; default `Project Outputs/<project>-IPC-2581C.xml`. Output jobs have it as kind
-    `ipc2581`. It refuses a board with no outline or one whose outline is not a closed loop. The file has no
+    `ipc2581`, with the mask and paste expansion of the job's Gerber output. It refuses a board with no outline or one whose outline is not a closed loop. The file has no
     V-score lines: for a V-scored panel send the `V_Score` Gerber with it (the export and output jobs warn).
     STEP: `export.step {"board": 0}` writes the assembled board as one STEP file (AP214, mm, Z up, bottom face at z = 0): the
     laminate with its holes and slots plus a coloured solid per fitted component, named by designator, for
