@@ -42,6 +42,14 @@ fn file_for(file: &str, name: &str, ext: &str, fallback: &str, taken: &mut BTree
     out
 }
 
+/// The file a sheet symbol's `file` is written as. Its ending may not be the sheet's own, as in
+/// the netlist: a sheet made in CopperCraft is a .ccsch.
+fn written_as(renamed: &BTreeMap<String, String>, file: &str) -> String {
+    let stem = |f: &str| f.rsplit_once('.').map_or(f, |x| x.0).to_string();
+    let low = file.to_ascii_lowercase();
+    renamed.get(&low).or_else(|| renamed.iter().find(|(f, _)| !low.is_empty() && stem(f) == stem(&low)).map(|x| x.1)).cloned().unwrap_or_else(|| file.into())
+}
+
 /// [`export_new`] in memory: each file's name and bytes.
 pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     let mut report = Report::default();
@@ -959,7 +967,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 let (font, file_font) = (w.own_font(&s.name_font), w.own_font(&s.file_font));
                 let below = Point { x: s.at.x, y: s.at.y - s.size.y - 1_270_000 };
                 w.push(R::new(T::SheetName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", font).at(Point { x: s.at.x, y: s.at.y + 500_000 }).text("TEXT", &s.name).done());
-                let child = renamed.get(&s.file.to_ascii_lowercase()).cloned().unwrap_or_else(|| s.file.clone());
+                let child = written_as(renamed, &s.file);
                 w.push(R::new(T::FileName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", file_font).at(below).text("TEXT", &child).done());
                 for (k, e) in s.entries.iter().enumerate() {
                     let side = [Side::Left, Side::Right, Side::Top, Side::Bottom].iter().position(|&x| x == e.side).unwrap_or(0);
@@ -1631,6 +1639,23 @@ mod tests {
             let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
             let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
             assert_eq!(back.template, template, "the border style survives export and import");
+        }
+    }
+
+    #[test]
+    fn a_sheet_symbol_names_its_sheet_whatever_ending_either_has() {
+        for (sheet, symbol) in [("Power.ccsch", "Power.ccsch"), ("Power.SchDoc", "Power.ccsch"), ("Power.ccsch", "Power.SchDoc")] {
+            let mut p = Project::new("scratch");
+            let ss = coppercraft_model::sch::SheetSymbol { size: pt(10_000_000, 10_000_000), name: "Power".into(), file: symbol.into(), ..Default::default() };
+            p.sheets.push(one_sheet(vec![Kind::SheetSymbol(ss)]).into());
+            p.sheets.push(Sheet { name: "Power".into(), file: sheet.into(), ..Default::default() }.into());
+            let (files, _) = render_new(&p).unwrap();
+            let main = &files.iter().find(|f| f.0 == "Main.SchDoc").unwrap().1;
+            let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(main).unwrap()).unwrap();
+            let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
+            let named: Vec<&str> = back.items.iter().filter_map(|i| if let Kind::SheetSymbol(s) = &i.kind { Some(s.file.as_str()) } else { None }).collect();
+            assert_eq!(named, ["Power.SchDoc"], "{sheet} {symbol}");
+            assert!(files.iter().any(|f| f.0 == "Power.SchDoc"));
         }
     }
 }

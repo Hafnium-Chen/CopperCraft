@@ -139,6 +139,8 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.update_from_schematic {"leave_out": ["change_comment:R1.Value", "add_rule"]}` takes ids, or a `kind` for
    all of that kind. What `needs` a change left out is left out too (a new part's pad nets go with the part);
    `left_out` lists them all, and the next update offers them again.
+   A net the schematic does not have goes from the board once no pad, copper, class, pair or rule uses it
+   (`nets_removed`, `remove_net` in `changes`), so draw a net on the schematic before you add its copper.
    It refuses while a part is still `R?` or two parts have one designator, naming them: run
    `sch.tools.annotation.reset_duplicate_schematic_designators {}`, then `sch.tools.annotate {}`.
 8. **Place.** `pcb.component.place {"board": 0, "designator": "R1", "at": ["13mm", "10mm"], "rotation": 90}`
