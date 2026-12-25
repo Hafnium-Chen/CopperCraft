@@ -1,13 +1,14 @@
 //! A pour that can never fill, as pours above it in the order cover all of it: striped on the
 //! board, and a warning in Properties with Fix This.
 
-use super::{Layer, Shell, prop_rows as rows};
+use super::{Layer, Shell, jobs::Job, prop_rows as rows};
 use crate::view::Xf;
 use coppercraft_engine::commands::pour_manage::labels;
 use coppercraft_model::{Id, Shared, geom::Point, pcb};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 pub const AMBER: Color32 = Color32::from_rgb(0xF0, 0xB0, 0x3F);
 const BOX: Color32 = Color32::from_rgb(0x1C, 0x1F, 0x26);
@@ -15,6 +16,7 @@ const BOX: Color32 = Color32::from_rgb(0x1C, 0x1F, 0x26);
 const STRIPE: (f32, f32) = (5.0, 16.0);
 
 /// One pour that never fills.
+#[derive(Clone)]
 pub struct Mark {
     pub id: Id,
     layer: pcb::Layer,
@@ -26,50 +28,114 @@ pub struct Mark {
     several: bool,
 }
 
-/// The marks of the boards on screen. Worked out again only when a pour, the stack or a net changed,
-/// so neither the view nor another edit pays for them.
+/// How long the pours stay as they are before they are looked at again, so a run of edits is
+/// looked at once.
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// What is known of the marks of one board.
+struct Known {
+    board: Shared<pcb::Board>,
+    marks: Rc<Vec<Mark>>,
+    /// Whether these are all the marks of `board`.
+    all: bool,
+    /// When its pours last changed, once they have.
+    changed: Option<Instant>,
+}
+
+/// The marks of the boards on screen. Working them out takes a while on a big board, so it is done
+/// on a thread of its own, one board at a time, and only when a pour, the stack or a net changed:
+/// neither the view nor another edit pays for them.
 #[derive(Default)]
-pub struct BlockedPours(Vec<(Shared<pcb::Board>, Rc<Vec<Mark>>)>);
+pub struct BlockedPours {
+    known: Vec<Known>,
+    job: Option<(Shared<pcb::Board>, Job<Vec<Mark>>)>,
+    asked: Option<Instant>,
+}
+
+/// The pours of `b`, each with its layer.
+fn pours(b: &pcb::Board) -> impl Iterator<Item = (&pcb::Item, pcb::Layer)> {
+    b.items.iter().filter_map(|i| if let pcb::Kind::Pour(p) = &i.kind { Some((&**i, p.layer)) } else { None })
+}
+
+/// Whether both boards have the very same layers and nets.
+fn same_frame(a: &pcb::Board, b: &pcb::Board) -> bool {
+    a.stack == b.stack && a.nets == b.nets
+}
 
 /// Whether both boards have the very same pours, layers and nets.
 fn same_pours(a: &pcb::Board, b: &pcb::Board) -> bool {
-    fn pours(b: &pcb::Board) -> impl Iterator<Item = &Shared<pcb::Item>> {
-        b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_)))
-    }
-    let (mut x, mut y) = (pours(a), pours(b));
-    loop {
-        match (x.next(), y.next()) {
-            (None, None) => return a.stack == b.stack && a.nets == b.nets,
-            (Some(p), Some(q)) if Shared::same(p, q) => {}
-            _ => return false,
+    pours(a).map(|p| std::ptr::from_ref(p.0)).eq(pours(b).map(|p| std::ptr::from_ref(p.0))) && same_frame(a, b)
+}
+
+/// Whether the pours on `layer` are the very same on both boards: only those decide its marks.
+fn same_on(a: &pcb::Board, b: &pcb::Board, layer: pcb::Layer) -> bool {
+    let on = |b| pours(b).filter(move |p| p.1 == layer).map(|p| std::ptr::from_ref(p.0));
+    on(a).eq(on(b))
+}
+
+impl Known {
+    /// Follow the board to `b`. Of the marks, those a changed pour could have undone go.
+    fn follow(&mut self, b: &Shared<pcb::Board>) {
+        if Shared::same(&self.board, b) {
+            return;
         }
+        if !same_pours(&self.board, b) {
+            let frame = same_frame(&self.board, b);
+            let sure = self.marks.iter().filter(|m| frame && same_on(&self.board, b, m.layer)).cloned().collect();
+            (self.marks, self.all, self.changed) = (Rc::new(sure), false, Some(Instant::now()));
+        }
+        self.board = b.clone();
     }
 }
 
 impl BlockedPours {
-    pub fn of(&mut self, b: &Shared<pcb::Board>) -> Rc<Vec<Mark>> {
-        let at = self.0.iter().position(|x| x.0.id == b.id);
-        if let Some(x) = at.map(|n| &mut self.0[n]) {
-            if !Shared::same(&x.0, b) {
-                if !same_pours(&x.0, b) {
-                    x.1 = Rc::new(marks(b));
-                }
-                x.0 = b.clone();
+    /// The marks of `b` that are certain now. Never waits: the others follow when they are known.
+    pub fn of(&mut self, b: &Shared<pcb::Board>, ctx: &egui::Context) -> Rc<Vec<Mark>> {
+        let at = self.known.iter().position(|k| k.board.id == b.id).unwrap_or_else(|| {
+            // Boards of a project closed since are let go.
+            if self.known.len() >= 8 {
+                self.known.remove(0);
             }
-            return x.1.clone();
+            self.known.push(Known { board: b.clone(), marks: Rc::default(), all: false, changed: None });
+            self.known.len() - 1
+        });
+        self.asked = Some(Instant::now());
+        self.known[at].follow(b);
+        self.take();
+        let k = &self.known[at];
+        if !k.all && self.job.is_none() {
+            let wait = k.changed.map_or(Duration::ZERO, |t| SETTLE.saturating_sub(t.elapsed()));
+            // The end of a drag repaints by itself.
+            if wait > Duration::ZERO {
+                ctx.request_repaint_after(wait);
+            } else if !ctx.input(|i| i.pointer.any_down()) {
+                let board = b.clone();
+                self.job = Some((b.clone(), Job::start("Checking the pour order", ctx, move |_| marks(&board))));
+            }
         }
-        let new = Rc::new(marks(b));
-        self.0.push((b.clone(), new.clone()));
-        // Boards of a project closed since are let go.
-        if self.0.len() > 8 {
-            self.0.remove(0);
+        k.marks.clone()
+    }
+
+    /// Take the result of the job once it is over, unless the pours it looked at are not those of
+    /// the board any more.
+    fn take(&mut self) {
+        let Some(done) = self.job.as_mut().and_then(|j| j.1.poll_done()) else { return };
+        let Some((board, _)) = self.job.take() else { return };
+        if let Some(k) = self.known.iter_mut().find(|k| k.board.id == board.id && same_pours(&k.board, &board)) {
+            // A check that failed is not tried again on the same pours.
+            (k.marks, k.all) = (Rc::new(done.unwrap_or_default()), true);
         }
-        new
+    }
+
+    /// Whether marks are still being worked out, for a picture that waits for them.
+    pub(super) fn busy(&self) -> bool {
+        // Of a board no longer on screen nothing more is asked.
+        self.asked.is_some_and(|t| t.elapsed().as_secs() < 1) && (self.job.is_some() || self.known.iter().any(|k| !k.all))
     }
 
     /// The words of [`draw`] once more, over the tint of what is selected on board `b`.
     pub fn say_again(&self, p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[Layer]) {
-        for m in self.0.iter().filter(|x| x.0.id == b.id).flat_map(|x| x.1.iter()).filter(|m| m.shows(layers)) {
+        for m in self.known.iter().filter(|k| k.board.id == b.id).flat_map(|k| k.marks.iter()).filter(|m| m.shows(layers)) {
             say(p, m, Rect::from_points(&m.outline.iter().map(|q| xf.p(*q)).collect::<Vec<_>>()));
         }
     }
@@ -82,6 +148,8 @@ impl Mark {
 }
 
 fn marks(b: &pcb::Board) -> Vec<Mark> {
+    #[cfg(test)]
+    tests::RUNS.with(|n| n.set(n.get() + 1));
     coppercraft_pour::blocked(b).into_iter().filter_map(|x| {
         let pcb::Kind::Pour(p) = &b.items.iter().find(|i| i.id == x.id)?.kind else { return None };
         Some(Mark { id: x.id, layer: p.layer, outline: p.outline.clone(), name: labels(b, &[x.id]), by: labels(b, &x.by), several: x.by.len() > 1 })
@@ -152,7 +220,7 @@ pub struct Warning {
 impl Shell {
     /// The warning for pour `id`, when it can never fill.
     pub(super) fn blocked_warning(&mut self, board: usize, id: u64) -> Option<Warning> {
-        let marks = self.blocked.of(self.session.project.boards.get(board)?);
+        let marks = self.blocked.of(self.session.project.boards.get(board)?, self.jobs.ctx());
         let m = marks.iter().find(|m| m.id.0 == id)?;
         let why = if m.several { format!("It is covered by {}, which are higher in the pour order.", m.by) } else { format!("It is enclosed by {}, which is higher in the pour order.", m.by) };
         Some(Warning { board, id, why })
@@ -173,13 +241,44 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use super::super::jobs::Job;
     use super::super::popout::fake;
     use super::super::{DocKind, Shell};
+    use super::Mark;
     use coppercraft_engine::Sel;
     use coppercraft_model::Shared;
     use egui::{Pos2, Rect, pos2, vec2};
     use serde_json::json;
+    use std::cell::Cell;
     use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        /// How often this thread worked marks out.
+        pub(super) static RUNS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// What is known of the marks now, as one frame asks for them.
+    fn ask(ctx: &egui::Context, s: &mut Shell) -> Rc<Vec<Mark>> {
+        s.blocked.of(&s.session.project.boards[0], ctx)
+    }
+
+    /// The marks once they are all known.
+    fn settled(ctx: &egui::Context, s: &mut Shell) -> Rc<Vec<Mark>> {
+        let start = Instant::now();
+        loop {
+            let marks = ask(ctx, s);
+            if !s.blocked.busy() {
+                return marks;
+            }
+            assert!(start.elapsed().as_secs() < 60, "the marks never came");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn ids(marks: &[Mark]) -> Vec<u64> {
+        marks.iter().map(|m| m.id.0).collect()
+    }
 
     /// GND over the whole board and +3V3 inside it, below it in the order. The +3V3 pour is selected.
     fn covered(ctx: &egui::Context) -> (Shell, u64, u64) {
@@ -211,6 +310,7 @@ mod tests {
         s.jobs.wait_not_at_all();
         let order = |s: &Shell| coppercraft_pour::pour_ids(&s.session.project.boards[0]).iter().map(|i| i.0).collect::<Vec<_>>();
         panel(&ctx, &mut s, vec![]);
+        settled(&ctx, &mut s);
         let seen = panel(&ctx, &mut s, vec![]);
         let at = |t: &str| seen.iter().find(|x| x.0 == t).unwrap_or_else(|| panic!("no {t} in {seen:?}")).1;
         at("It is enclosed by GND, which is higher in the pour order.");
@@ -242,11 +342,70 @@ mod tests {
     fn an_edit_that_leaves_the_pours_alone_costs_nothing() {
         let ctx = egui::Context::default();
         let (mut s, ..) = covered(&ctx);
-        let first = s.blocked.of(&s.session.project.boards[0]);
+        let first = settled(&ctx, &mut s);
         assert_eq!(first.len(), 1);
         s.session.run("pcb.place.via", json!({"board": 0, "at": ["35mm", "25mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"})).unwrap();
-        assert!(!Shared::same(&s.blocked.0[0].0, &s.session.project.boards[0]));
-        assert!(Rc::ptr_eq(&first, &s.blocked.of(&s.session.project.boards[0])));
+        assert!(!Shared::same(&s.blocked.known[0].board, &s.session.project.boards[0]));
+        assert!(Rc::ptr_eq(&first, &ask(&ctx, &mut s)) && !s.blocked.busy());
+    }
+
+    #[test]
+    fn opening_and_editing_never_work_the_marks_out_on_the_windows_thread() {
+        let ctx = egui::Context::default();
+        let (mut s, g, v) = covered(&ctx);
+        assert_eq!(ask(&ctx, &mut s).len(), 0, "a board just opened waits for nothing");
+        assert_eq!(ids(&settled(&ctx, &mut s)), [v]);
+        s.session.run("pcb.pour.reorder", json!({"board": 0, "ids": [v, g]})).unwrap();
+        assert_eq!(ask(&ctx, &mut s).len(), 0, "the mark is no longer certain");
+        assert!(s.blocked.job.is_none(), "it waits for the edits to end");
+        assert_eq!(settled(&ctx, &mut s).len(), 0);
+        s.dispatch("edit.undo");
+        assert_eq!(ids(&settled(&ctx, &mut s)), [v]);
+        panel(&ctx, &mut s, vec![]);
+        assert_eq!(RUNS.with(Cell::get), 0);
+    }
+
+    #[test]
+    fn a_result_for_older_pours_is_dropped() {
+        let ctx = egui::Context::default();
+        let (mut s, g, v) = covered(&ctx);
+        let marks = settled(&ctx, &mut s);
+        let (worker, job) = Job::pair("Checking the pour order", &ctx);
+        s.blocked.job = Some((s.session.project.boards[0].clone(), job));
+        s.session.run("pcb.pour.reorder", json!({"board": 0, "ids": [v, g]})).unwrap();
+        ask(&ctx, &mut s);
+        std::thread::sleep(super::SETTLE);
+        ask(&ctx, &mut s);
+        assert!(s.blocked.job.as_ref().is_some_and(|j| !Shared::same(&j.0, &s.session.project.boards[0])), "one at a time");
+        worker.finish(marks.to_vec());
+        assert_eq!(ask(&ctx, &mut s).len(), 0);
+        assert_eq!(settled(&ctx, &mut s).len(), 0);
+    }
+
+    #[test]
+    fn nothing_starts_while_the_pointer_is_down() {
+        let ctx = egui::Context::default();
+        let (mut s, ..) = covered(&ctx);
+        let press = |pressed| egui::Event::PointerButton { pos: pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut frame = |events| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| drop(ask(ui.ctx(), &mut s))).textures_delta.clear();
+            s.blocked.job.is_some()
+        };
+        assert!(!frame(vec![egui::Event::PointerMoved(pos2(5.0, 5.0)), press(true)]) && !frame(vec![]));
+        assert!(frame(vec![press(false)]));
+    }
+
+    #[test]
+    fn a_change_on_another_layer_leaves_the_marks() {
+        let ctx = egui::Context::default();
+        let (mut s, _, v) = covered(&ctx);
+        settled(&ctx, &mut s);
+        let add = |s: &mut Shell, layer: u32| drop(s.session.run("pcb.pour.add", json!({"board": 0, "layer": layer, "net": "GND", "points": [["2mm", "2mm"], ["5mm", "2mm"], ["5mm", "5mm"]]})).unwrap());
+        add(&mut s, 1);
+        assert_eq!(ids(&ask(&ctx, &mut s)), [v]);
+        add(&mut s, 0);
+        assert_eq!(ask(&ctx, &mut s).len(), 0);
+        assert_eq!(ids(&settled(&ctx, &mut s)), [v]);
     }
 
     #[test]

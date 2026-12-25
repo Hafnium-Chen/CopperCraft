@@ -159,7 +159,6 @@ impl Shell {
         v.id = format!("{:x}", hash.finish());
         v.common = common(&v.groups);
         v.soon = if key.selection.len() == 1 { self.properties_kind() } else { None };
-        v.blocked = if let [Sel::Board { board, id }] = key.selection[..] { self.blocked_warning(board, id) } else { None };
         // An edit keeps the kind picked; another selection starts with everything.
         v.only = old.filter(|o| o.key.as_ref().is_some_and(|k| k.selection == key.selection)).and_then(|o| o.only).filter(|n| *n < v.groups.len());
         v.key = Some(key);
@@ -176,6 +175,8 @@ impl Shell {
             rows::header(ui, &format!("{} selected", self.session.selection.len()), "Nothing of it is in this document", None);
             return true;
         };
+        // Known a moment after the edit that changed it.
+        v.blocked = if let [Sel::Board { board, id }] = self.session.selection[..] { self.blocked_warning(board, id) } else { None };
         let sets = self.draw_view(ui, &mut v);
         for (group, set) in sets {
             self.apply(&v, group, &set);
