@@ -91,8 +91,8 @@ pub(crate) fn material(board: &Board) -> String {
     }
 }
 
-/// The readme text for `board`, given the files that go with it.
-pub(crate) fn readme(board: &Board, files: &[(String, String)]) -> String {
+/// The readme text for `board`, given its `drills` and the names of the files that go with it.
+pub(crate) fn readme(board: &Board, drills: &[&coppercraft_gerber::Plot], files: &[String]) -> String {
     let fab = board.fab.clone().unwrap_or_default();
     let mut bbox = Rect::EMPTY;
     for e in &board.outline {
@@ -141,7 +141,7 @@ pub(crate) fn readme(board: &Board, files: &[(String, String)]) -> String {
         let _ = writeln!(o, "Min spacing       {} (design rule)", mm(g));
     }
     let mut rows = vec![];
-    for (name, text) in files.iter().filter(|f| f.0.ends_with(".drl")) {
+    for (name, text) in drills.iter().map(|f| (&f.name, &f.text)) {
         let plated = !name.ends_with("-NPTH.drl");
         let kind = span_of(name).unwrap_or(if plated { "PTH" } else { "NPTH" });
         for (t, d, n) in drill_table(text) {
@@ -159,7 +159,7 @@ pub(crate) fn readme(board: &Board, files: &[(String, String)]) -> String {
     let total: usize = rows.iter().map(|r| r.3).sum();
     let _ = writeln!(o, "{:<6} {:<5} {:>9} {total:>6}", "Total", "", "");
     let _ = writeln!(o, "\nFILES");
-    for (name, _) in files {
+    for name in files {
         let _ = writeln!(o, "{name:<40} {}", describe(name));
     }
     let _ = writeln!(o, "readme.txt{:<30} these notes", "");
@@ -182,7 +182,7 @@ mod material_tests {
         ] {
             let mut board = Board::default();
             board.stack.layers = stack.into_iter().map(diel).collect();
-            assert!(readme(&board, &[]).contains(&format!("Material          {want}\n")), "{want}");
+            assert!(readme(&board, &[], &[]).contains(&format!("Material          {want}\n")), "{want}");
             assert!(crate::pdfs::notes(&board)[0].starts_with(&format!("Material {want}, ")), "{want}");
         }
     }

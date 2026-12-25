@@ -91,18 +91,41 @@ fn plain(prims: &[Prim], func: Option<&'static str>) -> Vec<(Prim, Attr)> {
     prims.iter().map(|p| (p.clone(), Attr { func, ..Default::default() })).collect()
 }
 
+/// A Gerber or drill file, with what the job file says of it.
+#[derive(Debug, Clone)]
+pub struct Plot {
+    pub name: String,
+    pub text: String,
+    function: String,
+    polarity: Option<&'static str>,
+}
+
 /// All output files as `(file name, contents)`, without touching the disk.
 pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
-    let stem = if opts.stem.is_empty() { board.name.clone() } else { opts.stem.clone() };
+    let plots = plot(board, opts);
+    let job = job(board, &opts.stem, &plots.iter().collect::<Vec<_>>());
+    plots.into_iter().map(|p| (p.name, p.text)).chain([job]).collect()
+}
+
+/// The start of every file name: `stem`, or the board's name when it is empty.
+fn stem_of(board: &Board, stem: &str) -> String {
+    let stem = if stem.is_empty() { &board.name } else { stem };
     // Fab upload tools (JLCPCB, PCBWay) choke on spaces and odd characters in file names.
     let stem: String = stem.trim().chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
-    let stem = if stem.is_empty() { "board".to_string() } else { stem };
+    if stem.is_empty() { "board".to_string() } else { stem }
+}
+
+/// The Gerber layers, then the drill files: all of [`render`] but the job file.
+pub fn plot(board: &Board, opts: &Options) -> Vec<Plot> {
+    let stem = stem_of(board, &opts.stem);
     let mut c = collect::collect(board, opts);
     if let Some(o) = board.options.as_ref().map(|o| o.origin).filter(|o| !opts.absolute && (o.x, o.y) != (0, 0)) {
         c.shift(pt(-o.x, -o.y));
     }
     let n = c.copper.len();
-    let mut files: Vec<(String, String, String, String)> = vec![]; // name, text, function, polarity
+    let mut files: Vec<Plot> = vec![];
+    // The job file names a layer's kind only: "Copper" of "Copper,L1,Top".
+    let gerber = |suffix: &str, text: String, function: &str, polarity: &'static str| Plot { name: format!("{stem}-{suffix}.gbr"), text, function: function.split(',').next().unwrap_or("").into(), polarity: Some(polarity) };
     for (i, prims) in c.copper.iter().enumerate() {
         let (suffix, side) = match i {
             0 => ("F_Cu".to_string(), "Top"),
@@ -110,24 +133,24 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
             i => (format!("In{i}_Cu"), "Inr"),
         };
         let function = format!("Copper,L{},{side}", i + 1);
-        files.push((format!("{stem}-{suffix}.gbr"), layer_file(prims, &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]), function, "Positive".into()));
+        files.push(gerber(&suffix, layer_file(prims, &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]), &function, "Positive"));
     }
     let sides = ["F", "B"];
     let words = ["Top", "Bot"];
-    let push = |files: &mut Vec<_>, name: String, prims: &[Prim], function: String, pol: &str| {
+    let push = |files: &mut Vec<_>, suffix: &str, prims: &[Prim], function: String, pol: &'static str| {
         let func = function.starts_with("Profile").then_some("Profile");
         let text = layer_file(&plain(prims, func), &[format!("FileFunction,{function}"), format!("FilePolarity,{pol}")]);
-        files.push((name, text, function, pol.to_string()));
+        files.push(gerber(suffix, text, &function, pol));
     };
     for s in 0..2 {
-        push(&mut files, format!("{stem}-{}_Mask.gbr", sides[s]), &c.mask[s], format!("Soldermask,{}", words[s]), "Negative");
-        push(&mut files, format!("{stem}-{}_Paste.gbr", sides[s]), &c.paste[s], format!("Paste,{}", words[s]), "Positive");
+        push(&mut files, &format!("{}_Mask", sides[s]), &c.mask[s], format!("Soldermask,{}", words[s]), "Negative");
+        push(&mut files, &format!("{}_Paste", sides[s]), &c.paste[s], format!("Paste,{}", words[s]), "Positive");
         // Silk is clipped off the mask openings, as a fab would do (silk_warnings says where).
         let function = format!("Legend,{}", words[s]);
         let text = silkclip::clipped_file(&c.silk[s], &c.mask[s], &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]);
-        files.push((format!("{stem}-{}_Silkscreen.gbr", sides[s]), text, function, "Positive".into()));
+        files.push(gerber(&format!("{}_Silkscreen", sides[s]), text, &function, "Positive"));
     }
-    push(&mut files, format!("{stem}-Edge_Cuts.gbr"), &c.edge, "Profile,NP".into(), "Positive");
+    push(&mut files, "Edge_Cuts", &c.edge, "Profile,NP".into(), "Positive");
     // Mechanical layers in use, or the ones asked for. A panel's V-score lines (Mechanical 9)
     // get the name the fab's scoring machine looks for.
     for (n, prims) in &c.mech {
@@ -139,18 +162,17 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
             continue;
         }
         let (name, function) = if *n == 9 { ("V_Score".to_string(), "Other,V-Score".to_string()) } else { (format!("Mechanical_{n}"), format!("Other,Mechanical {n}")) };
-        push(&mut files, format!("{stem}-{name}.gbr"), prims, function, "Positive");
+        push(&mut files, &name, prims, function, "Positive");
     }
 
-    let mut out: Vec<(String, String)> = files.iter().map(|f| (f.0.clone(), f.1.clone())).collect();
-    let drills = drill::files(&c.drills, n);
-    let job = job_file(board, &stem, &files, &drills, n);
-    out.extend(drills.into_iter().map(|(suffix, _, text)| (format!("{stem}-{suffix}.drl"), text)));
-    out.push((format!("{stem}-job.gbrjob"), job));
-    out
+    files.extend(drill::files(&c.drills, n).into_iter().map(|(suffix, function, text)| Plot { name: format!("{stem}-{suffix}.drl"), text, function: format!("{function},Drill"), polarity: None }));
+    files
 }
 
-fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)], drills: &[(String, String, String)], copper: usize) -> String {
+/// The Gerber job file for `files`, as (file name, contents): the board, its stackup and what each
+/// file is.
+pub fn job(board: &Board, stem: &str, files: &[&Plot]) -> (String, String) {
+    let stem = stem_of(board, stem);
     let mut bbox = coppercraft_geom::Rect::EMPTY;
     for e in board.outline.iter() {
         match e {
@@ -199,24 +221,24 @@ fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)
     }
     stackup.push(serde_json::json!({"Type": "SolderPaste", "Name": "Bottom Paste"}));
     stackup.push(serde_json::json!({"Type": "Legend", "Color": fab.silk, "Name": "Bottom Silkscreen"}));
-    let mut list: Vec<serde_json::Value> = files
-        .iter()
-        .map(|f| serde_json::json!({"Path": f.0, "FileFunction": f.2.split(',').next().unwrap_or(""), "FilePolarity": f.3}))
-        .collect();
-    for (suffix, function, _) in drills {
-        list.push(serde_json::json!({"Path": format!("{stem}-{suffix}.drl"), "FileFunction": format!("{function},Drill")}));
-    }
+    let list: Vec<serde_json::Value> = files.iter().map(|f| {
+        let mut v = serde_json::json!({"Path": f.name, "FileFunction": f.function});
+        if let Some(p) = f.polarity {
+            v["FilePolarity"] = p.into();
+        }
+        v
+    }).collect();
     let v = serde_json::json!({
         "Header": {"GenerationSoftware": {"Vendor": "CopperCraft", "Application": "CopperCraft", "Version": env!("CARGO_PKG_VERSION")}},
         "GeneralSpecs": {
             "ProjectId": {"Name": stem},
             "Size": {"X": w, "Y": h},
-            "LayerNumber": copper,
+            "LayerNumber": coppercraft_shapes::Copper::of(board).count(),
             "BoardThickness": coppercraft_geom::to_mm(thickness),
             "Finish": finish,
         },
         "FilesAttributes": list,
         "MaterialStackup": stackup,
     });
-    serde_json::to_string_pretty(&v).unwrap_or_default()
+    (format!("{stem}-job.gbrjob"), serde_json::to_string_pretty(&v).unwrap_or_default())
 }

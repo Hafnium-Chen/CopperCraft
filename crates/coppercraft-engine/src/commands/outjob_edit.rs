@@ -223,7 +223,7 @@ cmd!(OUTJOB_ENABLE, "outjob.output.enable", "Enable Output", "Turn one output of
         Ok(json!({"job": path, "output": full, "enabled": a.enabled, "message": message}))
     });
 
-cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's settings in an Output Job file, as its Configure dialog or the Properties panel in the Output Job editor: Gerber layers and expansions, BOM columns and grouping, pick and place units and columns, file names. `settings` holds only the values to change; the rest stay. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name only one container has. A wrong setting name is refused with the names that output has.", edits: false, effect: Files,
+cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's settings in an Output Job file, as its Configure dialog or the Properties panel in the Output Job editor: Gerber layers and expansions, BOM columns and grouping, pick and place units and columns, file names. `settings` holds only the values to change; the rest stay. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name only one container has. A wrong setting name is refused with the names that output has, and so is a Gerber layer (`layers`, `exclude`) that no Gerber has.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -246,6 +246,9 @@ cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's
         let empty = |x: &Value| x.is_null() || *x == json!([]) || *x == json!(false);
         if let Some(k) = a.settings.iter().find(|(k, x)| back["settings"].get(k.as_str()).is_none() && !empty(x)).map(|(k, _)| k) {
             return Err(Error::Refused(format!("{} has no setting {k}: use one of {}", o.name, known.join(", "))));
+        }
+        if let Kind::Gerber(g) = &kind {
+            g.check_layers().map_err(|e| Error::Refused(format!("{}: {e}", o.name)))?;
         }
         o.kind = kind;
         let full = full_name(&job, ci, oi);
@@ -619,6 +622,11 @@ mod tests {
         assert!(err.contains("no setting unitz") && err.contains("units"), "{err}");
         let err = s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": name, "settings": {"units": "inch"}})).unwrap_err().to_string();
         assert!(err.contains("units"), "{err}");
+        let gerber = s.run("outjob.setup", json!({"kind": "gerber"})).unwrap();
+        let mut set = |settings: serde_json::Value| s.run("outjob.output.set", json!({"job": gerber["job"], "output": gerber["output"], "settings": settings}));
+        let err = set(json!({"layers": ["F_Cu", "Top Solder"]})).unwrap_err().to_string();
+        assert!(err.contains("Top Solder") && err.contains("F_Mask"), "{err}");
+        assert_eq!(set(json!({"exclude": ["Mechanical_1", "in2_cu"]})).unwrap()["settings"]["exclude"], json!(["Mechanical_1", "in2_cu"]));
         std::fs::remove_dir_all(&dir).ok();
     }
 
