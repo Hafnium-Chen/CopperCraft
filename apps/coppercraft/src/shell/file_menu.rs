@@ -227,7 +227,7 @@ impl Shell {
             let items = self.ui.pcb_menus.iter().flat_map(|m| &m.children).find(|n| n.label == "Recent Projects").map(|n| n.children.clone()).unwrap_or_default();
             let mut chosen = None;
             egui::Area::new(egui::Id::unique("dev_recent_menu")).fixed_pos(egui::pos2(220.0, 60.0)).fade_in(false).order(egui::Order::Foreground).show(ctx, |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| super::show_entries(ui, &items, &mut chosen, &|_, _| None));
+                egui::Frame::menu(ui.style()).show(ui, |ui| super::show_entries(ui, &items, &mut chosen, &self.keys, self.context()));
             });
         }
     }
