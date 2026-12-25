@@ -1708,17 +1708,19 @@ fn outer_copper(l: pcb::Layer, layers: &[pcb::Layer]) -> Option<bool> {
     if let pcb::Layer::Copper(n) = l { if n == 0 { Some(false) } else { (Some(n) == last).then_some(true) } } else { None }
 }
 
-/// Paint order: bottom side and inner layers, then top, overlays. The active layer goes over all of
+/// Paint order: bottom side, then the copper and internal planes as the stack has them (`order` lists
+/// those top to bottom), then masks, silk and the rest. The active layer goes over all of
 /// them, with only pads and vias over it, and from top or bottom copper the silk of that side:
 /// copper is drawn see-through, so silk under it would turn orange and be hard to read.
 fn paint_order(mut order: Vec<pcb::Layer>, active: pcb::Layer) -> Vec<pcb::Layer> {
     let silk = outer_copper(active, &order).map(|bottom| if bottom { pcb::Layer::BottomOverlay } else { pcb::Layer::TopOverlay });
+    let copper: Vec<_> = order.iter().copied().filter(|l| matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_))).collect();
     order.sort_by_key(|l| match l {
         pcb::Layer::MultiLayer => 31,
         _ if *l == active => 30,
         _ if Some(*l) == silk => 32,
-        _ if bottom_side(*l) => 0,
-        pcb::Layer::Copper(n) => 10 - (*n as i32).min(9),
+        _ if bottom_side(*l) => i32::MIN,
+        pcb::Layer::Copper(_) | pcb::Layer::Plane(_) => -(copper.iter().position(|c| c == l).unwrap_or(0) as i32),
         pcb::Layer::TopSolder | pcb::Layer::TopPaste => 21,
         pcb::Layer::TopOverlay => 22,
         _ => 23,
@@ -3098,6 +3100,23 @@ mod tests {
             let want: Vec<_> = [active, MultiLayer].into_iter().chain(own).collect();
             let order = paint_order(all.to_vec(), active);
             assert_eq!(order[order.len() - want.len()..], want, "{active:?}: {order:?}");
+        }
+    }
+
+    /// An internal plane covers the whole board, so it is painted at its own depth in the stack:
+    /// under the copper, silk and drawings above it, whichever layer is active.
+    #[test]
+    fn an_internal_plane_is_painted_at_its_depth_in_the_stack() {
+        use pcb::Layer::*;
+        let all = vec![Copper(0), Plane(0), Copper(2), Plane(1), Copper(4), TopOverlay, BottomOverlay, TopSolder, KeepOut, Mechanical(1), MultiLayer];
+        for active in all.clone() {
+            let order: Vec<_> = paint_order(all.clone(), active).into_iter().filter(|l| *l != active).collect();
+            let want: Vec<_> = [Copper(4), Plane(1), Copper(2), Plane(0), Copper(0)].into_iter().filter(|l| *l != active).collect();
+            assert_eq!(order.iter().copied().filter(|l| matches!(l, Copper(_) | Plane(_))).collect::<Vec<_>>(), want, "{active:?}: {order:?}");
+            let at = |l| order.iter().position(|x| *x == l);
+            for above in [TopOverlay, TopSolder, KeepOut, Mechanical(1)].into_iter().filter(|l| *l != active) {
+                assert!(at(above) > at(Plane(0)), "{active:?}: {order:?}");
+            }
         }
     }
 
