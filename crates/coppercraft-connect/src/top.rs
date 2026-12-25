@@ -23,6 +23,12 @@ fn has_top(project: &Project) -> bool {
     matches!(effective_scope(project), NetScope::Hierarchical | NetScope::StrictHierarchical)
 }
 
+/// Whether the design follows its sheet symbols down from a top sheet. In any other design every
+/// sheet is compiled once, beside the others, and Altium's id paths have no symbols in them.
+pub fn follows_symbols(project: &Project) -> bool {
+    has_top(&masked(project))
+}
+
 /// The sheets with a circuit that no sheet symbol opens, in a design whose nets follow the
 /// hierarchy: any of them could be the top. Empty in other designs.
 pub fn candidates(project: &Project) -> Vec<usize> {

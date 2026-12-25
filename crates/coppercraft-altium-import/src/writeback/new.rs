@@ -62,6 +62,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         files.extend(new);
     }
     report.warnings.extend(links.unit_warning(&prj));
+    report.warnings.extend(compile::warnings(project, &prj));
     for (board, file) in project.boards.iter().zip(&board_files) {
         files.push((file.clone(), added::board(project, board, file, &links, &mut report)?));
     }
@@ -1069,6 +1070,7 @@ pub(super) fn mask_record(a: Point, b: Point) -> Record {
 }
 
 pub(super) mod added;
+mod compile;
 mod harness;
 mod libs;
 mod links;

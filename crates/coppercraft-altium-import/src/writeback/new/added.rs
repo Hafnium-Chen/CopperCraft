@@ -6,6 +6,7 @@ use crate::Error;
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::sch::{Record, SchDoc};
 use coppercraft_connect::harness::{Harnesses, analyse};
+use coppercraft_connect::top;
 use coppercraft_model::Id;
 use coppercraft_model::pcb::Board;
 use coppercraft_model::sch::{Item, Kind, Sheet};
@@ -59,6 +60,9 @@ pub(in crate::writeback) struct Added<'a> {
     /// Worked out for the first sheet that needs it.
     flow: Option<Harnesses>,
     links: Links,
+    /// Whether the design follows its sheet symbols and its Altium files do not, or the other way
+    /// round: every id path is then another one.
+    turned: bool,
 }
 
 impl<'a> Added<'a> {
@@ -70,7 +74,7 @@ impl<'a> Added<'a> {
         let sheets: BTreeMap<usize, String> = project.sheets.iter().enumerate().filter(|(_, s)| is_new(&s.file)).map(|(k, s)| (k, file_for(&s.file, &s.name, ".SchDoc", "Sheet", &mut taken))).collect();
         let boards = project.boards.iter().enumerate().filter(|(_, b)| is_new(&b.file)).map(|(k, b)| (k, file_for(&b.file, &b.name, ".PcbDoc", "Board", &mut taken))).collect();
         let renamed = sheets.iter().map(|(&k, f)| (project.sheets[k].file.to_ascii_lowercase(), f.clone())).collect();
-        Added { project, sheets, boards, renamed, flow: None, links: Links::default() }
+        Added { project, sheets, boards, renamed, flow: None, links: Links::default(), turned: false }
     }
 
     fn prepare(&mut self) {
@@ -85,15 +89,28 @@ impl<'a> Added<'a> {
         self.links.items.insert(id, (record.get_str("UNIQUEID").unwrap_or_default(), record.get_str("LIBREFERENCE").unwrap_or_default()));
     }
 
-    /// `board`, a file the project had, with its new parts linked to the sheets. `None` when it
-    /// has no new parts.
+    /// Compare with `original`, the design as its Altium files `file` have it. Warnings for what
+    /// Altium compiles otherwise, now and not then.
+    pub fn since(&mut self, original: &Project, file: &str) -> Vec<String> {
+        self.turned = top::follows_symbols(original) != top::follows_symbols(self.project);
+        let known = super::compile::warnings(original, file);
+        super::compile::warnings(self.project, file).into_iter().filter(|w| !known.contains(w)).collect()
+    }
+
+    /// Whether `now` is the same part as `was` with other sheet symbols above it.
+    fn moved(&self, was: &str, now: &str) -> bool {
+        self.turned && was.starts_with('\\') && was != now && was.rsplit('\\').next() == now.rsplit('\\').next()
+    }
+
+    /// `board`, a file the project had, with its new parts linked to the sheets, and the others too
+    /// when their paths are other ones now. `None` when nothing is to be linked.
     pub fn linked(&self, board: &Board) -> Option<Board> {
-        if board.components.iter().all(|c| c.origin.is_some()) {
+        if !self.turned && board.components.iter().all(|c| c.origin.is_some()) {
             return None;
         }
         let (paths, _) = links::follow(self.project, &self.links, board, "", &mut Report::default());
         let mut out = board.clone();
-        for (c, now) in out.components.iter_mut().zip(&paths.components).filter(|(c, now)| c.origin.is_none() && !now.unique_id.is_empty()) {
+        for (c, now) in out.components.iter_mut().zip(&paths.components).filter(|(c, now)| if c.origin.is_none() { !now.unique_id.is_empty() } else { self.moved(&c.unique_id, &now.unique_id) }) {
             c.unique_id.clone_from(&now.unique_id);
         }
         Some(out)
@@ -114,10 +131,14 @@ impl<'a> Added<'a> {
         Ok(out)
     }
 
-    /// The id path of a schematic part by its key, once its sheet is written, and the path it had.
-    pub fn paths(&self) -> impl Fn(&str, &str) -> Option<String> {
+    /// The id path of a schematic part by its key, once its sheet is written, and the path it had,
+    /// which it keeps unless the design turned. `old` is for the paths in the original files.
+    pub fn paths(&self, old: bool) -> impl Fn(&str, &str) -> Option<String> {
         let paths = links::Paths::new(self.project, &self.links);
-        move |key, was| paths.of(key, was).map(|p| p.0)
+        move |key, was| {
+            let now = paths.of(key, was).map(|p| p.0);
+            if was.starts_with('\\') { now.filter(|n| !old && self.moved(was, n)).or_else(|| Some(was.to_string())) } else { now }
+        }
     }
 
     /// The new boards.

@@ -1,10 +1,11 @@
 //! Which schematic part each board part is. Altium keeps it on the board as the unique ids of the
 //! sheet symbols that lead to the part's sheet and the part's own: `\SYMBOL\SYMBOL\PART`. Each unit
 //! of a part has its own id: the symbols are those of the first unit's sheet and the last id is that
-//! of the last unit placed, as on every board from Altium that was looked at.
+//! of the last unit placed, as on every board from Altium that was looked at. A design that does not
+//! follow its sheet symbols has none in its paths: `\PART`.
 
 use super::{BTreeMap, BTreeSet, Report};
-use coppercraft_connect::{channels, variants};
+use coppercraft_connect::{channels, top, variants};
 use coppercraft_model::pcb::{Board, Component};
 use coppercraft_model::sch::{Component as Part, Kind, Symbol};
 use coppercraft_model::{Id, Project};
@@ -81,11 +82,13 @@ impl Links {
 pub(super) struct Paths<'a> {
     links: &'a Links,
     index: variants::Index,
+    /// Whether the sheet symbols are in the paths.
+    symbols: bool,
 }
 
 impl<'a> Paths<'a> {
     pub fn new(project: &Project, links: &'a Links) -> Paths<'a> {
-        Paths { links, index: variants::Index::new(&channels::parts(project)) }
+        Paths { links, index: variants::Index::new(&channels::parts(project)), symbols: top::follows_symbols(project) }
     }
 
     /// The id path and library reference of the part with key `key` (`12/40:3/17`). `was` is the
@@ -98,7 +101,8 @@ impl<'a> Paths<'a> {
         let kept = units.iter().find(|u| was.is_some() && id(u) == was);
         let unit = id(kept.or(units.last()).map_or(first, String::as_str))?;
         let step = |s: &str| channels::id_step(s, |id| self.links.items.get(&id).map(|i| i.0.as_str()));
-        let above = match first.rsplit_once('/') {
+        // The channels of a repeated sheet are only told apart by their symbols.
+        let above = match first.rsplit_once('/').filter(|_| self.symbols || self.index.entry_key(first) == first) {
             Some((symbols, _)) => symbols.split('/').map(step).collect::<Option<String>>()?,
             None => String::new(),
         };
@@ -111,7 +115,7 @@ impl<'a> Paths<'a> {
 /// was imported with.
 pub(super) fn follow(project: &Project, links: &Links, board: &Board, file: &str, report: &mut Report) -> (Board, BTreeMap<Id, String>) {
     let (mut b, design) = (board.clone(), channels::parts(project));
-    let paths = Paths { links, index: variants::Index::new(&design) };
+    let paths = Paths { links, index: variants::Index::new(&design), symbols: top::follows_symbols(project) };
     // An alternate part that a variant fits has the variant's name after its path.
     let alternate = |c: &Component| c.unique_id.split_once('@').filter(|(path, _)| path.starts_with('\\')).map(|(path, v)| (path.to_string(), format!("@{v}")));
     for c in &mut b.components {
