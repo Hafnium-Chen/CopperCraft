@@ -104,8 +104,9 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     let children: Vec<Option<usize>> = inc.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let Kind::SheetSymbol(s) = &i.kind { Some(child_sheet(&inc, s)) } else { None }).collect();
     let panels: Vec<Option<usize>> = inc.boards.iter().flat_map(|b| &b.arrays).map(|a| panel::child(&inc, a).ok().map(|c| c.0)).collect();
     let mut taken: HashSet<String> = p.sheets.iter().flat_map(|s| [s.name.to_lowercase(), s.file.to_lowercase()]).collect();
+    let ending = super::sheets::file_ending(p);
     for s in &mut inc.sheets {
-        if let Some(new) = rename(&s.name, &s.file, "SchDoc", &taken) {
+        if let Some(new) = rename(&s.name, &s.file, ending, &taken) {
             (s.name, s.file) = new;
         }
         taken.extend([s.name.to_lowercase(), s.file.to_lowercase()]);
