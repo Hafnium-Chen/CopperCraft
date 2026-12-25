@@ -222,6 +222,12 @@ fn fanouts(n: i64, mesh: bool) -> (pcb::Board, Vec<Id>) {
             add(track(at - pt(0, 2_000_000), at));
         }
     }
+    // Pads at both ends of every row, so that the rows are routes between pads.
+    for row in 0..(n / 2 + 39) / 40 {
+        for at in [pt(0, row), pt(39.min(n / 2 - 1 - row * 40), row)] {
+            add(Kind::Pad(pcb::Pad { size: pt(300_000, 300_000), layer: Layer::Copper(0), ..Dice(1).pad(at * 2_000_000) }));
+        }
+    }
     let (a, z) = (pt(8_000_000, 4_000_000), pt(10_000_000, 4_000_000));
     let round = [a, a - pt(0, 600_000), z - pt(0, 600_000), z];
     let new = round.windows(2).map(|w| add(track(w[0], w[1]))).collect();
@@ -238,6 +244,7 @@ fn the_work_grows_with_the_net() {
             if n == 500 {
                 assert_eq!(plan, reference::plan(&b, &new));
             }
+            assert!(plan.is_some(), "{n} tracks, mesh {mesh}: nothing was replaced");
             WORK.get()
         };
         let (small, big) = (work(500), work(4000));

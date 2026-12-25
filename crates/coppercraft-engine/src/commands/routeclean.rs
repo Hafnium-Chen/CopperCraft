@@ -3,6 +3,7 @@
 
 pub(super) mod auto;
 mod blocks;
+mod routes;
 #[cfg(test)]
 mod reference;
 #[cfg(test)]
@@ -159,6 +160,11 @@ struct Hole {
 impl Hole {
     fn reaches(&self, l: pcb::Layer) -> bool {
         matches!(l, pcb::Layer::Copper(i) if i >= self.span.0 && i <= self.span.1)
+    }
+
+    /// Whether it reaches the copper layer at position `layer` of the stack.
+    fn span_has(&self, layer: usize, world: &World) -> bool {
+        (self.span.0..=self.span.1).any(|i| world.layer_pos(pcb::Layer::Copper(i)) == Some(layer))
     }
 
     fn covers(&self, p: Point) -> bool {
@@ -450,13 +456,14 @@ fn joins_of(g: &Graph, mids: &[Vec<usize>]) -> Vec<Vec<usize>> {
     g.edges.iter().zip(mids).map(|((_, ends, _), mids)| ends.iter().chain(mids).copied().collect::<BTreeSet<_>>().into_iter().collect()).collect()
 }
 
-/// The tracks and arcs to take out so no net has a loop: the newest routing is kept, the
-/// older copper that closes a loop goes, and so do the stubs left hanging by it.
+/// The tracks and arcs to take out so that no two pads have two routes between them: the newest
+/// routing is kept, the older goes, and so does what is left hanging of it.
 fn loops(b: &pcb::Board, world: &World, pads: &Pads, net: pcb::NetId) -> Vec<u64> {
     let mut g = graph(b, net, pads);
     let mids = part_way(world, net, &mut g);
     let joins = joins_of(&g, &mids);
-    let gone = loops_in(&g, &joins, &|_| true, &|_| true, &|| Touching::new(b, world, net, &g));
+    let on = routes::on_routes(&g, &joins, net, &routes::quick);
+    let gone = loops_in(&g, &joins, &|e| on[e], &|e| on[e], &|| Touching::new(b, world, net, &g));
     g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| e.0).collect()
 }
 
@@ -665,7 +672,7 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
         Ok(json!({"changed": new.len(), "tracks": seen}))
     });
 
-cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with any stubs they leave hanging (vias stay). A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids. A net that would end up with more unrouted connections keeps all its tracks and is named in `kept_nets`. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were.", edits: true,
+cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with what is left hanging of them (vias stay). Only a second way between two pads of the net goes: a guard ring, mesh or stub that hangs off the net at one place, an island, and a second way to a via or pour alone stay as they are. A ring or mesh joined at two or more places between pads is such a loop and may lose tracks, so run it per `net` to leave such a net out. A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids. A net that would end up with more unrouted connections keeps all its tracks and is named in `kept_nets`. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: A = params("pcb.route.remove_loops", v)?;
@@ -1010,6 +1017,79 @@ mod tests {
         gone.sort();
         assert_eq!(gone, old, "{r}");
         assert!(r["message"].as_str().unwrap().starts_with("Removed 3 tracks and arcs. Left 5 nets"), "{r}");
+    }
+
+    /// TP1, TP2 and TP3 in a row, joined by a way with a corner over the first gap and then a newer
+    /// straight one through all, and copper that is no route between them. Returns the ids of the
+    /// way with the corner and of the other copper.
+    fn row(extra: &str) -> (Session, Vec<u64>, Vec<u64>) {
+        let mut s = board();
+        for (name, x) in [("TP1", "5mm"), ("TP2", "25mm"), ("TP3", "45mm")] {
+            pad(&mut s, name, x, "5mm");
+        }
+        let old = line(&mut s, json!([["5mm", "5mm"], ["5mm", "15mm"], ["25mm", "15mm"], ["25mm", "5mm"]]), "N");
+        line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"], ["45mm", "5mm"]]), "N");
+        let ring = |x: &str, y: &str| json!([[x, y], [x, "20mm"], ["48mm", "20mm"], ["48mm", "30mm"], ["30mm", "30mm"], ["30mm", "20mm"], [x, "20mm"]]);
+        let ids = match extra {
+            "ring at a pad" => line(&mut s, ring("45mm", "5mm"), "N"),
+            "ring part-way along a track" => line(&mut s, ring("35mm", "5mm"), "N"),
+            // Its corner is on the track itself, with one end a little past it.
+            "ring with its corner on a track" => line(&mut s, json!([["35mm", "4.95mm"], ["35mm", "20mm"], ["40mm", "20mm"], ["35.1mm", "5.1mm"]]), "N"),
+            "ring with its corner in a pad" => line(&mut s, json!([["45.3mm", "4.7mm"], ["45.3mm", "20mm"], ["40mm", "20mm"], ["44.6mm", "5.2mm"]]), "N"),
+            "island" => (0..12).flat_map(|k| {
+                let at = |a: i32, b: i32| if k % 2 == 0 { json!([format!("{}mm", 30 + 2 * a), format!("{}mm", 30 + 2 * b)]) } else { json!([format!("{}mm", 30 + 2 * b), format!("{}mm", 30 + 2 * a)]) };
+                line(&mut s, json!([at(k / 2 % 3, k / 6), at(k / 2 % 3 + 1, k / 6)]), "N")
+            }).collect(),
+            "stub" => line(&mut s, json!([["35mm", "5mm"], ["35mm", "10mm"], ["40mm", "10mm"]]), "N"),
+            _ => vec![],
+        };
+        (s, old, ids)
+    }
+
+    const ON_PURPOSE: [&str; 7] = ["", "ring at a pad", "ring part-way along a track", "ring with its corner on a track", "ring with its corner in a pad", "island", "stub"];
+
+    fn ids(r: &serde_json::Value) -> Vec<u64> {
+        let mut ids: Vec<u64> = r.as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn remove_loops_takes_only_second_routes_between_pads() {
+        for extra in ON_PURPOSE {
+            let (mut s, old, _) = row(extra);
+            let was = s.project.clone();
+            let open = unrouted(&mut s);
+            let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+            assert_eq!(ids(&r["removed"]), old, "{extra}: {r}");
+            assert_eq!(unrouted(&mut s), open, "{extra}");
+            let once = s.project.clone();
+            s.undo();
+            assert!(s.project == was, "{extra}: undo");
+            s.redo();
+            assert_eq!(s.run("pcb.route.remove_loops", json!({})).unwrap()["removed"], json!([]), "{extra}");
+            assert!(s.project == once, "{extra}: a second run");
+        }
+    }
+
+    /// A new route replaces the old one between its ends, not the other copper or a loop elsewhere.
+    #[test]
+    fn a_new_route_takes_only_the_loop_it_closes() {
+        for extra in ON_PURPOSE {
+            let (mut s, old, mine) = row(extra);
+            let way = [json!(["35mm", "2mm"]), json!(["45mm", "5mm"])];
+            let r = s.run("pcb.route.interactive", json!({"from": ["25mm", "5mm"], "layer": 0, "width": "0.25mm", "mode": "ignore", "to_points": way})).unwrap();
+            let left: Vec<u64> = s.project.boards[0].items.iter().map(|i| i.id.0).collect();
+            assert!(old.iter().chain(&mine).all(|i| left.contains(i)), "{extra}: {r}");
+            assert_eq!(unrouted(&mut s).len(), 0, "{extra}");
+            // Of the track between the pads only the piece to what hangs on it is left.
+            let ends = |i: &pcb::Item| if let pcb::Kind::Track { a, b, .. } = i.kind { Some([a.x.min(b.x), a.x.max(b.x), a.y.max(b.y)]) } else { None };
+            let piece: Vec<_> = s.project.boards[0].items.iter().filter(|i| r["replaced"].as_array().unwrap().contains(&json!(i.id.0))).filter_map(|i| ends(i)).collect();
+            assert_eq!(r["replaced"].as_array().unwrap().len(), 1, "{extra}: {r}");
+            let hung = matches!(extra, "ring part-way along a track" | "ring with its corner on a track" | "stub");
+            assert_eq!(piece.len(), usize::from(hung), "{extra}: {piece:?}");
+            assert!(piece.iter().all(|p| p[1] - p[0] <= 10_100_000 && p[2] == 5_000_000), "{extra}: {piece:?}");
+        }
     }
 
     #[test]

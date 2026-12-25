@@ -3,6 +3,7 @@
 //! loops that were there before, such as a ground mesh, stay.
 
 use super::blocks::Blocks;
+use super::routes::{on_routes, quick};
 use super::{Graph, Near, Node, Pads, Touching, find, graph, joins_of, links, loops_in, opens, part_way, usual};
 use crate::commands::board_mut;
 use crate::{Result, Sel, Session};
@@ -23,19 +24,13 @@ pub(super) struct Plan {
     pub(super) gone: (BTreeSet<Id>, Cuts),
     /// That would cut pads of the net off from each other.
     pub(super) opens: bool,
-    /// The net has fewer than two pads, so that `opens` cannot tell what matters.
-    pub(super) unjoined: bool,
 }
 
 /// Take out of board `board` the older routing the route `new` replaces. Returns the ids of the
 /// tracks, arcs and vias removed or cut short, and whether they were all kept because the net would
-/// have been left with more unrouted connections. A net with fewer than two
-/// pads loses nothing.
+/// have been left with more unrouted connections.
 pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -> Result<(Vec<u64>, bool)> {
     let Some(plan) = s.project.boards.get(board).and_then(|b| plan(b, new)) else { return Ok((vec![], false)) };
-    if plan.unjoined {
-        return Ok((vec![], false));
-    }
     if plan.opens {
         return Ok((vec![], true));
     }
@@ -89,13 +84,15 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     }
     g.loose = loose_vias(&work, net, &g, &fresh);
     let may = replaceable(&g, &joins, &is_new);
-    let gone = loops_in(&g, &joins, &|e| may[e], &|e| !is_new[e], &|| Touching::new(&work, &world, net, &g));
+    let on = on_routes(&g, &joins, net, &quick);
+    let gone = loops_in(&g, &joins, &|e| may[e] && on[e], &|e| !is_new[e] && on[e], &|| Touching::new(&work, &world, net, &g));
     if !gone.contains(&true) {
         return None;
     }
     // Vias that only led to what went.
     let left: BTreeSet<usize> = joins.iter().zip(&gone).filter(|(_, x)| !**x).flat_map(|(j, _)| j.iter().copied()).collect();
-    let bare: BTreeSet<u64> = g.loose.iter().filter(|n| !left.contains(n)).filter_map(|&n| if let Node::Via(v) = g.nodes[n] { Some(v) } else { None }).collect();
+    let went: BTreeSet<usize> = joins.iter().zip(&gone).filter(|(_, x)| **x).flat_map(|(j, _)| j.iter().copied()).collect();
+    let bare: BTreeSet<u64> = g.loose.iter().filter(|n| went.contains(n) && !left.contains(n)).filter_map(|&n| if let Node::Via(v) = g.nodes[n] { Some(v) } else { None }).collect();
     let mut out: BTreeSet<Id> = g.vias.iter().filter(|v| bare.contains(&v.node)).map(|v| Id(v.id)).collect();
     out.extend(g.edges.iter().zip(&gone).filter(|(e, x)| **x && !pieces.contains_key(&e.0)).map(|(e, _)| Id(e.0)));
     let without: HashSet<Id> = out.iter().copied().chain(g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| Id(e.0))).collect();
@@ -113,7 +110,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     }
     out.extend(cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0));
     cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
-    Some(Plan { gone: (out, cuts), opens, unjoined: !pads.nets().contains(&net) })
+    Some(Plan { gone: (out, cuts), opens })
 }
 
 /// Split the older tracks of `net` where another track, a via or a pad of it joins them part-way,

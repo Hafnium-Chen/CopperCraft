@@ -3,7 +3,7 @@
 //! in the same block. One pass finds the blocks, and taking a vertex out only breaks up its own.
 //! After that a look round the vertex often tells before the block has to be worked out again.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 /// No block (a link that is gone), no link, or a vertex not come to yet.
 const NONE: usize = usize::MAX;
@@ -53,6 +53,18 @@ impl Blocks {
     /// What `v` is still linked to.
     pub(super) fn beside(&self, v: usize) -> impl Iterator<Item = usize> + '_ {
         self.at[v].iter().filter(|&&l| self.of[l] != NONE).map(move |&l| self.other(l, v))
+    }
+
+    /// The vertices in a block with `v`: with two links or more between them, those on a way that
+    /// leaves `v` and comes back to it without passing anything twice.
+    pub(super) fn around(&mut self, v: usize) -> Vec<bool> {
+        for k in self.at[v].iter().map(|&l| self.of[l]).collect::<BTreeSet<_>>() {
+            if k != NONE && self.blocks[k].stale {
+                self.break_up(k);
+            }
+        }
+        let with: BTreeSet<usize> = self.at[v].iter().map(|&l| self.of[l]).filter(|k| *k != NONE).collect();
+        self.at.iter().map(|links| links.iter().any(|&l| with.contains(&self.of[l]))).collect()
     }
 
     fn other(&self, l: usize, v: usize) -> usize {
