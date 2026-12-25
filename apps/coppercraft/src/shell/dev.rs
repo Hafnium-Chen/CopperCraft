@@ -365,9 +365,14 @@ impl Shell {
         } else if let Some(id) = c.strip_prefix("cmd:") {
             self.dispatch(id.trim());
         } else if let Some(b) = c.strip_prefix("remote:") {
-            self.fm.remote.press = Some(b.trim().to_string());
+            match b.trim() {
+                "push" => self.dispatch("project.version_control.push"),
+                "pull" => self.dispatch("project.version_control.pull"),
+                side @ ("ours" | "theirs") => self.engine_start("vcs.pull", serde_json::json!({"prefer": side})),
+                _ => return bad("give remote:push, remote:pull, remote:ours or remote:theirs"),
+            }
         } else if let Some(n) = c.strip_prefix("release:") {
-            self.fm.release.press = Some(n.trim().to_string());
+            self.engine_start("vcs.release", serde_json::json!({"name": n.trim()}));
         } else if let Some(v) = c.strip_prefix("view:") {
             let n: Vec<f32> = v.split(',').filter_map(num).map(|x| x as f32).collect();
             match (n.as_slice(), self.docs.get_mut(self.active)) {

@@ -18,7 +18,7 @@ To work in the user's open CopperCraft window instead, use `coppercraft-cli mcp 
 every command runs in the app, so the user watches it land and can undo it there, and `screenshot` shows the
 window's design. The app listens on 127.0.0.1 (port 27879, or the next free one) with a token file in its data
 folder; `--port <port>` picks another. Without `--attach` the server works headless on its own copy.
-In the window, `project.new`, `project.open`, `project.import_altium`, `project.recover` and `vcs.discard` are refused while the
+In the window, `project.new`, `project.open`, `project.import_altium`, `project.recover`, `vcs.open` and `vcs.discard` are refused while the
 project or an open part has unsaved changes: save them (`project.save`, `part.save`), or, when the user says they can go, add
 `"discard_unsaved": true`.
 
@@ -670,9 +670,11 @@ A project imported by an older version keeps the pin's own name: import it again
 12. **Keep revisions.** The first save makes the folder a git repository. `vcs.commit {"message": "what changed"}`
     saves the project and every open part or footprint with edits (`parts_saved`; one that cannot be saved stops the
     commit and is named) and records a revision of the project's folder only (`vcs.status {}` lists what would go in; the rest of a
-    larger repository, and submodules, are left alone); `vcs.diff {}` lists what changed since then object by object ("R1 moved 2.0 mm");
+    larger repository, and submodules, are left alone); `vcs.diff {}` lists what changed since then object by object ("R1 moved 2.0 mm", and in
+    `details` what it was and is now);
     `vcs.log`, `vcs.tag {"name": "sent-to-fab"}` and `vcs.discard` (back to the last revision) do the rest.
-    Branches merge object by object: `coppercraft-cli merge-driver` is registered for .ccprj/.ccsch/.ccpcb, so
+    `vcs.open {"rev": "HEAD~1"}` opens an old revision as a new, unsaved project and leaves the files alone.
+    Branches merge object by object: `coppercraft-cli merge-driver` is registered for .ccprj/.ccsch/.ccpcb/.cceco, so
     edits to different objects merge cleanly and only the same object changed twice conflicts.
     Nets are matched by name, and sheets, boards, parts and copper added on both sides are all kept (one side's
     get new ids). Two different sheets added under one file name conflict: rename one file (`git mv`) and its path in
@@ -696,7 +698,11 @@ A project imported by an older version keeps the pin's own name: import it again
     go in the release (`parts_saved`; one that cannot be saved stops it and is named). It runs the project's output job (its only
     .ccoutjob, `job`, or the default set) into `Project Outputs/v1.0/`, commits those files (later revisions keep
     them) and tags the revision `release/v1.0`. `vcs.releases {}` lists them with their folders. In the app:
-    Project > Version Control > Release, or Storage Manager > Releases.
+    Project > Version Control > Release, or New release in the Storage Manager panel.
+    Every `pcb.update_from_schematic` and `sch.update_from_pcb` that changes something is kept as a change order:
+    `project.change_orders {}` lists them newest first (date, who, direction, how many changes, `undone` when it was
+    taken back) and `{"number": 4}` gives every change of ECO 4. They are saved in `<project>.cceco` beside the
+    project, one line each, so commit that file too (`vcs.commit` does). In the app: the Change orders chip in Storage Manager.
     `project.save_as {"path": "copy/Copy.ccprj"}` saves the project to a new place with its own files only (sheets,
     boards, 3D models, .cclib libraries and their models, Output Job and rules files, sheet templates) and starts a fresh repository
     there; the session then works on the copy, and parts open from a library that came along save into its copy. Notes, datasheets, outputs and git history stay in the old folder:

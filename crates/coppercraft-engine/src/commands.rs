@@ -187,7 +187,7 @@ mod stack_layer;
 mod board_edit;
 pub mod polygon_vertex;
 pub mod pad_array;
-mod vcs;
+pub mod vcs;
 
 /// The box the selection fills (each object's extent, as Align uses), for View > Selected Objects;
 /// None when nothing is selected.
@@ -288,6 +288,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(panelize::all());
     v.extend(pour::all());
     v.extend(pour_manage::all());
+    v.push(eco::command());
     v.extend(vcs::all());
     v.extend(recover::all());
     v.extend(history::all());
@@ -352,6 +353,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
             crate::autosave::wait_for(s, &a.path, found);
         }
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
+            .chain(s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| coppercraft_model::change_order::load(&f).err().map(|e| format!("cannot read the change orders: {e}. The design is open without them: mend {} or move it elsewhere", coppercraft_model::change_order::path_of(&f).display()))))
             .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
             .chain(s.project.models.iter().filter(|m| m.missing()).map(|m| format!("the file of 3D model {} is missing (models/{}.step in the project's folder): its parts are drawn with a plain body. Put the file back and open the project again, or give the parts another model", m.name, m.sha256())))
             .collect();

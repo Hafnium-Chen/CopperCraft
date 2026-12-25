@@ -86,7 +86,7 @@ struct Rest {
 
 impl Rest {
     fn push(&mut self, on: &'static str, doc: Option<Id>, object: &'static str, id: Option<Id>, summary: String) {
-        self.out.push(Change { change: ChangeKind::Changed, object, on, doc, id, summary });
+        self.out.push(Change { change: ChangeKind::Changed, object, on, doc, id, name: summary.clone(), summary, details: vec![] });
     }
 
     fn told(&self, on: &'static str, doc: Option<Id>, field: &str) -> bool {
@@ -313,10 +313,11 @@ mod tests {
             libraries: vec![LibraryPin { name: "L".into(), url: String::new(), rev: String::new(), path: String::new() }],
             harness_types: vec![sch::HarnessType { name: "H".into(), signals: vec![] }],
             models: vec![Model::new(Id(40), "M".into(), vec![])].into(),
-            // These four are not in the `.ccprj`: a load keeps ours, and a picture shown on a
+            // These five are not in the `.ccprj`: a load keeps ours, and a picture shown on a
             // sheet is told of by the object that shows it.
             logo: Default::default(),
             images: Default::default(),
+            change_orders: Default::default(),
             templates: Default::default(),
             stamp: Default::default(),
             next_id: 9,

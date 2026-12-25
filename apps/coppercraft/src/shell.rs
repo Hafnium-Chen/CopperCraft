@@ -43,8 +43,7 @@ mod export_anyway;
 mod file_menu;
 mod control;
 mod guide;
-mod release;
-mod remote;
+mod storage;
 mod jump;
 mod sch_extra;
 mod fp_manager;
@@ -163,6 +162,8 @@ pub enum Fit {
     Objects,
     /// The board shape (the whole board when it has none), as Altium's Fit Board.
     Board,
+    /// This part of it, with some of what is round it.
+    Area(coppercraft_model::geom::Rect),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -415,6 +416,8 @@ pub struct Shell {
     rec: recovery::State,
     /// Compare mode: the design against a saved revision.
     cmp: compare::State,
+    /// Storage Manager: the project's history and its windows (shell/storage).
+    store: storage::State,
     altium: altium_watch::State,
     /// Open, Save As, Recent Projects, Close and the Undo History window (shell/file_menu.rs).
     fm: file_menu::State,
@@ -522,6 +525,7 @@ impl Shell {
             live: None,
             rec: Default::default(),
             cmp: Default::default(),
+            store: Default::default(),
             altium: Default::default(),
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
@@ -598,7 +602,7 @@ impl Shell {
         // The last project's import and export notice (its Messages rows go with the clear below).
         self.notice.clear();
         // Compare and its chooser are about the old project's documents.
-        self.cmp = Default::default();
+        (self.cmp, self.store) = Default::default();
         self.variants = Default::default();
         self.docs.clear();
         self.closed_part_tabs.clear();
@@ -647,7 +651,7 @@ impl Shell {
             self.param_manager = None;
             self.rules_ed = Default::default();
             // Compare and its chooser are about the old project's documents.
-            self.cmp = Default::default();
+            (self.cmp, self.store) = Default::default();
             self.variants = Default::default();
             self.pn.forget_tree();
             self.bom = Default::default();
@@ -731,6 +735,11 @@ impl Shell {
         // Esc with the button down on a shape drops the shape and keeps the tool.
         if command == "app.cancel" && self.two_drop() {
             return;
+        }
+        // Altium's Explorer: the project's folder is in the Projects panel.
+        if command == "view.panel.explorer" {
+            self.pn.tree.show_files();
+            return self.show_panel("view.panel.projects");
         }
         if command.starts_with("view.panel.") {
             return self.dock_toggle(command);
@@ -1542,6 +1551,7 @@ impl eframe::App for Shell {
         self.class_window(&ctx);
         self.libs_window(&ctx);
         self.compare_chooser(&ctx);
+        self.store_windows(&ctx);
         self.bpaste_window(&ctx);
         self.page_setup_window(&ctx);
         self.stitch_window(&ctx);

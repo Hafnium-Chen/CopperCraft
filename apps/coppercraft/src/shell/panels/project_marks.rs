@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Git is read again when what is shown is older than this.
@@ -168,8 +169,10 @@ struct Watch {
     /// The files asked about, and the saves counted when they were.
     files: Vec<PathBuf>,
     saves: u64,
-    job: Option<Job<HashMap<PathBuf, Git>>>,
+    job: Option<Job<(HashMap<PathBuf, Git>, Vec<Entry>)>>,
     marks: HashMap<PathBuf, Git>,
+    /// The project's folder, read with git.
+    folder: Rc<Vec<Entry>>,
     read: Option<Instant>,
     focused: bool,
     stale: bool,
@@ -238,7 +241,7 @@ impl Marks {
     }
 
     /// Read git again: a revision was made, or files were put back.
-    pub(super) fn git_changed(&mut self) {
+    pub(in crate::shell) fn git_changed(&mut self) {
         self.git.stale = true;
     }
 
@@ -262,6 +265,11 @@ impl Marks {
         &self.git.marks
     }
 
+    /// What is in the project's folder, as git last read it.
+    pub(super) fn folder(&self) -> Rc<Vec<Entry>> {
+        self.git.folder.clone()
+    }
+
     /// The files to ask git about, if they are not the ones asked about last.
     pub(super) fn watch(&mut self, files: Vec<PathBuf>) {
         if self.git.files != files {
@@ -274,9 +282,9 @@ impl Marks {
         let g = &mut self.git;
         if let Some(done) = g.job.as_mut().and_then(Job::poll_done) {
             (g.job, g.read) = (None, Some(Instant::now()));
-            let marks = done.unwrap_or_default();
-            if g.marks != marks {
-                g.marks = marks;
+            let (marks, folder) = done.unwrap_or_default();
+            if g.marks != marks || *g.folder != folder {
+                (g.marks, g.folder) = (marks, Rc::new(folder));
                 self.revision += 1;
             }
         }
@@ -286,9 +294,41 @@ impl Marks {
         if g.stale && g.job.is_none() {
             let files = g.files.clone();
             (g.stale, g.read) = (false, None);
-            g.job = Some(Job::start("Reading git", ctx, move |_| read_git(&files)));
+            g.job = Some(Job::start("Reading git", ctx, move |_| (read_git(&files), files.first().and_then(|f| f.parent()).map(read_folder).unwrap_or_default())));
         }
     }
+}
+
+/// A file or folder in the project's folder.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Entry {
+    pub path: PathBuf,
+    /// 0 is in the project's folder itself.
+    pub depth: usize,
+    pub dir: bool,
+}
+
+/// Folders, then files, sorted by name, a few levels deep. Hidden entries and build output are
+/// left out, and a huge folder is cut short.
+fn read_folder(dir: &Path) -> Vec<Entry> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<Entry>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut items: Vec<(bool, String, PathBuf)> = rd.flatten().map(|e| (!e.path().is_dir(), e.file_name().to_string_lossy().into_owned(), e.path())).filter(|(_, n, _)| !n.starts_with('.') && n != "target").collect();
+        items.sort_by_cached_key(|(file, name, _)| (*file, name.to_lowercase()));
+        for (file, _, path) in items {
+            if out.len() >= 2000 {
+                return;
+            }
+            out.push(Entry { path: path.clone(), depth, dir: !file });
+            // A linked folder can lead back to one it is in.
+            if !file && depth < 4 && !path.is_symlink() {
+                walk(&path, depth + 1, out);
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(dir, 0, &mut out);
+    out
 }
 
 /// What git says of each of `files` that is new or changed. Files outside any repository have no

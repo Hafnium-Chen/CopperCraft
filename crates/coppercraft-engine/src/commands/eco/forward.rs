@@ -28,7 +28,7 @@ pub(in crate::commands) fn settle(old: &Board, b: &mut Board, drawn: &HashSet<St
 
 /// Take the nets off the board that the schematic does not have (`drawn` are those it has) and
 /// nothing uses any more, such as the old name of a renamed net. With no schematic they all stay.
-pub(in crate::commands) fn drop_nets(b: &mut Board, drawn: &HashSet<String>, out: &mut Value, gate: &Gate) {
+fn drop_nets(b: &mut Board, drawn: &HashSet<String>, out: &mut Value, gate: &Gate) {
     if drawn.is_empty() { return }
     let gone: BTreeSet<String> = b.idle_nets().into_iter().filter(|n| !drawn.contains(*n) && gate.may(Kind::RemoveNet, n)).map(String::from).collect();
     if gone.is_empty() { return }

@@ -1,6 +1,7 @@
 //! Building a design from scratch: place parts, wire them, push to the board, route, outline.
 
 use super::eco::Kind as Eco;
+use coppercraft_model::change_order::Direction;
 use super::{Len, P, board_mut, push_sch};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Coord, Placement, Point, Rect, mm, pt};
@@ -323,14 +324,12 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         struct A { #[serde(default)] board: usize, grid: Option<Len>, #[serde(flatten)] eco: super::eco::Options }
         let a: A = params("pcb.update_from_schematic", v)?;
         let grid = super::align::grid(a.grid, mm(0.5))?;
-        super::eco::run(s, &a.eco, |s, gate| {
-            let old = if gate.all() { None } else { s.project.boards.get(a.board).cloned() };
+        let of = super::eco::Of { direction: Direction::ToBoard, board: a.board };
+        super::eco::run(s, &a.eco, of, |s, gate| {
+            // For the list of what changed: a pointer, not a copy.
+            let old = s.project.boards.get(a.board).cloned();
             let (mut out, drawn) = update_board(s, a.board, grid, gate)?;
-            let b = board_mut(s, a.board)?;
-            match old {
-                Some(old) => super::eco::settle(&old, b, &drawn, &mut out, gate),
-                None => super::eco::drop_nets(b, &drawn, &mut out, gate),
-            }
+            if let Some(old) = old { super::eco::settle(&old, board_mut(s, a.board)?, &drawn, &mut out, gate) }
             Ok(out)
         })
     });

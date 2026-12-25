@@ -341,6 +341,7 @@ mod tests {
             ("project.open", json!({"path": dir.join("Work.ccprj")})),
             ("project.import_altium", json!({"path": dir.join("Board.PrjPcb")})),
             ("project.recover", json!({})),
+            ("vcs.open", json!({"rev": "HEAD"})),
             ("vcs.discard", json!({})),
         ];
         for (id, params) in &swaps {

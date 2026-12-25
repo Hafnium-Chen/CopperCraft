@@ -31,47 +31,127 @@ pub struct Change {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<Id>,
     pub summary: String,
+    /// The object as a list names it: `R1`, `GND track on Top Layer`.
+    pub name: String,
+    /// What differs, with what it was and what it is now.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<Detail>,
+}
+
+/// One thing that differs in an object. An added object has only `to`, a removed one only `from`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Detail {
+    /// `footprint`, `position`, `net`; empty when it is the object itself, or `to` says it all.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub what: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub to: String,
+}
+
+/// What differs in an object, as phrases for its summary and as [`Detail`]s.
+#[derive(Default)]
+struct Parts {
+    say: Vec<String>,
+    details: Vec<Detail>,
+}
+
+impl Parts {
+    /// Something with nothing to show for before and after.
+    fn push(&mut self, text: String) {
+        self.tell(text.clone(), "", String::new(), text);
+    }
+
+    /// `text`, for `what` having gone `from` one thing `to` another.
+    fn tell(&mut self, text: String, what: &str, from: String, to: String) {
+        self.say.push(text);
+        self.details.push(Detail { what: what.into(), from, to });
+    }
+
+    /// "net GND to VCC".
+    fn turn(&mut self, what: &str, from: impl Into<String>, to: impl Into<String>) {
+        let (from, to) = (from.into(), to.into());
+        self.tell(format!("{what} {from} to {to}"), what, from, to);
+    }
+
+    fn params(&mut self, a: &[Param], b: &[Param], before: &str) {
+        for (name, from, to) in params(a, b) {
+            let text = match (&from, &to) {
+                (Some(x), None) => format!("{name} removed (was {x})"),
+                (None, Some(y)) => format!("{name} set to {y}"),
+                (x, y) => format!("{name} {} to {}", x.as_deref().unwrap_or_default(), y.as_deref().unwrap_or_default()),
+            };
+            self.tell(format!("{before}{text}"), &name, from.unwrap_or_default(), to.unwrap_or_default());
+        }
+    }
+}
+
+impl Change {
+    /// An added or removed object, and what it is.
+    fn whole(change: ChangeKind, object: &'static str, name: impl Into<String>, is: String, summary: String) -> Change {
+        let detail = match change {
+            ChangeKind::Removed => Detail { from: is, ..Detail::default() },
+            _ => Detail { to: is, ..Detail::default() },
+        };
+        let details = if detail == Detail::default() { vec![] } else { vec![detail] };
+        Change { change, object, on: "project", doc: None, id: None, summary, name: name.into(), details }
+    }
+
+    /// An object that differs in `parts`. `label` starts the summary.
+    fn edited(object: &'static str, name: impl Into<String>, label: &str, parts: Parts) -> Change {
+        let summary = if parts.say.is_empty() { format!("{label} edited") } else { format!("{label} {}", parts.say.join(", ")) };
+        Change { change: ChangeKind::Changed, object, on: "project", doc: None, id: None, summary, name: name.into(), details: parts.details }
+    }
+
+    fn renamed(object: &'static str, a: &str, b: &str) -> Change {
+        let mut parts = Parts::default();
+        parts.tell(format!("renamed from {a} to {b}"), "name", a.into(), b.into());
+        Change::edited(object, b, object, parts)
+    }
+
+    fn at(self, on: &'static str, doc: Id, id: Option<Id>) -> Change {
+        Change { on, doc: Some(doc), id, ..self }
+    }
 }
 
 /// Everything that differs from `a` (older) to `b` (newer).
 pub fn diff(a: &Project, b: &Project) -> Vec<Change> {
     use ChangeKind::*;
     let mut out = vec![];
-    {
-        let mut push = |change, object, on, doc, id, summary: String| out.push(Change { change, object, on, doc, id, summary });
-        if a.name != b.name {
-            push(Changed, "project", "project", None, None, format!("project renamed from {} to {}", a.name, b.name));
-        }
-        for s in params(&a.params, &b.params) {
-            push(Changed, "parameter", "project", None, None, format!("project parameter {s}"));
-        }
-        for (name, c) in by_name(&a.variants, &b.variants, |v| v.name.clone()) {
-            push(c, "variant", "project", None, None, format!("variant {name} {}", verb(c)));
-        }
-        for (name, c) in by_name(&a.libraries, &b.libraries, |l| l.name.clone()) {
-            push(c, "library", "project", None, None, format!("library {name} {}", verb(c)));
-        }
-        for (id, (x, y)) in pair(&a.models, &b.models, |m| m.id) {
-            match (x, y) {
-                (Some(m), None) => push(Removed, "model", "project", None, Some(id), format!("3D model {} removed", m.name)),
-                (None, Some(m)) => push(Added, "model", "project", None, Some(id), format!("3D model {} added", m.name)),
-                (Some(x), Some(y)) if x.step != y.step || x.name != y.name => push(Changed, "model", "project", None, Some(id), format!("3D model {} changed", y.name)),
-                _ => {}
-            }
-        }
+    if a.name != b.name {
+        out.push(Change::renamed("project", &a.name, &b.name));
+    }
+    for (name, from, to) in params(&a.params, &b.params) {
+        let mut parts = Parts::default();
+        parts.params(&one(&name, from), &one(&name, to), "");
+        out.push(Change::edited("parameter", "project parameter", "project parameter", parts));
+    }
+    let named = |name: String, c, what| Change::whole(c, what, format!("{what} {name}"), String::new(), format!("{what} {name} {}", verb(c)));
+    out.extend(by_name(&a.variants, &b.variants, |v| v.name.clone()).into_iter().map(|(name, c)| named(name, c, "variant")));
+    out.extend(by_name(&a.libraries, &b.libraries, |l| l.name.clone()).into_iter().map(|(name, c)| named(name, c, "library")));
+    for (id, (x, y)) in pair(&a.models, &b.models, |m| m.id) {
+        let (m, c) = match (x, y) {
+            (Some(m), None) => (m, Removed),
+            (None, Some(m)) => (m, Added),
+            (Some(x), Some(y)) if x.step != y.step || x.name != y.name => (y, Changed),
+            _ => continue,
+        };
+        let name = format!("3D model {}", m.name);
+        out.push(Change { id: Some(id), ..Change::whole(c, "model", &name, String::new(), format!("{name} {}", verb(c))) });
     }
     for (id, (x, y)) in pair(&a.sheets, &b.sheets, |s| s.id) {
         match (x, y) {
-            (Some(s), None) => out.push(doc(Removed, "sheet", "sheet", id, format!("sheet {} removed", s.name))),
-            (None, Some(s)) => out.push(doc(Added, "sheet", "sheet", id, format!("sheet {} added", s.name))),
+            (Some(s), None) => out.push(Change::whole(Removed, "sheet", &s.name, String::new(), format!("sheet {} removed", s.name)).at("sheet", id, None)),
+            (None, Some(s)) => out.push(Change::whole(Added, "sheet", &s.name, String::new(), format!("sheet {} added", s.name)).at("sheet", id, None)),
             (Some(x), Some(y)) => sheet(x, y, &mut out),
             _ => {}
         }
     }
     for (id, (x, y)) in pair(&a.boards, &b.boards, |b| b.id) {
         match (x, y) {
-            (Some(s), None) => out.push(doc(Removed, "board", "board", id, format!("board {} removed", s.name))),
-            (None, Some(s)) => out.push(doc(Added, "board", "board", id, format!("board {} added", s.name))),
+            (Some(s), None) => out.push(Change::whole(Removed, "board", &s.name, String::new(), format!("board {} removed", s.name)).at("board", id, None)),
+            (None, Some(s)) => out.push(Change::whole(Added, "board", &s.name, String::new(), format!("board {} added", s.name)).at("board", id, None)),
             (Some(x), Some(y)) => board(x, y, &mut out),
             _ => {}
         }
@@ -79,8 +159,9 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Change> {
     out
 }
 
-fn doc(change: ChangeKind, object: &'static str, on: &'static str, id: Id, summary: String) -> Change {
-    Change { change, object, on, doc: Some(id), id: None, summary }
+/// The parameter `name`, if it has a value.
+fn one(name: &str, value: Option<String>) -> Vec<Param> {
+    value.map(|v| Param { name: name.into(), value: v }).into_iter().collect()
 }
 
 fn verb(c: ChangeKind) -> &'static str {
@@ -136,17 +217,10 @@ fn deg(a: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string() + "\u{b0}"
 }
 
-/// `VALUE 10k to 4k7`-style parameter changes.
-fn params(a: &[Param], b: &[Param]) -> Vec<String> {
-    pair(a, b, |p| p.name.clone())
-        .into_iter()
-        .filter_map(|(n, (x, y))| match (x, y) {
-            (Some(x), None) => Some(format!("{n} removed (was {})", x.value)),
-            (None, Some(y)) => Some(format!("{n} set to {}", y.value)),
-            (Some(x), Some(y)) if x.value != y.value => Some(format!("{n} {} to {}", x.value, y.value)),
-            _ => None,
-        })
-        .collect()
+/// Each parameter that differs: its name, what it was and what it is.
+fn params(a: &[Param], b: &[Param]) -> Vec<(String, Option<String>, Option<String>)> {
+    let value = |p: Option<&Param>| p.map(|p| p.value.clone());
+    pair(a, b, |p| p.name.clone()).into_iter().map(|(n, (x, y))| (n, value(x), value(y))).filter(|(_, x, y)| x != y).collect()
 }
 
 /// A board placement's numbers as shown (Altium's rotation on either side).
@@ -154,12 +228,13 @@ fn numbers(p: coppercraft_model::geom::BoardPlacement) -> Placement {
     Placement { at: p.at, rotation: p.rotation, mirror: p.mirror }
 }
 
-fn placement(a: &Placement, b: &Placement, flip: (&str, &str), parts: &mut Vec<String>) {
+fn placement(a: &Placement, b: &Placement, flip: (&str, &str), parts: &mut Parts) {
     if a.at != b.at {
-        parts.push(format!("moved {} mm", mm(dist(a.at, b.at))));
+        parts.tell(format!("moved {} mm", mm(dist(a.at, b.at))), "position", at(a.at), at(b.at));
     }
     if a.rotation != b.rotation {
-        parts.push(format!("rotated {} to {}", deg(a.rotation), deg(b.rotation)));
+        let (from, to) = (deg(a.rotation), deg(b.rotation));
+        parts.tell(format!("rotated {from} to {to}"), "rotation", from, to);
     }
     if a.mirror != b.mirror {
         parts.push((if b.mirror { flip.0 } else { flip.1 }).to_string());
@@ -167,46 +242,59 @@ fn placement(a: &Placement, b: &Placement, flip: (&str, &str), parts: &mut Vec<S
 }
 
 /// How a run of points changed: all moved by one offset, or reshaped.
-fn points(a: &[Point], b: &[Point], parts: &mut Vec<String>) {
+fn points(a: &[Point], b: &[Point], parts: &mut Parts) {
     if a == b {
         return;
     }
     let d = a.first().zip(b.first()).map(|(p, q)| (q.x - p.x, q.y - p.y));
     match d {
         Some((dx, dy)) if a.len() == b.len() && a.iter().zip(b).all(|(p, q)| q.x - p.x == dx && q.y - p.y == dy) => {
-            parts.push(format!("moved {} mm", mm((dx as f64).hypot(dy as f64))))
+            parts.tell(format!("moved {} mm", mm((dx as f64).hypot(dy as f64))), "position", at(a[0]), at(b[0]))
         }
         _ => parts.push("reshaped".into()),
     }
 }
 
-fn summary(label: &str, parts: &[String]) -> String {
-    if parts.is_empty() { format!("{label} edited") } else { format!("{label} {}", parts.join(", ")) }
-}
-
 // ---------------------------------------------------------------- schematic
 
 fn sheet(a: &Sheet, b: &Sheet, out: &mut Vec<Change>) {
-    let mut sheet_parts = vec![];
+    let mut parts = Parts::default();
     if a.name != b.name {
-        sheet_parts.push(format!("renamed from {} to {}", a.name, b.name));
+        parts.tell(format!("renamed from {} to {}", a.name, b.name), "name", a.name.clone(), b.name.clone());
     }
     if a.size != b.size {
-        sheet_parts.push("resized".into());
+        parts.push("resized".into());
     }
-    sheet_parts.extend(params(&a.params, &b.params).into_iter().map(|p| format!("parameter {p}")));
-    if !sheet_parts.is_empty() {
-        out.push(doc(ChangeKind::Changed, "sheet", "sheet", b.id, format!("sheet {} {}", b.name, sheet_parts.join(", "))));
+    parts.params(&a.params, &b.params, "parameter ");
+    if !parts.say.is_empty() {
+        out.push(Change::edited("sheet", &b.name, &format!("sheet {}", b.name), parts).at("sheet", b.id, None));
     }
     for (id, (x, y)) in pair(&a.items, &b.items, |i| i.id) {
-        let change = |change, it: &sch::Item, summary| Change { change, object: sch_object(&it.kind), on: "sheet", doc: Some(b.id), id: Some(id), summary };
-        match (x, y) {
-            (Some(x), None) => out.push(change(ChangeKind::Removed, x, format!("{} removed from {}", sch_label(&x.kind), b.name))),
-            (None, Some(y)) => out.push(change(ChangeKind::Added, y, format!("{} added on {}", sch_label(&y.kind), b.name))),
-            (Some(x), Some(y)) if x.kind != y.kind => out.push(change(ChangeKind::Changed, y, sch_changed(&x.kind, &y.kind))),
-            _ => {}
-        }
+        let whole = |c, it: &sch::Item, how: &str| Change::whole(c, sch_object(&it.kind), sch_label(&it.kind), sch_is(&it.kind), format!("{} {how} {}", sch_label(&it.kind), b.name));
+        let change = match (x, y) {
+            (Some(x), None) => whole(ChangeKind::Removed, x, "removed from"),
+            (None, Some(y)) => whole(ChangeKind::Added, y, "added on"),
+            (Some(x), Some(y)) if x.kind != y.kind => sch_changed(&x.kind, &y.kind),
+            _ => continue,
+        };
+        out.push(change.at("sheet", b.id, Some(id)));
     }
+}
+
+/// What a schematic object is, for the ones that have more to say than their name.
+fn sch_is(k: &sch::Kind) -> String {
+    match k {
+        sch::Kind::Component(c) => {
+            is(&c.params, c.footprints.first().map_or("", String::as_str))
+        }
+        _ => String::new(),
+    }
+}
+
+/// "100n, C_0402_1005Metric".
+fn is(params: &[Param], footprint: &str) -> String {
+    let value = ["Comment", "Value"].iter().find_map(|n| coppercraft_model::param(params, n).filter(|v| !v.is_empty())).unwrap_or_default();
+    [value, footprint].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
 /// What a schematic object is called in a [`Change`].
@@ -261,40 +349,39 @@ fn sch_label(k: &sch::Kind) -> String {
     }
 }
 
-fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> String {
+fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> Change {
     use sch::Kind::*;
-    let mut parts = vec![];
+    let object = sch_object(b);
+    let mut parts = Parts::default();
     match (a, b) {
         (Component(x), Component(y)) => {
-            let label = if x.designator != y.designator {
-                parts.push(format!("renamed from {}", x.designator));
-                y.designator.clone()
-            } else {
-                y.designator.clone()
-            };
+            if x.designator != y.designator {
+                parts.tell(format!("renamed from {}", x.designator), "designator", x.designator.clone(), y.designator.clone());
+            }
             placement(&x.placement, &y.placement, ("mirrored", "unmirrored"), &mut parts);
             if x.lib_ref != y.lib_ref {
-                parts.push(format!("part {} to {}", x.lib_ref, y.lib_ref));
+                parts.turn("part", &x.lib_ref, &y.lib_ref);
             }
             if x.part != y.part {
-                parts.push(format!("unit {} to {}", x.part, y.part));
+                parts.turn("unit", x.part.to_string(), y.part.to_string());
             }
             if x.footprints != y.footprints {
-                parts.push(format!("footprint {} to {}", x.footprints.join("/"), y.footprints.join("/")));
+                parts.turn("footprint", x.footprints.join("/"), y.footprints.join("/"));
             }
             if x.description != y.description {
-                parts.push("description changed".into());
+                parts.tell("description changed".into(), "description", x.description.clone(), y.description.clone());
             }
             if x.symbol != y.symbol {
                 parts.push("symbol changed".into());
             }
-            parts.extend(params(&x.params, &y.params));
-            return summary(&label, &parts);
+            parts.params(&x.params, &y.params, "");
+            return Change::edited(object, &y.designator, &y.designator, parts);
         }
         (Wire { points: p, .. }, Wire { points: q, .. }) | (Bus { points: p, .. }, Bus { points: q, .. }) => points(p, q, &mut parts),
         (NetLabel(x), NetLabel(y)) => {
             if x.text != y.text {
-                return format!("net label {} renamed to {}", x.text, y.text);
+                parts.tell(format!("renamed to {}", y.text), "name", x.text.clone(), y.text.clone());
+                return Change::edited(object, sch_label(a), &sch_label(a), parts);
             }
             if x.justify != y.justify {
                 parts.push("justification changed".into());
@@ -303,13 +390,13 @@ fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> String {
         }
         (PowerPort(x), PowerPort(y)) => {
             if x.net != y.net {
-                parts.push(format!("net {} to {}", x.net, y.net));
+                parts.turn("net", &x.net, &y.net);
             }
             points(&[x.at], &[y.at], &mut parts);
         }
         (Port(x), Port(y)) => {
             if x.name != y.name {
-                parts.push(format!("renamed to {}", y.name));
+                parts.tell(format!("renamed to {}", y.name), "name", x.name.clone(), y.name.clone());
             }
             if x.text_color != y.text_color {
                 parts.push("text colour changed".into());
@@ -318,7 +405,7 @@ fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> String {
         }
         (Text(x), Text(y)) => {
             if x.text != y.text {
-                parts.push(format!("now \"{}\"", y.text));
+                parts.tell(format!("now \"{}\"", y.text), "text", x.text.clone(), y.text.clone());
             }
             points(&[x.at], &[y.at], &mut parts);
         }
@@ -331,7 +418,7 @@ fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> String {
         }
         _ => {}
     }
-    summary(&sch_label(a), &parts)
+    Change::edited(object, sch_label(b), &sch_label(a), parts)
 }
 
 // ---------------------------------------------------------------- board
@@ -402,30 +489,33 @@ pub fn same_nets(a: &Board, b: &Board) -> (Board, BTreeMap<String, String>) {
 
 fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
     use ChangeKind::*;
-    let on = |change, object, id, summary| Change { change, object, on: "board", doc: Some(b.id), id, summary };
+    let mut push = |c: Change, id: Option<Id>| out.push(c.at("board", b.id, id));
+    let named = |c, object, name: String| Change::whole(c, object, &name, String::new(), format!("{name} {}", verb(c)));
     if a.name != b.name {
-        out.push(on(Changed, "board", None, format!("board renamed from {} to {}", a.name, b.name)));
+        push(Change::renamed("board", &a.name, &b.name), None);
     }
     if a.stack != b.stack {
-        out.push(on(Changed, "stack", None, format!("layer stack of {} changed", b.name)));
+        push(named(Changed, "stack", format!("layer stack of {}", b.name)), None);
     }
     if a.outline != b.outline {
-        out.push(on(Changed, "outline", None, format!("board outline of {} changed", b.name)));
+        push(named(Changed, "outline", format!("board outline of {}", b.name)), None);
     }
     if a.cutouts != b.cutouts {
-        out.push(on(Changed, "cutout", None, format!("board cutouts of {} changed", b.name)));
+        push(named(Changed, "cutout", format!("board cutouts of {}", b.name)), None);
     }
     let shared;
     let a = if a.nets.iter().map(|n| &n.name).eq(b.nets.iter().map(|n| &n.name)) { a } else {
         let (same, renamed) = same_nets(a, b);
         for (x, y) in &renamed {
-            out.push(on(Changed, "net", None, format!("net {x} renamed to {y}")));
+            let mut parts = Parts::default();
+            parts.tell(format!("renamed to {y}"), "name", x.clone(), y.clone());
+            push(Change::edited("net", format!("net {y}"), &format!("net {x}"), parts), None);
         }
         for x in same.nets.iter().skip(b.nets.len()) {
-            out.push(on(Removed, "net", None, format!("net {} removed", x.name)));
+            push(named(Removed, "net", format!("net {}", x.name)), None);
         }
         for y in b.nets.iter().filter(|y| a.net(&y.name).is_none() && !renamed.values().any(|n| *n == y.name)) {
-            out.push(on(Added, "net", None, format!("net {} added", y.name)));
+            push(named(Added, "net", format!("net {}", y.name)), None);
         }
         shared = same;
         &shared
@@ -439,30 +529,31 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
     ];
     for (kind, changed) in classes {
         for (name, c) in changed {
-            out.push(on(c, "class", None, format!("{kind} class {name} {}", verb(c))));
+            push(named(c, "class", format!("{kind} class {name}")), None);
         }
     }
     for (name, c) in by_name(&a.rules, &b.rules, |r| r.name().to_string()) {
-        out.push(on(c, "rule", None, format!("rule {name} {}", verb(c))));
+        push(named(c, "rule", format!("rule {name}")), None);
     }
     for (id, (x, y)) in pair(&a.components, &b.components, |c| c.id) {
         match (x, y) {
-            (Some(x), None) => out.push(on(Removed, "component", Some(id), format!("{} removed from the board", x.designator))),
-            (None, Some(y)) => out.push(on(Added, "component", Some(id), format!("{} added to the board at {}", y.designator, at(y.placement.at)))),
+            (Some(x), None) => push(Change::whole(Removed, "component", &x.designator, is(&x.params, &x.footprint.name), format!("{} removed from the board", x.designator)), Some(id)),
+            (None, Some(y)) => push(Change::whole(Added, "component", &y.designator, is(&y.params, &y.footprint.name), format!("{} added to the board at {}", y.designator, at(y.placement.at))), Some(id)),
             (Some(x), Some(y)) => {
-                let mut parts = vec![];
+                let mut parts = Parts::default();
                 if x.designator != y.designator {
-                    parts.push(format!("renamed from {}", x.designator));
+                    parts.tell(format!("renamed from {}", x.designator), "designator", x.designator.clone(), y.designator.clone());
                 }
                 placement(&numbers(x.placement), &numbers(y.placement), ("flipped to the bottom", "flipped to the top"), &mut parts);
                 if x.footprint.name != y.footprint.name {
-                    parts.push(format!("footprint {} to {}", x.footprint.name, y.footprint.name));
+                    parts.turn("footprint", &x.footprint.name, &y.footprint.name);
                 } else if x.footprint != y.footprint {
                     let (fx, fy) = (&x.footprint.items, &y.footprint.items);
-                    let nets = fx.len() == fy.len() && fx.iter().zip(fy).any(|(p, q)| net_moved(a, p.net, b, q.net));
+                    let nets: Vec<Detail> = if fx.len() == fy.len() { fx.iter().zip(fy).filter(|(p, q)| net_moved(a, p.net, b, q.net)).map(|(p, q)| pad_net(net(a, p.net), net(b, q.net), &q.kind)).collect() } else { vec![] };
                     let same = fx.len() == fy.len() && fx.iter().zip(fy).all(|(p, q)| p.kind == q.kind || alike(&p.kind, &q.kind)) && x.footprint.bodies == y.footprint.bodies && x.footprint.description == y.footprint.description;
-                    if nets {
-                        parts.push("pad nets changed".into());
+                    if !nets.is_empty() {
+                        parts.say.push("pad nets changed".into());
+                        parts.details.extend(nets);
                     }
                     if !same {
                         parts.push("footprint edited".into());
@@ -471,9 +562,9 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
                 if x.locked != y.locked {
                     parts.push((if y.locked { "locked" } else { "unlocked" }).into());
                 }
-                parts.extend(params(&x.params, &y.params));
-                if !parts.is_empty() || x.unique_id != y.unique_id {
-                    out.push(on(Changed, "component", Some(id), summary(&y.designator, &parts)));
+                parts.params(&x.params, &y.params, "");
+                if !parts.say.is_empty() || x.unique_id != y.unique_id {
+                    push(Change::edited("component", &y.designator, &y.designator, parts), Some(id));
                 }
             }
             _ => {}
@@ -481,14 +572,20 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
     }
     for (id, (x, y)) in pair(&a.items, &b.items, |i| i.id) {
         match (x, y) {
-            (Some(x), None) => out.push(on(Removed, pcb_object(&x.kind), Some(id), format!("{} removed", pcb_label(a, x)))),
-            (None, Some(y)) => out.push(on(Added, pcb_object(&y.kind), Some(id), format!("{} added", pcb_label(b, y)))),
+            (Some(x), None) => push(named(Removed, pcb_object(&x.kind), pcb_label(a, x)), Some(id)),
+            (None, Some(y)) => push(named(Added, pcb_object(&y.kind), pcb_label(b, y)), Some(id)),
             (Some(x), Some(y)) if x.kind != y.kind || net_moved(a, x.net, b, y.net) => {
-                out.push(on(Changed, pcb_object(&y.kind), Some(id), pcb_changed(a, x, b, y)))
+                push(pcb_changed(a, x, b, y), Some(id))
             }
             _ => {}
         }
     }
+}
+
+/// A pad on another net: `pad 1 net`.
+fn pad_net(from: String, to: String, k: &pcb::Kind) -> Detail {
+    let pad = if let pcb::Kind::Pad(p) = k { p.name.as_str() } else { "copper" };
+    Detail { what: format!("pad {pad} net"), from, to }
 }
 
 /// What a board object is called in a [`Change`].
@@ -540,24 +637,26 @@ fn pcb_label(board: &Board, it: &pcb::Item) -> String {
     }
 }
 
-fn width(a: Coord, b: Coord, parts: &mut Vec<String>) {
+fn width(a: Coord, b: Coord, parts: &mut Parts) {
     if a != b {
-        parts.push(format!("width {} to {} mm", mm(a as f64), mm(b as f64)));
+        let (from, to) = (mm(a as f64), mm(b as f64));
+        parts.tell(format!("width {from} to {to} mm"), "width", format!("{from} mm"), format!("{to} mm"));
     }
 }
 
-fn layer(ba: &Board, a: Layer, bb: &Board, b: Layer, parts: &mut Vec<String>) {
+fn layer(ba: &Board, a: Layer, bb: &Board, b: Layer, parts: &mut Parts) {
     if a != b {
-        parts.push(format!("moved to {} from {}", layer_name(bb, b), layer_name(ba, a)));
+        let (from, to) = (layer_name(ba, a), layer_name(bb, b));
+        parts.tell(format!("moved to {to} from {from}"), "layer", from, to);
     }
 }
 
-fn pcb_changed(ba: &Board, x: &pcb::Item, bb: &Board, y: &pcb::Item) -> String {
+fn pcb_changed(ba: &Board, x: &pcb::Item, bb: &Board, y: &pcb::Item) -> Change {
     use pcb::Kind::*;
-    let mut parts = vec![];
+    let mut parts = Parts::default();
     let (na, nb) = (net(ba, x.net), net(bb, y.net));
     if net_moved(ba, x.net, bb, y.net) {
-        parts.push(format!("net {na} to {nb}"));
+        parts.turn("net", na, nb);
     }
     match (&x.kind, &y.kind) {
         (Track { layer: la, a: a1, b: b1, width: wa }, Track { layer: lb, a: a2, b: b2, width: wb }) => {
@@ -575,10 +674,13 @@ fn pcb_changed(ba: &Board, x: &pcb::Item, bb: &Board, y: &pcb::Item) -> String {
         (Via(p), Via(q)) => {
             points(&[p.at], &[q.at], &mut parts);
             if p.diameter != q.diameter || p.hole != q.hole {
-                parts.push(format!("size {}/{} to {}/{} mm", mm(p.diameter as f64), mm(p.hole as f64), mm(q.diameter as f64), mm(q.hole as f64)));
+                let size = |v: &pcb::Via| format!("{}/{}", mm(v.diameter as f64), mm(v.hole as f64));
+                let (from, to) = (size(p), size(q));
+                parts.tell(format!("size {from} to {to} mm"), "size", format!("{from} mm"), format!("{to} mm"));
             }
             if (p.from, p.to) != (q.from, q.to) {
-                parts.push(format!("now spans {} to {}", layer_name(bb, q.from), layer_name(bb, q.to)));
+                let span = |b: &Board, v: &pcb::Via| format!("{} to {}", layer_name(b, v.from), layer_name(b, v.to));
+                parts.tell(format!("now spans {}", span(bb, q)), "layers", span(ba, p), span(bb, q));
             }
         }
         (Pad(p), Pad(q)) => {
@@ -591,34 +693,35 @@ fn pcb_changed(ba: &Board, x: &pcb::Item, bb: &Board, y: &pcb::Item) -> String {
             layer(ba, p.layer, bb, q.layer, &mut parts);
             let (pn, qn) = (net(ba, p.net), net(bb, q.net));
             if net_moved(ba, p.net, bb, q.net) && !net_moved(ba, x.net, bb, y.net) {
-                parts.push(format!("net {pn} to {qn}"));
+                parts.turn("net", pn, qn);
             }
             if p.outline != q.outline {
                 parts.push("outline changed".into());
             }
             if p.order != q.order {
-                parts.push(format!("pour order {} to {}", p.order, q.order));
+                parts.turn("pour order", p.order.to_string(), q.order.to_string());
             }
             if p.settings != q.settings || p.remove_islands != q.remove_islands {
                 parts.push("settings changed".into());
             }
-            if parts.is_empty() && p.fill != q.fill {
+            if parts.say.is_empty() && p.fill != q.fill {
                 parts.push("repoured".into());
             }
         }
         (Text(p), Text(q)) => {
             if p.text != q.text {
-                parts.push(format!("now \"{}\"", q.text));
+                parts.tell(format!("now \"{}\"", q.text), "text", p.text.clone(), q.text.clone());
             }
             points(&[p.at], &[q.at], &mut parts);
         }
         (Fill { a: a1, b: b1, angle: r1, .. }, Fill { a: a2, b: b2, angle: r2, .. }) => {
             points(&[*a1, *b1], &[*a2, *b2], &mut parts);
             if r1 != r2 {
-                parts.push(format!("rotated {} to {}", deg(*r1), deg(*r2)));
+                let (from, to) = (deg(*r1), deg(*r2));
+                parts.tell(format!("rotated {from} to {to}"), "rotation", from, to);
             }
         }
         _ => {}
     }
-    summary(&pcb_label(ba, x), &parts)
+    Change::edited(pcb_object(&y.kind), pcb_label(bb, y), &pcb_label(ba, x), parts)
 }

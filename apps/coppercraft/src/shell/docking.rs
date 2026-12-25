@@ -1384,6 +1384,28 @@ mod tests {
         assert_eq!(load_bytes(Some(b"not json"), &registry).unwrap().0, default_layout(&registry).unwrap());
     }
 
+    /// Explorer became a part of Projects: a layout that has it keeps its other panels.
+    #[test]
+    fn a_saved_layout_with_a_panel_that_is_gone_keeps_the_rest() {
+        let mut was = panels();
+        let mut explorer = was.iter().find(|p| p.command.as_deref() == Some("view.panel.navigator")).unwrap().clone();
+        explorer.command = Some("view.panel.explorer".into());
+        was.push(explorer);
+        let old = registry(&was);
+        let mut service = LayoutService::new(old.clone(), default_layout(&old).unwrap(), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 }).unwrap();
+        let (kind, id) = (PanelKind::new("view.panel.explorer").unwrap(), InstanceId::new("view.panel.explorer").unwrap());
+        let mutations = vec![
+            Mutation::Open { kind, instance: id.clone(), destination: Some(Destination::JoinTab { section: section("left"), index: 0 }) },
+            Mutation::Close { instance: InstanceId::new("view.panel.messages").unwrap() },
+        ];
+        service.dispatch(LayoutAction::Apply { expected_revision: None, mutations }).unwrap();
+        let bytes = save_bytes(&service.inspect().layout, &Away::new(), &old).unwrap();
+        let back = load_bytes(Some(&bytes), &registry(&panels())).unwrap().0;
+        assert!(back.instance(&id).map_or(true, |i| !i.requested_open));
+        assert!(!back.instance(&InstanceId::new("view.panel.messages").unwrap()).unwrap().requested_open, "the layout is not put back to the default one");
+        assert!(back.instance(&InstanceId::new("view.panel.projects").unwrap()).unwrap().requested_open);
+    }
+
     #[test]
     fn side_docks_are_320_wide_unless_the_user_set_a_width() {
         let registry = registry(&panels());
