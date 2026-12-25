@@ -658,9 +658,9 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
             }
             geometry.extend(coppercraft_route::pair_geometry(b, &pr).into_iter().map(Value::from));
             let (np, nn) = (b.net_name(pr.pos).unwrap_or("?"), b.net_name(pr.neg).unwrap_or("?"));
-            let tol = coppercraft_route::pair_rules(b, &pr, None).tolerance;
-            let mismatch = (lp - ln).abs();
-            pairs.push(json!({"pair": pr.name, "nets": [np, nn], "lengths": [lp, ln], "mismatch": mismatch, "tolerance": tol, "matched": tol.map(|t| mismatch <= t)}));
+            let mut report = json!(coppercraft_route::skew(b, &pr));
+            (report["pair"], report["nets"], report["lengths"]) = (json!(pr.name), json!([np, nn]), json!([lp, ln]));
+            pairs.push(report);
         }
         checks.push(check("matched_lengths", true, unmatched, "lengthen each listed net to within the tolerance of the longest (route it with a small detour); for a pair, route it again with pcb.route.diff_pair so both run side by side"));
         checks.push(check("diff_pair_geometry", false, geometry, "route the pair again with pcb.route.diff_pair, which uses the DiffPairsRouting width and gap and changes layer through a via pair; or change the rule (rules.set DiffPairsRouting) if the stackup needs other numbers"));

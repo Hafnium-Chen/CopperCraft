@@ -11,7 +11,7 @@
 //! ids, or written as on a new sheet when there is none; deleted objects go with everything they own, and OWNERINDEX is renumbered.
 
 use super::new::added::{Added, fits};
-use super::{Report, fmt_float, letters, older};
+use super::{Report, fmt_float, fonts, letters, older};
 use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Component, Item, Kind, PortIo, PowerStyle, SheetSymbol, Side, Sheet};
@@ -26,7 +26,7 @@ pub(crate) fn e5(nm: i64) -> i64 {
 
 /// Write coordinate `name` (with `name_FRAC`) as `v` in 1/100000 mil, leaving out zero parts
 /// that were not there, as Altium does.
-fn set_coord(r: &mut Record, name: &str, v: i64) {
+pub(super) fn set_coord(r: &mut Record, name: &str, v: i64) {
     let (units, frac) = (v.div_euclid(1_000_000), v.rem_euclid(1_000_000) / 10);
     let fk = format!("{name}_FRAC");
     if units != 0 || r.get(name).is_some() {
@@ -123,7 +123,7 @@ fn set_line_style(r: &mut Record, style: &coppercraft_model::sch::LineStyle, bus
 }
 
 /// Set a whole-number field, leaving it out when zero as Altium does.
-fn set_int(r: &mut Record, key: &str, v: i64) {
+pub(super) fn set_int(r: &mut Record, key: &str, v: i64) {
     if r.get_i64(key).unwrap_or(0) != v {
         if v == 0 { r.remove(key) } else { r.set(key, v.to_string()) }
     }
@@ -144,14 +144,14 @@ fn set_angle(r: &mut Record, key: &str, v: f64) {
     if v == 0.0 { r.remove(key) } else { r.set(key, fmt_float(v, old.as_deref().unwrap_or(""))) }
 }
 
-fn set_flag(r: &mut Record, key: &str, on: bool) {
+pub(super) fn set_flag(r: &mut Record, key: &str, on: bool) {
     if r.get_bool(key).unwrap_or(false) != on {
         if on { r.set(key, "T") } else { r.remove(key) }
     }
 }
 
 /// Set a text, unless it holds the record separator or a line break.
-fn put_text(r: &mut Record, key: &str, now: &str) -> Result<(), &'static str> {
+pub(super) fn put_text(r: &mut Record, key: &str, now: &str) -> Result<(), &'static str> {
     if now.contains(|c: char| c == '|' || c.is_control()) {
         return Err("texts with a | or a line break in them");
     }
@@ -524,16 +524,6 @@ pub(super) fn port_text(p: &coppercraft_model::sch::Port) -> i64 {
     p.text_color.map_or(super::PORT_LINE, |c| i64::from(crate::sch::rgb(c.into())))
 }
 
-/// Whether an edit changed a font that [`write_item`] does not write.
-fn font_changed(was: &Kind, now: &Kind) -> bool {
-    match (was, now) {
-        (Kind::PowerPort(a), Kind::PowerPort(b)) => a.font != b.font,
-        (Kind::Port(a), Kind::Port(b)) => a.font != b.font,
-        (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => a.name_font != b.name_font || a.file_font != b.file_font || a.entries.iter().zip(&b.entries).any(|(p, q)| p.font != q.font),
-        _ => false,
-    }
-}
-
 /// What of a sheet Altium's file does not get in full.
 pub(super) fn sheet_warnings(file: &str, sheet: &Sheet) -> Vec<String> {
     off_sheet_warning(file, sheet).into_iter().chain(typed_parameter_warning(file, sheet)).collect()
@@ -696,8 +686,8 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
         _ => return Err("objects that changed kind"),
     }
     match (was, now) {
-        (Kind::NetLabel(a), Kind::NetLabel(b)) if a.font != b.font => set_font(doc, i, &b.font),
-        (Kind::Text(a), Kind::Text(b)) if a.font != b.font => set_font(doc, i, &b.font),
+        (Kind::NetLabel(a), Kind::NetLabel(b)) if a.font != b.font => fonts::set_face(doc, i, &b.font),
+        (Kind::Text(a), Kind::Text(b)) if a.font != b.font => fonts::set_face(doc, i, &b.font),
         _ => Ok(()),
     }
 }
@@ -712,50 +702,6 @@ pub(super) fn altium_family(family: &str) -> &str {
     }
 }
 
-/// Point object `i` (a net label, label or text frame) at the sheet's font entry for `font`, at
-/// the size and rotation its own entry has. An entry whose name maps to the same family keeps
-/// its name (an Arial text made bold stays Arial). With no matching entry the table (on the
-/// sheet record, object 0) gains one. The schematic default is Altium's Times New Roman.
-pub(super) fn set_font(doc: &mut SchDoc, i: usize, font: &coppercraft_model::pcb::TextFont) -> Result<(), &'static str> {
-    use coppercraft_model::pcb::TextFont;
-    let sheet = doc.objects().first().filter(|r| r.kind() == Some(T::Sheet) && r.is_text()).ok_or("sheets without a font table")?;
-    let count = sheet.count("FONTIDCOUNT");
-    let cur = doc.objects()[i].get_i64("FONTID").unwrap_or(1).clamp(1, count.max(1));
-    let field = |k: &str, j: i64| sheet.get_str(&format!("{k}{j}")).unwrap_or_default();
-    let flag = |k: &str, j: i64| sheet.get_bool(&format!("{k}{j}")).unwrap_or(false);
-    let cur_name = field("FONTNAME", cur);
-    let (name, bold, italic) = match font {
-        TextFont::Stroke | TextFont::StrokeAltium => ("Times New Roman".to_string(), false, false),
-        TextFont::TrueType { family, bold, italic } if crate::family_of(&cur_name) == family.as_str() && !cur_name.is_empty() => (cur_name.clone(), *bold, *italic),
-        TextFont::TrueType { family, bold, italic } => (altium_family(family).to_string(), *bold, *italic),
-    };
-    let same_cell = |j: i64| ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"].iter().all(|k| field(k, j) == field(k, cur));
-    let found = (1..=count).find(|&j| same_cell(j) && field("FONTNAME", j).eq_ignore_ascii_case(&name) && flag("BOLD", j) == bold && flag("ITALIC", j) == italic);
-    let id = match found {
-        Some(j) => j,
-        None => {
-            let j = count + 1;
-            let copy: Vec<(String, String)> = ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"].iter().filter(|k| !field(k, cur).is_empty()).map(|k| (format!("{k}{j}"), field(k, cur))).collect();
-            let sheet = &mut doc.objects_mut()[0];
-            for (k, v) in copy {
-                sheet.set(&k, v);
-            }
-            sheet.set(&format!("FONTNAME{j}"), name);
-            for (k, on) in [("BOLD", bold), ("ITALIC", italic)] {
-                if on {
-                    sheet.set(&format!("{k}{j}"), "T");
-                }
-            }
-            sheet.set("FONTIDCOUNT", j.to_string());
-            j
-        }
-    };
-    if id != cur || doc.objects()[i].get("FONTID").is_none() {
-        doc.objects_mut()[i].set("FONTID", id.to_string());
-    }
-    Ok(())
-}
-
 /// Every unique id in the file.
 fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
     doc.header.records.iter().chain(doc.additional.iter().flat_map(|a| &a.records)).filter_map(|r| r.get_str("UNIQUEID")).collect()
@@ -766,10 +712,15 @@ fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
 fn fresh(r: &mut Record, ids: &mut BTreeSet<String>, seed: &str) {
     r.remove("INDEXINSHEET");
     if r.get("UNIQUEID").is_some() {
-        let id = (0..).map(|k| letters(seed, k)).find(|id| !ids.contains(id)).unwrap_or_default();
-        ids.insert(id.clone());
-        r.set("UNIQUEID", id);
+        r.set("UNIQUEID", new_id(ids, seed));
     }
+}
+
+/// A unique id that is not in `ids` yet.
+pub(super) fn new_id(ids: &mut BTreeSet<String>, seed: &str) -> String {
+    let id = (0..).map(|k| letters(seed, k)).find(|id| !ids.contains(id)).unwrap_or_default();
+    ids.insert(id.clone());
+    id
 }
 
 /// Drop every point field of a record, before writing the new object's own.
@@ -961,8 +912,8 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
     // The copy has its pattern's font; give it its own.
     let new = doc.objects().len() - 1;
     match (it, &refs.iter().find(|(i, _)| *i == ti).map(|(_, t)| &t.kind)) {
-        (Kind::NetLabel(l), Some(Kind::NetLabel(t))) if l.font != t.font => set_font(doc, new, &l.font),
-        (Kind::Text(l), Some(Kind::Text(t))) if l.font != t.font => set_font(doc, new, &l.font),
+        (Kind::NetLabel(l), Some(Kind::NetLabel(t))) if l.font != t.font => fonts::set_face(doc, new, &l.font),
+        (Kind::Text(l), Some(Kind::Text(t))) if l.font != t.font => fonts::set_face(doc, new, &l.font),
         _ => Ok(()),
     }
 }
@@ -1003,18 +954,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let file = sheet.file.as_str();
     let mut scratch = imported.clone();
     let reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
-    let settings: Vec<&str> = [
-        ("sheet parameters", reference.params != sheet.params),
-        ("paper size", reference.size != sheet.size),
-        ("template", older::template_changed(&reference.template, sheet)),
-        ("sheet frame", reference.frame != sheet.frame),
-        ("system font", reference.system_font != sheet.system_font),
-    ].into_iter().filter(|s| s.1).map(|s| s.0).collect();
-    if !settings.is_empty() {
-        report.warnings.push(format!("{file}: changes to the {} are not written back to the SchDoc yet: make them in Altium under Document Options", settings.join(", ")));
-    }
     report.warnings.extend(sheet_warnings(file, sheet));
-    let mut fonts = 0;
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),
         _ => None,
@@ -1034,7 +974,10 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     let mut kept = BTreeSet::new();
     let mut ids = unique_ids(doc);
-    let mut added = 0;
+    let new_system = reference.system_font != sheet.system_font;
+    let settings = super::settings::write(doc, &reference, sheet, &mut ids);
+    report.warnings.extend(settings.warnings);
+    let mut added = settings.added;
     let mut pics = Pictures::default();
     // New items that nothing on the sheet is like.
     let mut alone = vec![];
@@ -1045,6 +988,10 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
                 match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
                     Ok(()) => {
                         added += doc.header.records.len() - snapshot;
+                        // It may be a copy of one with other fonts.
+                        if let Err(what) = fonts::write(doc, snapshot - 1, None, &it.kind) {
+                            *stuck.entry(what).or_default() += 1;
+                        }
                         if matches!(it.kind, Kind::Component(_)) {
                             whole.is_in_file(it.id, &doc.header.records[snapshot]);
                         }
@@ -1091,11 +1038,14 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         } else if was.style != it.style {
             *stuck.entry("colour, fill and line style changes on existing objects").or_default() += 1;
         }
+        if k.0 == "FileHeader"
+            && (new_system || was.kind != it.kind)
+            && let Err(what) = fonts::write(doc, k.1, Some(&was.kind), &it.kind)
+        {
+            *stuck.entry(what).or_default() += 1;
+        }
         if was.kind == it.kind {
             continue;
-        }
-        if font_changed(&was.kind, &it.kind) {
-            fonts += 1;
         }
         if k.0 != "FileHeader" {
             *stuck.entry("harness and blanket objects in /Additional").or_default() += 1;
@@ -1137,11 +1087,12 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             }
         }
     }
-    let (masks, gone): (Vec<usize>, Vec<usize>) = old.iter().filter(|(k, _)| !seen.contains(*k) && k.0 == "FileHeader").map(|(k, _)| k.1).partition(|&i| doc.objects()[i].kind() == Some(T::CompileMask));
+    let (masks, mut gone): (Vec<usize>, Vec<usize>) = old.iter().filter(|(k, _)| !seen.contains(*k) && k.0 == "FileHeader").map(|(k, _)| k.1).partition(|&i| doc.objects()[i].kind() == Some(T::CompileMask));
     if !masks.is_empty() {
         // A project imported before masks were read has none, and must not wipe Altium's.
         report.warnings.push(format!("{file}: {} compile masks that are not in this project are still in the SchDoc: if you deleted them, delete them in Altium too", masks.len()));
     }
+    gone.extend(settings.gone);
     let harness_gone = old.keys().filter(|k| !seen.contains(*k) && k.0 != "FileHeader").count();
     // Kept records sit first, in their old order, whether or not deletions renumbered them.
     let changed_among = |doc: &SchDoc, del: &BTreeSet<usize>| (0..count).filter(|i| !del.contains(i)).enumerate().filter(|&(n, i)| doc.header.records[n + 1] != before[i + 1]).count();
@@ -1170,9 +1121,6 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         }
     }
     report.warnings.extend(older::warning(file, &kept));
-    if fonts > 0 {
-        report.warnings.push(format!("{file}: changed fonts of power ports, ports, sheet symbols and sheet entries are not written back to the SchDoc yet ({fonts} objects; their other edits were not affected)"));
-    }
     for (what, n) in stuck {
         report.warnings.push(format!("{file}: {n} edited objects were not written back ({what} are not written to SchDoc yet)"));
     }

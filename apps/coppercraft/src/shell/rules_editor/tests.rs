@@ -258,6 +258,25 @@ fn values_read_as_they_do_in_the_tree() {
 }
 
 #[test]
+fn a_matched_rule_shows_the_tolerance_it_uses() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::MatchedLengths, "DDR", 1);
+    for (k, v) in [("TOLERANCE", "5mil"), ("USEDELAYUNITS", "TRUE"), ("DELAYTOLERANCE", "50.000000")] {
+        rule.set(k, v);
+    }
+    ui.shell.rules_ed.draft.push(rule);
+    let i = ui.shell.rules_ed.draft.len() - 1;
+    assert_eq!(kinds::summary(ui.draft("DDR"), true), "50 ps");
+    ui.shell.rules_ed.select(Sel::Rule(i));
+    assert!(ui.shows("ps") && !ui.shows("0.127"));
+    let value = ui.at("50", PANE);
+    ui.retype(value, "2.5");
+    assert_eq!(ui.draft("DDR").get("DELAYTOLERANCE"), Some("2.5"));
+    ui.shell.rules_ed.draft[i].set("USEDELAYUNITS", "FALSE");
+    assert!(ui.shows("0.127") && !ui.shows("ps"));
+}
+
+#[test]
 fn esc_closes_only_when_nothing_is_lost() {
     let mut ui = Ui::new();
     ui.frame(vec![Event::PointerMoved(fake::MAIN.center())]);

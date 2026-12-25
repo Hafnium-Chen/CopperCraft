@@ -4,6 +4,8 @@
 //! The record keeps its raw bytes. `set` splices only the one value (or appends a new pair) and
 //! fixes the length, so untouched pairs, odd spacing and encodings survive an edit.
 
+use std::collections::HashMap;
+
 use super::record::{Record, rd_u32};
 use crate::sch::{decode_cp1252, encode_cp1252};
 
@@ -17,6 +19,17 @@ pub struct PropRec<const P: usize> {
 pub type PropRecord = PropRec<0>;
 /// Rules6 record: `u16 rule kind`, `u32 length`, properties.
 pub type RuleRecord = PropRec<2>;
+
+/// A record's values by key, split once: for reading many keys of a long record, as a polygon's
+/// corners are, where each [`PropRec::get`] would go through all of it again.
+pub struct Values<'a>(HashMap<&'a [u8], &'a [u8]>);
+
+impl Values<'_> {
+    /// What [`PropRec::get`] gives for `key`.
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.0.get(format!("%UTF8%{key}").as_bytes()).or_else(|| self.0.get(key.as_bytes())).map(|v| lossy(v))
+    }
+}
 
 impl<const P: usize> Record for PropRec<P> {
     fn frame(data: &[u8]) -> Option<usize> {
@@ -113,6 +126,18 @@ impl<const P: usize> PropRec<P> {
             return Some(lossy(&self.raw[s..e]));
         }
         self.find(key).map(|(s, e)| lossy(&self.raw[s..e]))
+    }
+
+    /// All values by key, the first where a key repeats.
+    pub fn values(&self) -> Values<'_> {
+        let mut out = HashMap::new();
+        for (s, e) in self.segments() {
+            let seg = &self.raw[s..e];
+            if let Some(p) = seg.iter().position(|&c| c == b'=') {
+                out.entry(&seg[..p]).or_insert(&seg[p + 1..]);
+            }
+        }
+        Values(out)
     }
 
     pub fn get_i64(&self, key: &str) -> Option<i64> {
@@ -233,6 +258,16 @@ mod tests {
         assert_eq!(r.get("NOPE"), None);
         assert_eq!(r.pairs().len(), 3);
         assert_eq!(r.pairs()[0], ("RECORD".into(), "Net".into()));
+    }
+
+    #[test]
+    fn values_reads_what_get_reads() {
+        let r = rec("|A=1|A=2|%UTF8%N=caf\u{e9}|N=cafe|BARE|BARE=x|E=|=y|V=a=b");
+        let v = r.values();
+        for key in ["A", "N", "%UTF8%N", "BARE", "E", "V", "", "NOPE"] {
+            assert_eq!(v.get(key), r.get(key), "{key}");
+        }
+        assert_eq!((v.get("A").as_deref(), v.get("N").as_deref(), v.get("V").as_deref()), (Some("1"), Some("caf\u{e9}"), Some("a=b")));
     }
 
     #[test]

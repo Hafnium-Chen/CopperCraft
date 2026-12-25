@@ -188,11 +188,12 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
 /// `SAn`, `EAn`): straight or arc edges from each vertex to the next.
 fn outline_edges(r: &PropRecord) -> Vec<Edge> {
     let n = r.pairs().iter().filter(|(k, _)| k.strip_prefix("VX").is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))).count();
+    let r = r.values();
     let at = |i: usize| -> Option<Point> { Some(pt(len(r.get(&format!("VX{i}")))?, len(r.get(&format!("VY{i}")))?)) };
     let mut out = vec![];
     for i in 0..n {
         let (Some(a), Some(b)) = (at(i), at((i + 1) % n)) else { continue };
-        if r.get_i64(&format!("KIND{i}")) == Some(1) {
+        if r.get(&format!("KIND{i}")).and_then(|k| k.trim().parse().ok()) == Some(1i64) {
             let c = pt(len(r.get(&format!("CX{i}"))).unwrap_or(0), len(r.get(&format!("CY{i}"))).unwrap_or(0));
             let rad = len(r.get(&format!("R{i}"))).unwrap_or(0);
             let arc = Arc::from_angles(c, rad, num(r.get(&format!("SA{i}"))), num(r.get(&format!("EA{i}"))));

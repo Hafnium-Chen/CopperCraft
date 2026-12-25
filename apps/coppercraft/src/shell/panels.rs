@@ -168,6 +168,8 @@ pub struct State {
     /// Add/Remove Library: the form for a git library and the last result.
     lib_form: [String; 3],
     lib_out: Option<Result<String, String>>,
+    /// The command that waits there for a yes to the library's address, its parameters and the address.
+    lib_asked: Option<(&'static str, serde_json::Value, String)>,
     /// The Manufacturer Part Search panel: the text typed, the running background search (its
     /// answer arrives here) and the rest of it.
     pub(super) sup_query: String,
