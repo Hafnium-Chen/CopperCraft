@@ -45,10 +45,15 @@ fn gerber(s: &Session) -> Vec<bool> {
 
 /// The layers where DRC finds other copper too close to the pad.
 fn drc(s: &Session) -> Vec<bool> {
+    drc_at(s, 1.95)
+}
+
+/// The layers where DRC finds other copper `r` mm from the pad's middle too close.
+fn drc_at(s: &Session, r: f64) -> Vec<bool> {
     let close = |l: u8| {
         let mut s = coppercraft_engine::session_with(s.project.clone());
         let id = s.project.new_id();
-        let kind = Kind::Track { layer: Layer::Copper(l), a: near(1.95, 45.0), b: near(1.96, 45.0), width: mm(0.1) };
+        let kind = Kind::Track { layer: Layer::Copper(l), a: near(r, 45.0), b: near(r + 0.01, 45.0), width: mm(0.1) };
         s.project.boards[0].items.push(Item { id, origin: None, net: Some(OTHER), kind }.into());
         let r = s.run("pcb.drc", json!({"board": 0})).unwrap();
         r["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "clearance" || v["kind"] == "short")
@@ -98,6 +103,9 @@ fn a_plated_pad_has_copper_except_where_its_shape_is_removed() {
     let s = session([5.0; 3], true, &[1, 2]);
     assert_eq!((gerber(&s), drc(&s)), (vec![true, false, false, true], vec![true, false, false, true]));
     assert_eq!(filled(&s, "B", &[near(1.95, 45.0)]), [false, true, true, false]);
+    // Where the shape is removed, the hole still keeps its clearance.
+    assert_eq!((filled(&s, "B", &[near(1.65, 45.0)]), drc_at(&s, 1.6)), (vec![false; 4], vec![true; 4]));
+    assert_eq!(filled(&s, "B", &[near(1.75, 45.0)]), [false, true, true, false]);
     assert_eq!(gerber(&session([3.0; 3], true, &[])), [true; 4]);
     assert_eq!(drc(&session([3.0; 3], true, &[])), [true; 4]);
 }

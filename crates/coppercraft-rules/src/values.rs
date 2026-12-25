@@ -136,6 +136,10 @@ macro_rules! values {
             pub fn read(r: &Rule) -> Self {
                 $name { $($f: read(r, $key),)* }
             }
+            /// [`read`](Self::read), where a value whose key has `own` before it goes first.
+            pub fn read_own(r: &Rule, own: &str) -> Self {
+                $name { $($f: read(r, &format!("{own}{}", $key)).or_else(|| read(r, $key)),)* }
+            }
             pub fn write(&self, r: &mut Rule) {
                 $(write(r, $key, &self.$f);)*
             }
@@ -220,6 +224,25 @@ values!(
         air_gap: Length = "RELIEFAIRGAP",
     }
 );
+
+/// What joins a plane or a polygon. Newer Altium files give its connect rule values for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joins {
+    /// A pad with a hole. Only those reach an internal plane.
+    Pad,
+    SmdPad,
+    Via,
+}
+
+impl PlaneConnect {
+    /// What goes before the keys of the values for pads, and of those for vias.
+    pub const APART: &[&str] = &["PAD.", "VIA."];
+
+    /// The values of `r` for `what`: its own where the rule has them, else those for all.
+    pub fn of(r: &Rule, what: Joins) -> Self {
+        Self::read_own(r, Self::APART[usize::from(what == Joins::Via)])
+    }
+}
 values!(PlaneClearance { clearance: Length = "CLEARANCE" });
 values!(
     PolygonConnect {
@@ -230,6 +253,16 @@ values!(
         air_gap: Length = "AIRGAPWIDTH",
     }
 );
+
+impl PolygonConnect {
+    /// What goes before the keys of the values for each of [`Joins`], in its order.
+    pub const APART: &[&str] = &["THPAD.", "SMDPAD.", "VIA."];
+
+    /// The values of `r` for `what`: its own where the rule has them, else those for all.
+    pub fn of(r: &Rule, what: Joins) -> Self {
+        Self::read_own(r, Self::APART[what as usize])
+    }
+}
 values!(
     Testpoint {
         side: String = "SIDE",

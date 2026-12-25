@@ -274,3 +274,38 @@ fn impedance_sizes_for_a_changed_stack_are_named_and_altiums_id_is_kept() {
     let pcb = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
     assert!(PcbDoc::read(&pcb).unwrap().rules().iter().all(|r| r.get(BASIS).is_none()));
 }
+
+/// Newer files give a connect rule values for pads and vias apart. Those are written back as they
+/// were, over the original and into a new file, and an edit of one leaves the others.
+#[test]
+fn connect_values_for_pads_and_vias_apart_come_back() {
+    let d = Dir::new("apart");
+    let plane = [("PAD.PLANECONNECTSTYLE", "Relief"), ("PAD.RELIEFCONDUCTORWIDTH", "15mil"), ("PAD.RELIEFENTRIES", "2"), ("PAD.RELIEFAIRGAP", "11mil"), ("PAD.RELIEFEXPANSION", "12mil"), ("VIA.PLANECONNECTSTYLE", "Direct"), ("VIA.RELIEFCONDUCTORWIDTH", "9mil"), ("VIA.RELIEFENTRIES", "4"), ("VIA.RELIEFAIRGAP", "8mil"), ("VIA.RELIEFEXPANSION", "7mil")];
+    let polygon = [("THPAD.CONNECTSTYLE", "Relief"), ("THPAD.AIRGAPWIDTH", "9mil"), ("SMDPAD.CONNECTSTYLE", "Direct"), ("SMDPAD.RELIEFENTRIES", "2"), ("VIA.CONNECTSTYLE", "NoConnect"), ("VIA.RELIEFCONDUCTORWIDTH", "13mil")];
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    for (code, kind, name, values) in [(6u16, "PlaneConnect", "Planes", &plane[..]), (20, "PolygonConnect", "Polygons", &polygon[..])] {
+        assert_eq!(RuleKind::parse(kind).rules6_code(), Some(code));
+        let common = [("RULEKIND", kind), ("NAME", name), ("UNIQUEID", &name[..6]), ("SCOPE1EXPRESSION", "All"), ("SCOPE2EXPRESSION", "All"), ("ENABLED", "TRUE"), ("PRIORITY", "1")];
+        let mut raw = RuleRecord::from_pairs(&[&common, values].concat()).raw().to_vec();
+        raw[..2].copy_from_slice(&code.to_le_bytes());
+        doc.rules_mut().push(RuleRecord::from_raw(raw));
+    }
+    doc.to_compound().write(&d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    rule(&mut imp, "Planes").set("VIA.RELIEFAIRGAP", "10mil");
+    rule(&mut imp, "Polygons").set("THPAD.AIRGAPWIDTH", "10mil");
+    let to = d.0.join("new");
+    export_new(&imp.project, &to).unwrap();
+    for file in [d.export(&imp, "out").1, to.join(FILE)] {
+        let doc = PcbDoc::read(&file).unwrap();
+        for (name, values, edited) in [("Planes", &plane[..], "VIA.RELIEFAIRGAP"), ("Polygons", &polygon[..], "THPAD.AIRGAPWIDTH")] {
+            let r = doc.rules().iter().find(|r| r.get("NAME").as_deref() == Some(name)).unwrap();
+            for (k, v) in values {
+                assert_eq!(r.get(k).as_deref(), Some(if *k == edited { "10mil" } else { v }), "{name} {k} in {}", file.display());
+            }
+            for k in ["PLANECONNECTSTYLE", "CONNECTSTYLE", "RELIEFENTRIES"] {
+                assert_eq!(r.get(k), None, "{name}: no value for all is made up");
+            }
+        }
+    }
+}

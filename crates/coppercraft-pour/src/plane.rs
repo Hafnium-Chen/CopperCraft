@@ -8,6 +8,7 @@ use super::*;
 use book::Gaps;
 use coppercraft_model::geom::{Rect, pt};
 use coppercraft_model::pcb::{NetId, Pour};
+use coppercraft_model::rules::values::{Joins, PlaneConnect};
 use coppercraft_shapes::Info;
 use flat::Geo;
 use geo::Shape;
@@ -25,7 +26,7 @@ const EXPANSION: f64 = 508_000.0;
 /// Altium's plane reliefs have their spokes on the diagonals.
 const SPOKES_AT: f64 = 45.0;
 
-fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> Join {
+fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64, via: bool) -> Join {
     if let Some(c) = explicit {
         return match c {
             PourConnect::Direct => Join::Direct,
@@ -33,10 +34,7 @@ fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> J
             PourConnect::Relief { spokes, width, air_gap, .. } => Join::Relief { expansion: EXPANSION, gap: air_gap as f64, width: width as f64, spokes },
         };
     }
-    let v = match rule.map(Rule::values) {
-        Some(RuleValues::PlaneConnect(v)) => v,
-        _ => return Join::Relief { expansion: EXPANSION, gap: mil(10.0) as f64, width: mil(10.0) as f64, spokes: 4 },
-    };
+    let v = rule.map(|r| PlaneConnect::of(r, if via { Joins::Via } else { Joins::Pad })).unwrap_or_default();
     match v.style {
         Some(ConnectStyle::Direct) => Join::Direct,
         Some(ConnectStyle::NoConnect) => Join::Clear(clearance),
@@ -49,11 +47,17 @@ fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> J
     }
 }
 
+/// Whether reading only the plain values of a PlaneConnect rule, as versions before its values for
+/// pads and vias apart were read did, gives some hole another join.
+pub(crate) fn misread(rule: &Rule) -> bool {
+    rule.is_apart() && [false, true].into_iter().any(|via| join(Some(rule), None, 0.0, via) != join(Some(&rule.plain()), None, 0.0, via))
+}
+
 /// The relief of a hole on an internal plane by its PlaneConnect `rule` and the pour's own
 /// settings, and how far from the hole's edge its air gap starts. None when the hole joins the
 /// plane directly or not at all.
 pub fn plane_relief(overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Option<(Connect, Coord)> {
-    match join(rule, if via { overrides.vias } else { overrides.pads }, 0.0) {
+    match join(rule, if via { overrides.vias } else { overrides.pads }, 0.0, via) {
         Join::Relief { expansion, gap, width, spokes } => Some((Connect::Relief { spokes, angle: SPOKES_AT, conductor_width: width as Coord, air_gap: gap as Coord }, expansion as Coord)),
         _ => None,
     }
@@ -123,7 +127,7 @@ impl<'a> Rules<'a> {
             _ => None,
         });
         let clearance = clearance.unwrap_or(s.clearance) as f64;
-        if ours { join(connect, if via { o.vias } else { o.pads }, clearance) } else { Join::Clear(clearance) }
+        if ours { join(connect, if via { o.vias } else { o.pads }, clearance, via) } else { Join::Clear(clearance) }
     }
 
     /// The join at hole `c`, and the one the board-wide rules alone would give it.
@@ -230,8 +234,9 @@ fn on_planes(board: &Board) -> BTreeMap<Id, Placed<'_>> {
 fn reach(board: &Board, planes: &BTreeMap<Id, Placed>) -> Coord {
     let (s, book) = (Settings::from_board(board), Book::of(board));
     let rules = Rules::of(&book);
-    let mut joins = vec![join(None, None, 0.0)];
-    joins.extend(rules.connect.iter().map(|r| join(Some(r), None, 0.0)));
+    let mut joins = vec![join(None, None, 0.0, false)];
+    // A rule can give pads and vias values of their own, so the wider of the two counts.
+    joins.extend(rules.connect.iter().flat_map(|r| [false, true].map(|via| join(Some(r), None, 0.0, via))));
     let (mut gap, mut width) = (0, 0);
     for r in &rules.clear {
         if let RuleValues::PlaneClearance(v) = r.values() {
@@ -242,7 +247,7 @@ fn reach(board: &Board, planes: &BTreeMap<Id, Placed>) -> Coord {
         let Kind::Pour(p) = &it.kind else { continue };
         gap = gap.max(book.gaps(i, &s).reach());
         width = width.max(s.with_pour(&p.settings).min_width);
-        joins.extend([p.settings.pads, p.settings.vias].into_iter().flatten().map(|c| join(None, Some(c), 0.0)));
+        joins.extend([p.settings.pads, p.settings.vias].into_iter().flatten().map(|c| join(None, Some(c), 0.0, false)));
     }
     let relief = joins.iter().map(|j| if let Join::Relief { expansion, gap, .. } = j { (expansion + gap) as Coord } else { 0 }).max().unwrap_or(0);
     let tol = s.tolerance.max(100);

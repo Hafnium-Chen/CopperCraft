@@ -1786,68 +1786,81 @@ fn close_up(doc: &mut PcbDoc, object: &str, gone: &BTreeSet<usize>) {
     }
 }
 
-/// Set via record `n` to have no pad on the inner `layers`. Flags for layers the file does not
-/// use are kept. False when the record cannot hold them.
-fn put_pad_flags(doc: &mut PcbDoc, cv: &Conv, n: usize, layers: &[Layer]) -> bool {
-    let had = doc.vias()[n].unused_layer_ids();
+/// Set via or pad record `n` to have no pad on the inner `layers`. Flags for layers the file does
+/// not use are kept. False when the record cannot hold them.
+fn put_pad_flags(doc: &mut PcbDoc, cv: &Conv, stream: &str, n: usize, layers: &[Layer]) -> bool {
+    let pad = stream == "Pads6";
+    let had = if pad { doc.pads()[n].unused_layer_ids() } else { doc.vias()[n].unused_layer_ids() };
     let mut ids: Vec<u8> = had.iter().copied().filter(|id| !cv.cx.copper.contains(id)).collect();
     ids.extend(layers.iter().filter_map(|&l| cv.layer(l)).map(|id| id as u8).filter(|id| (2..=31).contains(id)));
     ids.sort_unstable();
     ids.dedup();
-    ids == had || doc.vias_mut()[n].set_unused_layer_ids(&ids)
+    ids == had || if pad { doc.pads_mut()[n].set_unused_layer_ids(&ids) } else { doc.vias_mut()[n].set_unused_layer_ids(&ids) }
 }
 
-/// The vias whose removed pads changed since the import get new flags in their records; every
+/// The inner layers each via and pad of the board has no pad on, by its item.
+fn removed_pads(board: &Board) -> BTreeMap<coppercraft_model::Id, BTreeSet<Layer>> {
+    let parts: std::collections::HashMap<_, _> = board.components.iter().map(|c| (c.id, c)).collect();
+    let mut out = BTreeMap::new();
+    for s in board.stripped.iter().filter(|s| !s.layers.is_empty()) {
+        let layers: BTreeSet<Layer> = s.layers.iter().copied().collect();
+        let Some(name) = &s.pad else {
+            out.insert(s.id, layers);
+            continue;
+        };
+        for i in parts.get(&s.id).iter().flat_map(|c| &c.footprint.items) {
+            if matches!(&i.kind, Kind::Pad(p) if p.name == *name) {
+                out.insert(i.id, layers.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The vias and pads whose removed pads changed since the import get new flags in their records; every
 /// other record is left alone. `cur` and `old` are the board's and the original's items by
 /// record. Returns the vias whose records could not hold them.
 fn write_pad_flags(board: &Board, reference: &Board, doc: &mut PcbDoc, cv: &Conv, cur: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, old: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, report: &mut Report) -> Vec<coppercraft_model::Id> {
     let mut failed = vec![];
-    let set = |l: &[Layer]| l.iter().copied().collect::<BTreeSet<_>>();
+    let (now, then) = (removed_pads(board), removed_pads(reference));
     for (key, &(it, pl)) in cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
-        let layers = board.stripped_layers(it.id, None);
-        if key.0 != "Vias6" || !matches!(it.kind, Kind::Via(_)) || set(layers) == set(reference.stripped_layers(was.id, None)) {
+        let layers = now.get(&it.id);
+        if !matches!((key.0.as_str(), &it.kind), ("Vias6", Kind::Via(_)) | ("Pads6", Kind::Pad(_))) || layers == then.get(&was.id) {
             continue;
         }
-        if !put_pad_flags(doc, cv, key.1 as usize, layers) {
+        let layers: Vec<Layer> = layers.into_iter().flatten().copied().collect();
+        if !put_pad_flags(doc, cv, &key.0, key.1 as usize, &layers) {
             failed.push(it.id);
         } else if it.kind == was.kind && it.net == was.net && pl == wpl {
             // Not already counted as edited.
-            *report.changed.entry("Vias6".into()).or_default() += 1;
+            *report.changed.entry(key.0.clone()).or_default() += 1;
         }
     }
     failed
 }
 
-/// Through-hole pads with inner pads removed are written full (where Altium keeps a pad's flags is
-/// not known), and so are the vias in `unflagged`: say where.
+/// The vias and through-hole pads in `unflagged` have inner pads removed, and are written full: say
+/// where.
 fn warn_full_pads(board: &Board, unflagged: &[coppercraft_model::Id], file: &str, report: &mut Report) {
-    let spot = |p: coppercraft_model::geom::Point| format!("({:.3}, {:.3}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6);
-    let items: std::collections::HashMap<_, _> = board.items.iter().map(|i| (i.id, (&**i, None))).chain(board.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (i.id, (i, Some(c.placement.xf())))))).collect();
-    let mut full = vec![];
-    for s in board.stripped.iter().filter(|s| !s.layers.is_empty()) {
-        if let Some(name) = &s.pad {
-            let Some(c) = board.components.iter().find(|c| c.id == s.id) else { continue };
-            for i in &c.footprint.items {
-                if let Kind::Pad(p) = &i.kind
-                    && p.name == *name
-                {
-                    full.push(spot(c.placement.xf().apply(p.at)));
-                }
-            }
-        } else if let Some((i, pl)) = items.get(&s.id) {
+    let removed = removed_pads(board);
+    let items = board.items.iter().map(|i| (&**i, None)).chain(board.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (i, Some(c.placement.xf())))));
+    let full: Vec<String> = items
+        .filter(|(i, _)| unflagged.contains(&i.id) && removed.contains_key(&i.id))
+        .filter_map(|(i, pl)| {
             let at = match &i.kind {
-                Kind::Via(v) if unflagged.contains(&s.id) => v.at,
+                Kind::Via(v) => v.at,
                 Kind::Pad(p) => p.at,
-                _ => continue,
+                _ => return None,
             };
-            full.push(spot(pl.map_or(at, |p| p.apply(at))));
-        }
-    }
+            let p = pl.map_or(at, |p| p.apply(at));
+            Some(format!("({:.3}, {:.3}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6))
+        })
+        .collect();
     if !full.is_empty() {
         let more = if full.len() > 5 { format!(" and {} more", full.len() - 5) } else { String::new() };
         let at = full[..full.len().min(5)].join(", ");
-        report.warnings.push(format!("{file}: {} vias or through-hole pads have inner pads removed that the written file still has full (not written back yet), so they can short to copper placed near them: do Remove Unused Pad Shapes in Altium and run its DRC before making outputs: at {at}{more}", full.len()));
+        report.warnings.push(format!("{file}: {} vias or through-hole pads have inner pads removed that the written file still has full (their records have no place for it), so they can short to copper placed near them: do Remove Unused Pad Shapes in Altium and run its DRC before making outputs: at {at}{more}", full.len()));
     }
 }
 
@@ -1910,6 +1923,7 @@ fn sync_pairs(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) 
 fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file: &str, place: impl Fn(&coppercraft_model::pcb::Component) -> Option<(usize, bool)>) -> Vec<coppercraft_model::Id> {
     let mut regions = 0;
     let mut unflagged = vec![];
+    let removed = removed_pads(board);
     let rules = connect::Rules::of(board);
     let mut fresh = Fresh::new(doc, known);
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
@@ -1921,7 +1935,7 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
             }
             Kind::Region { .. } => regions += 1,
             _ => {
-                match add_item(doc, cv, it, None, board.stripped_layers(it.id, None), file, &mut fresh) {
+                match add_item(doc, cv, it, None, removed.get(&it.id), file, &mut fresh) {
                     Err(e) => report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind))),
                     Ok(flagged) => {
                         rules.fill(doc, it, None);
@@ -1970,7 +1984,7 @@ fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, re
                 regions += 1;
                 continue;
             }
-            match add_item(doc, cv, it, Some(owner), board.stripped_layers(it.id, None), file, &mut fresh) {
+            match add_item(doc, cv, it, Some(owner), removed.get(&it.id), file, &mut fresh) {
                 Ok(flagged) => {
                     rules.fill(doc, it, Some(owner));
                     unflagged.extend((!flagged).then_some(it.id));
@@ -2026,7 +2040,7 @@ fn kind_name(k: &Kind) -> &'static str {
 /// Append one primitive. Free tracks, arcs and vias copy a free record of the file when it has
 /// one (so flags we do not model keep the file's habits); everything else is built from scratch.
 /// On the keepout layer everything is a keepout; `fresh` knows those on a copper layer.
-fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: &[Layer], file: &str, fresh: &mut Fresh) -> Result<bool, String> {
+fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: Option<&BTreeSet<Layer>>, file: &str, fresh: &mut Fresh) -> Result<bool, String> {
     use ap::build;
     let keepout = fresh.known.keepouts.contains(&it.id);
     let kinds = fresh.known.kinds(it.id);
@@ -2102,11 +2116,12 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
         put(doc, stream, n, k, *v);
     }
     let mut flagged = true;
+    let removed: Vec<Layer> = removed.into_iter().flatten().copied().collect();
     match &it.kind {
         Kind::Via(_) => {
             build::simple_via(&mut doc.vias_mut()[n]);
             // The new via's own removed pads, not those of the record it was copied from.
-            flagged = put_pad_flags(doc, cv, n, removed);
+            flagged = put_pad_flags(doc, cv, stream, n, &removed);
         }
         Kind::Pad(p) => {
             let t = &mut doc.pads_mut()[n];
@@ -2115,6 +2130,7 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
             if let Some(slot) = p.hole.as_ref().and_then(|h| h.slot) {
                 build::set_pad_slot(t, ap::nm_to_units(slot), 0.0);
             }
+            flagged = put_pad_flags(doc, cv, stream, n, &removed);
         }
         Kind::Track { layer, .. } => keepout::set(&mut doc.tracks_mut()[n], keepout || *layer == Layer::KeepOut, keepout::TRACK, kinds),
         Kind::Arc { layer, .. } => keepout::set(&mut doc.arcs_mut()[n], keepout || *layer == Layer::KeepOut, keepout::ARC, kinds),

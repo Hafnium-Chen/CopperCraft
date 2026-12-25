@@ -107,6 +107,7 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::NAMES_REV => shared_name(fresh),
         pcb::PART_NAMES_REV => channel_part(fresh),
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
+        pcb::PADS_REV => removed_pads(fresh),
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -123,6 +124,14 @@ fn split_plane(fresh: &Project) -> Option<String> {
     let area = |i: &coppercraft_model::pcb::Item| matches!(&i.kind, Kind::Pour(p) if matches!(p.layer, Layer::Plane(_))) && i.origin.as_ref().is_some_and(|o| o.stream == "Polygons6");
     let b = fresh.boards.iter().find(|b| b.items.iter().any(|i| area(i)))?;
     Some(format!("this design was imported by an older CopperCraft, which left the split internal planes of {} without copper; import it again", b.name))
+}
+
+/// A through-hole pad was drawn on the inner layers it was removed on before `PADS_REV`.
+fn removed_pads(fresh: &Project) -> Option<String> {
+    use coppercraft_model::pcb::Kind;
+    let pad = |b: &coppercraft_model::pcb::Board, s: &coppercraft_model::pcb::Stripped| s.pad.is_some() || b.items.iter().any(|i| i.id == s.id && matches!(i.kind, Kind::Pad(_)));
+    let b = fresh.boards.iter().find(|b| b.stripped.iter().any(|s| pad(b, s)))?;
+    Some(format!("this design was imported by an older CopperCraft, which drew through-hole pads of {} on inner layers they were removed on, where they can short to other copper; import it again", b.name))
 }
 
 /// Drawings and pads on Mechanical 17 to 32 were read on 16 before `HIGH_REV`.

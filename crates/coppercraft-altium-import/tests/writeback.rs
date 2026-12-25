@@ -1725,7 +1725,7 @@ fn removed_via_pads_are_written_into_the_via_records() {
     assert_eq!(removed(&back.boards[0]), removed(&q.boards[0]));
 
     // A record that cannot hold flags (something else there, or the short form) keeps its bytes
-    // and is named, and so is a through-hole pad.
+    // and is named; a new part's through-hole pad gets its flags.
     let mut q = p.clone();
     q.boards[0].stripped.push(Stripped { id: ids[4], pad: None, layers: vec![l1] });
     let (bytes, report) = render(&q);
@@ -1743,7 +1743,7 @@ fn removed_via_pads_are_written_into_the_via_records() {
     q.boards[0].components.push(c.into());
     q.boards[0].stripped.push(Stripped { id: cid, pad: Some("1".into()), layers: vec![l1] });
     let w = pads(&render(&q).1.warnings);
-    assert!(w.len() == 1 && w[0].contains("2 vias or through-hole pads"), "{w:?}");
+    assert!(w.len() == 1 && w[0].contains("1 vias or through-hole pads"), "{w:?}");
 
     // New files, written from scratch, have short records: both vias are named, none flagged.
     let mut q = p.clone();
