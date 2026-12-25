@@ -393,8 +393,8 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|b| b.stack.layers.push(pcb::StackLayer { layer: None, name: "L".into(), kind: pcb::StackKind::Signal, thickness: 1, material: String::new(), dielectric_constant: None, ply: None, altium: Some(1) }),
         &|b| b.options.get_or_insert_default().hidden_layers.push(pcb::Layer::TopOverlay),
         &|b| b.options.get_or_insert_default().waivers.push(waiver.clone()),
-        &|b| b.pad_classes.push(Default::default()),
-        &|b| b.polygon_classes.push(Default::default()),
+        &|b| b.pad_classes.push(pcb::PadClass { name: "P".into(), pads: vec![] }),
+        &|b| b.polygon_classes.push(pcb::PolygonClass { name: "P".into(), polygons: vec![] }),
     ];
     for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).enumerate() {
         let mut b = board.clone();
