@@ -84,7 +84,7 @@ fn apply(b: &pcb::Board, cur: &pcb::PourSettings, a: &SettingsArg) -> Result<pcb
 fn fill(b: &mut pcb::Board, id: Id) -> Result<Value> {
     let s = Settings::from_board(b);
     coppercraft_pour::repour(b, id, &s).map_err(|e| Error::Refused(e.to_string()))?;
-    Ok(summary(b, id))
+    Ok(summary(b, id, &Blocked::new()))
 }
 
 /// What a command's change did to the pours: which were repoured, and which it left out of date.
@@ -121,12 +121,21 @@ pub(super) fn area_mm2(p: &pcb::Pour) -> f64 {
     (p.fill.iter().map(|g| g.area()).sum::<f64>() / 1e9).round() / 1000.0 + 0.0
 }
 
-fn summary(b: &pcb::Board, id: Id) -> Value {
+/// The board's pours that can never fill, found when first asked for. It takes a look at every pour
+/// on the board, so a list of pours shares one.
+type Blocked = std::cell::OnceCell<Vec<coppercraft_pour::Blocked>>;
+
+fn summaries(b: &pcb::Board, ids: impl IntoIterator<Item = Id>) -> Vec<Value> {
+    let blocked = Blocked::new();
+    ids.into_iter().map(|id| summary(b, id, &blocked)).collect()
+}
+
+fn summary(b: &pcb::Board, id: Id, blocked: &Blocked) -> Value {
     let Some(pcb::Kind::Pour(p)) = b.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { return json!({"id": id.0}) };
     let mut v = json!({"id": id.0, "name": p.name, "area_mm2": area_mm2(p), "islands": p.fill.len()});
     if p.fill.is_empty() {
-        v["warning"] = json!(empty_reason(b, id, p));
-    } else if area_mm2(p) * 1e13 < coppercraft_model::geom::ring_area(&p.outline).abs() && let Some(why) = blocked_reason(b, id, p) {
+        v["warning"] = json!(empty_reason(b, id, p, blocked));
+    } else if area_mm2(p) * 1e13 < coppercraft_model::geom::ring_area(&p.outline).abs() && let Some(why) = blocked_reason(b, id, p, blocked) {
         // Only dots over the pads and vias of its own net.
         v["warning"] = json!(why);
     }
@@ -134,17 +143,17 @@ fn summary(b: &pcb::Board, id: Id) -> Value {
 }
 
 /// Why pour `id` can never fill where it is in the pour order, if it cannot.
-fn blocked_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> Option<String> {
-    let x = coppercraft_pour::blocked(b).into_iter().find(|x| x.id == id)?;
+fn blocked_reason(b: &pcb::Board, id: Id, p: &pcb::Pour, blocked: &Blocked) -> Option<String> {
+    let x = blocked.get_or_init(|| coppercraft_pour::blocked(b)).iter().find(|x| x.id == id)?;
     Some(format!("pour {} will never pour: {} above it in the pour order covers all of it. Move it up with pcb.pour.unblock, then repour", p.name, super::pour_manage::labels(b, &x.by)))
 }
 
 /// Why pour `id` came out empty: islands all removed for want of copper on its net, or no room at all.
-fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> String {
+fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour, blocked: &Blocked) -> String {
     if coppercraft_model::geom::on_one_line(&p.outline) {
         return format!("pour {} is empty: its outline encloses no area, so nothing can fill it. Delete it, or give it an outline with pcb.pour.set `points`", p.name);
     }
-    if let Some(why) = blocked_reason(b, id, p) {
+    if let Some(why) = blocked_reason(b, id, p, blocked) {
         return why;
     }
     let net = p.net.and_then(|n| b.nets.get(n.0 as usize)).map(|n| n.name.as_str());
@@ -253,7 +262,7 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
                 coppercraft_pour::pour_ids(b)
             }
         };
-        let pours: Vec<Value> = ids.iter().map(|id| summary(b, *id)).collect();
+        let pours = summaries(b, ids.iter().copied());
         Ok(json!({"pours": pours}))
     });
 
@@ -301,7 +310,7 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
         }
         let out_of_date = if refill { ids.iter().map(|i| Id(*i)).collect() } else { coppercraft_pour::stale(b) };
         let stale = touch(b, out_of_date, refill)?.stale;
-        let mut said = if let [id] = ids[..] { summary(b, Id(id)) } else { json!({"pours": ids.iter().map(|i| summary(b, Id(*i))).collect::<Vec<_>>()}) };
+        let mut said = if let [id] = ids[..] { summary(b, Id(id), &Blocked::new()) } else { json!({"pours": summaries(b, ids.iter().map(|i| Id(*i)))}) };
         said["stale_pours"] = json!(stale);
         Ok(said)
     });
@@ -675,5 +684,33 @@ mod tests {
             assert_eq!(cu.dark_at(q), on.contains(&true), "the Gerber and the fills disagree at {q:?}");
         }
         assert!(fills[1].iter().any(|g| g.contains(pt(mm(7.5), mm(2.0)))) && fills[0].iter().any(|g| g.contains(pt(mm(2.0), mm(2.0)))));
+    }
+
+    /// Looking for blocked pours takes a look at the whole board: done for each pour of AFC v3, a
+    /// repour did not end in 17 minutes.
+    #[test]
+    fn the_report_of_a_repour_looks_for_blocked_pours_once() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        let area = json!([["2mm", "2mm"], ["20mm", "2mm"], ["20mm", "20mm"], ["2mm", "20mm"]]);
+        for order in 0..3 {
+            s.run("pcb.pour.add", json!({"layer": "top", "points": area})).unwrap_or_else(|e| panic!("{order}: {e}"));
+        }
+        let mut b = (*s.project.boards[0]).clone();
+        let ids: Vec<_> = b.items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pour(_))).map(|i| i.id).collect();
+        for item in &mut b.items {
+            if let coppercraft_model::pcb::Kind::Pour(p) = &mut item.kind {
+                p.fill.clear();
+            }
+        }
+        // What was found for the first pour is what the others are told from.
+        let found = super::Blocked::new();
+        found.set(ids[1..].iter().map(|id| coppercraft_pour::Blocked { id: *id, by: vec![ids[0]] }).collect()).unwrap();
+        for id in &ids[1..] {
+            let v = super::summary(&b, *id, &found);
+            assert!(v["warning"].as_str().unwrap().contains("will never pour"), "{v}");
+        }
+        assert_eq!(super::summaries(&b, ids.iter().copied()).len(), 3);
     }
 }
