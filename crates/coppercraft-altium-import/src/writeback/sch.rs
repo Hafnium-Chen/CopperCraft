@@ -497,7 +497,9 @@ fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol
     for (t, was, now) in [(T::SheetName, &a.name, &b.name), (T::FileName, &a.file, &b.file)] {
         if was != now {
             let k = child(doc, t).ok_or("sheet symbols without a name or file record")?;
-            put_text(&mut doc.objects_mut()[k], "TEXT", now)?;
+            // Altium has \ between folders.
+            let now = if t == T::FileName { now.replace('/', "\\") } else { now.clone() };
+            put_text(&mut doc.objects_mut()[k], "TEXT", &now)?;
         }
     }
     let entries: Vec<usize> = kids[i].iter().copied().filter(|&k| doc.objects()[k].kind() == Some(T::SheetEntry)).collect();

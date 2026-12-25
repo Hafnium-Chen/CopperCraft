@@ -268,16 +268,9 @@ pub(crate) fn on(p: Point, a: Point, b: Point) -> bool {
 
 pub use coppercraft_model::contact::{entry_point, port_ends};
 
-/// The sheet a sheet symbol stands for: by file name, then file stem, then sheet name.
+/// The sheet a sheet symbol stands for (see [`coppercraft_model::frame::sheet_called`]).
 pub fn child_sheet(project: &Project, ss: &SheetSymbol) -> Option<usize> {
-    let low = |s: &str| s.to_lowercase();
-    let stem = |s: &str| low(s.rsplit_once('.').map_or(s, |x| x.0));
-    project
-        .sheets
-        .iter()
-        .position(|s| !ss.file.is_empty() && low(&s.file) == low(&ss.file))
-        .or_else(|| project.sheets.iter().position(|s| !ss.file.is_empty() && stem(&s.file) == stem(&ss.file)))
-        .or_else(|| project.sheets.iter().position(|s| !ss.name.is_empty() && low(&s.name) == low(channels::symbol_name(&ss.name))))
+    coppercraft_model::frame::sheet_called(project, &ss.file, channels::symbol_name(&ss.name))
 }
 
 fn group(uf: &mut Uf, global: &mut HashMap<(Strength, String), usize>, key: (Strength, String)) -> usize {
@@ -1196,6 +1189,21 @@ mod tests {
     fn symbol(sheet: &mut sch::Sheet, child: &str, at: (f64, f64), entries: &[&str]) {
         let entries = entries.iter().enumerate().map(|(i, n)| sch::SheetEntry { name: (*n).into(), side: sch::Side::Left, offset: mil(200.0 * (i as f64 + 1.0)), io: sch::PortIo::Bidirectional, ..Default::default() }).collect();
         push(sheet, Kind::SheetSymbol(sch::SheetSymbol { at: pt(mil(at.0), mil(at.1)), size: pt(mil(1000.0), mil(1000.0)), name: child.into(), file: format!("{child}.SchDoc"), entries, ..Default::default() }));
+    }
+
+    /// Two sheets both called Top.SchDoc, the second in folder B, as the Altium import names them.
+    #[test]
+    fn a_symbol_opens_the_sheet_of_its_folder_among_sheets_of_one_file_name() {
+        let mut p = Project::new("t");
+        let mut main = named("Main");
+        for (k, name) in ["One", "Two"].into_iter().enumerate() {
+            symbol(&mut main, name, (1000.0, 1000.0 + 3000.0 * k as f64), &[]);
+        }
+        p.sheets = vec![main.into(), named("Top").into(), sch::Sheet { file: "B/Top.SchDoc".into(), ..named("Top") }.into()];
+        let ss = |file: &str| SheetSymbol { name: "Any".into(), file: file.into(), ..Default::default() };
+        for (file, child) in [("Top.SchDoc", 1), ("B/Top.SchDoc", 2), ("B\\Top.SchDoc", 2), (".\\b\\top.schdoc", 2), ("B\\Top", 2), ("Top", 1)] {
+            assert_eq!(child_sheet(&p, &ss(file)), Some(child), "{file}");
+        }
     }
 
     /// Altium's documentation: labels `abc` and `ABC` are one net.

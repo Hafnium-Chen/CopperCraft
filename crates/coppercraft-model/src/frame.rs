@@ -34,7 +34,7 @@ mod column;
 mod fields;
 pub mod inter;
 pub use board::{BOARD_VALUES, names as text_values};
-pub use fields::{Fields, Stamp, child_sheet, date_of, in_list, key, paper_for, sheet_order, sheet_tree};
+pub use fields::{Fields, Stamp, child_sheet, date_of, in_list, key, paper_for, sheet_called, sheet_order, sheet_tree, sheets_in_doubt};
 pub use column::{Cell, Column, Each, Row};
 
 pub const FORMAT: &str = "ccsheet 1";

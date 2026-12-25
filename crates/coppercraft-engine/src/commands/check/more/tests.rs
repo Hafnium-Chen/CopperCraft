@@ -390,6 +390,23 @@ fn project_wide_kinds_fire() {
     assert!(v[0]["message"].as_str().unwrap().contains("Top, Stray"), "{}", v[0]);
 }
 
+/// The file is there, but so is one of that name in a folder that no symbol names.
+#[test]
+fn a_symbol_whose_file_name_two_folders_have_is_in_doubt_until_both_are_named() {
+    let mut s = top();
+    for name in ["One", "Two"] {
+        s.run("sch.sheet.add", json!({"name": name})).unwrap();
+    }
+    s.project.sheets[1].file = "Sub.SchDoc".into();
+    s.project.sheets[2].file = "B/Sub.SchDoc".into();
+    let symbol = |s: &mut Session, x: &str, file: &str| s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": [x, "3000mil"], "name": file, "file": file, "entries": []})).unwrap();
+    symbol(&mut s, "1000mil", "Sub.SchDoc");
+    let found = violations(&mut s, "ambiguous_sheet_path");
+    assert!(found.len() == 1 && found[0]["message"].as_str().unwrap().contains("Two in B/Sub.SchDoc"), "{found:?}");
+    symbol(&mut s, "5000mil", "B\\Sub.SchDoc");
+    assert_eq!(violations(&mut s, "ambiguous_sheet_path"), Vec::<Value>::new());
+}
+
 /// A bus on one side of a harness and a wire on the other: said at the wire's connector.
 #[test]
 fn a_harness_entry_whose_ends_do_not_match_is_said_at_its_connector() {

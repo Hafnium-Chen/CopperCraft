@@ -52,7 +52,7 @@ fn file_for(file: &str, name: &str, ext: &str, fallback: &str, taken: &mut BTree
 /// the netlist: a sheet made in CopperCraft is a .ccsch.
 fn written_as(renamed: &BTreeMap<String, String>, file: &str) -> String {
     let stem = |f: &str| f.rsplit_once('.').map_or(f, |x| x.0).to_string();
-    let low = file.to_ascii_lowercase();
+    let low = file.to_ascii_lowercase().replace('\\', "/");
     renamed.get(&low).or_else(|| renamed.iter().find(|(f, _)| !low.is_empty() && stem(f) == stem(&low)).map(|x| x.1)).cloned().unwrap_or_else(|| file.into())
 }
 
