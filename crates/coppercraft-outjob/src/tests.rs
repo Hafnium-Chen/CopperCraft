@@ -1027,12 +1027,16 @@ fn pick_and_place_follows_the_jobs_gerbers_to_absolute_zero() {
 
 /// Runs `outputs` (container, name, kind) for the LED board into folders `a`, `b`, ... and gives the folder.
 fn run_outputs(name: &str, containers: Vec<Vec<(&str, Kind)>>, only: Option<&str>) -> Result<(std::path::PathBuf, Report)> {
+    run_outputs_of(&led_project(), name, containers, only)
+}
+
+fn run_outputs_of(project: &coppercraft_model::Project, name: &str, containers: Vec<Vec<(&str, Kind)>>, only: Option<&str>) -> Result<(std::path::PathBuf, Report)> {
     let root = scratch(name);
     let mut job = OutJob::new("t");
     for (folder, outputs) in ["a", "b"].iter().zip(containers) {
         job.containers.push(Container { name: folder.to_string(), folder: folder.to_string(), zip: false, outputs: outputs.into_iter().map(|(n, k)| Output::new(n, k)).collect(), extra: Default::default() });
     }
-    let report = run(&job, &led_project(), 0, &root, only)?;
+    let report = run(&job, project, 0, &root, only)?;
     Ok((root, report))
 }
 
@@ -1082,20 +1086,26 @@ fn the_job_file_and_readme_list_only_the_layers_written() {
 }
 
 /// The IPC-2581 file has the mask and paste openings the job's Gerbers have (#690), also from a
-/// container of its own.
+/// container of its own. They count for the pads no rule of the board speaks for, as in the Gerbers.
 #[test]
 fn ipc2581_follows_the_mask_and_paste_of_the_jobs_gerbers() {
     let undated = |x: &str| x.lines().filter(|l| !l.contains("HistoryRecord") && !l.contains("datetime=")).collect::<Vec<_>>().join("\n");
-    let make = |mask_expansion_mm: f64, paste_expansion_mm: f64, other: Option<f64>| {
+    let ruled = led_project();
+    let mut bare = ruled.clone();
+    bare.boards[0].rules.retain(|r| !matches!(r.kind(), coppercraft_model::pcb::RuleKind::SolderMaskExpansion | coppercraft_model::pcb::RuleKind::PasteMaskExpansion));
+    assert!(bare.boards[0].rules.len() < ruled.boards[0].rules.len());
+    let make_of = |project: &coppercraft_model::Project, mask_expansion_mm: f64, paste_expansion_mm: f64, other: Option<f64>| {
         let g = |mask_expansion_mm| Kind::Gerber(GerberSettings { mask_expansion_mm, paste_expansion_mm, ..Default::default() });
         let gerbers = [("G", g(mask_expansion_mm))].into_iter().chain(other.map(|m| ("H", g(m)))).collect();
-        let (root, report) = run_outputs("ipcmask", vec![gerbers, vec![("I", Kind::Ipc2581)]], Some("I")).unwrap();
+        let (root, report) = run_outputs_of(project, "ipcmask", vec![gerbers, vec![("I", Kind::Ipc2581)]], Some("I")).unwrap();
         let x = std::fs::read_to_string(root.join("b").join(&report.outputs[0].files[0])).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         (undated(&x), report.outputs[0].warnings.clone())
     };
+    let make = |mask, paste, other| make_of(&bare, mask, paste, other);
+    assert_eq!(make_of(&ruled, 0.3, -0.1, None).0, undated(&ipc(&ruled).0), "the board's rules come first");
     let (plain, wide, paste) = (make(0.05, 0.0, None), make(0.3, 0.0, None), make(0.05, -0.1, None));
-    assert_eq!(plain.0, undated(&ipc(&led_project()).0));
+    assert_eq!(plain.0, undated(&ipc(&bare).0));
     assert_ne!(wide.0, plain.0, "the 0.3 mm mask setting is not in the file");
     assert_ne!(paste.0, plain.0, "the paste setting is not in the file");
     assert!(wide.1.is_empty(), "{:?}", wide.1);
