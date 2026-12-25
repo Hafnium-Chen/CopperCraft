@@ -79,11 +79,9 @@ impl Obstacles {
             if ours {
                 continue;
             }
-            let ends = [w.first(), w.last()];
-            if ends.iter().flatten().any(|e| on(**e)) {
-                return Some("it would join a wire of another net".into());
-            }
-            if [p, q].iter().any(|x| w.windows(2).any(|s| distance_to_segment(*x, s[0], s[1]) < 1.0)) {
+            // Crossing it in the middle is clean. An end or corner of either wire on the other joins
+            // them, and wires that run along each other always have one.
+            if w.iter().any(|x| on(*x)) || [a, b].iter().any(|x| w.windows(2).any(|s| distance_to_segment(*x, s[0], s[1]) < 1.0)) {
                 return Some("it would join a wire of another net".into());
             }
         }
@@ -134,4 +132,34 @@ pub fn route(o: &Obstacles, p: Point, q: Point, vertical_first: bool, names: (&s
         }
     }
     Err(Error::Refused(format!("no clean route from {} to {}: {}. Connect them with a net label or power port on each end instead (sch.place.net_label / sch.place.power_port), or move a part to open a channel", names.0, names.1, first_reason.unwrap_or_default())))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    /// Two pairs of pins that cross over (#376). Whatever was wired first, the second connection
+    /// must not meet it at a corner or run along it: that would make one net of the two.
+    #[test]
+    fn crossing_connections_stay_two_nets() {
+        for (right, low) in [(3500, 6300), (3500, 6100), (3100, 6300), (4000, 5900)] {
+            for vertical_first in [false, true] {
+                let mut s = crate::session();
+                s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+                for (d, x, y) in [("R1", 2200, 6500), ("R2", 2200, low), ("R3", right, low), ("R4", right, 6500)] {
+                    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), format!("{y}mil")], "designator": d})).unwrap();
+                }
+                s.run("sch.connect", json!({"from": "R1.2", "to": "R3.1"})).unwrap();
+                // Refusing is fine too; joining the nets is not.
+                let second = s.run("sch.connect", json!({"from": "R2.2", "to": "R4.1", "vertical_first": vertical_first}));
+                let nets = coppercraft_connect::netlist(&s.project).nets;
+                let of = |d: &str, n: &str| nets.iter().position(|net| net.pins.iter().any(|p| p.designator == d && p.pin == n));
+                assert_eq!(of("R1", "2"), of("R3", "1"));
+                assert_ne!(of("R1", "2"), of("R2", "2"), "{right} {low} {vertical_first}: {second:?}");
+                if let Ok(v) = second {
+                    assert_eq!(of("R2", "2"), of("R4", "1"), "{v}");
+                }
+            }
+        }
+    }
 }
