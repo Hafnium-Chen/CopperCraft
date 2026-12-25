@@ -1429,11 +1429,21 @@ fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &
     out
 }
 
+/// `kind` without what [`write_pour`] never writes, a pour's fill and hash. An untouched pour must
+/// not get there: opening its record for writing encodes the file anew.
+fn as_written(kind: &Kind) -> std::borrow::Cow<'_, Kind> {
+    match kind {
+        Kind::Pour(p) => std::borrow::Cow::Owned(Kind::Pour(Pour { fill: Default::default(), poured: 0, ..p.clone() })),
+        _ => std::borrow::Cow::Borrowed(kind),
+    }
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`. `original` has the
 /// project's 3D models when `doc` is the file the board is from. One written from scratch gets
 /// its design rules, layer stack and 3D bodies elsewhere.
 fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], original: Option<&[coppercraft_model::Model]>, doc: &mut PcbDoc, file: &str, report: &mut Report) {
-    // Nothing here looks at the fill of a plane, or at a pour's hash: see [`pours_to_repour`].
+    // Nothing here looks at the fill of a plane, or at a pour's hash: see [`as_written`] and
+    // [`pours_to_repour`].
     let read = |doc: &PcbDoc| crate::pcb::unpoured(&mut Project::new("reference"), doc, file, &mut vec![], board.imported).0;
     let mut reference = read(doc);
     // Renumber first, so what follows compares like with like.
@@ -1495,7 +1505,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let mut written_pours = BTreeSet::new();
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
-        if it.kind == was.kind && it.net == was.net && pl == wpl {
+        if as_written(&it.kind) == as_written(&was.kind) && it.net == was.net && pl == wpl {
             continue;
         }
         let stream = key.0.as_str();
