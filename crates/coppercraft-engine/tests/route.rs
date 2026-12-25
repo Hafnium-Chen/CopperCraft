@@ -467,3 +467,81 @@ fn dragging_a_track_past_its_neighbour_takes_it_along() {
     assert!(yb - ya - mm(0.25) >= mm(0.15), "gap {} nm", yb - ya - mm(0.25));
     only_unfinished(&s);
 }
+
+fn hole_errors(s: &Session) -> Vec<String> {
+    coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::HoleToHole).map(|v| v.message).collect()
+}
+
+fn via_spots(s: &Session) -> Vec<Point> {
+    s.project.boards[0].items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect()
+}
+
+/// A connector's shield slot on the pad's own net, where the pad's via would go: copper of one net
+/// may touch, holes may not.
+#[test]
+fn fanout_keeps_its_via_out_of_a_slot_of_the_same_net() {
+    let mut s = session();
+    soic(&mut s);
+    // Below U1.2 and U1.4, whose vias go down: a slot 3.4 mm long under both.
+    part(&mut s, "J1", p(15.6, 6.0), 1, 1.0, true);
+    if let Kind::Pad(pad) = &mut s.project.boards[0].components.last_mut().unwrap().footprint.items[0].kind {
+        (pad.hole, pad.size) = (Some(Hole { diameter: mm(0.6), slot: Some(mm(3.4)), plated: true }), p(4.0, 1.0));
+    }
+    let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
+    assert_eq!(hole_errors(&s), Vec::<String>::new(), "{r}");
+    assert!(r["fanned"].as_array().unwrap().contains(&json!("U1.7")), "{r}");
+    // With the via in the middle of a pad there is one spot: a hole beside it refuses the pad by name.
+    let mut s = session();
+    soic(&mut s);
+    part(&mut s, "J1", p(15.0 - 0.635, 6.9), 1, 0.6, true);
+    let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1", "via_in_pad": true})).unwrap();
+    assert_eq!(hole_errors(&s), Vec::<String>::new(), "{r}");
+    let why = r["skipped"][0]["why"].as_str().unwrap();
+    assert_eq!(r["skipped"][0]["pad"], "U1.2", "{r}");
+    assert!(why.contains("the hole of J1.1 (B)") && why.contains("HoleToHoleClearance"), "{why}");
+}
+
+/// Two pads of one net that face each other: the second via keeps clear of the first one's hole.
+#[test]
+fn fanout_vias_of_one_command_keep_clear_of_each_other() {
+    let mut s = session();
+    for (d, x, turn) in [("C1", 13.0, 0.0), ("C2", 15.1, 180.0)] {
+        part(&mut s, d, p(x, 5.0), 1, 0.6, false);
+        // A second pad behind the first, so each part's way out is towards the other part.
+        let id = s.project.new_id();
+        let c = s.project.boards[0].components.last_mut().unwrap();
+        c.placement.rotation = turn;
+        let mut other = c.footprint.items[0].clone();
+        other.id = id;
+        if let Kind::Pad(pad) = &mut other.kind {
+            (pad.name, pad.at, pad.net) = ("2".into(), p(-1.5, 0.0), Some(NetId(0)));
+        }
+        other.net = Some(NetId(0));
+        c.footprint.items.push(other);
+    }
+    let r = s.run("pcb.fanout", json!({"net": "B"})).unwrap();
+    assert_eq!(r["fanned"], json!(["C1.1", "C2.1"]), "{r}");
+    assert_eq!(hole_errors(&s), Vec::<String>::new(), "{:?}", via_spots(&s));
+}
+
+/// A layer change keeps clear of its own net's holes, and on a plated hole of the net needs no via.
+#[test]
+fn a_routed_via_keeps_clear_of_holes_of_its_own_net() {
+    let mut s = session();
+    let err = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["24.6mm", "10mm"], "via", ["25mm", "15mm"]]})).unwrap_err().to_string();
+    assert!(err.contains("the hole of R2.1 (A)"), "{err}");
+    s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1", "via", ["25mm", "15mm"]]})).unwrap();
+    assert!(via_spots(&s).is_empty() && hole_errors(&s).is_empty());
+}
+
+/// Stitching vias keep clear of the holes of the net's own pads, so DRC has none to drop.
+#[test]
+fn stitching_keeps_hole_to_hole_clearance() {
+    let mut s = session();
+    part(&mut s, "J1", p(15.0, 5.0), 1, 1.2, true);
+    s.run("pcb.pour.add", json!({"net": "B", "layer": "bottom", "points": [["10mm", "2mm"], ["20mm", "2mm"], ["20mm", "8mm"], ["10mm", "8mm"]]})).unwrap();
+    let r = s.run("pcb.via_stitch", json!({"net": "B", "grid": "0.7mm", "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+    assert!(r["added"].as_u64().unwrap() > 10, "{r}");
+    assert_eq!(r["dropped_by_drc"], 0, "{r}");
+    assert_eq!(hole_errors(&s), Vec::<String>::new());
+}

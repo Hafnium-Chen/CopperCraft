@@ -220,8 +220,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                     ring.sort_by_key(|c| (c.x - from.x).abs().max((c.y - from.y).abs()) + (c.x - from.x).abs().min((c.y - from.y).abs()) / 2);
                     spots.extend(ring);
                 }
-                let mut last = None;
-                let mut found = None;
+                let (mut last, mut found, mut why) = (None, None, String::new());
                 for c in spots {
                     let mut r = run()?;
                     let p = r.move_to(c);
@@ -230,7 +229,8 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                         continue;
                     }
                     r.fix();
-                    if r.switch_to(ql).is_err() {
+                    if let Err(e) = r.switch_to(ql) {
+                        why = format!(" ({e})");
                         continue;
                     }
                     let p = r.move_to(q);
@@ -243,7 +243,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                 match (found, last) {
                     (Some(r), _) => r,
                     (None, Some(p)) => return Err(not_reached(b, &format!("{} (with a via next to it, as it is on {})", a.to, layer_name(b, ql)), &p)),
-                    (None, None) => return Err(Error::Refused(format!("no room for a via next to {} to reach {}: add a \"via\" `through` stop where there is room", a.to, layer_name(b, ql)))),
+                    (None, None) => return Err(Error::Refused(format!("no room for a via next to {} to reach {}{why}: add a \"via\" `through` stop where there is room", a.to, layer_name(b, ql)))),
                 }
             }
             _ => {
@@ -332,7 +332,7 @@ fn half_extent(p: &FanPad, deg: f64) -> f64 {
     (a.cos().abs() * p.size.x as f64 + a.sin().abs() * p.size.y as f64) / 2.0
 }
 
-cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part (away from the middle of its pads, never in under it), at 45 degree steps, and keeps the clearance rules; pads with no room are listed in `skipped` with why the outward stub did not fit. With `via_in_pad` the via goes in the middle of each pad instead, with no stub (a QFN's exposed pad, fine-pitch parts). Pours the new vias cross are repoured.", edits: true,
+cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part (away from the middle of its pads, never in under it), at 45 degree steps, and keeps the clearance rules, hole to hole too (against every hole and slot, its own net's as well); pads with no room are listed in `skipped` with why the outward stub did not fit. With `via_in_pad` the via goes in the middle of each pad instead, with no stub (a QFN's exposed pad, fine-pitch parts). Pours the new vias cross are repoured.", edits: true,
     example: json!({"board": 0, "net": "GND", "component": "U1", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
