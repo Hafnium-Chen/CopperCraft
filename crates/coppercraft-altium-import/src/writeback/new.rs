@@ -70,6 +70,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         files.extend(new);
     }
     report.warnings.extend(links.unit_warning(&prj));
+    report.warnings.extend(compile::warnings(project, &prj));
     for (board, file) in project.boards.iter().zip(&board_files) {
         files.push((file.clone(), added::board(project, board, file, &links, &mut report)?));
     }
@@ -81,7 +82,8 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         text.push_str(&crate::prj::document(k + 1, f));
     }
     if !project.variants.is_empty() {
-        let path = |key: &str, own: &str| links.path(key).map(|p| p.0).or_else(|| own.starts_with('\\').then(|| own.to_string()));
+        let paths = links::Paths::new(project, &links);
+        let path = |key: &str, own: &str| paths.of(key, own).map(|p| p.0).or_else(|| own.starts_with('\\').then(|| own.to_string()));
         let variants = crate::variants::build(project, &project.variants, path);
         let (with, left) = crate::variants::patch(text.as_bytes(), &[], &variants);
         text = String::from_utf8_lossy(&with).trim_start_matches('\u{feff}').to_string();
@@ -793,14 +795,9 @@ impl W {
     fn component(&mut self, id: coppercraft_model::Id, c: &Component, room: &LabelRoom, seed: &str) {
         let pl = Placement { at: c.placement.at, rotation: quarter(c.placement.rotation) as f64 * 90.0, mirror: c.placement.mirror };
         let f = Frame(pl);
-        // Parts of one multi-part component share their unique id, as in Altium.
-        let uid = match self.links.parts.get(&c.designator) {
-            _ if !c.unique_id.is_empty() => altium_id(&c.unique_id),
-            Some(u) if c.part_count > 1 => u.clone(),
-            _ => self.unique("", seed),
-        };
+        // Each unit of a part has an id of its own, as in Altium.
+        let uid = if c.unique_id.is_empty() { self.unique("", seed) } else { altium_id(&c.unique_id) };
         self.links.items.insert(id, (uid.clone(), c.lib_ref.clone()));
-        self.links.parts.entry(c.designator.clone()).or_insert_with(|| uid.clone());
         let me = self.recs.len() - 1; // OWNERINDEX counts objects after the header record
         let r = R::new(T::Component)
             .text("LIBREFERENCE", &c.lib_ref)
@@ -1081,6 +1078,7 @@ pub(super) fn mask_record(a: Point, b: Point) -> Record {
 }
 
 pub(super) mod added;
+mod compile;
 mod harness;
 mod libs;
 mod links;

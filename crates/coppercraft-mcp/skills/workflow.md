@@ -660,6 +660,9 @@ A project imported by an older version keeps the pin's own name: import it again
     first: `warnings` names a pour that is out of date or empty.
     Altium keeps the pins of every unit under each placed unit of a multi-unit part, so place all its units on the sheets
     before the export: `warnings` names the parts with a unit that is on no sheet.
+    Altium compiles only one top sheet of a design that follows its sheet symbols (a symbol has a sheet entry, or the scope
+    is Hierarchical), and repeats a sheet as channels only in such a design: `warnings` names the sheets that drop out or are
+    there once, with the fix.
     Importing from Altium, each internal plane becomes one pour, and the lines, fills and regions Altium drew on the plane
     become voids in it. A split plane becomes one pour for each area, on that area's own net; an area inside another takes its place out of it.
     `warnings` names text, footprint objects and regions on another net (voids here, perhaps part of a split), and a plane whose

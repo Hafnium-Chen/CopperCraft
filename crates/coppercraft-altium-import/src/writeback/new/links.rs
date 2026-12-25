@@ -1,8 +1,11 @@
 //! Which schematic part each board part is. Altium keeps it on the board as the unique ids of the
-//! sheet symbols that lead to the part's sheet and the part's own: `\SYMBOL\SYMBOL\PART`.
+//! sheet symbols that lead to the part's sheet and the part's own: `\SYMBOL\SYMBOL\PART`. Each unit
+//! of a part has its own id: the symbols are those of the first unit's sheet and the last id is that
+//! of the last unit placed, as on every board from Altium that was looked at. A design that does not
+//! follow its sheet symbols has none in its paths: `\PART`.
 
 use super::{BTreeMap, BTreeSet, Report};
-use coppercraft_connect::{channels, variants};
+use coppercraft_connect::{channels, top, variants};
 use coppercraft_model::pcb::{Board, Component};
 use coppercraft_model::sch::{Component as Part, Kind, Symbol};
 use coppercraft_model::{Id, Project};
@@ -11,8 +14,6 @@ use coppercraft_model::{Id, Project};
 /// from the others.
 #[derive(Default)]
 pub(super) struct Links {
-    /// Designator to unique id, which the units of one part share.
-    pub parts: BTreeMap<String, String>,
     /// The unique id and library reference (empty for a sheet symbol) each item was written with.
     pub items: BTreeMap<Id, (String, String)>,
     /// The harness types the ports and sheet entries of the sheet being written carry, by item and
@@ -75,12 +76,37 @@ impl Links {
         let names: Vec<String> = self.undrawn.iter().cloned().collect();
         (!names.is_empty()).then(|| format!("{file}: {} written without the pins of the units that are on no sheet: place the missing units on a sheet and export again", are(&names)))
     }
+}
 
-    /// The id path and library reference of the part with key `key` (`12/40:3/17`).
-    pub fn path(&self, key: &str) -> Option<(String, &str)> {
-        let step = |s: &str| channels::id_step(s, |id| self.items.get(&id).map(|i| i.0.as_str()));
-        let part = Id(key.rsplit('/').next()?.parse().ok()?);
-        Some((key.split('/').map(step).collect::<Option<String>>()?, &self.items.get(&part)?.1))
+/// The Altium id paths of the parts of a project, by the ids its sheets were written with.
+pub(super) struct Paths<'a> {
+    links: &'a Links,
+    index: variants::Index,
+    /// Whether the sheet symbols are in the paths.
+    symbols: bool,
+}
+
+impl<'a> Paths<'a> {
+    pub fn new(project: &Project, links: &'a Links) -> Paths<'a> {
+        Paths { links, index: variants::Index::new(&channels::parts(project)), symbols: top::follows_symbols(project) }
+    }
+
+    /// The id path and library reference of the part with key `key` (`12/40:3/17`). `was` is the
+    /// path it had: when that names one of the part's units, that unit stays the one named.
+    pub fn of(&self, key: &str, was: &str) -> Option<(String, &'a str)> {
+        let item = |key: &str| self.links.items.get(&Id(key.rsplit('/').next()?.parse().ok()?));
+        let id = |key: &str| item(key).map(|i| i.0.as_str()).filter(|u| !u.is_empty());
+        let (first, units) = (self.index.part_of(key), self.index.units_of(key));
+        let was = was.split('@').next().and_then(|p| p.rsplit_once('\\')).map(|p| p.1);
+        let kept = units.iter().find(|u| was.is_some() && id(u) == was);
+        let unit = id(kept.or(units.last()).map_or(first, String::as_str))?;
+        let step = |s: &str| channels::id_step(s, |id| self.links.items.get(&id).map(|i| i.0.as_str()));
+        // The channels of a repeated sheet are only told apart by their symbols.
+        let above = match first.rsplit_once('/').filter(|_| self.symbols || self.index.entry_key(first) == first) {
+            Some((symbols, _)) => symbols.split('/').map(step).collect::<Option<String>>()?,
+            None => String::new(),
+        };
+        Some((format!("{above}\\{unit}"), &item(first)?.1))
     }
 }
 
@@ -89,14 +115,14 @@ impl Links {
 /// was imported with.
 pub(super) fn follow(project: &Project, links: &Links, board: &Board, file: &str, report: &mut Report) -> (Board, BTreeMap<Id, String>) {
     let (mut b, design) = (board.clone(), channels::parts(project));
-    let index = variants::Index::new(&design);
+    let paths = Paths { links, index: variants::Index::new(&design), symbols: top::follows_symbols(project) };
     // An alternate part that a variant fits has the variant's name after its path.
     let alternate = |c: &Component| c.unique_id.split_once('@').filter(|(path, _)| path.starts_with('\\')).map(|(path, v)| (path.to_string(), format!("@{v}")));
     for c in &mut b.components {
         if let Some((path, _)) = alternate(c) {
             c.unique_id = path;
         }
-        if index.name_of(&c.part).is_none() {
+        if paths.index.name_of(&c.part).is_none() {
             c.part.clear();
         }
     }
@@ -106,7 +132,7 @@ pub(super) fn follow(project: &Project, links: &Links, board: &Board, file: &str
     for (c, was) in b.components.iter_mut().zip(&board.components) {
         // A part under a compile mask is on a sheet too, and only its key says so.
         let key = if c.part.is_empty() { &was.part } else { &c.part };
-        c.unique_id = match links.path(key) {
+        c.unique_id = match paths.of(key, &was.unique_id) {
             Some((path, lib_ref)) => {
                 refs.insert(was.id, lib_ref.to_string());
                 let path = path + &alternate(was).map(|a| a.1).unwrap_or_default();

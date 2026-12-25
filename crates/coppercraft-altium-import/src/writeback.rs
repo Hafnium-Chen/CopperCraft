@@ -283,6 +283,10 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             sheets.push(crate::sheet(&mut scratch, &doc, name, &mut vec![]).into());
         }
     }
+    if whole && !sheets.is_empty() {
+        let original = Project { sheets: sheets.clone(), ..imported.clone() };
+        report.warnings.extend(added.since(&original, &file_name(source)));
+    }
     // Boards after the sheets, whose parts theirs link to.
     let (boards, others): (Vec<_>, Vec<_>) = rel.iter().cloned().zip(names).partition(|(r, _)| ext(r) == "pcbdoc");
     let first_board = others.len();
@@ -328,9 +332,8 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             let mut read = crate::variants::original(project, &sheets);
             read.variants = variants;
             coppercraft_connect::variants::resolve(&mut read, &ids);
-            let path = |key: &str, own: &str| if own.starts_with('\\') { Some(own.to_string()) } else { added.path(key) };
-            let was = crate::variants::build(&read, &read.variants, path);
-            let now = crate::variants::build(project, &project.variants, path);
+            let was = crate::variants::build(&read, &read.variants, added.paths(true));
+            let now = crate::variants::build(project, &project.variants, added.paths(false));
             let (with, left) = crate::variants::patch(prj, &was, &now);
             *prj = with;
             report.warnings.extend(crate::variants::warnings(&file_name(source), &was, &now, &left));
