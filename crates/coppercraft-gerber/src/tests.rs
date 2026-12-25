@@ -578,6 +578,11 @@ fn a_bottom_parts_courtyard_is_on_the_bottom_courtyard_layer_and_left_out_of_the
     assert!(!f.contains_key("demo-Mechanical_15.gbr") && !f.contains_key("demo-Mechanical_16.gbr"));
     let f: HashMap<_, _> = render(&b, &Options { mechanical: Some(vec![15, 16]), ..Options::default() }).into_iter().collect();
     assert!(!f.contains_key("demo-Mechanical_15.gbr") && f.contains_key("demo-Mechanical_16.gbr"));
+    // A board that pairs other layers flips the part to those.
+    let mut other = b.clone();
+    other.layer_pairs = vec![(2, 15)];
+    let f: HashMap<_, _> = render(&other, &Options::default()).into_iter().collect();
+    assert!(f.contains_key("demo-Mechanical_2.gbr") && !f.contains_key("demo-Mechanical_16.gbr"));
     // A board that draws fab notes of its own on Mechanical 16 keeps that layer in the plot.
     b.items.push(item(Kind::Track { layer: Layer::BOTTOM_COURTYARD, a: pt(0, 0), b: pt(mm(5.0), 0), width: mm(0.1) }).into());
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();

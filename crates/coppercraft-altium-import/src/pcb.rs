@@ -3,6 +3,7 @@
 
 use crate::{id, origin};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
+use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Coord, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::*;
 use coppercraft_model::{Id, Param, Project};
@@ -36,9 +37,18 @@ pub(crate) struct Ctx<'a> {
     /// Whether tracks, arcs, fills, texts and pads on Mechanical 17 to 32 are read there. Before
     /// [`HIGH_REV`] they were read on 16, the layer their one byte id names.
     pub(crate) high: bool,
+    /// The board from its other side, for the layers of a flipped part.
+    pub(crate) flip: Flip,
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    /// Of a board in `d` whose component layer pairs are `pairs`.
+    pub(crate) fn new(file: &'a str, d: &PcbDoc, pairs: &[(u8, u8)]) -> Ctx<'a> {
+        let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
+        let flip = Flip::new(copper.len(), pairs);
+        Ctx { file, copper, high: true, flip }
+    }
+
     fn n(&self) -> u8 {
         self.copper.len().max(2) as u8
     }
@@ -72,7 +82,7 @@ impl Ctx<'_> {
 
     /// The layer seen from the other side of the board (for bottom-side footprints).
     pub(crate) fn flip(&self, l: Layer) -> Layer {
-        l.other_side(self.n().into())
+        l.other_side(self.flip)
     }
 
     /// The place of copper layer `l` in the stack, as [`coppercraft_model::copper::position`].
@@ -464,7 +474,24 @@ fn font_of(tt: Option<(String, bool, bool)>) -> coppercraft_model::pcb::TextFont
 }
 
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
-    board_as(project, d, file, warnings, BOARD_REV)
+    board_as(project, d, file, warnings, BOARD_REV, layer_pairs(d))
+}
+
+/// The mechanical layers that swap when a part is flipped (the component layer pairs of View
+/// Configuration), in the order of the file.
+fn layer_pairs(d: &PcbDoc) -> Vec<(u8, u8)> {
+    let Some(r) = d.board() else { return vec![] };
+    let layer = |n: usize, side: u8| r.get(&format!("MECHPAIR{n}L{side}"))?.trim().strip_prefix("MECHANICAL")?.parse().ok();
+    (1..=32).filter_map(|n| Some((layer(n, 1)?, layer(n, 2)?))).collect()
+}
+
+/// Write them into the record of a new board. One without pairs of its own is left without, as
+/// importing it gives the same board.
+pub(crate) fn write_layer_pairs(r: &mut PropRecord, b: &Board) {
+    for (n, (one, other)) in (1..).zip(&b.layer_pairs) {
+        r.set(&format!("MECHPAIR{n}L1"), &format!("MECHANICAL{one}"));
+        r.set(&format!("MECHPAIR{n}L2"), &format!("MECHANICAL{other}"));
+    }
 }
 
 /// What the board calls each part: the text of its designator. On a repeated sheet that is the
@@ -480,11 +507,11 @@ pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
 }
 
 /// The board as import revision `rev` read it, as far as keepouts ([`crate::keepout`]) and the
-/// names of parts go.
-pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32) -> Board {
-    let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
-    let cx = Ctx { file, copper, high: rev >= HIGH_REV };
-    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
+/// names of parts go. `layer_pairs` are those it flips parts by, which an import before they were
+/// read does not have.
+pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32, layer_pairs: Vec<(u8, u8)>) -> Board {
+    let cx = Ctx { high: rev >= HIGH_REV, ..Ctx::new(file, d, &layer_pairs) };
+    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), layer_pairs, imported: BOARD_REV, ..Default::default() };
 
     let waived = d.compound.stream("/WaivedViolations/Header").and_then(|h| Some(u32::from_le_bytes(h.get(..4)?.try_into().ok()?))).unwrap_or(0);
     if waived > 0 {

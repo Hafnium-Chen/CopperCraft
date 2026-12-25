@@ -41,7 +41,7 @@ fn net(board: &Board, n: Option<pcb::NetId>) -> String {
 /// One primitive in words; `owner` is the part when it sits in a footprint, whose layers are the
 /// other side's when the part is on the bottom.
 fn item(board: &Board, i: &pcb::Item, owner: Option<&pcb::Component>) -> String {
-    let layer = |b: &Board, l: Layer| layer(b, if owner.is_some_and(|c| c.bottom()) { l.other_side(board.stack.copper_count()) } else { l });
+    let layer = |b: &Board, l: Layer| layer(b, if owner.is_some_and(|c| c.bottom()) { l.other_side(board.flip()) } else { l });
     let owner = owner.map(|c| c.designator.as_str());
     let at = |p: Point| if owner.is_some() { String::new() } else { format!(" {}", xy(p)) };
     let who = owner.map(|d| format!("{d} ")).unwrap_or_default();
