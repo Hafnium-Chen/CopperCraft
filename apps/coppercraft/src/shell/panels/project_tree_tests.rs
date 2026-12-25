@@ -115,7 +115,7 @@ fn the_other_files_of_the_projects_folder_are_in_the_tree() {
     let dir = temp("files");
     let mut s = example("led-board");
     assert!(!rows(&mut s).iter().any(|r| r.contains("Other Files")), "a project not saved has no folder");
-    s.engine("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
+    s.engine_now("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
     std::fs::create_dir_all(dir.join("docs/empty")).unwrap();
     for f in ["docs/Datasheet.pdf", "notes.txt", ".hidden"] {
         std::fs::write(dir.join(f), "x").unwrap();
