@@ -335,6 +335,9 @@ impl<'a> Ctx<'a> {
             if min.or(max).is_some() {
                 judged.insert(r.id);
             }
+            if silent(rule) {
+                continue;
+            }
             // Interactive routing rounds widths to 10 nm; imported profile widths allow the DRC measurement tolerance.
             let slack = if solved.is_some() { SLACK as Coord } else { 5 };
             if min.is_some_and(|m| r.width < m.saturating_sub(slack)) || max.is_some_and(|m| r.width > m.saturating_add(slack)) {
@@ -346,6 +349,9 @@ impl<'a> Ctx<'a> {
                 let message = format!("{tag}: pair {}: item {} on {lname} is {:.3} mm wide; the pair's tracks there must be {want}", p.name, r.id.0, to_mm(r.width));
                 found.push(Violation { kind: Kind::DiffPair, message, at: r.mid(), items: vec![ItemRef::Item(r.id)] });
             }
+        }
+        if silent(rule) {
+            return;
         }
         let gaps = &d.gaps;
         let rule_max = gaps.max_gap.or(gaps.preferred_gap).or(gaps.min_gap).map_or(0.0, |l| l.0 as f64);
@@ -566,6 +572,27 @@ mod tests {
             change(&mut other.rules[0]);
             assert_eq!(width_errors(&other), [(Kind::Width, item(1)), (Kind::Width, item(3))], "{:?}", other.rules[0]);
         }
+    }
+
+    /// An Altium board whose batch DRC leaves the pair rules out.
+    #[test]
+    fn a_pair_rule_that_is_not_checked_keeps_its_tracks_and_reports_nothing() {
+        let mut r = pair_rule(vec![("TOPLAYER".into(), widths(0.1, 0.12))]);
+        r.set("MINLIMIT", "0.5mm");
+        let mut b = board(r);
+        b.rules.push(width_rule(0.1016, 0.3, vec![]));
+        track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.1));
+        track(&mut b, 1, pt(mm(5.0), mm(10.3)), pt(mm(25.0), mm(10.3)), mm(0.05));
+        track(&mut b, 2, pt(mm(5.0), mm(15.0)), pt(mm(25.0), mm(15.0)), mm(0.1));
+        // USB_N is too thin for the pair rule and the two are too close, but only CLK is judged by Width.
+        assert_eq!(kinds(&b), [Kind::DiffPair, Kind::DiffPair]);
+        b.rules[0].set("DRCCHECK", "FALSE");
+        assert_eq!(width_errors(&b), [(Kind::Width, ItemRef::Item(Id(3)))]);
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        assert!(!evaluated_rules(&b).iter().any(|(k, _)| *k == RuleKind::DiffPairsRouting));
+        // It says nothing of its scope either.
+        b.rules[0].set_scope1("IsBGA");
+        assert!(!check(&b).iter().any(|v| v.kind == Kind::UncheckedScope), "{:?}", check(&b));
     }
 
     #[test]

@@ -171,7 +171,12 @@ const MFG_DEFAULTS: &[(RuleKind, &str, Coord)] = &[
 /// The rules a run checks: [`effective_rules`] that are enabled and that the checker reads, as
 /// (rule kind, rule name). Empty only when the board turned every one of them off.
 pub fn evaluated_rules(board: &Board) -> Vec<(RuleKind, String)> {
-    effective_rules(board).iter().filter(|r| r.enabled() && r.get("DRCCHECK") != Some("FALSE") && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
+    effective_rules(board).iter().filter(|r| r.enabled() && !silent(r) && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
+}
+
+/// The rule guides routing, but DRC reports nothing under it.
+fn silent(r: &Rule) -> bool {
+    r.get("DRCCHECK") == Some("FALSE")
 }
 
 /// The violation kind a rule of `kind` reports, when it has one.
@@ -390,10 +395,11 @@ struct Ctx<'a> {
 
 /// Run every check on a board, driven by its rules (see [`effective_rules`]). A rule with
 /// `DRCCHECK=FALSE` still guides routing but is checked as if disabled (an Altium design whose
-/// batch DRC leaves that rule kind out imports this way).
+/// batch DRC leaves that rule kind out imports this way). Only a differential pair rule stays on:
+/// it still takes its tracks from the Width rule.
 pub fn check(board: &Board) -> Vec<Violation> {
     let mut rules = effective_rules(board);
-    for r in rules.iter_mut().filter(|r| r.get("DRCCHECK") == Some("FALSE")) {
+    for r in rules.iter_mut().filter(|r| silent(r) && r.kind() != RuleKind::DiffPairsRouting) {
         r.set_enabled(false);
     }
     check_rules(board, &rules)

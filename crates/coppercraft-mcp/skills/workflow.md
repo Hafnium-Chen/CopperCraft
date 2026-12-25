@@ -454,7 +454,8 @@ A project imported by an older version keeps the pin's own name: import it again
     on a net that no track, via or pour reaches), `routing_layer` (a track on a layer its RoutingLayers rule turns off),
     `diff_pair` (a differential pair's track off the DiffPairsRouting width for its layer, its two nets closer than
     the minimum gap, or a net running apart from its partner for longer than the maximum uncoupled length: route it
-    with `pcb.route.diff_pair`), `matched_length` (a net shorter than the longest under its MatchedLengths rule by
+    with `pcb.route.diff_pair`; a pair rule with DRCCHECK FALSE, as an Altium board whose batch check leaves pair rules out has, reports
+    nothing and still keeps the Width rule off its tracks), `matched_length` (a net shorter than the longest under its MatchedLengths rule by
     more than the tolerance, measured as `net_length` is; for a rule with DELAYTOLERANCE, a net whose signal arrives too long before the slowest one's,
     over the same copper without the vias' height. A stack without a Dk gives an `unchecked_scope` warning instead) and
     `component_off_board` (a warning, not an error: a courtyard or 3D body outside or overhanging the outline; edge connectors
