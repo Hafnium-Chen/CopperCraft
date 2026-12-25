@@ -21,7 +21,7 @@ fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
 /// A layer given by name or number (`"top"`, `1`, `"mechanical1"`) or as the file format writes
 /// it (`{"copper": 2}`, `"top_overlay"`), which is how the app passes its current layer. Copper the
 /// board does not have is refused.
-pub(crate) fn layer_of(b: &pcb::Board, v: &Value) -> Result<pcb::Layer> {
+pub fn layer_of(b: &pcb::Board, v: &Value) -> Result<pcb::Layer> {
     if let Ok(l) = serde_json::from_value::<pcb::Layer>(v.clone()) {
         if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) {
             return Ok(l);
