@@ -134,7 +134,7 @@
   {"command": "sch.place.part", "params": {"sheet": 1, "part": "CAP-0402", "at": ["10400mil", "8000mil"], "designator": "C18", "rotation": 90, "value": "100n"}},
   {"command": "sch.place.part", "params": {"sheet": 1, "part": "CAP-0402", "at": ["10800mil", "8000mil"], "designator": "C19", "rotation": 90, "value": "100n"}},
   {"command": "sch.place.part", "params": {"sheet": 1, "part": "CAP-0402", "at": ["11200mil", "8000mil"], "designator": "C20", "rotation": 90, "value": "1u"}},
-  {"command": "sch.place.wire", "params": {"sheet": 1, "points": [["7400mil", "8200mil"], ["7600mil", "8200mil"]]}},
+  {"command": "sch.place.wire", "params": {"sheet": 1, "points": [["7200mil", "8200mil"], ["7600mil", "8200mil"]]}},
   {"command": "sch.place.wire", "params": {"sheet": 1, "points": [["7600mil", "8200mil"], ["8000mil", "8200mil"]]}},
   {"command": "sch.place.wire", "params": {"sheet": 1, "points": [["8000mil", "8200mil"], ["8400mil", "8200mil"]]}},
   {"command": "sch.place.wire", "params": {"sheet": 1, "points": [["8400mil", "8200mil"], ["8800mil", "8200mil"]]}},
