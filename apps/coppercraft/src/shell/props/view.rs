@@ -5,7 +5,7 @@ use super::super::panels::{arrays, dimprops, trust_badge};
 use super::super::blocked_pours::Warning;
 use super::super::prop_rows as rows;
 use super::super::{Shell, fp_choose};
-use super::{Cells, Ed, Field, Lists, Look, MIXED, Set, board, coming_soon, dim, fold, plural, table};
+use super::{Cells, Ed, Field, Lists, Look, MIXED, Set, board, coming_soon, dim, fold, kind_name, plural, table};
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::NetInfo;
 use coppercraft_model::geom::Point;
@@ -253,8 +253,7 @@ impl Shell {
                 *only = None;
             }
             for (n, g) in v.groups.iter().enumerate() {
-                let words = plural(2, g.one);
-                let name = words.trim_start_matches("2 ");
+                let name = kind_name(g.one, 2);
                 let label = format!("{}{} {}", name[..1].to_uppercase(), &name[1..], g.items.len());
                 if rows::chip(ui, &label, &format!("Change only the {name}. The rest stay selected"), *only == Some(n)) {
                     *only = if *only == Some(n) { None } else { Some(n) };
