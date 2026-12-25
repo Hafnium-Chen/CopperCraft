@@ -23,6 +23,8 @@ pub(crate) struct Found {
     pub waived: Vec<(Violation, String)>,
     /// Waivers that matched nothing: their violation is fixed or has changed.
     pub lapsed: Vec<DrcWaiver>,
+    /// The parts with a height and no 3D body, judged by the box round their footprint.
+    pub by_box: Vec<String>,
 }
 
 fn kind_text(v: &Violation) -> String {

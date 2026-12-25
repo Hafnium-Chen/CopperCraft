@@ -433,7 +433,9 @@ A project imported by an older version keeps the pin's own name: import it again
     rule has `COLLISIONCHECKMODE` 3, two parts that each have a 3D body or an `AltiumHeight` parameter are judged by those
     alone, and by the leads under a through-hole part with no body, not by their courtyards. A part with no body and
     height 0, such as a fiducial, or with its body placed away from it, cannot be judged there: one `unchecked_part`
-    warning lists those that come too close to another part, so look at them yourself),
+    warning lists those that come too close to another part, so look at them yourself. A part with a height but no body is
+    a box round its footprint there, as high as its height, so a part wider than its footprint can touch a neighbour unseen:
+    `judged_by_box` in the result has their `count` and the first 20 `parts`; `part.body.add` gives a part a body),
     `silk_to_solder_mask` (silkscreen, text included, on a mask opening; SilkToSolderMaskClearance rule, whose
     `CLEARANCETOEXPOSEDCOPPER` TRUE, as on most Altium boards, measures to the pad copper showing through the opening instead), `keep_out`,
     `silk_to_silk` (silk of two parts, or free text, too close; SilkToSilkClearance), `mask_sliver` (a mask web between

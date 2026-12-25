@@ -171,6 +171,18 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, fou
     found.extend(out);
 }
 
+/// The parts, by index, that a rule testing 3D bodies judges by the box round their footprint, as
+/// they have a height but no body. A part wider than its footprint can then clash unseen.
+pub fn judged_by_box(board: &Board, bodies: &[BodyShape]) -> Vec<usize> {
+    let rules = effective_rules(board);
+    let testing: Vec<&Rule> = rules.iter().filter(|r| r.kind() == RuleKind::ComponentClearance && r.enabled() && r.get("DRCCHECK") != Some("FALSE") && by_body(r) && r.length("GAP").is_none_or(|g| g.0 >= 0)).collect();
+    let mut parts: Vec<usize> = bodies.iter().filter(|b| b.kind == BodyKind::Box && b.z.0 != b.z.1).map(|b| b.component).collect();
+    parts.sort_unstable();
+    parts.dedup();
+    parts.retain(|&i| testing.iter().any(|r| r.applies(&Info::part(board, &board.components[i]), None)));
+    parts
+}
+
 /// The pairs of shapes whose boxes come within `gap`, in order: a sweep of the boxes left to
 /// right instead of a try of every pair.
 fn near(geos: &[Geo], gap: Coord) -> Vec<(usize, usize)> {
