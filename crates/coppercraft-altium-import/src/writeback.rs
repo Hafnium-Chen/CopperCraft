@@ -590,6 +590,7 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
         }
         "Vias6" => {
             let t = &mut doc.vias_mut()[i];
+            let was = (t.tented(), t.mask_from_rule());
             match k {
                 0 => set_net(t, v),
                 1 => t.set_x(iv),
@@ -607,6 +608,9 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                 7 => t.set_tented(v != 0.0, t.tented().1),
                 8 => t.set_tented(t.tented().0, v != 0.0),
                 _ => t.set_mask_expansion((v != UNSET).then_some(iv)),
+            }
+            if (t.tented(), t.mask_from_rule()) != was {
+                t.own_tenting();
             }
         }
         "Pads6" => {
