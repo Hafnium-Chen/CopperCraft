@@ -1397,6 +1397,7 @@ fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -
     let stale = coppercraft_pour::stale(&now);
     // A polygon with no copper in the file, poured solid or hatched, has nothing to be wrong.
     let has_copper = |i: u32, p: &Pour| !p.fill.is_empty()
+        || doc.shape_regions().iter().any(|r| r.polygon() == Some(i as u16))
         || doc.tracks().iter().any(|t| t.polygon() == Some(i as u16))
         || doc.arcs().iter().any(|a| a.polygon() == Some(i as u16));
     now.items.iter().filter_map(|it| {
