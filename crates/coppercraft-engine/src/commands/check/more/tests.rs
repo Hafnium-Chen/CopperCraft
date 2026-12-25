@@ -390,6 +390,22 @@ fn project_wide_kinds_fire() {
     assert!(v[0]["message"].as_str().unwrap().contains("Top, Stray"), "{}", v[0]);
 }
 
+/// A bus on one side of a harness and a wire on the other: said at the wire's connector.
+#[test]
+fn a_harness_entry_whose_ends_do_not_match_is_said_at_its_connector() {
+    let mut s = top();
+    for (x, side) in [("1000mil", "right"), ("4000mil", "left")] {
+        s.run("sch.place.harness_connector", json!({"sheet": 0, "at": [x, "3000mil"], "size": ["1000mil", "1000mil"], "type": "LCD", "side": side, "entries": ["D[0..1]"]})).unwrap();
+    }
+    s.run("sch.place.signal_harness", json!({"sheet": 0, "points": [["2000mil", "2500mil"], ["4000mil", "2500mil"]]})).unwrap();
+    s.run("sch.place.bus", json!({"sheet": 0, "points": [["500mil", "2800mil"], ["1000mil", "2800mil"]]})).unwrap();
+    wire(&mut s, (5000, 2800), (5500, 2800));
+    let found: Vec<Value> = violations(&mut s, "netlist").into_iter().filter(|v| v["message"].as_str().unwrap().contains("not on a bus")).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["at"], json!({"x": 5000 * MIL, "y": 2800 * MIL}));
+    assert!(found[0]["fix"].as_str().unwrap().contains("draw a bus"));
+}
+
 #[test]
 fn bus_names_are_classified() {
     assert_eq!(bus("D0"), Bus::Plain);

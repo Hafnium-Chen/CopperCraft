@@ -645,4 +645,76 @@ mod tests {
         let h = analyse(&p, false);
         assert_eq!(h.issues.iter().filter(|i| i.kind == IssueKind::Dangling).count(), 2, "{:?}", h.issues);
     }
+
+    /// A resistor whose pin 2 is on a short wire with net label `net`.
+    fn labelled(s: &mut sch::Sheet, d: &str, at: (f64, f64), net: &str) {
+        res(s, d, at);
+        wire(s, &[(at.0 + 200.0, at.1), (at.0 + 500.0, at.1)]);
+        label(s, (at.0 + 400.0, at.1), net);
+    }
+
+    fn bus(s: &mut sch::Sheet, pts: &[(f64, f64)]) {
+        push(s, Kind::Bus { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect(), style: Default::default() });
+    }
+
+    /// A harness from Top to Child whose entry D[0..1] is a bus on both, labelled `top` and `child`.
+    /// R1 and R2 are on bits 0 and 1 of the top's bus, R3 and R4 on those of the child's.
+    fn bus_in_a_harness(top: &str, child: &str) -> Project {
+        let bits = |bus: &str| crate::expand(bus);
+        let mut a = named("Top");
+        connector(&mut a, "LCD", (1000.0, 2000.0), Side::Right, &["D[0..1]", "CS"]); // entry (1000,1800); exit (2000,1500)
+        bus(&mut a, &[(600.0, 1800.0), (1000.0, 1800.0)]);
+        label(&mut a, (700.0, 1800.0), top);
+        harness(&mut a, &[(2000.0, 1500.0), (3000.0, 1500.0)], "");
+        push(&mut a, Kind::SheetSymbol(SheetSymbol { at: pt(mil(3000.0), mil(1700.0)), size: pt(mil(1000.0), mil(1000.0)), name: "Child".into(), file: "Child.SchDoc".into(), entries: vec![SheetEntry { name: "LCD".into(), side: Side::Left, offset: mil(200.0), io: PortIo::Bidirectional, ..Default::default() }], ..Default::default() }));
+        let mut b = named("Child");
+        push(&mut b, Kind::Port(sch::Port { at: pt(mil(500.0), mil(1000.0)), name: "LCD".into(), io: PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false, ..Default::default() }));
+        harness(&mut b, &[(600.0, 1000.0), (1000.0, 1000.0)], "");
+        connector(&mut b, "LCD", (1000.0, 1500.0), Side::Left, &["D[0..1]", "CS"]); // entry (2000,1300)
+        bus(&mut b, &[(2000.0, 1300.0), (2400.0, 1300.0)]);
+        label(&mut b, (2200.0, 1300.0), child);
+        for (sheet, bus, parts) in [(&mut a, top, ["R1", "R2"]), (&mut b, child, ["R3", "R4"])] {
+            for (k, (d, net)) in parts.into_iter().zip(bits(bus)).enumerate() {
+                labelled(sheet, d, (5000.0, 5000.0 + 500.0 * k as f64), &net);
+            }
+        }
+        let mut p = Project::new("t");
+        p.sheets = vec![a.into(), b.into()];
+        p
+    }
+
+    #[test]
+    fn a_bus_on_a_harness_entry_joins_its_nets_across_sheets() {
+        // The labels say the bits, whatever the bus is called on each sheet.
+        for (top, child) in [("D[0..1]", "D[0..1]"), ("D[0..1]", "DATA[0..1]")] {
+            let n = netlist(&bus_in_a_harness(top, child));
+            for (a, b) in [("R1", "R3"), ("R2", "R4")] {
+                assert!(n.net_of(a, "2").is_some());
+                assert_eq!(n.net_of(a, "2"), n.net_of(b, "2"), "{top} {child} {n:#?}");
+            }
+            assert_ne!(n.net_of("R1", "2"), n.net_of("R2", "2"));
+            assert!(n.warnings.iter().all(|w| !w.contains("harness")), "{:?}", n.warnings);
+        }
+    }
+
+    #[test]
+    fn buses_of_a_harness_entry_that_do_not_match_are_named_and_not_guessed() {
+        for child in ["D[1..0]", "D[2..3]", "D[0..3]"] {
+            let n = netlist(&bus_in_a_harness("D[0..1]", child));
+            assert_ne!(n.net_of("R1", "2"), n.net_of("R3", "2"), "{child}");
+            assert!(n.warnings.iter().any(|w| w.contains("D[0..1]") && w.contains(child) && w.contains("Child")), "{child}: {:?}", n.warnings);
+        }
+        // One end drawn as a wire: nothing says which bit it is.
+        let mut p = bus_in_a_harness("D[0..1]", "D[0..1]");
+        for i in &mut p.sheets[1].items {
+            if let Kind::Bus { points, style } = i.kind.clone() {
+                i.kind = Kind::Wire { points, style };
+            }
+        }
+        let n = netlist(&p);
+        assert!(n.warnings.iter().any(|w| w.contains("D[0..1]") && w.contains("not on a bus") && w.contains("Child")), "{:?}", n.warnings);
+        // Not wired at all there: that sheet does not use it.
+        p.sheets[1].items.retain(|i| !matches!(&i.kind, Kind::Wire { points, .. } if points[0].y == mil(1300.0)) && !matches!(&i.kind, Kind::NetLabel(l) if l.at.y == mil(1300.0)));
+        assert!(netlist(&p).warnings.iter().all(|w| !w.contains("not on a bus")));
+    }
 }
