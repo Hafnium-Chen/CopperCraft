@@ -5,9 +5,10 @@
     python3 apps/coppercraft/assets/brand/brand.py --font F.ttf  draw the name again (also needs fontTools)
 
 Written here: logo.svg (the tile), logo-mono.svg (black, for paper), wordmark.svg (mark and name),
-png/logo-<size>.png (window, Home, Linux and Windows icons), png/mark.png and png/name.png (splash and
-Home; the name is white, so the app can tint it) and Coppercraft.icns. For sheets:
-templates/sheets/logo-mono-256.png. For the README: docs/images/header.svg. The document icons are made by scripts/doctype_icons.py.
+png/logo-<size>.png (window, splash, Home, Linux and Windows icons), png/name.png (splash and
+Home; white, so the app can tint it) and Coppercraft.icns. For sheets:
+templates/sheets/logo-mono-256.png. For the README: docs/images/header.svg. The document icons are made by scripts/doctype_icons.py
+and splash.jpg by render/splash.py.
 
 The name is Archivo 800 at 112% width, as in the website's header, kept as outlines in wordmark.svg.
 Archivo is under the SIL Open Font License: see Archivo-OFL.txt. F.ttf is Archivo[wdth,wght].ttf.
@@ -22,7 +23,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from doctype_icons import BODY, COPPER, CUTS, Renderer  # noqa: E402
 
 BLACK, SILK = "#14110f", "#f4f1e8"
-SIZES = (16, 24, 32, 48, 64, 128, 256)
+SIZES = (16, 24, 32, 48, 64, 128, 168, 256)  # 168 is the splash's, at 2x
 WIDTH, HEIGHT = 74, 64  # the mark's own box
 
 
@@ -109,8 +110,8 @@ def main():
             # Small icons: a larger mark, so the cuts stay open.
             scale = 1.14 if s <= 32 else 1.0
             png(svg(96, 96, tile(scale=scale), ""), path("png", f"logo-{s}.png"), s)
-        png(svg(WIDTH, HEIGHT, mark(), ""), path("png", "mark.png"), 444, 384)
-        png(svg(f"{w:g}", f"{h:g}", f'<path fill="#fff" d="{name}" transform="translate({-x0:g} {-y0:g})"/>', ""), path("png", "name.png"), 1744, round(h * 1744 / w))
+        # The splash's size at 2x: the app has no mipmaps, so a larger one would get jagged edges.
+        png(svg(f"{w:g}", f"{h:g}", f'<path fill="#fff" d="{name}" transform="translate({-x0:g} {-y0:g})"/>', ""), path("png", "name.png"), 660, round(h * 660 / w))
         png(files["logo-mono.svg"], os.path.join(ROOT, "templates/sheets/logo-mono-256.png"), 296, 256)
 
         # Apple's icon grid: a tile of 824 on 1024 with 185.4 corners, so it sits level with other Dock icons.
