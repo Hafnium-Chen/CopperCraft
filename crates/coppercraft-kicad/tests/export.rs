@@ -106,6 +106,7 @@ fn board() -> Board {
         pad_classes: vec![],
         polygon_classes: vec![],
         imported: 0,
+        not_held: vec![],
         id: Id(50),
         name: "Main".into(),
         file: "Main.PcbDoc".into(),
