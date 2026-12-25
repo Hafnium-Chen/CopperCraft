@@ -410,6 +410,39 @@ fn links_and_rooms_go_by_channel() {
     assert_eq!(rooms, ["Channel.1", "Channel.2", "Main"]);
 }
 
+/// The file for the assembler has each channel's own part, by its name on the board and at its own
+/// place, and leaves out only the channel's part that is not fitted.
+#[test]
+fn the_pick_and_place_file_has_every_channels_part_at_its_own_place() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    let places = [("R1.1", 10, 5, 0, false), ("R1.2", 20, 6, 90, false), ("R10", 5, 30, 0, false), ("R11", 8, 30, 0, false), ("R2.1", 30, 7, 180, false), ("R2.2", 40, 8, 0, true)];
+    for (d, x, y, rotation, bottom) in places {
+        s.run("pcb.component.place", json!({"board": 0, "designator": d, "at": [format!("{x}mm"), format!("{y}mm")], "rotation": rotation, "bottom": bottom})).unwrap();
+    }
+    let dir = std::env::temp_dir().join(format!("cc-channel-pnp-{}", std::process::id()));
+    let file = |s: &mut Session| {
+        _ = std::fs::remove_dir_all(&dir);
+        let r = s.run("export.pick_and_place", json!({"board": 0, "dir": dir})).unwrap();
+        let text = std::fs::read_to_string(r["files"][0].as_str().unwrap()).unwrap();
+        _ = std::fs::remove_dir_all(&dir);
+        let mut rows: Vec<Vec<String>> = text.lines().map(|l| l.split(',').map(|c| c.trim_matches('"').to_string()).collect()).collect();
+        let head = rows.iter().position(|r| r[0] == "Designator").unwrap_or_else(|| panic!("{text}"));
+        let at = ["Designator", "Layer", "Center-X(mm)", "Center-Y(mm)", "Rotation"].map(|n| rows[head].iter().position(|c| c == n).unwrap_or_else(|| panic!("no {n}: {text}")));
+        let mut parts: Vec<_> = rows.split_off(head + 1).iter().map(|r| {
+            let mm = |i: usize| r[at[i]].trim_end_matches("mm").parse::<f64>().unwrap().round() as i64;
+            (r[at[0]].clone(), mm(2), mm(3), mm(4), r[at[1]].starts_with("Bottom"))
+        }).collect();
+        parts.sort();
+        parts
+    };
+    let want = |but: &str| places.iter().filter(|p| p.0 != but).map(|p| (p.0.to_string(), p.1, p.2, p.3, p.4)).collect::<Vec<_>>();
+    assert_eq!(file(&mut s), want(""));
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"designators": ["R1.2"], "fitted": false})).unwrap();
+    assert_eq!(file(&mut s), want("R1.2"));
+}
+
 /// Three uses of Channel on two boards, and an active variant.
 fn three_on_two_boards() -> (Session, [u64; 3]) {
     let mut s = channel();
