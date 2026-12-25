@@ -3,7 +3,7 @@
 //! 32, so these tests read the bytes of the file (#1058). Hand-made boards, and the corpus when there is one.
 
 use coppercraft_altium::ole::Compound;
-use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Prim, Primitive, PropRecord, build};
+use coppercraft_altium::pcb::{Layer as AltiumLayer, OutlineVertex, PcbDoc, Prim, Primitive, PropRecord, build};
 use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::{render, render_new};
 use coppercraft_model::geom::{Arc, Point, Polygon, pt};
@@ -262,6 +262,41 @@ fn an_object_moved_to_a_high_mechanical_layer_has_its_full_number() {
             assert_eq!(ids, [(72, number), (33, full(33))], "{stream}");
         }
     }
+}
+
+/// The byte, full number and name of the layers U1's outline is on: tracks and such, then regions.
+fn outline_of_part(d: &PcbDoc) -> (Vec<(u8, u32)>, Vec<Option<String>>) {
+    let high = |n: &(&str, usize, u8, u32)| n.2 == 72;
+    let regions = d.regions().iter().filter(|r| r.layer_id() == 72).map(|r| r.props().get("V7_LAYER"));
+    (numbers(d).into_iter().filter(high).map(|n| (n.2, n.3)).collect(), regions.collect())
+}
+
+/// U1's outline on Mechanical 31: a flipped part keeps it there over the original, and a new
+/// export has it there too. It was read as 16, which is the pair of 15.
+#[test]
+fn a_part_outline_on_a_high_mechanical_layer_keeps_its_number() {
+    let mut doc = original();
+    macro_rules! high {
+        ($($to:ident),*) => { $(assert!(doc.$to()[1].set_layer(AltiumLayer::Mechanical(31)));)* };
+    }
+    high!(tracks_mut, arcs_mut, fills_mut, texts_mut);
+    let on_31 = |r: &mut coppercraft_altium::pcb::Region| {
+        let mut props = r.props();
+        props.set("V7_LAYER", "MECHANICAL31");
+        r.set_layer_id(72);
+        r.set_props(&props);
+    };
+    on_31(&mut doc.regions_mut()[1]);
+    on_31(&mut doc.shape_regions_mut()[1]);
+    let want = (vec![(72, 0x0102_001F); 4], vec![Some("MECHANICAL31".to_string())]);
+    assert_eq!(outline_of_part(&doc), want);
+
+    let (src, mut p) = saved("outline", &doc);
+    let (files, _) = render_new(&p).unwrap();
+    let new = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    assert_eq!(outline_of_part(&new), want, "a new export");
+    p.boards[0].components[0].placement.mirror = true;
+    assert_eq!(outline_of_part(&written(&p, &src)), want, "flipped over the original");
 }
 
 /// On every real board: the same edits, and every record names one layer after them.
