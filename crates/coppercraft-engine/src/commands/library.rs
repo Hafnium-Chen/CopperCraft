@@ -554,6 +554,7 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         {
             // A git library is in its checkout; a local one is beside the project file.
             if !pin.url.is_empty() {
+                super::libs::check_pin(pin)?;
                 file = s.cache.join(&pin.name).join(&pin.path);
             } else if let Some(dir) = s.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())).and_then(|f| f.parent().map(std::path::Path::to_path_buf)) {
                 file = dir.join(&pin.path);

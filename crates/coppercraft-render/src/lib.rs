@@ -492,7 +492,7 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
                 pad.at = pl.apply(pad.at);
                 pad.angle = pl.angle(pad.angle);
                 if pl.mirror {
-                    pad.expansion.tented = pad.expansion.tented.swapped();
+                    pad.swap_sides();
                 }
             }
             pcb::Kind::Via(v) => *v = pcb::Via { at: pl.apply(v.at), ..if pl.mirror { v.flipped(side) } else { v.clone() } },

@@ -30,9 +30,6 @@ pub enum Trouble {
     Refused(String),
 }
 
-/// How long the server may take for one answer.
-pub const LIMIT: Duration = Duration::from_secs(30);
-
 /// Starts the names of our folders in the temporary folder.
 const OURS: &str = "coppercraft-send-";
 

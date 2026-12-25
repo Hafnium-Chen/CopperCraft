@@ -9,7 +9,7 @@ use coppercraft_model::pcb::{Board, Item, Kind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Property streams with nothing that refers to a net, or (Board6, Classes6, ...) handled below.
-const KNOWN: [&str; 23] = ["Nets6", "Classes6", "DifferentialPairs6", "Polygons6", "Board6", "Components6", "SignalClasses", "Advanced Placer Options6", "Design Rule Checker Options6", "Pin Swap Options6", "ExtendedPrimitiveInformation", "UniqueIDPrimitiveInformation", "FileVersionInfo", "PadViaLibrary", "PadViaLibraryCache", "PadViaLibraryLinks", "TRoutingViaStyleViolation", "UnionNames", "SmartUnions", "Textures", "Embeddeds6", "Coordinates6", "ModelsNoEmbed"];
+const KNOWN: [&str; 24] = ["PrimitiveParameters", "Nets6", "Classes6", "DifferentialPairs6", "Polygons6", "Board6", "Components6", "SignalClasses", "Advanced Placer Options6", "Design Rule Checker Options6", "Pin Swap Options6", "ExtendedPrimitiveInformation", "UniqueIDPrimitiveInformation", "FileVersionInfo", "PadViaLibrary", "PadViaLibraryCache", "PadViaLibraryLinks", "TRoutingViaStyleViolation", "UnionNames", "SmartUnions", "Textures", "Embeddeds6", "Coordinates6", "ModelsNoEmbed"];
 
 pub(super) struct Plan {
     /// For each net of the board, the file's record it keeps (with its properties and unique id).

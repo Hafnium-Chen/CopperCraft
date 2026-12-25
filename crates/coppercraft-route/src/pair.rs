@@ -79,7 +79,10 @@ pub struct PairRules {
     /// Edge to edge gap between the two tracks.
     pub gap: Coord,
     /// The most the two lengths may differ (MatchedLengths); `None` when no rule applies.
+    /// A rule in delay units gives the length a signal covers in its time on this layer.
     pub tolerance: Option<Coord>,
+    /// The tolerance of a rule in delay units, ps.
+    pub tolerance_ps: Option<f64>,
     /// The impedance target (ohms) of the profile the DiffPairsRouting rule names.
     pub target: Option<f64>,
     /// Whether that profile solved on this layer (else the width and gap are the rule's own).
@@ -125,11 +128,39 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
     // A "within each pair" MatchedLengths rule is the pair's skew limit; else the group rule's.
     let ml = coppercraft_model::rules::of_kind(&w.rules, &RuleKind::MatchedLengths);
     let rule = ml.iter().find(|r| coppercraft_drc::within_pair(r) && r.applies(&q, None)).or_else(|| ml.iter().find(|r| r.applies(&q, None)));
-    let tolerance = rule.and_then(|r| match r.values() {
-        RuleValues::MatchedLengths(m) => m.tolerance.map(|t| t.0),
-        _ => None,
-    });
-    PairRules { width, gap, tolerance, target, solved }
+    let (tolerance, tolerance_ps) = match rule.map(|r| r.values()) {
+        Some(RuleValues::MatchedLengths(m)) if m.use_delay == Some(true) => {
+            let speed = w.layers.get(l).and_then(|&layer| coppercraft_model::impedance::ps_per_mm(&board.stack, layer, width).ok());
+            (m.delay_tolerance.zip(speed).map(|(ps, speed)| (ps / speed * 1e6).round() as Coord), m.delay_tolerance)
+        }
+        Some(RuleValues::MatchedLengths(m)) => (m.tolerance.map(|t| t.0), None),
+        _ => (None, None),
+    };
+    PairRules { width, gap, tolerance, tolerance_ps, target, solved }
+}
+
+/// How far apart a routed pair's two nets are, and whether its MatchedLengths rule allows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Skew {
+    pub mismatch: Coord,
+    pub tolerance: Option<Coord>,
+    /// For a rule in delay units: the difference in time, which is what the rule limits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mismatch_ps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerance_ps: Option<f64>,
+    /// `None` without a rule, and when the stack does not say how fast signals travel.
+    pub matched: Option<bool>,
+}
+
+pub fn skew(board: &Board, pair: &Pair) -> Skew {
+    let PairRules { tolerance, tolerance_ps, .. } = pair_rules(board, pair, None);
+    let mismatch = (coppercraft_drc::net_length(board, pair.pos) - coppercraft_drc::net_length(board, pair.neg)).abs();
+    let Some(most) = tolerance_ps else {
+        return Skew { mismatch, tolerance, mismatch_ps: None, tolerance_ps, matched: tolerance.map(|t| mismatch <= t) };
+    };
+    let ps = coppercraft_drc::net_delays(board, [pair.pos, pair.neg]).ok().map(|d| ((d[0].ps - d[1].ps).abs() * 1e3).round() / 1e3);
+    Skew { mismatch, tolerance, mismatch_ps: ps, tolerance_ps, matched: ps.map(|d| d <= most) }
 }
 
 /// The width and gap ranges DiffPairsRouting allows on layer position `l`: (min, max) each,

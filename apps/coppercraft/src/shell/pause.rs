@@ -55,7 +55,8 @@ impl Shell {
 
     /// The copper layer the paused track carries on on, and every one there is.
     pub(super) fn route_layers(&self) -> (Option<u8>, Vec<(u8, &'static str)>) {
-        let copper = |l: Layer| if let Layer::Copper(n) = l { Some(n) } else { None };
+        let board = self.be_board();
+        let copper = |l: Layer| if let Layer::Copper(n) = l && board.is_none_or(|b| coppercraft_model::copper::plane(b, l).is_none()) { Some(n) } else { None };
         let now = self.opts.paused_layer.or_else(|| copper(self.live.as_ref().map_or(self.layers[self.active_layer].id, |l| l.route().layer())));
         (now, self.layers.iter().filter_map(|l| Some((copper(l.id)?, l.name))).collect())
     }

@@ -362,7 +362,7 @@ mod tests {
             pcb::Kind::Pour(p) => Some(p.layer),
             _ => None,
         }).collect();
-        // Copper 2 is the engine's name for the third copper layer, the second plane.
-        assert_eq!(on, [Layer::Copper(2); 2], "{:?}", s.messages.last());
+        // They are on the layer whose tab they were drawn under (#839).
+        assert_eq!(on, [Layer::Plane(1); 2], "{:?}", s.messages.last());
     }
 }

@@ -287,12 +287,14 @@ fn page(c: &Chosen, plan: &Plan, b: &pcb::Board, ui: &mut Ui) {
 
     let foot = on_this_board(plan, ui);
     let mid = Rect::from_min_max(pos2(area.left(), area.top() + 24.0), pos2(area.right(), foot - 12.0));
-    let assumed = draw::Assumed::new(&plan.stack.layers, &s.assumed());
+    let drawn = draw::Drawn::new(b, &plan.stack);
+    let layers = &drawn.stack.layers;
+    let assumed = draw::Assumed::new(layers, &s.assumed());
     let room = vec2(mid.width() - FACTS - 20.0, mid.height());
-    let lay = draw::fit(ui, &plan.stack.layers, &[], room, 16.0, true, &assumed);
+    let lay = draw::fit(ui, layers, &[], room, 16.0, true, &assumed);
     if let Some(lay) = &lay {
         let finished: Coord = plan.stack.thickness();
-        draw::paint(&ui.painter_at(Rect::from_min_size(mid.min, lay.size)), mid.min, lay, &plan.stack.layers, &stack::colors(b, &plan.stack, assumed), true, &len_text(finished, true), None, None);
+        draw::paint(&ui.painter_at(Rect::from_min_size(mid.min, lay.size)), mid.min, lay, layers, &stack::colors(b, &drawn.stack, assumed), true, &len_text(finished, true), None, None);
     }
     let left = if lay.is_some() { mid.right() - FACTS } else { mid.left() };
     let mut ui = ui.new_child(UiBuilder::new().id_salt("facts").max_rect(Rect::from_min_max(pos2(left, mid.top()), mid.max)));

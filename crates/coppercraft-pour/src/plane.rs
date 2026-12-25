@@ -115,17 +115,13 @@ impl<'a> Rules<'a> {
         Rules { book, clear: of_kind(rules, &clear), connect: of_kind(rules, &connect), wide: (board_wide(rules, &clear), board_wide(rules, &connect)) }
     }
 
-    /// What the plane does at hole `c`, by the rules `clear` and `connect`.
-    fn by(c: &Cu, on: &On, s: &Settings, o: &PourSettings, via: bool, clear: Option<&Rule>, connect: Option<&Rule>) -> Join {
+    /// What the plane does at a hole, `ours` if it joins, by the rules `clear` and `connect`.
+    fn by(ours: bool, s: &Settings, o: &PourSettings, via: bool, clear: Option<&Rule>, connect: Option<&Rule>) -> Join {
         let clearance = o.clearance.or_else(|| match clear.map(Rule::values) {
             Some(RuleValues::PlaneClearance(v)) => v.clearance.map(|l| l.0),
             _ => None,
         });
         let clearance = clearance.unwrap_or(s.clearance) as f64;
-        // The hole joins the plane, or the split of it that it sits in, if they share its net.
-        // A plane never reaches into a split of another net, whether it has one of its own or not.
-        let here = on.net_at(c.at);
-        let ours = matches!(c.role, Role::Hole(true)) && here.is_some() && c.net == here && here == on.net;
         if ours { join(connect, if via { o.vias } else { o.pads }, clearance) } else { Join::Clear(clearance) }
     }
 
@@ -133,8 +129,12 @@ impl<'a> Rules<'a> {
     fn hole(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> (Join, Join) {
         let scope = self.book.info(c);
         let via = scope.as_ref().is_some_and(|sc| sc.kind == ObjectKind::Via);
-        let how = Self::by(c, on, s, o, via, first(&self.clear, scope.as_ref()), first(&self.connect, scope.as_ref()));
-        (how, Self::by(c, on, s, o, via, self.wide.0, self.wide.1))
+        // The hole joins the plane, or the split of it that it sits in, if they share its net.
+        // A plane never reaches into a split of another net, whether it has one of its own or not.
+        // Finding the split is slow, so only for a hole of the plane's own net.
+        let ours = matches!(c.role, Role::Hole(true)) && c.net.is_some() && c.net == on.net && on.net_at(c.at) == c.net;
+        let how = Self::by(ours, s, o, via, first(&self.clear, scope.as_ref()), first(&self.connect, scope.as_ref()));
+        (how, Self::by(ours, s, o, via, self.wide.0, self.wide.1))
     }
 
     /// Whether any rule covers only some holes, by their class, part or name.

@@ -282,3 +282,19 @@ fn a_plane_with_a_net_is_poured_once() {
     assert_eq!((plane_pours(b), nets_at(b, 600, 600), nets_at(b, 200, 200)), (2, vec!["VCC"], vec!["GND"]));
     assert!(imp.warnings.iter().any(|w| w.contains("split") && w.contains("do not make fab files")), "{:?}", imp.warnings);
 }
+
+/// A plane made a signal layer cannot go over the original, where the layer is still a plane; made
+/// a plane again it can, and the file is as it was.
+#[test]
+fn a_plane_made_a_signal_layer_is_refused_over_the_original() {
+    use coppercraft_model::copper::set_plane;
+    let (dir, src) = synthetic("made-signal", |_| {});
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    set_plane(&mut p.boards[0], 1, false);
+    let e = export(&p, &src, &dir.join("signal")).unwrap_err().to_string();
+    assert!(e.contains("Internal Plane 1") && e.contains("Board.PcbDoc"), "{e}");
+    assert!(!dir.join("signal/Board.PcbDoc").exists(), "nothing is written");
+    set_plane(&mut p.boards[0], 1, true);
+    export(&p, &src, &dir.join("plane")).unwrap();
+    assert!(records(&dir.join("plane/Board.PcbDoc")) == records(&src));
+}
