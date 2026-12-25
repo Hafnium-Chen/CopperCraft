@@ -91,32 +91,6 @@ enum LayersArg {
     List(Vec<CuArg>),
 }
 
-/// Every layer an item is drawn on, to renumber when the stack changes depth.
-fn layers_of(k: &mut pcb::Kind) -> Vec<&mut pcb::Layer> {
-    use pcb::Kind as K;
-    match k {
-        K::Track { layer, .. } | K::Arc { layer, .. } | K::Fill { layer, .. } | K::Region { layer, .. } => vec![layer],
-        K::Via(v) => vec![&mut v.from, &mut v.to],
-        K::Pad(p) => vec![&mut p.layer],
-        K::Text(t) => vec![&mut t.layer],
-        K::Pour(p) => vec![&mut p.layer],
-        K::Dimension(d) => vec![&mut d.layer],
-    }
-}
-
-/// The layers [`layers_of`] gives, to look at only: a via has two.
-pub(super) fn layer_list(k: &pcb::Kind) -> [Option<pcb::Layer>; 2] {
-    use pcb::Kind as K;
-    match k {
-        K::Track { layer, .. } | K::Arc { layer, .. } | K::Fill { layer, .. } | K::Region { layer, .. } => [Some(*layer), None],
-        K::Via(v) => [Some(v.from), Some(v.to)],
-        K::Pad(p) => [Some(p.layer), None],
-        K::Text(t) => [Some(t.layer), None],
-        K::Pour(p) => [Some(p.layer), None],
-        K::Dimension(d) => [Some(d.layer), None],
-    }
-}
-
 /// Move a library footprint's copper to the layers of the board it goes onto. A library counts
 /// its own copper from the top (at least two layers), so its highest one is its bottom: that goes
 /// to the board's bottom. An inner layer stays where it is, and is refused when the board has no
@@ -126,7 +100,7 @@ pub(super) fn onto_board(fp: &mut pcb::Footprint, b: &pcb::Board) -> Result<()> 
     let m = b.stack.copper_count().max(2) as u8;
     let mut used = vec![];
     for it in &fp.items {
-        used.extend(layers_of(&mut it.kind.clone()).into_iter().filter_map(|l| if let pcb::Layer::Copper(i) = *l { Some(i) } else { None }));
+        used.extend(it.kind.layers().into_iter().flatten().filter_map(|l| if let pcb::Layer::Copper(i) = l { Some(i) } else { None }));
     }
     let bottom = used.iter().copied().max().unwrap_or(1).max(1);
     if let Some(i) = used.iter().find(|&&i| i != 0 && i != bottom && i + 1 >= m) {
@@ -134,7 +108,7 @@ pub(super) fn onto_board(fp: &mut pcb::Footprint, b: &pcb::Board) -> Result<()> 
     }
     if bottom + 1 != m {
         for it in &mut fp.items {
-            for l in layers_of(&mut it.kind) {
+            for l in it.kind.layers_mut() {
                 if *l == pcb::Layer::Copper(bottom) {
                     *l = pcb::Layer::Copper(m - 1);
                 }
@@ -185,8 +159,8 @@ pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
         return Err(Error::Refused(format!("{why} {fix}")));
     }
     // Items and parts are shared: copy one only when one of its layers changes.
-    let moves = |it: &pcb::Item| layer_list(&it.kind).into_iter().flatten().any(|l| moved(l, n, m) != Some(l));
-    let shift = |it: &mut pcb::Item| layers_of(&mut it.kind).into_iter().for_each(|l| *l = moved(*l, n, m).unwrap_or(*l));
+    let moves = |it: &pcb::Item| it.kind.layers().into_iter().flatten().any(|l| moved(l, n, m) != Some(l));
+    let shift = |it: &mut pcb::Item| it.kind.layers_mut().into_iter().for_each(|l| *l = moved(*l, n, m).unwrap_or(*l));
     for it in b.items.iter_mut().chain(&mut b.shelved).filter(|it| moves(it)) {
         shift(it);
     }

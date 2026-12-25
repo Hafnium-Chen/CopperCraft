@@ -73,6 +73,7 @@ mod panel_parts;
 mod panel_rows;
 mod part_rows;
 mod pause;
+mod plane_note;
 mod boardtools;
 mod pair_tools;
 mod tiles;
@@ -357,6 +358,7 @@ pub struct Shell {
     rats: board_open::Rats,
     stale_pours: stale_pours::StalePours,
     blocked: blocked_pours::BlockedPours,
+    plane_note: Option<plane_note::PlaneNote>,
     board_open: board_open::BoardOpen,
     layer_views: LayerViews,
     /// Violation markers from the last Design Rule Check, by board.
@@ -485,6 +487,7 @@ impl Shell {
             rats: None,
             stale_pours: Default::default(),
             blocked: Default::default(),
+            plane_note: None,
             board_open: Default::default(),
             layer_views: Default::default(),
             drc: None,
@@ -708,20 +711,6 @@ impl Shell {
 
     fn kind(&self) -> DocKind {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
-    }
-
-    /// Help > Check for Updates: Sparkle's window in the installed macOS app (nothing in a development
-    /// build), a message on Windows. Linux installs updates itself.
-    fn check_for_updates(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            coppercraft_update::check();
-            self.messages.push("checking for updates (the installed app shows the result)".into());
-        }
-        #[cfg(target_os = "windows")]
-        self.ask_for_updates();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        self.messages.push("the system's software updater installs new versions of CopperCraft with its other updates".into());
     }
 
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
@@ -1195,6 +1184,7 @@ impl Shell {
         }
         self.pause_overlay(ui, rect);
         self.active_bar_overlay(ui, rect);
+        self.plane_note_overlay(ui.ctx(), rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);
     }
@@ -1500,8 +1490,10 @@ impl eframe::App for Shell {
         self.annotation_dialog(&ctx);
         self.back_annotate_dialog(&ctx);
         self.param_manager_dialog(&ctx);
+        let mut work = ui.available_rect_before_wrap();
         if self.home_page(ui) {
             self.windows_show(&ctx);
+            self.update_card(&ctx, work);
             self.finish_key_save(&ctx);
             return;
         }
@@ -1513,6 +1505,7 @@ impl eframe::App for Shell {
             self.layer_strip(ui, i);
         }
         self.docks(ui, |this, ui, documents, over_panel| {
+            work = documents;
             ui.scope_builder(egui::UiBuilder::new().max_rect(documents), |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                     if none {
@@ -1568,6 +1561,7 @@ impl eframe::App for Shell {
         self.project_options_window(&ctx);
         self.sheet_marks_poll();
         self.windows_show(&ctx);
+        self.update_card(&ctx, docking::bar_area(work));
         self.finish_key_save(&ctx);
     }
 }

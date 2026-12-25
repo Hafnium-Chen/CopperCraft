@@ -24,6 +24,7 @@ use coppercraft_agent::client::{Client, Setup, State as Run};
 use coppercraft_agent::conversation::Item;
 use coppercraft_agent::gate::{self, Reach, Setting, Verdict};
 use coppercraft_agent::{find, process::Link, wire::Bridge};
+use coppercraft_engine::commands::contribute::address;
 use coppercraft_mcp::attach::{APP, data_dir};
 use eframe::egui;
 use serde_json::{Value, json};
@@ -264,7 +265,8 @@ impl Shell {
         };
         // Only the question about a new address can lead to a yes to it: whatever else runs, or is
         // asked about, goes without.
-        if !asks(&request, CHECK).is_some_and(|p| address(&self.session, p).is_some_and(|(at, known)| !known && p["approve_address"] == at.as_str())) {
+        let new = goes(&request).and_then(|(_, library, p)| address(&self.session, library).ok().filter(|(_, known)| !known).map(|(at, _)| p["approve_address"] == at.as_str()));
+        if new != Some(true) {
             unapprove(&mut request.params);
         }
         let scripted = request.method == "command.script" && control::steps(&request).any(|(id, _)| control::contributes(id));
@@ -272,7 +274,7 @@ impl Shell {
             Verdict::Run => self.agents_run(request),
             Verdict::Refuse(why) => refuse(&request, &why),
             // It says why it does not run, or that the address is a new one: nothing to ask yet.
-            Verdict::Ask if scripted || asks(&request, CHECK).is_some_and(|p| !approves(&self.session, p)) => self.agents_run(request),
+            Verdict::Ask if scripted || new == Some(false) || asks(&request, CHECK).is_some_and(|p| address(&self.session, p["library"].as_str().unwrap_or("")).is_err()) => self.agents_run(request),
             // A send can only be judged by what it sends, which the check of its digest has.
             Verdict::Ask if asks(&request, "library.contribute").is_some_and(|p| self.checked(p).is_none()) => refuse(&request, UNCHECKED),
             Verdict::Ask => {
@@ -341,8 +343,11 @@ impl Shell {
     /// The title and the details the person decides on.
     fn agents_describe(&self, r: &ControlRequest) -> (String, String) {
         let title = |id: &Value| id.as_str().and_then(|id| self.session.command(id)).map_or("Unknown command", |c| c.title);
-        // Of a send, what is sent, and of a check, where git goes: their parameters do not say.
-        let check = asks(r, CHECK).and_then(|p| super::contribute::going(&self.session, p["library"].as_str()?));
+        // Of a send, what is sent, and of the others where git goes: their parameters do not say.
+        let check = goes(r).and_then(|(id, library, p)| {
+            let there = super::contribute::going(&self.session, library, id)?;
+            Some(if id == CHECK { there } else { format!("{there}\n{id} {p}") })
+        });
         if let Some(about) = check.or_else(|| asks(r, "library.contribute").and_then(|p| self.checked(p)).map(super::contribute::described)) {
             return (title(&r.params["id"]).to_string(), about);
         }
@@ -429,15 +434,11 @@ const OTHER_PROJECT: &str = "the user opened another project after sending this 
 
 const CHECK: &str = "library.contribute.check";
 
-/// Whether a check with these parameters may go to the library's address once the person says yes:
-/// they agreed to it before, or the agent names it, so that the question is about just that one.
-fn approves(s: &coppercraft_engine::Session, p: &Value) -> bool {
-    address(s, p).is_some_and(|(at, known)| known || p["approve_address"] == at.as_str())
-}
-
-/// The address of the library a check names, and whether the person agreed to it before.
-fn address(s: &coppercraft_engine::Session, p: &Value) -> Option<(String, bool)> {
-    coppercraft_engine::commands::contribute::address(s, p["library"].as_str()?).ok()
+/// The command, the library and the parameters of a request that goes to the address of a library
+/// the project lists. It runs once the person agreed to that address: before, or because the agent
+/// names it, so that the question is about just that one.
+fn goes(r: &ControlRequest) -> Option<(&'static str, &str, &Value)> {
+    [(CHECK, "library"), ("library.update", "name"), ("library.commit", "name")].into_iter().find_map(|(id, key)| asks(r, id).map(|p| (id, p[key].as_str().unwrap_or(""), p)))
 }
 
 /// Take `approve_address` out of a request, wherever it is.

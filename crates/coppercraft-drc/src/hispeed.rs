@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::routing::on_layer;
+use coppercraft_rules::values::MatchedLengths;
 
 /// The routed nets one MatchedLengths rule holds to the same length.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -12,15 +13,27 @@ pub struct LengthGroup {
     pub rule: String,
     /// A "within each pair" rule's pair: its group is that pair's two nets.
     pub pair: Option<String>,
+    /// The rule compares the time a signal takes, not the length.
+    pub by_delay: bool,
+    pub nets: Vec<GroupNet>,
+}
+
+/// A net under a MatchedLengths rule.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroupNet {
+    pub net: NetId,
+    /// Its length ([`net_length`]).
+    pub length: Coord,
+    /// The length that matches it to the longest net of the group, or to the slowest under a rule
+    /// in delay units. The error says why a delay is not known.
+    pub target: Result<Coord, String>,
+    /// How far below `target` the rule lets it be.
     pub tolerance: Option<Coord>,
-    /// Each net with its length ([`net_length`]).
-    pub nets: Vec<(NetId, Coord)>,
 }
 
 impl LengthGroup {
-    /// The length every net must reach: the longest of them.
-    pub fn target(&self) -> Coord {
-        self.nets.iter().map(|n| n.1).max().unwrap_or(0)
+    pub fn net(&self, net: NetId) -> Option<&GroupNet> {
+        self.nets.iter().find(|n| n.net == net)
     }
 }
 
@@ -39,11 +52,25 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
         .length_groups(board, &pairs)
         .into_iter()
         .map(|(rule, pair, list)| {
-            let tolerance = match rule.values() {
-                RuleValues::MatchedLengths(m) => m.tolerance.map(|t| t.0),
-                _ => None,
+            let m = matched(rule);
+            let by_delay = m.use_delay == Some(true);
+            let longest = list.iter().map(|e| e.1).fold(0.0, f64::max);
+            let nets = if by_delay {
+                let ps = net_delays(board, list.iter().map(|e| e.0));
+                let slowest = ps.iter().flatten().map(|d| d.ps).fold(0.0, f64::max);
+                list.iter().enumerate().map(|(i, e)| {
+                    let nm_per_ps = ps.as_ref().map_or(0.0, |p| p[i].nm_per_ps());
+                    GroupNet {
+                        net: e.0,
+                        length: e.1.round() as Coord,
+                        target: ps.as_ref().map(|p| (e.1 + (slowest - p[i].ps) * nm_per_ps).round() as Coord).map_err(Clone::clone),
+                        tolerance: m.delay_tolerance.filter(|_| nm_per_ps > 0.0).map(|t| (t * nm_per_ps).round() as Coord),
+                    }
+                }).collect()
+            } else {
+                list.iter().map(|e| GroupNet { net: e.0, length: e.1.round() as Coord, target: Ok(longest.round() as Coord), tolerance: m.tolerance.map(|t| t.0) }).collect()
             };
-            LengthGroup { rule: rule.name().to_string(), pair: pair.map(str::to_string), tolerance, nets: list.iter().map(|e| (e.0, e.1.round() as Coord)).collect() }
+            LengthGroup { rule: rule.name().to_string(), pair: pair.map(str::to_string), by_delay, nets }
         })
         .collect::<Vec<_>>();
     // Group rules first: a net's length target is its group's longest, not its partner's.
@@ -53,7 +80,15 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
 
 /// Whether a MatchedLengths rule checks each differential pair's two nets against each other.
 pub fn within_pair(rule: &Rule) -> bool {
-    matches!(rule.values(), RuleValues::MatchedLengths(m) if m.within_pair == Some(true))
+    matched(rule).within_pair == Some(true)
+}
+
+/// A MatchedLengths rule's values; none of them set for another kind of rule.
+fn matched(rule: &Rule) -> MatchedLengths {
+    match rule.values() {
+        RuleValues::MatchedLengths(m) => m,
+        _ => MatchedLengths::default(),
+    }
 }
 
 /// What the rules see of a track in a pair: the track, plus the pair's name.
@@ -381,7 +416,11 @@ impl<'a> Ctx<'a> {
     /// Nets under one MatchedLengths rule must be within its tolerance of the longest of them.
     fn matched_lengths(&mut self, board: &Board, pairs: &[Pair]) {
         for (rule, pair, list) in self.length_groups(board, pairs) {
-            let RuleValues::MatchedLengths(m) = rule.values() else { continue };
+            let m = matched(rule);
+            if m.use_delay == Some(true) {
+                self.matched_delays(board, rule, m.delay_tolerance, pair, &list);
+                continue;
+            }
             let Some(tol) = m.tolerance.map(|t| t.0 as f64) else { continue };
             let Some(&(top, top_len, _, _)) = list.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
             let tag = label(rule, &mm_str(tol as Coord));
@@ -395,12 +434,41 @@ impl<'a> Ctx<'a> {
             }
         }
     }
+
+    /// [`Self::matched_lengths`] for a rule in delay units: `tol` ps of the slowest net.
+    fn matched_delays(&mut self, board: &Board, rule: &Rule, tol: Option<f64>, pair: Option<&str>, list: &[(NetId, f64, Point, Id)]) {
+        /// Rounding of the tracks' ends to nanometres, ps.
+        const SLACK_PS: f64 = 0.001;
+        let Some(tol) = tol else { return };
+        let tag = label(rule, &format!("{tol}ps"));
+        let ps = match net_delays(board, list.iter().map(|e| e.0)) {
+            Ok(ps) => ps,
+            Err(e) => {
+                let message = format!("{tag}: the tolerance is a time, and how fast signals travel on this board is not known, so these nets are not checked: {e}");
+                // One warning for the rule, however many pairs it covers.
+                if !self.out.iter().any(|v| v.message == message) {
+                    self.out.push(Violation { kind: Kind::UncheckedScope, message, at: pt(0, 0), items: vec![] });
+                }
+                return;
+            }
+        };
+        let Some((top, slowest)) = ps.iter().map(|d| d.ps).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)) else { return };
+        let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
+        let within = pair.map(|p| format!("pair {p}: ")).unwrap_or_default();
+        for (&(net, _, at, id), d) in list.iter().zip(&ps) {
+            let short = slowest - d.ps;
+            if short > tol + SLACK_PS && d.ps > 0.0 {
+                let message = format!("{tag}: {within}net {} takes {:.3} ps, {short:.3} ps less than {} ({slowest:.3} ps); lengthen it by up to {} to within the tolerance", name(net), d.ps, name(list[top].0), mm3(short * d.nm_per_ps()));
+                self.out.push(Violation { kind: Kind::MatchedLength, message, at, items: vec![ItemRef::Item(id)] });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coppercraft_rules::values::{DiffPairGaps, DiffPairsRouting, LayerWidths, MatchedLengths};
+    use coppercraft_rules::values::{DiffPairGaps, DiffPairsRouting, LayerWidths};
     use coppercraft_rules::Length;
 
     fn board(rule: Rule) -> Board {
@@ -665,7 +733,7 @@ mod tests {
     fn nets_under_a_matched_lengths_rule_stay_within_its_tolerance() {
         let mut r = Rule::new(RuleKind::MatchedLengths, "MatchedLengths", 1);
         r.set_scope1("InDifferentialPair('USB')");
-        r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(0.5))), within_pair: None }));
+        r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(0.5))), within_pair: None, ..Default::default() }));
         let mut b = board(r);
         track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.2));
         track(&mut b, 1, pt(mm(5.0), mm(11.0)), pt(mm(24.7), mm(11.0)), mm(0.2));
@@ -684,7 +752,7 @@ mod tests {
         let ml = |name: &str, priority, tol: f64, within| {
             let mut r = Rule::new(RuleKind::MatchedLengths, name, priority);
             r.set_scope1("All");
-            r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(tol))), within_pair: Some(within) }));
+            r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(tol))), within_pair: Some(within), ..Default::default() }));
             r
         };
         let mut b = board(ml("Skew", 1, 0.1, true));
@@ -707,5 +775,63 @@ mod tests {
         let groups = length_groups(&b);
         assert_eq!(groups.iter().filter(|g| g.pair.is_some()).count(), 2, "one skew group per pair");
         assert_eq!(groups.iter().filter(|g| g.pair.is_none()).map(|g| g.nets.len()).sum::<usize>(), 4);
+    }
+    /// A 4-layer stack with a Dk everywhere: the outer layers are faster than the inner ones.
+    fn stack() -> LayerStack {
+        let copper = |n, kind| pcb::StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        let core = || pcb::StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: 200_000, material: String::new(), dielectric_constant: Some(4.2), ply: None, altium: None };
+        LayerStack { layers: vec![copper(0, StackKind::Signal), core(), copper(1, StackKind::Signal), core(), copper(2, StackKind::Plane), core(), copper(3, StackKind::Signal)] }
+    }
+
+    /// Altium's keys as the public OAK-D board has them: the 1 mil tolerance is a leftover.
+    fn delay_rule(ps: &str, within: bool) -> Rule {
+        let mut r = Rule::new(RuleKind::MatchedLengths, "MIPI", 1);
+        r.set_scope1("InDifferentialPair('USB')");
+        for (k, v) in [("TOLERANCE", "1mil"), ("USEDELAYUNITS", "TRUE"), ("DELAYTOLERANCE", ps), ("CHECKNETSINDIFFPAIR", if within { "TRUE" } else { "FALSE" })] {
+            r.set(k, v);
+        }
+        r
+    }
+
+    #[test]
+    fn a_rule_in_delay_units_compares_times_not_lengths() {
+        for within in [false, true] {
+            let mut b = board(delay_rule("1", within));
+            b.stack = stack();
+            // 0.15 mm apart on one layer: over the leftover 1 mil, but only about 0.9 ps.
+            track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.127));
+            track(&mut b, 1, pt(mm(5.0), mm(11.0)), pt(mm(24.85), mm(11.0)), mm(0.127));
+            assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+            // The same lengths, with one net on the slower inner layer.
+            let pcb::Kind::Track { layer, .. } = &mut b.items[1].kind else { unreachable!() };
+            *layer = Layer::Copper(1);
+            let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::MatchedLength).collect();
+            assert_eq!(v.len(), 1, "{v:?}");
+            assert!(v[0].message.contains("1ps: ") && v[0].message.contains("net USB_P takes") && v[0].message.contains("ps less than USB_N"), "{}", v[0].message);
+            // Drawn to its target length, the net is as slow as its partner.
+            let group = length_groups(&b).remove(0);
+            let net = group.net(NetId(0)).unwrap();
+            assert!(group.by_delay && net.tolerance.is_some_and(|t| t > mm(0.15) && t < mm(0.2)), "{net:?}");
+            let goal = *net.target.as_ref().unwrap();
+            assert!(goal > mm(21.0), "{goal}");
+            let pcb::Kind::Track { b: e, .. } = &mut b.items[0].kind else { unreachable!() };
+            e.x = mm(5.0) + goal;
+            let ps = net_delays(&b, [NetId(0), NetId(1)]).unwrap();
+            assert!((ps[0].ps - ps[1].ps).abs() < 0.001 && kinds(&b).is_empty(), "{ps:?}");
+        }
+    }
+
+    #[test]
+    fn a_rule_in_delay_units_is_not_judged_by_its_leftover_length() {
+        let mut b = board(delay_rule("1", false));
+        b.stack = stack();
+        b.stack.layers[1].dielectric_constant = None;
+        track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.127));
+        track(&mut b, 1, pt(mm(5.0), mm(11.0)), pt(mm(15.0), mm(11.0)), mm(0.127));
+        let v = check(&b);
+        assert!(!v.iter().any(|v| v.kind == Kind::MatchedLength), "{v:?}");
+        let w: Vec<_> = v.iter().filter(|v| v.kind == Kind::UncheckedScope).collect();
+        assert!(w.len() == 1 && w[0].message.contains("has no Dk: set it with pcb.stackup.layer"), "{w:?}");
+        assert!(length_groups(&b)[0].nets[0].target.is_err());
     }
 }

@@ -147,8 +147,10 @@ pub(super) fn check_disk(s: &crate::Session, dest: &Path, overwrite: bool) -> cr
     if changed.is_empty() {
         return Ok(());
     }
+    let removed = s.removed_by_save();
+    let also = if removed.is_empty() { String::new() } else { format!(" (this also removes {}, which the project on disk has and the design open here does not)", removed.join(", ")) };
     Err(Error::Refused(format!(
-        "nothing was saved: {} changed on disk since this project was opened, by another program or git, and saving would undo that. Open the project again with project.open to take those changes (edits made here since the last save are lost), save this one elsewhere with project.save_as, or pass \"overwrite\": true to project.save to keep what is open here",
+        "nothing was saved: {} changed on disk since this project was opened, by another program or git, and saving would undo that. Open the project again with project.open to take those changes (edits made here since the last save are lost), save this one elsewhere with project.save_as, or pass \"overwrite\": true to project.save to keep what is open here{also}",
         changed.join(", ")
     )))
 }
@@ -206,9 +208,12 @@ type Moved = Vec<(PathBuf, PathBuf)>;
 /// session was before, and the libraries that moved with it. The autosaves are left to the caller. When it fails the session stays
 /// as it was.
 fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>, Moved)> {
-    let (project, path) = (s.project.clone(), s.path.clone());
+    let (project, path, on_disk) = (s.project.clone(), s.path.clone(), s.on_disk.clone());
     let moved = move_to(s, v);
     if moved.is_err() {
+        if s.path != path {
+            s.on_disk = on_disk;
+        }
         // Reading the parts again would drop the unplaced ones of a project with no folder yet.
         let reload = path.is_some() && s.path != path;
         (s.project, s.path) = (project, path);
@@ -249,7 +254,9 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
         left = left_behind(&old_dir, &new_dir, &carried, &renamed);
     }
     s.path = Some(path.clone());
-    super::save_project_lib(s, &path)?;
+    let lib = super::save_project_lib(s, &path);
+    s.see_disk();
+    lib?;
     // The library's footprints that no part names come along too.
     if let (Some(old), Some(new)) = (&old_lib, s.project_lib_path())
         && *old != new
@@ -257,7 +264,6 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
         let alone = coppercraft_parts::cclib::read(old).unwrap_or_default().footprints;
         super::footprint::add_to(&new, alone)?;
     }
-    s.see_disk();
     s.load_project_parts();
     let repo = vcs::ensure_repo(&path)?;
     let count = left.len();

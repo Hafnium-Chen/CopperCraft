@@ -203,8 +203,8 @@ fn stack_table(ui: &mut Ui, b: &pcb::Board, bi: usize, mm: bool, cells: &mut Has
     grid.response.rect.width()
 }
 
-/// The drawing's colours: copper, silkscreen and paste in their layer colours, the board
-/// material, mask and plating as the 3D view shows this board's fab settings.
+/// The drawing's colours: copper and paste in their layer colours, the board material, mask,
+/// silkscreen and plating as the 3D view shows this board's fab settings.
 /// `stack` is the board's, or one it could have.
 pub(in crate::shell) fn colors(b: &pcb::Board, stack: &pcb::LayerStack, assumed: draw::Assumed) -> draw::Colors {
     let t = solidcraft_theme::Tokens::get();
@@ -214,6 +214,7 @@ pub(in crate::shell) fn colors(b: &pcb::Board, stack: &pcb::LayerStack, assumed:
     let rows = stack.layers.iter().map(|l| match l.kind {
         StackKind::Dielectric => rgb(look.core, if l.ply == Some(pcb::Ply::Prepreg) { 0.3 } else { 0.0 }),
         StackKind::SolderMask => rgb(look.mask, 0.0),
+        StackKind::Overlay => rgb(look.silk, 0.0),
         _ => l.layer.map(|x| view::layer_color(x, cu)).unwrap_or(Color32::from_gray(0x70)),
     });
     draw::Colors { rows: rows.collect(), plating: rgb(look.finish, 0.0), page: t.file_background, ink: t.form_ink, dim: t.form_dim, accent: t.accent, accent_soft: t.accent_soft, hover: t.hover, amber: t.warning, assumed }
@@ -250,7 +251,9 @@ impl Shell {
         let table: f32 = ui.data(|d| d.get_temp(width_id)).unwrap_or(540.0);
         let room = ui.available_size();
         let size = vec2((room.x - table - GAP).min(640.0), (room.y - 96.0).clamp(220.0, 760.0));
-        let lay = draw::fit(ui, stack, &draw::blind_spans(b), size, LINE, mm, &link.assumed);
+        let drawn = draw::Drawn::new(b, &b.stack);
+        let marks = draw::Assumed::new(&drawn.stack.layers, b.stackup.as_ref().map_or(&[], |s| &s.assumed));
+        let lay = draw::fit(ui, &drawn.stack.layers, &draw::blind_spans(b), size, LINE, mm, &marks);
         ui.horizontal_top(|ui| {
             let own = ui.allocate_ui(vec2(if lay.is_some() { table } else { room.x }, room.y), |ui| {
                 egui::ScrollArea::both().id_salt("layer-stack-table").show(ui, |ui| ui.vertical(|ui| stack_table(ui, b, bi, mm, cells, &mut ops, &mut link)).inner).inner
@@ -259,14 +262,14 @@ impl Shell {
             let Some(lay) = &lay else { return };
             ui.add_space(GAP);
             let (rect, resp) = ui.allocate_exact_size(lay.size, Sense::click());
-            let over = resp.hover_pos().and_then(|p| lay.row_at((p - rect.min).to_pos2()));
+            let over = resp.hover_pos().and_then(|p| lay.row_at((p - rect.min).to_pos2())).and_then(|i| drawn.own(i));
             if resp.clicked() {
                 // A second click on the same band lets it go.
                 link.pick = over.filter(|o| Some(*o) != link.pick);
                 self.pn.stack_reveal = link.pick.is_some();
             }
             link.over = link.over.or(over);
-            draw::paint(&ui.painter_at(rect), rect.min, lay, stack, &colors(b, &b.stack, link.assumed.clone()), mm, &len_text(b.thickness(), mm), link.over, link.pick);
+            draw::paint(&ui.painter_at(rect), rect.min, lay, &drawn.stack.layers, &colors(b, &drawn.stack, marks), mm, &len_text(b.thickness(), mm), link.over.and_then(|i| drawn.drawn(i)), link.pick.and_then(|i| drawn.drawn(i)));
         });
         (self.pn.stack_hover, self.pn.stack_pick) = (link.over, link.pick);
         self.engine_each(ops);

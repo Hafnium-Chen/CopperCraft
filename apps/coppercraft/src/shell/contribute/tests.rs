@@ -61,6 +61,7 @@ impl Bench {
         let mut out = self.ctx.clone().run_ui(input, |ui| {
             self.s.jobs_frame(ui.ctx());
             self.s.contribute_window(ui.ctx());
+            self.s.libs_window(ui.ctx());
         });
         out.textures_delta.clear();
         out.shapes.iter().filter_map(|x| if let Shape::Text(t) = &x.shape { Some(t.galley.job.text.clone()) } else { None }).collect()
@@ -225,6 +226,25 @@ fn a_new_address_is_asked_about_in_the_window_before_anything_goes_there() {
     assert!(b.ready());
     // It is not asked again on this computer.
     says(&b.open(&["AMP"]), "Ready to share?");
+}
+
+/// Add/Remove Library asks the same before it fetches.
+#[test]
+fn a_new_address_is_asked_about_before_a_library_is_updated() {
+    let mut b = Bench::new("updateaddress", true);
+    let at = b.move_library();
+    sh(&b.s.session.cache.join("team"), &["remote", "set-url", "origin", &at]);
+    b.s.pn.libs_open = true;
+    b.s.libs_run("library.update", json!({"name": "team"}));
+    let known = |b: &Bench| address(&b.s.session, "team").unwrap().1;
+    b.frame(vec![]);
+    let texts = b.frame(vec![]);
+    for what in ["Is this address right?", "Use This Address", at.as_str()] { says(&texts, what) }
+    assert!(!known(&b) && !texts.iter().any(|t| t.contains("up_to_date")), "{texts:?}");
+    b.s.libs_run("library.update", json!({"name": "team", "approve_address": at}));
+    let texts = b.frame(vec![]);
+    says(&texts, "up_to_date");
+    assert!(known(&b) && !texts.iter().any(|t| t == "Is this address right?"), "{texts:?}");
 }
 
 #[test]

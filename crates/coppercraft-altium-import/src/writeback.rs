@@ -30,7 +30,7 @@ use crate::{Error, erc_levels, file_name, keepout};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRec, PropRecord};
 use coppercraft_connect::erc_options::{LEVEL_PREFIX, is_option};
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
-use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, COMPONENT_KIND, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, VIA_REV};
+use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, COMPONENT_KIND, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, StackKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
 use coppercraft_model::{Origin, Project, Shared};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,12 +39,14 @@ use std::path::{Path, PathBuf};
 mod classes;
 mod connect;
 mod copper;
+mod fonts;
 mod nets;
 mod new;
 mod older;
 mod outline;
 mod parts;
 mod sch;
+mod settings;
 mod setup;
 
 pub use new::{Models, export_library, export_new, render_library, render_new, there_and_back};
@@ -257,6 +259,10 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             let (now, was) = (b.stack.copper_count(), doc.copper_layers().len());
             if now != was {
                 return Err(Error::LayerCount { board: b.name.clone(), now, file: name, was });
+            }
+            let cu = |b: &Board| b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).map(|l| (l.name.clone(), l.kind)).collect::<Vec<_>>();
+            if let Some(((layer, _), _)) = cu(b).into_iter().zip(cu(&reference)).find(|(now, was)| now.1 == StackKind::Signal && was.1 == StackKind::Plane) {
+                return Err(Error::PlaneMadeSignal { board: b.name.clone(), layer, file: name });
             }
         }
     }
@@ -1707,6 +1713,7 @@ fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
         "ComponentBodies6" => remove_at(doc.bodies_mut(), &gone),
         "ShapeBasedComponentBodies6" => remove_at(doc.shape_bodies_mut(), &gone),
         "Components6" => {
+            parts::close_lists(doc, &gone);
             remove_at(doc.components_mut(), &gone);
             parts::renumber(doc, &gone);
         }

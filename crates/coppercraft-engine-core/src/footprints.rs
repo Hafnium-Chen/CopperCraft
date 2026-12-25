@@ -103,6 +103,17 @@ pub fn is_folder(path: &str) -> bool {
     Path::new(path).extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT)
 }
 
+/// Whether a git library's `name` can be the folder of its checkout in the shared cache.
+pub fn usable_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// Whether a git library's `path` stays inside its repository.
+pub fn usable_path(path: &str) -> bool {
+    let p = Path::new(path);
+    !path.is_empty() && !path.contains(['\\', ':']) && !path.chars().any(char::is_control) && !p.is_absolute() && !p.components().any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
 impl Session {
     /// Whether any sheet or board came from an Altium file, so export.altium should be given that
     /// original as `source`. An import from before revisions were recorded (`imported` 0) is

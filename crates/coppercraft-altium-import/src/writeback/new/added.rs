@@ -162,15 +162,9 @@ fn font(from: &SchDoc, n: i64, to: &mut SchDoc) -> Result<i64, String> {
     if let Some(j) = (1..=count).find(|&j| look(to, j) == want) {
         return Ok(j);
     }
-    let sheet = &mut to.objects_mut()[0];
-    let j = count + 1;
-    sheet.set(&format!("SIZE{j}"), want.0.unwrap_or(10).to_string());
-    sheet.set(&format!("FONTNAME{j}"), want.1);
-    for (k, _) in FLAGS.iter().zip(want.2).filter(|(_, on)| *on) {
-        sheet.set(&format!("{k}{j}"), "T");
-    }
-    sheet.set("FONTIDCOUNT", j.to_string());
-    Ok(j)
+    let flags = FLAGS.into_iter().zip(want.2).filter(|(_, on)| *on).map(|(k, _)| (k, "T".to_string()));
+    let turned = (want.3 != 0).then(|| ("ROTATION", want.3.to_string()));
+    Ok(super::super::fonts::add(to, count, [("SIZE", want.0.unwrap_or(10).to_string()), ("FONTNAME", want.1)].into_iter().chain(flags).chain(turned)))
 }
 
 /// Which harness types the wiring of `project` gives its ports and sheet entries.

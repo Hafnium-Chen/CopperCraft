@@ -1,6 +1,7 @@
 use super::*;
 use crate::shell::{prefs, updates::forced};
 use egui::{Event, PointerButton, Pos2, Rect, Shape, ViewportCommand};
+use std::time::Duration;
 
 /// A frame of the shell's Preferences and its save question: the texts drawn and where, and what the
 /// window was told.
@@ -59,6 +60,8 @@ fn every_state_says_what_happens_next_and_only_offers_what_works() {
         ("itself,current,main,release", &["Finished releases only.\n", "0.1.2", "Up to date."], &["Check Now"]),
         ("itself,current,main,beta", &["You keep this beta until a newer release is out.", "Waiting for the next release."], &["Check Now"]),
         ("itself,ready,staging,beta", &["2026.12.24.3412 is ready.", "You are asked about unsaved work first."], &["Restart to Update"]),
+        ("itself,downloading,staging,beta", &["Downloading 2026.12.24.3412: 31 of 74 MB.", "You can keep working."], &[]),
+        ("itself,downloading-unknown,main,release", &["Downloading 0.1.3: 31 MB so far."], &[]),
         ("itself,offered,staging,beta", &["2026.12.24.3412 is available."], &["Check Now"]),
         ("itself,checking,main,release", &["Checking for updates."], &[]),
         ("itself,failed,main,release", &["Could not check: no connection. Last checked yesterday at "], &["Check Now"]),
