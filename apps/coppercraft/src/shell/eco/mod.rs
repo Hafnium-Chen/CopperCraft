@@ -102,6 +102,17 @@ fn notes(s: &Session, board: usize, r: &Value) -> Vec<Note> {
     missing.chain(warnings).collect()
 }
 
+/// Ask for a CSV or text file and write a list in it; `text` is told whether plain text was asked
+/// for. Returns what to tell the user, or nothing when they cancelled.
+pub(super) fn save_list(title: &str, name: &str, text: impl FnOnce(bool) -> String) -> Option<String> {
+    let path = super::dialog::FileDialog::new().set_title(title).add_filter("CSV", &["csv"]).add_filter("Text", &["txt"]).set_file_name(name).save_file()?;
+    let plain = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+    Some(match std::fs::write(&path, text(plain)) {
+        Ok(()) => format!("{title}: wrote {}", path.display()),
+        Err(e) => format!("{title}: could not write {}: {e} (pick a folder you can write to)", path.display()),
+    })
+}
+
 fn update_id(back: bool) -> &'static str {
     if back { "sch.update_from_pcb" } else { "pcb.update_from_schematic" }
 }
@@ -328,15 +339,12 @@ impl Shell {
     /// Report Changes: the list in a file.
     pub(super) fn eco_report(&mut self) {
         let name = format!("{}-Changes.csv", self.session.project.name);
-        let Some(path) = super::dialog::FileDialog::new().set_title("Report Changes").add_filter("CSV", &["csv"]).add_filter("Text", &["txt"]).set_file_name(name).save_file() else { return };
         let notes: Vec<String> = self.eco.notes.iter().map(Note::text).collect();
-        let plain = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
-        let text = if plain { report::text(&self.eco.subtitle, &self.eco.list, &notes) } else { report::csv(&self.eco.list) };
-        self.notice = match std::fs::write(&path, text) {
-            Ok(()) => format!("Report Changes: wrote {}", path.display()),
-            Err(e) => format!("Report Changes: could not write {}: {e} (pick a folder you can write to)", path.display()),
-        };
-        self.messages.push(self.notice.clone());
+        let write = |plain| if plain { report::text(&self.eco.subtitle, &self.eco.list, &notes) } else { report::csv(&self.eco.list) };
+        if let Some(said) = save_list("Report Changes", &name, write) {
+            self.messages.push(said.clone());
+            self.notice = said;
+        }
     }
 
     /// Validate Changes: try the ticked changes on a copy, and mark each one that can be made.

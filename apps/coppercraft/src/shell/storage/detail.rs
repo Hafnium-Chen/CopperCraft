@@ -3,7 +3,7 @@
 
 use super::history::{History, Pick, count, when_in};
 use crate::shell::compare::rows::{self, Row as Diff};
-use crate::shell::eco::view::bold;
+use crate::shell::eco::{save_list, view::bold};
 use crate::shell::jobs::Job;
 use crate::shell::panel_parts::{self as parts, CONTROL};
 use crate::shell::panel_rows::{Glyph, ROW, TEXT, line_text};
@@ -416,12 +416,9 @@ impl Shell {
         let orders = &self.session.project.change_orders;
         let Some(i) = orders.iter().position(|o| o.id == id) else { return };
         let name = format!("{}-ECO-{}.csv", self.session.project.name, i + 1);
-        let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Export Change Order").add_filter("CSV", &["csv"]).add_filter("Text", &["txt"]).set_file_name(name).save_file() else { return };
-        let plain = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
-        self.notice = match std::fs::write(&path, export(i + 1, &orders[i], plain)) {
-            Ok(()) => format!("Export Change Order: wrote {}", path.display()),
-            Err(e) => format!("Export Change Order: could not write {}: {e} (pick a folder you can write to)", path.display()),
-        };
-        self.messages.push(self.notice.clone());
+        if let Some(said) = save_list("Export Change Order", &name, |plain| export(i + 1, &orders[i], plain)) {
+            self.messages.push(said.clone());
+            self.notice = said;
+        }
     }
 }
