@@ -187,6 +187,11 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
 /// Outline vertices of a property record (`VXn`, `VYn`, `KINDn` with arc `CXn`, `CYn`, `Rn`,
 /// `SAn`, `EAn`): straight or arc edges from each vertex to the next.
 fn outline_edges(r: &PropRecord) -> Vec<Edge> {
+    numbered_edges(r).into_iter().map(|(_, e)| e).collect()
+}
+
+/// [`outline_edges`], each with the number of the vertex it starts from.
+pub(crate) fn numbered_edges(r: &PropRecord) -> Vec<(usize, Edge)> {
     let n = r.pairs().iter().filter(|(k, _)| k.strip_prefix("VX").is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))).count();
     let r = r.values();
     let at = |i: usize| -> Option<Point> { Some(pt(len(r.get(&format!("VX{i}")))?, len(r.get(&format!("VY{i}")))?)) };
@@ -200,12 +205,12 @@ fn outline_edges(r: &PropRecord) -> Vec<Edge> {
             // Run the arc from this vertex to the next.
             let arc = if arc.start_point().distance(a) <= arc.end_point().distance(a) { arc } else { Arc { start: arc.end_angle(), sweep: -arc.sweep, ..arc } };
             if rad > 0 {
-                out.push(Edge::Arc { arc });
+                out.push((i, Edge::Arc { arc }));
                 continue;
             }
         }
         if a != b {
-            out.push(Edge::Line { a, b });
+            out.push((i, Edge::Line { a, b }));
         }
     }
     out
@@ -223,7 +228,7 @@ pub(crate) fn cutouts(d: &PcbDoc) -> Vec<usize> {
 }
 
 /// An edge chain as points, arcs flattened to 1 um.
-fn edge_points(edges: &[Edge]) -> Vec<Point> {
+pub(crate) fn edge_points(edges: &[Edge]) -> Vec<Point> {
     let mut out: Vec<Point> = vec![];
     for e in edges {
         let pts = match e {

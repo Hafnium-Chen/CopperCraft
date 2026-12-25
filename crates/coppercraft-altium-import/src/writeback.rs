@@ -45,6 +45,7 @@ mod new;
 mod older;
 mod outline;
 mod parts;
+mod pours;
 mod sch;
 mod settings;
 mod setup;
@@ -1171,9 +1172,6 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
         }
         if now.outline != was.outline && now.outline.len() >= 3 && !was.outline.is_empty() {
             let n = rec.pairs().iter().filter_map(|(k, _)| vertex_no(k, "VX")).max().map_or(0, |m| m + 1);
-            let at = |rec: &PropRecord, k: usize| -> Option<(i32, i32)> {
-                Some((ap::units::parse_length(&rec.get(&format!("VX{k}"))?)?, ap::units::parse_length(&rec.get(&format!("VY{k}"))?)?))
-            };
             let arc = |rec: &PropRecord, k: usize| rec.get_i64(&format!("KIND{k}")) == Some(1);
             let d = (now.outline[0].x - was.outline[0].x, now.outline[0].y - was.outline[0].y);
             let moved = now.outline.len() == was.outline.len() && now.outline.iter().zip(&was.outline).all(|(a, b)| (a.x - b.x, a.y - b.y) == d);
@@ -1191,35 +1189,8 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
                 }
                 shift = Some((f64::from(du.0), f64::from(du.1)));
                 repour = Some("moved (its fill moved with it)");
-            } else if (0..n).any(|k| arc(rec, k)) {
-                warn(report, "has arc edges, so only moving it whole is written back, not reshaping it (reshape it in Altium)".into());
             } else {
-                // Reshaped: rewrite the vertex list, keeping the closing vertex when the file has one.
-                let closed = n > 1 && at(rec, 0).is_some() && at(rec, 0) == at(rec, n - 1);
-                let mut pts = now.outline.clone();
-                if closed {
-                    pts.push(pts[0]);
-                }
-                let line: Vec<(String, String)> = ["CX", "CY", "SA", "EA", "R"].iter().filter_map(|k| Some((k.to_string(), rec.get(&format!("{k}0"))?))).collect();
-                for (k, q) in pts.iter().enumerate() {
-                    let xy = (ap::nm_to_units(q.x), ap::nm_to_units(q.y));
-                    if k < n && at(rec, k) == Some(xy) {
-                        continue;
-                    }
-                    rec.set(&format!("VX{k}"), &fmt_mil(xy.0));
-                    rec.set(&format!("VY{k}"), &fmt_mil(xy.1));
-                    if k >= n {
-                        rec.set(&format!("KIND{k}"), "0");
-                        for (key, v) in &line {
-                            rec.set(&format!("{key}{k}"), v);
-                        }
-                    }
-                }
-                for k in pts.len()..n {
-                    for key in VERTEX_KEYS {
-                        rec.remove(&format!("{key}{k}"));
-                    }
-                }
+                pours::reshape(rec, &now.outline);
                 repour = Some("changed shape (its fill is from before the edit)");
             }
         }
