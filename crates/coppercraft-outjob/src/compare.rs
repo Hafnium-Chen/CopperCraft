@@ -750,6 +750,11 @@ mod tests {
         assert!(!rep.outputs.is_empty());
     }
 
+    /// Whether this computer can compare PDFs.
+    fn poppler() -> bool {
+        ["pdfinfo", "pdftoppm"].iter().all(|program| std::process::Command::new(program).arg("-v").output().is_ok())
+    }
+
     fn copy(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
         for e in std::fs::read_dir(from).unwrap().flatten() {
@@ -765,7 +770,7 @@ mod tests {
         make(&p, &a);
         copy(&a, &b);
         let rep = compare(&a, &b, Tolerance::default()).unwrap();
-        assert!(rep.passed(), "{}", rep.text());
+        assert!(rep.checks.iter().all(|c| c.ok || (c.kind == "pdf" && !poppler())), "{}", rep.text());
         assert!(rep.checks.iter().any(|c| c.kind == "gerber") && rep.checks.iter().any(|c| c.kind == "drill") && rep.checks.iter().any(|c| c.kind == "csv"), "{}", rep.text());
         assert!(rep.checks.iter().all(|c| !c.item.contains("LED")), "labels never carry the design name");
         // Materialize the zipped fabrication outputs as files and move each top copper flash 0.1 mm.
@@ -995,11 +1000,9 @@ mod tests {
 
     #[test]
     fn pdf_pixels_compare_when_poppler_is_installed() {
-        for program in ["pdfinfo", "pdftoppm"] {
-            if std::process::Command::new(program).arg("-v").output().is_err() {
-                eprintln!("{program} (poppler) not found, skipping");
-                return;
-            }
+        if !poppler() {
+            eprintln!("poppler not found, skipping");
+            return;
         }
         let page = |x: f64| {
             let mut d = coppercraft_render::pdf::Doc::new("t");

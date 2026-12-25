@@ -184,12 +184,21 @@ pub fn group(ui: &mut Ui, ruled: bool, add: impl FnOnce(&mut Ui)) {
     if ruled { rows::section(ui, add) } else { add(ui) }
 }
 
-pub fn plural(n: usize, one: &str) -> String {
-    match one {
-        _ if n == 1 => format!("{n} {one}"),
-        "bus" => format!("{n} buses"),
-        _ => format!("{n} {}s", one.strip_suffix('y').map_or(one.into(), |o| format!("{o}ie"))),
+/// "Bus Entry" for one, "Bus Entries" for more.
+pub fn kind_words(kind: &str, n: usize) -> String {
+    match kind {
+        _ if n == 1 => kind.into(),
+        "pad or shape of a part" => "pads or shapes of a part".into(),
+        k if k.ends_with('s') => format!("{k}es"),
+        k if k.ends_with("ry") => format!("{}ies", &k[..k.len() - 1]),
+        k => format!("{k}s"),
     }
+}
+
+/// "2 bus entries": how many, in a line of words.
+pub fn plural(n: usize, one: &str) -> String {
+    let name = kind_words(one, n);
+    format!("{n} {}", if one == "No ERC" { name } else { name.to_lowercase() })
 }
 
 /// A length for a line of words: "219.09 mil".

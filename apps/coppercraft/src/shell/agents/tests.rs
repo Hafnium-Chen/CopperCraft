@@ -7,6 +7,7 @@ use coppercraft_engine::Sel;
 use coppercraft_agent::conversation::{Tool, ToolState};
 use coppercraft_agent::fake;
 use coppercraft_mcp::attach::Attached;
+use solidcraft_ui_kit::icons::audit;
 
 fn shell(allow: Setting) -> (Shell, egui::Context) {
     let ctx = egui::Context::default();
@@ -308,6 +309,7 @@ fn draw(s: &mut Shell, ctx: &egui::Context, events: Vec<egui::Event>) -> String 
 fn drawn(s: &mut Shell, ctx: &egui::Context, size: egui::Vec2, events: Vec<egui::Event>) -> Vec<(String, egui::Rect, egui::Rect)> {
     solidcraft_ui_kit::type_face::install_weight_families(ctx);
     let mut found = vec![];
+    audit::start();
     for events in [vec![], vec![], vec![], events] {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| s.agents_panel(ui));
@@ -315,6 +317,9 @@ fn drawn(s: &mut Shell, ctx: &egui::Context, size: egui::Vec2, events: Vec<egui:
         found.clear();
         out.shapes.iter().for_each(|c| texts(&c.shape, c.clip_rect.intersect(screen), &mut found));
     }
+    let blank: Vec<_> = audit::take().into_iter().filter(|i| i.placeholder).map(|i| i.name).collect();
+    audit::stop();
+    assert!(blank.is_empty(), "no drawing in icons.rs for {blank:?}");
     found
 }
 
