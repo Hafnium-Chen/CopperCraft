@@ -3,7 +3,7 @@
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, build};
 use coppercraft_model::geom::pt;
-use coppercraft_model::pcb::{Kind, Layer, Stripped};
+use coppercraft_model::pcb::{Item, Kind, Layer, Net, NetId, Stripped};
 
 #[test]
 fn flagged_mid_layers_have_no_via_pad_and_no_copper_in_the_gerber() {
@@ -91,6 +91,26 @@ fn flagged_mid_layers_have_no_through_hole_pad_and_go_back_into_the_file() {
     assert_eq!(dark("in1_cu.gbr"), [false, true, false, true, true]);
     assert_eq!(dark("in2_cu.gbr"), [true, true, false, true, true]);
 
+    // DRC: another net's track inside a full pad is a short. With the pad removed it may run there,
+    // but not closer to the hole than the clearance.
+    let near = |pin: i64, x: i64| {
+        let mut b = b.clone();
+        b.nets = ["A", "B"].map(|n| Net { name: n.into() }).into();
+        for i in b.components[0].footprint.items.iter_mut() {
+            i.net = Some(NetId(0));
+            if let Kind::Pad(p) = &mut i.kind {
+                p.net = Some(NetId(0));
+            }
+        }
+        let at = pt(pin * 25_400_000 + x, 0);
+        let kind = Kind::Track { layer: Layer::Copper(1), a: at, b: at + pt(0, 10_000), width: 100_000 };
+        b.items = vec![Item { id: coppercraft_model::Id(900_000), origin: None, net: Some(NetId(1)), kind }.into()];
+        coppercraft_drc::check(&b).into_iter().map(|v| v.kind).filter(|k| matches!(k, coppercraft_drc::Kind::Short | coppercraft_drc::Kind::Clearance)).collect::<Vec<_>>()
+    };
+    use coppercraft_drc::Kind::{Clearance, Short};
+    assert_eq!((near(1, 600_000), near(2, 600_000)), (vec![], vec![Short]));
+    assert_eq!(near(1, 400_000), [Clearance]);
+
     // Written back: the same bytes when nothing changed, else the flags of the pads that changed.
     let render = |q: &coppercraft_model::Project| {
         let (files, report) = coppercraft_altium_import::writeback::render(q, &src).unwrap();
@@ -108,10 +128,13 @@ fn flagged_mid_layers_have_no_through_hole_pad_and_go_back_into_the_file() {
 
     // A board an older version read has the pads full: it is told to import again, and an export
     // leaves the file's flags alone.
-    let mut old = p.clone();
-    old.boards[0].imported = 11;
-    old.boards[0].stripped.clear();
-    assert!(render(&old) == original, "an older import put the removed pads back");
-    assert!(coppercraft_altium_import::board_read_otherwise(11, &p).is_some_and(|w| w.contains("import it again")));
+    for rev in [11, 12] {
+        let mut old = p.clone();
+        old.boards[0].imported = rev;
+        old.boards[0].stripped.clear();
+        assert!(render(&old) == original, "an import of revision {rev} put the removed pads back");
+        assert!(coppercraft_altium_import::board_read_otherwise(rev, &p).is_some_and(|w| w.contains("import it again")));
+    }
+    assert_eq!(coppercraft_altium_import::board_read_otherwise(b.imported, &p), None);
     std::fs::remove_dir_all(&dir).ok();
 }

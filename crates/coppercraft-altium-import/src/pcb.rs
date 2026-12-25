@@ -287,8 +287,8 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
-/// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`PADS_REV`].
-pub(crate) const BOARD_REV: u32 = SPLIT_REV;
+/// 12: see [`SPLIT_REV`] and [`HIGH_REV`]; 13: see [`PADS_REV`].
+pub(crate) const BOARD_REV: u32 = PADS_REV;
 /// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
 pub(crate) const NAMES_REV: u32 = MASK_REV + 1;
 /// The [`BOARD_REV`] from which a part has the board's name for it ([`names`]), not the sheet's.
@@ -298,7 +298,7 @@ pub(crate) const SPLIT_REV: u32 = PART_NAMES_REV + 1;
 /// The [`BOARD_REV`] from which objects on Mechanical 17 to 32 are read there, not on 16.
 pub(crate) const HIGH_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which the inner layers a through-hole pad was removed on are read.
-pub(crate) const PADS_REV: u32 = SPLIT_REV;
+pub(crate) const PADS_REV: u32 = SPLIT_REV + 1;
 /// The [`BOARD_REV`] from which a size for each layer is read.
 pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
