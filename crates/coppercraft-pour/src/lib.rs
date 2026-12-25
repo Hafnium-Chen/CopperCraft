@@ -690,7 +690,7 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let mut obstacles = geo::Cutter::new(allowed, BATCH);
     let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     let mut own: Vec<Contour> = vec![];
-    let mut here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)).collect();
+    let mut here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && !c.drilled && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)).collect();
     // Left to right, so that what overlaps is mostly cut in the same batch.
     here.sort_by_cached_key(|c| c.geo.bounds().0.x);
     for c in here {
