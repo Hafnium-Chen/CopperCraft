@@ -355,7 +355,10 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     // instead. One that is on the board already stays there. A part marked as not on the board
     // is not added either.
     let lands = super::needs::Lands::new(s);
-    let found: Vec<Option<&coppercraft_parts::Part>> = wants.iter().map(|w| lands.of(&w.part)).collect();
+    let found: Vec<Option<&coppercraft_parts::Part>> = wants.iter().map(|w| {
+        let on = s.project.boards.get(board).is_some_and(|b| b.components.iter().any(|c| c.designator == w.part.designator));
+        if on { lands.library(&w.part) } else { lands.of(&w.part) }
+    }).collect();
     let parts: Vec<coppercraft_parts::Part> = wants.iter().zip(&found).map(|(w, p)| p.or_else(|| s.library.get(&w.part.lib_ref)).cloned().unwrap_or_default()).collect();
     let bare: HashSet<String> = wants.iter().zip(&found).filter(|(_, p)| p.is_none()).map(|(w, _)| w.part.designator.clone()).collect();
     let no_footprint: Vec<String> = wants.iter().filter(|w| w.part.attrs.kind.on_board() && bare.contains(&w.part.designator)).map(|w| w.part.designator.clone()).collect();
@@ -366,6 +369,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     let why = |c: &sch::Component| match super::choosefp::chosen_id(c) {
         Some(id) if s.footprint_source(id).is_none() => Some(format!("{}: its footprint was chosen from library part `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)),
         Some(_) => None,
+        None if let Some(name) = lands.same_name(c) => Some(format!("{}: its footprint {name} is not in this project, and the built-in {name} may have other pads", c.designator)),
         None => match s.library.get(&c.lib_ref) {
             None => Some(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)),
             Some(own) if own.symbol_only() => None,
@@ -374,6 +378,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     };
     let lost: Vec<(&sch::Component, String)> = wanted.iter().filter(|c| c.attrs.kind.on_board() && bare.contains(&c.designator)).filter_map(|c| Some((c, why(c)?))).collect();
     let mut more_warnings: Vec<String> = lost.iter().filter(|(c, _)| super::choosefp::chosen_id(c).is_some()).map(|(_, w)| w.clone()).collect();
+    more_warnings.extend(super::needs::same_names(s, board, &lands, &wanted));
     let mut unread: Vec<String> = wanted.iter().zip(no_comment).filter(|(c, _)| c.attrs.kind.on_board()).filter_map(|(c, named)| Some(format!("{} ({})", c.designator, named?))).collect();
     unread.dedup();
     if !unread.is_empty() {
