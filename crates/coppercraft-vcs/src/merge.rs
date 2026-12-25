@@ -8,7 +8,7 @@
 //!
 //! [`init`]: crate::init
 
-use super::nets;
+use super::{library, nets};
 use coppercraft_model::StoredVariant;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -222,7 +222,9 @@ fn renumber(o: &[(Key, String)], a: &[(Key, String)], b: Vec<(Key, String)>) -> 
                 if kind == "union" && !to.is_empty() {
                     line = with_members(&line, |m| to.get(&(0, m)).copied());
                 }
-                match ids_of(&kind).and_then(|s| to.get(&(s, id))) {
+                // The line that says what a keepout keeps out has the keepout's id.
+                let space = if kind == "keepout_kinds" { Some(0) } else { ids_of(&kind) };
+                match space.and_then(|s| to.get(&(s, id))) {
                     Some(fresh) => {
                         let line = with_id(&kind, id, *fresh, &line);
                         let line = if sheet { with_was(id, &line) } else { line };
@@ -320,6 +322,9 @@ pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
     if ours == theirs {
         return Merged { text: ours.to_string(), conflicts: vec![], ids: vec![] };
     }
+    if [base, ours, theirs].into_iter().any(library::is_library) {
+        return library::merge(base, ours, theirs, prefer);
+    }
     // The first change orders on two branches: every one has its own id, so both are kept.
     let orders = |t: &str| t.starts_with("{\"format\":\"cceco ");
     if base.trim().is_empty() && orders(ours) && orders(theirs) {
@@ -340,11 +345,14 @@ pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
         }
         Ok(None) => merge_lines(base, ours, theirs, prefer, ""),
         // Guessing which net a number means would join the wrong copper.
-        Err(e) => {
-            let end = |t: &str| if t.is_empty() || t.ends_with('\n') { t.to_string() } else { format!("{t}\n") };
-            Merged { text: format!("<<<<<<< ours\n{}=======\n{}>>>>>>> theirs\n", end(ours), end(theirs)), conflicts: vec![format!("the board's nets were changed and the file cannot be read to match them by name ({e})")], ids: vec![None] }
-        }
+        Err(e) => unread(ours, theirs, format!("the board's nets were changed and the file cannot be read to match them by name ({e})")),
     }
+}
+
+/// Both files whole between conflict markers, as they cannot be merged.
+pub(super) fn unread(ours: &str, theirs: &str, why: String) -> Merged {
+    let end = |t: &str| if t.is_empty() || t.ends_with('\n') { t.to_string() } else { format!("{t}\n") };
+    Merged { text: format!("<<<<<<< ours\n{}=======\n{}>>>>>>> theirs\n", end(ours), end(theirs)), conflicts: vec![why], ids: vec![None] }
 }
 
 /// Merge line by line; `after_header` goes in as it is after the first line.
@@ -411,12 +419,17 @@ fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after
     Merged { text, conflicts, ids }
 }
 
-fn conflict(k: &Key, a: Option<&String>, b: Option<&String>, text: &mut String, conflicts: &mut Vec<String>) {
-    let what = match (a, b) {
-        (None, _) => "deleted on our side and changed on theirs",
-        (_, None) => "changed on our side and deleted on theirs",
+/// What two sides did that conflict, from which of them still have the object.
+pub(super) fn how(ours: bool, theirs: bool) -> &'static str {
+    match (ours, theirs) {
+        (false, _) => "deleted on our side and changed on theirs",
+        (_, false) => "changed on our side and deleted on theirs",
         _ => "changed differently on both sides",
-    };
+    }
+}
+
+fn conflict(k: &Key, a: Option<&String>, b: Option<&String>, text: &mut String, conflicts: &mut Vec<String>) {
+    let what = how(a.is_some(), b.is_some());
     // Name the part when the line has a designator: "component 12 (R1)".
     let des = [a, b].into_iter().flatten().find_map(|l| l.split("\"designator\":\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string));
     conflicts.push(match des {
@@ -427,7 +440,7 @@ fn conflict(k: &Key, a: Option<&String>, b: Option<&String>, text: &mut String, 
 }
 
 /// Both sides' lines between conflict markers.
-fn mark(a: Option<&String>, b: Option<&String>, text: &mut String) {
+pub(super) fn mark(a: Option<&String>, b: Option<&String>, text: &mut String) {
     text.push_str("<<<<<<< ours\n");
     if let Some(a) = a {
         text.push_str(a);

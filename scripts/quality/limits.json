@@ -161,6 +161,7 @@
     "coppercraft-route -> coppercraft-model",
     "coppercraft-shapes -> coppercraft-geom",
     "coppercraft-shapes -> coppercraft-model",
-    "coppercraft-vcs -> coppercraft-model"
+    "coppercraft-vcs -> coppercraft-model",
+    "coppercraft-vcs -> coppercraft-parts"
   ]
 }
