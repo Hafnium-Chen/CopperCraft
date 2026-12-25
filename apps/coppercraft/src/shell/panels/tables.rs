@@ -7,7 +7,7 @@ use crate::shell::dialog::Kept;
 use crate::shell::panel_parts::{CONTROL, Col, Editing, Table, button, SOON, empty, height_left};
 use crate::shell::panel_rows::TEXT;
 use crate::shell::prop_rows;
-use crate::shell::props::{kind_name, plural};
+use crate::shell::props::{kind_words, plural};
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{designator_key, param, pcb, sch};
@@ -323,7 +323,7 @@ impl List {
                     }
                 }
             });
-            let name = |k: Option<&str>| k.map_or("All kinds".into(), |k| kind_name(k, 2));
+            let name = |k: Option<&str>| k.map_or("All kinds".into(), |k| kind_words(k, 2));
             prop_rows::dropdown_in(ui, vec2(150.0, CONTROL), &name(self.kind), |ui| {
                 let all: usize = kinds.iter().map(|k| k.1).sum();
                 for (k, n) in std::iter::once((None, all)).chain(kinds.iter().map(|k| (Some(k.0), k.1))) {
@@ -618,7 +618,7 @@ mod tests {
 
     #[test]
     fn more_than_one() {
-        assert_eq!(["Bus", "Bus Entry", "Via"].map(|k| kind_name(k, 2)), ["Buses", "Bus Entries", "Vias"]);
-        assert_eq!((kind_name("Via", 1), angle(90.0), angle(12.5)), ("Via".into(), "90".into(), "12.5".into()));
+        assert_eq!(["Bus", "Bus Entry", "Via"].map(|k| kind_words(k, 2)), ["Buses", "Bus Entries", "Vias"]);
+        assert_eq!((kind_words("Via", 1), angle(90.0), angle(12.5)), ("Via".into(), "90".into(), "12.5".into()));
     }
 }

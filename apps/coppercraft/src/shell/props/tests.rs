@@ -234,7 +234,7 @@ fn kinds_on_a_sheet_share_what_they_have() {
 
 #[test]
 fn several_of_a_kind_are_named_in_plain_words() {
-    let name = |one| (super::kind_name(one, 2), super::plural(2, one));
+    let name = |one| (super::kind_words(one, 2), super::plural(2, one));
     for (one, chip, line) in [
         ("Bus", "Buses", "2 buses"),
         ("Bus Entry", "Bus Entries", "2 bus entries"),

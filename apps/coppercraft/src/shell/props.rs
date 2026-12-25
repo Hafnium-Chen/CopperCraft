@@ -185,7 +185,7 @@ pub fn group(ui: &mut Ui, ruled: bool, add: impl FnOnce(&mut Ui)) {
 }
 
 /// "Bus Entry" for one, "Bus Entries" for more.
-pub fn kind_name(kind: &str, n: usize) -> String {
+pub fn kind_words(kind: &str, n: usize) -> String {
     match kind {
         _ if n == 1 => kind.into(),
         "pad or shape of a part" => "pads or shapes of a part".into(),
@@ -197,7 +197,7 @@ pub fn kind_name(kind: &str, n: usize) -> String {
 
 /// "2 bus entries": how many, in a line of words.
 pub fn plural(n: usize, one: &str) -> String {
-    let name = kind_name(one, n);
+    let name = kind_words(one, n);
     format!("{n} {}", if one == "No ERC" { name } else { name.to_lowercase() })
 }
 
