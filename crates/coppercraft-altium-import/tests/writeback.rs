@@ -509,9 +509,21 @@ fn corpus_component_flip_round_trips() {
             }
         }
     }
-    let top = |l: coppercraft_altium::pcb::Layer| matches!(l, coppercraft_altium::pcb::Layer::Top | coppercraft_altium::pcb::Layer::TopOverlay | coppercraft_altium::pcb::Layer::TopPaste | coppercraft_altium::pcb::Layer::TopSolder);
-    let on_top = |d: &PcbDoc| d.pads().iter().filter(|p| p.component() == mine && top(p.layer())).count() + d.texts().iter().filter(|t| t.component() == mine && top(t.layer())).count() + d.tracks().iter().filter(|t| t.component() == mine && top(t.layer())).count();
-    assert!(on_top(&orig) > 0 && on_top(&doc) == 0, "nothing of the flipped part is left on a top layer");
+    use coppercraft_altium::pcb::Layer as AL;
+    let top = |l: AL| match l {
+        AL::Top | AL::TopOverlay | AL::TopPaste | AL::TopSolder => Some(true),
+        AL::Bottom | AL::BottomOverlay | AL::BottomPaste | AL::BottomSolder => Some(false),
+        _ => None,
+    };
+    let sides = |d: &PcbDoc| -> Vec<Option<bool>> {
+        let pads = d.pads().iter().filter(|p| p.component() == mine).map(|p| top(p.layer()));
+        let texts = d.texts().iter().filter(|t| t.component() == mine).map(|t| top(t.layer()));
+        pads.chain(texts).chain(d.tracks().iter().filter(|t| t.component() == mine).map(|t| top(t.layer()))).collect()
+    };
+    // A part can draw on both sides, so each object is looked at by itself.
+    let (was, now) = (sides(&orig), sides(&doc));
+    assert!(was.contains(&Some(true)), "the part has something on a top layer");
+    assert!(was.len() == now.len() && was.iter().zip(&now).all(|(a, b)| a.map(|t| !t) == *b), "every object of the flipped part is on the other side");
     // Re-import: the same placement, and the footprint unchanged in its own frame.
     let back = coppercraft_altium_import::board(&mut coppercraft_model::Project::new("back"), &doc, &file, &mut vec![]);
     let (want, got) = (&imp.project.boards[bi].components[ci], &back.components[ci]);
