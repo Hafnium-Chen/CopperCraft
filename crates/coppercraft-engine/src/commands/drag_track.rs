@@ -12,6 +12,9 @@ use serde_json::json;
 use super::drag::{Port, TOUCH, cross_point, left_off, nearest_on, on_arc, on_segment, ports, same_net, wiring};
 use crate::{Error, Result, Session, commands::board_mut};
 
+mod pair;
+pub(super) use pair::partner;
+
 type Line = (Point, Point);
 
 /// A dragged track as it was, and what meets it.
@@ -153,7 +156,7 @@ impl<'a> Slide<'a> {
     /// it goes, and the next one along takes over.
     fn follow(&self, k: usize, (mut j, mut far, mut near): (usize, Point, Point), (line, dir): Line, plan: &mut Plan) -> Side {
         let mut used: Vec<usize> = vec![];
-        let ahead = if k == 0 { dir } else { Point::ZERO - dir };
+        let ahead = self.ahead(k);
         let mut last = Point::ZERO;
         loop {
             let way = near - far;
@@ -196,8 +199,15 @@ impl<'a> Slide<'a> {
         }
     }
 
-    /// The board after the track moves by `off`; None when it would turn inside out.
-    fn plan(&self, off: Point) -> Option<Plan> {
+    /// The way from end `k` into the track.
+    fn ahead(&self, k: usize) -> Point {
+        let dir = self.ends[1] - self.ends[0];
+        if k == 0 { dir } else { Point::ZERO - dir }
+    }
+
+    /// The board after the track moves by `off`; None when it would turn inside out. The half of a
+    /// pair goes `lead` straight on at each end before it turns, and only at 45 degrees.
+    fn plan(&self, off: Point, lead: Option<[f64; 2]>) -> Option<Plan> {
         let mut plan = Plan { item: self.i, ..Plan::default() };
         let (line, dir) = (self.ends[0] + off, self.ends[1] - self.ends[0]);
         let sides = [self.end(0, off, &mut plan), self.end(1, off, &mut plan)];
@@ -215,11 +225,22 @@ impl<'a> Slide<'a> {
         for (k, side) in sides.iter().enumerate() {
             plan.ends[k] = match *side {
                 Side::At(p) => p,
-                Side::From(c, way) => {
-                    let ahead = if k == 0 { dir } else { Point::ZERO - dir };
-                    stub(c, way, ahead, line, len / (loose + 1) as f64, &mut plan.add)
+                Side::From(mut c, way) => {
+                    let ahead = self.ahead(k);
+                    let room = if let Some(lead) = lead {
+                        let on = c + trued(scaled(ahead, lead[k] / ahead.length()));
+                        plan.add.push((c, on));
+                        c = on;
+                        f64::INFINITY
+                    } else {
+                        len / (loose + 1) as f64
+                    };
+                    stub(c, way, ahead, line, room, &mut plan.add)
                 }
             };
+        }
+        if along(plan.ends[1]) - along(plan.ends[0]) < -TOUCH as f64 {
+            return None;
         }
         self.middle(off, &mut plan);
         if len <= TOUCH as f64 {
@@ -319,7 +340,10 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, ids: &[u64], d: Point) 
     let k = d.dot(n) as f64 / n.dot(n) as f64;
     let plans = |k: f64| {
         let off = scaled(n, k);
-        (off != Point::ZERO).then(|| slides.iter().map(|s| s.plan(off)).collect::<Option<Vec<_>>>()).flatten()
+        if off == Point::ZERO {
+            return None;
+        }
+        if let [a, b] = &slides[..] { pair::plan(a, b, off).map(Vec::from) } else { slides.iter().map(|s| s.plan(off, None)).collect() }
     };
     let mut found = plans(k);
     if found.is_none() {
