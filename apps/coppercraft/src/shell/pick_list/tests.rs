@@ -54,7 +54,7 @@ impl Bench {
     fn settle(&mut self) {
         for _ in 0..200 {
             self.r.frame(vec![]);
-            if !self.r.s.board_open.busy() {
+            if !self.r.s.board_open.busy(&self.r.ctx) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
