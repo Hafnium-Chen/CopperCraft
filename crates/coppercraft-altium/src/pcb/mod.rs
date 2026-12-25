@@ -154,6 +154,16 @@ impl Data {
     }
 }
 
+/// What a stream's `Header` counts: its records, but in PrimitiveParameters the lists, each a record
+/// that names its part (`PRIMITIVEID`) and then the parameters. With another number there Altium says
+/// the section has a wrong format and leaves the parameters out.
+fn header_count(name: &str, data: &Data) -> usize {
+    match data {
+        Data::Props(r) if name == "PrimitiveParameters" => r.items.iter().filter(|r| r.get("PRIMITIVEID").is_some()).count(),
+        _ => data.record_count(),
+    }
+}
+
 /// Storage name of a `/Name/Data` stream path.
 fn data_storage(path: &str) -> Option<&str> {
     let rest = path.strip_prefix('/')?;
@@ -209,7 +219,7 @@ impl PcbDoc {
         for s in &compound.streams {
             if let Some(name) = data_storage(&s.path) {
                 let d = Data::decode(name, &s.data);
-                loaded_counts.insert(name.to_string(), d.record_count());
+                loaded_counts.insert(name.to_string(), header_count(name, &d));
                 order.push(name.to_string());
                 streams.insert(name.to_string(), d);
             }
@@ -225,7 +235,7 @@ impl PcbDoc {
     }
 
     /// Re-encode every decoded stream into a copy of the compound file. A `Header` is rewritten
-    /// only when its stream's record count changed since it was loaded.
+    /// only when the count it holds ([`header_count`]) changed since the stream was loaded.
     pub fn to_compound(&self) -> Compound {
         let mut c = self.compound.clone();
         for name in &self.order {
@@ -233,7 +243,7 @@ impl PcbDoc {
             let bytes = data.encode();
             let path = format!("/{name}/Data");
             let hpath = format!("/{name}/Header");
-            let count = data.record_count();
+            let count = header_count(name, data);
             let changed = self.loaded_counts.get(name) != Some(&count);
             match c.streams.iter_mut().find(|s| s.path == path) {
                 Some(s) => {

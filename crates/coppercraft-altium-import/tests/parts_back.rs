@@ -130,6 +130,9 @@ fn lists(d: &PcbDoc, of: &[&str]) -> Vec<(String, Vec<(String, String)>)> {
         items.by_ref().take(head.get_i64("COUNT").unwrap() as usize).for_each(|r| all.extend(r.pairs()));
         out.push((d.designator(k).unwrap(), all));
     }
+    // As in every file of Altium's own: with another count it says the section has a wrong format.
+    let header = d.compound.stream("/PrimitiveParameters/Header").unwrap();
+    assert_eq!(header, (out.len() as u32).to_le_bytes(), "the header holds the number of lists");
     out.retain(|(c, _)| !of.contains(&c.as_str()));
     out
 }
@@ -152,7 +155,7 @@ fn the_parameter_lists_of_other_parts_stay_theirs() {
         }
         let mut c = d.to_compound();
         c.storages.push("/PrimitiveParameters".into());
-        c.streams.push(Stream { path: "/PrimitiveParameters/Header".into(), data: (items.len() as u32).to_le_bytes().to_vec() });
+        c.streams.push(Stream { path: "/PrimitiveParameters/Header".into(), data: 3u32.to_le_bytes().to_vec() });
         c.streams.push(Stream { path: "/PrimitiveParameters/Data".into(), data: Data::Props(Records { items, ..Default::default() }).encode() });
         c.write(&src).unwrap();
         let was = PcbDoc::read(&src).unwrap();
