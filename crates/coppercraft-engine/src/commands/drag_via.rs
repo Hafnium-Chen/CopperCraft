@@ -8,7 +8,7 @@ use coppercraft_model::{
     pcb,
 };
 
-use super::drag::{TOUCH, cross_point, cuts_off, ports, same_net};
+use super::drag::{TOUCH, cross_point, left_off, ports, same_net, wiring};
 use crate::{Result, Sel, Session, commands::board_mut};
 
 type Ends = (Point, Point);
@@ -69,6 +69,7 @@ fn settle(s: &mut Session, board: usize, id: Id, slot: usize, centre: Point, d: 
     let mut start = far;
     // Something joined along the track keeps it where it is: only its end moves.
     let lands = ports(b, &[]);
+    let near: Vec<_> = lands.iter().filter(|p| p.reaches(layer, net)).collect();
     let tee = b.items.iter().any(|x| x.id != id && same_net(x.net, net) && match &x.kind {
         pcb::Kind::Track { layer: l, a, b, .. } => *l == layer && [*a, *b].iter().any(|&q| between(q, far, old)),
         pcb::Kind::Arc { layer: l, arc, .. } => *l == layer && [arc.start_point(), arc.end_point()].iter().any(|&q| between(q, far, old)),
@@ -86,7 +87,7 @@ fn settle(s: &mut Session, board: usize, id: Id, slot: usize, centre: Point, d: 
         {
             let other = if p == far { q } else { p };
             corner = cross_point(centre, dir, other, far - other)
-                .filter(|&x| (x - other).dot(far - other) > 0 && (centre - x).dot(dir) > 0 && !cuts_off(b, &lands, [i, j], (layer, net), (other, far), x))
+                .filter(|&x| (x - other).dot(far - other) > 0 && (centre - x).dot(dir) > 0 && left_off(b, &wiring(b, layer, net), &near, &[i, j], layer, (other, far), x).is_none())
                 .map(|x| (j, x));
         }
         if corner.is_none() {

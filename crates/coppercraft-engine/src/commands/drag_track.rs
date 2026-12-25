@@ -1,0 +1,370 @@
+//! Dragging one track, or the two halves of a differential pair: it slides square to itself, the
+//! tracks at its ends stretch and shrink along their own lines, and one that is used up makes way
+//! for a straight piece to the pad (or the next corner) at 45 degrees to the dragged track.
+
+use coppercraft_model::{
+    Id,
+    geom::{Point, pt},
+    pcb,
+};
+use serde_json::json;
+
+use super::drag::{Port, TOUCH, cross_point, left_off, nearest_on, on_arc, on_segment, ports, same_net, wiring};
+use crate::{Error, Result, Session, commands::board_mut};
+
+type Line = (Point, Point);
+
+/// A dragged track as it was, and what meets it.
+struct Slide<'a> {
+    b: &'a pcb::Board,
+    i: usize,
+    layer: pcb::Layer,
+    width: i64,
+    ends: [Point; 2],
+    /// The tracks and arcs of its layer and net, by index.
+    wiring: Vec<usize>,
+    lands: Vec<&'a Port>,
+    met: [Met; 2],
+}
+
+/// What meets one end of the track.
+#[derive(Default)]
+struct Met {
+    /// Tracks ending there too, each with its far end.
+    next: Vec<(usize, Point)>,
+    /// Ending on an arc, which does not stretch.
+    arc: bool,
+    /// Tracks the end lies on the middle of.
+    trunks: Vec<Line>,
+    in_port: bool,
+}
+
+/// Where one end of the track goes.
+enum Side {
+    /// Right here, on the line of the dragged track.
+    At(Point),
+    /// This place, reached going the given way (zero: any way will do), wants a piece to the line.
+    From(Point, Point),
+}
+
+/// What a drag changes on the board, for one track.
+#[derive(Default)]
+struct Plan {
+    item: usize,
+    ends: [Point; 2],
+    /// The end of track `.0` at `.1` goes to `.2`.
+    moved: Vec<(usize, Point, Point)>,
+    gone: Vec<usize>,
+    add: Vec<Line>,
+}
+
+/// Where two lines cross, or None when they run (nearly) the same way.
+fn meet(a: Point, r: Point, c: Point, q: Point) -> Option<Point> {
+    let sine = r.cross(q) as f64 / (r.length() * q.length()).max(1.0);
+    (sine.abs() > 0.02).then(|| cross_point(a, r, c, q)).flatten()
+}
+
+fn scaled(v: Point, by: f64) -> Point {
+    pt((v.x as f64 * by).round() as i64, (v.y as f64 * by).round() as i64)
+}
+
+/// `v` without the rounding that keeps it off a true 45 degrees.
+fn trued(v: Point) -> Point {
+    let (x, y) = (v.x.abs(), v.y.abs());
+    if x.min(y) > 4 * TOUCH && (x - y).abs() <= 2 * TOUCH { pt(v.x.signum() * x, v.y.signum() * x) } else { v }
+}
+
+impl<'a> Slide<'a> {
+    fn new(b: &'a pcb::Board, all: &'a [Port], i: usize) -> Option<Slide<'a>> {
+        let pcb::Kind::Track { layer, a, b: e, width } = b.items[i].kind else { return None };
+        let net = b.items[i].net;
+        let mut s = Slide { b, i, layer, width, ends: [a, e], wiring: wiring(b, layer, net), lands: all.iter().filter(|p| p.reaches(layer, net)).collect(), met: Default::default() };
+        s.met = [a, e].map(|q| s.met_at(q, &[i]));
+        (a != e).then_some(s)
+    }
+
+    /// What is at `q`, less the items `but`.
+    fn met_at(&self, q: Point, but: &[usize]) -> Met {
+        let mut m = Met { in_port: self.held(q), ..Met::default() };
+        for &j in self.wiring.iter().filter(|j| !but.contains(j)) {
+            match &self.b.items[j].kind {
+                pcb::Kind::Track { a, b, .. } if *a == q => m.next.push((j, *b)),
+                pcb::Kind::Track { a, b, .. } if *b == q => m.next.push((j, *a)),
+                // Only copper is wired: a drawing line on an arc or another line's middle joins nothing.
+                pcb::Kind::Track { a, b, .. } if self.layer.is_copper() && on_segment(q, (*a, *b)) => m.trunks.push((*a, *b)),
+                pcb::Kind::Arc { arc, .. } if self.layer.is_copper() => m.arc |= on_arc(arc, q),
+                _ => {}
+            }
+        }
+        m
+    }
+
+    fn held(&self, q: Point) -> bool {
+        self.lands.iter().any(|p| p.holds(self.layer, None, q))
+    }
+
+    /// What taking the end `near` of track `j` back to `x` would leave unjoined, farthest first.
+    fn left(&self, j: usize, but: &[usize], line: Line, x: Point) -> Option<Point> {
+        let skip: Vec<usize> = but.iter().copied().chain([self.i, j]).collect();
+        left_off(self.b, &self.wiring, &self.lands, &skip, self.layer, line, x)
+    }
+
+    /// Where end `k` goes when the track moves by `off`; the changes to others go in `plan`.
+    fn end(&self, k: usize, off: Point, plan: &mut Plan) -> Side {
+        let (from, m) = (self.ends[k], &self.met[k]);
+        let (line, dir) = (self.ends[0] + off, self.ends[1] - self.ends[0]);
+        let foot = from + off;
+        if !self.layer.is_copper() {
+            // Drawing never gains a piece: what met this end comes with it.
+            let x = if let [(j, far)] = m.next[..] { meet(far, from - far, line, dir).filter(|&x| self.left(j, &[], (far, from), x).is_none()) } else { None };
+            let to = x.unwrap_or(foot);
+            plan.moved.extend(m.next.iter().map(|n| (n.0, from, to)));
+            return Side::At(to);
+        }
+        if m.next.is_empty() && m.trunks.is_empty() && !m.arc {
+            // Off the centre of a pad it may stay off centre.
+            let centred = self.lands.iter().any(|p| p.at.distance(from) <= TOUCH as f64);
+            if !m.in_port || !centred && self.held(foot) {
+                return Side::At(foot);
+            }
+        }
+        // On the middle of another track it slides along that, to its end at most.
+        if !m.trunks.is_empty() {
+            let on = m.trunks.iter().find_map(|&(p, q)| meet(p, q - p, line, dir).map(|x| (x, nearest_on(&[p, q], x), if (x - from).dot(q - p) > 0 { q - p } else { p - q })));
+            return match on {
+                Some((x, stop, _)) if x.distance(stop) <= TOUCH as f64 => Side::At(x),
+                Some((_, stop, way)) => Side::From(stop, way),
+                None => Side::From(from, Point::ZERO),
+            };
+        }
+        // One track, held by nothing its far end is not held by too: it stretches or shrinks.
+        if let [(j, far)] = m.next[..]
+            && !m.arc
+            && self.lands.iter().filter(|p| p.holds(self.layer, None, from)).all(|p| p.holds(self.layer, None, far))
+        {
+            return self.follow(k, (j, far, from), (line, dir), plan);
+        }
+        // Else it may slide along any of them as far as that goes.
+        let tee = m.next.iter().find_map(|&(_, far)| meet(far, from - far, line, dir).filter(|&x| on_segment(x, (from, far))));
+        tee.map_or(Side::From(from, if let [(_, far)] = m.next[..] { from - far } else { Point::ZERO }), Side::At)
+    }
+
+    /// Stretch or shrink the track `j` from `far` to `near` to the dragged line; past its far end
+    /// it goes, and the next one along takes over.
+    fn follow(&self, k: usize, (mut j, mut far, mut near): (usize, Point, Point), (line, dir): Line, plan: &mut Plan) -> Side {
+        let mut used: Vec<usize> = vec![];
+        let ahead = if k == 0 { dir } else { Point::ZERO - dir };
+        let mut last = Point::ZERO;
+        loop {
+            let way = near - far;
+            let Some(x) = meet(far, way, line, dir) else { return Side::From(near, way) };
+            if (x - far).dot(way) > 0 {
+                if way.dot(ahead) < 0 && last != Point::ZERO {
+                    // The corner that went kept this one from being sharp: leave a short one.
+                    let back = (last.length().min(x.distance(far) / 2.0)) / way.length();
+                    let c = x - scaled(way, back);
+                    if let Some(to) = meet(c, last, line, dir).filter(|&to| (to - x).dot(ahead) > 0)
+                        && self.left(j, &used, (far, near), c).is_none()
+                    {
+                        plan.moved.push((j, near, c));
+                        plan.add.push((c, to));
+                        return Side::At(to);
+                    }
+                }
+                // Something joined to it part way keeps it that long; the dragged one meets its middle.
+                let to = self.left(j, &used, (far, near), x).unwrap_or(x);
+                if to != near {
+                    plan.moved.push((j, near, to));
+                }
+                return Side::At(x);
+            }
+            if let Some(q) = self.left(j, &used, (far, near), far) {
+                if q != near {
+                    plan.moved.push((j, near, q));
+                }
+                return Side::From(far, Point::ZERO);
+            }
+            plan.gone.push(j);
+            used.push(j);
+            last = way;
+            let but: Vec<usize> = used.iter().copied().chain([self.i]).collect();
+            let m = self.met_at(far, &but);
+            match m.next[..] {
+                [(n, nf)] if !m.in_port && !m.arc && m.trunks.is_empty() && !self.met[1 - k].next.iter().any(|o| o.0 == n) => (j, near, far) = (n, far, nf),
+                _ => return Side::From(far, Point::ZERO),
+            }
+        }
+    }
+
+    /// The board after the track moves by `off`; None when it would turn inside out.
+    fn plan(&self, off: Point) -> Option<Plan> {
+        let mut plan = Plan { item: self.i, ..Plan::default() };
+        let (line, dir) = (self.ends[0] + off, self.ends[1] - self.ends[0]);
+        let sides = [self.end(0, off, &mut plan), self.end(1, off, &mut plan)];
+        let mut touched: Vec<usize> = plan.moved.iter().map(|m| m.0).chain(plan.gone.iter().copied()).collect();
+        let n = touched.len();
+        touched.sort_unstable();
+        touched.dedup();
+        let along = |p: Point| (p - line).dot(dir) as f64 / dir.length();
+        let [from, to] = [&sides[0], &sides[1]].map(|s| match s { Side::At(p) | Side::From(p, _) => along(*p) });
+        let loose = sides.iter().filter(|s| matches!(s, Side::From(..))).count();
+        let len = to - from;
+        if touched.len() < n || len < (if loose > 0 { 4 * TOUCH } else { -TOUCH }) as f64 {
+            return None;
+        }
+        for (k, side) in sides.iter().enumerate() {
+            plan.ends[k] = match *side {
+                Side::At(p) => p,
+                Side::From(c, way) => {
+                    let ahead = if k == 0 { dir } else { Point::ZERO - dir };
+                    stub(c, way, ahead, line, len / (loose + 1) as f64, &mut plan.add)
+                }
+            };
+        }
+        self.middle(off, &mut plan);
+        if len <= TOUCH as f64 {
+            // Shrunk to nothing: its neighbours meet in one corner.
+            let [keep, drop] = plan.ends;
+            plan.gone.push(self.i);
+            for p in plan.moved.iter_mut().map(|m| &mut m.2).chain(plan.add.iter_mut().flat_map(|l| [&mut l.0, &mut l.1])) {
+                if *p == drop { *p = keep }
+            }
+        }
+        Some(plan)
+    }
+
+    /// Whatever is joined to the middle of the track stays joined: a track that ends there is
+    /// stretched, anything else gets a piece across.
+    fn middle(&self, off: Point, plan: &mut Plan) {
+        let [a, e] = self.ends;
+        let mid = |q: Point| self.layer.is_copper() && q != a && q != e && on_segment(q, (a, e));
+        let mut tees: Vec<(Point, Option<(usize, Point)>)> = self.lands.iter().filter(|p| mid(p.at)).map(|p| (p.at, None)).collect();
+        for &j in self.wiring.iter().filter(|j| **j != self.i) {
+            match &self.b.items[j].kind {
+                pcb::Kind::Track { a, b, .. } => tees.extend([(*a, *b), (*b, *a)].into_iter().filter(|t| mid(t.0)).map(|(q, far)| (q, Some((j, far))))),
+                pcb::Kind::Arc { arc, .. } => tees.extend([arc.start_point(), arc.end_point()].into_iter().filter(|&q| mid(q)).map(|q| (q, None))),
+                _ => {}
+            }
+        }
+        tees.sort_by_key(|t| (t.0.x, t.0.y));
+        for same in tees.chunk_by(|p, q| p.0 == q.0) {
+            let q = same[0].0;
+            if let [(_, Some((j, far)))] = same[..]
+                && !self.held(q)
+                && !plan.gone.contains(&j)
+                && !plan.moved.iter().any(|m| m.0 == j)
+                && let Some(x) = meet(far, q - far, a + off, e - a)
+                && (x - far).dot(q - far) > 0
+                && on_segment(x, (plan.ends[0], plan.ends[1]))
+                && self.left(j, &[], (far, q), x).is_none()
+            {
+                plan.moved.push((j, q, x));
+                continue;
+            }
+            let to = nearest_on(&plan.ends, q + off);
+            if to != q {
+                plan.add.push((q, to));
+            }
+        }
+    }
+
+    /// How far (in lengths of the track square to it) until its two neighbours meet and it is gone.
+    fn apex(&self, n: Point) -> Option<f64> {
+        let ([(_, p)], [(_, q)]) = (&self.met[0].next[..], &self.met[1].next[..]) else { return None };
+        let [a, e] = self.ends;
+        let x = meet(a, *p - a, e, *q - e)?;
+        Some((x - a).dot(n) as f64 / n.dot(n) as f64)
+    }
+}
+
+/// The pieces from `c`, reached going `way`, to the line through `line` that runs `ahead`: one at
+/// 45 degrees to it, after a straight piece square to it when that would use up more than `room`
+/// of it. Returns where they meet the line.
+fn stub(c: Point, way: Point, ahead: Point, line: Point, room: f64, add: &mut Vec<Line>) -> Point {
+    let n = pt(-ahead.y, ahead.x);
+    let across = trued(scaled(n, (line - c).dot(n) as f64 / n.dot(n) as f64));
+    let foot = c + across;
+    if across.length() <= TOUCH as f64 {
+        return foot;
+    }
+    // The compass direction nearest 45 degrees between the two.
+    let turn = |v: Point| (v.cross(ahead).unsigned_abs() as f64).atan2(v.dot(ahead) as f64).to_degrees();
+    let compass = [pt(1, 0), pt(1, 1), pt(0, 1), pt(-1, 1), pt(-1, 0), pt(-1, -1), pt(0, -1), pt(1, -1)];
+    let best = compass.into_iter().filter(|v| v.dot(ahead) > 0 && v.dot(across) > 0).min_by(|p, q| (turn(*p) - 45.0).abs().total_cmp(&(turn(*q) - 45.0).abs()));
+    let Some((v, x)) = best.and_then(|v| Some((v, cross_point(c, v, line, ahead)?))) else {
+        add.push((c, foot));
+        return foot;
+    };
+    // Doubling back on the way here: go square first, as far as half the way.
+    let part = (room / foot.distance(x).max(1.0)).min(if v.dot(way) < 0 { 0.5 } else { 1.0 });
+    if part >= 1.0 {
+        add.push((c, x));
+        return x;
+    }
+    let turn = c + trued(scaled(across, 1.0 - part));
+    let x = cross_point(turn, v, line, ahead).unwrap_or(foot);
+    add.extend([(c, turn), (turn, x)]);
+    x
+}
+
+/// Drag the tracks `ids` of `board` (one, or the two halves of a pair, which run the same way) by
+/// `d`: they slide square to themselves by the same amount.
+pub(super) fn drag_tracks(s: &mut Session, board: usize, ids: &[u64], d: Point) -> Result<serde_json::Value> {
+    let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+    let lands = ports(b, &[]);
+    let slides: Vec<Slide> = ids.iter().filter_map(|id| Slide::new(b, &lands, b.items.iter().position(|i| i.id == Id(*id))?)).collect();
+    let Some(first) = slides.first() else { return Ok(json!({"moved": 0})) };
+    let dir = first.ends[1] - first.ends[0];
+    let n = pt(-dir.y, dir.x);
+    let k = d.dot(n) as f64 / n.dot(n) as f64;
+    let plans = |k: f64| {
+        let off = scaled(n, k);
+        (off != Point::ZERO).then(|| slides.iter().map(|s| s.plan(off)).collect::<Option<Vec<_>>>()).flatten()
+    };
+    let mut found = plans(k);
+    if found.is_none() {
+        // Past where a track has shrunk to nothing it would turn inside out: it stops there, right
+        // where its two neighbours meet, or as near as it gets.
+        let apex = slides.iter().filter_map(|s| s.apex(n)).filter(|t| t * k > 0.0 && t.abs() < k.abs()).min_by(|a, b| a.abs().total_cmp(&b.abs()));
+        found = apex.and_then(plans);
+        if found.is_none() {
+            let (mut good, mut bad) = (0.0, 1.0);
+            for _ in 0..24 {
+                let t = (good + bad) / 2.0;
+                match plans(k * t) {
+                    Some(p) => (good, found) = (t, Some(p)),
+                    None => bad = t,
+                }
+            }
+        }
+    }
+    let Some(plans) = found else { return Ok(json!({"moved": 0})) };
+    let (mut gone, mut new) = (vec![], vec![]);
+    let kinds: Vec<_> = slides.iter().map(|s| (s.b.items[s.i].net, s.layer, s.width)).collect();
+    drop(slides);
+    let items = &mut board_mut(s, board)?.items;
+    for (plan, kind) in plans.into_iter().zip(kinds) {
+        let mut set = |j: usize, was: Option<Point>, to: [Point; 2]| {
+            if let pcb::Kind::Track { a, b, .. } = &mut items[j].kind {
+                match was {
+                    Some(q) if *a == q => *a = to[0],
+                    Some(_) => *b = to[0],
+                    None => (*a, *b) = (to[0], to[1]),
+                }
+            }
+        };
+        set(plan.item, None, plan.ends);
+        for (j, was, to) in plan.moved {
+            set(j, Some(was), [to, to]);
+        }
+        gone.extend(plan.gone.iter().map(|&j| items[j].id));
+        new.extend(plan.add.into_iter().filter(|l| l.0 != l.1).map(|l| (kind, l)));
+    }
+    items.retain(|i| !gone.contains(&i.id));
+    let added = new.len();
+    for ((net, layer, width), (a, b)) in new {
+        let id = s.project.new_id();
+        board_mut(s, board)?.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Track { layer, a, b, width } }.into());
+    }
+    Ok(json!({"moved": ids.len(), "tracks_added": added}))
+}
