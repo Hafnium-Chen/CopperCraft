@@ -54,6 +54,7 @@ mod sch;
 mod settings;
 mod setup;
 mod shapes;
+mod stack_v8;
 
 pub use new::{Models, export_library, export_new, export_new_with, render_library, render_new, render_new_with, there_and_back};
 
