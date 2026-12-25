@@ -151,11 +151,11 @@ fn parts_that_cannot_be_judged_by_their_bodies_get_one_warning() {
 
 #[test]
 fn parts_with_a_height_and_no_body_are_said_to_be_judged_by_a_box() {
-    let drc = |mode: &str, scope: &str| {
+    let drc = |mode: &str, scope: &str, gap: &str| {
         let mut s = board();
         let pad = [(0.0, 0.0)];
         let mut rule = Rule::new(RuleKind::ComponentClearance, "Bodies", 1);
-        rule.set("GAP", "0.01mm");
+        rule.set("GAP", gap);
         rule.set("COLLISIONCHECKMODE", mode);
         rule.set("SCOPE1EXPRESSION", scope);
         rule.set("SCOPE2EXPRESSION", scope);
@@ -166,14 +166,14 @@ fn parts_with_a_height_and_no_body_are_said_to_be_judged_by_a_box() {
         b.components = parts.map(Into::into).to_vec();
         s.run("pcb.drc", json!({"board": 0})).unwrap()
     };
-    let r = drc("3", "All");
+    let r = drc("3", "All", "0.01mm");
     assert_eq!(r["judged_by_box"]["count"], 1, "{r:#}");
     assert_eq!(r["judged_by_box"]["parts"], json!(["C1"]));
     assert!(r["judged_by_box"]["message"].as_str().unwrap().contains("3D body"));
     assert!(!r["violations"].to_string().contains("C1"), "it is not a violation: {r:#}");
-    // Not where the rule tests courtyards, or tests other parts.
-    for (mode, scope) in [("0", "All"), ("3", "InComponent('U1')")] {
-        assert!(drc(mode, scope)["judged_by_box"].is_null(), "{mode} {scope}");
+    // Not where the rule tests courtyards, tests other parts, or is turned off by its gap.
+    for (mode, scope, gap) in [("0", "All", "0.01mm"), ("3", "InComponent('U1')", "0.01mm"), ("3", "All", "-1mm")] {
+        assert!(drc(mode, scope, gap)["judged_by_box"].is_null(), "{mode} {scope} {gap}");
     }
 }
 

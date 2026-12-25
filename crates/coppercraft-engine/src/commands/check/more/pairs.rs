@@ -46,7 +46,8 @@ fn missing(pair: &str, sides: &[&Side], out: &mut Vec<ErcViolation>) {
 }
 
 /// The positive net on a part's negative pin and the negative net on its positive pin, going by
-/// the pin names (D+ and D-, TX_P and TX_N), or a part where only one of the two nets is on its pin.
+/// the pin names (D+ and D-, TX_P and TX_N), or a part where only one of the two nets is on its pin:
+/// the other is on a wrong pin of the part, or not on the part at all.
 fn inverted(c: &Ctx, pair: &str, sides: &[&Side], out: &mut Vec<ErcViolation>) {
     let side_of = |d: &str, n: &str| crate::commands::blanket::pair_side(&c.pins.get(&(d.to_string(), n.to_string()))?.name);
     let pins_of = |net: &str| -> Vec<(&str, String, bool)> {
@@ -75,6 +76,11 @@ fn inverted(c: &Ctx, pair: &str, sides: &[&Side], out: &mut Vec<ErcViolation>) {
         let partner = c.pins.range((part.to_string(), String::new())..).take_while(|((d, _), _)| d == part).find(|((d, n), _)| side_of(d, n).is_some_and(|(s, p)| s == stem && p != positive));
         let Some(((_, n), pi)) = partner.filter(|_| !said && told.insert((part, stem.clone()))) else { continue };
         let now = c.netlist.net_of(part, n).map_or("connected to nothing".to_string(), |x| format!("on {x}"));
+        if let Some(wrong) = c.netlist.get(lack).and_then(|x| x.pins.iter().find(|r| r.designator == part)) {
+            let on = format!("{part}.{}", wrong.pin);
+            report(out, "diff_pair_wrong_pin", spot, format!("misconnected differential pair {pair}: net {lack} is on {on}, but should be connected to pin {part}.{n} ({}), which is {now}", pi.name), format!("move the wire of {lack} from {on} to {part}.{n} (sch.connect), or rename the pin in the symbol if {on} is right"));
+            continue;
+        }
         report(out, "diff_pair_unconnected_pin", spot, format!("differential pair {pair}: net {have} reaches {part}, but net {lack} is not on {part}.{n} ({}), which is {now}", pi.name), format!("wire {part}.{n} to {lack} (sch.connect), or take {have} off {part}"));
     }
 }

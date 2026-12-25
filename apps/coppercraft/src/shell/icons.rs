@@ -4,6 +4,7 @@
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{PowerPort, PowerStyle};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use solidcraft_ui_kit::icons as kit;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -166,6 +167,28 @@ pub fn doc(p: &Painter, r: Rect, name: &str) {
             .id()
     });
     p.image(id, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+}
+
+/// The drawings the shared controls of the Agents panel ask for by name: the kit has none of its
+/// own, and draws nothing for a name that is not here. 64 x 64, in the one colour of the control.
+static KIT: kit::IconSet = kit::IconSet::new(kit::IconData {
+    role_names: &["line"],
+    role_source_hex: &["#000000"],
+    palette: [&[[0, 0, 0]], &[[255, 255, 255]]],
+    masters: &[
+        ("chevron_right", "tool", "<svg><path d='M24 14L42 32L24 50' stroke='currentColor' stroke-width='7'/></svg>"),
+        ("chevron_down", "tool", "<svg><path d='M14 24L32 42L50 24' stroke='currentColor' stroke-width='7'/></svg>"),
+        ("plus", "tool", "<svg><path d='M32 12L32 52M12 32L52 32' stroke='currentColor' stroke-width='6'/></svg>"),
+        ("send", "tool", "<svg><path d='M32 54L32 12M14 30L32 12L50 30' stroke='currentColor' stroke-width='6'/></svg>"),
+        ("stop", "tool", "<svg><path d='M16 16L48 16L48 48L16 48Z' fill='currentColor'/></svg>"),
+        ("shield", "tool", "<svg><path d='M32 7L54 15L54 32C54 45 45 53 32 58C19 53 10 45 10 32L10 15Z' stroke='currentColor' stroke-width='6'/></svg>"),
+    ],
+    ..kit::IconData::EMPTY
+});
+
+/// Give the shared controls their drawings, before the first frame.
+pub fn install() {
+    kit::install(&KIT);
 }
 
 /// A square tool button with a painted icon.

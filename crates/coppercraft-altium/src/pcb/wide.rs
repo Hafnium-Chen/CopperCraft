@@ -1,5 +1,6 @@
 //! WideStrings6: UTF-16 text for Texts6 records whose narrow string cannot hold the text.
-//! Records are `u32 index`, `u32 byte length`, UTF-16LE text with a trailing NUL.
+//! Records are `u32 index`, `u32 byte length`, UTF-16LE text with a trailing NUL. An empty text is
+//! a length of 2 with nothing after it: Altium stops reading the texts at one that has its NUL.
 
 use super::record::{Record, rd_u32};
 
@@ -12,8 +13,8 @@ impl Record for WideString {
             return None;
         }
         let n = rd_u32(data, 4) as usize;
-        // Altium writes empty strings as length 2 with the two NUL bytes sometimes missing; the
-        // next record then follows immediately. Treat length 2 as present only if it reads 0 0.
+        // After an empty text the next record follows immediately. Files we wrote before have the
+        // two NUL bytes: treat length 2 as present only if it reads 0 0.
         if n == 2 && data.get(8..10) != Some(&[0, 0][..]) {
             return Some(8);
         }
@@ -47,6 +48,8 @@ impl WideString {
         body.extend_from_slice(&[0, 0]);
         self.0.truncate(4);
         self.0.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        self.0.extend_from_slice(&body);
+        if !text.is_empty() {
+            self.0.extend_from_slice(&body);
+        }
     }
 }

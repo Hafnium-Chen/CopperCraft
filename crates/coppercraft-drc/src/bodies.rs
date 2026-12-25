@@ -175,7 +175,7 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, fou
 /// they have a height but no body. A part wider than its footprint can then clash unseen.
 pub fn judged_by_box(board: &Board, bodies: &[BodyShape]) -> Vec<usize> {
     let rules = effective_rules(board);
-    let testing: Vec<&Rule> = rules.iter().filter(|r| r.kind() == RuleKind::ComponentClearance && r.enabled() && r.get("DRCCHECK") != Some("FALSE") && by_body(r)).collect();
+    let testing: Vec<&Rule> = rules.iter().filter(|r| r.kind() == RuleKind::ComponentClearance && r.enabled() && r.get("DRCCHECK") != Some("FALSE") && by_body(r) && r.length("GAP").is_none_or(|g| g.0 >= 0)).collect();
     let mut parts: Vec<usize> = bodies.iter().filter(|b| b.kind == BodyKind::Box && b.z.0 != b.z.1).map(|b| b.component).collect();
     parts.sort_unstable();
     parts.dedup();

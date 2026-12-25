@@ -406,12 +406,13 @@ struct Conv<'a> {
 }
 
 impl Conv<'_> {
-    /// The one byte Altium layer that imports as `l`.
+    /// The Altium layer that imports as `l`, by its [`AL::number`].
     fn layer(&self, l: Layer) -> Option<f64> {
         // Copper only goes on the file's own copper layers: any other id is unused, and an
         // internal plane's position has no signal layer at all.
         let other = if matches!(l, Layer::Copper(_)) { 0..0 } else { 1..75u8 };
-        self.cx.copper.iter().copied().chain(other).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
+        let high = if let Layer::Mechanical(n @ 17..=32) = l { AL::Mechanical(n).number() } else { None };
+        high.or_else(|| self.cx.copper.iter().copied().chain(other).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(u32::from)).map(f64::from)
     }
     /// Board-space layer of a footprint item.
     fn side(&self, pl: Option<Placement>, l: Layer) -> Option<f64> {
@@ -566,7 +567,7 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
         "Tracks6" => {
             let t = &mut doc.tracks_mut()[i];
             match k {
-                0 => t.set_layer_id(v as u8),
+                0 => _ = t.set_layer(AL::from_v7_id(v as u32)),
                 1 => set_net(t, v),
                 2 => t.set_x1(iv),
                 3 => t.set_y1(iv),
@@ -578,7 +579,7 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
         "Arcs6" => {
             let t = &mut doc.arcs_mut()[i];
             match k {
-                0 => t.set_layer_id(v as u8),
+                0 => _ = t.set_layer(AL::from_v7_id(v as u32)),
                 1 => set_net(t, v),
                 2 => t.set_cx(iv),
                 3 => t.set_cy(iv),
@@ -590,6 +591,7 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
         }
         "Vias6" => {
             let t = &mut doc.vias_mut()[i];
+            let was = (t.tented(), t.mask_from_rule());
             match k {
                 0 => set_net(t, v),
                 1 => t.set_x(iv),
@@ -607,6 +609,9 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                 7 => t.set_tented(v != 0.0, t.tented().1),
                 8 => t.set_tented(t.tented().0, v != 0.0),
                 _ => t.set_mask_expansion((v != UNSET).then_some(iv)),
+            }
+            if (t.tented(), t.mask_from_rule()) != was {
+                t.own_tenting();
             }
         }
         "Pads6" => {
@@ -626,7 +631,7 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                 1 => t.set_y(iv),
                 2 => t.set_rotation(if turned { (v - 90.0).rem_euclid(360.0) } else { v }),
                 3 => set_net(t, v),
-                4 => t.set_layer_id(v as u8),
+                4 => _ = t.set_layer(AL::from_v7_id(v as u32)),
                 5 => t.set_top_size_x(iv),
                 6 => t.set_top_size_y(iv),
                 7 => {
@@ -675,7 +680,7 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                 1 => t.set_y(iv),
                 2 => t.set_rotation(v),
                 3 => set_net(t, v),
-                4 => t.set_layer_id(v as u8),
+                4 => _ = t.set_layer(AL::from_v7_id(v as u32)),
                 5 => t.set_height(iv),
                 6 => t.set_stroke_width(iv),
                 _ => t.set_mirrored(v != 0.0),
@@ -684,7 +689,7 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
         "Fills6" => {
             let t = &mut doc.fills_mut()[i];
             match k {
-                0 => t.set_layer_id(v as u8),
+                0 => _ = t.set_layer(AL::from_v7_id(v as u32)),
                 1 => set_net(t, v),
                 2 => t.set_x1(iv),
                 3 => t.set_y1(iv),
@@ -923,17 +928,15 @@ impl Move {
 fn flipped(cv: &Conv, l: AL) -> Option<AL> {
     let m = cv.cx.layer(l);
     let f = cv.cx.flip(m);
-    (f != m).then(|| cv.layer(f).map(|id| AL::from_id(id as u8))).flatten()
+    (f != m).then(|| cv.layer(f).map(|id| AL::from_v7_id(id as u32))).flatten()
 }
 
 /// The one byte Altium layer and its `V7_LAYER` name for a footprint object on `l` of a part
 /// placed at `pl`, in `doc` (written as `file`).
 pub(super) fn footprint_layer(doc: &PcbDoc, file: &str, pl: Placement, l: Layer) -> Option<(u8, String)> {
-    let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: 0 };
-    let id = cv.side(Some(pl), l)? as u8;
-    let al = AL::from_id(id);
-    let name = object_layer_name(al)?;
-    Some((id, name))
+    let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect(), high: true }, nets: 0 };
+    let al = AL::from_v7_id(cv.side(Some(pl), l)? as u32);
+    Some((al.byte(), object_layer_name(al)?))
 }
 
 /// The `V7_LAYER` name of any layer a footprint object can be on.
@@ -1367,10 +1370,11 @@ fn write_shelf(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, r
 /// The pours whose copper in the file, which is what Altium poured, no longer suits the board:
 /// their fill is not the imported one, or something they are poured around or from changed.
 /// Judged against `reference`, the board as the file has it, so an untouched board has none.
+/// The areas of a split plane are left out: the file has no copper for them, Altium makes it.
 fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -> Vec<String> {
     fn of<'a>(it: &'a Item, file: &str) -> Option<(u32, &'a Pour)> {
         match (&it.kind, &it.origin) {
-            (Kind::Pour(p), Some(o)) if o.file == file && o.stream == "Polygons6" => Some((o.index, p)),
+            (Kind::Pour(p), Some(o)) if o.file == file && o.stream == "Polygons6" && !matches!(p.layer, Layer::Plane(_)) => Some((o.index, p)),
             _ => None,
         }
     }
@@ -1393,6 +1397,7 @@ fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -
     let stale = coppercraft_pour::stale(&now);
     // A polygon with no copper in the file, poured solid or hatched, has nothing to be wrong.
     let has_copper = |i: u32, p: &Pour| !p.fill.is_empty()
+        || doc.shape_regions().iter().any(|r| r.polygon() == Some(i as u16))
         || doc.tracks().iter().any(|t| t.polygon() == Some(i as u16))
         || doc.arcs().iter().any(|a| a.polygon() == Some(i as u16));
     now.items.iter().filter_map(|it| {
@@ -1437,7 +1442,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     sync_pairs(board, doc, file, report);
     let cut = if original.is_some() { outline::sync(board, &reference, doc, file, report) } else { vec![] };
     outline::warn_splits(board, file, report);
-    let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
+    let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect(), high: true }, nets: doc.nets().len() };
     let as_copper = if board.imported < keepout::KEEPOUT_REV { copper_keepouts(doc, &cv) } else { 0 };
     if as_copper > 0 {
         report.warnings.push(format!("{file}: {as_copper} keepout(s) in the Altium file are copper in this board, which was imported by an older CopperCraft. They stay keepouts in the Altium file, but fab files made here have them as copper: import it again before making any"));
@@ -2310,7 +2315,7 @@ mod side_tests {
 
     #[test]
     fn a_flipped_part_takes_its_paired_mechanical_layers_across() {
-        let cv = Conv { cx: Ctx { file: "a.PcbDoc", copper: vec![1, 32] }, nets: 0 };
+        let cv = Conv { cx: Ctx { file: "a.PcbDoc", copper: vec![1, 32], high: true }, nets: 0 };
         for (from, to) in [(15, 16), (16, 15)] {
             let now = flipped(&cv, AL::Mechanical(from));
             assert_eq!(now, Some(AL::Mechanical(to)));

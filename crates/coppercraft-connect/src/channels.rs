@@ -48,6 +48,8 @@ pub struct Issue {
     pub id: Id,
     pub message: String,
     pub fix: String,
+    /// Two symbols that make the same channel.
+    pub clash: bool,
 }
 
 /// Which channel of its `Repeat(...)` symbol a compiled sheet symbol is.
@@ -387,7 +389,7 @@ pub fn expand(project: &Project) -> Design<'_> {
     }
 
     let mut issues = vec![];
-    let mut issue = |si: usize, ii: usize, message: String, fix: &str| issues.push(Issue { sheet: si, id: project.sheets[si].items[ii].id, message, fix: fix.into() });
+    let mut issue = |si: usize, ii: usize, clash: bool, message: String, fix: &str| issues.push(Issue { sheet: si, id: project.sheets[si].items[ii].id, clash, message, fix: fix.into() });
     let title = |si: usize, ii: usize| format!("sheet symbol {} on {}", symbol(si, ii).name, project.sheets[si].name);
     let mut dropped: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut uses: Vec<Vec<Use>> = project.sheets.iter().map(|_| vec![]).collect();
@@ -421,12 +423,12 @@ pub fn expand(project: &Project) -> Design<'_> {
                 None => ordinary.push((si, ii)),
                 Some(Err(why)) => {
                     dropped.insert((si, ii));
-                    issue(si, ii, format!("{}: {why}", title(si, ii)), "name it like Repeat(Channel, 1, 4): a name, the first channel and the last channel");
+                    issue(si, ii, false, format!("{}: {why}", title(si, ii)), "name it like Repeat(Channel, 1, 4): a name, the first channel and the last channel");
                 }
                 Some(Ok((first, last))) => {
                     if let Some((n, &(osi, oii))) = taken.range(first..=last).next() {
                         dropped.insert((si, ii));
-                        issue(si, ii, format!("{} and {} both make channel {n} of {}", title(osi, oii), title(si, ii), project.sheets[child].name), "give each Repeat its own channel numbers, such as Repeat(A, 1, 4) and Repeat(B, 5, 8)");
+                        issue(si, ii, true, format!("{} and {} both make channel {n} of {}", title(osi, oii), title(si, ii), project.sheets[child].name), "give each Repeat its own channel numbers, such as Repeat(A, 1, 4) and Repeat(B, 5, 8)");
                         continue;
                     }
                     for index in first..=last {
@@ -463,14 +465,14 @@ pub fn expand(project: &Project) -> Design<'_> {
         let from = w.nodes.len();
         if w.go(top, String::new(), None, String::new(), vec![]).is_none() {
             let (si, ii) = (0..seen.len()).flat_map(|si| w.uses[si].iter().map(move |u| (si, u.item))).next().unwrap_or_default();
-            issue(si, ii, format!("the repeated sheets come to more than {MAX_SHEETS} sheets, so they are not repeated"), "use fewer channels, or shorter Repeat ranges");
+            issue(si, ii, false, format!("the repeated sheets come to more than {MAX_SHEETS} sheets, so they are not repeated"), "use fewer channels, or shorter Repeat ranges");
             return plain(project, issues, &symbols);
         }
         w.nodes[from..].iter().for_each(|n| seen[n.sheet] = true);
         seen[top] = true;
     }
     for &(si, ii) in &w.looped {
-        issue(si, ii, format!("{} opens a sheet that contains it, so the design would never end", title(si, ii)), "point the symbol at another sheet, or delete it");
+        issue(si, ii, false, format!("{} opens a sheet that contains it, so the design would never end", title(si, ii)), "point the symbol at another sheet, or delete it");
     }
 
     // The lowest channel of a drawn sheet takes its place; the others go after the drawn sheets.

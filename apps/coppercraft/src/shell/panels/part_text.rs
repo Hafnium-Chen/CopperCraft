@@ -143,7 +143,7 @@ impl Shell {
     /// The boxes of the texts to mark on `sheet`: the selected ones, or while a box is out those it
     /// would select.
     pub(in crate::shell) fn text_marks(&self, sheet: &sch::Sheet) -> Vec<Rect> {
-        shown_texts(sheet, self.box_texts_live().unwrap_or_else(|| self.picked_labels())).iter().map(Shown::rect).collect()
+        shown_texts(sheet, self.box_texts_live().unwrap_or_else(|| self.picked_labels())).iter().map(|t| crate::view::tailed_box(&t.style.font, &t.drawn)).collect()
     }
 
     /// Change `texts` as one step: `change` holds what they all get.

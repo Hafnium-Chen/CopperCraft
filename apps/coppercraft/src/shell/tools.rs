@@ -62,6 +62,8 @@ pub enum Tool {
     Track { op: super::trackedit::Op, from: Option<(Point, u64)> },
     /// Lasso Select: the corners clicked so far (shell/selmore.rs).
     Lasso { points: Vec<Point> },
+    /// Inside Area, Outside Area and Toggle Selection on a board: which of `AREAS`, and the first corner (shell/selmore.rs).
+    Pick { area: usize, corner: Option<Point> },
     /// Interactive (Diff Pair) Length Tuning (shell/tune_tool.rs).
     Tune(Box<super::tune_tool::Tune>),
     /// Board Planning Mode's split line and move board shape tools (shell/planning.rs).
@@ -227,6 +229,7 @@ impl Tool {
             Tool::Dimension { .. } => "Dimension",
             Tool::Track { op, .. } => op.name(),
             Tool::Lasso { .. } => "Lasso Select",
+            Tool::Pick { area, .. } => super::selmore::AREAS[*area].1,
             Tool::Tune(t) => t.name(),
             Tool::Plan(t) => t.name(),
         }
@@ -340,6 +343,7 @@ impl Shell {
             Tool::StitchArea { first: Some(_) } => self.tool = Tool::StitchArea { first: None },
             Tool::Track { op, from: Some(_) } => self.tool = Tool::Track { op, from: None },
             Tool::Lasso { points } if !points.is_empty() => self.lasso_finish(),
+            Tool::Pick { area, corner: Some(_) } => self.tool = Tool::Pick { area, corner: None },
             Tool::Dimension { points } if !points.is_empty() => {
                 self.dim_click(points[0], Click::Right);
             }
@@ -425,6 +429,7 @@ impl Shell {
             || self.dim_click(at, click)
             || self.track_click(raw, at, click, tol)
             || self.lasso_click(raw, click)
+            || self.area_pick_click(raw, at, click, tol)
         {
             return;
         }
@@ -449,7 +454,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Pick { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
                 if self.opts.shift {
                     if self.toggle_part_text(raw, tol) {
@@ -691,7 +696,7 @@ impl Shell {
     }
 
     /// Toggle the picked object, respecting PCB unions just as ordinary selection does.
-    fn toggle_clicked_selection(&mut self, picked: Sel) {
+    pub(super) fn toggle_clicked_selection(&mut self, picked: Sel) {
         let mut items = self.session.selection.clone();
         if items.contains(&picked) {
             let union = match picked {
@@ -748,7 +753,7 @@ impl Shell {
     /// What clicks at `raw` go through: [`Shell::picks_at`] without the pours and copper regions that
     /// lie hidden there behind something else. Such an area is still picked by its edge, where
     /// nothing covers it, or with its own layer active. Of areas alone, those on the layer of the first stay.
-    fn choices_at(&self, raw: Point, tol: Coord) -> Vec<Sel> {
+    pub(super) fn choices_at(&self, raw: Point, tol: Coord) -> Vec<Sel> {
         let mut all = self.picks_at(raw, tol);
         let Some(&first) = all.first() else { return all };
         let top = self.copper_area(first);
@@ -1051,6 +1056,11 @@ impl Shell {
             }
             Tool::Track { .. } => self.track_draw(p, xf, at),
             Tool::Lasso { .. } => self.lasso_draw(p, xf, at),
+            Tool::Pick { corner, .. } => {
+                if let Some(a) = *corner {
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), xf.p(at)), 0.0, Stroke::new(1.0, super::selmore::LINE), egui::StrokeKind::Middle);
+                }
+            }
             Tool::Tune(_) => {
                 self.tune_draw(p, xf, at);
             }
@@ -1245,6 +1255,13 @@ impl Shell {
                     }
                     Tool::Lasso { points } => {
                         ui.weak(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
+                    }
+                    Tool::Pick { area, corner } => {
+                        ui.weak(match (super::selmore::AREAS[*area].2, corner.is_some()) {
+                            (false, _) => "Click an object to select it or take it out of the selection",
+                            (true, false) => "Click two opposite corners, or drag from one to the other",
+                            (true, true) => "Click the opposite corner",
+                        });
                     }
                     Tool::Wire { .. } => {
                         ui.label("Width");

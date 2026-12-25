@@ -38,6 +38,8 @@ pub enum IssueKind {
     TypeMismatch,
     /// A harness end touching nothing, or a connector with no harness.
     Dangling,
+    /// Ports and sheet entries joined by a harness that reaches no connector, so nothing gives it a type.
+    NoType,
 }
 
 #[derive(Debug, Clone)]
@@ -280,8 +282,21 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         out.signal_of.insert((si, ii), signal.to_string());
         labels.entry(group).or_default().push((si, ii, signal));
     }
+    let mut untyped = HashSet::new();
     for (key, below, n) in held {
-        let Some(members) = groups.get(&u.find(n)) else { continue };
+        let group = u.find(n);
+        let Some(members) = groups.get(&group) else {
+            let item = &project.sheets[key.0].items[key.1];
+            let (what, at) = match &item.kind {
+                Kind::SheetSymbol(ss) => (format!("sheet entry {} of sheet symbol {}", ss.entries[key.2].name, ss.name), crate::entry_point(ss, &ss.entries[key.2])),
+                Kind::Port(p) => (format!("port {}", p.name), p.at),
+                _ => continue,
+            };
+            if untyped.insert(group) {
+                out.issues.push(Issue { kind: IssueKind::NoType, sheet: key.0, id: item.id, at, message: format!("the signal harness at {what} on {} at {} reaches no harness connector, so it has no harness type and carries nothing", project.sheets[key.0].name, mm(at)) });
+            }
+            continue;
+        };
         let one = |on: Option<usize>| {
             let mut types = members.iter().filter(|m| on.is_none_or(|s| m.0 == s)).map(|&m| connector(project, m).type_name.as_str());
             types.next().filter(|t| !t.is_empty() && types.all(|x| x == *t))
