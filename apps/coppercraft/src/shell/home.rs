@@ -559,12 +559,13 @@ fn wrapped(ui: &egui::Ui, text: &str, size: f32, color: Color32, wrap: f32, rows
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
-/// One headline of What's new: a copper bullet, the title and a wrapped line of help.
+/// One headline of What's new: a copper bullet, the title and its text, which is never cut short
+/// because it can end in what to do before ordering a board.
 fn news_item(ui: &mut egui::Ui, width: f32, title: &str, about: &str) {
     let t = solidcraft_theme::Tokens::get();
     let indent = 18.0;
     let head = wrapped(ui, title, 13.5, t.text, width - indent, 2);
-    let body = wrapped(ui, about, 12.0, t.file_dim, width - indent, 4);
+    let body = wrapped(ui, about, 12.0, t.file_dim, width - indent, usize::MAX);
     let (r, _) = ui.allocate_exact_size(vec2(width, head.size().y + 2.0 + body.size().y + 11.0), Sense::hover());
     ui.painter().circle_filled(pos2(r.left() + 4.0, r.top() + 8.0), 3.0, COPPER);
     ui.painter().galley(pos2(r.left() + indent, r.top()), head.clone(), t.text);
