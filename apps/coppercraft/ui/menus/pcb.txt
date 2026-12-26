@@ -210,24 +210,10 @@ View
     All Layers                                  view.switch_layer.all_layers
   View Configuration...                         view.view_configuration
   Full Screen                                   view.full_screen
-  Panels
-    Projects                                    view.panel.projects
-    Properties                                  view.panel.properties
-    Messages                                    view.panel.messages
-    Agents                                      view.panel.agents
-    Log                                         view.panel.log
-    Components                                  view.panel.components
-    Navigator                                   view.panel.navigator
-    Storage Manager                             view.panel.storage_manager
+  Panels # the panels of ui/panels.txt come first (outline::Ui::load)
     Explorer                                    view.panel.explorer
-    Differences                                 view.panel.differences
-    Snippets                                    view.panel.snippets
-    To-Do                                       view.panel.todo
-    PCB                                         view.panel.pcb
-    PCB Filter                                  view.panel.pcb_filter
-    View Configuration                          view.panel.view_configuration
-    PCB List                                    view.panel.pcb_list
-    PCB Rules And Violations                    view.panel.pcb_rules_and_violations
+    ---
+    Reset Panel Layout                          view.workspace_panels.reset_panel_layout
   Toolbars
     Navigation                                  view.toolbars.navigation
     PCB Standard                                view.toolbars.pcb_standard
@@ -236,8 +222,6 @@ View
     Align                                       view.toolbars.align
     Layers                                      view.toolbars.layers
     Customize...                                view.toolbars.customize
-  Workspace Panels
-    Reset Panel Layout                          view.workspace_panels.reset_panel_layout
   Status Bar                                    view.status_bar
   Command Status                                view.command_status
   ---

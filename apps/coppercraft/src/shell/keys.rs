@@ -734,12 +734,12 @@ impl Shell {
         let pos = ctx.data_mut(|d| *d.get_temp_mut_or(held, mouse));
         let mut chosen: Option<String> = None;
         let layer = {
-            let keys = &self.keys;
+            let (keys, open) = (&self.keys, &self.open_panels[..]);
             let menu = chord_menu(self.menus(), &typed);
             let area = egui::Area::new(egui::Id::unique("chord_hint")).fixed_pos(pos).constrain(true).order(egui::Order::Tooltip).fade_in(false);
             let r = area.show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| match menu {
-                    Some(rows) => super::show_entries(ui, rows, &mut chosen, keys, context),
+                    Some(rows) => super::show_entries(ui, rows, &mut chosen, keys, context, open),
                     None => {
                         ui.set_min_width(220.0);
                         ui.strong(format!("{typed} ..."));
