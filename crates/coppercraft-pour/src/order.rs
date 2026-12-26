@@ -40,17 +40,89 @@ fn nothing(s: &Shapes) -> bool {
     s.iter().map(area).sum::<f64>() < NOTHING
 }
 
-/// The board's pours on copper, in pour order.
-fn areas(board: &Board) -> Vec<Area<'_>> {
+/// The item indexes of the board's pours, by order number alone and then by place on the board.
+fn numbered(board: &Board) -> Vec<usize> {
+    let mut v: Vec<(u32, usize)> = board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
+        Kind::Pour(p) => Some((p.order, i)),
+        _ => None,
+    }).collect();
+    v.sort_unstable();
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// The item indexes of the board's pours in the order they fill, which every reader of the pour
+/// order goes by: [`numbered`], but a pour that lies inside others (see [`around`]) comes just
+/// before the first of them.
+pub(crate) fn sequence(board: &Board) -> Vec<usize> {
+    let all = numbered(board);
+    let mut within = vec![vec![]; board.items.len()];
+    // In order, so that those inside one pour keep theirs.
+    let around = around(board, &all);
+    for i in &all {
+        for o in around.get(i).into_iter().flatten() {
+            within[*o].push(*i);
+        }
+    }
+    fn put(i: usize, within: &[Vec<usize>], done: &mut [bool], out: &mut Vec<usize>) {
+        if !std::mem::replace(&mut done[i], true) {
+            within[i].iter().for_each(|k| put(*k, within, done, out));
+            out.push(i);
+        }
+    }
+    let (mut done, mut out) = (vec![false; board.items.len()], Vec::with_capacity(all.len()));
+    all.iter().for_each(|i| put(*i, &within, &mut done, &mut out));
+    out
+}
+
+/// A pour on a layer: its item index, drawn outline and box.
+type Drawn<'a> = (usize, &'a [Point], Bounds);
+
+/// The pours of `all` that each one lies wholly inside, on its layer, by their drawn outlines: a
+/// repour never changes it. Of two with one outline neither is inside the other. Internal planes
+/// are left out: there the smaller pour takes its area whatever the order.
+fn around(board: &Board, all: &[usize]) -> BTreeMap<usize, Vec<usize>> {
     let layers = Copper::of(board);
-    let mut v: Vec<(u32, usize, Area)> = board.items.iter().enumerate().filter_map(|(i, it)| {
+    let mut by_layer: BTreeMap<usize, Vec<Drawn>> = BTreeMap::new();
+    for &i in all {
+        if let Kind::Pour(p) = &board.items[i].kind && let Some(l) = layers.pos(p.layer) && !matches!(layers.0[l], Layer::Plane(_)) && !p.outline.is_empty() {
+            by_layer.entry(l).or_default().push((i, &p.outline, geo::bounds(geo::polygon(std::slice::from_ref(&p.outline)).iter().flatten())));
+        }
+    }
+    let shape = |o: &[Point]| geo::union(&geo::polygon(&[o.to_vec()]));
+    let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for pours in by_layer.values() {
+        for (i, inner, small) in pours {
+            for (o, outer, _) in pours.iter().filter(|(o, _, b)| o != i && b.has(small.lo) && b.has(small.hi)) {
+                // A corner outside says no at once, before any cutting.
+                if !inner.iter().all(|q| coppercraft_model::outline::near(outer, *q, 20_000)) {
+                    continue;
+                }
+                let (a, b) = (shape(inner), shape(outer));
+                if !nothing(&a) && nothing(&op(&a, &b, OverlayRule::Difference)) && !nothing(&op(&b, &a, OverlayRule::Difference)) {
+                    out.entry(*i).or_default().push(*o);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The pours that lie inside others on their layer, each with those around it in pour order: it
+/// fills before them whatever their order numbers.
+pub fn enclosed(board: &Board) -> BTreeMap<Id, Vec<Id>> {
+    around(board, &sequence(board)).into_iter().map(|(i, by)| (board.items[i].id, by.into_iter().map(|o| board.items[o].id).collect())).collect()
+}
+
+/// The board's pours on copper, in the order of `items`.
+fn areas(board: &Board, items: Vec<usize>) -> Vec<Area<'_>> {
+    let layers = Copper::of(board);
+    items.into_iter().filter_map(|i| {
+        let it = &board.items[i];
         let Kind::Pour(pour) = &it.kind else { return None };
         let shape = geo::union(&geo::polygon(std::slice::from_ref(&pour.outline)));
         let bounds = geo::bounds(shape.iter().flatten().flatten());
-        Some((pour.order, i, Area { id: it.id, layer: layers.pos(pour.layer)?, net: pour.net.or(it.net), pour, shape, bounds }))
-    }).collect();
-    v.sort_by_key(|a| (a.0, a.1));
-    v.into_iter().map(|a| a.2).collect()
+        Some(Area { id: it.id, layer: layers.pos(pour.layer)?, net: pour.net.or(it.net), pour, shape, bounds })
+    }).collect()
 }
 
 /// Pours that can never fill where they are in the order, in pour order. Looks at outlines, and at
@@ -59,7 +131,7 @@ fn areas(board: &Board) -> Vec<Area<'_>> {
 /// are left out: there the smaller pour takes its area whatever the order.
 pub fn blocked(board: &Board) -> Vec<Blocked> {
     let layers = Copper::of(board);
-    let all = areas(board);
+    let all = areas(board, sequence(board));
     let copper = std::cell::OnceCell::new();
     let s = Settings::from_board(board);
     let copper = || copper.get_or_init(|| flat::flatten(board, s.tolerance.max(100))).as_slice();
@@ -133,7 +205,7 @@ fn in_a_gap<'c>(board: &Board, a: &Area, by: &[&Area], copper: impl Fn() -> &'c 
 /// say that they need a repour too.
 pub fn touched(board: &mut Board, id: Id, was: &[Point]) {
     let gap = Settings::from_board(board).clearance;
-    let all = areas(board);
+    let all = areas(board, sequence(board));
     let Some(i) = all.iter().position(|a| a.id == id) else { return };
     let now = &all[i].pour.outline;
     let changed = [geo::added(was, now), geo::added(now, was)].concat();
@@ -150,7 +222,7 @@ pub fn touched(board: &mut Board, id: Id, was: &[Point]) {
 /// Put the new pour `id` in the order: above every other pour, or, when it encloses pours of
 /// other nets, just below those, so it never keeps them from filling.
 pub fn place(board: &mut Board, id: Id) {
-    let all = areas(board);
+    let all = areas(board, numbered(board));
     let Some(new) = all.iter().find(|a| a.id == id) else { return };
     let mut after = None;
     for q in all.iter().filter(|q| q.id != id && q.layer == new.layer && !q.joins(new)) {
@@ -161,7 +233,7 @@ pub fn place(board: &mut Board, id: Id) {
             after = Some(q.id);
         }
     }
-    let ids: Vec<Id> = pour_ids(board).into_iter().filter(|i| *i != id).collect();
+    let ids: Vec<Id> = numbered(board).into_iter().map(|i| board.items[i].id).filter(|i| *i != id).collect();
     let was = numbers(board);
     let old = |i: Id| was.get(&i).copied().unwrap_or(0);
     let n = match after {
@@ -176,7 +248,7 @@ pub fn place(board: &mut Board, id: Id) {
 /// down with those after it as far as they are in the way.
 pub fn place_at(board: &mut Board, id: Id, n: u32) {
     let was = numbers(board);
-    let below: Vec<Id> = pour_ids(board).into_iter().filter(|i| *i != id && was.get(i).is_some_and(|o| *o >= n)).collect();
+    let below: Vec<Id> = numbered(board).into_iter().map(|i| board.items[i].id).filter(|i| *i != id && was.get(i).is_some_and(|o| *o >= n)).collect();
     insert(board, id, n, &below);
 }
 

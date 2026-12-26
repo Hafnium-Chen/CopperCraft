@@ -2317,7 +2317,8 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Op
         ("UNIONINDEX", "0".into()),
         ("POLYGONTYPE", "Polygon".into()),
         ("POUROVER", "TRUE".into()),
-        ("REMOVEDEAD", tf(p.remove_islands).into()),
+        // Of no net all copper is dead: Altium would drop what is kept here.
+        ("REMOVEDEAD", tf(p.remove_islands && (net >= 0.0 || p.settings.remove_dead)).into()),
         ("GRIDSIZE", "5mil".into()),
         ("TRACKWIDTH", "8mil".into()),
         ("HATCHSTYLE", "Solid".into()),

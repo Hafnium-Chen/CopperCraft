@@ -1,0 +1,195 @@
+//! A pour that lies wholly inside another on its layer fills before it, whatever their numbers.
+
+use super::*;
+
+const TOP: Layer = Layer::Copper(0);
+
+/// A pour of `net` between two corners in millimetres, with a number in the order, that keeps its islands.
+fn add(b: &mut Board, layer: Layer, net: u32, [x0, y0, x1, y1]: [f64; 4], order: u32) -> Id {
+    let id = add_pour(b, layer, Some(NetId(net)), pt(mm(x0), mm(y0)), pt(mm(x1), mm(y1)));
+    edit(b, id, |p| (p.order, p.remove_islands) = (order, false));
+    id
+}
+
+fn edit(b: &mut Board, id: Id, f: impl Fn(&mut Pour)) {
+    b.items.iter_mut().filter(|i| i.id == id).for_each(|i| if let Kind::Pour(p) = &mut i.kind { f(p) });
+}
+
+fn mm2(b: &Board, id: Id) -> f64 {
+    to_mm2(area(stored(b, id)))
+}
+
+/// Every pour poured afresh gives what is stored, and nothing is out of date or blocked.
+fn settled(b: &Board) {
+    let mut all = b.clone();
+    repour_all(&mut all).unwrap();
+    assert!(poured(b) == poured(&all), "a full repour gives other fills");
+    assert_eq!((stale(b), blocked(b)), (vec![], vec![]));
+}
+
+#[test]
+fn an_inner_pour_keeps_its_copper_in_either_order() {
+    let mut fills = vec![];
+    for (inner, outer) in [(0, 1), (1, 0), (3, 3)] {
+        for inner_first in [true, false] {
+            let mut b = plain();
+            let (small, big) = ([5.0, 5.0, 15.0, 15.0], [0.0, 0.0, 20.0, 20.0]);
+            let (i, o) = if inner_first {
+                let i = add(&mut b, TOP, 1, small, inner);
+                (i, add(&mut b, TOP, 0, big, outer))
+            } else {
+                let o = add(&mut b, TOP, 0, big, outer);
+                (add(&mut b, TOP, 1, small, inner), o)
+            };
+            assert_eq!((pour_ids(&b), claim_order(&b), enclosed(&b)), (vec![i, o], vec![i, o], [(i, vec![o])].into()));
+            repour_all(&mut b).unwrap();
+            settled(&b);
+            assert!(mm2(&b, i) > 99.0 && mm2(&b, o) > 200.0, "{} {}", mm2(&b, i), mm2(&b, o));
+            fills.push((stored(&b, i).to_vec(), stored(&b, o).to_vec()));
+        }
+    }
+    assert!(fills.windows(2).all(|w| w[0] == w[1]), "the numbers change the copper");
+}
+
+#[test]
+fn three_nested_pours_fill_from_the_inside_out() {
+    for orders in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let mut b = plain();
+        let o = add(&mut b, TOP, 0, [0.0, 0.0, 30.0, 30.0], orders[0]);
+        let m = add(&mut b, TOP, 1, [5.0, 5.0, 25.0, 25.0], orders[1]);
+        let i = add(&mut b, TOP, 2, [10.0, 10.0, 20.0, 20.0], orders[2]);
+        assert_eq!(pour_ids(&b), [i, m, o], "{orders:?}");
+        let inside = enclosed(&b);
+        assert!(inside[&i] == [m, o] && inside[&m] == [o] && inside.len() == 2, "{inside:?}");
+        repour_all(&mut b).unwrap();
+        settled(&b);
+        assert!(mm2(&b, i) > 99.0 && mm2(&b, m) > 250.0 && mm2(&b, o) > 400.0, "{orders:?}");
+    }
+}
+
+/// Where two only partly overlap, or have one outline, or are on two layers, the number decides.
+#[test]
+fn the_number_decides_between_pours_that_are_not_nested() {
+    let square = [5.0, 5.0, 15.0, 15.0];
+    for (other, layer) in [([10.0, 0.0, 30.0, 20.0], TOP), (square, TOP), ([0.0, 0.0, 30.0, 30.0], Layer::Copper(1))] {
+        for (a, z) in [(0, 1), (1, 0)] {
+            let mut b = plain();
+            let one = add(&mut b, TOP, 1, square, a);
+            let two = add(&mut b, layer, 0, other, z);
+            assert_eq!(pour_ids(&b), if a < z { [one, two] } else { [two, one] });
+            assert!(enclosed(&b).is_empty());
+            repour_all(&mut b).unwrap();
+            if layer == TOP {
+                assert!(mm2(&b, if a < z { one } else { two }) > 99.0 && (mm2(&b, one) > 99.0) == (a < z), "{other:?}");
+            }
+        }
+    }
+}
+
+/// What a hand-set order between partly overlapping pours says still holds when one of them has a
+/// pour inside it; that one goes just before the pour round it.
+#[test]
+fn an_inner_pour_moves_no_other() {
+    let mut b = plain();
+    let first = add(&mut b, TOP, 2, [18.0, 0.0, 30.0, 20.0], 0);
+    let outer = add(&mut b, TOP, 0, [0.0, 0.0, 20.0, 20.0], 1);
+    let last = add(&mut b, TOP, 3, [0.0, 18.0, 20.0, 30.0], 2);
+    let inner = add(&mut b, TOP, 1, [5.0, 5.0, 10.0, 10.0], 3);
+    assert_eq!(pour_ids(&b), [first, inner, outer, last]);
+    repour_all(&mut b).unwrap();
+    settled(&b);
+    // New numbers that change nothing between any two that meet leave them all as poured.
+    set_orders(&mut b, &[(inner, 0), (first, 1), (outer, 2), (last, 3)]);
+    assert_eq!(stale(&b), []);
+}
+
+/// A pour in the notch of another is outside it, though its box is within the other's.
+#[test]
+fn a_pour_in_a_notch_is_not_inside() {
+    let mut b = plain();
+    let c = add(&mut b, TOP, 0, [0.0, 0.0, 30.0, 30.0], 0);
+    edit(&mut b, c, |p| p.outline = [(0.0, 0.0), (30.0, 0.0), (30.0, 8.0), (8.0, 8.0), (8.0, 22.0), (30.0, 22.0), (30.0, 30.0), (0.0, 30.0)].map(|(x, y)| pt(mm(x), mm(y))).to_vec());
+    let notch = add(&mut b, TOP, 1, [10.0, 10.0, 28.0, 20.0], 1);
+    // All its corners are on the other, but not its middle.
+    let across = add(&mut b, TOP, 2, [20.0, 2.0, 25.0, 28.0], 2);
+    assert_eq!((pour_ids(&b), enclosed(&b).len()), (vec![c, notch, across], 0));
+}
+
+#[test]
+fn a_cutout_keeps_both_out() {
+    let mut b = plain();
+    let o = add(&mut b, TOP, 0, [0.0, 0.0, 20.0, 20.0], 0);
+    let i = add(&mut b, TOP, 1, [5.0, 5.0, 15.0, 15.0], 1);
+    let id = next_id(&b);
+    let polygon = Polygon::new([(3.0, 8.0), (8.0, 8.0), (8.0, 12.0), (3.0, 12.0)].map(|(x, y)| pt(mm(x), mm(y))).to_vec());
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Region { layer: TOP, polygon, kind: RegionKind::Cutout } }.into());
+    repour_all(&mut b).unwrap();
+    settled(&b);
+    for (x, y, want) in [(4.0, 10.0, [false, false]), (7.0, 10.0, [false, false]), (10.0, 10.0, [true, false]), (2.0, 2.0, [false, true])] {
+        assert_eq!([i, o].map(|p| inside(stored(&b, p), pt(mm(x), mm(y)))), want, "{x} {y}");
+    }
+}
+
+/// An edit near the inner pour refills what a full repour would.
+#[test]
+fn repouring_what_changed_agrees_with_repouring_all() {
+    let mut b = plain();
+    let o = add(&mut b, TOP, 0, [0.0, 0.0, 20.0, 20.0], 0);
+    let i = add(&mut b, TOP, 1, [5.0, 5.0, 15.0, 15.0], 1);
+    repour_all(&mut b).unwrap();
+    let s = Settings::from_board(&b);
+    track(&mut b, TOP, Some(NetId(2)), pt(mm(4.0), mm(9.0)), pt(mm(8.0), mm(9.0)), mm(0.3));
+    assert_eq!(repour_changed(&mut b, &[o, i], &s).unwrap(), [i, o]);
+    settled(&b);
+    // Moved out over the edge, it is no longer inside, and its number counts.
+    edit(&mut b, i, |p| p.outline.iter_mut().for_each(|q| q.x += mm(10.0)));
+    assert_eq!(pour_ids(&b), [o, i]);
+    repour_changed(&mut b, &[o, i], &s).unwrap();
+    settled(&b);
+    assert!(mm2(&b, i) < 60.0);
+}
+
+/// On an internal plane the smaller pour takes its area by itself: the order stays by number.
+#[test]
+fn a_split_of_a_plane_is_not_moved() {
+    let mut b = plane_board();
+    let o = add(&mut b, Layer::Plane(0), 0, [0.0, 0.0, 10.0, 10.0], 0);
+    let i = add(&mut b, Layer::Plane(0), 1, [2.0, 2.0, 6.0, 6.0], 1);
+    assert_eq!((pour_ids(&b), claim_order(&b), enclosed(&b).len()), (vec![o, i], vec![i, o], 0));
+}
+
+/// Pieces under the smallest island go, joined to the net or not; without one none does.
+#[test]
+fn a_smallest_island_drops_the_pieces_below_it() {
+    let mut b = plain();
+    let p = add(&mut b, TOP, 0, [0.0, 0.0, 20.0, 10.0], 0);
+    track(&mut b, TOP, Some(NetId(1)), pt(mm(2.0), mm(-1.0)), pt(mm(2.0), mm(11.0)), mm(0.3));
+    repour_all(&mut b).unwrap();
+    let (was, hash) = (stored(&b, p).len(), poured(&b)[0].1);
+    assert_eq!(was, 2);
+    edit(&mut b, p, |p| p.settings.min_island = Some(50_000_000_000_000));
+    assert_eq!(stale(&b), [p]);
+    repour_all(&mut b).unwrap();
+    assert!(stored(&b, p).len() == 1 && mm2(&b, p) > 150.0);
+    edit(&mut b, p, |p| p.settings.min_island = None);
+    repour_all(&mut b).unwrap();
+    assert_eq!((stored(&b, p).len(), poured(&b)[0].1), (2, hash));
+}
+
+/// Copper of no net joins nothing. It goes only where the pour asks for that.
+#[test]
+fn a_no_net_pour_drops_its_dead_copper_only_when_asked() {
+    let mut b = plain();
+    let id = add_pour(&mut b, TOP, None, pt(0, 0), pt(mm(10.0), mm(10.0)));
+    repour_all(&mut b).unwrap();
+    assert!(mm2(&b, id) > 99.0);
+    for (dead, islands, filled) in [(true, true, false), (true, false, true), (false, true, true)] {
+        edit(&mut b, id, |p| (p.settings.remove_dead, p.remove_islands) = (dead, islands));
+        repour_all(&mut b).unwrap();
+        assert_eq!((!stored(&b, id).is_empty(), stale(&b)), (filled, vec![]), "{dead} {islands}");
+    }
+    // On a net it says nothing.
+    edit(&mut b, id, |p| (p.settings.remove_dead, p.remove_islands, p.net) = (true, false, Some(NetId(0))));
+    repour_all(&mut b).unwrap();
+    assert!(mm2(&b, id) > 99.0);
+}

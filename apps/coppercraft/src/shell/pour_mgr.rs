@@ -23,6 +23,8 @@ pub struct Row {
     pub state: String,
     /// The pours above it that cover all of it, in words.
     blocked: Option<String>,
+    /// The pours it lies wholly inside, in words.
+    inside: Option<String>,
     islands: u64,
     area: f64,
 }
@@ -60,6 +62,7 @@ impl Shell {
             Value::Number(n) => view::layer_name(pcb::Layer::Copper(n.as_u64().unwrap_or(0) as u8), copper),
             v => v.as_str().unwrap_or_default().to_string(),
         };
+        let words = |v: &Value| v.as_array().map(|by| labels(b, &by.iter().filter_map(|i| i.as_u64().map(Id)).collect::<Vec<_>>()));
         let rows: Vec<Row> = listing(b)
             .iter()
             .map(|v| Row {
@@ -68,7 +71,8 @@ impl Shell {
                 net: v["net"].as_str().map(str::to_string),
                 layer: layer(&v["layer"]),
                 state: v["state"].as_str().unwrap_or("").to_string(),
-                blocked: v["blocked_by"].as_array().map(|by| labels(b, &by.iter().filter_map(|i| i.as_u64().map(Id)).collect::<Vec<_>>())),
+                blocked: words(&v["blocked_by"]),
+                inside: words(&v["inside"]),
                 islands: v["islands"].as_u64().unwrap_or(0),
                 area: v["area_mm2"].as_f64().unwrap_or(0.0),
             })
@@ -149,7 +153,7 @@ impl Shell {
                     ui.label("No polygon pours on this board. Place one with Place > Polygon Pour.");
                     return;
                 }
-                ui.weak("Pours fill from the top of the list down: where two overlap, the higher one takes the copper. Drag a row by its handle to change the order, then repour.");
+                ui.weak("Pours fill from the top of the list down: where two overlap, the higher one takes the copper. A pour inside another always fills before it. Drag a row by its handle to change the order, then repour.");
                 ui.add_space(4.0);
                 let mut handles: Vec<egui::Rect> = vec![];
                 let grid = egui::Grid::new("pour_grid").striped(true).num_columns(9).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
@@ -200,9 +204,10 @@ impl Shell {
                             "shelved" => ui.visuals().weak_text_color(),
                             _ => ui.visuals().text_color(),
                         };
-                        match &r.blocked {
-                            Some(by) => ui.colored_label(ui.visuals().warn_fg_color, format!("covered by {by}")).on_hover_text("It can never fill here: move it above the pours that cover it, or press Smallest First"),
-                            None => ui.colored_label(colour, &r.state),
+                        match (&r.blocked, &r.inside) {
+                            (Some(by), _) => ui.colored_label(ui.visuals().warn_fg_color, format!("covered by {by}")).on_hover_text("It can never fill here: move it above the pours that cover it, or press Smallest First"),
+                            (None, Some(by)) => ui.colored_label(colour, format!("{}, inside {by}", r.state)).on_hover_text(format!("It lies wholly inside {by}, so it always fills first: the order between them does nothing")),
+                            (None, None) => ui.colored_label(colour, &r.state),
                         };
                         ui.label(r.islands.to_string());
                         ui.label(format!("{:.1} mm²", r.area));
@@ -328,13 +333,15 @@ mod tests {
         let mut s = Shell::new(&egui::Context::default(), None);
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
         s.session.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
-        for (net, a, b, order) in [("GND", "1mm", "19mm", 0), ("VCC", "5mm", "10mm", 1)] {
-            s.session.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "order": order, "points": [[a, a], [b, a], [b, b], [a, b]], "settings": {"remove_islands": false}})).unwrap();
+        // GND and VIN side by side, VCC across both, and SIG inside GND.
+        for (net, [x0, y0, x1, y1], order) in [("GND", ["1mm", "1mm", "8mm", "19mm"], 0), ("VIN", ["8mm", "1mm", "19mm", "19mm"], 1), ("VCC", ["5mm", "5mm", "10mm", "10mm"], 2), ("SIG", ["2mm", "12mm", "4mm", "15mm"], 3)] {
+            s.session.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "order": order, "points": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], "settings": {"remove_islands": false}})).unwrap();
         }
-        assert_eq!(s.pour_rows(0)[1].blocked.as_deref(), Some("GND"));
+        let rows = s.pour_rows(0);
+        assert_eq!(rows.iter().map(|r| (r.net.as_deref().unwrap(), r.blocked.as_deref(), r.inside.as_deref())).collect::<Vec<_>>(), [("SIG", None, Some("GND")), ("GND", None, None), ("VIN", None, None), ("VCC", Some("GND and VIN"), None)]);
         s.pour_act(0, "smallest");
         let rows = s.pour_rows(0);
-        assert_eq!((rows[0].net.as_deref(), rows[1].blocked.as_deref()), (Some("VCC"), None));
+        assert_eq!(rows.iter().map(|r| (r.net.as_deref().unwrap(), r.blocked.as_deref())).collect::<Vec<_>>(), [("SIG", None), ("VCC", None), ("GND", None), ("VIN", None)]);
     }
 
     /// Shelve and unshelve the same pours over and over, from the menu or the manager, with an
