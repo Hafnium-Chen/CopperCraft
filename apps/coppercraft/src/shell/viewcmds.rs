@@ -223,6 +223,7 @@ impl Shell {
             "project.add_new_to_project.schematic" => self.add_document(DocKind::Schematic),
             "project.add_new_to_project.pcb" => self.add_document(DocKind::Pcb),
             "project.remove_from_project" => self.vw_remove_document(),
+            "project.delete_file" => self.vw_delete_file(),
             "project.add_existing_to_project" => {
                 let mut dlg = crate::shell::dialog::FileDialog::new().set_title("Sheet, board, project or library to add to this one").add_filter("CopperCraft document or library", &["ccsch", "ccpcb", "ccprj", "cclib"]);
                 if let Some(dir) = self.session.path.as_deref().and_then(|p| p.parent()) {
@@ -300,26 +301,6 @@ impl Shell {
             }
         }
         self.messages.push(format!("Snap grid {}", prefs::grid_label(nm)));
-    }
-
-    fn vw_remove_document(&mut self) {
-        let Some((kind, i, name)) = self.docs.get(self.active).filter(|d| d.index < super::panels::PART_DOC).map(|d| (d.kind, d.index, d.name.clone())) else {
-            return self.messages.push("Remove from Project: open the sheet or board to remove".into());
-        };
-        let p = &self.session.project;
-        if p.sheets.len() + p.boards.len() <= 1 {
-            return self.messages.push(format!("Remove from Project: {name} is the project's only document"));
-        }
-        self.confirm(super::recovery::Confirm {
-            title: "Remove from Project",
-            text: format!("Remove {name} and everything on it from the project? Its file is deleted at the next save."),
-            yes: "Remove",
-            run: match kind {
-                DocKind::Schematic => ("sch.sheet.remove", json!({"sheet": i})),
-                DocKind::Pcb => ("pcb.board.remove", json!({"board": i})),
-            },
-            reload: None,
-        });
     }
 
     /// While a view pick is running, it takes the canvas clicks. False when none is.

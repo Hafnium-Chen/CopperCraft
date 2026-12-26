@@ -90,6 +90,8 @@ pub struct Hooks {
     pub after_edit: fn(&Project, &mut Project, &mut Value),
     /// The revision and date that title blocks show, for the project at this path (unsaved or not).
     pub stamp: fn(Option<&std::path::Path>, bool) -> coppercraft_model::frame::Stamp,
+    /// Move a file to the system's Trash, or leave it and say why not.
+    pub trash: fn(&std::path::Path) -> std::result::Result<(), String>,
 }
 
 /// A selected object: a schematic item, a board item or component by id, or one thing inside a
@@ -193,6 +195,8 @@ pub struct Session {
     pub altium_originals: Option<std::path::PathBuf>,
     /// The autosave project.open told of, while it is neither recovered nor discarded.
     pub waiting: Option<Waiting>,
+    /// Moves a file to the Trash; tests use a folder of their own instead of the system's.
+    pub trash: fn(&std::path::Path) -> std::result::Result<(), String>,
 }
 
 /// An autosave left by an earlier session, which a save must not remove.
@@ -249,7 +253,7 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None };
+        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -264,10 +268,10 @@ impl Session {
         self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
-    /// The names of the sheets and boards that a save would remove: the project on disk has them
-    /// and the design open here does not.
-    pub fn removed_by_save(&self) -> Vec<String> {
-        let gone = self.path.as_deref().map(|p| coppercraft_model::file::removed_by_save(&self.project, p)).unwrap_or_default();
+    /// The names of the sheets and boards that a save would take out of the project, leaving their
+    /// files: the project on disk has them and the design open here does not.
+    pub fn unlisted_by_save(&self) -> Vec<String> {
+        let gone = self.path.as_deref().map(|p| coppercraft_model::file::unlisted_by_save(&self.project, p)).unwrap_or_default();
         gone.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
@@ -636,11 +640,12 @@ impl Session {
         Ok(out)
     }
 
-    /// What undo and redo leave as it is: the stamp and templates, and where the Altium originals
-    /// are now. What the originals held goes with the design that was made from them.
+    /// What undo and redo leave as it is: the stamp and templates, where the files of documents
+    /// taken out are, and where the Altium originals are now. What the originals held goes with the design that was made from them.
     /// The change orders stay in the history, marked undone or not.
     fn carry_over(&self, to: &mut Project) {
         (to.stamp, to.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        to.left.clone_from(&self.project.left);
         if let (Some(link), Some(now)) = (&mut to.altium, &self.project.altium) {
             link.path.clone_from(&now.path);
         }
@@ -710,6 +715,7 @@ impl Session {
             self.project.libraries.push(pin.clone());
         }
         self.project.name.clone_from(&saved.project.name);
+        self.project.left = saved.project.left;
         (self.path, self.on_disk, self.document_baseline, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.waiting);
         (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
         self.load_project_parts();

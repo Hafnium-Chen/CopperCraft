@@ -389,3 +389,24 @@ fn a_frame_with_no_change_makes_nothing_again() {
     frame(&ctx, &mut s, vec![]);
     assert!(Rc::ptr_eq(&was.0, &s.pn.tree.nodes) && Rc::ptr_eq(&was.1, &s.pn.tree.lines.as_ref().unwrap().1));
 }
+
+/// Delete File is offered for a document that has a file, and asks first. Remove leaves the file.
+#[test]
+fn delete_file_is_offered_only_for_a_file_and_asks() {
+    let ctx = egui::Context::default();
+    let mut s = example("led-board");
+    let sheet = s.session.project.sheets[0].name.clone();
+    let offered = |menu: &[(String, Rect)]| menu.iter().any(|t| t.0 == "Delete File...");
+    let texts = frame(&ctx, &mut s, vec![]);
+    let menu = click(&ctx, &mut s, at(&texts, &sheet), egui::PointerButton::Secondary);
+    assert!(menu.iter().any(|t| t.0 == "Remove from Project") && !offered(&menu), "never saved");
+    let dir = temp("delete-file");
+    let ctx = egui::Context::default();
+    s.session.run("project.save", json!({"path": dir.join("P.ccprj")})).unwrap();
+    let texts = frame(&ctx, &mut s, vec![]);
+    let menu = click(&ctx, &mut s, at(&texts, &sheet), egui::PointerButton::Secondary);
+    assert!(offered(&menu));
+    click(&ctx, &mut s, at(&menu, "Delete File..."), egui::PointerButton::Primary);
+    assert_eq!((s.asking(), s.session.project.sheets.len()), (Some("Delete File"), 1));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
