@@ -77,6 +77,19 @@ fn tidy(store: &Path, bytes: u64, now: SystemTime) {
     }
 }
 
+/// The file name in `file`, which may have folders before it.
+pub fn base_name(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
+}
+
+/// A file as a sheet symbol, a sheet or a link names it, to compare: small letters, `/` between
+/// folders, and no step that goes nowhere.
+pub fn plain_path(file: &str) -> String {
+    let file = file.to_lowercase().replace('\\', "/");
+    let kept: Vec<&str> = file.split('/').enumerate().filter(|(k, s)| *s != "." && (*k == 0 || !s.is_empty())).map(|x| x.1).collect();
+    kept.join("/")
+}
+
 fn slashed(p: &Path) -> String {
     p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
@@ -102,6 +115,22 @@ fn real(p: &Path) -> PathBuf {
         rest.push(last.as_os_str().into());
         let Some(up) = at.parent() else { return full };
         at = up;
+    }
+}
+
+impl crate::Project {
+    /// The path, from the folder of the Altium project, of the document this design calls `file`.
+    /// An import leaves the folders out of the first document of a name: it is the one of them that
+    /// no other sheet or board here is. `None` when that does not tell.
+    pub fn altium_path(&self, file: &str) -> Option<&str> {
+        let (link, name) = (self.altium.as_ref()?, plain_path(file));
+        let known = |f: &&String| base_name(&plain_path(f)) == base_name(&name);
+        if let Some(f) = link.files.keys().find(|f| plain_path(f) == name) {
+            return Some(f);
+        }
+        let named: Vec<String> = self.sheets.iter().map(|s| &s.file).chain(self.boards.iter().map(|b| &b.file)).map(|f| plain_path(f)).collect();
+        let mut left = link.files.keys().filter(known).filter(|f| !named.contains(&plain_path(f)));
+        left.next().filter(|_| !name.contains('/') && left.next().is_none()).map(String::as_str)
     }
 }
 

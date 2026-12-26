@@ -1,7 +1,7 @@
 //! What changed in the Altium files behind an imported design, and taking it in.
 
 use crate::altium_exports::exports;
-use crate::altium_merge::{Both, Sides, line_up, rows, together};
+use crate::altium_merge::{Both, Sides, line_up, together};
 use crate::{Command, Error, Session, params};
 use coppercraft_altium_import::{Imported, import, still_listed};
 use coppercraft_model::{AltiumLink, Project};
@@ -48,7 +48,7 @@ impl Look {
             None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
         };
         let sides = base.and_then(|base| line_up(p, base, now.project.clone(), &store.map(|s| exports(link, s)).unwrap_or_default(), from_export)).and_then(|s| {
-            let ((there, theirs), (mine, here)) = (rows(&s.base, &s.theirs), rows(&s.quiet, &s.ours));
+            let [(there, theirs), (mine, here)] = s.rows();
             let both = together(&s, &mine, &there)?;
             Ok((s, both, theirs, here))
         });
@@ -193,6 +193,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     mod again;
+    mod folders;
 
     /// A design in Altium files under a folder of its own, and a session that keeps copies there.
     struct Bench {

@@ -36,6 +36,7 @@ When the Altium files change after the import (someone goes on in Altium), `proj
 `missing` or `none`, `theirs` lists what changed in Altium, `here` what changed in this design, and `both` what was changed in both.
 `project.reload_altium {"keep": true}` loads Altium's version and keeps the changes made here (only when `can_keep` is true: nothing in `both`). Something made here, exported to Altium and come back in its files is one object, not two, also when it was moved there. Altium gives a via, track or text no id, so when it cannot be told whether its files come from the last `export.altium`, the command asks: `from_export: true` (those objects were moved or removed there) or `false` (they are others, and both stay); a part of the same designator that is not the same part is in `both`;
 `{"keep": false}` loads it and drops them, so ask the user first; with nothing changed here, `{}` is enough. One undo takes it back. Run `design.check` after it.
+Files of one name in different folders are told apart by their path in the project. When it is not clear which is which, for example after a file was moved and copied, the command names them and changes nothing.
 The window marks such a file Changed in the Projects panel and asks. To tell the two sides apart, CopperCraft keeps a copy of the Altium files
 of the last 10 imports in its own data folder; without that copy `here` is null and the changes here cannot be kept.
 A track, arc, fill or region that Altium marks as a keepout is a keepout region here, never copper, and goes back to Altium as a keepout.
