@@ -58,6 +58,10 @@ A design from KiCad keeps KiCad's rules for nets and their names: the import set
 - A wire that ends on the side of another joins it here, and in KiCad only with a junction. The import names each such place.
 - A symbol whose only pin is a power input becomes a power port.
 
+A net takes its strongest name: global label, power symbol, hidden power pin, local label, hierarchical label, sheet pin, then a pin of a part. Of equals the higher sheet's wins, then the first in the alphabet. A net of a bus takes the name it has in the strongest name of the bus, before the labels on the wires that leave the bus. The rules come from running KiCad on small sheets, and are listed and tested in `coppercraft-connect` (`kicad.rs`).
+
+A footprint that is on no sheet (a mounting hole, a logo) stays on the board as a graphical or mechanical part, so Update PCB does not remove it and the BOM leaves it out.
+
 A sheet file used several times is one sheet here, and each use keeps its own designators.
 
 ## What the model cannot hold

@@ -362,6 +362,8 @@ impl Rows {
                     }
                 }
                 None if parts.by_name.is_empty() => {}
+                // Drawings and mounting holes are on the board alone on purpose.
+                None if c.kind().is_some_and(|k| !k.on_board()) => {}
                 None if c.part.is_empty() => never.add(d, d.to_string()),
                 None => gone.add(d, d.to_string()),
             }
@@ -373,7 +375,7 @@ impl Rows {
                     params,
                     footprint: c.footprint.name.clone(),
                     description: { let own = sch.map_or("", |k| &k.description); var.map_or(own, |v| v.description(d, own)).to_string() },
-                    in_bom: sch.is_none_or(|k| k.attrs.kind.in_bom()),
+                    in_bom: sch.map(|k| k.attrs.kind).or(c.kind()).is_none_or(sch::PartType::in_bom),
                     index,
                     base: None,
                 }

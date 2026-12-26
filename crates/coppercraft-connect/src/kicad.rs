@@ -8,6 +8,9 @@
 //! - A bus is `D[0..7]`, or a group `{SDA SCL}` or `USB{DP DM}` (nets `USB.DP` and `USB.DM`). Two
 //!   ranges on one bus join place by place, a group by the names of its members.
 //! - A net is called by its strongest name, with the path of its sheet in front unless it is global.
+//!   A net of a bus takes the name it has in the strongest name of the bus, on whichever sheet that
+//!   is, before the labels on the wires that leave the bus. Only names that count everywhere, and
+//!   labels on sheets the bus does not reach, compete with it.
 
 use crate::joints::{self, Joints};
 use crate::{MAX_BUS, Net, NetIssue, Netlist, PinRef, Uf, Unsure, channels, child_sheet, directives, entry_point, port_ends};
@@ -124,6 +127,8 @@ struct Name {
     sheet: usize,
     /// A net label, port or power port drawn on its own, not a net of a bus or a hidden pin.
     drawn: bool,
+    /// The net's name in the name of a bus.
+    bus: bool,
 }
 
 struct AtPin {
@@ -205,7 +210,7 @@ impl<'a> Compiler<'a> {
             let g = self.key(Key::Global(text.into()));
             self.uf.join(node, g);
         }
-        self.names.push(Name { node, rank, text: text.into(), sheet: si, drawn });
+        self.names.push(Name { node, rank, text: text.into(), sheet: si, drawn, bus: false });
     }
 
     /// A label, port or power port at `at`: the name of a net or a bus.
@@ -259,7 +264,7 @@ impl<'a> Compiler<'a> {
             let b = bus(&e.name, &self.aliases);
             match &b {
                 Some(b) => d.bus_names.push((n, Rank::Entry, b.clone(), &e.name)),
-                None => self.names.push(Name { node: n, rank: Rank::Entry, text: e.name.clone(), sheet: si, drawn: false }),
+                None => self.names.push(Name { node: n, rank: Rank::Entry, text: e.name.clone(), sheet: si, drawn: false, bus: false }),
             }
             if let Some(child) = child {
                 self.entries.push(Way { sheet: si, node: n, name: e.name.clone(), child, bus: b });
@@ -366,6 +371,9 @@ impl<'a> Compiler<'a> {
                     let m = self.key(Key::Member(*node, k));
                     if names {
                         self.call(m, *rank, si, full, false);
+                        if let Some(n) = self.names.last_mut() {
+                            n.bus = true;
+                        }
                     }
                 }
                 for (a, b) in matched(&first.2, bus) {
@@ -433,6 +441,16 @@ fn from_pins(g: &Group) -> String {
     format!("Net-({})", best.map_or("", |b| b.1))
 }
 
+/// The name of those on a net that KiCad calls it by. `place` is how deep a name's sheet is, and the
+/// name with its path.
+fn strongest<'a>(names: &[&'a Name], place: impl Fn(&Name) -> (usize, String)) -> Option<&'a Name> {
+    let best = |of: &mut dyn Iterator<Item = (Rank, &'a Name)>| of.min_by_key(|(rank, n)| (Reverse(*rank), place(n))).map(|(_, n)| n);
+    let Some(bus) = best(&mut names.iter().filter(|n| n.bus).map(|n| (n.rank, *n))) else { return best(&mut names.iter().map(|n| (n.rank, *n))) };
+    let reached: HashSet<usize> = names.iter().filter(|n| n.bus).map(|n| n.sheet).collect();
+    let others = names.iter().filter(|n| !n.bus && (n.rank.everywhere() || !reached.contains(&n.sheet)));
+    best(&mut others.map(|n| (n.rank, *n)).chain([(bus.rank.max(Rank::Label), bus)]))
+}
+
 /// The names drawn on one net that differ on the sheet of its own name.
 fn other_names(best: &Name, names: &[&Name]) -> Vec<String> {
     let same = |n: &&&Name| n.drawn && n.sheet == best.sheet && n.rank > Rank::Entry && n.text != best.text;
@@ -464,13 +482,13 @@ pub(crate) fn netlist_of(design: &channels::Design) -> Netlist {
     }
     let paths = paths(design);
     let full = |n: &Name| if n.rank.everywhere() { n.text.clone() } else { format!("{}{}", paths[n.sheet], n.text) };
-    let deep = |n: &Name| if n.rank.everywhere() { 0 } else { paths[n.sheet].matches('/').count() };
+    let deep = |n: &Name| paths[n.sheet].matches('/').count();
     let mut about = HashMap::new();
     let mut taken: HashMap<String, usize> = HashMap::new();
     let mut root_name: HashMap<usize, String> = HashMap::new();
     let mut nets = vec![];
     for (root, g) in &groups {
-        let best = g.names.iter().min_by_key(|n| (Reverse(n.rank), deep(n), full(n)));
+        let best = strongest(&g.names, |n| (deep(n), full(n)));
         let mut name = best.map_or_else(|| from_pins(g), |n| full(n));
         // Net names here are one whatever their capitals.
         let times = taken.entry(name.to_lowercase()).or_default();

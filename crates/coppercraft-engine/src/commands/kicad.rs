@@ -122,4 +122,63 @@ mod tests {
         }
         std::fs::remove_dir_all(dir).ok();
     }
+
+    /// A sheet with two resistors in a row, the second in another footprint.
+    fn two_resistors() -> String {
+        let pin = |n: u8, x: i32, turn: i32| format!("(pin passive line (at {x} 0 {turn}) (length 1.27) (name \"~\") (number \"{n}\"))");
+        let part = |r: &str, x: f64, footprint: &str| format!("(symbol (lib_id \"L:R\") (at {x} 50.8 0) (unit 1) (in_bom yes) (on_board yes) (dnp no) (uuid \"s{r}\") (property \"Reference\" \"{r}\" (at 0 0 0)) (property \"Value\" \"1k\" (at 0 0 0)) (property \"Footprint\" \"L:{footprint}\" (at 0 0 0)) (instances (project \"Demo\" (path \"/top\" (reference \"{r}\") (unit 1)))))");
+        let label = |x: f64, name: &str| format!("(global_label \"{name}\" (shape input) (at {x} 50.8 0) (uuid \"g{x}\"))");
+        format!(
+            "(kicad_sch (version 20260306) (generator \"eeschema\") (uuid \"top\") (paper \"A4\")
+              (lib_symbols (symbol \"L:R\" (in_bom yes) (on_board yes) (property \"Reference\" \"R\" (at 0 0 0)) (property \"Value\" \"R\" (at 0 0 0)) (symbol \"R_1_1\" {} {})))
+              {} {} {} {} {} (sheet_instances (path \"/\" (page \"1\"))))",
+            pin(1, 0, 0), pin(2, 10, 180), part("R1", 50.8, "R_0402"), part("R2", 60.8, "R_0603"), label(50.8, "VIN"), label(60.8, "MID"), label(70.8, "VIN")
+        )
+    }
+
+    #[test]
+    fn an_imported_board_already_matches_its_sheets() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-in-step-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = |r: &str, name: &str, x: i32, rest: &str| format!(
+            "(footprint \"L:{name}\" (layer \"F.Cu\") (uuid \"f{r}{x}\") (at {x} 10) {rest} (property \"Reference\" \"{r}\" (at 0 0) (layer \"F.SilkS\") (uuid \"r{r}{x}\")) (property \"Value\" \"1k\" (at 0 0) (layer \"F.Fab\") (uuid \"v{r}{x}\"))"
+        );
+        let pad = |n: u8, x: f64, net: &str| format!("(pad \"{n}\" smd rect (at {x} 0) (size 0.5 0.5) (layers \"F.Cu\") (net \"{net}\") (uuid \"p{n}{x}{net}\"))");
+        let board = format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+              {} {} {}) {} {} {}) {} {}) {} (attr board_only exclude_from_pos_files exclude_from_bom)))",
+            part("R1", "R_0402", 5, "(path \"/sR1\")"), pad(1, -0.5, "VIN"), pad(2, 0.5, "MID"),
+            part("R2", "R_0603", 10, "(path \"/sR2\")"), pad(1, -0.8, "MID"), pad(2, 0.8, "VIN"),
+            part("H1", "Hole", 15, ""), pad(1, 0.0, "VIN"),
+            part("REF**", "Logo", 18, "")
+        );
+        std::fs::write(dir.join("Demo.kicad_pcb"), board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_sch"), two_resistors()).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
+        assert_eq!((&r["sheets"], &r["board_components"]), (&json!(1), &json!(4)), "{r}");
+        let up = s.run("pcb.update_from_schematic", json!({"preview": true})).unwrap();
+        assert_eq!((&up["changes"], &up["no_footprint"], &up["warnings"]), (&json!([]), &json!([]), &json!([])), "{up}");
+        let was = s.project.boards[0].clone();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(s.project.boards[0].components == was.components, "the hole and the logo stay, with their nets");
+
+        // KiCad's global labels are repeated, and their shape is not a direction.
+        let erc = s.run("sch.erc", json!({})).unwrap();
+        let kinds: Vec<&str> = erc["violations"].as_array().unwrap().iter().filter_map(|v| v["kind"].as_str()).collect();
+        assert!(!kinds.iter().any(|k| ["duplicate_ports", "similar_objects", "connection_problem"].contains(k)), "{kinds:?}");
+
+        // One symbol in two footprints is two parts of the project's library.
+        s.run("project.save_as", json!({"path": dir.join("ours")})).unwrap();
+        s.run("sch.design.make_schematic_library", json!({})).unwrap();
+        let mut own: Vec<&str> = s.library.parts.iter().filter(|p| s.project_parts.contains(&p.id)).map(|p| p.footprint.name.as_str()).collect();
+        own.sort_unstable();
+        assert_eq!(own, ["R_0402", "R_0603"]);
+        s.run("project.save", json!({})).unwrap();
+        let mut again = crate::session();
+        again.run("project.open", json!({"path": s.path})).unwrap();
+        assert!(again.project.boards == s.project.boards && again.project.sheets == s.project.sheets);
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

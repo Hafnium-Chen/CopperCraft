@@ -82,6 +82,20 @@ fn apart(kicad: &BTreeMap<String, Pins>, ours: &BTreeMap<String, Pins>) -> (Vec<
     (pins, names)
 }
 
+/// KiCad 10 keeps bus aliases in the project file, and `kicad-cli sch upgrade` takes them out of the
+/// sheets without putting them there (its window does), so do that first.
+fn keep_aliases(dir: &Path, pro: &Path) {
+    let mut settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(pro).unwrap()).unwrap();
+    for sch in files_below(dir, "kicad_sch") {
+        let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(sch).unwrap()).unwrap();
+        for a in root.find_all("bus_alias") {
+            let Some(coppercraft_kicad::sexpr::Node::List(members)) = a.find("members") else { continue };
+            settings["schematic"]["bus_aliases"][a.arg(0).unwrap()] = members.iter().skip(1).filter_map(|m| m.text()).collect();
+        }
+    }
+    std::fs::write(pro, settings.to_string()).unwrap();
+}
+
 #[test]
 fn the_corpus_has_the_nets_kicad_finds() {
     let all = corpus();
@@ -92,6 +106,7 @@ fn the_corpus_has_the_nets_kicad_finds() {
     for pro in &all {
         let dir = temp_dir("nets");
         copy(pro.parent().unwrap(), &dir);
+        keep_aliases(&dir, &dir.join(pro.file_name().unwrap()));
         for sch in files_below(&dir, "kicad_sch") {
             run(&cli, &["sch", "upgrade", sch.to_str().unwrap()]);
         }

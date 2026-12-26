@@ -59,16 +59,17 @@ impl Cx<'_> {
 
         let attr = attributes(n);
         let tie = n.find("net_tie_pad_groups").is_some();
+        let alone = attr.contains(&"board_only");
         let kind = match (tie, attr.contains(&"exclude_from_bom")) {
             (true, true) => Some(PartType::NetTie),
             (true, false) => Some(PartType::NetTieInBom),
-            (false, true) => Some(PartType::StandardNoBom),
-            (false, false) => None,
+            (false, true) => Some(if alone { PartType::Graphical } else { PartType::StandardNoBom }),
+            (false, false) => alone.then_some(PartType::Mechanical),
         };
         if let Some(k) = kind {
             params.push(Param { name: COMPONENT_KIND.into(), value: k.label().into() });
         }
-        if attr.contains(&"exclude_from_pos_files") && kind != Some(PartType::StandardNoBom) {
+        if attr.contains(&"exclude_from_pos_files") && !attr.contains(&"exclude_from_bom") {
             self.notes.note("a part left out of KiCad's position files is in the pick and place file here", &who);
         }
 

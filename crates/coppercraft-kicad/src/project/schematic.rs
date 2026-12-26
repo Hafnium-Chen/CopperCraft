@@ -603,9 +603,23 @@ fn link_board(ids: &HashMap<(usize, String), Id>, out: &mut Imported) {
         let kind = |c: &coppercraft_model::pcb::Component| c.params.iter().find(|p| p.name == COMPONENT_KIND).and_then(|p| PartType::named(&p.value)).filter(|k| k.is_net_tie());
         board.components.iter().filter_map(|c| Some((c.part.rsplit('/').next()?.to_string(), kind(c)?))).collect()
     };
-    let lone = board.components.iter().filter(|c| c.part.is_empty()).count();
+    // A footprint with no symbol (a logo, a mounting hole) is the board's own: KiCad's update
+    // leaves it, and its bill of materials, made from the schematic, does not list it.
+    let (mut lone, mut lost) = (0, vec![]);
+    for c in board.components.iter_mut().filter(|c| c.part.is_empty()) {
+        if !c.unique_id.is_empty() && c.kind().is_none_or(PartType::on_board) {
+            lost.push(if c.designator.is_empty() { c.footprint.name.clone() } else { c.designator.clone() });
+        } else if !c.is_net_tie() {
+            lone += 1;
+            c.params.retain(|p| p.name != COMPONENT_KIND);
+            c.params.push(Param { name: COMPONENT_KIND.into(), value: PartType::Graphical.label().into() });
+        }
+    }
     if lone > 0 {
-        out.info.push(format!("{lone} parts of the board are not in the schematic"));
+        out.info.push(format!("{lone} parts are on the board only, with no symbol in the schematic: they have the Type Graphical, so Update PCB leaves them"));
+    }
+    if !lost.is_empty() {
+        out.warnings.push(format!("the board has parts whose symbol is not in the schematic any more: {}; Update PCB takes them off, so to keep them leave that change out (`leave_out`: `remove_component`)", lost.join(", ")));
     }
     out.project.boards[at] = board.into();
     // KiCad says on the footprint that a part is a net tie, and we on the symbol.

@@ -150,6 +150,9 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
     let dir = std::path::absolute(&pcb).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let sheets = top_sheets(&dir, &name, &settings);
     if !pcb.exists() && sheets.is_empty() {
+        if !path.exists() {
+            return Err(format!("{} is not there; give the path of the KiCad project, board or top sheet", path.display()));
+        }
         return Err(format!("{} has neither a board ({name}.kicad_pcb) nor a schematic ({name}.kicad_sch) beside it; put them back there, or give the path of the board or top sheet", path.display()));
     }
     let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();

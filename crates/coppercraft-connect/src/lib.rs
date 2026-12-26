@@ -936,6 +936,8 @@ fn meet(a: &[Point], b: &[Point]) -> bool {
 #[cfg(test)]
 mod bus_ends_tests;
 #[cfg(test)]
+mod kicad_tests;
+#[cfg(test)]
 mod contact_tests;
 
 #[cfg(test)]

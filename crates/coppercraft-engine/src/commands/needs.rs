@@ -114,6 +114,13 @@ impl<'a> Lands<'a> {
         }
     }
 
+    /// Is `c` on the board with the footprint it names, in an imported design whose library parts
+    /// are not here? The board has all there is to know of it then.
+    pub fn placed(&self, board: usize, c: &sch::Component) -> bool {
+        let on = self.s.project.boards.get(board).and_then(|b| b.components.iter().find(|k| k.designator == c.designator));
+        on.is_some_and(|k| k.origin.is_some() && self.by_name_only(c).is_some_and(|mut names| names.any(|n| n.eq_ignore_ascii_case(&k.footprint.name))))
+    }
+
     /// The parts the design's boards came with, by the name of their footprint.
     fn came_with(&self, name: &str) -> &[&'a pcb::Component] {
         let all = self.came.get_or_init(|| {
