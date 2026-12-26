@@ -136,6 +136,10 @@ title = "Copper areas keep their order in KiCad"
 about = "In a KiCad export, overlapping copper areas had the reverse order, so a refill in KiCad gave the overlap to the wrong one. The export itself gave the overlap to the right one; only a refill changed it. Export the board again before you refill it in KiCad, and run KiCad's design rule check after it."
 
 [[release.item]]
+title = "Rings stay off planes of other nets in KiCad"
+about = "In a KiCad export, pad and via rings could touch a plane of another net and short. They are now left off that plane: export the board again. A few that their own net needs stay, and the export warns you. Make the fabrication files for such a board in CopperCraft."
+
+[[release.item]]
 title = "Updates come from a new address"
 about = "It is https://downloads.coppercraft.app/. If your network only allows known addresses, add this one. The About window now opens the licences of other people's software in CopperCraft."
 
