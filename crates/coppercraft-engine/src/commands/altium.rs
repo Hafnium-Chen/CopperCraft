@@ -17,7 +17,7 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
         struct A { path: std::path::PathBuf }
         let a: A = params("project.import_altium", v)?;
         let imp = coppercraft_altium_import::import(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
-        let mut out = super::imported::show(s, imp.project, imp.warnings, imp.info);
+        let mut out = super::imported::show(s, imp.project, &imp.warnings, &imp.info);
         if let (Some(w), Some(warnings)) = (super::altium_reload::keep_originals(s), out["warnings"].as_array_mut()) {
             warnings.push(json!(w));
         }

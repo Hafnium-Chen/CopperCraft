@@ -13,8 +13,8 @@ pub(super) fn ends(e: &Edge) -> (Point, Point) {
     }
 }
 
-fn turned(e: Edge) -> Edge {
-    match e {
+fn turned(e: &Edge) -> Edge {
+    match *e {
         Edge::Line { a, b } => Edge::Line { a: b, b: a },
         Edge::Arc { arc } => Edge::Arc { arc: Arc { start: arc.start + arc.sweep, sweep: -arc.sweep, ..arc } },
     }
@@ -59,7 +59,7 @@ pub(super) fn chains(edges: Vec<Edge>) -> (Vec<Vec<Edge>>, Vec<Vec<Edge>>) {
             }).min_by(|a, b| a.2.total_cmp(&b.2));
             let Some((k, flip, _)) = next else { break };
             let Some(e) = rest[k].take() else { break };
-            let e = if flip { turned(e) } else { e };
+            let e = if flip { turned(&e) } else { e };
             end = ends(&e).1;
             chain.push(e);
         }
@@ -128,7 +128,7 @@ mod tests {
         let mut edges = square(0, 50_000_000);
         edges.extend(square(10_000_000, 1_000_000));
         edges.swap(0, 6);
-        edges[2] = turned(edges[2].clone());
+        edges[2] = turned(&edges[2]);
         edges.push(Edge::Arc { arc: Arc { centre: pt(30_000_000, 30_000_000), radius: 1_000_000, start: 0.0, sweep: 360.0 } });
         edges.push(Edge::Line { a: pt(1, 1), b: pt(2_000_000, 1) });
         let s = shape(edges, vec![(3, square(20_000_000, 2_000_000)), (4, square(90_000_000, 1_000_000))]);

@@ -5,7 +5,7 @@ use coppercraft_model::{Project, pcb::Kind, sch};
 use serde_json::{Value, json};
 
 /// Make an imported project the open one, and say what is in it.
-pub(super) fn show(s: &mut Session, p: Project, warnings: Vec<String>, info: Vec<String>) -> Value {
+pub(super) fn show(s: &mut Session, p: Project, warnings: &[String], info: &[String]) -> Value {
     let count = |f: fn(&Kind) -> bool| p.boards.iter().map(|b| b.items.iter().filter(|i| f(&i.kind)).count()).sum::<usize>();
     let mut out = json!({
         "name": p.name,
