@@ -258,6 +258,11 @@ impl ErcOptions {
         self.levels.get(kind).copied().or_else(|| crate::erc_kinds::kind(kind)?.level)
     }
 
+    /// Whether any check or matrix cell is above No Report.
+    pub fn reports_any(&self) -> bool {
+        KINDS.iter().any(|k| self.level_of(k.id).is_some_and(|l| l != Level::NoReport)) || self.matrix.iter().flatten().any(|l| *l != Level::NoReport)
+    }
+
     /// The same with everything at No Report raised to Warning, so each check looks.
     pub fn all_reported(&self) -> ErcOptions {
         let mut o = self.clone();

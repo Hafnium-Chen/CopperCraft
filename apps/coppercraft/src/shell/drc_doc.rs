@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 pub(super) const DRC_DOC: usize = PART_DOC + PART_DOC / 8;
 const _: () = assert!(DRC_DOC > PART_DOC && DRC_DOC + 1_000_000 < super::gerber_doc::GERBER_DOC);
 
+/// The green of a check that passed.
+pub(super) const PASS: Color32 = Color32::from_rgb(0x2E, 0x9E, 0x4F);
+
 /// One open report: the board it covers and what the last run found.
 #[derive(Clone)]
 pub(super) struct Report {
@@ -96,10 +99,9 @@ impl Shell {
         })
     }
 
-    /// Show the report of the check `drc` (a `pcb.drc` result) on `board` in its tab, opening the
-    /// tab or refreshing it.
-    pub(super) fn dr_open(&mut self, board: usize, drc: &Value) {
-        let report = Report {
+    /// The report of the check `drc` (a `pcb.drc` result) on `board`.
+    pub(super) fn drc_report(&self, board: usize, drc: &Value) -> Report {
+        Report {
             board_id: self.session.project.boards.get(board).map_or(Id(0), |b| b.id),
             board,
             board_name: self.session.project.boards.get(board).map(|b| b.name.clone()).unwrap_or_default(),
@@ -110,13 +112,12 @@ impl Shell {
             totals: if drc["capped"] == true { totals(drc) } else { vec![] },
             sheet_ids: vec![],
             note: drc["judged_by_box"]["message"].as_str().unwrap_or_default().into(),
-        };
-        self.add_check_report(report);
+        }
     }
 
-    /// Tools > ERC: show the result `erc` (a `sch.erc` result) of the project in its tab.
-    pub(super) fn er_open(&mut self, erc: &Value) {
-        let report = Report {
+    /// The report of the check `erc` (a `sch.erc` result) of the project.
+    pub(super) fn erc_report(&self, erc: &Value) -> Report {
+        Report {
             board_id: Id(0),
             board: 0,
             board_name: self.session.project.name.clone(),
@@ -127,13 +128,25 @@ impl Shell {
             totals: vec![],
             sheet_ids: self.session.project.sheets.iter().map(|s| s.id).collect(),
             note: String::new(),
-        };
-        self.add_check_report(report);
+        }
     }
 
-    fn add_check_report(&mut self, report: Report) {
-        let i = self.check_reports.iter().position(|r| r.erc == report.erc && (r.erc || r.board == report.board))
-            .unwrap_or(self.check_reports.len());
+    /// The open report that `report` is a newer run of.
+    fn check_report_at(&self, report: &Report) -> Option<usize> {
+        self.check_reports.iter().position(|r| r.erc == report.erc && (r.erc || r.board == report.board))
+    }
+
+    /// Put `report` in the tab of the earlier run, if one is open, without showing it.
+    pub(super) fn refresh_check_report(&mut self, report: &Report) {
+        if let Some(i) = self.check_report_at(report) {
+            self.check_reports[i] = report.clone();
+        }
+    }
+
+    /// Show `report` in its tab, opening the tab or refreshing it.
+    pub(super) fn add_check_report(&mut self, report: Report) {
+        self.clean = None;
+        let i = self.check_report_at(&report).unwrap_or(self.check_reports.len());
         if i == self.check_reports.len() {
             self.check_reports.push(report);
         } else {
@@ -160,7 +173,7 @@ impl Shell {
             let name = if report.erc { "ERC" } else { "DRC" };
             let n = report.found();
             ui.separator();
-            let colour = if n == 0 { Color32::from_rgb(0x2E, 0x9E, 0x4F) } else { t.error };
+            let colour = if n == 0 { PASS } else { t.error };
             let resp = ui.add(egui::Label::new(RichText::new(format!("{name}: {}", report.count_label())).monospace().color(colour)).sense(Sense::click())).on_hover_text(format!("{n} violation(s) in the last {name} run. Click to open the report"));
             if resp.clicked() {
                 show = Some(i);
@@ -220,7 +233,7 @@ impl Shell {
         ui.allocate_rect(full, Sense::hover());
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
         let warn = Color32::from_rgb(0xB5, 0x7F, 0x00);
-        let pass = Color32::from_rgb(0x2E, 0x9E, 0x4F);
+        let pass = PASS;
         let total = report.found();
         let label = report.count_label();
         let rules = report.summary();

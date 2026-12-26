@@ -13,6 +13,15 @@ use egui::{Color32, Pos2, Stroke, pos2, vec2};
 use std::collections::HashMap;
 use serde_json::json;
 
+/// What a finished DRC shows besides Messages.
+enum Show {
+    Nothing,
+    /// The report, or the popup when the check found nothing.
+    Found,
+    /// The report, asked for by name.
+    Report,
+}
+
 /// The end of the pin ERC calls `R1.2`, when it is a pin of `c`.
 pub(super) fn pin_end(c: &sch::Component, pin: &str) -> Option<Point> {
     let number = pin.strip_prefix(c.designator.as_str())?.strip_prefix('.')?.rsplit('.').next()?;
@@ -51,6 +60,8 @@ pub(super) fn erc_target(project: &Project, violation: &serde_json::Value) -> Op
 /// The ratsnest of `b`, worked out again only when the board differs from the cached one. `before`
 /// is the board as it was at the start of the drag that `b` shows.
 pub fn rats<'a>(cache: &'a mut super::board_open::Rats, b: &pcb::Board, before: Option<&pcb::Board>) -> &'a [Rat] {
+    // Until something has moved, the drag shows the board the cached lines are of.
+    let before = before.filter(|old| *old != b);
     if cache.as_ref().is_none_or(|c| c.2 != before.is_some() || c.0 != *b) {
         *cache = Some((b.clone(), before.map_or_else(|| coppercraft_drc::ratsnest(b), |old| coppercraft_drc::ratsnest_in_drag(b, old)), before.is_some()));
     }
@@ -179,15 +190,25 @@ impl Shell {
         self.run_drc_then(board, true, |_, _| {});
     }
 
-    /// `tab`: open the report. `then` hears whether the check ran.
+    /// `tab`: the person asked for this check, so say what it found: the report, or the popup
+    /// when clean. `then` hears whether the check ran.
     pub(super) fn run_drc_then(&mut self, board: usize, tab: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        self.drc_then(board, if tab { Show::Found } else { Show::Nothing }, then);
+    }
+
+    fn drc_then(&mut self, board: usize, show: Show, then: impl FnOnce(&mut Shell, bool) + 'static) {
         let seen = Seen::of(&self.session);
         self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
             if let Some(v) = &v {
                 shell.keep_check(Some(board), seen, v);
                 shell.drc_done(board, v);
-                if tab {
-                    shell.dr_open(board, v);
+                match show {
+                    Show::Nothing => {}
+                    Show::Found => shell.drc_result(board, v),
+                    Show::Report => {
+                        let report = shell.drc_report(board, v);
+                        shell.add_check_report(report);
+                    }
                 }
             }
             then(shell, v.is_some());
@@ -274,7 +295,7 @@ impl Shell {
     /// Reports > Design Rule Check: the check and its report tab, and the HTML report written to
     /// Project Outputs (the temp folder for a project not saved yet) as a file for others.
     pub(super) fn run_drc_report(&mut self, board: usize) {
-        self.run_drc_then(board, true, move |shell, _| {
+        self.drc_then(board, Show::Report, move |shell, _| {
             let params = if shell.session.path.is_some() { json!({"board": board}) } else { json!({"board": board, "path": std::env::temp_dir()}) };
             shell.engine_start("pcb.drc.report", params);
         });
@@ -394,7 +415,7 @@ impl Shell {
             (m.source, m.doc) = ("Electrical Rules Check".into(), String::new());
         }
         if tab {
-            self.er_open(v);
+            self.erc_result(v);
         }
     }
 
@@ -481,6 +502,19 @@ mod tests {
         assert_eq!(marks[0].messages, ["GND needs more spokes", "GND still has an open connection"]);
         assert_eq!(marks[1].style, MarkStyle::Thermal);
         assert_eq!(marks[2].style, MarkStyle::Open);
+    }
+
+    #[test]
+    fn a_drag_that_has_moved_nothing_keeps_the_ratsnest() {
+        let mut s = Shell::new(&egui::Context::default(), None).session;
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let id = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": 600, "hole": 300})).unwrap()["id"].clone();
+        let [still, moved] = [0, 700].map(|dx| s.preview("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": dx, "dy": 0})).unwrap().boards[0].clone());
+        let b = &s.project.boards[0];
+        // A line that is not on the board, to tell the cached lines from new ones.
+        let mut cache = Some(((**b).clone(), vec![Rat { net: pcb::NetId(1), a: Point::ZERO, b: Point::ZERO }], false));
+        assert_eq!(rats(&mut cache, &still, Some(b)).len(), 1);
+        assert_eq!(rats(&mut cache, &moved, Some(b)).len(), 0);
     }
 
     #[test]
