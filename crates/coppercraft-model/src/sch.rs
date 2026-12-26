@@ -213,9 +213,14 @@ impl Kind {
     }
 }
 
+/// The compile masks of `sheet`.
+pub fn masks(sheet: &Sheet) -> Vec<coppercraft_geom::Rect> {
+    sheet.items.iter().filter_map(|i| if let Kind::CompileMask { a, b } = i.kind { Some(coppercraft_geom::Rect::new(a, b)) } else { None }).collect()
+}
+
 /// The ids of the items wholly inside a compile mask on `sheet`, which the netlist and ERC skip.
 pub fn masked(sheet: &Sheet) -> std::collections::HashSet<Id> {
-    let masks: Vec<coppercraft_geom::Rect> = sheet.items.iter().filter_map(|i| if let Kind::CompileMask { a, b } = i.kind { Some(coppercraft_geom::Rect::new(a, b)) } else { None }).collect();
+    let masks = masks(sheet);
     if masks.is_empty() {
         return Default::default();
     }

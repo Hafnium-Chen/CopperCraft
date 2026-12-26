@@ -186,11 +186,11 @@ pub fn paste_array_position(at: Point, step: Point, across: Point, row: usize, c
     Some(pt(axis(at.x, step.x, across.x)?, axis(at.y, step.y, across.y)?))
 }
 
-cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after), unless `keep_designators` is true (every copy keeps R7, duplicates to fix). `columns` (default 1) repeats that column `column_step` further each time ([dx, dy], default 100mil right), as the columns and rows of a Smart Paste array; names count down each column first (`direction`: vertical_first, the default, horizontal_first to count along each row first, or none to keep every name). Maximum 500 total copies. Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
+cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after), unless `keep_designators` is true (every copy keeps R7, duplicates to fix). `columns` (default 1) repeats that column `column_step` further each time ([dx, dy], default 100mil right), as the columns and rows of a Smart Paste array; names count down each column first (`direction`: vertical_first, the default, horizontal_first to count along each row first, or none to keep every name). Maximum 500 total copies. Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored. `inline` is as in edit.paste, for every copy.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "3000mil"], "count": 8, "step": [0, "-100mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { clipboard: Value, at: P, count: usize, step: Option<P>, #[serde(default = "first")] columns: usize, column_step: Option<P>, #[serde(default = "one")] increment: i64, direction: Option<String>, sheet: Option<usize>, board: Option<usize>, center: Option<P>, angle: Option<f64>, #[serde(default = "yes")] rotate: bool, #[serde(default)] keep_designators: bool }
+        struct A { clipboard: Value, at: P, count: usize, step: Option<P>, #[serde(default = "first")] columns: usize, column_step: Option<P>, #[serde(default = "one")] increment: i64, direction: Option<String>, sheet: Option<usize>, board: Option<usize>, center: Option<P>, angle: Option<f64>, #[serde(default = "yes")] rotate: bool, #[serde(default)] keep_designators: bool, #[serde(default)] inline: bool }
         fn yes() -> bool { true }
         let a: A = params("edit.paste_array", v)?;
         let Some(copies) = paste_array_copies(a.count, a.columns) else {
@@ -210,6 +210,7 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
             Some(pt(to.x.checked_sub(clip.at.x)?, to.y.checked_sub(clip.at.y)?))
         }).collect::<Option<Vec<_>>>().ok_or_else(|| Error::Refused("Paste Array goes beyond the coordinate range; reduce the step, rows or columns".into()))?;
         let names = super::paste_special::designators(&clip);
+        let before = s.project.clone();
         let mut all = vec![];
         let mut warning = None;
         for (k, delta) in deltas.into_iter().enumerate() {
@@ -236,7 +237,9 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
             all.extend(new);
         }
         s.selection = all.clone();
-        Ok(super::edit2::pasted(json!({"pasted": all.len(), "copies": copies, "items": all}), warning))
+        let mut out = super::edit2::pasted(json!({"pasted": all.len(), "copies": copies, "items": all}), warning);
+        super::inline::landed(s, &before, &all, a.inline, &mut out)?;
+        Ok(out)
     });
 
 #[cfg(test)]

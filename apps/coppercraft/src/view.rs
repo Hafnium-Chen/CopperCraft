@@ -95,7 +95,7 @@ pub static SHOW_VIA_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 pub static SHOW_TRACK_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// View Configuration > 3D Bodies: each footprint body's outline on its mechanical layer.
 pub static SHOW_BODIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// Held by a test that turns [`SHOW_BODIES`] off.
+/// Held by a test that turns [`SHOW_BODIES`] off or counts on it being on.
 #[cfg(test)]
 pub static BODIES_OFF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// View Configuration > Special Strings: footprint strings such as `.Designator` and `.Comment`
@@ -3295,13 +3295,13 @@ pub(crate) mod tests {
 
     #[test]
     fn three_d_bodies_draw_their_outline_and_hide_with_the_view_option() {
+        let _held = BODIES_OFF.lock();
         let b = bodied();
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
         let mech = |visible: bool| [LayerLook::new(pcb::Layer::Mechanical(13), rgb(0xFF00FF), visible)];
         let paths = |looks: &[LayerLook]| scene(|p| board(p, &xf, &b, looks, pcb::Layer::Copper(0), None)).iter().filter(|s| matches!(s, Shape::Path(_))).count();
         assert_eq!(paths(&mech(true)), 1, "the body's outline");
         assert_eq!(paths(&mech(false)), 0, "hidden with its layer");
-        let _held = BODIES_OFF.lock();
         SHOW_BODIES.store(false, std::sync::atomic::Ordering::Relaxed);
         let off = paths(&mech(true));
         SHOW_BODIES.store(true, std::sync::atomic::Ordering::Relaxed);

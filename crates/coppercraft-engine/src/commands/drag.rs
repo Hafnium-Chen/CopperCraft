@@ -78,6 +78,9 @@ struct SchDragArgs {
     /// Flip about `about`: "x" swaps left and right, "y" top and bottom.
     mirror: Option<String>,
     about: Option<P>,
+    /// Set two-pin parts in line with the wire they land on.
+    #[serde(default)]
+    inline: bool,
 }
 
 /// A component whose Properties Locked box is ticked stays where it is until it is unticked.
@@ -101,7 +104,7 @@ pub(super) fn locked_part(s: &Session, sel: Sel) -> Option<String> {
     }
 }
 
-cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires, buses and signal harnesses attached to moved pins, ports, sheet entries and harness connectors, and of wires teed onto a moved wire, so they stay square. Where a part, wire, net label, power port, port, No ERC or directive sat straight on a pin, power port, port or entry with no wire to stretch, a new wire is added so it stays connected. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of a drag.", edits: true,
+cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires, buses and signal harnesses attached to moved pins, ports, sheet entries and harness connectors, and of wires teed onto a moved wire, so they stay square. Where a part, wire, net label, power port, port, No ERC or directive sat straight on a pin, power port, port or entry with no wire to stretch, a new wire is added so it stays connected. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of a drag. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: SchDragArgs = params("sch.drag", v)?;
@@ -124,6 +127,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
         };
         let items = targets(s, a.t)?;
         refuse_locked(s, &items)?;
+        let (before, mut out) = (s.project.clone(), json!({"moved": items.len()}));
         let held = Held::of(s, &items);
         let links = held.links(s, &f);
         for sel in &items {
@@ -134,6 +138,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
             }
         }
         let (stretched, followed) = held.follow(s, &links, &f, angle)?;
+        super::inline::landed(s, &before, &items, a.inline, &mut out)?;
         // Part text follows the part and steps clear of anything it now sits on.
         for sel in &items {
             let Sel::Sheet { sheet, id } = *sel else { continue };
@@ -141,7 +146,8 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 super::labels::tidy_sheet(sh, Some(&[Id(id)]), false, &mut vec![], &mut vec![]);
             }
         }
-        Ok(json!({"moved": items.len(), "wires_stretched": stretched, "wires_added": links.len(), "followed": followed}))
+        (out["wires_stretched"], out["wires_added"], out["followed"]) = (json!(stretched), json!(links.len()), json!(followed));
+        Ok(out)
     });
 
 /// Where the lines a+t*r and c+u*q cross, or None when parallel.

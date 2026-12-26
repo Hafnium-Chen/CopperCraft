@@ -459,7 +459,7 @@ impl Shell {
             }
             "edit.paste" => self.paste_tool(),
             "edit.duplicate" => {
-                self.engine_start("edit.duplicate", json!({}));
+                self.engine_start("edit.duplicate", json!({"inline": true}));
             }
             "edit.move.rotate_selection_clockwise" => {
                 if self.session.selection.is_empty() {
