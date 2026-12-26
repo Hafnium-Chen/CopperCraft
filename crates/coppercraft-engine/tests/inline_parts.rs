@@ -390,3 +390,215 @@ fn a_harness_line_under_a_part_is_not_cut() {
     assert!(out.get("wires_split").is_none() && out.get("shorted").is_none(), "{out}");
     assert_eq!(s.project.sheets[0].items[0].kind, kind);
 }
+
+fn mask(s: &mut Session, a: (i64, i64), b: (i64, i64)) {
+    let [a, b] = [a, b].map(|(x, y)| [x * MIL, y * MIL]);
+    s.run("sch.place.directives.compile_mask", json!({"sheet": 0, "a": a, "b": b})).unwrap();
+}
+
+fn mark(s: &mut Session, (x, y): (i64, i64)) -> Value {
+    s.run("sch.place.no_erc", json!({"sheet": 0, "at": [x * MIL, y * MIL]})).unwrap()["id"].clone()
+}
+
+#[test]
+fn nothing_under_a_compile_mask_is_cut_for_or_cut_off() {
+    let line = vec![(1000, 1000), (3000, 1000)];
+    // Over the part; and over the end of the wire, where a piece of it would be all under the mask.
+    for (a, b) in [((1400, 700), (2600, 1300)), ((1900, 700), (3100, 1300))] {
+        let mut s = sheet();
+        ends(&mut s, [line[0], line[1]]);
+        wire(&mut s, &line);
+        mask(&mut s, a, b);
+        let out = resistor(&mut s, "R1", (2000, 1000), 0, true);
+        assert_eq!(wires(&s), [line.clone()], "{out}");
+        assert_eq!(net(&s, "R8.2"), net(&s, "R9.1"));
+        assert!(net(&s, "R8.2").is_some());
+        let out = s.run("edit.move", moved(&out["id"], 100, 0)).unwrap();
+        assert_eq!(wires(&s), [line.clone()], "{out}");
+    }
+    // The wire itself is under one, and not the part.
+    let mut s = sheet();
+    wire(&mut s, &[(1700, 1000), (2300, 1000)]);
+    mask(&mut s, (1650, 900), (2350, 1100));
+    wire(&mut s, &[(1000, 2000), (3000, 2000)]);
+    let out = resistor(&mut s, "R1", (2000, 1000), 0, true);
+    assert_eq!(wires(&s)[0], [(1700, 1000), (2300, 1000)], "{out}");
+    assert!(out.get("shorted").is_none(), "a masked wire joins nothing: {out}");
+}
+
+#[test]
+fn a_no_erc_mark_on_a_pin_stops_the_cut_before_and_after_a_move() {
+    let line = vec![(1000, 1000), (3000, 1000)];
+    let sel = |id: &Value| json!({"in": "sheet", "sheet": 0, "id": id});
+    for cmd in ["edit.move", "sch.drag"] {
+        // Moved along the wire with its mark; and onto the wire from beside it, the mark with it or not.
+        for (y, with_mark) in [(1000, true), (2000, true), (2000, false)] {
+            let mut s = sheet();
+            wire(&mut s, &line);
+            let r = resistor(&mut s, "R1", (2000, y), 0, false)["id"].clone();
+            let m = mark(&mut s, (1800, y));
+            let items = if with_mark { json!([sel(&r), sel(&m)]) } else { json!([sel(&r)]) };
+            let out = s.run(cmd, json!({"items": items, "dx": 100 * MIL, "dy": (1000 - y) * MIL, "inline": true})).unwrap();
+            assert!(out.get("wires_split").is_none(), "{cmd} {y} {with_mark}: {out}");
+            assert_eq!(wires(&s)[0], line, "{cmd} {y} {with_mark}");
+            assert_eq!(out["shorted"], json!(["R1"]), "{cmd} {y} {with_mark}: {out}");
+        }
+    }
+    let mut s = sheet();
+    wire(&mut s, &line);
+    mark(&mut s, (2200, 1000));
+    assert!(resistor(&mut s, "R1", (2000, 1000), 0, true).get("wires_split").is_none());
+}
+
+#[test]
+fn a_part_that_was_on_the_wire_already_is_not_cut_in_until_it_arrives() {
+    let one = vec![vec![(1000, 1000), (5000, 1000)]];
+    let halves = vec![vec![(1000, 1000), (2000, 1000)], vec![(2000, 1000), (5000, 1000)]];
+    let bent = vec![vec![(1000, 1000), (5000, 1000), (5000, 3000), (1000, 3000)]];
+    for (line, by) in [(&one, (100, 0)), (&one, (0, 0)), (&one, (1500, 0)), (&halves, (500, 0)), (&halves, (2000, 0)), (&bent, (0, 2000))] {
+        for cmd in ["edit.move", "sch.drag"] {
+            let mut s = sheet();
+            line.iter().for_each(|w| { wire(&mut s, w); });
+            let id = resistor(&mut s, "R1", (2000, 1000), 0, false)["id"].clone();
+            let out = s.run(cmd, moved(&id, by.0, by.1)).unwrap();
+            assert!(out.get("wires_split").is_none(), "{cmd} {by:?}: {out}");
+            assert_eq!(&wires(&s), line, "{cmd} {by:?}");
+            assert_eq!(out["shorted"], json!(["R1"]), "{cmd} {by:?}: {out}");
+        }
+    }
+    // Off and back on is arriving, and so is going from one wire to another, also in line with it.
+    let mut s = sheet();
+    wire(&mut s, &one[0]);
+    let id = resistor(&mut s, "R1", (2000, 1000), 0, false)["id"].clone();
+    s.run("edit.move", moved(&id, 0, 1000)).unwrap();
+    assert_eq!(s.run("edit.move", moved(&id, 0, -1000)).unwrap()["wires_split"].as_array().map(Vec::len), Some(1));
+    for (second, by) in [([(1000, 2000), (3000, 2000)], (0, 1000)), ([(6000, 1000), (8000, 1000)], (5000, 0))] {
+        let mut s = sheet();
+        wire(&mut s, &[(1000, 1000), (3000, 1000)]);
+        wire(&mut s, &second);
+        let id = resistor(&mut s, "R1", (2000, 1000), 0, false)["id"].clone();
+        let out = s.run("edit.move", moved(&id, by.0, by.1)).unwrap();
+        assert_eq!(out["wires_split"].as_array().map(Vec::len), Some(1), "{out}");
+    }
+}
+
+#[test]
+fn a_part_dragged_back_over_its_own_wire_is_named_as_shorted() {
+    let mut s = sheet();
+    let id = resistor(&mut s, "R1", (2000, 1000), 0, false)["id"].clone();
+    wire(&mut s, &[(1500, 1000), (1800, 1000)]);
+    let out = s.run("sch.drag", moved(&id, -1000, 0)).unwrap();
+    assert!(out.get("wires_split").is_none(), "{out}");
+    assert_eq!(net(&s, "R1.1"), net(&s, "R1.2"));
+    assert_eq!(out["shorted"], json!(["R1"]), "{out}");
+}
+
+#[test]
+fn a_part_cut_in_but_still_joined_another_way_is_named_as_shorted() {
+    // A loop round the part, and one name on both sides. Two parts to number yet are told apart.
+    let mut round = sheet();
+    wire(&mut round, &[(1000, 1000), (3000, 1000)]);
+    wire(&mut round, &[(1000, 1000), (1000, 2000), (3000, 2000), (3000, 1000)]);
+    let mut named = sheet();
+    wire(&mut named, &[(1000, 1000), (3000, 1000)]);
+    for x in [1000, 3000] {
+        named.run("sch.place.net_label", json!({"sheet": 0, "at": [x * MIL, 1000 * MIL], "text": "A"})).unwrap();
+    }
+    for (s, d) in [(&mut round, "R1"), (&mut named, "R?")] {
+        wire(s, &[(1000, 5000), (3000, 5000)]);
+        let clear = resistor(s, d.replace('1', "2").as_str(), (2000, 5000), 0, true);
+        assert!(clear.get("shorted").is_none(), "{clear}");
+        let out = resistor(s, d, (2000, 1000), 0, true);
+        assert_eq!(out["wires_split"].as_array().map(Vec::len), Some(1), "{out}");
+        assert_eq!(out["shorted"], json!([d]), "{out}");
+        assert!(out["message"].as_str().unwrap().contains(&format!("{d} shorted out")), "{out}");
+    }
+}
+
+/// The sets of two or more pins that are on one net, with the two pins of each of `joined` as one.
+fn groups(s: &Session, joined: &[String]) -> std::collections::BTreeSet<std::collections::BTreeSet<String>> {
+    let mut all: Vec<std::collections::BTreeSet<String>> = coppercraft_connect::netlist(&s.project).nets.iter().map(|n| n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect()).collect();
+    for d in joined {
+        let pins = [format!("{d}.1"), format!("{d}.2")];
+        let (with, mut rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|g| pins.iter().any(|p| g.contains(p)));
+        rest.push(with.into_iter().flatten().chain(pins).collect());
+        all = rest;
+    }
+    all.into_iter().filter(|g| g.len() > 1).collect()
+}
+
+/// A cut may take the pins of its part from each other, and no other pin from any net.
+#[test]
+fn random_sheets_lose_no_other_connection_to_a_cut() {
+    const ROUNDS: usize = 500;
+    let mut r = super::variant_identity::Rng(0x128_c0de);
+    let (mut cuts, mut beside_masks, mut still) = (0, 0, 0);
+    for round in 0..ROUNDS {
+        let mut s = sheet();
+        let spot = |r: &mut super::variant_identity::Rng| (1000 + 200 * r.below(12) as i64, 1000 + 200 * r.below(4) as i64);
+        let xy = |(x, y): (i64, i64)| json!([x * MIL, y * MIL]);
+        // A long wire, which half the parts are sent to.
+        let row = spot(&mut r).1;
+        wire(&mut s, &[(800, row), (3600, row)]);
+        for _ in 0..r.below(4) {
+            let (a, mut b) = (spot(&mut r), spot(&mut r));
+            if r.below(2) == 0 { b.1 = a.1 }
+            if a == b { continue }
+            let id = r.pick(&["sch.place.wire", "sch.place.wire", "sch.place.wire", "sch.place.wire", "sch.place.bus", "sch.place.signal_harness"]);
+            let corner = (b.0, a.1);
+            let line = if corner == a || corner == b { vec![a, b] } else { vec![a, corner, b] };
+            s.run(id, json!({"sheet": 0, "points": at(&line)})).unwrap();
+        }
+        for k in 0..1 + r.below(4) {
+            let upright = [0, 0, 90][r.below(3)];
+            resistor(&mut s, &format!("R{}", k + 10), spot(&mut r), upright, false);
+        }
+        for _ in 0..r.below(3) {
+            let p = spot(&mut r);
+            match r.below(3) {
+                0 => { s.run("sch.place.manual_junction", json!({"sheet": 0, "at": xy(p)})).unwrap(); }
+                1 => { mark(&mut s, p); }
+                _ => { s.run("sch.place.net_label", json!({"sheet": 0, "at": xy(p), "text": r.pick(&["A", "B"])})).unwrap(); }
+            }
+        }
+        let masks = r.below(3);
+        for _ in 0..masks {
+            let p = spot(&mut r);
+            mask(&mut s, (p.0 - 100, p.1 - 100), (p.0 + 300 + 200 * r.below(6) as i64, p.1 + 100 + 200 * r.below(3) as i64));
+        }
+        let (id, y) = s.project.sheets[0].items.iter().find_map(|i| if let sch::Kind::Component(c) = &i.kind { (c.designator == "R10").then_some((i.id.0, c.placement.at.y / MIL)) } else { None }).unwrap();
+        let mut to = spot(&mut r);
+        if r.below(2) == 0 { to.1 = row }
+        let (cmd, mut p) = match r.below(3) {
+            0 => ("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": xy(to), "designator": "R1"})),
+            n => (["edit.move", "sch.drag"][n - 1], moved(&json!(id), 200 * (r.below(9) as i64 - 4), to.1 - y)),
+        };
+        let what = format!("round {round}: {cmd} {p}");
+        p["inline"] = json!(false);
+        let (start, steps) = (s.project.sheets.clone(), s.undo.len());
+        if s.run(cmd, p.clone()).is_err() {
+            // A drag that would leave a wire with no length is refused either way.
+            p["inline"] = json!(true);
+            assert!(s.run(cmd, p).is_err(), "{what}");
+            continue;
+        }
+        let whole = groups(&s, &[]);
+        // A move by nothing is no step to undo.
+        if s.undo.len() > steps { s.run("edit.undo", json!({})).unwrap(); }
+        p["inline"] = json!(true);
+        let out = s.run(cmd, p).unwrap();
+        let split: Vec<String> = out["wires_split"].as_array().into_iter().flatten().map(|c| c["designator"].as_str().unwrap().to_string()).collect();
+        assert_eq!(groups(&s, &split), whole, "{what}: {out}");
+        for d in &split {
+            let one = net(&s, &format!("{d}.1"));
+            let joined = one.is_some() && one == net(&s, &format!("{d}.2"));
+            assert_eq!(out["shorted"].as_array().is_some_and(|l| l.contains(&json!(d))), joined, "{what}: {out}");
+            still += usize::from(joined);
+        }
+        cuts += split.len();
+        beside_masks += if masks > 0 { split.len() } else { 0 };
+        if s.undo.len() > steps { s.run("edit.undo", json!({})).unwrap(); }
+        assert_eq!(s.project.sheets, start, "{what}");
+    }
+    assert!(cuts > 60 && beside_masks > 30, "{cuts} cuts, {beside_masks} on sheets with masks, {still} still joined");
+}

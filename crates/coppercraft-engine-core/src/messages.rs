@@ -20,7 +20,7 @@ pub fn add(id: &str, params: &Value, picked: usize, mut v: Value) -> Value {
                 m += &format!(", {} in line with the wire", names.join(", "));
             }
             if let Some(parts) = v["shorted"].as_array() {
-                m += &format!(", {} shorted out by a wire", parts.iter().map(text).collect::<Vec<_>>().join(", "));
+                m += &format!(", {} shorted out", parts.iter().map(text).collect::<Vec<_>>().join(", "));
             }
             if let Some(o) = v.as_object_mut() {
                 o.insert("message".into(), json!(m));

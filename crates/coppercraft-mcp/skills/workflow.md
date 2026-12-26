@@ -61,10 +61,13 @@ A project imported by an older version keeps the pin's own name: import it again
 3. **Place parts.** `sch.place.part {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}`.
    To put a two-pin part (resistor, capacitor, LED) into a wire that is already there, place it on the wire with both pins and give
    `"inline": true`: the piece of wire between the pins is taken out, so each pin has its own net, and `wires_split` names the wire
-   and the ids left. Without `inline` the wire stays, the part is shorted out and `warnings` says so. The wire is left, and `shorted`
-   and `warnings` name the part, when a junction, label, port, other pin or other wire joins it between the pins, when two wires
-   meet there, or when the wire was drawn to the part's own pins. It is left without a word under a No ERC mark between the pins,
-   and under headers, connectors (their pins point the same way) and parts with more pins.
+   and the ids left. Without `inline` the wire stays, the part is shorted out and `warnings` says so. Only a part that comes to
+   the wire is cut in: one that had both pins on it already (moved along it, or by nothing) is left, so move it off and back on.
+   The wire is left too when a junction, label, port, other pin or other wire joins it between the pins, when two wires meet there,
+   when it was drawn to the part's own pins, and when a No ERC mark is on a pin. `shorted` and `warnings` name every part left with
+   a wire over both pins, and one that was cut in but has its pins on one net another way (a loop, the same label on both sides).
+   Left without a word: a wire under a No ERC mark between the pins, anything under a compile mask, headers and connectors (their
+   pins point the same way) and parts with more pins.
    `edit.move`, `sch.drag`, `edit.paste`, `edit.paste_special`, `edit.paste_array` and `edit.duplicate` take `inline` too.
    Leave designators out; `sch.tools.annotate {}` numbers them (R1, R2, ...); it takes `order` (up_then_across, down_then_across, across_then_up, across_then_down), `start_index`, `suffix`, `sheets`, `only` (unannotated, all, or reset: back to `R?` without numbering) and `preview: true` to list the changes first. A part with parameter `DesignatorLocked` = true keeps its designator (`sch.set_param {"designator": "R1", "name": "DesignatorLocked", "value": "true"}`, or Lock designator in Properties). `sch.tools.annotation.reset_schematic_designators {}` takes every number back to `R?` and `sch.tools.annotation.reset_duplicate_schematic_designators {}` does so only for the later copies of a shared designator, so annotate can renumber. `sch.tools.annotation.force_annotate_all_schematics {}` is annotate with `only: all`: every unlocked part renumbered from 1. `inspect.pins {"designator": "R1"}` gives
    each pin's position.

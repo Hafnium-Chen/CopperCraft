@@ -601,6 +601,11 @@ impl Session {
         }
     }
 
+    /// Whether an editing command is running, and not only its preview.
+    pub fn is_editing(&self) -> bool {
+        self.editing_now
+    }
+
     /// Run an editing command on a copy of the project and return the copy, leaving the session
     /// as it was (no undo step, no message). Drag previews use it once per mouse move; the copy
     /// shares every document the command leaves alone, so it costs what the command changes.
