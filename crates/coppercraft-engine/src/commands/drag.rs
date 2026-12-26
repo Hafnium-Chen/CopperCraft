@@ -320,8 +320,8 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
     });
 
 /// Slide one track, or a differential pair picked by one or both of its halves; None when `items` are
-/// anything else.
-fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super::drag_track::Check) -> Result<Option<serde_json::Value>> {
+/// anything else. `pairs` are those of the board, none when the other half of one is to stay.
+fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pairs: &super::drag_track::Pairs, check: super::drag_track::Check) -> Result<Option<serde_json::Value>> {
     use super::drag_track::{Dragging, NO_ROOM, bumpy, drag_tracks, partner};
     if let [Sel::Board { board, id }, rest @ ..] = items
         && rest.len() < 2
@@ -331,10 +331,10 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: supe
         let lands = ports(b, &[]);
         let others: Vec<usize> = rest.iter().filter_map(|r| b.items.iter().position(|t| *r == Sel::Board { board: *board, id: t.id.0 })).collect();
         // Both halves go with the length matching bumps on them, whatever of them was picked.
-        if pair && others.len() == rest.len() && let Some((name, what)) = bumpy(b, &lands, &[&[i][..], &others].concat()) {
+        if others.len() == rest.len() && let Some((name, what)) = bumpy(b, pairs, &lands, &[&[i][..], &others].concat()) {
             let mut out = match what {
                 Ok(whole) => {
-                    let mut out = drag_tracks(s, *board, Dragging::Whole(&whole), &lands, d, check, true)?;
+                    let mut out = drag_tracks(s, *board, Dragging::Whole(&whole), &lands, d, check, pairs)?;
                     out["bumps"] = json!(whole.bumps());
                     out
                 }
@@ -344,17 +344,17 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: supe
             return Ok(Some(out));
         }
         // A pair's other half comes along, whether it was picked too or not.
-        match if pair { partner(b, i) } else { None } {
+        match partner(b, pairs, i) {
             Some(half) if rest.iter().all(|r| *r == Sel::Board { board: *board, id: half.id }) => {
-                let mut out = drag_tracks(s, *board, Dragging::Tracks(&[*id, half.id]), &lands, d, check, true)?;
+                let mut out = drag_tracks(s, *board, Dragging::Tracks(&[*id, half.id]), &lands, d, check, pairs)?;
                 // No room for the two at their gap: the one that was picked moves alone.
                 if out["note"] == NO_ROOM && rest.is_empty() {
-                    return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, check, pair).map(Some);
+                    return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, check, pairs).map(Some);
                 }
                 out["pair"] = json!(half.name);
                 return Ok(Some(out));
             }
-            _ if rest.is_empty() => return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, check, pair).map(Some),
+            _ if rest.is_empty() => return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, check, pairs).map(Some),
             _ => {}
         }
     }
@@ -363,16 +363,20 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: supe
 
 /// Drag board `items` by `d`, keeping connections.
 fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super::drag_track::Check) -> Result<serde_json::Value> {
-    if let Some(out) = drag_beside(s, items, d, pair, check)? {
+    // Looked up once: that takes a while on a board of many nets.
+    let pairs = match items {
+        [Sel::Board { board, .. }] | [Sel::Board { board, .. }, _] if pair => s.project.boards.get(*board).map(|b| super::drag_track::Pairs::of(b)).unwrap_or_default(),
+        _ => super::drag_track::Pairs::default(),
+    };
+    if let Some(out) = drag_beside(s, items, d, &pairs, check)? {
         return Ok(out);
     }
-    if pair
+    if !pairs.is_empty()
         && check != super::drag_track::Check::No
-        && let [Sel::Board { board, .. }, rest @ ..] = items
-        && rest.len() < 2
+        && let [Sel::Board { board, .. }, ..] = items
         && let picks = items.iter().filter_map(|i| if let Sel::Board { board: b, id } = i { (b == board).then_some(Id(*id)) } else { None }).collect::<Vec<_>>()
         && picks.len() == items.len()
-        && let Some(out) = super::drag_track::drag_loose(s, *board, &picks, d, check, |s, d| drag_all(s, items, d))?
+        && let Some(out) = super::drag_track::drag_loose(s, *board, &pairs, &picks, d, check, |s, d| drag_all(s, items, d))?
     {
         return Ok(out);
     }

@@ -388,6 +388,73 @@ fn the_gap_stays_where_bumps_of_both_halves_overlap() {
     }
 }
 
+/// Boards from the review with one track of each half picked and next to no room: these drags used to
+/// move some nanometres, and on two of the boards the ends of a net came apart in the next drag.
+fn blocked() -> impl Iterator<Item = (u32, Session, [u64; 2], [i64; 2])> {
+    include_str!("routes/blocked_pairs.txt").lines().filter(|l| !l.starts_with('#')).map(|l| {
+        let mut parts = l.split("; ");
+        let seed = parts.next().unwrap().parse().unwrap();
+        let drag: Vec<i64> = parts.next().unwrap().split(' ').map(|n| n.parse().unwrap()).collect();
+        let mut s = empty();
+        s.run("pcb.outline.rect", json!({"a": ["-60mm", "-60mm"], "b": ["60mm", "60mm"]})).unwrap();
+        for part in parts {
+            let words: Vec<&str> = part.split(' ').collect();
+            let (net, n): (_, Vec<f64>) = (words[0], words[2..].iter().map(|n| n.parse().unwrap()).collect());
+            let nm = |k: usize| n[k] as i64;
+            let (id, params) = match words[1] {
+                "track" => ("pcb.place.line", json!({"layer": nm(0), "width": nm(1), "points": [[nm(2), nm(3)], [nm(4), nm(5)]]})),
+                "arc" => ("pcb.place.arc", json!({"layer": nm(0), "width": nm(1), "centre": [nm(2), nm(3)], "radius": nm(4), "start": n[5], "end": n[5] + n[6]})),
+                "via" => ("pcb.place.via", json!({"at": [nm(0), nm(1)], "diameter": nm(2), "hole": nm(3)})),
+                _ => ("pcb.place.pad", json!({"at": [nm(0), nm(1)], "size": [nm(2), nm(3)], "name": "1"})),
+            };
+            let mut params = params;
+            (params["board"], params["net"]) = (json!(0), json!(net));
+            s.run(id, params).unwrap();
+        }
+        let at = |k: usize| s.project.boards[0].items[drag[k] as usize].id.0;
+        let picks = [at(0), at(1)];
+        (seed, s, picks, [drag[2], drag[3]])
+    })
+}
+
+/// Drag `ids` by `d`; the preview must show the same.
+fn by(s: &mut Session, ids: &[u64], d: [i64; 2], mode: Option<&str>) -> Value {
+    let items: Vec<_> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+    let p = json!({"items": items, "dx": d[0], "dy": d[1], "mode": mode});
+    let shown = s.preview("pcb.drag", p.clone()).unwrap();
+    let r = s.run("pcb.drag", p).unwrap();
+    assert!(shown.boards == s.project.boards, "the preview ends where the drag does: {r}");
+    r
+}
+
+#[test]
+fn a_drag_with_no_room_changes_nothing_at_all() {
+    let mut boards = 0;
+    for (seed, mut s, ids, d) in blocked() {
+        let (was, undo) = (s.project.clone(), s.undo.len());
+        for mode in ["walkaround", "stop", "shove"] {
+            let r = by(&mut s, &ids, d, Some(mode));
+            assert!(r["moved"] == 0 && r["note"].as_str().is_some_and(|n| n.len() > 20), "{seed} {mode}: {r}");
+            assert!(s.project == was && s.undo.len() == undo, "{seed} {mode} left an edit: {r}");
+        }
+        boards += 1;
+    }
+    assert_eq!(boards, 73);
+}
+
+/// The one of those boards where the 10 nm made the next drag, of one half alone, split the other.
+#[test]
+fn the_drag_after_a_blocked_one_splits_no_net() {
+    let (_, mut s, ids, d) = blocked().find(|b| b.0 == 31000).unwrap();
+    let was = s.project.boards[0].clone();
+    by(&mut s, &ids, d, Some("shove"));
+    let next = was.items[13].id.0;
+    by(&mut s, &[next], [-282_842, 282_842], None);
+    for net in NETS {
+        assert_eq!(loose(&was, net).len(), loose(&s.project.boards[0], net).len(), "{net}");
+    }
+}
+
 /// A pair between pads with, in each slot along it, a bump of either kind, a via, a branch or
 /// nothing on one half, and pads and tracks of other nets round it; the straight tracks of each half.
 fn any_board(rng: &mut Rng) -> (Session, [Vec<u64>; 2]) {

@@ -1,7 +1,10 @@
 //! The two halves of a differential pair dragged as one, their gap and widths kept.
 
 use coppercraft_model::geom::{Point, segment_distance};
-use coppercraft_model::{pairs, pcb};
+use coppercraft_model::pairs::{Pair, diff_pairs};
+use coppercraft_model::pcb;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 use super::joint::{Whole, joint};
 use super::{Line, Plan, Port, Side, Slide};
@@ -20,19 +23,37 @@ pub(in crate::commands) struct Half {
     pub(in crate::commands) name: String,
 }
 
+/// The pairs of a board, and the gaps the rules ask for once looked up: a mouse step asks a few times,
+/// and that takes a while on a board of many nets and rules.
+#[derive(Default)]
+pub(in crate::commands) struct Pairs {
+    all: Vec<Pair>,
+    gaps: RefCell<HashMap<(pcb::NetId, pcb::Layer), i64>>,
+}
+
+impl Pairs {
+    pub(in crate::commands) fn of(b: &pcb::Board) -> Pairs {
+        Pairs { all: diff_pairs(b), gaps: RefCell::default() }
+    }
+
+    pub(in crate::commands) fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+}
+
 /// The pair that the track or arc `i` is one half of: its name, the nets with that of `i` first, and the
 /// gap the rules ask for.
-pub(super) fn pair_of(b: &pcb::Board, i: usize) -> Option<(String, [pcb::NetId; 2], i64)> {
+pub(super) fn pair_of(b: &pcb::Board, pairs: &Pairs, i: usize) -> Option<(String, [pcb::NetId; 2], i64)> {
     let layer = match &b.items[i].kind {
         pcb::Kind::Track { layer, a, b, .. } if a != b => *layer,
         pcb::Kind::Arc { layer, .. } => *layer,
         _ => return None,
     };
     let net = b.items[i].net.filter(|_| layer.is_copper())?;
-    let pair = pairs::diff_pairs(b).into_iter().find(|p| p.pos == net || p.neg == net)?;
+    let pair = pairs.all.iter().find(|p| p.pos == net || p.neg == net)?;
     let other = if pair.pos == net { pair.neg } else { pair.pos };
-    let gap = coppercraft_route::pair_rules(b, &pair, Some(layer)).gap;
-    Some((pair.name, [net, other], gap))
+    let gap = *pairs.gaps.borrow_mut().entry((pair.pos, layer)).or_insert_with(|| coppercraft_route::pair_rules(b, pair, Some(layer)).gap);
+    Some((pair.name.clone(), [net, other], gap))
 }
 
 /// How far apart the halves can be: farther off than two and a half times the gap they are not coupled.
@@ -41,8 +62,8 @@ fn most(gap: i64) -> f64 {
 }
 
 /// The track that runs beside track `i` as the other half of its pair.
-pub(in crate::commands) fn partner(b: &pcb::Board, i: usize) -> Option<Half> {
-    let (name, [_, other], rule) = pair_of(b, i)?;
+pub(in crate::commands) fn partner(b: &pcb::Board, pairs: &Pairs, i: usize) -> Option<Half> {
+    let (name, [_, other], rule) = pair_of(b, pairs, i)?;
     let pcb::Kind::Track { a, b: e, .. } = b.items[i].kind else { return None };
     let (j, gap, _) = beside(b, i, &[(a, e)], other).min_by(|x, y| x.1.total_cmp(&y.1))?;
     (gap <= most(rule)).then(|| Half { id: b.items[j].id.0, name })
@@ -51,12 +72,12 @@ pub(in crate::commands) fn partner(b: &pcb::Board, i: usize) -> Option<Half> {
 /// What moves as one when the `picks` (one or two items) are parts of a pair with length matching
 /// bumps on it, with the pair's name; or why nothing can. The order of the picks is no matter.
 /// `lands` are the pads and vias of the board.
-pub(in crate::commands) fn bumpy(b: &pcb::Board, lands: &[Port], picks: &[usize]) -> Option<(String, Result<Whole, String>)> {
+pub(in crate::commands) fn bumpy(b: &pcb::Board, pairs: &Pairs, lands: &[Port], picks: &[usize]) -> Option<(String, Result<Whole, String>)> {
     let mut order = picks.to_vec();
     order.sort_unstable_by_key(|&i| b.items[i].id);
     order.dedup();
     let whole = order.iter().find_map(|&i| {
-        let (name, nets, gap) = pair_of(b, i)?;
+        let (name, nets, gap) = pair_of(b, pairs, i)?;
         Some((name, joint(b, lands, i, nets, most(gap))?))
     });
     let (name, (whole, beyond)) = whole?;

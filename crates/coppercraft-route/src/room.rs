@@ -4,7 +4,7 @@ use crate::index::{Field, Index, Key, Ob};
 use coppercraft_drc::ItemRef;
 use coppercraft_drc::world::{SLACK, Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect};
-use coppercraft_model::Id;
+use coppercraft_model::{Id, Shared};
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::rules::ObjectKind;
 use std::collections::HashSet;
@@ -26,19 +26,20 @@ fn bounds(lines: &Lines) -> Option<Rect> {
     lines.iter().map(|((a, b), w)| Rect::new(*a, *b).inflate(w / 2)).reduce(Rect::union)
 }
 
-/// Whether `kind` can be in the way of copper. Pours are poured again round what moves.
-fn matters(kind: &pcb::Kind) -> bool {
+/// Whether `kind` can be in the way of copper on the layers `on`. Pours are poured again round what moves.
+fn matters(kind: &pcb::Kind, on: impl Fn(pcb::Layer) -> bool) -> bool {
     match kind {
-        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } => layer.is_copper(),
-        pcb::Kind::Text(t) => t.layer.is_copper(),
-        pcb::Kind::Dimension(d) => d.layer.is_copper(),
+        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } => on(*layer),
+        pcb::Kind::Text(t) => on(t.layer),
+        pcb::Kind::Dimension(d) => on(d.layer),
+        pcb::Kind::Region { kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop, layer, .. } => on(*layer),
         pcb::Kind::Pour(_) => false,
         _ => true,
     }
 }
 
 /// A box round `kind`; None for what is rare enough to always look at.
-fn extent(kind: &pcb::Kind) -> Option<Rect> {
+pub fn extent(kind: &pcb::Kind) -> Option<Rect> {
     let round = |p: Point, r: Coord| Some(Rect::new(p, p).inflate(r));
     match kind {
         pcb::Kind::Track { a, b, width, .. } => Some(Rect::new(*a, *b).inflate(*width)),
@@ -54,23 +55,41 @@ fn extent(kind: &pcb::Kind) -> Option<Rect> {
     }
 }
 
+/// Part `c` with only its copper in `look`: some have pads all over the board. None when it has none there.
+fn part(c: &Shared<pcb::Component>, look: &Rect) -> Option<Shared<pcb::Component>> {
+    let near = |r: Rect| {
+        let mid = c.placement.apply(coppercraft_geom::pt(i64::midpoint(r.min.x, r.max.x), i64::midpoint(r.min.y, r.max.y)));
+        Rect::new(mid, mid).inflate((r.max.x - r.min.x + r.max.y - r.min.y) / 2 + 1).intersects(look)
+    };
+    let copper = c.footprint.items.iter().filter(|i| matters(&i.kind, pcb::Layer::is_copper));
+    // One box round all of it first, as most parts are far off.
+    if copper.clone().map(|i| extent(&i.kind)).reduce(|a, b| Some(a?.union(b?)))?.is_some_and(|all| !near(all)) {
+        return None;
+    }
+    let items: Vec<_> = copper.filter(|i| extent(&i.kind).is_none_or(near)).cloned().collect();
+    let footprint = pcb::Footprint { name: c.footprint.name.clone(), description: String::new(), items, bodies: vec![] };
+    (!footprint.items.is_empty()).then(|| Shared::new(pcb::Component {
+        footprint, id: c.id, origin: c.origin.clone(), designator: c.designator.clone(), placement: c.placement,
+        params: c.params.clone(), unique_id: c.unique_id.clone(), locked: c.locked, part: c.part.clone(),
+    }))
+}
+
 impl Room {
-    /// The room round `lines` on `board`.
-    pub fn new(board: &Board, lines: &Lines) -> Option<Room> {
+    /// The room round `lines` on `layer` of `board`.
+    pub fn new(board: &Board, layer: pcb::Layer, lines: &Lines) -> Option<Room> {
         let reach = coppercraft_model::rules::Clearances::of(&coppercraft_drc::effective_rules(board)).reach();
         // A little more than the lines, as the next place asked for is near.
         let area = bounds(lines)?.inflate(1_000_000);
         let look = area.inflate(reach + 1_000);
-        let mut few = Board { items: vec![], components: vec![], ..board.clone() };
-        few.items = board.items.iter().filter(|i| matters(&i.kind) && extent(&i.kind).is_none_or(|r| r.intersects(&look))).cloned().collect();
-        few.components = board.components.iter().filter(|c| {
-            let near = |r: Rect| {
-                let mid = c.placement.apply(coppercraft_geom::pt(i64::midpoint(r.min.x, r.max.x), i64::midpoint(r.min.y, r.max.y)));
-                Rect::new(mid, mid).inflate((r.max.x - r.min.x + r.max.y - r.min.y) / 2 + 1).intersects(&look)
-            };
-            c.footprint.items.iter().any(|i| matters(&i.kind) && extent(&i.kind).is_none_or(near))
-        }).cloned().collect();
+        let mut few = board.bare();
+        few.items = board.items.iter().filter(|i| matters(&i.kind, |l| l == layer || l == pcb::Layer::MultiLayer) && extent(&i.kind).is_none_or(|r| r.intersects(&look))).cloned().collect();
+        few.components = board.components.iter().filter_map(|c| part(c, &look)).collect();
         Some(Room { ix: Index::new(&few), board: few, area })
+    }
+
+    /// The copper that was looked at, as a board of its own: the items keep their order.
+    pub fn board(&self) -> &Board {
+        &self.board
     }
 
     /// Whether all that could be in the way of `lines` was looked at.

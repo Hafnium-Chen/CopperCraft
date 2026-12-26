@@ -18,7 +18,7 @@ mod pair;
 mod run;
 pub(super) use joint::Whole;
 pub(super) use loose::drag_loose;
-pub(super) use pair::{bumpy, partner};
+pub(super) use pair::{Pairs, bumpy, partner};
 use run::{Cut, Run};
 
 type Line = (Point, Point);
@@ -381,6 +381,10 @@ pub(super) enum Check {
     Fixed,
 }
 
+/// A drag that copper in the way ends this soon (1 um) has not moved: it is only the rounding that the
+/// check lets go.
+const STILL: f64 = 1_000.0;
+
 /// Why a track, or a pair at its gap, does not move at all when no shape lets it.
 pub(super) const NO_ROOM: &str = "there is no room to slide that way with what the track is joined to: drag the other way, or move the tracks at its ends first";
 
@@ -433,7 +437,7 @@ fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<copper
         };
         let (was, now) = copper(check == Check::Fixed);
         if !room.as_ref().is_some_and(|r| r.covers(&now)) {
-            *room = coppercraft_route::Room::new(b, &[&was[..], &now].concat());
+            *room = coppercraft_route::Room::new(b, s.layer, &[&was[..], &now].concat());
         }
         let (room, like) = (room.as_ref()?, b.items[s.i].id);
         let narrowed = |half| {
@@ -446,9 +450,9 @@ fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<copper
 }
 
 /// Drag `what` of `board` by `d`: it slides square to itself, both halves of a pair by the same
-/// amount, as far as there is room. `lands` are the pads and vias of the board. With `pair` one half
-/// keeps its gap to the other.
-pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: &[Port], d: Point, check: Check, pair: bool) -> Result<serde_json::Value> {
+/// amount, as far as there is room. `lands` are the pads and vias of the board. One half of
+/// any of `pairs` keeps its gap to the other.
+pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: &[Port], d: Point, check: Check, pairs: &pair::Pairs) -> Result<serde_json::Value> {
     let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     let whole = if let Dragging::Whole(w) = what { Some(w) } else { None };
     let cuts = whole.map_or(&[][..], |w| &w.cuts);
@@ -473,7 +477,7 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
     }
     let (mut room, mut stop) = (None, Stop::Room);
     // The push itself refuses what one track of no pair cannot move.
-    let own = if pair && check != Check::No { pair::pair_of(b, first.i).map(|p| (p.1, p.2)) } else { None };
+    let own = if check != Check::No { pair::pair_of(b, pairs, first.i).map(|p| (p.1, p.2)) } else { None };
     let check = if check == Check::Fixed && own.is_none() { Check::No } else { check };
     let mut plans = |t: f64| {
         let off = scaled(n, t);
@@ -507,7 +511,7 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
             }
             // Just past there, what stopped it.
             plans(k * bad);
-            if matches!(stop, Stop::Item(_)) && scaled(n, k * good).length() <= (4 * TOUCH) as f64 {
+            if matches!(stop, Stop::Item(_)) && scaled(n, k * good).length() <= STILL {
                 found = None;
             }
         }
