@@ -5,7 +5,7 @@
 //! the window being worked in: it has the tools, the keyboard and the panels, which stay in the
 //! main window. The others are drawn as they are, and a press or a key in one makes it active.
 
-use super::{Doc, DocKey, DocKind, Fit, Shell, docking, popout, tiles, tools};
+use super::{DocKey, DocKind, Fit, Shell, docking, popout, tiles, tools};
 use egui::{Context, Event, Id, LayerId, Rect, Sense, Ui, Vec2, ViewportCommand, ViewportId, vec2};
 
 struct Win {
@@ -60,11 +60,15 @@ fn key_pressed(ctx: &Context) -> bool {
     ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. })))
 }
 
-fn refit(doc: &mut Doc) {
-    doc.fit = Some(if doc.kind == DocKind::Pcb { Fit::Board } else { Fit::Objects });
-}
-
 impl Shell {
+    /// Fit document `i` to its new canvas. One in 3D keeps its place.
+    pub(super) fn refit(&mut self, i: usize) {
+        if !self.v3_shows(i) {
+            let doc = &mut self.docs[i];
+            doc.fit = Some(if doc.kind == DocKind::Pcb { Fit::Board } else { Fit::Objects });
+        }
+    }
+
     /// Whether document `i` is in a window of its own.
     pub(super) fn is_out(&self, i: usize) -> bool {
         self.docs.get(i).is_some_and(|d| self.windows.open.iter().any(|w| w.key == d.key))
@@ -90,9 +94,9 @@ impl Shell {
 
     /// Move document `i` to a window of its own.
     pub(super) fn window_open(&mut self, i: usize, out: popout::Out) {
-        let Some(doc) = self.docs.get_mut(i) else { return };
-        refit(doc);
-        self.windows.open.push(Win { key: doc.key.clone(), out, focused: false });
+        let Some(key) = self.docs.get(i).map(|d| d.key.clone()) else { return };
+        self.refit(i);
+        self.windows.open.push(Win { key, out, focused: false });
         self.active = i;
         self.tool = tools::Tool::Select;
     }
@@ -102,7 +106,7 @@ impl Shell {
         let main = self.main_doc();
         self.windows.open.retain(|w| w.key != *key);
         let Some(i) = self.doc_at(key) else { return };
-        refit(&mut self.docs[i]);
+        self.refit(i);
         if i == self.active && !self.home.active {
             self.work_in(ctx, main.unwrap_or(i));
         }
@@ -444,6 +448,45 @@ mod tests {
         rig.main(vec![]);
         assert!(rig.own.is_empty() && tab(&rig).is_some(), "the tab is back");
         assert_eq!(rig.shell.active, rig.sheet, "the main window keeps its document");
+    }
+
+    /// In a window of its own, or in a tile beside the sheet, 3D and back keep the place.
+    #[test]
+    fn a_board_in_a_window_or_a_tile_keeps_its_place_in_3d() {
+        for tiled in [false, true] {
+            let mut rig = if tiled { Rig::new("place-tile") } else { Rig::apart("place-window") };
+            if tiled {
+                rig.shell.dispatch("window.tile_vertically");
+            }
+            rig.shell.work_in(&rig.ctx, rig.board);
+            (0..3).for_each(|_| rig.main(vec![]));
+            let doc = &mut rig.shell.docs[rig.board];
+            (doc.centre, doc.zoom, doc.fit) = (pos2(500.0, 400.0), 3.0, None);
+            rig.main(vec![]);
+            // In a window it is in 3D while the sheet is worked in too. Such a tile shows it in 2D.
+            for worked in [rig.board, if tiled { rig.board } else { rig.sheet }] {
+                rig.shell.active = rig.board;
+                rig.shell.dispatch("view.3d_layout_mode");
+                rig.shell.active = worked;
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                let (place, zoom) = loop {
+                    rig.main(vec![]);
+                    rig.shell.v3_poll();
+                    rig.shell.active = rig.board;
+                    if let Some(view) = rig.shell.v3_middle() {
+                        break view;
+                    }
+                    rig.shell.active = worked;
+                    assert!(std::time::Instant::now() < end, "tiled {tiled}, {worked}: no scene");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                };
+                assert!(place.distance(pos2(500.0, 400.0)) < 0.5 && (zoom - 3.0).abs() < 0.01, "tiled {tiled}: {place:?} {zoom}");
+                rig.shell.dispatch("view.2d_layout_mode");
+                rig.main(vec![]);
+                let doc = &rig.shell.docs[rig.board];
+                assert_eq!((doc.centre, doc.zoom, doc.fit.is_none()), (pos2(500.0, 400.0), 3.0, true), "tiled {tiled}");
+            }
+        }
     }
 
     #[test]
