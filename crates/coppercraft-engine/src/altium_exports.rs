@@ -4,7 +4,7 @@
 //! the files the design was imported from, as an import reads them, with their ids here.
 
 use crate::altium_merge::{board_pairs, renumber, sheet_pairs};
-use crate::altium_names::{Names, rename};
+use crate::altium_names::{Names, as_exported, rename};
 use crate::altium_twins::find;
 use crate::commands::add_existing::each_id;
 use coppercraft_altium_import::import;
@@ -71,6 +71,9 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
         return Ok(());
     }
     let mut there = import(main).map_err(|e| e.to_string())?.project;
+    let mut p = p.clone();
+    as_exported(&mut p, &there, None)?;
+    let p = &p;
     let mut ids: HashMap<u64, u64> = HashMap::new();
     ids.extend(sheet_pairs(&known, &there).into_iter().map(|(i, j)| (there.sheets[j].id.0, known.sheets[i].id.0)));
     ids.extend(board_pairs(&known, &there).into_iter().map(|(i, j)| (there.boards[j].id.0, known.boards[i].id.0)));
@@ -111,13 +114,19 @@ fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
 }
 
 impl Export {
+    /// The documents it wrote, with only what was new in them, and whether they were seen where
+    /// Altium's are.
+    pub(crate) fn wrote(&self) -> Option<(Project, bool)> {
+        let sheets = self.sheets.iter().map(|s| Some(read_sheet(s).ok()?.into())).collect::<Option<_>>()?;
+        let boards = self.boards.iter().map(|b| Some(read_board(b).ok()?.into())).collect::<Option<_>>()?;
+        Some((Project { sheets, boards, altium: Some(AltiumLink { path: PathBuf::new(), files: self.files.clone() }), ..Default::default() }, self.taken))
+    }
+
     /// With its documents under other names.
     pub(crate) fn renamed(&self, to: &Names) -> Export {
         let mut out = self.clone();
         // One that cannot be read is left as it is, for `project` to say so.
-        let read = || Some((self.sheets.iter().map(|s| Some(read_sheet(s).ok()?.into())).collect::<Option<_>>()?, self.boards.iter().map(|b| Some(read_board(b).ok()?.into())).collect::<Option<_>>()?));
-        if let Some((sheets, boards)) = read().filter(|_| !to.is_empty()) {
-            let mut p = Project { sheets, boards, ..Default::default() };
+        if let Some((mut p, _)) = self.wrote().filter(|_| !to.is_empty()) {
             rename(&mut p, to);
             if let (Ok(sheets), Ok(boards)) = (p.sheets.iter().map(|s| write_sheet(s)).collect(), p.boards.iter().map(|b| write_board(b)).collect()) {
                 (out.sheets, out.boards) = (sheets, boards);

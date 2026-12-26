@@ -251,13 +251,13 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     for (r, name) in rel.iter().zip(&names) {
         let name = name.clone();
         if ext(r) == "schdoc"
-            && let Some(s) = project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name))
+            && let Some(s) = sheet_of(project, &name).map(|k| &project.sheets[k])
             && s.imported < 1
         {
             return Err(Error::Reimport(s.name.clone()));
         }
         if ext(r) == "pcbdoc"
-            && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
+            && let Some(b) = board_of(project, &name).map(|k| &project.boards[k])
             && b.imported < 1
         {
             return Err(Error::ReimportBoard(b.name.clone()));
@@ -266,7 +266,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
         // when the count matches. (With the same count each copper item keeps its position, and `Conv::layer` refuses a
         // position where the file has no signal layer.)
         if ext(r) == "pcbdoc"
-            && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
+            && let Some(b) = board_of(project, &name).map(|k| &project.boards[k])
         {
             let from = src_dir.join(r);
             let doc = PcbDoc::from_bytes(&std::fs::read(&from).map_err(io(&from))?).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
@@ -294,11 +294,16 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     let mut report = Report::default();
     report.warnings.extend(changed_params);
     report.warnings.append(&mut outside);
-    report.warnings.extend(documents_left_out(project, source, &names));
+    documents_left_out(project, source, &names, &mut report);
     let mut files = vec![];
     let whole = ext(source) == "prjpcb";
     let has: Vec<String> = if whole { names.clone() } else { project.sheets.iter().map(|s| s.file.clone()).chain(project.boards.iter().map(|b| b.file.clone())).collect() };
     let mut added = new::added::Added::new(project, &has);
+    if whole {
+        report.warnings.extend(added.other_names());
+    } else {
+        added.none();
+    }
     // The sheets as the import read them, for the part parameters it gave each board.
     let mut sheets: Vec<coppercraft_model::Shared<coppercraft_model::sch::Sheet>> = vec![];
     if !project.variants.is_empty() || rel.iter().any(|r| ext(r) == "pcbdoc") {
@@ -326,7 +331,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
         }
         let from = src_dir.join(&r);
         let bytes = std::fs::read(&from).map_err(io(&from))?;
-        let out = match (ext(&from).as_str(), project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))) {
+        let out = match (ext(&from).as_str(), board_of(project, &name).map(|k| &project.boards[k])) {
             ("pcbdoc", Some(board)) => {
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
                 let linked = added.linked(board);
@@ -334,7 +339,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
                 write_board(board, &copper::Known::of(board), &compiled.sheets, Some(&project.models), &mut doc, &name, &mut report);
                 coppercraft_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
-            ("schdoc", _) => match project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name)) {
+            ("schdoc", _) => match sheet_of(project, &name).map(|k| &project.sheets[k]) {
                 Some(sheet) => {
                     let err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
                     let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).map_err(err)?).map_err(err)?;
@@ -380,29 +385,46 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     Ok(out)
 }
 
+/// The sheet that the Altium document `file` was read into, of those that have its name: one made
+/// here can have it too.
+fn sheet_of(p: &Project, file: &str) -> Option<usize> {
+    holder(p.sheets.iter().map(|s| (s.file.as_str(), s.imported)), file)
+}
+
+/// [`sheet_of`] for a board.
+fn board_of(p: &Project, file: &str) -> Option<usize> {
+    holder(p.boards.iter().map(|b| (b.file.as_str(), b.imported)), file)
+}
+
+fn holder<'a>(docs: impl Iterator<Item = (&'a str, u32)>, file: &str) -> Option<usize> {
+    docs.enumerate().filter(|(_, d)| d.0.eq_ignore_ascii_case(file)).min_by_key(|(_, d)| d.1 == 0).map(|(k, _)| k)
+}
+
 /// With a lone document as `source`, name the sheets or boards that it is not (a project gets them
 /// as new files). And name the documents of `source` that the design no longer has.
-fn documents_left_out(project: &Project, source: &Path, names: &[String]) -> Vec<String> {
+fn documents_left_out(project: &Project, source: &Path, names: &[String], report: &mut Report) {
     let lone = ext(source);
-    let sheets = project.sheets.iter().map(|s| ("schdoc", "sheet", &s.file, &s.name));
-    let boards = project.boards.iter().map(|b| ("pcbdoc", "board", &b.file, &b.name));
-    let design: Vec<_> = sheets.chain(boards).filter(|d| lone == d.0).collect();
-    let mut out: Vec<String> = design.iter()
-        .filter(|(_, _, file, _)| !names.iter().any(|r| r.eq_ignore_ascii_case(file)))
-        .map(|(_, kind, file, name)| {
+    if lone != "prjpcb" {
+        let written = |held: Option<usize>, k: usize, file: &str| held == Some(k) && names.iter().any(|r| r.eq_ignore_ascii_case(file));
+        let sheets = project.sheets.iter().enumerate().map(|(k, s)| ("schdoc", "sheet", &s.file, &s.name, written(sheet_of(project, &s.file), k, &s.file)));
+        let boards = project.boards.iter().enumerate().map(|(k, b)| ("pcbdoc", "board", &b.file, &b.name, written(board_of(project, &b.file), k, &b.file)));
+        for (ext, kind, file, name, _) in sheets.chain(boards).filter(|d| !d.4) {
             let doc = if file.is_empty() { name } else { file };
-            format!("{doc}: {kind} {name} is not in the Altium original, so it was not written: export.altium writes only the document that `source` names (give the .PrjPcb as `source`, or export the whole design as new files with no `source`)")
-        })
-        .collect();
+            let what = "is not in the Altium original, so it was not written: export.altium writes only the document that `source` names (give the .PrjPcb as `source`, or export the whole design as new files with no `source`)";
+            if ext == lone {
+                report.warnings.push(format!("{doc}: {kind} {name} {what}"));
+            }
+            report.unwritten.push(Unwritten { file: doc.clone(), object: format!("{kind} {name}"), what: what.into() });
+        }
+    }
     let listed = if lone == "prjpcb" { " and the .PrjPcb still lists it" } else { "" };
     for name in names.iter().filter(|r| matches!(ext(Path::new(r)).as_str(), "schdoc" | "pcbdoc")) {
         let kind = ext(Path::new(name));
         let kept = project.sheets.iter().any(|s| kind == "schdoc" && s.file.eq_ignore_ascii_case(name)) || project.boards.iter().any(|b| kind == "pcbdoc" && b.file.eq_ignore_ascii_case(name));
         if !kept {
-            out.push(format!("{name}: no longer in the design, but it was copied as the original has it{listed}: remove it in Altium"));
+            report.warnings.push(format!("{name}: no longer in the design, but it was copied as the original has it{listed}: remove it in Altium"));
         }
     }
-    out
 }
 
 /// Every object of `b` that came from `file`, keyed by (stream, record), with the placement of
