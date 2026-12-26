@@ -78,6 +78,11 @@ pub struct Prefs {
     pub agent_setting: String,
     /// The builds this copy updates to; None follows the channel it was built for.
     pub update_channel: Option<coppercraft_update::Channel>,
+    /// The newest release whose notes were shown, or were there on the first start.
+    pub notes_seen: String,
+    /// The version that ran before the last update, empty when it is not known; None on a new install.
+    /// What there is to check is that of every release since.
+    pub notes_from: Option<String>,
     /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
     pub sch: schematic::SchEdit,
 }
@@ -113,6 +118,8 @@ impl Default for Prefs {
             favorites: Default::default(),
             agent_setting: "ask".into(),
             update_channel: None,
+            notes_seen: String::new(),
+            notes_from: None,
             sch: Default::default(),
         }
     }
@@ -307,6 +314,20 @@ pub fn set_grid(sheet: bool, nm: Coord) -> Result<(), String> {
     store(&p)
 }
 
+/// Keep that the notes of release `version` were shown.
+pub fn set_notes_seen(version: &str) -> Result<(), String> {
+    let mut p = get();
+    p.notes_seen = version.into();
+    store(&p)
+}
+
+/// Keep that this copy was updated from `version`.
+pub fn set_notes_from(version: &str) -> Result<(), String> {
+    let mut p = get();
+    p.notes_from = Some(version.into());
+    store(&p)
+}
+
 /// Keep `queries` as the favorites of the PCB Filter (`side` 0) or the SCH Filter (1).
 pub fn set_favorites(side: usize, queries: Vec<String>) -> Result<(), String> {
     let mut p = get();
@@ -377,6 +398,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         favorites: ["pcb_favorite_queries", "sch_favorite_queries"].map(|k| v[k].as_array().map(|a| a.iter().filter_map(|q| q.as_str()).map(str::to_string).collect()).unwrap_or_default()),
         device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         agent_setting: text("agent_setting", d.agent_setting),
+        notes_seen: text("release_notes_seen", d.notes_seen),
+        notes_from: v["release_notes_from"].as_str().map(str::to_string),
         update_channel: v["update_channel"].as_str().and_then(coppercraft_update::Channel::from_id),
         sch: schematic::read(v),
     }
@@ -387,6 +410,8 @@ fn to_json(p: &Prefs) -> serde_json::Value {
     let mut out = json!({
         "units": if p.units_mm { "mm" } else { "mil" },
         "agent_setting": p.agent_setting,
+        "release_notes_seen": p.notes_seen,
+        "release_notes_from": p.notes_from,
         "update_channel": p.update_channel.map(coppercraft_update::Channel::id),
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
@@ -510,6 +535,12 @@ const SCH_TREE: [(Page, &str); 8] = {
     out
 };
 
+/// Whether the tree lists `page`: a release leaves out a page with nothing built on it.
+fn listed(page: Page) -> bool {
+    let Page::Sch(s) = page else { return true };
+    SCH_PAGES.iter().find(|p| p.0 == s).and_then(|p| super::panel_fields::kind(&format!("prefs.schematic.{}", p.1))).is_some_and(|k| !k.sections.is_empty())
+}
+
 const TREE: [(&str, &[(Page, &str)]); 4] = [
     ("System", &[(Page::General, "General"), (Page::Autosave, "Autosave"), (Page::Keys, "Keyboard Shortcuts"), (Page::Navigation, "Cross Probing"), (Page::Outputs, "Outputs")]),
     ("Data Management", &[(Page::DeviceSheets, "Device Sheets")]),
@@ -620,7 +651,7 @@ impl Shell {
                             .show(ui, |ui| ui.vertical(|ui| {
                                 for (group, pages) in TREE {
                                     egui::CollapsingHeader::new(RichText::new(group).strong()).default_open(true).show(ui, |ui| {
-                                        for (page, label) in pages {
+                                        for (page, label) in pages.iter().filter(|p| listed(p.0)) {
                                             if ui.selectable_label(self.prefs_ui.page == *page, *label).clicked() {
                                                 self.prefs_ui.page = *page;
                                             }
@@ -950,6 +981,7 @@ impl Shell {
             .bindings
             .iter()
             .enumerate()
+            .filter(|(_, b)| !self.ui.leaves_out(&b.command, b.context))
             .map(|(i, b)| Row { index: Some(i), command: b.command.clone(), title: self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command)), keys: coppercraft_keymap::chord_text(&b.keys).replace(',', ", "), ctx: b.context })
             .collect();
         if self.prefs_ui.show_unbound {
@@ -1023,8 +1055,7 @@ impl Shell {
                 ui.label(RichText::new(format!("Rebinding {title}:")).strong());
                 ui.monospace(if typed.is_empty() { "press the keys now (several keys make a chord)".to_string() } else { typed.clone() });
             });
-            for &i in &conflicts {
-                let b = &map.bindings[i];
+            for b in conflicts.iter().map(|&i| &map.bindings[i]).filter(|b| !self.ui.leaves_out(&b.command, b.context)) {
                 let what = self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command));
                 ui.label(RichText::new(format!("{} clashes with {what} ({}). Set will unbind it.", coppercraft_keymap::chord_text(&b.keys).replace(',', ", "), match b.context { Context::Any => "all editors", Context::Schematic => "Schematic", Context::Pcb => "PCB" })).color(solidcraft_theme::Tokens::get().warning));
             }
@@ -1094,6 +1125,27 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_shortcuts_of_a_release_name_no_unbuilt_command() {
+        use super::super::{popout::fake, soon::release_view};
+        let listed = |what: &str| {
+            let ctx = fake::context();
+            let mut s = Shell::new(&ctx, None);
+            s.prefs_show_page("keys");
+            (s.prefs_ui.show_unbound, s.prefs_ui.filter) = (true, what.into());
+            fake::pass(&ctx, vec![], |ui| s.prefs_dialog(ui.ctx()));
+            let shown = fake::pass(&ctx, vec![], |ui| s.prefs_dialog(ui.ctx())).0;
+            assert!(s.prefs_ui.map.as_ref().unwrap().1.bindings.iter().any(|b| b.command == "edit.select.board"), "the keymap itself keeps its line");
+            shown.iter().filter(|t| t.0 == what).count()
+        };
+        // One with a shortcut, one with none, and a built one. The search box shows the text once.
+        let of = || ["edit.select.board", "pcb.design.xsignals.create_xsignals", "edit.properties"].map(&listed);
+        let dev = of();
+        assert!(dev.iter().all(|n| *n > 1), "{dev:?}");
+        let _view = release_view::set();
+        assert_eq!(of(), [1, 1, dev[2]]);
+    }
+
+    #[test]
     fn long_preferences_pages_fit_after_the_viewport_shrinks() {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
@@ -1121,6 +1173,8 @@ mod tests {
         let p = Prefs {
             agent_setting: "allow".into(),
             update_channel: Some(coppercraft_update::Channel::Main),
+            notes_seen: "0.2.0".into(),
+            notes_from: Some("0.1.3".into()),
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,

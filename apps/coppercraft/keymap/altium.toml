@@ -1,9 +1,4 @@
-# Altium Designer default shortcuts. Chords are comma separated strokes.
-# Checked against Altium's published shortcut tables (Schematic Editor and PCB Editor pages):
-#   https://www.altium.com/documentation/altium-designer/shortcut-keys/schematic-editors
-#   https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors
-# Menu chords (P,W and so on) follow the menu structure in ui/menus. Bindings for commands
-# Altium does not list as shortcuts were removed (Ctrl+Q, schematic Ctrl+D).
+# Shortcuts. Chords are comma separated strokes; menu chords (P,W and so on) follow ui/menus.
 # `when = "active"` bindings apply only while an object is dragged or placed, `when = "idle"` ones only
 # when nothing is, so bare X (mirror) and the X,A chord can both exist. PCB G is a chord prefix (G,G sets the
 # snap grid), so the grid menu has no bare G here.
@@ -92,6 +87,12 @@ context = "pcb"
 [[bind]]
 keys = "P,L"
 command = "pcb.place.line"
+context = "pcb"
+
+# Ours: this chord came from Solid Region's menu letters before.
+[[bind]]
+keys = "P,R"
+command = "pcb.place.rectangle"
 context = "pcb"
 
 [[bind]]
@@ -504,9 +505,77 @@ keys = "Ctrl+Shift+V"
 command = "edit.smart_paste"
 context = "schematic"
 
+# A pops up the Edit > Align menu (accel::POPUPS); the second letter runs one of its rows.
 [[bind]]
-keys = "A"
+keys = "A,L"
+command = "edit.align.align_left"
+
+[[bind]]
+keys = "A,R"
+command = "edit.align.align_right"
+
+[[bind]]
+keys = "A,C"
+command = "edit.align.align_horizontal_centers"
+
+[[bind]]
+keys = "A,D"
+command = "edit.align.distribute_horizontally"
+
+[[bind]]
+keys = "A,H"
+command = "edit.align.increase_horizontal_spacing"
+
+[[bind]]
+keys = "A,E"
+command = "edit.align.decrease_horizontal_spacing"
+
+[[bind]]
+keys = "A,T"
+command = "edit.align.align_top"
+
+[[bind]]
+keys = "A,B"
+command = "edit.align.align_bottom"
+
+[[bind]]
+keys = "A,V"
+command = "edit.align.align_vertical_centers"
+
+[[bind]]
+keys = "A,I"
+command = "edit.align.distribute_vertically"
+
+[[bind]]
+keys = "A,N"
+command = "edit.align.increase_vertical_spacing"
+
+[[bind]]
+keys = "A,S"
+command = "edit.align.decrease_vertical_spacing"
+
+[[bind]]
+keys = "A,G"
+command = "edit.align.align_to_grid"
+
+[[bind]]
+keys = "A,A"
 command = "edit.align.align"
+
+[[bind]]
+keys = "A,M"
+command = "edit.align.move_all_components_origin_to_grid"
+context = "pcb"
+
+[[bind]]
+keys = "A,P"
+command = "edit.align.position_component_text"
+context = "pcb"
+
+[[bind]]
+keys = "A,Y"
+command = "pcb.designators.tidy"
+context = "pcb"
 
 [[bind]]
 keys = "+"

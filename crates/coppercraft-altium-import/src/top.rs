@@ -19,6 +19,12 @@ fn on_boards(p: &Project, symbols: &HashMap<Id, String>) -> usize {
     p.boards.iter().flat_map(|b| &b.components).filter(|c| paths.contains_key(&c.unique_id)).count()
 }
 
+/// What names sheet `i` as the top: its name, or its file where another sheet has that name too.
+fn naming(p: &Project, i: usize) -> &str {
+    let s = &p.sheets[i];
+    if p.sheets.iter().filter(|o| o.name.eq_ignore_ascii_case(&s.name)).count() > 1 { &s.file } else { &s.name }
+}
+
 fn with_top(p: &Project, name: &str) -> Project {
     let mut p = p.clone();
     p.params.push(Param { name: TOP_PARAM.into(), value: name.into() });
@@ -40,7 +46,7 @@ pub fn choose(p: &mut Project, project_file: &Path, symbols: &HashMap<Id, String
         Some(q) => (q, "the project's structure file names it"),
         None => (from_board(p, &tops, symbols)?, "the board was made from the sheets under it"),
     };
-    let top = chosen.sheets[top_sheet(&chosen)?].name.clone();
+    let top = naming(&chosen, top_sheet(&chosen)?).to_string();
     let left = left_out_names(&chosen).join(", ");
     *p = with_top(p, &top);
     Some(format!("{} sheets have no sheet symbol above them. {top} is used as the top ({why}), so these are in no netlist, BOM or board: {left}. To use another, sch.set_top_sheet", tops.len()))
@@ -50,7 +56,7 @@ pub fn choose(p: &mut Project, project_file: &Path, symbols: &HashMap<Id, String
 /// the whole project has.
 fn from_board(p: &Project, tops: &[usize], symbols: &HashMap<Id, String>) -> Option<Project> {
     let opens = |i: usize| p.sheets[i].items.iter().any(|x| matches!(x.kind, Kind::SheetSymbol(_)));
-    let mut found: Vec<(usize, Project)> = tops.iter().filter(|&&i| opens(i)).map(|&i| with_top(p, &p.sheets[i].name)).map(|q| (on_boards(&q, symbols), q)).collect();
+    let mut found: Vec<(usize, Project)> = tops.iter().filter(|&&i| opens(i)).map(|&i| with_top(p, naming(p, i))).map(|q| (on_boards(&q, symbols), q)).collect();
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
     let most = found.first()?.0;
     let clear = most > 0 && found.get(1).is_none_or(|f| f.0 < most) && most >= on_boards(p, symbols);

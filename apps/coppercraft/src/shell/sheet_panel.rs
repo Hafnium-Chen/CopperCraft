@@ -183,7 +183,7 @@ impl<'a> Sheet<'a> {
         });
         let choices = frame::templates(self.project);
         let default_logo = frame::find(&choices, self.template()).or_else(|| frame::find(&choices, frame::DEFAULT)).is_some_and(|t| t.has_logo());
-        let own = !self.project.logo.is_empty();
+        let own = !self.project.logo.is_empty() || self.project.logo_missing;
         rows::row(ui, "Logo", "", |ui| {
             ui.vertical(|ui| {
                 if rows::button(ui, if own { "Replace image" } else { "Choose image" }, 14.0).on_hover_text("A PNG for the title block").clicked()
@@ -357,10 +357,11 @@ impl Shell {
         if was.open[PARAMS] {
             rows::fold_body(ui, |ui| s.parameters(ui, run));
         }
-        if rows::fold(ui, "Coming soon", &props::soon_count("sch.document").to_string(), was.open[SOON]).clicked() {
+        let soon = props::soon_count("sch.document");
+        if soon > 0 && rows::fold(ui, "Coming soon", &soon.to_string(), was.open[SOON]).clicked() {
             folds.flip(SOON);
         }
-        if was.open[SOON] {
+        if soon > 0 && was.open[SOON] {
             rows::fold_body(ui, |ui| props::coming_soon_rows(ui, "sch.document"));
         }
         if folds != was {

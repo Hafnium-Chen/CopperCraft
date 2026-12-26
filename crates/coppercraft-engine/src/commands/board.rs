@@ -246,13 +246,28 @@ pub(crate) fn font_arg(base: &pcb::TextFont, font: Option<&str>, bold: Option<bo
     Ok(pcb::TextFont::TrueType { family, bold: bold.unwrap_or(b0), italic: italic.unwrap_or(i0) })
 }
 
+/// Whether layer `l` is read from below, on a board whose bottom copper is `last`.
+fn from_below(l: pcb::Layer, last: pcb::Layer) -> bool {
+    l == last || matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder)
+}
+
+/// Whether text on layer `l` is mirrored, to read from below. Refused where no text can go.
+pub(super) fn text_side(b: &pcb::Board, l: pcb::Layer) -> Result<bool> {
+    if let Some(name) = copper::plane(b, l) {
+        return Err(Error::Refused(format!("{name} is an internal plane, which takes no text: put it on a signal layer, top_silk or mechanical1")));
+    }
+    if matches!(l, pcb::Layer::KeepOut | pcb::Layer::MultiLayer) {
+        return Err(Error::Refused("text goes on one layer: top_silk, bottom_silk, mechanical1 and so on, a mask or paste layer, or a copper layer".into()));
+    }
+    Ok(from_below(l, pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1)))
+}
+
 /// Put `t`, from a board whose bottom copper is `was_last`, on `layer` of one whose bottom copper
 /// is `last` (the same board unless pasted). Crossing to the other side flips
 /// `mirror` so the text still reads, and with `keep_place` moves the anchor by the text width, as
 /// pcb.place.text does, so it stays where it was as seen from the top.
 pub(super) fn move_text(t: &mut pcb::Text, layer: pcb::Layer, was_last: pcb::Layer, last: pcb::Layer, keep_place: bool) {
-    let bottom = |l, last| l == last || matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder);
-    if bottom(t.layer, was_last) != bottom(layer, last) {
+    if from_below(t.layer, was_last) != from_below(layer, last) {
         if keep_place {
             let along = pt(text_width(&t.text, &t.font, t.height), 0).rotated(t.angle);
             t.at = if t.mirror { t.at - along } else { t.at + along };
@@ -270,7 +285,7 @@ pub(crate) fn text_width(text: &str, font: &pcb::TextFont, height: Coord) -> Coo
     }
 }
 
-cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`. `font` is `stroke` (single-line, the default unless the board's options set another) or a TrueType family (`Inter`, `JetBrains Mono`) with optional `bold` and `italic`; TrueType height is the whole letter cell, descenders included. The text can show values that follow the design: `{Board}`, `{Rev}`, `{Date}`, `{Layers}`, `{BoardX}`..., as pcb.panel.auto lists them, and project parameters by name.", edits: true,
+cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, the default, or `bottom_silk`), a mechanical layer (`mechanical1`), copper (`top`, `bottom`), or a mask or paste layer. `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`. `font` is `stroke` (single-line, the default unless the board's options set another) or a TrueType family (`Inter`, `JetBrains Mono`) with optional `bold` and `italic`; TrueType height is the whole letter cell, descenders included. The text can show values that follow the design: `{Board}`, `{Rev}`, `{Date}`, `{Layers}`, `{BoardX}`..., as pcb.panel.auto lists them, and project parameters by name.", edits: true,
     example: json!({"board": 0, "at": ["2mm", "2mm"], "text": "REV A", "layer": "top_silk", "height": "1mm", "rotation": 0, "font": "Inter", "bold": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -281,15 +296,12 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         }
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("top_silk".into())))?;
-        let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
-        if !matches!(l, pcb::Layer::TopOverlay | pcb::Layer::BottomOverlay | pcb::Layer::Copper(_)) {
-            return Err(Error::Refused("text goes on top_silk, bottom_silk or a copper layer".into()));
-        }
+        let below = text_side(b, l)?;
         let height = a.height.map_or(mm(1.0), |h| h.0);
         if height < mm(0.5) {
             return Err(Error::Refused("text under 0.5 mm high will not print legibly (most fabs want 0.8 mm or more)".into()));
         }
-        let mirror = a.mirror.unwrap_or(l == pcb::Layer::BottomOverlay || l == last);
+        let mirror = a.mirror.unwrap_or(below);
         let stroke = a.stroke.map_or(default_stroke(height), |w| w.0);
         // Mirrored text grows left from its anchor; shift the anchor so `at` stays the lower left
         // corner as seen from the top, like unmirrored text.
@@ -299,7 +311,7 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         // A value shows as what it stands for now.
         let values = coppercraft_model::frame::Fields::of_board(&s.project, a.board);
         super::strip_text::check(&s.project, &values, &a.text)?;
-        let width = text_width(&values.fill_board(&a.text), &font, height);
+        let width = text_width(&values.fill_board(&values.fill_dots(&a.text, false)), &font, height);
         let at = if mirror { a.at.pt() + pt(width, 0).rotated(angle) } else { a.at.pt() };
         push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, stroke, angle, mirror, font, text_box: None }))
     });

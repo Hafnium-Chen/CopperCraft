@@ -3,13 +3,16 @@
 
 use super::{Links, Project, Report, board_doc, file_for, harness, links, sheet_doc};
 use crate::Error;
+use crate::writeback::{board_of, sheet_of};
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::sch::{Record, SchDoc};
 use coppercraft_connect::harness::{Harnesses, analyse};
 use coppercraft_connect::top;
 use coppercraft_model::Id;
-use coppercraft_model::pcb::Board;
+use coppercraft_model::pcb::{Board, Kind as ItemKind, Layer, NetId, Pour, PourConnect, PourSettings, RuleKind};
+use coppercraft_model::rules::{of_kind, values::Joins};
 use coppercraft_model::sch::{Item, Kind, Sheet};
+use coppercraft_pour::{Settings, polygon_connection};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The harness types the ports and sheet entries of sheet `si` carry.
@@ -39,10 +42,51 @@ pub(super) fn sheet(project: &Project, si: usize, file: &str, renamed: &BTreeMap
     Ok(out)
 }
 
-/// `board` of `project` as `file`.
+/// The name of `p`, or its net and layer where it has none, and those of its own settings that the rules of `board` do not give too; None without any. A
+/// pour on an internal plane is not written as a polygon.
+fn own_settings(board: &Board, p: &Pour, net: Option<NetId>) -> Option<String> {
+    let (s, rules) = (&p.settings, Settings::from_board(board));
+    if s.is_empty() || matches!(p.layer, Layer::Plane(_)) {
+        return None;
+    }
+    let mm = |what: &str, v: i64| format!("{what} {} mm", v as f64 / 1e6);
+    // Its own clearance only widens what the rules ask, and stands alone without one.
+    let gap = of_kind(&board.rules, &RuleKind::Clearance).iter().filter_map(|r| r.length("GAP")).map(|g| g.0).min();
+    let joins = of_kind(&board.rules, &RuleKind::PolygonConnect);
+    let none = (!joins.iter().any(|r| r.queries().0.is_all())).then_some(None);
+    let differs = |own: Option<PourConnect>, to: &[Joins]| own.is_some_and(|own| {
+        joins.iter().copied().map(Some).chain(none).any(|r| to.iter().any(|&to| polygon_connection(&rules, &PourSettings::default(), r, to).to_model() != own))
+    });
+    let own: Vec<String> = [
+        s.clearance.filter(|c| gap.map_or(*c != rules.clearance, |g| *c > g)).map(|c| mm("clearance", c)),
+        s.edge_clearance.filter(|c| *c != rules.edge_clearance).map(|c| mm("clearance to the board edge", c)),
+        s.min_width.filter(|w| *w != rules.min_width).map(|w| mm("smallest width", w)),
+        differs(s.pads, &[Joins::Pad, Joins::SmdPad]).then(|| "pad connection".into()),
+        differs(s.vias, &[Joins::Via]).then(|| "via connection".into()),
+    ].into_iter().flatten().collect();
+    let name = || if p.name.is_empty() {
+        let layer = board.stack.layers.iter().find(|l| l.layer == Some(p.layer)).map_or_else(|| format!("{:?}", p.layer), |l| l.name.clone());
+        format!("{} on {layer}", net.or(p.net).and_then(|n| board.net_name(n)).unwrap_or("no net"))
+    } else {
+        p.name.clone()
+    };
+    (!own.is_empty()).then(|| format!("{} ({})", name(), own.join(", ")))
+}
+
+/// `board` of `project` as `file`, made from the board here alone, so with what the import could not hold wrong
+/// in it too.
 pub(super) fn board(project: &Project, board: &Board, file: &str, links: &Links, report: &mut Report) -> Result<Vec<u8>, Error> {
     if !board.arrays.is_empty() {
         report.warnings.push(format!("{file}: board {} is a panel, and only its own items are written, not the copies of the boards it embeds: add an Embedded Board Array of that board's .PcbDoc in Altium", board.name));
+    }
+    if !board.not_held.is_empty() {
+        let own = format!("{file}: ");
+        let what: Vec<&str> = board.not_held.iter().map(|w| w.strip_prefix(&own).unwrap_or(w)).collect();
+        report.warnings.push(format!("{file} is a new file with the same wrong copper or holes as the board here, so do not make outputs from it in Altium as it is. Export again starting from an unchanged copy of the original project (`source`), or import the changed Altium files again first; or correct each one in Altium and run its design rule check first. Wrong in it: {}", what.join(". ")));
+    }
+    let pours = board.items.iter().chain(&board.shelved).filter_map(|i| if let ItemKind::Pour(p) = &i.kind { own_settings(board, p, i.net) } else { None });
+    if let Some((count, names)) = crate::pcb::some_of(&pours.collect::<Vec<_>>()) {
+        report.warnings.push(format!("{file}: {} with settings of their own that the new file does not have: {names}. Set these values in Altium before you repour there", count.replace("pad", "polygon")));
     }
     let (linked, refs) = links::follow(project, links, board, file, report);
     board_doc(&linked, &project.models, file, &refs, report).map_err(|msg| Error::Read { path: file.into(), msg })
@@ -70,11 +114,32 @@ impl<'a> Added<'a> {
     pub fn new(project: &'a Project, has: &[String]) -> Added<'a> {
         let mut taken: BTreeSet<String> = has.iter().map(|f| f.to_ascii_lowercase()).collect();
         let there = taken.clone();
-        let is_new = |file: &str| !there.contains(&file.to_ascii_lowercase());
-        let sheets: BTreeMap<usize, String> = project.sheets.iter().enumerate().filter(|(_, s)| is_new(&s.file)).map(|(k, s)| (k, file_for(&s.file, &s.name, ".SchDoc", "Sheet", &mut taken))).collect();
-        let boards = project.boards.iter().enumerate().filter(|(_, b)| is_new(&b.file)).map(|(k, b)| (k, file_for(&b.file, &b.name, ".PcbDoc", "Board", &mut taken))).collect();
-        let renamed = sheets.iter().map(|(&k, f)| (project.sheets[k].file.to_ascii_lowercase(), f.clone())).collect();
+        // One made here under the name of a document that is there goes to a file of its own.
+        let is_new = |k: usize, file: &str, held: Option<usize>| held != Some(k) || !there.contains(&file.to_ascii_lowercase());
+        let sheets: BTreeMap<usize, String> = project.sheets.iter().enumerate().filter(|(k, s)| is_new(*k, &s.file, sheet_of(project, &s.file))).map(|(k, s)| (k, file_for(&s.file, &s.name, ".SchDoc", "Sheet", &mut taken))).collect();
+        let boards = project.boards.iter().enumerate().filter(|(k, b)| is_new(*k, &b.file, board_of(project, &b.file))).map(|(k, b)| (k, file_for(&b.file, &b.name, ".PcbDoc", "Board", &mut taken))).collect();
+        // A sheet symbol with a shared name opens the one that is there.
+        let renamed = sheets.iter().map(|(&k, f)| (project.sheets[k].file.to_ascii_lowercase(), f.clone())).filter(|(was, _)| !there.contains(was)).collect();
         Added { project, sheets, boards, renamed, flow: None, links: Links::default(), turned: false }
+    }
+
+    /// Write no new files: only one document is exported.
+    pub fn none(&mut self) {
+        self.sheets.clear();
+        self.boards.clear();
+    }
+
+    /// What to say of the documents that are written under another name than they have here, as
+    /// one of the original project has it.
+    pub fn other_names(&self) -> Vec<String> {
+        let sheets = self.sheets.iter().map(|(&k, to)| ("sheet", &self.project.sheets[k].name, &self.project.sheets[k].file, to));
+        let boards = self.boards.iter().map(|(&k, to)| ("board", &self.project.boards[k].name, &self.project.boards[k].file, to));
+        sheets.chain(boards).filter(|(kind, _, file, to)| {
+            let held = if *kind == "sheet" { self.project.sheets.iter().filter(|s| s.file.eq_ignore_ascii_case(file)).count() } else { self.project.boards.iter().filter(|b| b.file.eq_ignore_ascii_case(file)).count() };
+            held > 1 && !file.eq_ignore_ascii_case(to)
+        }).map(|(kind, name, file, to)| {
+            format!("{to}: this is the {kind} {name} made in CopperCraft, written under another name because another {kind} here is {file} too. A sheet symbol for {file} opens that other one")
+        }).collect()
     }
 
     fn prepare(&mut self) {

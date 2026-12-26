@@ -324,13 +324,16 @@ mod tests {
             libraries: vec![LibraryPin { name: "L".into(), url: String::new(), rev: String::new(), path: String::new() }],
             harness_types: vec![sch::HarnessType { name: "H".into(), signals: vec![] }],
             models: vec![Model::new(Id(40), "M".into(), vec![])].into(),
-            // These five are not in the `.ccprj`: a load keeps ours, and a picture shown on a
+            // These eight are not in the `.ccprj`: a load keeps ours, and a picture shown on a
             // sheet is told of by the object that shows it.
             logo: Default::default(),
+            logo_missing: false,
             images: Default::default(),
             change_orders: Default::default(),
             templates: Default::default(),
             stamp: Default::default(),
+            doomed: Default::default(),
+            left: Default::default(),
             next_id: 9,
             altium: Some(Default::default()),
         };

@@ -84,11 +84,11 @@ cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by 
         }).collect()))
     });
 
-cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. The designator defaults to the part's prefix and `?` (annotate later). `mpn` (and `manufacturer`) give the orderable part number when the library has none for this value; `params` ([{\"name\", \"value\"}]) sets any other parameter. Both win over the library's own.", edits: true,
+cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. The designator defaults to the part's prefix and `?` (annotate later). `mpn` (and `manufacturer`) give the orderable part number when the library has none for this value; `params` ([{\"name\", \"value\"}]) sets any other parameter. Both win over the library's own. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it: the piece of wire between its pins is taken out, unless something else joins the wire there, and `wires_split` says which wire was cut and the ids left. Without it the wire stays and `warnings` says the part is shorted out. `shorted` names a part whose pins a wire still joins. Headers and connectors, whose pins point the same way, are never cut into a wire.", edits: true,
     example: json!({"sheet": 0, "part": "RES-0603", "at": ["1500mil", "1200mil"], "rotation": 0, "designator": "R1", "value": "12k 1%", "mpn": "RC0603FR-0712KL", "manufacturer": "Yageo"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param>, mpn: Option<String>, manufacturer: Option<String>, unit: Option<u32> }
+        struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param>, mpn: Option<String>, manufacturer: Option<String>, unit: Option<u32>, #[serde(default)] inline: bool }
         let a: A = params("sch.place.part", v)?;
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
         let ps = schematic_part_params(&part, a.value, a.params, a.mpn, a.manufacturer);
@@ -108,7 +108,9 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         let symbol = part.unit(unit);
         let pins: Vec<Value> = symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();
         let comp = sch::Component { designator: designator.clone(), part: unit, part_count: units, placement, symbol, lib_ref: part.id, description: part.description, params: ps, footprints: Some(part.footprint.name).filter(|f| !f.is_empty()).into_iter().collect(), unique_id: String::new(), shown: None, attrs: Default::default() };
+        let before = s.project.clone();
         let mut out = push_sch(s, a.sheet, sch::Kind::Component(comp))?;
+        if let Some(id) = out["id"].as_u64() { super::inline::landed(s, &before, &[crate::Sel::Sheet { sheet: a.sheet, id }], a.inline, &mut out)? }
         // New text goes clear of what is already there.
         if let Some(id) = out["id"].as_u64() && let Some(sheet) = s.project.sheets.get_mut(a.sheet) {
             super::labels::tidy_sheet(sheet, Some(&[coppercraft_model::Id(id)]), false, &mut vec![], &mut vec![]);
@@ -632,11 +634,11 @@ pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, O
     Ok((c.placement.apply(pad.at), c.board_layer(pad.layer, b.stack.copper_count()), pad.net))
 }
 
-cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file, but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Blind and buried vias are not in the PTH file: each pair of layers they join has its own plated drill file (`<board>-L1-L2.drl`); tell the fab, as not every process offers them. Coordinates are relative to the board's user origin (Edit > Origin > Set); `absolute: true` writes them from the board's absolute zero, and pick and place and the test point report then need `absolute: true` as well. Refused while a polygon pour is out of date (repour first).", edits: false, effect: Files,
+cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file, but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Blind and buried vias are not in the PTH file: each pair of layers they join has its own plated drill file (`<board>-L1-L2.drl`); tell the fab, as not every process offers them. Coordinates are relative to the board's user origin (Edit > Origin > Set); `absolute: true` writes them from the board's absolute zero, and pick and place and the test point report then need `absolute: true` as well. Refused while a polygon pour is out of date (repour first). Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the files in Altium from the original project, or give `export_anyway: true` to write them as they are, with those in `warnings`.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "gerbers"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, #[serde(default)] stem: String, #[serde(default)] mechanical: Option<Vec<u8>>, #[serde(default)] absolute: bool }
+        struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, #[serde(default)] stem: String, #[serde(default)] mechanical: Option<Vec<u8>>, #[serde(default)] absolute: bool, #[serde(default)] export_anyway: bool }
         let a: A = params("export.gerbers", v)?;
         super::needs::ready(s)?;
         s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
@@ -654,6 +656,7 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
             _ => a.dir.clone(),
         };
         coppercraft_gerber::check_vias(b).map_err(Error::Refused)?;
+        super::bom_checks::stop_copper(&b.not_held, a.export_anyway)?;
         let opts = coppercraft_gerber::Options { stem: a.stem, mechanical: a.mechanical, absolute: a.absolute, ..Default::default() };
         let files = coppercraft_gerber::export(b, &dir, &opts).map_err(|e| Error::Refused(format!("could not write Gerbers: {e}")))?;
         let mut warnings = coppercraft_gerber::silk_warnings(b, &opts);
@@ -778,7 +781,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         Ok(out)
     });
 
-cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder). `only` runs one container or output by name. A relative path is taken from the project's folder. Nothing is written when a BOM, pick and place, assembly drawing or IPC-2581 output has errors in the `problems` of reports.bill_of_materials (a part deleted from the schematic, a value that is not the part number's, an alternate with another footprint); `export_anyway: true` writes them as they are, with the errors in `warnings`.", edits: false, effect: Files,
+cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder). `only` runs one container or output by name. A relative path is taken from the project's folder. Nothing is written when a BOM, pick and place, assembly drawing or IPC-2581 output has errors in the `problems` of reports.bill_of_materials (a part deleted from the schematic, a value that is not the part number's, an alternate with another footprint), or a Gerber, drill or IPC-2581 output is of a board with a pad, via or hole that the Altium import could not hold (pcb.drc lists them as import_loss), so its copper or holes would be wrong; `export_anyway: true` writes them as they are, with the errors in `warnings`.", edits: false, effect: Files,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -845,7 +848,7 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
                 }
             }
         }
-        super::bom_checks::stop(&problems, a.export_anyway)?;
+        super::bom_checks::stop_both(&coppercraft_outjob::not_held(&job, project, a.board, only), &problems, a.export_anyway)?;
         warnings.extend(problems.iter().map(coppercraft_outjob::Finding::text));
         let report = coppercraft_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made, &coppercraft_drc::open_nets).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));

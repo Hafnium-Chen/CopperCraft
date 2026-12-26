@@ -69,6 +69,11 @@ mod tests {
         assert!(b.items.iter().all(|i| i.net == Some(vcc)));
         s.run("pcb.set_net", json!({"items": items, "net": null})).unwrap();
         assert!(s.project.boards[0].items.iter().all(|i| i.net.is_none()));
+        // design.check says so once for the two, apart from the errors that stop an order.
+        let r = s.run("design.check", json!({"board": 0})).unwrap();
+        let of = |name: &str| r["checks"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap().clone();
+        assert_eq!((of("copper_on_no_net")["count"].clone(), of("copper_on_no_net")["blocking"].clone()), (json!(1), json!(false)));
+        assert_eq!(of("courtyards_on_board")["count"], json!(0));
         s.undo();
         assert!(s.project.boards[0].items.iter().all(|i| i.net == Some(vcc)));
     }

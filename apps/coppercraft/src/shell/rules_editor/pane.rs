@@ -156,7 +156,7 @@ impl RulesEditor {
             for f in form {
                 self.constraint(ui, i, &f, labels, mm);
             }
-            if clearance {
+            if clearance && crate::shell::soon::shown() {
                 ui.horizontal(|ui| {
                     label(ui, labels, "Table");
                     let at = ui.cursor().min;
@@ -306,7 +306,7 @@ impl RulesEditor {
         });
         if !kinds::built(kind) {
             ui.add_space(8.0);
-            prop_rows::note(ui, "Coming soon: these rules are kept and exported, but nothing checks or uses them yet.");
+            prop_rows::note(ui, kinds::unused_note());
         }
     }
 

@@ -1,10 +1,9 @@
-# Panel and dialog fields, per Altium Designer's documented panels (AD24/AD25), in Altium's order.
+# Panel and dialog fields.
 # [kind]   starts a panel or object kind (the names in panel_fields.rs KINDS).
 # # Title  starts a section.
 # + Field  is built: drawn by the panel's own code, listed here so the order and the gap are visible.
-# - Field  is not built yet: drawn greyed with a Soon pill after the built fields.
+# - Field  is not built yet: drawn greyed with a Soon pill after the built fields, or not at all in a release.
 # Only "-" lines are drawn. A section with no "-" line is not drawn. Flip "-" to "+" when a field lands.
-# Written from public Altium documentation and product knowledge (no web access when authored).
 
 [sch.document]
 # General

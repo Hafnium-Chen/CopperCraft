@@ -58,3 +58,26 @@ fn another_project_is_replaced_only_with_overwrite() {
     assert!(ok, "{text}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `delete_file` moves the sheet's file to the system's own Trash, here one in a home of the test's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deleted_sheet_file_is_in_the_trash() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-cli-trash-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("p/P.ccprj");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_coppercraft-cli")).args(args).env("HOME", &dir).env("XDG_DATA_HOME", dir.join("data")).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    let p = file.to_str().unwrap();
+    run(&["do", "sch.sheet.add", &json!({"name": "Main"}).to_string(), "--save", p]);
+    run(&["do", "sch.sheet.add", &json!({"name": "Power"}).to_string(), "--open", p, "--save", p]);
+    let was = files(&dir.join("p"))["Power.ccsch"].clone();
+    run(&["do", "sch.sheet.remove", &json!({"sheet": "Power", "delete_file": true}).to_string(), "--open", p, "--save", p]);
+    let left = files(&dir.join("p"));
+    assert!(left.contains_key("Main.ccsch") && !left.contains_key("Power.ccsch"), "{:?}", left.keys());
+    assert_eq!(files(&dir.join("data/Trash/files"))["Power.ccsch"], was);
+    std::fs::remove_dir_all(&dir).ok();
+}

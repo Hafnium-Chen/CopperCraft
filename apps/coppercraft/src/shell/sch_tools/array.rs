@@ -159,7 +159,7 @@ impl Shell {
                 let clip = self.keys.clip.as_ref()?;
                 let (step, col_step) = self.array_steps(clip);
                 let (step, across) = steps_nm(step, col_step)?;
-                Some(("edit.paste_array", json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment, "direction": ARRAY_DIRECTION[self.st.direction.min(2)].1, "keep_designators": !crate::shell::prefs::reset_designators()})))
+                Some(("edit.paste_array", json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment, "direction": ARRAY_DIRECTION[self.st.direction.min(2)].1, "inline": true, "keep_designators": !crate::shell::prefs::reset_designators()})))
             }
             _ => None,
         }

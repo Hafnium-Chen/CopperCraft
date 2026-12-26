@@ -8,26 +8,26 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
       <title>CopperCraft 0.1.2</title>
       <sparkle:version>1.34.10</sparkle:version>
       <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
-      <pubDate>Wed, 23 Dec 2026 23:03:58 +0000</pubDate>
-      <enclosure url="https://git.example.com/public/coppercraft-downloads/releases/download/v0.1.2/CopperCraft-0.1.2-linux-amd64.deb" sparkle:os="linux" sparkle:edSignature="VtrfbvFwMqZCfbH1Jwx/ARNqtm6SvoYacg5fAD509eyIj5Gy9xbMqIkqrRcJRnmCWGbmQ9Fg+6AsCEo85zcqDQ==" length="10" type="application/octet-stream"></enclosure>
-    </item>
-    <item>
-      <title>CopperCraft 0.1.2</title>
-      <sparkle:version>1.34.10</sparkle:version>
-      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <pubDate>Wed, 23 Dec 2026 23:03:58 +0000</pubDate>
-      <enclosure url="https://git.example.com/public/coppercraft-downloads/releases/download/v0.1.2/CopperCraft-0.1.2-macos-universal.zip" sparkle:os="macos" sparkle:edSignature="fusIyt/2PjvLOXVlGKXeKtmO6/waDuo9uyIUZvVmQsuOQ6qMfCurImrd2nf6QrAjrSgwoBpW3XIv85mv9t77BA==" length="7" type="application/octet-stream"></enclosure>
+      <pubDate>Sat, 26 Dec 2026 06:19:23 +0000</pubDate>
+      <enclosure url="https://downloads.coppercraft.app/releases/download/v0.1.2/CopperCraft-0.1.2-macos-universal.zip" sparkle:os="macos" sparkle:edSignature="pFbNPi5CyP+wjEmcK1AxmSMyk/DmScfVmW84YYWY8jySpxld4Y2WdR2l8/UJmIU2jeXBbQnczsSrRweZgNo+AA==" length="887" type="application/octet-stream"></enclosure>
     </item>
     <item>
       <title>CopperCraft 0.1.2</title>
       <sparkle:version>1.34.10</sparkle:version>
       <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
-      <pubDate>Wed, 23 Dec 2026 23:03:58 +0000</pubDate>
-      <enclosure url="https://git.example.com/public/coppercraft-downloads/releases/download/v0.1.2/CopperCraft-0.1.2-windows-x64-Setup.exe" sparkle:os="windows" sparkle:edSignature="gTVDvMS/JYTw3IAdwQPmA2UXcUhxzwpT9VyOdn69dxwAvG/fqBX7VKh2c5Ahbxqp2qTco/QNuz/nAMt/46lWDg==" length="13" type="application/octet-stream"></enclosure>
+      <pubDate>Sat, 26 Dec 2026 06:19:23 +0000</pubDate>
+      <enclosure url="https://downloads.coppercraft.app/releases/download/v0.1.2/CopperCraft-0.1.2-windows-x64-Setup.exe" sparkle:os="windows" sparkle:edSignature="TVyHlW7fbGtP+eYKTrGydOvg1No8uYL6wX5xGEZZ1Xa9E6Mg9sHm1BFPrlE+JOjnAZcGYJEVYU7ny0XDp9GtCw==" length="13" type="application/octet-stream"></enclosure>
+    </item>
+    <item>
+      <title>CopperCraft 0.1.2</title>
+      <sparkle:version>1.34.10</sparkle:version>
+      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
+      <pubDate>Sat, 26 Dec 2026 06:19:23 +0000</pubDate>
+      <enclosure url="https://downloads.coppercraft.app/releases/download/v0.1.2/CopperCraft-0.1.2-linux-amd64.deb" sparkle:os="linux" sparkle:edSignature="0B64KKeGl34tm1XMCsRAUb0FezYZavcCbf7Aq390iquM0Ux20Q2bOboMhZ1mHfZnDmlXChWPCUjWOeHd1v6iCw==" length="10" type="application/octet-stream"></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: qkBNpBUGehGZBx7+Jac5GSTNwInnSd0xvKzpX0kaR4Tl71l4Up1zLfq73pQ53LkyY82VLb0WOTFy41SQQn80Cg==
-length: 2284
+edSignature: i/qjaazhPUByEHb+NBPk4RQ5V9InzUsq1Zap5CIBeYJSqaO/5V9szZESc6g6IILL0EQc68OIW+DgsXx7GUnbAg==
+length: 2223
 -->

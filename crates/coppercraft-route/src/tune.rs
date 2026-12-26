@@ -1,5 +1,9 @@
-//! Length tuning: lengthen a net with accordion meanders (square bumps to one side) in its free
-//! straight tracks, keeping the clearance rules, until it reaches a target length.
+//! Length tuning: lengthen a net with meanders (bumps to one side) in its free straight tracks,
+//! keeping the clearance rules, until it reaches a target length.
+
+mod shape;
+
+pub use shape::{Corners, Path, Piece};
 
 use crate::index::{Field, Index, Ob};
 use coppercraft_drc::net_length;
@@ -9,6 +13,7 @@ use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::rules::ObjectKind;
 use serde::Serialize;
+use shape::{Bend, Bumps, CHORD, Frame, Pattern, Place, length, solve};
 
 #[derive(Debug, Clone, Default)]
 pub struct TuneOptions {
@@ -21,6 +26,7 @@ pub struct TuneOptions {
     pub spacing: Option<Coord>,
     /// The shape of the bumps.
     pub style: Style,
+    pub corners: Corners,
     /// Interactive tuning: put the bumps on this one track only, see [`Along`].
     pub along: Option<Along>,
 }
@@ -29,7 +35,7 @@ pub struct TuneOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Style {
-    /// Square bumps side by side.
+    /// Bumps side by side.
     #[default]
     Accordion,
     /// One wide U, as long as the run from the click to the cursor, as high as it needs to be.
@@ -58,22 +64,6 @@ impl Style {
         if self == Style::Trombone { 10.0 * w } else { 4.0 * w }
     }
 
-    /// Length one bump of height `h` adds, legs `u` apart.
-    fn gain(self, h: f64, u: f64) -> f64 {
-        match self {
-            Style::Accordion | Style::Trombone => 2.0 * h,
-            Style::Sawtooth => 2.0 * (u.hypot(h) - u),
-        }
-    }
-
-    /// The height at which one bump adds `g`.
-    fn height(self, g: f64, u: f64) -> f64 {
-        match self {
-            Style::Accordion | Style::Trombone => g / 2.0,
-            Style::Sawtooth => ((u + g / 2.0).powi(2) - u * u).max(0.0).sqrt(),
-        }
-    }
-
     /// How much track `k` bumps take; a trombone takes all of `span`.
     fn run(self, k: usize, u: f64, span: f64) -> f64 {
         match self {
@@ -90,28 +80,6 @@ impl Style {
             Style::Sawtooth => (span / (2.0 * u)).floor() as usize,
             Style::Trombone => usize::from(span >= u),
         }
-    }
-
-    /// The bumps as (along, out) points from (0, 0) to (run, 0).
-    fn shape(self, k: usize, h: f64, u: f64, run: f64) -> Vec<(f64, f64)> {
-        let mut v = vec![(0.0, 0.0)];
-        match self {
-            Style::Accordion => {
-                for i in 0..k {
-                    let x = 2.0 * i as f64 * u;
-                    v.extend([(x, 0.0), (x, h), (x + u, h), (x + u, 0.0)]);
-                }
-            }
-            Style::Sawtooth => {
-                for i in 0..k {
-                    let x = 2.0 * i as f64 * u;
-                    v.extend([(x + u, h), (x + 2.0 * u, 0.0)]);
-                }
-            }
-            Style::Trombone => v.extend([(0.0, h), (run, h), (run, 0.0)]),
-        }
-        v.dedup();
-        v
     }
 }
 
@@ -136,12 +104,12 @@ pub struct Tuned {
     pub target: Coord,
     pub bumps: usize,
     /// Tracks replaced by meandered paths (same layer, width and net).
-    pub replace: Vec<(Id, Vec<Point>)>,
+    pub replace: Vec<(Id, Path)>,
 }
 
 impl Tuned {
     pub fn ids_needed(&self) -> usize {
-        self.replace.iter().map(|(_, p)| p.len().saturating_sub(2)).sum()
+        self.replace.iter().map(|(_, p)| p.len().saturating_sub(1)).sum()
     }
 
     /// Replace each tuned track by its meander; returns the new item ids (the first piece keeps
@@ -152,11 +120,16 @@ impl Tuned {
             let Some(i) = board.items.iter().position(|it| it.id == *id) else { continue };
             let pcb::Kind::Track { layer, width, .. } = board.items[i].kind else { continue };
             let net = board.items[i].net;
-            board.items[i].kind = pcb::Kind::Track { layer, a: path[0], b: path[1], width };
-            for w in path[1..].windows(2) {
+            let kind = |p: &Piece| match *p {
+                Piece::Line(a, b) => pcb::Kind::Track { layer, a, b, width },
+                Piece::Arc(arc) => pcb::Kind::Arc { layer, arc, width },
+            };
+            let Some((first, rest)) = path.split_first() else { continue };
+            board.items[i].kind = kind(first);
+            for p in rest {
                 let nid = ids.next().unwrap_or_default();
                 out.push(nid);
-                board.items.push(pcb::Item { id: nid, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0], b: w[1], width } }.into());
+                board.items.push(pcb::Item { id: nid, origin: None, net, kind: kind(p) }.into());
             }
         }
         out
@@ -261,9 +234,20 @@ fn off_line(s: &Seg, p: Point) -> bool {
     (((s.b.x - s.a.x) as f64 * (p.y - s.a.y) as f64 - (s.b.y - s.a.y) as f64 * (p.x - s.a.x) as f64) / s.a.distance(s.b)).abs() > 10.0
 }
 
-/// The pieces of `path` that are off the line of track `s`: its bumps.
-fn bumps_of<'a>(s: &'a Seg, path: &'a [Point]) -> impl Iterator<Item = (Point, Point)> + 'a {
-    path.windows(2).filter(move |w| off_line(s, w[0]) || off_line(s, w[1])).map(|w| (w[0], w[1]))
+/// Whether a piece lies on the line of track `s`, not in a bump.
+fn straight(s: &Seg, p: &Piece) -> bool {
+    matches!(p, Piece::Line(a, b) if !off_line(s, *a) && !off_line(s, *b))
+}
+
+/// How much nearer to other copper whole nanometres may bring a piece than the track it replaces
+/// was. With [`CHORD`] that is a tenth of what the rule check lets pass.
+const ROUNDING: Coord = 10;
+
+/// The bumps of `path` as lines with their width, arcs as chords.
+fn bumps_of<'a>(s: &'a Seg, path: &'a [Piece]) -> impl Iterator<Item = Planned> + 'a {
+    path.iter().filter(move |p| !straight(s, p)).flat_map(move |p| {
+        p.chords(CHORD).windows(2).map(|w| (s.layer, w[0], w[1], s.width)).collect::<Vec<_>>()
+    })
 }
 
 /// A bump already chosen for another stretch: its layer, ends and width.
@@ -271,11 +255,11 @@ type Planned = (usize, Point, Point, Coord);
 
 /// The bumps of `path` keep the clearance from those already planned (which the index, made from
 /// the board as it was, does not have; on one net the DRC would say nothing if they touched).
-fn apart(board: &Board, ix: &Index, s: &Seg, net: NetId, path: &[Point], planned: &[Planned]) -> bool {
+fn apart(board: &Board, ix: &Index, s: &Seg, net: NetId, path: &[Piece], planned: &[Planned]) -> bool {
     let info = ix.world.info(board, ObjectKind::Track, Some(net), Some(s.layer), None);
     let gap = ix.world.clearance(&info, &info).max(1) as f64;
-    bumps_of(s, path).all(|(a, b)| {
-        let new = Shape::capsule(a, b, s.width);
+    bumps_of(s, path).all(|(_, a, b, width)| {
+        let new = Shape::capsule(a, b, width);
         planned.iter().filter(|q| q.0 == s.layer).all(|&(_, c, d, w)| distance(&new, &Shape::capsule(c, d, w)).0 >= gap)
     })
 }
@@ -283,75 +267,29 @@ fn apart(board: &Board, ix: &Index, s: &Seg, net: NetId, path: &[Point], planned
 /// The path keeps clear of everything but its own net (and the track `skip`, which moves too).
 /// Its bumps (the parts off the track's line) keep clear of the net's own copper too, and whatever
 /// touched the track still touches what is left of the straight line.
-fn clear(board: &Board, ix: &Index, s: &Seg, net: NetId, skip: Option<usize>, path: &[Point]) -> bool {
+fn clear(board: &Board, ix: &Index, s: &Seg, net: NetId, skip: Option<usize>, path: &[Piece]) -> bool {
     let info = ix.world.info(board, ObjectKind::Track, Some(net), Some(s.layer), None);
     let moving = |o: &Ob| skip.is_some() && o.src == skip;
-    let f = Field::new(ix, s.layer, s.width, &info, Some(net), &moving, &[]);
+    let field = || Field::new(ix, s.layer, s.width - 2 * ROUNDING, &info, Some(net), &moving, &[]);
+    let f = field();
     let mine = own(s, net);
-    let mut bumps = Field::new(ix, s.layer, s.width, &info, Some(net), &moving, &[]);
+    let mut bumps = field();
     bumps.own = Some(&mine);
-    let straight = |w: &[Point]| !off_line(s, w[0]) && !off_line(s, w[1]);
-    path.windows(2).all(|w| if straight(w) { f.clear(w[0], w[1]) } else { bumps.clear(w[0], w[1]) })
-        && touching(ix, s, net).all(|o| path.windows(2).any(|w| straight(w) && distance(&Shape::capsule(w[0], w[1], s.width), &o.shape).0 < 0.5))
-}
-
-/// The track from `a` to `b` with `k` bumps of height `h` to `side` (+1 left, -1 right), legs `u`
-/// apart (centre to centre), centred along it; a trombone spans `run`.
-fn meander(a: Point, b: Point, style: Style, k: usize, h: f64, u: f64, run: f64, side: f64) -> Vec<Point> {
-    let l = a.distance(b);
-    let t = ((b.x - a.x) as f64 / l, (b.y - a.y) as f64 / l);
-    let n = (-t.1 * side, t.0 * side);
-    let at = |x: f64, y: f64| pt(a.x + (t.0 * x + n.0 * y).round() as Coord, a.y + (t.1 * x + n.1 * y).round() as Coord);
-    let run = style.run(k, u, run);
-    let x0 = (l - run) / 2.0;
-    let mut out = vec![a];
-    out.extend(style.shape(k, h, u, run).into_iter().map(|(x, y)| at(x0 + x, y)));
-    out.push(b);
-    out.dedup();
-    out
-}
-
-/// `p` moved `off` to the left of the polyline at each point (mitred corners), so a track beside
-/// the line follows it at the same gap. The ends move square to their segments.
-fn offset(p: &[(f64, f64)], off: f64) -> Vec<(f64, f64)> {
-    let n = |a: (f64, f64), b: (f64, f64)| {
-        let l = (b.0 - a.0).hypot(b.1 - a.1);
-        (-(b.1 - a.1) / l, (b.0 - a.0) / l)
-    };
-    (0..p.len())
-        .map(|i| {
-            let m = match (i.checked_sub(1).map(|j| n(p[j], p[i])), p.get(i + 1).map(|q| n(p[i], *q))) {
-                (Some(x), Some(y)) => {
-                    let d = 1.0 + x.0 * y.0 + x.1 * y.1;
-                    ((x.0 + y.0) / d, (x.1 + y.1) / d)
-                }
-                (Some(x), None) | (None, Some(x)) => x,
-                (None, None) => (0.0, 0.0),
-            };
-            (p[i].0 + off * m.0, p[i].1 + off * m.1)
-        })
-        .collect()
-}
-
-fn length(p: &[Point]) -> f64 {
-    p.windows(2).map(|w| w[0].distance(w[1])).sum()
+    path.iter().all(|p| if let Piece::Line(a, b) = p && straight(s, p) { f.clear(*a, *b) } else { true })
+        && bumps_of(s, path).all(|(_, a, b, _)| bumps.clear(a, b))
+        && touching(ix, s, net).all(|o| path.iter().any(|p| matches!(p, Piece::Line(a, b) if straight(s, p) && distance(&Shape::capsule(*a, *b, s.width), &o.shape).0 < 0.5)))
 }
 
 /// Bumps on track `s`, and with a `partner` (the other net of a pair, beside it) on both, the
 /// pair's gap kept: the bumps are drawn on the pair's centreline and each track follows it at half
 /// the pitch. Returns the bump count and each track's new path.
-fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, NetId)>, need: f64, opts: &TuneOptions, al: Along) -> Result<(usize, Vec<(Id, Vec<Point>)>), String> {
+fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, NetId)>, need: f64, opts: &TuneOptions, al: Along) -> Result<(usize, Vec<(Id, Path)>), String> {
     let mm = |v: f64| format!("{:.3}mm", v / 1e6);
     let style = opts.style;
     let w = s.width as f64;
     let l = s.a.distance(s.b);
-    let dir = ((s.b.x - s.a.x) as f64 / l, (s.b.y - s.a.y) as f64 / l);
-    let left = (-dir.1, dir.0);
-    let local = |p: Point| {
-        let (dx, dy) = ((p.x - s.a.x) as f64, (p.y - s.a.y) as f64);
-        (dx * dir.0 + dy * dir.1, dx * left.0 + dy * left.1)
-    };
-    let world = |(x, y): (f64, f64)| pt(s.a.x + (dir.0 * x + left.0 * y).round() as Coord, s.a.y + (dir.1 * x + left.1 * y).round() as Coord);
+    let frame = Frame::new(s.a, s.b);
+    let local = |p: Point| frame.local(p);
     // The pair's centreline is half way to the partner; the bumps go where both tracks run.
     let (e, lo, hi) = match partner {
         Some((q, _)) => {
@@ -361,8 +299,8 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
         None => (0.0, 0.0, l),
     };
     let d = e.abs();
-    let amp = opts.amplitude.map_or(style.default_amplitude(w), |a| a as f64);
-    let u = opts.spacing.map_or(3.0 * w, |g| g as f64) + w + d;
+    let pattern = Pattern::new(opts, w, d);
+    let (amp, u) = (pattern.amp, pattern.u);
     let margin = u.max(if style == Style::Trombone { u } else { amp }) + w + d / 2.0;
     // Bumps stay between joints: in the stretch where they were started.
     let mut taken = joints(board, ix, s, net);
@@ -387,58 +325,82 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
     if fit == 0 {
         return Err(format!("move further along track {} to make room for a bump (each takes {} of track){why}", al.track.0, mm(2.0 * u)));
     }
-    let want = (need / style.gain(amp, u)).ceil().max(1.0) as usize;
-    let want = if style == Style::Trombone { 1 } else { want };
-    // The last bump that reaches the target lands on it: all bumps a little lower.
-    let height = |k: usize| if k >= want { style.height(need / k as f64, u).min(if style == Style::Trombone { amp } else { f64::MAX }) } else { amp };
     let lanes: Vec<(&Seg, NetId, f64, Option<usize>)> = match partner {
         Some((q, qn)) => vec![(s, net, -e / 2.0, Some(q.at)), (q, qn, e / 2.0, Some(s.at))],
         None => vec![(s, net, 0.0, None)],
     };
-    let paths = |k: usize, h: f64, side: f64| -> Vec<(Id, Vec<Point>)> {
-        let run = style.run(k, u, span);
-        let p = if t1 >= t0 { t0 } else { t0 - run };
-        let mut c = vec![(lo, e / 2.0)];
-        c.extend(style.shape(k, h, u, run).into_iter().map(|(x, y)| (p + x, e / 2.0 + side * y)));
-        c.push((hi, e / 2.0));
-        lanes
-            .iter()
-            .map(|(t, _, off, _)| {
-                let o = offset(&c, *off);
-                let mut mid: Vec<Point> = o[1..o.len() - 1].iter().map(|q| world(*q)).collect();
-                if local(t.a).0 > local(t.b).0 {
-                    mid.reverse();
-                }
-                let mut v = vec![t.a];
-                v.extend(mid);
-                v.push(t.b);
-                v.dedup();
-                (t.id, v)
-            })
-            .collect()
+    let paths = |b: Bumps, side: f64| -> Option<Vec<(Id, Path)>> {
+        let x0 = if t1 >= t0 { t0 } else { t0 - b.run };
+        lanes.iter().map(|(t, _, off, _)| Some((t.id, pattern.path(b, &Place { frame: &frame, x0, side, middle: e / 2.0, off: *off, ends: (t.a, t.b) })?))).collect()
     };
-    let ok = |v: &[(Id, Vec<Point>)]| lanes.iter().zip(v).all(|((t, n, _, skip), (_, p))| clear(board, ix, t, *n, *skip, p));
+    let ok = |v: &[(Id, Path)]| lanes.iter().zip(v).all(|((t, n, _, skip), (_, p))| clear(board, ix, t, *n, *skip, p));
     let sides: &[f64] = match al.side {
         Some(x) if x < 0 => &[-1.0],
         Some(_) => &[1.0],
         None => &[1.0, -1.0],
     };
-    let mut best = (0, 1.0);
-    for &side in sides {
-        let mut k = fit.min(want);
-        while k > best.0 && !ok(&paths(k, height(k), side)) {
-            k -= 1;
+    // Whether more track would not help: the bumps already go as far as they can.
+    let whole = [lo + margin, hi - margin].iter().any(|x| (t1 - x).abs() < 1.0);
+    // The best so far, and whether it reaches the target.
+    let mut best: Option<(bool, Fitted)> = None;
+    for bend in opts.corners.ways() {
+        // Corners of another kind only where they alone reach the target, or nothing else fits.
+        let other = bend.corners != opts.corners;
+        if other && best.as_ref().is_some_and(|b| b.0) {
+            break;
         }
-        if k > best.0 {
-            best = (k, side);
+        let want = pattern.count(bend, need, span, fit);
+        // Bumps that reach the target land on it, all of them a little lower.
+        let bumps = |k: usize| {
+            let run = style.run(k, u, span);
+            let h = if want.is_some_and(|n| k >= n) { solve(need, amp, |h| pattern.gain(Bumps { bend, k, h, run })) } else { amp };
+            Bumps { bend, k, h, run }
+        };
+        let most = match want {
+            Some(1) if fit > 1 && pattern.pairs_up(bumps(2)) => 2,
+            Some(n) => n,
+            None => fit,
+        };
+        let mut found: Option<Fitted> = None;
+        for &side in sides {
+            let more = |k: usize| found.as_ref().is_none_or(|f| k > f.k);
+            let fits = (1..=most).rev().take_while(|&k| more(k)).find_map(|k| paths(bumps(k), side).filter(|p| ok(p)).map(|paths| Fitted { k, gain: pattern.gain(bumps(k)), paths }));
+            found = fits.or(found);
+        }
+        // No room for bumps that high: more of them, lower, still reach the target.
+        if let Some(n) = want.filter(|&n| found.as_ref().is_none_or(|f| f.k < n)) {
+            let lower = (n + 1..=fit).find_map(|k| sides.iter().find_map(|&side| paths(bumps(k), side).filter(|p| ok(p)).map(|paths| Fitted { k, gain: pattern.gain(bumps(k)), paths })));
+            found = lower.or(found);
+        }
+        let Some(f) = found else { continue };
+        let reaches = want.is_some_and(|n| f.k >= n);
+        let blocked = f.k < most;
+        // More bumps than the target needs at full height: smaller corners may do with fewer.
+        let done = if reaches { f.k <= most } else { !(whole || blocked) };
+        let better = match &best {
+            None => true,
+            Some((true, b)) => reaches && f.k < b.k,
+            Some((false, b)) => reaches || !other && f.gain > b.gain,
+        };
+        if better {
+            best = Some((reaches, f));
+        }
+        if done {
+            break;
         }
     }
-    let (k, side) = best;
-    if k == 0 {
+    let Some((_, best)) = best else {
         let where_ = if sides.len() == 1 { "on that side (try the other side" } else { "on either side (move the neighbours" };
-        return Err(format!("no room beside track {} for a {} bump {where_}, or lower the amplitude){why}", al.track.0, mm(height(1).min(amp))));
-    }
-    Ok((k, paths(k, height(k), side)))
+        return Err(format!("no room beside track {} for a bump up to {} high {where_}, or lower the amplitude){why}", al.track.0, mm(amp)));
+    };
+    Ok((best.k, best.paths))
+}
+
+/// Bumps that fit along a track, and what they add.
+struct Fitted {
+    k: usize,
+    gain: f64,
+    paths: Vec<(Id, Path)>,
 }
 
 /// Lengthen `net` to `opts.target` with meanders in its free straight tracks.
@@ -459,7 +421,6 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
     }
     let ix = Index::new(board);
     let segs = segs(board, &ix, net);
-    let style = opts.style;
     if let Some(al) = opts.along {
         let s = segs.iter().find(|s| s.id == al.track).ok_or_else(|| format!("item {} is not a straight track of {name} (click a track of the net)", al.track.0))?;
         let (k, paths) = along(board, &ix, s, net, None, need, opts, al)?;
@@ -479,81 +440,144 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
         parts.extend(free(0.0, s.a.distance(s.b), &taken).into_iter().map(|(x, y)| Seg { id: s.id, at: s.at, layer: s.layer, a: on(s, x), b: on(s, y), width: s.width }));
     }
     parts.sort_by(|x, y| y.a.distance(y.b).total_cmp(&x.a.distance(x.b)));
-    // Room at full amplitude: (segment, bumps, side, run), longest stretches first.
-    let mut slots: Vec<(usize, usize, f64, f64)> = vec![];
+    // Bumps of one height, as few as reach the target; a single one away from the others only
+    // when nothing else does.
+    let ways = opts.corners.ways();
+    let own = ways.iter().filter(|b| b.corners == opts.corners).map(|b| (*b, false));
+    let mut most = 0.0;
+    let mut room = false;
+    for (bend, single) in own.chain(ways.iter().map(|b| (*b, true))) {
+        match spread(board, &ix, net, &parts, opts, bend, need, single) {
+            Ok(done) => {
+                for (i, path, k) in done {
+                    gained_into(&mut out, &parts[i], path, k);
+                }
+                stitch(&mut out, &segs);
+                return Ok(out);
+            }
+            Err(have) => {
+                most = f64::max(most, have.min(need));
+                room |= have >= need;
+            }
+        }
+    }
+    if room {
+        return Err(format!("the meanders on {name} would break a clearance rule (give a smaller amplitude)"));
+    }
+    Err(format!(
+        "only room for {} more on {name}, it needs {} more to reach {} (give a larger amplitude or smaller spacing, or reroute {name} with longer straight runs clear of other copper){}",
+        mm(most.round() as Coord),
+        mm(need.round() as Coord),
+        mm(opts.target),
+        joint.unwrap_or_default()
+    ))
+}
+
+/// Bumps on one stretch of track.
+struct Slot<'a> {
+    part: usize,
+    s: &'a Seg,
+    pattern: Pattern,
+    frame: Frame,
+    /// Bumps used, and how many there is room for.
+    k: usize,
+    room: usize,
+    side: f64,
+    usable: f64,
+}
+
+impl Slot<'_> {
+    fn bumps(&self, bend: Bend, k: usize, h: f64) -> Bumps {
+        Bumps { bend, k, h, run: self.pattern.style.run(k, self.pattern.u, self.usable) }
+    }
+
+    /// The bumps from `x0` along the stretch, in its middle when none.
+    fn path(&self, b: Bumps, x0: Option<f64>) -> Option<Path> {
+        let x0 = x0.unwrap_or((self.s.a.distance(self.s.b) - b.run) / 2.0).round();
+        self.pattern.path(b, &Place { frame: &self.frame, x0, side: self.side, middle: 0.0, off: 0.0, ends: (self.s.a, self.s.b) })
+    }
+}
+
+/// Bumps that add `need` over the stretches `parts` (longest first): the stretch, its path and
+/// its bumps. The error is how much there is room for. With `single` false, one bump on its own
+/// in one of several stretches is refused too.
+#[allow(clippy::too_many_arguments)]
+fn spread(board: &Board, ix: &Index, net: NetId, parts: &[Seg], opts: &TuneOptions, bend: Bend, need: f64, single: bool) -> Result<Vec<(usize, Path, usize)>, f64> {
+    let mut slots: Vec<Slot> = vec![];
     let mut have = 0.0;
     let mut planned: Vec<Planned> = vec![];
-    for (i, s) in parts.iter().enumerate() {
+    let fits = |s: &Seg, path: &[Piece], planned: &[Planned]| clear(board, ix, s, net, None, path) && apart(board, ix, s, net, path, planned);
+    for (part, s) in parts.iter().enumerate() {
         if have >= need {
             break;
         }
         let w = s.width as f64;
-        let amp = opts.amplitude.map_or(style.default_amplitude(w), |a| a as f64);
-        let u = opts.spacing.map_or(3.0 * w, |g| g as f64) + w;
-        let margin = u.max(amp) + w;
-        let usable = s.a.distance(s.b) - 2.0 * margin;
+        let pattern = Pattern::new(opts, w, 0.0);
+        let (amp, u) = (pattern.amp, pattern.u);
+        let usable = s.a.distance(s.b) - 2.0 * (u.max(amp) + w);
         if usable < u {
             continue;
         }
-        let kmax = style.fit(usable, u);
-        let mut best = (0, 1.0);
+        let kmax = opts.style.fit(usable, u);
+        let mut slot = Slot { part, s, pattern, frame: Frame::new(s.a, s.b), k: 0, room: 0, side: 1.0, usable };
+        let mut taken = None;
         for side in [1.0, -1.0] {
-            let mut k = kmax;
-            while k > best.0 && {
-                let path = meander(s.a, s.b, style, k, amp, u, usable, side);
-                !clear(board, &ix, s, net, None, &path) || !apart(board, &ix, s, net, &path, &planned)
-            } {
-                k -= 1;
-            }
-            if k > best.0 {
-                best = (k, side);
+            let try_ = Slot { side, frame: Frame::new(s.a, s.b), pattern: Pattern::new(opts, w, 0.0), ..slot };
+            if let Some((k, path)) = (slot.room + 1..=kmax).rev().find_map(|k| try_.path(try_.bumps(bend, k, amp), None).filter(|p| fits(s, p, &planned)).map(|p| (k, p))) {
+                (slot.room, slot.side) = (k, side);
+                taken = Some(path);
             }
         }
-        if best.0 > 0 {
-            slots.push((i, best.0, best.1, usable));
-            planned.extend(bumps_of(s, &meander(s.a, s.b, style, best.0, amp, u, usable, best.1)).map(|(a, b)| (s.layer, a, b, s.width)));
-            have += best.0 as f64 * style.gain(amp, u);
+        if let Some(path) = taken {
+            planned.extend(bumps_of(s, &path));
+            have += slot.pattern.gain(slot.bumps(bend, slot.room, amp));
+            slot.k = slot.room;
+            slots.push(slot);
         }
     }
     if have < need {
-        return Err(format!(
-            "only room for {} more on {name}, it needs {} more to reach {} (give a larger amplitude or smaller spacing, or reroute {name} with longer straight runs clear of other copper){}",
-            mm(have.round() as Coord),
-            mm(need.round() as Coord),
-            mm(opts.target),
-            joint.unwrap_or_default()
-        ));
+        return Err(have);
     }
-    // As few bumps as reach the target at full amplitude, each slot's bumps a little lower so the
-    // last one lands on it.
-    let mut left = need;
-    // Lower and fewer bumps sit elsewhere, so check the final ones against each other again.
-    planned.clear();
-    for (i, k, side, usable) in slots {
-        if left < 1.0 {
+    // The last stretch takes what the others leave.
+    let gain = |slots: &[Slot], part: f64| slots.iter().map(|s| s.pattern.gain(s.bumps(bend, s.k, s.pattern.amp * part))).sum::<f64>();
+    let (many, last) = (slots.len() > 1, slots.len() - 1);
+    while slots[last].k > 1 {
+        slots[last].k -= 1;
+        if gain(&slots, 1.0) < need {
+            slots[last].k += 1;
             break;
         }
-        let s = &parts[i];
-        let w = s.width as f64;
-        let amp = opts.amplitude.map_or(style.default_amplitude(w), |a| a as f64);
-        let u = opts.spacing.map_or(3.0 * w, |g| g as f64) + w;
-        let take = ((left / style.gain(amp, u)).ceil() as usize).clamp(1, k);
-        let h = style.height(left.min(take as f64 * style.gain(amp, u)) / take as f64, u).min(amp);
-        let path = meander(s.a, s.b, style, take, h, u, usable, side);
-        if !clear(board, &ix, s, net, None, &path) || !apart(board, &ix, s, net, &path, &planned) {
-            return Err(format!("the meanders on {name} would break a clearance rule (give a smaller amplitude)"));
-        }
-        left -= length(&path) - s.a.distance(s.b);
-        planned.extend(bumps_of(s, &path).map(|(a, b)| (s.layer, a, b, s.width)));
-        gained_into(&mut out, s, path, take);
     }
-    stitch(&mut out, &segs);
+    let even = |slots: &[Slot]| solve(need, 1e6, |part| gain(slots, part / 1e6)) / 1e6;
+    if slots[last].k == 1 && slots[last].room > 1 {
+        slots[last].k = 2;
+        let s = &slots[last];
+        if !many && !s.pattern.pairs_up(s.bumps(bend, 2, s.pattern.amp * even(&slots))) {
+            slots[last].k = 1;
+        }
+    }
+    if many && !single && slots[last].k == 1 && opts.style != Style::Trombone {
+        return Err(have);
+    }
+    let part = even(&slots);
+    // Lower and fewer bumps sit elsewhere, so check the final ones against each other again.
+    planned.clear();
+    let mut out = vec![];
+    for slot in &slots {
+        let b = slot.bumps(bend, slot.k, (slot.pattern.amp * part).round().max(1.0));
+        // In the middle, else where there was room for the full number.
+        let first = (slot.s.a.distance(slot.s.b) - slot.bumps(bend, slot.room, 0.0).run) / 2.0;
+        let spare = (slot.room - slot.k) as f64 * 2.0 * slot.pattern.u;
+        let path = [None, Some(first), Some(first + spare)].into_iter().find_map(|x0| slot.path(b, x0).filter(|p| fits(slot.s, p, &planned))).ok_or(have)?;
+        planned.extend(bumps_of(slot.s, &path));
+        out.push((slot.part, path, slot.k));
+    }
     Ok(out)
 }
 
 /// One path per track: its tuned stretches in order, with the straight copper between them.
 fn stitch(out: &mut Tuned, segs: &[Seg]) {
-    let mut tracks: Vec<(Id, Vec<Vec<Point>>)> = vec![];
+    let mut tracks: Vec<(Id, Vec<Path>)> = vec![];
     for (id, path) in out.replace.drain(..) {
         match tracks.iter_mut().find(|t| t.0 == id) {
             Some(t) => t.1.push(path),
@@ -562,11 +586,18 @@ fn stitch(out: &mut Tuned, segs: &[Seg]) {
     }
     for (id, mut paths) in tracks {
         let Some(s) = segs.iter().find(|s| s.id == id) else { continue };
-        paths.sort_by(|x, y| s.a.distance(x[0]).total_cmp(&s.a.distance(y[0])));
-        let mut path = vec![s.a];
-        path.extend(paths.into_iter().flatten());
-        path.push(s.b);
-        path.dedup();
+        paths.retain(|p| !p.is_empty());
+        paths.sort_by(|x, y| s.a.distance(x[0].start()).total_cmp(&s.a.distance(y[0].start())));
+        let mut path: Path = vec![];
+        for p in paths.into_iter().flatten().chain([Piece::Line(s.b, s.b)]) {
+            // The straight copper before a bump, from where the last one ended.
+            match (path.last_mut(), p) {
+                (None, Piece::Line(_, b)) => path.push(Piece::Line(s.a, b)),
+                (Some(q), Piece::Line(_, b)) if straight(s, q) && straight(s, &p) => *q = Piece::Line(q.start(), b),
+                _ => path.push(p),
+            }
+        }
+        path.retain(|p| p.start() != p.end());
         out.replace.push((id, path));
     }
 }
@@ -626,7 +657,7 @@ pub fn tune_pair(board: &Board, pos: NetId, neg: NetId, opts: &TuneOptions) -> R
     Ok(out)
 }
 
-fn gained_into(out: &mut Tuned, s: &Seg, path: Vec<Point>, k: usize) {
+fn gained_into(out: &mut Tuned, s: &Seg, path: Path, k: usize) {
     out.after += (length(&path) - s.a.distance(s.b)).round() as Coord;
     out.bumps += k;
     out.replace.push((s.id, path));
@@ -673,15 +704,127 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert!((t[0].after - t[1].after).abs() < 1000, "{} vs {}", t[0].after, t[1].after);
         assert!((t[0].after - mm(22.0)).abs() < 1000, "{}", t[0].after);
-        // Every piece of one track stays 0.4mm (centre to centre) from the other, where they run side by side.
-        let (p, n) = (&t[0].replace[0].1, &t[1].replace[0].1);
-        for w in p.windows(2) {
-            let m = pt((w[0].x + w[1].x) / 2, (w[0].y + w[1].y) / 2);
-            let d = n.windows(2).map(|v| seg_dist(m, v[0], v[1])).fold(f64::MAX, f64::min);
-            assert!(d >= mm(0.4) as f64 - 2.0, "{m:?} is {d} from D-");
-        }
         let e = tune_pair(&b, NetId(0), NetId(1), &TuneOptions { target: mm(20.0), ..opts.clone() }).unwrap_err();
         assert!(e.contains("skew tuning"), "{e}");
+    }
+
+    /// The path joins up from end to end, turns smoothly at every arc, and as points near it.
+    fn flat(p: &[Piece]) -> Vec<Point> {
+        for w in p.windows(2) {
+            assert!(w[0].end().distance(w[1].start()) <= 3.0, "{w:?} do not meet");
+        }
+        p.iter().flat_map(|q| q.chords(500)).collect()
+    }
+
+    /// The largest turn between one piece and the next, in degrees.
+    fn sharpest(p: &[Piece]) -> f64 {
+        let dir = |a: Point, b: Point| ((b.y - a.y) as f64).atan2((b.x - a.x) as f64).to_degrees();
+        let ways = |q: &Piece| match q {
+            Piece::Line(a, b) => (dir(*a, *b), dir(*a, *b)),
+            Piece::Arc(a) => (a.start + 90.0 * a.sweep.signum(), a.end_angle() + 90.0 * a.sweep.signum()),
+        };
+        p.windows(2).map(|w| ((ways(&w[1]).0 - ways(&w[0]).1 + 180.0).rem_euclid(360.0) - 180.0).abs()).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn corners_are_round_unless_asked_and_square_only_when_asked() {
+        // Along the board, back, and at an angle no grid has.
+        for (a, e) in [(pt(0, 0), pt(mm(20.0), 0)), (pt(mm(20.0), 0), pt(0, 0)), (pt(0, 0), pt(mm(12.3), mm(17.7)))] {
+            let mut b = Board { nets: vec![pcb::Net { name: "A".into() }], ..Default::default() };
+            track(&mut b, 1, 0, a, e);
+            for style in Style::ALL {
+                for corners in Corners::ALL {
+                    for more in [0.05, 0.4, 1.0, 3.0] {
+                        for along in [None, Some(Along { track: Id(1), from: a, to: e, side: Some(-1) })] {
+                            let opts = TuneOptions { target: net_length(&b, NetId(0)) + mm(more), style, corners, along, ..Default::default() };
+                            let what = format!("{style:?} {corners:?} {more} {along:?}");
+                            let t = tune_length(&b, NetId(0), &opts).unwrap_or_else(|e| panic!("{what}: {e}"));
+                            let p = &t.replace[0].1;
+                            flat(p);
+                            assert_eq!((p[0].start(), p[p.len() - 1].end()), (a, e), "{what}");
+                            let turn = sharpest(p);
+                            match corners {
+                                Corners::Rounded => assert!(turn < 0.5, "{what}: {turn}"),
+                                Corners::Lines => assert!(turn < 46.0, "{what}: {turn}"),
+                                Corners::Square => assert!(p.iter().all(|q| matches!(q, Piece::Line(..))), "{what}"),
+                            }
+                            let mut done = b.clone();
+                            t.apply(&mut done, &mut (100..).map(Id));
+                            assert!((net_length(&done, NetId(0)) - opts.target).abs() <= 100, "{what}: {} for {}", net_length(&done, NetId(0)), opts.target);
+                            assert_eq!(done.items.len(), p.len());
+                        }
+                    }
+                }
+            }
+        }
+        for c in Corners::ALL {
+            assert_eq!(Corners::parse(c.name()), Some(c));
+        }
+        assert_eq!((Corners::parse("Mitered_Arcs"), Corners::parse("mitered lines")), (Some(Corners::Rounded), Some(Corners::Lines)));
+    }
+
+    #[test]
+    fn a_pair_keeps_its_gap_all_the_way_round() {
+        let b = board();
+        for style in Style::ALL {
+            for corners in Corners::ALL {
+                for more in [0.1, 0.6, 2.0] {
+                    for side in [1, -1] {
+                        let opts = TuneOptions { target: mm(20.0 + more), style, corners, along: Some(Along { track: Id(1), from: pt(mm(3.0), 0), to: pt(mm(20.0), 0), side: Some(side) }), ..Default::default() };
+                        let what = format!("{style:?} {corners:?} {more} {side}");
+                        let t = tune_pair(&b, NetId(0), NetId(1), &opts).unwrap_or_else(|e| panic!("{what}: {e}"));
+                        assert!((t[0].after.max(t[1].after) - opts.target).abs() <= 100, "{what}: {} {}", t[0].after, t[1].after);
+                        // Square teeth turn unevenly, so only they give the two different lengths.
+                        assert!((style, corners) == (Style::Sawtooth, Corners::Square) || (t[0].after - t[1].after).abs() <= 100, "{what}: {} {}", t[0].after, t[1].after);
+                        let (p, n) = (flat(&t[0].replace[0].1), flat(&t[1].replace[0].1));
+                        let most = if corners == Corners::Rounded { mm(0.4) as f64 + 1000.0 } else { f64::MAX };
+                        for q in &p {
+                            let d = n.windows(2).map(|v| seg_dist(*q, v[0], v[1])).fold(f64::MAX, f64::min);
+                            assert!(d >= mm(0.4) as f64 - 1000.0 && d <= most, "{what}: {q:?} is {d} from D-");
+                        }
+                        if corners == Corners::Rounded {
+                            assert!(t.iter().all(|t| sharpest(&t.replace[0].1) < 0.5), "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn little_room_makes_the_corners_smaller_then_45_degrees() {
+        // A straight run with room for a few bumps: the target asks more and more of them.
+        let mut b = Board { nets: vec![pcb::Net { name: "A".into() }], ..Default::default() };
+        track(&mut b, 1, 0, pt(0, 0), pt(mm(8.0), 0));
+        let mut seen = vec![];
+        let mut target = mm(8.1);
+        while let Ok(t) = tune_length(&b, NetId(0), &TuneOptions { target, ..Default::default() }) {
+            let p = &t.replace[0].1;
+            assert!(sharpest(p) < 46.0, "never square: {p:?}");
+            let r = p.iter().filter_map(|q| if let Piece::Arc(a) = q { Some(a.radius) } else { None }).min();
+            if seen.last() != Some(&r) {
+                seen.push(r);
+            }
+            target += mm(0.05);
+        }
+        let largest = seen.iter().flatten().max().copied().unwrap_or(0);
+        assert!((mm(0.39)..=mm(0.4)).contains(&largest) && seen.contains(&Some(mm(0.15))) && seen.last() == Some(&None), "{seen:?}");
+    }
+
+    #[test]
+    fn bumps_are_the_same_height_with_none_left_on_its_own() {
+        // Two runs with a corner between: the first has not enough room.
+        let mut b = Board { nets: vec![pcb::Net { name: "A".into() }], ..Default::default() };
+        track(&mut b, 1, 0, pt(0, 0), pt(mm(12.0), 0));
+        track(&mut b, 2, 0, pt(mm(12.0), 0), pt(mm(12.0), mm(11.0)));
+        for target in 24..34 {
+            let target = mm(f64::from(target));
+            let t = tune_length(&b, NetId(0), &TuneOptions { target, ..Default::default() }).unwrap();
+            let tops: Vec<Coord> = t.replace.iter().map(|(id, p)| flat(p).iter().map(|q| if *id == Id(1) { q.y.abs() } else { (q.x - mm(12.0)).abs() }).max().unwrap()).collect();
+            assert!(tops.iter().all(|h| (h - tops[0]).abs() <= 2), "{target}: {tops:?}");
+            let legs = |p: &Path| p.iter().filter(|q| matches!(q, Piece::Arc(_))).count();
+            assert!(t.replace.len() == 1 || t.replace.iter().all(|(_, p)| legs(p) > 4), "{target}: one bump on its own");
+        }
     }
 
     #[test]
@@ -693,7 +836,7 @@ mod tests {
         track(&mut b, 3, 0, pt(mm(20.0), mm(1.5)), pt(0, mm(1.5)));
         let t = tune_length(&b, NetId(0), &TuneOptions { target: mm(70.0), ..Default::default() }).unwrap();
         assert!(t.replace.len() >= 2, "both runs are needed");
-        let pieces: Vec<(Id, Point, Point)> = t.replace.iter().flat_map(|(id, p)| p.windows(2).map(|w| (*id, w[0], w[1]))).collect();
+        let pieces: Vec<(Id, Point, Point)> = t.replace.iter().flat_map(|(id, p)| p.iter().flat_map(|q| q.chords(500).windows(2).map(|w| (*id, w[0], w[1])).collect::<Vec<_>>())).collect();
         for (i, a) in pieces.iter().enumerate() {
             for c in pieces[i + 1..].iter().filter(|c| c.0 != a.0) {
                 let d = [seg_dist(a.1, c.1, c.2), seg_dist(a.2, c.1, c.2), seg_dist(c.1, a.1, a.2), seg_dist(c.2, a.1, a.2)].into_iter().fold(f64::MAX, f64::min);

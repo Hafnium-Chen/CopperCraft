@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::routing::on_layer;
+use coppercraft_model::pairs::scoped_pairs;
 use coppercraft_rules::values::MatchedLengths;
 
 /// The routed nets one MatchedLengths rule holds to the same length.
@@ -240,18 +241,18 @@ fn mm3(v: f64) -> String {
 
 impl<'a> Ctx<'a> {
     pub(crate) fn hispeed(&mut self, board: &Board) {
-        let pairs = diff_pairs(board);
         if !of_kind(self.rules, &RuleKind::DiffPairsRouting).is_empty() {
             // Altium: a pair's widths are for its Differential Pairs Routing rule, "and not" for a
-            // Width rule. A track that rule gives no width keeps the Width rule's verdict.
+            // Width rule. A track that rule gives no width keeps the Width rule's verdict. On a
+            // board that defines its pairs, nets only named like one are no pair here.
             let mut judged = HashSet::new();
-            for p in &pairs {
+            for p in &scoped_pairs(board) {
                 self.diff_pair(board, p, &mut judged);
             }
             self.out.retain(|v| v.kind != Kind::Width || !matches!(v.items[..], [ItemRef::Item(id)] if judged.contains(&id)));
         }
         if !of_kind(self.rules, &RuleKind::MatchedLengths).is_empty() {
-            self.matched_lengths(board, &pairs);
+            self.matched_lengths(board, &diff_pairs(board));
         }
         if !of_kind(self.rules, &RuleKind::Length).is_empty() {
             self.net_lengths(board);
@@ -335,6 +336,9 @@ impl<'a> Ctx<'a> {
             if min.or(max).is_some() {
                 judged.insert(r.id);
             }
+            if silent(rule) {
+                continue;
+            }
             // Interactive routing rounds widths to 10 nm; imported profile widths allow the DRC measurement tolerance.
             let slack = if solved.is_some() { SLACK as Coord } else { 5 };
             if min.is_some_and(|m| r.width < m.saturating_sub(slack)) || max.is_some_and(|m| r.width > m.saturating_add(slack)) {
@@ -346,6 +350,9 @@ impl<'a> Ctx<'a> {
                 let message = format!("{tag}: pair {}: item {} on {lname} is {:.3} mm wide; the pair's tracks there must be {want}", p.name, r.id.0, to_mm(r.width));
                 found.push(Violation { kind: Kind::DiffPair, message, at: r.mid(), items: vec![ItemRef::Item(r.id)] });
             }
+        }
+        if silent(rule) {
+            return;
         }
         let gaps = &d.gaps;
         let rule_max = gaps.max_gap.or(gaps.preferred_gap).or(gaps.min_gap).map_or(0.0, |l| l.0 as f64);
@@ -566,6 +573,48 @@ mod tests {
             change(&mut other.rules[0]);
             assert_eq!(width_errors(&other), [(Kind::Width, item(1)), (Kind::Width, item(3))], "{:?}", other.rules[0]);
         }
+    }
+
+    #[test]
+    fn nets_named_like_a_pair_are_one_only_on_a_board_that_defines_none() {
+        let mut r = pair_rule(vec![("TOPLAYER".into(), widths(0.1, 0.12))]);
+        r.set("MINLIMIT", "0.5mm");
+        let mut b = board(r);
+        b.rules.push(width_rule(0.1016, 0.3, vec![]));
+        b.nets.extend(["ETH_A", "ETH_B"].map(|n| Net { name: n.into() }));
+        // Both couples are too thin for either rule and 0.25 mm apart, under the pair rule's 0.5 mm.
+        for (net, y) in [(0, 10.0), (1, 10.3), (3, 15.0), (4, 15.3)] {
+            track(&mut b, net, pt(mm(5.0), mm(y)), pt(mm(25.0), mm(y)), mm(0.05));
+        }
+        let item = |i: u64| ItemRef::Item(Id(i));
+        // No pair is defined, so USB_P and USB_N are one by name.
+        assert_eq!(width_errors(&b), [(Kind::Width, item(3)), (Kind::Width, item(4)), (Kind::DiffPair, item(1)), (Kind::DiffPair, item(2))]);
+        assert_eq!(kinds(&b).len(), 3, "two widths and a gap: {:?}", check(&b));
+        // ETH is defined: it is the only pair, and the USB nets are for the Width rule.
+        b.pairs.push(pcb::DiffPair { name: "ETH".into(), positive: "ETH_A".into(), negative: "ETH_B".into() });
+        assert_eq!(width_errors(&b), [(Kind::Width, item(1)), (Kind::Width, item(2)), (Kind::DiffPair, item(3)), (Kind::DiffPair, item(4))]);
+        assert_eq!(kinds(&b).len(), 3, "two widths and a gap: {:?}", check(&b));
+    }
+
+    /// An Altium board whose batch DRC leaves the pair rules out.
+    #[test]
+    fn a_pair_rule_that_is_not_checked_keeps_its_tracks_and_reports_nothing() {
+        let mut r = pair_rule(vec![("TOPLAYER".into(), widths(0.1, 0.12))]);
+        r.set("MINLIMIT", "0.5mm");
+        let mut b = board(r);
+        b.rules.push(width_rule(0.1016, 0.3, vec![]));
+        track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.1));
+        track(&mut b, 1, pt(mm(5.0), mm(10.3)), pt(mm(25.0), mm(10.3)), mm(0.05));
+        track(&mut b, 2, pt(mm(5.0), mm(15.0)), pt(mm(25.0), mm(15.0)), mm(0.1));
+        // USB_N is too thin for the pair rule and the two are too close, but only CLK is judged by Width.
+        assert_eq!(kinds(&b), [Kind::DiffPair, Kind::DiffPair]);
+        b.rules[0].set("DRCCHECK", "FALSE");
+        assert_eq!(width_errors(&b), [(Kind::Width, ItemRef::Item(Id(3)))]);
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        assert!(!evaluated_rules(&b).iter().any(|(k, _)| *k == RuleKind::DiffPairsRouting));
+        // It says nothing of its scope either.
+        b.rules[0].set_scope1("IsBGA");
+        assert!(!check(&b).iter().any(|v| v.kind == Kind::UncheckedScope), "{:?}", check(&b));
     }
 
     #[test]

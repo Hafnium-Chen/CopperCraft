@@ -236,15 +236,50 @@ fn plane_warnings(board: &Board) -> Vec<String> {
     planes.into_iter().map(said).collect()
 }
 
+/// Text of the board itself that these files show as typed, though it names a value as Altium does
+/// (`.Name`): the project has none, or it changes with the day or the layer. `board` is as it is made
+/// ([`coppercraft_model::panel::flatten`]), so the names that have a value are filled in.
+fn unfilled_text(board: &Board) -> std::collections::BTreeSet<String> {
+    let texts = board.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None });
+    texts.flat_map(|t| coppercraft_model::part_text::dot_names(&t.text).map(move |name| {
+        let on = match t.layer {
+            Layer::TopOverlay => "the top silkscreen".into(),
+            Layer::BottomOverlay => "the bottom silkscreen".into(),
+            Layer::Mechanical(n) => format!("mechanical layer {n}"),
+            l => format!("layer {l:?}"),
+        };
+        let fix = if coppercraft_model::part_text::per_plot(name) {
+            format!("`.{name}` depends on the day or the layer plotted, and is not filled in here: write the words themselves (pcb.set_text)")
+        } else if t.text_box.is_none() && t.text.split_whitespace().count() > 1 {
+            format!("as in Altium, `.{name}` is filled in among other words only in a text with a box: place it as a text of its own, or write the words themselves (pcb.set_text)")
+        } else {
+            format!("the project has no value for `.{name}`: add a project parameter `{name}` (sch.sheet.template.apply `params`), or write the words themselves (pcb.set_text)")
+        };
+        format!("the text {:?} on {on} is made as it is typed: {fix}", t.text)
+    })).collect()
+}
+
+/// What an older import read wrongly, for `board` and each board on the flattened panel it is:
+/// keepouts as copper, bare vias and copper as covered by mask, and inner copper.
+pub fn import_warnings(board: &Board) -> Vec<String> {
+    let said = |who: &str, rev: u32| {
+        let read = [
+            ((1..KEEPOUT_REV).contains(&rev), "read keepouts on copper layers as copper, so the fab files may have copper where the design keeps it out"),
+            ((1..MASK_REV).contains(&rev), "did not read where Altium leaves vias and copper bare of solder mask, so the solder mask files cover them"),
+            // Older boards are told to import again by the two above.
+            ((MASK_REV..PADS_REV).contains(&rev), "could read the copper of pads, internal planes and polygons wrongly, mostly on inner layers"),
+        ];
+        read.into_iter().filter(|r| r.0).map(|(_, what)| format!("{who} was imported from Altium by an older CopperCraft, which {what}: import it again before making fab files")).collect::<Vec<_>>()
+    };
+    let on_panel = board.copied.boards.iter().flat_map(|(name, rev)| said(&format!("board `{name}`"), *rev));
+    said("this board", board.imported).into_iter().chain(on_panel).collect()
+}
+
 /// What to know before sending `board`'s files to a fab: its blind and buried vias, copper drawn on
-/// internal planes, and what an older import read wrongly: keepouts as copper, and bare vias and
-/// copper as covered by mask; and what the import could not hold.
+/// internal planes, what an older import read wrongly ([`import_warnings`]), text with no value, and
+/// what the import could not hold.
 pub fn fab_warnings(board: &Board) -> Vec<String> {
-    let keepouts = (1..KEEPOUT_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which read keepouts on copper layers as copper, so these files may have copper where the design keeps it out: import it again before making fab files".to_string());
-    let mask = (1..MASK_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which did not read where Altium leaves vias and copper bare of solder mask, so the solder mask files cover them: import it again before making fab files".to_string());
-    // Older boards are told to import again by the two above.
-    let pads = (MASK_REV..PADS_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which could read the copper of pads, internal planes and polygons wrongly, mostly on inner layers: import it again before making fab files".to_string());
-    blind_warning(board).into_iter().chain(plane_warnings(board)).chain(keepouts).chain(mask).chain(pads).chain(board.not_held.iter().cloned()).collect()
+    blind_warning(board).into_iter().chain(plane_warnings(board)).chain(import_warnings(board)).chain(unfilled_text(board)).chain(board.not_held.iter().cloned()).collect()
 }
 
 pub fn collect(board: &Board, opts: &Options) -> Collected {

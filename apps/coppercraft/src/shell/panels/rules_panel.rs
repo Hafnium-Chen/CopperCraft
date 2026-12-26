@@ -89,11 +89,11 @@ impl Shell {
         };
         self.rules_bar(ui, bi);
         let mut full = ui.available_rect_before_wrap();
-        full.set_height(height_left(ui, 0.0) + crate::shell::panel_parts::SOON);
+        full.set_height(height_left(ui, 0.0) + crate::shell::panel_parts::soon_room());
         if full.width() < WIDE {
             self.rule_classes(ui, bi, 7.0 * ROW);
             self.rules_in(ui, bi, 4.0 * ROW);
-            let left = height_left(ui, 0.0) + crate::shell::panel_parts::SOON;
+            let left = height_left(ui, 0.0) + crate::shell::panel_parts::soon_room();
             return self.violations(ui, bi, left.max(9.0 * ROW), false);
         }
         full.set_height(full.height().max(8.0 * ROW));

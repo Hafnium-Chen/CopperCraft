@@ -179,6 +179,11 @@ pub fn built(k: &RuleKind) -> bool {
     coppercraft_drc::checks(k) || matches!(k, K::SolderMaskExpansion | K::PasteMaskExpansion | K::PlaneConnect | K::PlaneClearance)
 }
 
+/// What to say of rules of a kind that is not [`built`].
+pub fn unused_note() -> &'static str {
+    if crate::shell::soon::shown() { "Coming soon: these rules are kept and exported, but nothing checks or uses them yet." } else { "These rules are kept and exported, but nothing checks or uses them." }
+}
+
 pub fn kinds_of(cat: Category, draft: &[Rule]) -> Vec<RuleKind> {
     let mut v: Vec<RuleKind> = match cat {
         Category::SignalIntegrity => SiKind::ALL.iter().map(|s| RuleKind::SignalIntegrity(*s)).collect(),

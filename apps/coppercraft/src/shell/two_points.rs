@@ -167,8 +167,9 @@ mod tests {
         "sch.place.directives.compile_mask",
         "sch.place.directives.blanket",
     ];
-    const BOARD: [&str; 8] = [
+    const BOARD: [&str; 9] = [
         "pcb.place.fill",
+        "pcb.place.rectangle",
         "pcb.place.keepout.fill",
         "pcb.place.arc.arc_edge",
         "pcb.place.arc.full_circle",

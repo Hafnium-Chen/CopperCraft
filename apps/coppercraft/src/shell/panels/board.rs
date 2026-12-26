@@ -76,12 +76,12 @@ impl Shell {
         let shown = Popup { id: "class_window", title: "Object Class Explorer", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
             Part::Body => {
                 let kinds = ["Net Classes", "Differential Pair Classes", "Component Classes", "Design Channel Classes", "From-To Classes", "Layer Classes", "Pad Classes", "Polygon Classes", "Structure Classes"];
-                // The model has net classes and differential pairs; the rest are listed as Soon.
+                // The model has net classes and differential pairs; the rest are listed as Soon, or not at all in a release.
                 let built = 2;
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(200.0);
-                        for (i, k) in kinds.iter().enumerate() {
+                        for (i, k) in kinds.iter().enumerate().take(if crate::shell::soon::shown() { kinds.len() } else { built }) {
                             let r = ui.add_enabled(i < built, egui::Button::selectable(self.pn.class_kind == i, *k).min_size(vec2(ui.available_width(), 0.0)));
                             if i >= built {
                                 crate::shell::soon::pill(ui, r.rect.right() - 4.0, r.rect.center().y);

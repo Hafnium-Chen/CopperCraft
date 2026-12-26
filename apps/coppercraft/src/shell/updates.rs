@@ -23,7 +23,7 @@ pub(super) const UPGRADE: &str = "sudo apt update && sudo apt install coppercraf
 pub struct Updates {
     platform: platform::Platform,
     started: bool,
-    cards: card::Cards,
+    pub(super) cards: card::Cards,
     /// Shown in place of the real state, in tests and pictures.
     pub(super) forced: Option<View>,
 }
@@ -63,6 +63,7 @@ impl Shell {
     /// Once a frame.
     pub(super) fn updates_frame(&mut self, ctx: &egui::Context) {
         if !std::mem::replace(&mut self.updates.started, true) {
+            self.whats_new_after_update();
             if let Ok(names) = std::env::var("COPPERCRAFT_UPDATES") {
                 self.updates.show(&names);
             } else if !quiet() && Channel::built().is_some() {
@@ -113,12 +114,12 @@ impl Updates {
 }
 
 /// Whether this run leaves updates alone.
-fn quiet() -> bool {
+pub(super) fn quiet() -> bool {
     super::dialog::automated() || crate::splash::headless()
 }
 
 /// Which version ran last, beside the other small notes the app keeps.
-fn version_file() -> Option<PathBuf> {
+pub(super) fn version_file() -> Option<PathBuf> {
     eframe::storage_dir("Coppercraft").map(|d| d.join("version.txt"))
 }
 

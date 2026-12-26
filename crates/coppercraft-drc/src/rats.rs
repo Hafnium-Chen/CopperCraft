@@ -63,18 +63,44 @@ fn refilled(cx: &Ctx, before: &Board) -> Vec<(usize, usize)> {
     out
 }
 
-fn lines(board: &Board, before: Option<&Board>) -> Vec<Rat> {
+/// The joined copper a pad, via or other object is part of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Joined {
+    /// The same for all that is joined.
+    pub group: usize,
+    /// How far the largest piece of a pour in the group reaches, in nanometres: 0 without one.
+    pub reach: Coord,
+}
+
+/// What each object of `board` is joined to by copper of its net, on any layer: the free objects in
+/// their order, then those of each part. None for an object without a net or copper, for a pour, whose
+/// pieces can be apart, and for a pad with a hole that is not plated.
+pub(crate) fn joined(board: &Board) -> Vec<Option<Joined>> {
     let cx = Ctx::flatten(board, &[]);
-    let objs = &cx.objs;
-    let mut uf = cx.copper_islands();
-    for (i, k) in before.map(|b| refilled(&cx, b)).unwrap_or_default() {
-        uf.union(i, k);
+    let mut uf = touching(&cx, cx.copper_islands());
+    let mut reach: HashMap<usize, Coord> = HashMap::new();
+    for (i, o) in cx.objs.iter().enumerate().filter(|(_, o)| cx.infos[o.info].kind == ObjectKind::Polygon) {
+        let (r, b) = (reach.entry(uf.find(i)).or_default(), o.geo.bbox);
+        *r = (*r).max(b.max.x - b.min.x + b.max.y - b.min.y);
     }
+    let mut out = vec![None; cx.owners];
+    for (i, o) in cx.objs.iter().enumerate() {
+        if o.net.is_some() && cx.infos[o.info].kind != ObjectKind::Polygon && !cx.unplated.contains(&o.owner) {
+            let group = uf.find(i);
+            out[o.owner] = Some(Joined { group, reach: reach.get(&group).copied().unwrap_or(0) });
+        }
+    }
+    out
+}
+
+/// `uf` with the copper of one net that touches joined, layer by layer.
+fn touching(cx: &Ctx, mut uf: Uf) -> Uf {
+    let objs = &cx.objs;
     for layer in 0..cx.copper.count() {
         let mut idx: Vec<usize> = (0..objs.len()).filter(|&i| objs[i].layer == layer && objs[i].net.is_some()).collect();
         idx.sort_by_key(|&i| objs[i].geo.bbox.min.x);
         for (k, &i) in idx.iter().enumerate() {
-            let bi = objs[i].geo.bbox;
+            let bi = objs[i].geo.bbox.inflate(TOUCH as Coord);
             for &j in &idx[k + 1..] {
                 let bj = objs[j].geo.bbox;
                 if bj.min.x > bi.max.x {
@@ -89,6 +115,17 @@ fn lines(board: &Board, before: Option<&Board>) -> Vec<Rat> {
             }
         }
     }
+    uf
+}
+
+fn lines(board: &Board, before: Option<&Board>) -> Vec<Rat> {
+    let cx = Ctx::flatten(board, &[]);
+    let objs = &cx.objs;
+    let mut uf = cx.copper_islands();
+    for (i, k) in before.map(|b| refilled(&cx, b)).unwrap_or_default() {
+        uf.union(i, k);
+    }
+    let mut uf = touching(&cx, uf);
     // Per net, the pad centres of each island.
     let mut nets: HashMap<NetId, Vec<(usize, Vec<Point>)>> = HashMap::new();
     for (root, i) in cx.pad_islands(&mut uf) {

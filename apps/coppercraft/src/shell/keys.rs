@@ -198,13 +198,22 @@ fn with_symbol_chords(map: &Keymap) -> Keymap {
 }
 
 /// Give the menus their underlined letters and menu-path chords from `keys.base`, and rebuild `keys.map`.
+/// A release then drops what is not built from both, so the letters are the same in every build.
 pub(super) fn bind_menus(ui: &mut super::outline::Ui, keys: &mut Keys) {
     use coppercraft_keymap::Context::{Pcb, Schematic};
-    super::accel::reset(&mut ui.sch_menus);
-    super::accel::reset(&mut ui.pcb_menus);
+    if super::soon::shown() {
+        super::accel::reset(&mut ui.sch_menus);
+        super::accel::reset(&mut ui.pcb_menus);
+    } else {
+        *ui = super::outline::Ui::load();
+    }
     keys.map = keys.base.clone();
     let made = [super::accel::assign(&mut ui.sch_menus, &keys.base, Schematic), super::accel::assign(&mut ui.pcb_menus, &keys.base, Pcb)];
     keys.map.bindings.extend(made.into_iter().flatten());
+    if !super::soon::shown() {
+        ui.leave_out_soon();
+        keys.map.bindings.retain(|b| !ui.leaves_out(&b.command, b.context));
+    }
     keys.symbol = with_symbol_chords(&keys.map);
     keys.labels.clear();
     super::accel::labels(&ui.sch_menus, Schematic, &mut keys.labels);
@@ -224,6 +233,7 @@ impl Shell {
         self.keys.typed.clear();
         self.keys.pcb_tab_selection = None;
         bind_menus(&mut self.ui, &mut self.keys);
+        self.fm.menu_built_from = None;
         self.invalidate_native_menu();
     }
 
@@ -449,7 +459,7 @@ impl Shell {
             }
             "edit.paste" => self.paste_tool(),
             "edit.duplicate" => {
-                self.engine_start("edit.duplicate", json!({}));
+                self.engine_start("edit.duplicate", json!({"inline": true}));
             }
             "edit.move.rotate_selection_clockwise" => {
                 if self.session.selection.is_empty() {
@@ -734,12 +744,12 @@ impl Shell {
         let pos = ctx.data_mut(|d| *d.get_temp_mut_or(held, mouse));
         let mut chosen: Option<String> = None;
         let layer = {
-            let keys = &self.keys;
+            let (keys, open) = (&self.keys, &self.open_panels[..]);
             let menu = chord_menu(self.menus(), &typed);
             let area = egui::Area::new(egui::Id::unique("chord_hint")).fixed_pos(pos).constrain(true).order(egui::Order::Tooltip).fade_in(false);
             let r = area.show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| match menu {
-                    Some(rows) => super::show_entries(ui, rows, &mut chosen, keys, context),
+                    Some(rows) => super::show_entries(ui, rows, &mut chosen, keys, context, open),
                     None => {
                         ui.set_min_width(220.0);
                         ui.strong(format!("{typed} ..."));
@@ -769,8 +779,11 @@ impl Shell {
 }
 
 /// The menu rows a typed chord prefix such as "P" or "P,A" opens: each letter picks the menu or
-/// submenu whose underlined accelerator it is.
+/// submenu whose underlined accelerator it is. A opens Edit > Align (see `accel::popup`).
 pub(super) fn chord_menu<'a>(menus: &'a [super::outline::Node], typed: &str) -> Option<&'a [super::outline::Node]> {
+    if let Some(rows) = typed.parse().ok().and_then(|key| super::accel::popup(menus, key)) {
+        return Some(rows);
+    }
     let mut rows = menus;
     for part in typed.split(',') {
         let mut c = part.chars();
@@ -1054,6 +1067,85 @@ mod tests {
             assert_eq!(chord_menu(ctx_menus, &format!("P,{letter}")).map(<[_]>::len), Some(sub.children.len()), "P,{letter} opens {}", sub.label);
             assert!(chord_menu(ctx_menus, "T").is_some(), "T opens Tools");
             assert!(chord_menu(ctx_menus, "Shift+P").is_none());
+        }
+    }
+
+    /// A opens Edit > Align on a sheet and a board, and every row's underlined letter runs that row.
+    #[test]
+    fn a_opens_the_align_menu_and_its_letters_run_the_rows() {
+        let s = Shell::new(&egui::Context::default(), None);
+        let mut k = Keys::altium();
+        bind_menus(&mut super::super::outline::Ui::load(), &mut k);
+        for (menus, ctx, count) in [(&s.ui.sch_menus, Context::Schematic, 14), (&s.ui.pcb_menus, Context::Pcb, 17)] {
+            let rows: Vec<_> = chord_menu(menus, "A").expect("A opens a menu").iter().filter(|n| !n.separator).collect();
+            assert_eq!(rows.len(), count);
+            assert_eq!(rows.last().unwrap().command.as_deref(), Some("edit.align.align"), "the dialog is last");
+            for row in rows {
+                let letter = row.label.chars().nth(row.accel.expect("every row has a letter")).unwrap().to_string();
+                assert_eq!(resolves(&mut k, "A", ctx), None);
+                assert_eq!(k.pending.as_ref().unwrap().1.len(), count, "no chord without a row");
+                assert_eq!(resolves(&mut k, &letter, ctx), row.command, "A,{letter}");
+            }
+            for (letter, command) in [("L", "edit.align.align_left"), ("R", "edit.align.align_right")] {
+                resolves(&mut k, "A", ctx);
+                assert_eq!(resolves(&mut k, letter, ctx).as_deref(), Some(command));
+            }
+            resolves(&mut k, "A", ctx);
+            assert_eq!(resolves(&mut k, "Esc", ctx), None);
+            assert!(k.pending.is_none(), "Esc closes the menu");
+        }
+    }
+
+    /// Real key events: A then L in one frame lines up the selection, A then Esc changes nothing,
+    /// and an A typed in a text field stays there.
+    #[test]
+    fn a_then_l_aligns_the_selection_at_once_and_a_field_keeps_its_a() {
+        use super::super::DocKind;
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            let ctx = egui::Context::default();
+            let mut shell = Shell::new(&ctx, None);
+            shell.set_keymap(Keys::altium().base);
+            shell.home.active = false;
+            shell.active = shell.docs.iter().position(|d| d.kind == kind).unwrap();
+            for (x, y) in [(0, 0), (5, 5)] {
+                let points = json!([[format!("{x}mm"), format!("{y}mm")], [format!("{}mm", x + 10), format!("{y}mm")]]);
+                match kind {
+                    DocKind::Schematic => shell.session.run("sch.place.wire", json!({"sheet": 0, "points": points})),
+                    DocKind::Pcb => shell.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": points, "width": "0.25mm"})),
+                }.unwrap();
+            }
+            shell.session.selection = match kind {
+                DocKind::Schematic => shell.session.project.sheets[0].items.iter().map(|i| Sel::Sheet { sheet: 0, id: i.id.0 }).collect(),
+                DocKind::Pcb => shell.session.project.boards[0].items.iter().map(|i| Sel::Board { board: 0, id: i.id.0 }).collect(),
+            };
+            let mut field = String::new();
+            let mut press = |shell: &mut Shell, keys: &[egui::Key], typing: bool| {
+                let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+                let mut events: Vec<_> = keys.iter().flat_map(|&k| [key(k, true), key(k, false)]).collect();
+                if typing {
+                    events.push(egui::Event::Text("a".into()));
+                }
+                // The field takes or gives up the keyboard before the keys arrive.
+                for input in [Default::default(), Default::default(), egui::RawInput { events, ..Default::default() }] {
+                    let mut out = ctx.run_ui(input, |ui| {
+                        shell.handle_keys(ui.ctx());
+                        let r = ui.text_edit_singleline(&mut field);
+                        if typing { r.request_focus() } else { r.surrender_focus() }
+                    });
+                    out.textures_delta.clear();
+                }
+            };
+            let edits = shell.session.edits;
+            press(&mut shell, &[egui::Key::A], true);
+            assert!(shell.keys.pending.is_none(), "{kind:?}: a field keeps its letters");
+            press(&mut shell, &[egui::Key::A], false);
+            assert!(shell.keys.pending.is_some(), "{kind:?}: the menu is open");
+            press(&mut shell, &[egui::Key::Escape], false);
+            assert!(shell.keys.pending.is_none());
+            assert_eq!((shell.session.edits, shell.session.selection.len()), (edits, 2), "{kind:?}: Esc only closes the menu");
+            press(&mut shell, &[egui::Key::A, egui::Key::L], false);
+            assert_ne!(shell.session.edits, edits, "{kind:?}: A, L runs Align Left");
+            assert_eq!(field, "a");
         }
     }
 

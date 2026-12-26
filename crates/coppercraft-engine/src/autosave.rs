@@ -12,7 +12,8 @@ use crate::Session;
 use coppercraft_engine_core::Waiting;
 use coppercraft_parts::Part;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use coppercraft_model::file::{Entry, Known, Seen, locate};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -20,12 +21,15 @@ pub use coppercraft_engine_core::app_data;
 
 const PROJECT: &str = "autosave.ccprj";
 const PARTS: &str = "parts.json";
+/// Which documents of the project on disk the session knew of, and what its files held when it
+/// last read or wrote them: 0.2.0 did not write it.
+const KNOWN: &str = "known.json";
 /// Held, in the folder a session autosaves to, for as long as the program that wrote it runs.
 const LOCK: &str = "lock";
 
 /// The autosave folder for the project saved at `path`.
 pub fn dir_for(path: &Path) -> PathBuf {
-    let file = coppercraft_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf());
+    let file = locate(path).unwrap_or_else(|_| path.to_path_buf());
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
     file.parent().unwrap_or(Path::new(".")).join(".coppercraft").join("autosave").join(stem)
 }
@@ -187,11 +191,52 @@ fn write_parts(s: &Session, dir: &Path) -> Result<(), String> {
         footprint_base: s.footprint_base.iter().filter(|(id, _)| of(id)).map(|(id, f)| (id.clone(), f.clone())).collect(),
         copied_from: s.copied_from.iter().filter(|(id, _)| of(id)).map(|(id, f)| (id.clone(), f.clone())).collect(),
     };
-    let text = serde_json::to_string(&parts).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
+    put(dir, PARTS, &parts)
+}
+
+/// Write `what` to the file `name` in `dir`.
+fn put(dir: &Path, name: &str, what: &impl Serialize) -> Result<(), String> {
+    let text = serde_json::to_string(what).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
     std::fs::create_dir_all(dir).map_err(failed(dir))?;
     // Whole or not at all: a crash while writing must not cost the last good one.
-    let scratch = dir.join(format!("{PARTS}.new"));
-    std::fs::write(&scratch, text).and_then(|()| std::fs::rename(&scratch, &file)).map_err(failed(dir))
+    let scratch = dir.join(format!("{name}.new"));
+    std::fs::write(&scratch, text).and_then(|()| std::fs::rename(&scratch, dir.join(name))).map_err(failed(dir))
+}
+
+/// Note in `dir` what the session knows of the project on disk.
+fn write_known(s: &Session, dir: &Path) -> Result<(), String> {
+    let header = s.path.as_deref().and_then(|p| locate(p).ok());
+    match header.and_then(|h| Known::new(s.project.left.known(h.parent()?)?.clone(), &s.on_disk, &h)) {
+        Some(known) => put(dir, KNOWN, &known),
+        None => match std::fs::remove_file(dir.join(KNOWN)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(dir)(e)),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// What [`write_known`] left in `dir`; None when there is nothing, or nothing that can be read.
+fn noted(dir: &Path) -> Option<Known> {
+    serde_json::from_slice(&std::fs::read(dir.join(KNOWN)).ok()?).ok()
+}
+
+/// The documents of the project at `path` that `project`, autosaved in `dir`, had or had read, and
+/// what the files held then. What is not among them was saved there by somebody else since.
+pub fn known(project: &coppercraft_model::Project, path: &Path, dir: &Path) -> Option<(BTreeSet<Entry>, Seen)> {
+    let header = locate(path).ok()?;
+    Some(match noted(dir) {
+        Some(known) => (known.docs.clone(), known.seen(&header)),
+        None => coppercraft_model::file::guess_known(project, &header, &dir.join(PROJECT)),
+    })
+}
+
+/// Whether the files of the project at `path` were saved by somebody else since the session that
+/// autosaved it in `dir`, last at `written`, read or wrote them.
+fn outrun(path: &Path, dir: &Path, written: SystemTime) -> bool {
+    match noted(dir).zip(locate(path).ok()) {
+        Some((known, header)) => known.seen(&header).differs(),
+        None => files_saved(path) >= written,
+    }
 }
 
 /// The ids of the parts in `dir`'s `parts.json`.
@@ -247,7 +292,9 @@ pub fn write(s: &Session) -> Result<PathBuf, String> {
         }
     }
     if s.dirty {
-        coppercraft_model::file::save(&s.project, &dir.join(PROJECT)).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
+        // First: a crash between the two must not leave the project without it.
+        write_known(s, &dir)?;
+        coppercraft_model::file::save_mirror(&s.project, &dir.join(PROJECT)).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
     } else {
         remove_project(&dir);
     }
@@ -332,12 +379,13 @@ pub fn recovered(s: &mut Session, path: &Path, dir: &Path, left: Option<Pending>
 }
 
 /// The autosave of the project at `path` to ask about after the one in `dir`: the last from before
-/// it, or a later one that is older than the files.
+/// it, or a later one that is older than the files. Never the session's own.
 fn after(s: &Session, path: &Path, dir: &Path) -> Option<Pending> {
     let all: Vec<PathBuf> = dirs(s, path).collect();
     let at = all.iter().position(|d| real(d) == real(dir)).unwrap_or(all.len());
-    let later = || all.iter().skip(at + 1).rev().filter(|d| !mine(s, d)).find_map(|d| offer(path, d).filter(|p| p.older_than_files));
-    all[..at].iter().rev().find_map(|d| offer(path, d)).or_else(later)
+    let other = |d: &&PathBuf| !mine(s, d);
+    let later = || all.iter().skip(at + 1).rev().filter(other).find_map(|d| offer(path, d).filter(|p| p.older_than_files));
+    all[..at].iter().rev().filter(other).find_map(|d| offer(path, d)).or_else(later)
 }
 
 /// Remember the autosave of the project just opened from `path`, found by [`pending`]: it is kept
@@ -406,8 +454,8 @@ pub struct Pending {
     /// The parts that were open with unsaved edits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<String>,
-    /// The project's files were saved after it, by another window or git: recovering it puts it in
-    /// place of that newer work.
+    /// The project's files were saved by another window or git since the session it is of read
+    /// them: it lacks that newer work, and a save after recovering it asks first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub older_than_files: bool,
 }
@@ -421,12 +469,12 @@ fn modified(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// What `dir` holds to recover. `newer_than`: the project's own files, whose later save makes
-/// the autosaved project stale (never the parts, which a project save does not write).
-fn pending_in(dir: &Path, newer_than: Option<SystemTime>) -> Option<Pending> {
+/// What `dir` holds to recover. `over`: the project's own files, which make the autosaved project
+/// stale when somebody saved them since (never the parts, which a project save does not write).
+fn pending_in(dir: &Path, over: Option<&Path>) -> Option<Pending> {
     let project = dir.join(PROJECT);
     let written = std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_name() != PARTS && e.file_name() != LOCK).filter_map(|e| modified(&e.path())).max();
-    let project = written.filter(|w| project.exists() && newer_than.is_none_or(|n| n < *w)).map(|w| (project, w));
+    let project = written.filter(|w| project.exists() && over.is_none_or(|path| !outrun(path, dir, *w))).map(|w| (project, w));
     let parts = part_ids(dir);
     let parts_at = modified(&dir.join(PARTS)).filter(|_| !parts.is_empty());
     let saved = project.as_ref().map(|p| p.1).max(parts_at)?;
@@ -440,7 +488,7 @@ fn files_saved(path: &Path) -> SystemTime {
 
 /// All that `dir`, an autosave folder of the project at `path`, holds, however old.
 fn whole(path: &Path, dir: &Path) -> Option<Pending> {
-    let newer = pending_in(dir, Some(files_saved(path))).is_some_and(|p| p.autosave.ends_with(PROJECT));
+    let newer = pending_in(dir, Some(path)).is_some_and(|p| p.autosave.ends_with(PROJECT));
     pending_in(dir, None).map(|p| Pending { older_than_files: !newer && p.autosave.ends_with(PROJECT), ..p })
 }
 
@@ -464,7 +512,7 @@ fn in_files(path: &Path, autosave: &Path) -> bool {
 /// What to offer of `dir`, an autosave folder of the project at `path`: work newer than the files,
 /// or open parts, or else a project older than the files.
 fn offer(path: &Path, dir: &Path) -> Option<Pending> {
-    pending_in(dir, Some(files_saved(path))).or_else(|| stale(path, dir))
+    pending_in(dir, Some(path)).or_else(|| stale(path, dir))
 }
 
 /// Whether only the parts in `dir` were offered: its project is older than the files, and is asked
@@ -473,10 +521,11 @@ pub fn parts_only(s: &Session, path: &Path, dir: &Path) -> bool {
     !waiting(s, dir).is_some_and(|w| w.project) && offer(path, dir).is_some_and(|p| !p.autosave.ends_with(PROJECT))
 }
 
-/// The last autosave of the project at `path` to offer, one older than the files only when there is no other.
+/// The last autosave of the project at `path` to offer, one older than the files only when there is
+/// no other, and then the latest written.
 fn last(s: &Session, path: &Path) -> Option<(PathBuf, Pending)> {
     let mut all: Vec<_> = dirs(s, path).filter_map(|d| Some((offer(path, &d)?, d))).map(|(p, d)| (d, p)).collect();
-    let at = all.iter().rposition(|(_, p)| !p.older_than_files).or(all.len().checked_sub(1))?;
+    let at = all.iter().rposition(|(_, p)| !p.older_than_files).or_else(|| (0..all.len()).max_by_key(|&i| written(&all[i].0)))?;
     Some(all.swap_remove(at))
 }
 

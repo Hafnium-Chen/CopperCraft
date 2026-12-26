@@ -56,7 +56,7 @@ pub fn on_edge(at: Point, size: Point, side: Side, offset: i64) -> Point {
 }
 
 /// Where on a sheet `item` connects, other than along a wire or bus.
-fn terminals(item: &Item) -> Vec<Point> {
+pub fn terminals(item: &Item) -> Vec<Point> {
     match &item.kind {
         Kind::Component(c) => c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && (!p.hidden || p.power_net().is_some())).map(|p| c.placement.apply(p.hot())).collect(),
         Kind::HarnessConnector(c) => c.entries.iter().map(|e| harness_entry_point(c, e)).collect(),

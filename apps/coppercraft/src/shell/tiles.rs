@@ -142,9 +142,7 @@ impl Shell {
     }
 
     fn fit_all(&mut self) {
-        for d in &mut self.docs {
-            d.fit = Some(if d.kind == DocKind::Pcb { Fit::Board } else { Fit::Objects });
-        }
+        (0..self.docs.len()).for_each(|i| self.refit(i));
     }
 
     /// The documents that get a tile: all, or the run of [`MOST`] that holds the active one.

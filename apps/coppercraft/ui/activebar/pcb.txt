@@ -1,4 +1,3 @@
-# Altium Designer (AD24/AD25) PCB Editor Active Bar groups, per public Altium documentation and product knowledge.
 Filter and Selection
   Filter and Selection                          view.panel.pcb_filter icon=select-filter
   Lasso Select                                  edit.select.lasso_select icon=select-lasso
@@ -49,6 +48,7 @@ Polygon and Fill
   Fill                                          pcb.place.fill icon=fill
 Draw
   Line                                          pcb.place.line icon=line
+  Rectangle                                     pcb.place.rectangle icon=rectangle
   Arc (Center)                                  pcb.place.arc icon=arc-centre
   Arc (Edge)                                    pcb.place.arc.arc_edge icon=arc-edge
   Arc (Any Angle)                               pcb.place.arc.arc_any_angle icon=arc-any

@@ -257,11 +257,34 @@ fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
 pub fn bills(job: &OutJob, project: &Project, board_index: usize, only: Option<&str>) -> Vec<(usize, Option<String>)> {
     let active = project.active_variant().map(|v| v.name.as_str());
     let mut out = vec![];
-    for o in job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).filter(|o| matches!(o.kind, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::AssemblyPdf | Kind::Ipc2581)) {
-        // A board that is not there stops the run itself.
+    for (o, board) in made_from(job, project, board_index, only).filter(|(o, _)| matches!(o.kind, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::AssemblyPdf | Kind::Ipc2581)) {
+        let one = (board, job.builds(Some(o), active).map(str::to_string));
+        if !out.contains(&one) {
+            out.push(one);
+        }
+    }
+    out
+}
+
+/// Each output this run makes, with the board it is made from. One whose board is not there is left
+/// out: that stops the run itself.
+fn made_from<'a>(job: &'a OutJob, project: &'a Project, board_index: usize, only: Option<&'a str>) -> impl Iterator<Item = (&'a Output, usize)> {
+    job.containers.iter().flat_map(move |c| c.outputs.iter().filter(move |o| selected(c, o, only))).filter_map(move |o| {
         let board = o.source.as_deref().filter(|n| !n.is_empty()).map_or(Some(board_index), |n| project.boards.iter().position(|b| b.name == n));
-        let one = board.map(|b| (b, job.builds(Some(o), active).map(str::to_string)));
-        out.extend(one.filter(|x| !out.contains(x)));
+        Some((o, board?))
+    })
+}
+
+/// What the imports of the boards this run makes copper or holes of could not hold, each said once:
+/// those files would be wrong.
+pub fn not_held(job: &OutJob, project: &Project, board_index: usize, only: Option<&str>) -> Vec<String> {
+    let mut out = vec![];
+    for (_, board) in made_from(job, project, board_index, only).filter(|(o, _)| matches!(o.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::Ipc2581)) {
+        for w in coppercraft_model::panel::not_held(project, board) {
+            if !out.contains(&w) {
+                out.push(w);
+            }
+        }
     }
     out
 }

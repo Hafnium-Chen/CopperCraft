@@ -1,6 +1,7 @@
 //! Clean routes for `sch.connect`: a wire that never touches anything it should not.
 
 use crate::{Error, Result};
+use coppercraft_model::contact::ROUNDING;
 use coppercraft_model::geom::{Coord, Point, Rect, distance_to_segment, mil, pt};
 use coppercraft_model::sch::{self, Shape};
 
@@ -52,17 +53,28 @@ impl Obstacles {
         o
     }
 
+    /// How many bodies, wires and connection points of others are under the body of `designator`.
+    pub fn crowding(&self, designator: &str) -> usize {
+        self.bodies.iter().filter(|b| b.1 == designator).map(|(r, _)| {
+            let under = |a: Point, b: Point| overlap(a, b, r.min, r.max);
+            self.points.iter().filter(|p| under(p.0, p.0)).count()
+                + self.bodies.iter().filter(|b| b.1 != designator && under(b.0.min, b.0.max)).count()
+                + self.wires.iter().filter(|w| w.windows(2).any(|s| under(s[0], s[1]))).count()
+        }).sum()
+    }
+
     /// Why the segment `a`-`b` may not be drawn, or None when it is clean. `p` and `q` are the
     /// ends being connected: touching them is the point.
     fn blocked(&self, a: Point, b: Point, p: Point, q: Point) -> Option<String> {
-        let on = |x: Point| distance_to_segment(x, a, b) < 1.0;
+        let on = |x: Point| distance_to_segment(x, a, b) <= ROUNDING;
+        let end = |x: Point| x.distance(p) <= ROUNDING || x.distance(q) <= ROUNDING;
         for (x, name) in &self.points {
-            if *x != p && *x != q && on(*x) {
+            if !end(*x) && on(*x) {
                 return Some(format!("it would touch {name}"));
             }
         }
         for (s, h, name) in &self.stubs {
-            if *h == p || *h == q {
+            if end(*h) {
                 if on(*s) { return Some(format!("it would run back over the pin {name}")) }
             } else if overlap(a, b, *s, *h) {
                 return Some(format!("it would run along pin {name}"));
@@ -75,13 +87,13 @@ impl Obstacles {
         }
         for w in &self.wires {
             // A wire already touching one of our ends is the same net.
-            let ours = w.windows(2).any(|s| distance_to_segment(p, s[0], s[1]) < 1.0 || distance_to_segment(q, s[0], s[1]) < 1.0);
+            let ours = w.windows(2).any(|s| distance_to_segment(p, s[0], s[1]) <= ROUNDING || distance_to_segment(q, s[0], s[1]) <= ROUNDING);
             if ours {
                 continue;
             }
             // Crossing it in the middle is clean. An end or corner of either wire on the other joins
             // them, and wires that run along each other always have one.
-            if w.iter().any(|x| on(*x)) || [a, b].iter().any(|x| w.windows(2).any(|s| distance_to_segment(*x, s[0], s[1]) < 1.0)) {
+            if w.iter().any(|x| on(*x)) || [a, b].iter().any(|x| w.windows(2).any(|s| distance_to_segment(*x, s[0], s[1]) <= ROUNDING)) {
                 return Some("it would join a wire of another net".into());
             }
         }

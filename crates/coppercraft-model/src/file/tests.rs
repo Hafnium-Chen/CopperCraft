@@ -45,7 +45,7 @@ fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
     }
 }
 
-fn sample() -> Project {
+pub fn sample() -> Project {
     let mut p = Project::new("Demo");
     p.params.push(Param { name: "Revision".into(), value: "A".into() });
     p.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into(), "MOSI".into()] });
@@ -98,7 +98,7 @@ fn sample() -> Project {
 }
 
 /// Every file under `dir`, relative path to bytes.
-fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+pub fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -204,20 +204,31 @@ fn recorded_paths_are_kept_and_new_documents_go_beside() {
 }
 
 #[test]
-fn deleting_a_sheet_removes_only_its_file() {
+fn removing_a_sheet_keeps_its_file_and_deleting_it_takes_only_that() {
     let dir = scratch("delete");
     let mut p = sample();
     let header = save(&p, &dir).unwrap();
     std::fs::write(dir.join("R.cclib"), "{}\n").unwrap();
     std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
-    p.sheets.remove(0);
+    let (power, was) = (dir.join("Power.ccsch"), tree(&dir));
+    let id = p.sheets.remove(0).id;
     p.models.clear();
     save(&p, &header).unwrap();
+    assert_eq!(tree(&dir)["Power.ccsch"], was["Power.ccsch"]);
+    assert_eq!(open(&header).unwrap(), p);
+    // Listed again and its deletion asked for.
+    std::fs::write(&header, &was["Demo.ccprj"]).unwrap();
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    let step = was.keys().find(|k| k.ends_with(".step")).unwrap();
+    std::fs::write(dir.join(step), &was[step]).unwrap();
+    p.doomed.push(Doomed { id, file: place(&power) });
+    save_own(&p, &header, &|f| std::fs::remove_file(f).map_err(|e| e.to_string())).unwrap();
     let files = tree(&dir);
     assert!(!files.contains_key("Power.ccsch"));
     assert!(files.contains_key("Power_IO_ main.ccsch"));
     assert!(!files.keys().any(|k| k.ends_with(".step")));
     assert!(files.contains_key("R.cclib") && files.contains_key("notes.txt"));
+    p.doomed.clear();
     assert_eq!(open(&header).unwrap(), p);
 }
 
@@ -276,7 +287,7 @@ fn a_save_deletes_nothing_outside_the_project_folder() {
     assert_eq!((p.sheets.len(), p.models.len()), (1, 1));
     p.sheets.clear();
     p.models.clear();
-    assert!(removed_by_save(&p, &header).is_empty(), "nor does it say so");
+    assert!(unlisted_by_save(&p, &header).is_empty(), "nor does it say so");
     save(&p, &header).unwrap();
     assert!(open(&header).unwrap().sheets.is_empty());
     assert!(root.join("theirs/Main.ccsch").is_file() && root.join("theirs/box.step").is_file(), "{:?}", tree(&root).keys());
@@ -336,7 +347,7 @@ fn a_document_the_merge_gave_a_new_id_opens_and_saves_with_it() {
 
     // Any other id is another file.
     std::fs::write(&twin, text.replacen("\"id\":2000", "\"id\":77", 1)).unwrap();
-    assert!(open(&header).unwrap_err().to_string().contains("sheet id 77 but the project lists"));
+    assert!(open(&header).unwrap_err().to_string().contains("holds sheet id 77, but "));
 }
 
 #[test]
@@ -814,8 +825,8 @@ fn model_files_are_named_by_a_hash_worked_out_once() {
     assert_eq!(tree(&dir), before);
 }
 
-/// Deleting "Main" and adding "main" writes and removes the same file where names ignore case
-/// (macOS, Windows): the new sheet must survive.
+/// Where names ignore case (macOS, Windows) `Main` and `main` are one file: a new sheet "main"
+/// must not be written over the file that the removed "Main" keeps, nor go with it when that is deleted.
 #[test]
 fn a_sheet_replaced_by_one_differing_only_in_case_is_not_deleted() {
     let dir = scratch("case");
@@ -824,12 +835,16 @@ fn a_sheet_replaced_by_one_differing_only_in_case_is_not_deleted() {
     (main.id, main.name) = (p.new_id(), "Main".into());
     p.sheets.push(main.clone().into());
     let file = save(&p, &dir.join("demo.ccprj")).unwrap();
+    let (gone, was) = (main.id, tree(&dir));
     (main.id, main.name) = (p.new_id(), "main".into());
     p.sheets = vec![main.into()];
-    save(&p, &file).unwrap();
+    p.left = save_own(&p, &file, &|_| panic!("nothing was to be deleted")).unwrap().left;
     assert_eq!(open(&file).unwrap().sheets[0].name, "main");
-    let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".ccsch")).collect();
-    assert_eq!(names, ["main.ccsch"]);
+    assert_eq!(tree(&dir)["Main.ccsch"], was["Main.ccsch"]);
+    p.doomed.push(Doomed { id: gone, file: place(&dir.join("Main.ccsch")) });
+    save_own(&p, &file, &|f| std::fs::remove_file(f).map_err(|e| e.to_string())).unwrap();
+    assert_eq!(open(&file).unwrap().sheets[0].name, "main");
+    assert_eq!(tree(&dir).keys().filter(|k| k.ends_with(".ccsch")).count(), 1);
 }
 
 /// macOS also takes a Korean syllable written as one character or as its letters as one file name.
@@ -914,4 +929,11 @@ fn a_part_whose_display_modes_disagree_opens_again() {
     let mut sheet = sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() };
     sheet.items.push(sch::Item { id: Id(10), origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
     assert_eq!(parse_sheet(&sheet_text(&sheet).unwrap(), "").unwrap(), sheet);
+}
+
+#[test]
+fn what_is_known_is_found_for_a_project_named_without_a_folder() {
+    let mut left = Left::default();
+    left.know(Path::new("none-here.ccprj"), &[]);
+    assert!(left.known(Path::new("")).is_some() && left.known(Path::new(".")).is_some());
 }
