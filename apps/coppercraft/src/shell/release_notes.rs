@@ -1,4 +1,4 @@
-//! The release notes behind Home's "What's new" and Help > Release Notes: release-notes.toml is
+//! The release notes behind What's New (whats_new.rs) and Home's list of every release: release-notes.toml is
 //! compiled in and read once. A release is matched by version; a development build (dated
 //! version) shows the newest entry and says so.
 
@@ -6,9 +6,20 @@ use std::sync::OnceLock;
 
 const TEXT: &str = include_str!("../../release-notes.toml");
 
+/// What an item can be about, in the order they are listed. The last three are for checks.
+const TOPICS: [&str; 8] = ["Altium in and out", "Board and fabrication", "Schematic", "Parts", "The app", IMPORTED, "Files you make for Altium", "While you design"];
+pub const IMPORTED: &str = "Boards you have or import";
+
 pub struct Item {
     pub title: String,
     pub about: String,
+    pub topic: String,
+    /// Something to check or do, not a feature.
+    pub check: bool,
+    /// The short line of a feature that has a step of its own in What's New.
+    pub headline: Option<String>,
+    /// The name of its picture, and what that shows.
+    pub picture: Option<(String, String)>,
 }
 
 pub struct Release {
@@ -18,9 +29,32 @@ pub struct Release {
     pub items: Vec<Item>,
 }
 
+impl Release {
+    pub fn features(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|i| !i.check)
+    }
+
+    pub fn checks(&self) -> usize {
+        self.items.iter().filter(|i| i.check).count()
+    }
+
+    /// The features with a step of their own; none when the release has no pictures, and is one plain page.
+    pub fn headlines(&self) -> Vec<&Item> {
+        let all: Vec<_> = self.items.iter().filter(|i| i.headline.is_some()).collect();
+        if all.iter().any(|i| i.picture.is_some()) { all } else { vec![] }
+    }
+
+    /// The features or the `checks`, by topic.
+    pub fn groups(&self, checks: bool) -> Vec<(&'static str, Vec<&Item>)> {
+        let of = |t: &'static str| (t, self.items.iter().filter(|i| i.check == checks && i.topic == t).collect::<Vec<_>>());
+        TOPICS.into_iter().map(of).filter(|g| !g.1.is_empty()).collect()
+    }
+}
+
 fn parse(text: &str) -> Result<Vec<Release>, String> {
     let doc: toml::Table = text.parse().map_err(|e| format!("release-notes.toml: {e}"))?;
     let text_of = |t: &toml::Table, key: &str| t.get(key).and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| format!("release-notes.toml: missing `{key}`"));
+    let maybe = |t: &toml::Table, key: &str| t.contains_key(key).then(|| text_of(t, key)).transpose();
     let releases = doc.get("release").and_then(|v| v.as_array()).ok_or("release-notes.toml: no [[release]] entries")?;
     releases
         .iter()
@@ -31,7 +65,14 @@ fn parse(text: &str) -> Result<Vec<Release>, String> {
                 .iter()
                 .map(|i| {
                     let i = i.as_table().ok_or("release-notes.toml: an item is a table")?;
-                    Ok(Item { title: text_of(i, "title")?, about: text_of(i, "about")? })
+                    let title = text_of(i, "title")?;
+                    let check = match maybe(i, "kind")?.as_deref() {
+                        None | Some("feature") => false,
+                        Some("check") => true,
+                        Some(kind) => return Err(format!("release-notes.toml: \"{title}\" is a feature or a check, not a `{kind}`")),
+                    };
+                    let picture = maybe(i, "picture")?.map(|p| Ok::<_, String>((p, text_of(i, "picture_text")?))).transpose()?;
+                    Ok(Item { title, about: text_of(i, "about")?, topic: text_of(i, "topic")?, check, headline: maybe(i, "headline")?, picture })
                 })
                 .collect::<Result<_, String>>()?;
             Ok(Release { version: text_of(r, "version")?, date: text_of(r, "date")?, title: text_of(r, "title")?, items })
@@ -43,6 +84,13 @@ fn parse(text: &str) -> Result<Vec<Release>, String> {
 pub fn all() -> &'static [Release] {
     static ALL: OnceLock<Vec<Release>> = OnceLock::new();
     ALL.get_or_init(|| parse(TEXT).unwrap_or_default())
+}
+
+/// The notes to show by themselves in `version` when `last` ran before it: those of the newest
+/// release since then that has steps. `last` is a release, or a build that is none.
+pub fn to_show<'a>(all: &'a [Release], last: &str, version: &str) -> Option<&'a Release> {
+    let at = |v: &str| all.iter().position(|r| r.version == v);
+    all.get(at(version).unwrap_or(0)..at(last).unwrap_or(all.len()))?.iter().find(|r| !r.headlines().is_empty())
 }
 
 /// The release for `version`, or the newest one (and false) when there is none, as in a dev build.
@@ -67,6 +115,36 @@ mod tests {
             assert!(r.items.iter().all(|i| !i.title.is_empty() && !i.about.is_empty() && !i.about.contains('\u{2014}')));
         }
         assert!(!all().is_empty());
+    }
+
+    /// Everything has a topic of the list and is shown once; a headline is a feature with a line of
+    /// its own, and only a headline has a picture.
+    #[test]
+    fn every_entry_has_a_topic_and_no_check_is_a_headline() {
+        for r in all() {
+            for i in &r.items {
+                assert!(TOPICS.contains(&i.topic.as_str()), "{}: no topic called {}", i.title, i.topic);
+                assert!(!(i.check && i.headline.is_some()), "{}: a check is not a headline", i.title);
+                assert!(i.headline.is_some() || i.picture.is_none(), "{}: only a headline has a picture", i.title);
+                assert_eq!(i.check, TOPICS[5..].contains(&i.topic.as_str()), "{}: the last three topics are for checks", i.title);
+            }
+            let shown: usize = [true, false].iter().flat_map(|c| r.groups(*c)).map(|g| g.1.len()).sum();
+            assert_eq!(shown, r.items.len(), "{}", r.version);
+            assert!(r.headlines().len() <= 5, "{} has too many steps", r.version);
+        }
+        let wrong = TEXT.replacen("kind = \"check\"", "kind = \"warning\"", 1);
+        assert!(parse(&wrong).err().unwrap().contains("a feature or a check"));
+    }
+
+    /// Notes with pictures show once after an update, also when a release in between was skipped.
+    #[test]
+    fn the_notes_to_show_are_those_since_the_version_before() {
+        let release = |version: &str, big: bool| format!("[[release]]\nversion = \"{version}\"\ndate = \"\"\ntitle = \"\"\n[[release.item]]\ntitle = \"T\"\nabout = \"A\"\ntopic = \"Schematic\"\n{}", if big { "headline = \"H\"\npicture = \"p\"\npicture_text = \"P\"\n" } else { "" });
+        let all = parse(&[release("4", false), release("3", true), release("2", true), release("1", true)].concat()).unwrap();
+        let show = |last, version| to_show(&all, last, version).map(|r| r.version.as_str());
+        assert_eq!((show("1", "2"), show("1", "3"), show("2026.12.1", "3")), (Some("2"), Some("3"), Some("3")));
+        assert_eq!((show("2", "2"), show("3", "2"), show("3", "4")), (None, None, None), "the same, an older one, a small one");
+        assert_eq!((show("2", "4"), show("2", "2026.12.9.1")), (Some("3"), Some("3")), "skipped, and a beta");
     }
 
     #[test]
