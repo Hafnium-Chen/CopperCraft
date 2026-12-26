@@ -118,6 +118,7 @@ pub(super) fn save_to(s: &mut crate::Session, path: &Path) -> crate::Result<(Pat
     use coppercraft_model::file;
     let refuse = |e: file::Error| Error::Refused(e.to_string());
     let dest = file::destination(&s.project, path).map_err(refuse)?;
+    s.keep_ids();
     if replaces(s, &dest) {
         s.way = None;
         let written = file::save_replacing(&s.project, path).map_err(refuse)?;
@@ -126,6 +127,7 @@ pub(super) fn save_to(s: &mut crate::Session, path: &Path) -> crate::Result<(Pat
     }
     let before = (s.project.clone(), s.undo.clone(), s.redo.clone());
     let renamed = s.make_way(&dest);
+    s.keep_ids();
     let saved = match file::save_own(&s.project, path, &s.trash) {
         Ok(saved) => saved,
         Err(e) => {

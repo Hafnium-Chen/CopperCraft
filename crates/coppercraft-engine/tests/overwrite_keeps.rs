@@ -424,3 +424,82 @@ fn recovering_alone_makes_no_copies() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Add a sheet and a board called `name`.
+fn add(s: &mut Session, name: &str) {
+    run(s, "sch.sheet.add", json!({"name": name}));
+    run(s, "pcb.board.add", json!({"name": name}));
+}
+
+/// `Old` was saved and undone, and `New` added: each must have its own ids and files.
+fn old_and_new_apart(s: &mut Session, dir: &Path, old: &[coppercraft_model::Id]) {
+    let held = |ext: &str| std::fs::read(dir.join(format!("Old.{ext}"))).unwrap();
+    let was = (held("ccsch"), held("ccpcb"));
+    add(s, "New");
+    let ids = [s.project.sheets[1].id, s.project.boards[1].id];
+    assert!(ids.iter().all(|id| !old.contains(id)), "{ids:?} were given before: {old:?}");
+    run(s, "project.save", json!({}));
+    assert_eq!((held("ccsch"), held("ccpcb")), was, "the undone ones' files stay as they were");
+    assert!(dir.join("New.ccsch").exists() && dir.join("New.ccpcb").exists());
+    let after = on_disk(dir);
+    run(s, "project.save", json!({}));
+    assert_eq!(on_disk(dir), after, "saving twice gives the same bytes");
+}
+
+fn ids_of(s: &Session) -> Vec<coppercraft_model::Id> {
+    s.project.sheets.iter().map(|d| d.id).chain(s.project.boards.iter().map(|b| b.id)).collect()
+}
+
+/// #1196: the ids of a sheet and a board that were saved are not given to the next ones after undo.
+#[test]
+fn ids_that_were_saved_are_not_given_again_after_undo() {
+    for save_between in [false, true] {
+        let dir = temp("ids");
+        let (_, mut a, _) = two(&dir);
+        let before = a.project.clone();
+        add(&mut a, "Old");
+        let old = ids_of(&a);
+        run(&mut a, "project.save", json!({}));
+        run(&mut a, "edit.undo", json!({"steps": 2}));
+        let next_id = a.project.next_id;
+        a.project.next_id = before.next_id;
+        assert_eq!(a.project, before, "undo gives what was there before, but for the next id");
+        a.project.next_id = next_id;
+        run(&mut a, "edit.redo", json!({"steps": 2}));
+        assert_eq!(ids_of(&a), old, "redo brings the same ones back");
+        run(&mut a, "edit.undo", json!({"steps": 2}));
+        if save_between {
+            run(&mut a, "project.save", json!({}));
+        }
+        old_and_new_apart(&mut a, &dir, &old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Nothing was saved: undo winds the next id back, as it did.
+#[test]
+fn ids_that_were_not_saved_are_given_again() {
+    let dir = temp("ids-unsaved");
+    let (_, mut a, _) = two(&dir);
+    let before = a.project.clone();
+    add(&mut a, "Old");
+    run(&mut a, "edit.undo", json!({"steps": 2}));
+    assert_eq!((a.project.next_id, &a.project), (before.next_id, &before));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The window undoes while a copy of its session saves, and only then hears of the save.
+#[test]
+fn ids_being_saved_are_not_given_again() {
+    let dir = temp("ids-meanwhile");
+    let (_, mut a, _) = two(&dir);
+    add(&mut a, "Old");
+    let old = ids_of(&a);
+    a.keep_ids();
+    let mut copy = a.clone();
+    run(&mut copy, "project.save", json!({}));
+    run(&mut a, "edit.undo", json!({"steps": 2}));
+    a.take_save(copy);
+    old_and_new_apart(&mut a, &dir, &old);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -141,6 +141,8 @@ pub struct Session {
     pub path: Option<std::path::PathBuf>,
     /// What the project's files held when they were read or last saved here.
     pub on_disk: coppercraft_model::file::Seen,
+    /// Ids from here on were never in a saved file: undo does not wind the next id back past it.
+    ids_saved: u64,
     /// What the last save changed here to keep what somebody else added on disk.
     pub way: Option<Way>,
     pub selection: Vec<Sel>,
@@ -257,7 +259,7 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -266,6 +268,11 @@ impl Session {
     pub fn see_disk(&mut self) {
         use coppercraft_model::file::{Seen, kept_files};
         self.on_disk = self.path.as_deref().map(|p| Seen::now(p).without(&kept_files(&self.project, p))).unwrap_or_default();
+    }
+
+    /// Before a save: the ids in use go into a file, and are not given out again.
+    pub fn keep_ids(&mut self) {
+        self.ids_saved = self.ids_saved.max(self.project.next_id);
     }
 
     /// The project just opened with [`Session::replace`] is one that knew only `known` of the
@@ -299,7 +306,7 @@ impl Session {
         self.project_replacement = self.project_replacement.wrapping_add(1);
         self.project_generation = self.project_generation.wrapping_add(1);
         self.path = path;
-        self.way = None;
+        (self.way, self.ids_saved) = (None, 0);
         if let Some(header) = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()) {
             self.project.left.know(&header, &[]);
         }
@@ -654,11 +661,12 @@ impl Session {
     }
 
     /// What undo and redo leave as it is: the stamp and templates, where the files of documents
-    /// taken out are, and where the Altium originals are now. What the originals held goes with the design that was made from them.
+    /// taken out are, the ids that were saved, and where the Altium originals are now. What the originals held goes with the design that was made from them.
     /// The change orders stay in the history, marked undone or not.
     fn carry_over(&self, to: &mut Project) {
         (to.stamp, to.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         to.left.clone_from(&self.project.left);
+        to.next_id = to.next_id.max(self.ids_saved);
         if let (Some(link), Some(now)) = (&mut to.altium, &self.project.altium) {
             link.path.clone_from(&now.path);
         }
@@ -731,6 +739,8 @@ impl Session {
         self.way = saved.way;
         self.follow_way();
         self.project.left = saved.project.left;
+        self.ids_saved = self.ids_saved.max(saved.ids_saved);
+        self.project.next_id = self.project.next_id.max(self.ids_saved);
         (self.path, self.on_disk, self.document_baseline, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.waiting);
         (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
         self.load_project_parts();
