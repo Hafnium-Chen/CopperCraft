@@ -435,7 +435,7 @@ mod tests {
         part.footprint.items = vec![item(1, pad)];
         let (loose, mut flipped) = (Board { components: vec![], ..b.clone() }, part.clone());
         flipped.placement.mirror = true;
-        let with = |c: Component| Board { items: vec![].into(), components: vec![c.into()], ..b.clone() };
+        let with = |c: Component| Board { items: vec![], components: vec![c.into()], ..b.clone() };
         let layers = [Layer::Copper(0), Layer::Plane(0), Layer::Copper(1)];
         for (b, want) in [(loose, [1, 2, 4]), (with(part), [1, 2, 4]), (with(flipped), [4, 2, 1])] {
             let mut cache = BoardPickCache::default();
