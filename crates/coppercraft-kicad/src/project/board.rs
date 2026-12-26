@@ -18,14 +18,12 @@ use coppercraft_model::variant::{PartRef, StoredVariant};
 use coppercraft_model::{Id, Origin, Project};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
 
 /// The files a board is read from.
 pub(super) struct Source<'a> {
     /// The board file's name.
     pub file: &'a str,
     pub name: &'a str,
-    pub dir: &'a Path,
     pub settings: &'a Value,
     /// The text of the custom rules file.
     pub rules: Option<&'a str>,
@@ -34,7 +32,6 @@ pub(super) struct Source<'a> {
 /// A board while it is read.
 pub(super) struct Cx<'a> {
     pub file: &'a str,
-    pub dir: &'a Path,
     pub project: &'a mut Project,
     pub warnings: &'a mut Vec<String>,
     /// The copper layers, top to bottom, by KiCad's names and by ours.
@@ -236,7 +233,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     let setup = |name: &str| stack::setup(root, name).unwrap_or(0.0);
     let default_edge = src.settings["board"]["design_settings"]["rules"]["min_copper_edge_clearance"].as_f64().unwrap_or(0.5);
     let mut cx = Cx {
-        file: src.file, dir: src.dir, project: &mut out.project, warnings: &mut out.warnings,
+        file: src.file, project: &mut out.project, warnings: &mut out.warnings,
         flip: Flip::new(copper.len(), &layers::PAIRS), copper, shown,
         nets: Nets::new(root), notes: Notes::default(), vars: variables(root, src.name, src.file, src.settings), part_vars: HashMap::new(), used: BTreeSet::new(),
         margins: Margins { ratio: setup("pad_to_paste_clearance_ratio"), ..margins(root, Margins { mask: mm(setup("pad_to_mask_clearance")), paste: mm(setup("pad_to_paste_clearance")), ratio: 0.0 }) },

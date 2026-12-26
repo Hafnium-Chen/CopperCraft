@@ -55,6 +55,16 @@ fn plain(path: &Path) -> PathBuf {
     out
 }
 
+/// `path` as seen from the folder `dir`, with `..` where it is outside: the name kept in the design,
+/// which never holds the folders above the two.
+fn from_folder(dir: &Path, path: &Path) -> String {
+    let (dir, path) = (plain(dir), plain(path));
+    let shared = dir.components().zip(path.components()).take_while(|(a, b)| a == b).count();
+    let up = dir.components().skip(shared).map(|_| "..".into());
+    let down = path.components().skip(shared).map(|c| c.as_os_str().to_string_lossy());
+    up.chain(down).collect::<Vec<_>>().join("/")
+}
+
 /// The value of a sheet symbol's field, which older files call by another name.
 pub(super) fn sheet_field<'a>(sheet: &'a Node, name: &str, old: &str) -> &'a str {
     sheet.find_all("property").find(|p| p.arg(0) == Some(name) || p.arg(0) == Some(old)).and_then(|p| p.arg(1)).unwrap_or("")
@@ -96,7 +106,7 @@ impl Tree {
         if above.len() >= DEEPEST {
             return Err(format!("more than {DEEPEST} sheets stand inside each other; move some up in KiCad"));
         }
-        let name = path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let name = from_folder(dir, &path);
         let (root, age) = tree(&read(&path)?, &name, &SCHEMATIC)?;
         *ages.entry(age).or_default() += 1;
         let i = self.files.len();

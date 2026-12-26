@@ -35,6 +35,8 @@ pub struct Imported {
     pub warnings: Vec<String>,
     /// Choices the import made that lose nothing.
     pub info: Vec<String>,
+    /// The folder of the KiCad project, which `${KIPRJMOD}` in the names of 3D models stands for.
+    pub dir: PathBuf,
 }
 
 /// Where each object came from: its KiCad file and uuid, and a number for each of the pieces it is here.
@@ -164,7 +166,7 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
             Age::Newer(v) => out.warnings.push(format!("{file} was saved by a newer KiCad (format {v}) than this version knows ({}): check the board against KiCad's own", BOARD.newest)),
         }
         let custom = read_if_there(&dru)?;
-        board::import(&root, &board::Source { file: &file, name: &name, dir: &dir, settings: &settings, rules: custom.as_deref() }, &mut out)?;
+        board::import(&root, &board::Source { file: &file, name: &name, settings: &settings, rules: custom.as_deref() }, &mut out)?;
     } else {
         out.warnings.push(format!("there is no board {file}, so only the schematic was read, without the net classes and rules of {name}.kicad_pro"));
     }
@@ -173,6 +175,7 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
     } else {
         schematic::import(&dir, &name, &sheets, &settings, &mut out)?;
     }
+    out.dir = dir;
     Ok(out)
 }
 

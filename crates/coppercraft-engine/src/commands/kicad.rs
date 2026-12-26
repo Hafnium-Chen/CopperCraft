@@ -15,8 +15,13 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         struct A { path: std::path::PathBuf }
         let a: A = params("project.import_kicad", v)?;
         let mut imp = coppercraft_kicad::project::import_project(&a.path).map_err(Error::Refused)?;
-        // KiCad's own models are found by their variable; the project's go with the design.
-        let missing = super::part_3d::embed_named(&mut imp.project, |file| !file.starts_with("${"));
+        // KiCad's own models are found by their variable; the project's go with the design. One that is
+        // not there keeps its name from the project's folder, never the folder itself.
+        let dir = std::mem::take(&mut imp.dir);
+        let missing = super::part_3d::embed_named(&mut imp.project, |file| match file.strip_prefix("${KIPRJMOD}/") {
+            Some(rest) => Some(dir.join(rest).to_string_lossy().into_owned()),
+            None => (!file.starts_with("${")).then(|| file.to_string()),
+        });
         if !missing.is_empty() {
             let more = if missing.len() > 5 { ", ..." } else { "" };
             imp.warnings.push(format!("{} 3D models could not be read as STEP files, so 3D shows those parts without them: {}{more}", missing.len(), missing[..missing.len().min(5)].join(", ")));
@@ -105,11 +110,13 @@ mod tests {
         assert!(s.dirty && s.path.is_none());
         let bodies = &s.project.boards[0].components[0].footprint.bodies;
         assert!(bodies[0].model.is_some() && bodies[0].file.is_empty() && s.project.models.len() == 1);
-        assert!(bodies[1].model.is_none() && bodies[2].file.starts_with("${KICAD10_3DMODEL_DIR}"));
+        assert!(bodies[1].model.is_none() && bodies[1].file == "${KIPRJMOD}/gone.step" && bodies[2].file.starts_with("${KICAD10_3DMODEL_DIR}"));
         let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("STEP")).collect();
         assert!(said.len() == 1 && said[0].starts_with("1 3D models") && said[0].contains("gone.step"), "{said:?}");
         assert_eq!(std::fs::read_to_string(dir.join("Demo.kicad_pcb")).unwrap(), board);
 
+        let text = serde_json::to_string(&s.project).unwrap();
+        assert!(!text.contains(dir.file_name().unwrap().to_str().unwrap()), "the design holds the folder it came from");
         s.run("project.save_as", json!({"path": dir.join("ours")})).unwrap();
         let mut again = crate::session();
         again.run("project.open", json!({"path": s.path})).unwrap();

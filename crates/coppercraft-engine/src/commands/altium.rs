@@ -114,7 +114,7 @@ fn with_models(p: &coppercraft_model::Project) -> std::borrow::Cow<'_, coppercra
         return std::borrow::Cow::Borrowed(p);
     }
     let mut p = p.clone();
-    super::part_3d::embed_named(&mut p, |_| true);
+    super::part_3d::embed_named(&mut p, |file| Some(file.to_string()));
     std::borrow::Cow::Owned(p)
 }
 

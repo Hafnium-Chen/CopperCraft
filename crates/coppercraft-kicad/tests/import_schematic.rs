@@ -284,6 +284,22 @@ fn a_joint_only_we_make_is_told() {
 }
 
 #[test]
+fn a_sheet_outside_the_project_is_named_from_its_folder() {
+    let dir = temp_dir("outside");
+    let home = dir.join("design");
+    for d in [&home, &dir.join("shared")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let (mut top, mut sub) = (Page::new(), Page::new());
+    top.sheet("Sub", "../shared/sub.kicad_sch", (10.0, 10.0), "", &[]);
+    top.save(&home.join("p.kicad_sch"), &[]);
+    sub.wire((10.0, 10.0), (20.0, 10.0)).save(&dir.join("shared/sub.kicad_sch"), &[]);
+    let got = import_project(&home.join("p.kicad_sch")).unwrap();
+    let from: Vec<&str> = got.project.sheets[1].items.iter().filter_map(|i| i.origin.as_ref()).map(|o| o.file.as_str()).collect();
+    assert_eq!(from, ["../shared/sub.kicad_sch"]);
+}
+
+#[test]
 fn sheets_that_cannot_be_opened_are_refused_or_told() {
     let dir = temp_dir("sheets");
     let (mut top, mut sub) = (Page::new(), Page::new());

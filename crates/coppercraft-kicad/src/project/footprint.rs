@@ -142,11 +142,7 @@ impl Cx<'_> {
         let mut said = vec![];
         let mut out = vec![];
         for (m, who) in models {
-            let Some((path, place)) = model(m, &who, &mut said) else { continue };
-            let file = match path.strip_prefix("${KIPRJMOD}/") {
-                Some(rest) => self.dir.join(rest).to_string_lossy().into_owned(),
-                None => path,
-            };
+            let Some((file, place)) = model(m, &who, &mut said) else { continue };
             out.push(Body { file, ..Body::for_model(vec![], Some(place)) });
         }
         self.warnings.extend(said);
