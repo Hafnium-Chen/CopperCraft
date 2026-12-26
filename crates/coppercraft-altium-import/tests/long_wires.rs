@@ -5,7 +5,7 @@ use coppercraft_altium::sch::{Record, RecordType, SchDoc};
 use coppercraft_altium_import::writeback::{Report, export_new, render};
 use coppercraft_altium_import::{import, sheet_read_otherwise};
 use coppercraft_model::geom::{Placement, Point, pt};
-use coppercraft_model::sch::{Component, Item, Kind, Pin, PinType, Sheet};
+use coppercraft_model::sch::{Component, Item, Kind, Pin, PinType, Shape, Sheet};
 use coppercraft_model::{Id, Project};
 use std::path::{Path, PathBuf};
 
@@ -30,12 +30,17 @@ fn wire(id: u64, points: Vec<Point>, bus: bool) -> Item {
     item(id, if bus { Kind::Bus { points, style: Default::default() } } else { Kind::Wire { points, style: Default::default() } })
 }
 
-/// A part whose one pin ends at `at`.
+fn outline(n: usize) -> Shape {
+    Shape::Polygon { points: stairs(n, 5), width: 254_000, filled: false }
+}
+
+/// A part whose one pin ends at `at`, with an outline of 120 points.
 fn part(id: u64, designator: &str, at: Point) -> Item {
     let pin = Pin { number: "1".into(), name: "1".into(), at: pt(0, 0), length: STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_name: false, hide_number: false, part: 1, number_size: 0, name_size: 0, hidden_net: None };
     let mut c = Component { designator: designator.into(), part: 1, part_count: 1, placement: Placement::default(), symbol: Default::default(), lib_ref: "TP".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
     c.placement.at = at - pin.hot();
     c.symbol.pins.push(pin);
+    c.symbol.shapes.push(outline(120));
     item(id, Kind::Component(c))
 }
 
@@ -43,7 +48,7 @@ fn part(id: u64, designator: &str, at: Point) -> Item {
 fn original(n: usize, dir: &Path) -> (Project, PathBuf) {
     let mut p = Project::new("P");
     let points = stairs(n, 10);
-    let items = [part(2, "TP1", points[0]), part(3, "TP2", points[n - 1]), wire(4, points, false), wire(5, stairs(n, 100), true)];
+    let items = [part(2, "TP1", points[0]), part(3, "TP2", points[n - 1]), wire(4, points, false), wire(5, stairs(n, 100), true), item(6, Kind::Shape(outline(n)))];
     p.sheets.push(Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: pt(400_000_000, 500_000_000), items: items.into_iter().map(Into::into).collect(), ..Default::default() }.into());
     export_new(&p, dir).unwrap();
     let src = dir.join("P.PrjPcb");
@@ -65,6 +70,16 @@ fn set_points(p: &mut Project, change: impl Fn(&mut Vec<Point>)) {
             change(points);
         }
     }
+}
+
+/// The points of the outlines: on the sheet, and in its parts.
+fn outlines(p: &mut Project) -> Vec<&mut Vec<Point>> {
+    let shapes = p.sheets[0].items.iter_mut().flat_map(|i| match &mut i.kind {
+        Kind::Shape(s) => vec![s],
+        Kind::Component(c) => c.symbol.shapes.iter_mut().collect(),
+        _ => vec![],
+    });
+    shapes.filter_map(|s| if let Shape::Polygon { points, .. } = s { Some(points) } else { None }).collect()
 }
 
 /// Every wire and bus in the file is in Altium's form, with its counts before its points.
@@ -101,9 +116,12 @@ fn unchanged(p: &Project, src: &Path) -> Report {
 fn a_wire_of_any_length_is_read_whole_and_joins_its_pins() {
     for n in [50, 51, 120] {
         let dir = folder(&format!("read-{n}"));
-        let (p, src) = original(n, &dir);
+        let (mut p, src) = original(n, &dir);
         in_altiums_form(&SchDoc::read(&dir.join("Top.SchDoc")).unwrap(), &[n, n]);
         assert_eq!((points(&p, false), points(&p, true)), (vec![stairs(n, 10)], vec![stairs(n, 100)]));
+        let mut lengths: Vec<usize> = outlines(&mut p).iter().map(|o| o.len()).collect();
+        lengths.sort_unstable();
+        assert_eq!(lengths, [n, 120, 120]);
         let nets = coppercraft_connect::netlist(&p).nets;
         assert!(nets.iter().any(|net| net.pins.len() == 2), "TP2 is on the last point of {n}");
         assert!(unchanged(&p, &src).warnings.is_empty());
@@ -125,24 +143,55 @@ fn an_edited_or_new_long_wire_is_written_whole() {
     _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Before `LONG_REV` only the first 50 points were read. That is no edit, so the file keeps its wire.
+/// Before `LONG_REV` only the first 50 points were read. That is no edit, so the file keeps its
+/// wire, whichever version imported it.
 #[test]
 fn an_older_import_does_not_cut_the_wire_in_the_file() {
     let dir = folder("older");
     let (read, src) = original(120, &dir);
-    let mut older = read.clone();
-    older.sheets[0].imported = 4;
-    set_points(&mut older, |w| w.truncate(50));
-    let report = unchanged(&older, &src);
-    assert!(report.warnings.iter().any(|w| w.contains("a wire of 120 points")), "{:?}", report.warnings);
-    assert!(sheet_read_otherwise(4, &read).is_some_and(|w| w.contains("import it again")));
+    for rev in 1..5 {
+        let mut older = read.clone();
+        older.sheets[0].imported = rev;
+        set_points(&mut older, |w| w.truncate(50));
+        outlines(&mut older).into_iter().for_each(|o| o.truncate(50));
+        let report = unchanged(&older, &src);
+        assert!(report.warnings.iter().any(|w| w.contains("a wire of 120 points")), "{rev}: {:?}", report.warnings);
+        assert!(sheet_read_otherwise(rev, &read).is_some_and(|w| rev == 1 || w.contains("cut wires of more than 50 points")));
 
-    set_points(&mut older, |w| w.iter_mut().for_each(|p| p.x += STEP));
-    let report = unchanged(&older, &src);
-    assert!(report.warnings.iter().any(|w| w.contains("changed here") && w.contains("import it again")), "{:?}", report.warnings);
+        // An edit beside it is written, and one of a part takes its whole outline along.
+        let mut beside = older.clone();
+        for i in &mut beside.sheets[0].items {
+            if let Kind::Component(c) = &mut i.kind && c.designator == "TP1" {
+                c.placement.at.x += 7 * STEP;
+            }
+        }
+        let (_, doc, _) = back(&beside, &src, &dir.join(format!("beside-{rev}")));
+        let was = SchDoc::read(&dir.join("Top.SchDoc")).unwrap();
+        in_altiums_form(&doc, &[120, 120]);
+        let moved: Vec<_> = was.objects().iter().zip(doc.objects()).filter(|(_, b)| b.kind() == Some(RecordType::Polygon)).map(|(a, b)| a.vertices().iter().zip(b.vertices()).map(|(a, b)| b.0 - a.0).collect::<Vec<_>>()).collect();
+        assert_eq!(moved.iter().filter(|m| **m == [7_000_000; 120]).count(), 1, "{rev}");
+        assert_eq!(moved.iter().filter(|m| **m == [0; 120]).count(), 2, "{rev}");
 
-    let (short, _) = original(50, &dir.join("short"));
+        set_points(&mut older, |w| w.iter_mut().for_each(|p| p.x += STEP));
+        let report = unchanged(&older, &src);
+        assert!(report.warnings.iter().any(|w| w.contains("changed here") && w.contains("import it again")), "{rev}: {:?}", report.warnings);
+    }
+    let mut short = read;
+    set_points(&mut short, |w| w.truncate(50));
     assert_eq!(sheet_read_otherwise(4, &short), None);
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A new wire can be made as a copy of a long one in the file, and has none of its points.
+#[test]
+fn a_new_wire_beside_a_long_one_has_only_its_own_points() {
+    let dir = folder("copy");
+    let (mut p, src) = original(60, &dir);
+    let new = vec![pt(10 * STEP, 5 * STEP), pt(20 * STEP, 5 * STEP)];
+    p.sheets[0].items.push(wire(90, new.clone(), false).into());
+    let (read, doc, _) = back(&p, &src, &dir.join("out"));
+    in_altiums_form(&doc, &[60, 60, 2]);
+    assert_eq!(points(&read, false)[1], new);
     _ = std::fs::remove_dir_all(&dir);
 }
 
