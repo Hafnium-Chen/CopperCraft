@@ -630,6 +630,7 @@ impl Shell {
         self.session.refill_pours = false;
         self.session.device_sheet_folders = prefs::device_sheet_folders();
         self.session.altium_originals = originals();
+        self.session.find_originals();
         self.reset_project_references();
     }
 

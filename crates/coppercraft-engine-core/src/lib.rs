@@ -195,7 +195,7 @@ pub struct Session {
     /// its own under `<app data>/autosave/unsaved` (tests point it elsewhere).
     pub unsaved_autosave: std::path::PathBuf,
     /// Where copies of the Altium files behind imported projects are kept, to tell later what
-    /// changed in them. None (the default) keeps none.
+    /// changed in them, and where the originals are on this computer. None (the default) keeps none.
     pub altium_originals: Option<std::path::PathBuf>,
     /// The autosave project.open told of, while it is neither recovered nor discarded.
     pub waiting: Option<Waiting>,
@@ -281,6 +281,13 @@ impl Session {
         self.project.stamp = stamp;
     }
 
+    /// Find where this computer has the Altium files the project came from, which its `.ccprj` only
+    /// says when they are in its own folder. After opening, once `altium_originals` is set.
+    pub fn find_originals(&mut self) {
+        let header = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok());
+        self.project.altium = self.project.altium.take().map(|l| l.found(self.altium_originals.as_deref(), header.as_deref()));
+    }
+
     /// Swap in another project, keeping the library; history and selection start over.
     pub fn replace(&mut self, mut project: Project, path: Option<std::path::PathBuf>) {
         coppercraft_connect::variants::load(&mut project);
@@ -292,6 +299,7 @@ impl Session {
         if let Some(header) = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()) {
             self.project.left.know(&header, &[]);
         }
+        self.find_originals();
         self.see_disk();
         self.waiting = None;
         // The old project's parts must not be carried into this one.

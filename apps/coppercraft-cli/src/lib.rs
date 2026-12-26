@@ -219,6 +219,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             }
             let save = if to.is_file() { coppercraft_model::file::save_replacing } else { coppercraft_model::file::save };
             let written = save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
+            // The project does not say which folder of this computer it came from.
+            if let Some(Err(e)) = s.project.altium.as_ref().map(|l| l.remember(&coppercraft_engine::altium_originals(), &written)) {
+                eprintln!("warning: where the Altium files are could not be kept ({e}): give export.altium that place as `source`");
+            }
             timing("save", t);
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());

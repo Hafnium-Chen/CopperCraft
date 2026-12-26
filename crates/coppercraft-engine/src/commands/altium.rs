@@ -255,13 +255,20 @@ mod tests {
         assert!(e.contains("x.PcbDoc"), "{e}");
     }
 
+    fn session_keeping(store: std::path::PathBuf) -> Session {
+        let mut s = crate::session();
+        s.altium_originals = Some(store);
+        s
+    }
+
     /// #619: the link to the originals lasts through a save, a move of both folders and a reopen, and
     /// files that are not what was imported are never patched.
     #[test]
     fn the_altium_originals_are_remembered_and_checked() {
         let root = std::env::temp_dir().join(format!("coppercraft-altium-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let mut s = crate::session();
+        let session = || session_keeping(root.join("store"));
+        let mut s = session();
         s.run("project.new", json!({"name": "L"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
@@ -269,12 +276,12 @@ mod tests {
         s.run("project.import_altium", json!({"path": root.join("a/altium/L.PrjPcb")})).unwrap();
         s.run("project.save", json!({"path": root.join("a/cc/L.ccprj")})).unwrap();
         let header = std::fs::read_to_string(root.join("a/cc/L.ccprj")).unwrap().lines().next().unwrap().to_string();
-        assert!(header.contains(r#""path":"../altium/L.PrjPcb""#) && header.contains(r#""Main.SchDoc":""#), "{header}");
+        assert!(header.contains(r#""path":"L.PrjPcb""#) && header.contains(r#""Main.SchDoc":""#), "{header}");
 
         std::fs::rename(root.join("a"), root.join("b")).unwrap();
         let (sheet, prj) = (root.join("b/altium/Main.SchDoc"), root.join("b/altium/L.PrjPcb"));
         let was = std::fs::read(&sheet).unwrap();
-        let mut s = crate::session();
+        let mut s = session();
         s.run("project.open", json!({"path": root.join("b/cc/L.ccprj")})).unwrap();
         let r = s.run("export.altium", json!({"dir": root.join("same")})).unwrap();
         assert_eq!(r["warnings"], json!([]), "{r}");
@@ -311,6 +318,85 @@ mod tests {
         let r = s.run("export.altium", json!({"dir": root.join("again")})).unwrap();
         assert_eq!(r["warnings"], json!([]), "{r}");
         assert_eq!(std::fs::read(root.join("again/Main.SchDoc")).unwrap(), was);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// #1153: nothing saved says where on this computer the originals are, and they are found all
+    /// the same; a project saved before with their place in it is cleaned by its next save.
+    #[test]
+    fn a_saved_project_does_not_name_the_folders_of_its_originals() {
+        let root = std::env::temp_dir().join(format!("coppercraft-altium-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let session = |store: &str| session_keeping(root.join(store));
+        fn all(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+            for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if e.is_dir() { all(&e, out) } else { out.push((e.clone(), std::fs::read(&e).unwrap())) }
+            }
+        }
+        let files = |dir: &std::path::Path| { let mut out = vec![]; all(dir, &mut out); out.sort(); out };
+        let named = |dir: &std::path::Path| {
+            let holds = |b: &[u8], t: &str| b.windows(t.len()).any(|w| w == t.as_bytes());
+            files(dir).into_iter().filter(|(_, b)| holds(b, "ann-home") || holds(b, "coppercraft-altium-private")).map(|(f, _)| f).collect::<Vec<_>>()
+        };
+        let mut s = session("store");
+        s.run("project.new", json!({"name": "L"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        let from = root.join("ann-home/altium");
+        s.run("export.altium", json!({"dir": from})).unwrap();
+        let (prj, cc, inside) = (from.join("L.PrjPcb"), root.join("cc"), root.join("in"));
+        s.run("project.import_altium", json!({"path": prj})).unwrap();
+        s.run("project.save", json!({"path": cc.join("L.ccprj")})).unwrap();
+        assert_eq!(named(&cc), Vec::<std::path::PathBuf>::new());
+        let first = files(&cc);
+        let same = |s: &mut Session| s.run("project.altium_changes", json!({})).unwrap()["state"].clone();
+        for _ in 0..2 {
+            s = session("store");
+            s.run("project.open", json!({"path": cc.join("L.ccprj")})).unwrap();
+            assert_eq!(same(&mut s), "same");
+            s.run("project.save", json!({})).unwrap();
+            assert!(files(&cc) == first, "a second save writes the same");
+        }
+        let out = s.run("export.altium", json!({"dir": root.join("out")})).unwrap();
+        assert_eq!((&out["warnings"], &out["changed"]), (&json!([]), &json!({})), "{out}");
+
+        // Somebody else's computer: it opens without a word, and what needs the originals says so.
+        let mut other = session("their-store");
+        let opened = other.run("project.open", json!({"path": cc.join("L.ccprj")})).unwrap();
+        assert_eq!(opened["warnings"], json!([]), "{opened}");
+        assert_eq!(same(&mut other), "missing");
+        let r = other.run("export.altium", json!({"dir": root.join("theirs")})).unwrap();
+        assert!(r["warnings"][0].as_str().unwrap().contains("give `source`"), "{r}");
+        other.run("export.altium", json!({"dir": root.join("theirs2"), "source": prj})).unwrap();
+        other.run("project.save", json!({})).unwrap();
+        assert!(files(&cc) == first);
+        assert_eq!(same(&mut other), "same");
+
+        // As the versions before wrote it: by the way there, or in full.
+        let header = std::fs::read_to_string(cc.join("L.ccprj")).unwrap();
+        for old in ["../ann-home/altium/L.PrjPcb".to_string(), prj.to_string_lossy().replace('\\', "/")] {
+            std::fs::write(cc.join("L.ccprj"), header.replace(r#""path":"L.PrjPcb""#, &format!(r#""path":"{old}""#))).unwrap();
+            assert_eq!(named(&cc).len(), 1);
+            let mut s = session("new-store");
+            s.run("project.open", json!({"path": cc.join("L.ccprj")})).unwrap();
+            s.run("project.save", json!({})).unwrap();
+            assert!(files(&cc) == first);
+            let mut s = session("new-store");
+            s.run("project.open", json!({"path": cc.join("L.ccprj")})).unwrap();
+            assert_eq!(same(&mut s), "same");
+            std::fs::remove_dir_all(root.join("new-store")).unwrap();
+        }
+
+        // Originals in the project's folder need nothing on this computer, wherever it goes.
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::rename(&from, inside.join("altium")).unwrap();
+        s.run("project.import_altium", json!({"path": inside.join("altium/L.PrjPcb")})).unwrap();
+        s.run("project.save", json!({"path": inside.join("L.ccprj")})).unwrap();
+        assert!(std::fs::read_to_string(inside.join("L.ccprj")).unwrap().contains(r#""path":"altium/L.PrjPcb""#));
+        std::fs::rename(&inside, root.join("moved")).unwrap();
+        let mut s = session("no-store");
+        s.run("project.open", json!({"path": root.join("moved/L.ccprj")})).unwrap();
+        assert_eq!(same(&mut s), "same");
         std::fs::remove_dir_all(&root).ok();
     }
 

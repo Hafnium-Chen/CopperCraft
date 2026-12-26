@@ -6,12 +6,14 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+mod place;
+
 /// Where the originals are, and what they held at the import: export.altium patches them record by
 /// record, so a file that has changed since must not be patched.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AltiumLink {
     /// The file that was imported. In the `.ccprj` it is relative to the project's folder, with `/`
-    /// between folders, unless the two share no folder at all.
+    /// between folders, and only its name when it is outside that folder: see [`AltiumLink::found`].
     pub path: PathBuf,
     /// The SHA-256 of that file and of each document it lists, by path from its folder.
     pub files: BTreeMap<String, String>,
@@ -153,7 +155,7 @@ impl AltiumLink {
 
     /// A name for these contents, wherever the files are.
     fn key(&self) -> String {
-        let all: String = self.files.iter().map(|(f, h)| format!("{f}\n{h}\n")).collect();
+        let all: String = self.shared_files().iter().map(|(f, h)| format!("{f}\n{h}\n")).collect();
         crate::file::sha256_hex(all.as_bytes())[..24].into()
     }
 
@@ -265,26 +267,6 @@ impl AltiumLink {
             look(&dir.join(f), f.clone(), Some(was));
         }
         out
-    }
-
-    /// As the `.ccprj` in `dir` holds it.
-    pub(crate) fn seen_from(&self, dir: &Path) -> AltiumLink {
-        let (dir, path) = (real(dir), real(&self.path));
-        let (a, b): (Vec<Component>, Vec<Component>) = (dir.components().collect(), path.components().collect());
-        let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-        let shared = a[..same].iter().any(|c| matches!(c, Component::Normal(_)));
-        let path = if shared {
-            let up = std::iter::repeat_n("..".to_string(), a.len() - same);
-            up.chain(b[same..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned())).collect::<Vec<_>>().join("/").into()
-        } else {
-            path
-        };
-        AltiumLink { path, files: self.files.clone() }
-    }
-
-    /// The link a `.ccprj` in `dir` holds, with its path in full.
-    pub(crate) fn read_in(self, dir: &Path) -> AltiumLink {
-        AltiumLink { path: real(&dir.join(&self.path)), ..self }
     }
 }
 

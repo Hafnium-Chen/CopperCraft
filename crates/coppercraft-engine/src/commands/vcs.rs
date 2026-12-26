@@ -35,6 +35,7 @@ fn save_parts(s: &mut Session, done: &str, again: &str) -> Result<Vec<String>> {
 fn design_unsaved(s: &Session, file: &Path) -> bool {
     s.dirty && !coppercraft_model::file::open(file).is_ok_and(|mut p| {
         coppercraft_connect::variants::load(&mut p);
+        p.altium = p.altium.take().map(|l| l.found(s.altium_originals.as_deref(), Some(file)));
         p == s.project
     })
 }
