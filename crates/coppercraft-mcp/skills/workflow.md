@@ -769,6 +769,8 @@ A project imported by an older version keeps the pin's own name: import it again
     `save_as` and `save_copy` refuse a new place beside another project and name a folder that works.
     All three also refuse an existing file the session was not opened from, unless `overwrite: true`
     (that replaces the project there, sheets and boards included; `--overwrite` on the command line).
+    When another session, program or git changed the open project's files, saving is refused too. `overwrite: true` then
+    replaces what both changed (`replaced` in the result; the `.ccprj` is in it when its parameters, variants or libraries changed there) and keeps sheets and boards added there (`kept`): run `project.open` again to see those.
     `project.add_existing_to_project {"path": "../other/Power.ccsch"}` copies the sheets and boards of another .ccsch, .ccpcb or .ccprj into this project; ids and names already in use are renumbered or renamed (Power becomes Power 2), and the result lists the new sheet and board indices.
     The other project's variants, project parameters, logo, libraries and sheet templates do not come along: `warnings` in the result names each one left out and the command that sets it here.
     Undo is per step: `edit.history {}` lists the undo and redo titles, and `edit.undo {"steps": 3}` or

@@ -1,0 +1,106 @@
+//! The sheets and boards that somebody else added to the `.ccprj` since this session read it: a
+//! save keeps them there, with their files and the models and pictures they show.
+
+use super::{DocRef, LogoRef, ModelRef, Previous, dir_of, listed_in, locate, parse_board, parse_sheet, removed::Left};
+use crate::{Id, Project};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// A sheet or board as the `.ccprj` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Entry {
+    pub id: Id,
+    pub sheet: bool,
+    /// Its path from the project folder.
+    pub rel: String,
+}
+
+/// What a save keeps of others' work.
+#[derive(Default)]
+pub struct Keeps {
+    pub docs: Vec<Entry>,
+    /// The name and file name each of `docs` that can be read gives itself, lower case.
+    pub sheet_names: BTreeSet<String>,
+    pub board_names: BTreeSet<String>,
+    /// The models their boards show: id and path.
+    pub models: Vec<(Id, String)>,
+    /// The next unused id of the project on disk.
+    pub next_id: u64,
+    pub(super) model_refs: Vec<ModelRef>,
+    pub(super) images: BTreeSet<String>,
+}
+
+impl Previous {
+    /// Set apart the documents this session never had: they are not its own to write or drop.
+    pub(super) fn set_apart(&mut self, left: &Left, dir: &Path) {
+        let Some(known) = left.known(dir) else { return };
+        let there = |e: &&Entry| super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists());
+        self.kept = self.order.iter().filter(|e| !known.contains(e)).filter(there).cloned().collect();
+        // The first of two with one id, as `previous` has it.
+        let own = |sheet: bool| self.order.iter().rev().filter(|e| e.sheet == sheet && known.contains(e)).map(|e| (e.id, e.rel.clone())).collect();
+        (self.sheets, self.boards) = (own(true), own(false));
+    }
+
+    /// What goes with the documents set apart. One that cannot be read may show any of it.
+    pub(super) fn keeps(&self, dir: &Path) -> Keeps {
+        let mut out = Keeps { docs: self.kept.clone(), next_id: self.next_id, ..Default::default() };
+        let (mut models, mut unread) = (BTreeSet::new(), false);
+        let mut shown = |text: &str| out.images.extend(self.files.iter().filter(|f| f.starts_with("images/") && Path::new(f).file_stem().and_then(|h| h.to_str()).is_some_and(|h| text.contains(h))).cloned());
+        for e in &self.kept {
+            let text = std::fs::read_to_string(dir.join(&e.rel)).unwrap_or_default();
+            if e.sheet {
+                shown(&text);
+                match parse_sheet(&text, &e.rel) {
+                    Ok(s) => out.sheet_names.extend([s.name.to_lowercase(), s.file.to_lowercase()]),
+                    Err(_) => unread = true,
+                }
+            } else {
+                match parse_board(&text, &e.rel) {
+                    Ok(b) => {
+                        out.board_names.extend([b.name.to_lowercase(), b.file.to_lowercase()]);
+                        models.extend(b.components.iter().flat_map(|c| &c.footprint.bodies).filter_map(|b| b.model));
+                    }
+                    Err(_) => unread = true,
+                }
+            }
+        }
+        if unread {
+            out.images.extend(self.files.iter().filter(|f| f.starts_with("images/")).cloned());
+        }
+        out.model_refs = self.models.iter().filter(|m| unread || models.contains(&m.id)).cloned().collect();
+        out.models = out.model_refs.iter().map(|m| (m.id, m.path.clone())).collect();
+        out
+    }
+
+    /// `ours` with the entries set apart where the `.ccprj` had them: each after the one before it.
+    pub(super) fn in_place(&self, ours: Vec<DocRef>, sheet: bool) -> Vec<DocRef> {
+        let (mut out, order) = (ours, self.order.iter().filter(|e| e.sheet == sheet).collect::<Vec<_>>());
+        for (n, e) in order.iter().enumerate().filter(|(_, e)| self.kept.contains(e)) {
+            let at = order[..n].iter().rev().find_map(|b| out.iter().position(|o| o.path == b.rel)).map_or(0, |i| i + 1);
+            out.insert(at, DocRef { id: e.id, path: e.rel.clone() });
+        }
+        out
+    }
+}
+
+impl Keeps {
+    /// The picture lines of a `.ccprj`: `ours` and the kept ones, in order.
+    pub(super) fn images_with(&self, ours: impl Iterator<Item = String>) -> Vec<LogoRef> {
+        ours.chain(self.images.iter().cloned()).collect::<BTreeSet<_>>().into_iter().map(|path| LogoRef { path }).collect()
+    }
+}
+
+/// What a save of `project` to `path`, its own file, keeps of others' work.
+pub fn keeps(project: &Project, path: &Path) -> Keeps {
+    let Ok(header) = locate(path) else { return Keeps::default() };
+    listed_in(project, &header).keeps(&dir_of(&header))
+}
+
+/// The files of the documents that a save of `project` to `path`, its own file, keeps in the
+/// `.ccprj` though `project` never had them.
+pub fn kept_files(project: &Project, path: &Path) -> Vec<PathBuf> {
+    let Ok(header) = locate(path) else { return vec![] };
+    let dir = dir_of(&header);
+    listed_in(project, &header).kept.iter().map(|e| dir.join(&e.rel)).collect()
+}
+

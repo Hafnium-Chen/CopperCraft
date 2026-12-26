@@ -115,6 +115,8 @@ impl Sel {
 }
 
 mod document_changes;
+mod make_way;
+pub use make_way::{Fate, Way, rename};
 pub use document_changes::DocumentChanges;
 mod script_checks;
 pub use script_checks::{check_fails, check_line, script_checks, script_reply};
@@ -139,6 +141,8 @@ pub struct Session {
     pub path: Option<std::path::PathBuf>,
     /// What the project's files held when they were read or last saved here.
     pub on_disk: coppercraft_model::file::Seen,
+    /// What the last save changed here to keep what somebody else added on disk.
+    pub way: Option<Way>,
     pub selection: Vec<Sel>,
     pub undo: VecDeque<Step>,
     pub redo: Vec<Step>,
@@ -253,26 +257,20 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
 
     /// Take the project's files as they are now for the ones this session read or wrote.
     pub fn see_disk(&mut self) {
-        self.on_disk = self.path.as_deref().map(coppercraft_model::file::Seen::now).unwrap_or_default();
+        use coppercraft_model::file::{Seen, kept_files};
+        self.on_disk = self.path.as_deref().map(|p| Seen::now(p).without(&kept_files(&self.project, p))).unwrap_or_default();
     }
 
     /// The names of the project's files that something else changed since: a save would undo that.
     pub fn changed_on_disk(&self) -> Vec<String> {
         self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
-    }
-
-    /// The names of the sheets and boards that a save would take out of the project, leaving their
-    /// files: the project on disk has them and the design open here does not.
-    pub fn unlisted_by_save(&self) -> Vec<String> {
-        let gone = self.path.as_deref().map(|p| coppercraft_model::file::unlisted_by_save(&self.project, p)).unwrap_or_default();
-        gone.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
     /// Fill in what title blocks show by themselves: the revision from version control and the
@@ -290,6 +288,10 @@ impl Session {
         self.project_replacement = self.project_replacement.wrapping_add(1);
         self.project_generation = self.project_generation.wrapping_add(1);
         self.path = path;
+        self.way = None;
+        if let Some(header) = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()) {
+            self.project.left.know(&header, &[]);
+        }
         self.see_disk();
         self.waiting = None;
         // The old project's parts must not be carried into this one.
@@ -715,6 +717,8 @@ impl Session {
             self.project.libraries.push(pin.clone());
         }
         self.project.name.clone_from(&saved.project.name);
+        self.way = saved.way;
+        self.follow_way();
         self.project.left = saved.project.left;
         (self.path, self.on_disk, self.document_baseline, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.waiting);
         (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
