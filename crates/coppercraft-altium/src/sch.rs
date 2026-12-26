@@ -217,12 +217,33 @@ impl Record {
         Some((self.coord("CORNER.X")?, self.coord("CORNER.Y")?))
     }
 
-    /// Vertices of wires, polylines, polygons and buses: `LOCATIONCOUNT` points `X1,Y1`...
-    /// in 1/100000 mil. Points missing a coordinate are skipped.
-    pub fn vertices(&self) -> Vec<(i64, i64)> {
+    /// The names of the coordinates of each vertex: `LOCATIONCOUNT` points `X1,Y1`... and then
+    /// `EXTRALOCATIONCOUNT` points `EX51,EY51`..., see [`point_names`]. Altium leaves out a coordinate
+    /// that is 0, so the last point can have neither. A count of more than that only claims them.
+    pub fn points(&self) -> Vec<[String; 2]> {
         let n = self.count("LOCATIONCOUNT");
-        (1..=n).filter_map(|i| Some((self.coord(&format!("X{i}"))?, self.coord(&format!("Y{i}"))?))).collect()
+        let extra = (n + 1..=n + self.count("EXTRALOCATIONCOUNT")).map(|i| [format!("EX{i}"), format!("EY{i}")]);
+        let mut names: Vec<_> = (1..=n).map(|i| [format!("X{i}"), format!("Y{i}")]).chain(extra).collect();
+        let there = names.iter().rposition(|p| p.iter().any(|c| self.coord(c).is_some())).map_or(0, |i| i + 1);
+        if there == 0 || names.len() > there + 1 {
+            names.truncate(there);
+        }
+        names
     }
+
+    /// Vertices of wires, polylines, polygons and buses in 1/100000 mil.
+    pub fn vertices(&self) -> Vec<(i64, i64)> {
+        self.points().iter().map(|p| p.each_ref().map(|c| self.coord(c).unwrap_or(0)).into()).collect()
+    }
+}
+
+/// The most points Altium keeps as `X1,Y1`...
+pub const PLAIN_POINTS: usize = 50;
+
+/// The names Altium gives the coordinates of point `i`, from 1: `X1,Y1` to `X50,Y50`, then `EX51,EY51`.
+pub fn point_names(i: usize) -> [String; 2] {
+    let e = if i > PLAIN_POINTS { "E" } else { "" };
+    [format!("{e}X{i}"), format!("{e}Y{i}")]
 }
 
 /// Convert 1/100000 mil to nanometres (1 mil = 25400 nm), rounded.
@@ -646,6 +667,42 @@ mod tests {
         rec.set("Text", "ab".as_bytes().to_vec());
         assert_eq!(rec.get_str("TEXT").unwrap(), "ab");
         assert_eq!(rec.fields().len(), 2);
+    }
+
+    #[test]
+    fn points_after_the_fiftieth_are_vertices_too() {
+        for n in [50, 51, 120] {
+            let mut s = format!("|RECORD=27|LOCATIONCOUNT={}", n.min(50));
+            for i in 1..=n {
+                if i == 51 {
+                    s += &format!("|EXTRALOCATIONCOUNT={}", n - 50);
+                }
+                let e = if i > 50 { "E" } else { "" };
+                s += &format!("|{e}X{i}={i}|{e}X{i}_FRAC=7|{e}Y{i}=-{i}");
+            }
+            let want: Vec<_> = (1..=n).map(|i| (i * 1_000_000 + 70, -i * 1_000_000)).collect();
+            assert_eq!(Record::from_payload(0, (s + "\0").into_bytes()).vertices(), want);
+        }
+    }
+
+    /// Altium leaves out a coordinate that is 0, and both of a point at the origin.
+    #[test]
+    fn a_missing_coordinate_is_zero() {
+        const U: i64 = 1_000_000;
+        for (points, want) in [
+            ("LOCATIONCOUNT=3|X1=5|Y1=1|Y2=1|Y3=7", vec![(5, 1), (0, 1), (0, 7)]),
+            ("LOCATIONCOUNT=2|X2=-11|Y2=5", vec![(0, 0), (-11, 5)]),
+            ("LOCATIONCOUNT=2|X1=-11|Y1=5", vec![(-11, 5), (0, 0)]),
+            ("LOCATIONCOUNT=4|X1=3|X4=3|Y4=2", vec![(3, 0), (0, 0), (0, 0), (3, 2)]),
+            // More points than one at the origin are only claimed.
+            ("LOCATIONCOUNT=9|X1=3|X2=3|Y2=2|COLOR=1|LINEWIDTH=1|OWNERINDEX=1", vec![(3, 0), (3, 2)]),
+        ] {
+            let r = Record::from_payload(0, format!("|RECORD=6|{points}\0").into_bytes());
+            assert_eq!(r.vertices(), want.iter().map(|p| (p.0 * U, p.1 * U)).collect::<Vec<_>>(), "{points}");
+        }
+        let plain: String = (1..=50).map(|i| format!("|X{i}={i}|Y{i}=1")).collect();
+        let r = Record::from_payload(0, format!("|RECORD=27|LOCATIONCOUNT=50{plain}|EXTRALOCATIONCOUNT=3|EX51=9|EY52=8\0").into_bytes());
+        assert_eq!(r.vertices()[49..], [(50 * U, U), (9 * U, 0), (0, 8 * U), (0, 0)]);
     }
 
     #[test]
