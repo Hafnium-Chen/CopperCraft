@@ -224,6 +224,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         write(&p, &pcb::board_file(b, bi, &fpn).to_text())?;
         files.boards.push(p);
         files.warnings.extend(pcb::unwritten(b));
+        files.warnings.extend(b.not_held.iter().cloned());
     }
 
     files.models = models.files;
