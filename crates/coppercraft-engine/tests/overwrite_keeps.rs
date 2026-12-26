@@ -1,0 +1,222 @@
+//! Two sessions have one project open and the second saves over the first (#1165): what the first
+//! added stays in the project, in its own file.
+
+use coppercraft_engine::Session;
+use coppercraft_model::{Model, pcb, sch};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+fn temp(name: &str) -> PathBuf {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("coppercraft-overwrite-{name}-{}-{t}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run(s: &mut Session, id: &str, v: Value) -> Value {
+    s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"))
+}
+
+fn open(file: &Path) -> Session {
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "project.open", json!({"path": file}));
+    s
+}
+
+/// A saved project with sheet and board `Main`, open in two sessions.
+fn two(dir: &Path) -> (Session, Session, PathBuf) {
+    let file = dir.join("p.ccprj");
+    let mut a = coppercraft_engine::session();
+    run(&mut a, "sch.sheet.add", json!({"name": "Main"}));
+    run(&mut a, "pcb.board.add", json!({"name": "Main"}));
+    run(&mut a, "project.save", json!({"path": file}));
+    let b = open(&file);
+    (a, b, file)
+}
+
+fn part(s: &mut Session, sheet: usize, name: &str) {
+    run(s, "sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["100mm", "100mm"], "designator": name}));
+}
+
+/// Each sheet with the parts on it, in project order.
+fn sheets(s: &Session) -> Vec<(String, Vec<String>)> {
+    s.project.sheets.iter().map(|d| (d.name.clone(), d.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect())).collect()
+}
+
+fn boards(s: &Session) -> Vec<(String, usize)> {
+    s.project.boards.iter().map(|b| (b.name.clone(), b.items.len())).collect()
+}
+
+fn on_disk(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).flat_map(|p| if p.is_dir() { std::fs::read_dir(p).unwrap().flatten().map(|e| e.path()).collect() } else { vec![p] })
+        .filter(|p| p.is_file()).map(|p| (p.clone(), std::fs::read(&p).unwrap())).collect()
+}
+
+fn of(name: &str, parts: &[&str]) -> (String, Vec<String>) {
+    (name.into(), parts.iter().map(|p| p.to_string()).collect())
+}
+
+#[test]
+fn a_sheet_added_by_another_session_stays() {
+    let dir = temp("sheets");
+    let (mut a, mut b, file) = two(&dir);
+    run(&mut b, "sch.sheet.add", json!({"name": "Theirs"}));
+    part(&mut b, 1, "R1");
+    run(&mut b, "project.save", json!({}));
+    let theirs = std::fs::read(dir.join("Theirs.ccsch")).unwrap();
+    run(&mut a, "sch.sheet.add", json!({"name": "Mine"}));
+    part(&mut a, 1, "R2");
+    assert_eq!(a.project.sheets[1].id, b.project.sheets[1].id, "the case under test: both sessions gave the same id");
+    let e = a.run("project.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("keeps Theirs.ccsch in the project") && !e.contains("takes"), "{e}");
+    let r = run(&mut a, "project.save", json!({"overwrite": true}));
+    assert_eq!((&r["kept"], &r["replaced"]), (&json!(["Theirs.ccsch"]), &Value::Null));
+    assert_eq!(std::fs::read(dir.join("Theirs.ccsch")).unwrap(), theirs);
+    let want = vec![of("Main", &[]), of("Theirs", &["R1"]), of("Mine", &["R2"])];
+    assert_eq!(sheets(&open(&file)), want);
+    // Saving again changes nothing, and neither does a save after Undo and Redo.
+    let after = on_disk(&dir);
+    let r = run(&mut a, "project.save", json!({}));
+    assert_eq!(r["kept"], Value::Null);
+    assert_eq!(on_disk(&dir), after);
+    run(&mut a, "edit.undo", json!({}));
+    run(&mut a, "project.save", json!({}));
+    assert_eq!(sheets(&open(&file))[1..], [of("Theirs", &["R1"]), of("Mine", &[])]);
+    run(&mut a, "edit.redo", json!({}));
+    run(&mut a, "project.save", json!({}));
+    assert_eq!(sheets(&open(&file)), want);
+    // The other session saves over it in turn: now Mine is the one it never had.
+    part(&mut b, 0, "R3");
+    let r = run(&mut b, "project.save", json!({"overwrite": true}));
+    assert_eq!(r["kept"], json!(["Mine.ccsch"]));
+    assert_eq!(sheets(&open(&file)), [of("Main", &["R3"]), of("Theirs", &["R1"]), of("Mine", &["R2"])]);
+    // Work on Theirs elsewhere is no change to what `a` has.
+    let mut c = open(&file);
+    run(&mut a, "project.open", json!({"path": file}));
+    part(&mut c, 1, "R4");
+    run(&mut c, "project.save", json!({}));
+    let r = run(&mut a, "project.save", json!({"overwrite": true}));
+    assert!(r["replaced"].to_string().contains("Theirs.ccsch") && r["kept"].is_null(), "it has loaded that sheet by now: {r}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_board_added_by_another_session_stays_with_its_model_and_picture() {
+    let dir = temp("boards");
+    let (mut a, mut b, file) = two(&dir);
+    for (s, name, n) in [(&mut b, "Theirs", 1), (&mut a, "Mine", 2)] {
+        run(s, "pcb.board.add", json!({"name": name}));
+        let model = s.project.new_id();
+        s.project.models.push(Model::new(model, name.into(), format!("STEP of {name}").into_bytes()));
+        let id = s.project.new_id();
+        let mut c = pcb::Component { id, origin: None, designator: "J1".into(), placement: Default::default(), footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false, part: String::new() };
+        c.footprint.bodies.push(pcb::Body { model: Some(model), ..pcb::Body::for_model(vec![], None) });
+        s.project.boards[1].components.push(c.into());
+        for y in 0..n {
+            run(s, "pcb.place.line", json!({"board": 1, "layer": 0, "points": [[0, y], ["10mm", y]], "width": "0.2mm"}));
+        }
+    }
+    let hash = b.project.add_image(b"a picture".to_vec());
+    run(&mut b, "sch.sheet.add", json!({"name": "Shown"}));
+    let id = b.project.new_id();
+    let picture = serde_json::from_value(json!({"a": {"x": 0, "y": 0}, "b": {"x": 1000, "y": 1000}, "hash": hash})).unwrap();
+    b.project.sheets[1].items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Image(picture) }.into());
+    run(&mut b, "project.save", json!({}));
+    assert_eq!((a.project.boards[1].id, a.project.models[0].id), (b.project.boards[1].id, b.project.models[0].id), "the case under test");
+    let r = run(&mut a, "project.save", json!({"overwrite": true}));
+    assert_eq!(r["kept"], json!(["Shown.ccsch", "Theirs.ccpcb"]));
+    for _ in 0..2 {
+        let c = open(&file);
+        assert_eq!(boards(&c), [("Main".to_string(), 0), ("Theirs".into(), 1), ("Mine".into(), 2)]);
+        for board in &c.project.boards[1..] {
+            let model = board.components[0].footprint.bodies[0].model;
+            let step = &c.project.models.iter().find(|m| Some(m.id) == model).expect("its model").step;
+            assert_eq!(String::from_utf8_lossy(step), format!("STEP of {}", board.name));
+        }
+        assert!(c.project.images.contains_key(&hash));
+        let before = on_disk(&dir);
+        run(&mut a, "project.save", json!({}));
+        assert_eq!(on_disk(&dir), before);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn two_sheets_of_one_name_both_stay() {
+    let dir = temp("one-name");
+    let (mut a, mut b, file) = two(&dir);
+    for (s, r) in [(&mut b, "R1"), (&mut a, "R2")] {
+        run(s, "sch.sheet.add", json!({"name": "Power"}));
+        run(s, "pcb.board.add", json!({"name": "Power"}));
+        part(s, 1, r);
+    }
+    run(&mut a, "sch.place.sheet_symbol", json!({"sheet": 0, "child_sheet": "Power", "at": ["50mm", "50mm"]}));
+    run(&mut b, "project.save", json!({}));
+    let r = run(&mut a, "project.save", json!({"overwrite": true}));
+    assert!(r["warnings"].to_string().contains("Power, which is new here, is now called Power 2"), "{r}");
+    let c = open(&file);
+    assert_eq!(sheets(&c), [of("Main", &[]), of("Power", &["R1"]), of("Power 2", &["R2"])]);
+    assert_eq!(boards(&c).into_iter().map(|b| b.0).collect::<Vec<_>>(), ["Main", "Power", "Power 2"]);
+    let symbol = c.project.sheets[0].items.iter().find_map(|i| if let sch::Kind::SheetSymbol(s) = &i.kind { Some(s) } else { None }).unwrap();
+    assert_eq!(coppercraft_connect::child_sheet(&c.project, symbol), Some(2), "the symbol still stands for the sheet it was made for");
+    let after = on_disk(&dir);
+    run(&mut a, "project.save", json!({}));
+    assert_eq!(on_disk(&dir), after);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The window goes on while a copy of its session saves: its next save writes the same documents.
+#[test]
+fn a_change_made_during_the_save_goes_to_the_same_files() {
+    let dir = temp("meanwhile");
+    let (mut a, mut b, file) = two(&dir);
+    run(&mut b, "sch.sheet.add", json!({"name": "Theirs"}));
+    run(&mut b, "project.save", json!({}));
+    run(&mut a, "sch.sheet.add", json!({"name": "Mine"}));
+    let mut copy = a.clone();
+    run(&mut copy, "project.save", json!({"overwrite": true}));
+    part(&mut a, 1, "R1");
+    a.take_save(copy);
+    run(&mut a, "project.save", json!({}));
+    assert_eq!(sheets(&open(&file)), [of("Main", &[]), of("Theirs", &[]), of("Mine", &["R1"])]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Only what this session never had is kept: a sheet it removed goes, and one both changed is
+/// replaced, and the result says so.
+#[test]
+fn a_sheet_removed_here_is_taken_out_and_a_changed_one_replaced() {
+    let dir = temp("removed");
+    let (mut a, _, file) = two(&dir);
+    run(&mut a, "sch.sheet.add", json!({"name": "Old"}));
+    run(&mut a, "project.save", json!({}));
+    let mut b = open(&file);
+    part(&mut b, 0, "R1");
+    run(&mut b, "project.save", json!({}));
+    run(&mut a, "sch.sheet.remove", json!({"sheet": "Old"}));
+    let e = a.run("project.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("replaces Main.ccsch") && e.contains("takes Old.ccsch out of the project"), "{e}");
+    let r = run(&mut a, "project.save", json!({"overwrite": true}));
+    assert_eq!((&r["replaced"], &r["taken_out"], &r["kept"]), (&json!(["Main.ccsch"]), &json!(["Old.ccsch"]), &Value::Null));
+    assert_eq!(sheets(&open(&file)), [of("Main", &[])]);
+    assert!(dir.join("Old.ccsch").is_file());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Save As onto the project's own file is a save too, and keeps knowing its own new sheets.
+#[test]
+fn save_as_onto_its_own_file_keeps_theirs() {
+    let dir = temp("save-as");
+    let (mut a, mut b, file) = two(&dir);
+    run(&mut b, "sch.sheet.add", json!({"name": "Theirs"}));
+    run(&mut b, "project.save", json!({}));
+    run(&mut a, "sch.sheet.add", json!({"name": "Mine"}));
+    let r = run(&mut a, "project.save_as", json!({"path": file, "overwrite": true}));
+    assert_eq!(r["kept"], json!(["Theirs.ccsch"]));
+    run(&mut a, "sch.sheet.add", json!({"name": "Later"}));
+    run(&mut a, "project.save_as", json!({"path": file}));
+    run(&mut a, "project.save", json!({}));
+    assert_eq!(sheets(&open(&file)).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["Main", "Theirs", "Mine", "Later"]);
+    std::fs::remove_dir_all(&dir).ok();
+}

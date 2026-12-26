@@ -32,6 +32,12 @@ impl Seen {
         Seen(own_files(path).into_iter().filter_map(|f| hash(&f).map(|h| (f, h))).collect())
     }
 
+    /// Leave out `files`: they are not this session's to write.
+    pub fn without(mut self, files: &[PathBuf]) -> Seen {
+        self.0.retain(|(f, _)| !files.contains(f));
+        self
+    }
+
     /// The files that hold something else now. One that is gone has nothing left to lose.
     pub fn changed(&self) -> Vec<PathBuf> {
         self.0.iter().filter(|(f, was)| hash(f).is_some_and(|h| h != *was)).map(|(f, _)| f.clone()).collect()

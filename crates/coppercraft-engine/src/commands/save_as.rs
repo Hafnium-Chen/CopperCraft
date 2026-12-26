@@ -112,17 +112,33 @@ fn replaces(s: &crate::Session, dest: &Path) -> bool {
 }
 
 /// Save the project to `path`, over another project's file when that is what it is. Returns the
-/// file written, and a line for each file that should have gone to the Trash and is still there.
+/// file written, and a line for each thing done here that the user would not expect: a file that
+/// should have gone to the Trash and is still there, a document that made way for somebody else's.
 pub(super) fn save_to(s: &mut crate::Session, path: &Path) -> crate::Result<(PathBuf, Vec<String>)> {
     use coppercraft_model::file;
     let refuse = |e: file::Error| Error::Refused(e.to_string());
     let dest = file::destination(&s.project, path).map_err(refuse)?;
     if replaces(s, &dest) {
-        return Ok((file::save_replacing(&s.project, path).map_err(refuse)?, vec![]));
+        s.way = None;
+        let written = file::save_replacing(&s.project, path).map_err(refuse)?;
+        let ids: Vec<_> = s.project.sheets.iter().map(|d| d.id).chain(s.project.boards.iter().map(|d| d.id)).collect();
+        s.project.left.know(dest.parent().unwrap_or(Path::new("")), ids);
+        return Ok((written, vec![]));
     }
-    let saved = file::save_own(&s.project, path, &s.trash).map_err(refuse)?;
+    let before = (s.project.clone(), s.undo.clone(), s.redo.clone());
+    let renamed = s.make_way(&dest);
+    let saved = match file::save_own(&s.project, path, &s.trash) {
+        Ok(saved) => saved,
+        Err(e) => {
+            (s.project, s.undo, s.redo) = before;
+            s.way = None;
+            return Err(refuse(e));
+        }
+    };
     s.project.left = saved.left;
-    Ok((saved.file, saved.warnings))
+    let mut said = saved.warnings;
+    said.extend(renamed.into_iter().map(|(was, now)| format!("{was}, which is new here, is now called {now}: the project on disk has another {was}")));
+    Ok((saved.file, said))
 }
 
 /// What a save to `path` had no place for, though it was saved.
@@ -144,6 +160,25 @@ fn check_replace(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Res
     )))
 }
 
+/// Of a save over files that something else changed, to put in its result: what it did to each
+/// document. Asked before the save. Nothing for any other save.
+pub(super) fn over(s: &crate::Session, dest: &Path) -> Option<crate::Fate> {
+    (dest.is_file() && !replaces(s, dest) && !s.changed_on_disk().is_empty()).then(|| s.fate_on_disk())
+}
+
+/// Tell in the result of a save what [`over`] found.
+pub(super) fn tell(out: &mut serde_json::Value, fate: Option<crate::Fate>) {
+    let Some(fate) = fate else { return };
+    if !fate.kept.is_empty() && let Some(warnings) = out["warnings"].as_array_mut() {
+        warnings.push(json!(format!("{} stayed in the project: added on disk since it was opened here. Open the project again to see it", fate.kept.join(", "))));
+    }
+    for (key, files) in [("replaced", fate.replaced), ("trashed", fate.trashed), ("taken_out", fate.out), ("kept", fate.kept)] {
+        if !files.is_empty() {
+            out[key] = json!(files);
+        }
+    }
+}
+
 /// Refuse to save over what another program or git wrote to this project's files since they were
 /// read, unless `overwrite` asks for it.
 pub(super) fn check_disk(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Result<()> {
@@ -154,8 +189,8 @@ pub(super) fn check_disk(s: &crate::Session, dest: &Path, overwrite: bool) -> cr
     if changed.is_empty() {
         return Ok(());
     }
-    let out = s.unlisted_by_save();
-    let also = if out.is_empty() { String::new() } else { format!(" (this also takes {} out of the project, which the project on disk has and the design open here does not; the files stay)", out.join(", ")) };
+    let fate = s.fate_on_disk().text();
+    let also = if fate.is_empty() { String::new() } else { format!(". That {fate}") };
     Err(Error::Refused(format!(
         "nothing was saved: {} changed on disk since this project was opened, by another program or git, and saving would undo that. Open the project again with project.open to take those changes (edits made here since the last save are lost), save this one elsewhere with project.save_as, or pass \"overwrite\": true to project.save to keep what is open here{also}",
         changed.join(", ")
@@ -216,6 +251,7 @@ type Moved = Vec<(PathBuf, PathBuf)>;
 /// as it was.
 fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>, Moved)> {
     let (project, path, on_disk) = (s.project.clone(), s.path.clone(), s.on_disk.clone());
+    s.way = None;
     let moved = move_to(s, v);
     if moved.is_err() {
         if s.path != path {
@@ -223,7 +259,8 @@ fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result
         }
         // Reading the parts again would drop the unplaced ones of a project with no folder yet.
         let reload = path.is_some() && s.path != path;
-        (s.project, s.path) = (project, path);
+        s.put_back(project);
+        s.path = path;
         if reload {
             s.load_project_parts();
         }
@@ -246,6 +283,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
         std::fs::create_dir_all(&a.path).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", a.path.display())))?;
     }
     super::name_from_path(s, &a.path);
+    let fate = coppercraft_model::file::destination(&s.project, &a.path).ok().and_then(|to| over(s, &to));
     let (path, kept) = save_to(s, &a.path)?;
     let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     // The old project's own library is rewritten under the new name below, not carried.
@@ -277,7 +315,9 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
     let count = left.len();
     let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept).collect();
     left.truncate(LEFT_LISTED);
-    Ok((json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings}), old, moved))
+    let mut out = json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings});
+    tell(&mut out, fate);
+    Ok((out, old, moved))
 }
 
 cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,

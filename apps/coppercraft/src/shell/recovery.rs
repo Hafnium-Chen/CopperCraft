@@ -144,12 +144,12 @@ impl Shell {
     /// save was for (closing, opening another) is dropped: it can be asked for again after.
     pub(super) fn ask_changed_on_disk(&mut self, path: &Path, changed: &[String]) {
         self.rec.closing = None;
-        let out = self.session.unlisted_by_save();
-        let also = if out.is_empty() { String::new() } else { format!(", and takes {} out of the project, which the project on disk has and the design open here does not (the files stay)", out.join(", ")) };
-        let (files, were, them) = if let [one] = changed { (one.clone(), "was", "it") } else { (changed.join(", "), "were", "them") };
+        let (files, were) = if let [one] = changed { (one.clone(), "was") } else { (changed.join(", "), "were") };
+        let fate = self.session.fate_on_disk().text();
+        let fate = if fate.is_empty() { "keeps what is open here".to_string() } else { fate };
         self.confirm(Confirm {
             title: "Files Changed on Disk",
-            text: format!("{files} {were} changed by another program or git since this project was opened. Save Over replaces {them} with what is open here{also}. Reload opens the project again as it is on disk, and loses edits you have not saved."),
+            text: format!("{files} {were} changed by another program or git since this project was opened. Save Over {fate}. Reload opens the project again as it is on disk, and loses edits you have not saved."),
             yes: "Save Over",
             run: ("project.save", json!({"path": path, "overwrite": true})),
             reload: Some(path.to_path_buf()),
@@ -621,15 +621,15 @@ mod tests {
             assert_eq!(s.session.changed_on_disk().is_empty(), button != "Cancel", "{button}");
         }
         assert!(s.save_design_now(), "nothing left to ask about");
-        // Sheets that something else added are named, as Save Over takes them out and keeps their files.
+        // Sheets that something else added are named, as Save Over keeps them.
         let mut other = coppercraft_engine::session();
         other.run("project.open", serde_json::json!({"path": file})).unwrap();
         other.run("sch.sheet.add", serde_json::json!({"name": "Theirs"})).unwrap();
         other.run("project.save", serde_json::json!({})).unwrap();
         assert!(!s.save_design_now());
-        assert!(s.rec.confirm.take().unwrap().text.contains("takes Theirs.ccsch out of the project"));
+        assert!(s.rec.confirm.take().unwrap().text.contains("keeps Theirs.ccsch in the project"));
         s.engine_now("project.save", serde_json::json!({"overwrite": true})).unwrap();
-        assert!(dir.join("Theirs.ccsch").exists() && !std::fs::read_to_string(&file).unwrap().contains("Theirs"));
+        assert!(dir.join("Theirs.ccsch").exists() && std::fs::read_to_string(&file).unwrap().contains("Theirs"));
         // A Reload keeps the autosave until the files have opened.
         let (autosaved, good) = (coppercraft_engine::autosave::dir_for(&file), std::fs::read_to_string(&sheet).unwrap());
         for (text, kept) in [("<<<<<<< ours\n", true), (good.as_str(), false)] {

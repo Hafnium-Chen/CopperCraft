@@ -1,7 +1,7 @@
 //! What becomes of the file of a sheet or board that is taken out of the project. It stays where
 //! it is unless its deletion was asked for: then the next save moves it to the system's Trash.
 
-use super::{Previous, dir_of, in_folder, locate, previous, projects_in, relative, seen::hash};
+use super::{Previous, dir_of, in_folder, listed_in, locate, projects_in, read_previous, relative, seen::hash};
 use crate::{Id, Project};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,9 @@ pub struct Doomed {
 pub struct Left {
     dir: PathBuf,
     docs: BTreeMap<Id, (String, Option<u64>)>,
+    /// The documents this session has read from the `.ccprj` in `dir` or saved to it. Any other it
+    /// lists is somebody else's. None when that is not known, as outside a session.
+    known: Option<BTreeSet<Id>>,
 }
 
 /// About the files, not the design: two projects that differ only in this are the same.
@@ -35,10 +38,28 @@ impl Left {
     pub fn note(&mut self, dir: &Path, id: Id, rel: &str) {
         let dir = real(dir);
         if self.dir != dir {
-            *self = Left { dir, docs: BTreeMap::new() };
+            *self = Left { dir, ..Default::default() };
         }
         let holds = hash(&self.dir.join(rel));
         self.docs.insert(id, (rel.into(), holds));
+    }
+
+    /// This session has read the documents `ids` from the `.ccprj` in `dir`, or saved them to it.
+    pub fn know(&mut self, dir: &Path, ids: impl IntoIterator<Item = Id>) {
+        let dir = real(dir);
+        if self.dir != dir {
+            *self = Left { dir, ..Default::default() };
+        }
+        self.known.get_or_insert_default().extend(ids);
+    }
+
+    pub fn known(&self, dir: &Path) -> Option<&BTreeSet<Id>> {
+        self.known.as_ref().filter(|_| self.dir == real(dir))
+    }
+
+    /// Whether both are of one project folder.
+    pub fn same_place(&self, other: &Left) -> bool {
+        self.dir == other.dir
     }
 
     /// Document `id` is a copy of a file, not that file itself.
@@ -105,7 +126,7 @@ impl Previous {
             }
             let Some(rel) = project.left.path(dir, id) else { continue };
             let is = |other: &String| other.to_lowercase() == rel.to_lowercase();
-            if !self.sheets.values().chain(self.boards.values()).any(is) {
+            if !self.sheets.values().chain(self.boards.values()).chain(self.kept.iter().map(|e| &e.rel)).any(is) {
                 let docs = if sheet { &mut self.sheets } else { &mut self.boards };
                 docs.insert(id, rel.into());
             }
@@ -117,16 +138,12 @@ impl Previous {
     }
 }
 
-fn listed_in(header: &Path) -> Previous {
-    std::fs::read(header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default()
-}
-
 /// The file of the document `id` of the project saved at `saved`, there or not. None for one that
 /// was never saved, and for a document opened without a project.
 pub fn doc_file(project: &Project, saved: &Path, id: Id) -> Option<DocFile> {
     let header = locate(saved).ok()?;
     let dir = dir_of(&header);
-    let prev = listed_in(&header);
+    let prev = listed_in(project, &header);
     // Not `recall`: a file that two documents have must be found for both.
     let path = |id: Id| {
         let rel = prev.docs().find(|d| d.0 == id).map(|d| d.1.as_str()).or_else(|| project.left.path(&dir, id))?;
@@ -143,7 +160,7 @@ pub fn other_project(header: &Path, file: &Path) -> Option<String> {
     let folders = BTreeSet::from([real(&dir_of(header)), real(&dir_of(file))]);
     let own = real(header);
     folders.iter().flat_map(|d| projects_in(d).unwrap_or_default()).filter(|p| real(p) != own).find(|p| {
-        listed_in(p).docs().any(|(_, rel)| relative(rel).is_ok_and(|rel| real(&dir_of(p).join(rel)) == real(file)))
+        read_previous(p).docs().any(|(_, rel)| relative(rel).is_ok_and(|rel| real(&dir_of(p).join(rel)) == real(file)))
     }).map(|p| format!("the project {}", p.display()))
 }
 
@@ -170,6 +187,8 @@ pub(super) fn settle(project: &Project, header: &Path, prev: &Previous, written:
         }
         left.note(&dir, id, &rel);
     }
+    let ours = project.sheets.iter().map(|s| s.id).chain(project.boards.iter().map(|b| b.id));
+    left.know(&dir, prev.docs().map(|d| d.0).chain(ours));
     (left, warnings)
 }
 
@@ -193,7 +212,7 @@ pub fn unlisted_by_save(project: &Project, path: &Path) -> Vec<PathBuf> {
     let kept: BTreeSet<String> = names.sheets.iter().chain(&names.boards).map(|n| n.to_lowercase()).collect();
     let Ok(file) = locate(path) else { return vec![] };
     let dir = dir_of(&file);
-    listed_in(&file).docs().filter(|(_, rel)| in_folder(rel) && !kept.contains(&rel.to_lowercase())).map(|(id, rel)| (id, dir.join(rel)))
+    listed_in(project, &file).docs().filter(|(_, rel)| in_folder(rel) && !kept.contains(&rel.to_lowercase())).map(|(id, rel)| (id, dir.join(rel)))
         .filter(|(id, f)| f.is_file() && !project.doomed.iter().any(|d| d.id == *id && d.file == place(f))).map(|d| d.1).collect()
 }
 
