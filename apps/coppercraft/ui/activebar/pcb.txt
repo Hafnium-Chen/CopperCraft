@@ -1,4 +1,3 @@
-# Altium Designer (AD24/AD25) PCB Editor Active Bar groups, per public Altium documentation and product knowledge.
 Filter and Selection
   Filter and Selection                          view.panel.pcb_filter icon=select-filter
   Lasso Select                                  edit.select.lasso_select icon=select-lasso
