@@ -460,7 +460,8 @@ pub fn unwritten(b: &Board) -> Vec<String> {
     KINDS.iter().zip(named).filter(|(_, n)| !n.is_empty()).map(|(what, n)| format!("{}: {what}", n.join(", "))).chain(via_openings(b)).collect()
 }
 
-fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, ps: &coppercraft_pour::Settings, seed: &str) -> Node {
+/// `priority` is KiCad's: the zone with the highest takes its area first.
+fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, priority: usize, ps: &coppercraft_pour::Settings, seed: &str) -> Node {
     use coppercraft_pour::Connect;
     let ps = ps.with_pour(&pour.settings);
     let layer = lm.name(pour.layer, false);
@@ -494,7 +495,7 @@ fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, ps: &coppercraft_pour::Set
         .child(node("uuid").str(&uuid(seed)))
         .child(node("name").str(&pour.name))
         .child(node("hatch").atom("edge").num(0.5))
-        .child(node("priority").int(pour.order as i64))
+        .child(node("priority").int(priority as i64))
         .child(connect)
         .child(node("min_thickness").num(mm(ps.min_width.max(50_000))))
         .child(node("filled_areas_thickness").atom("no"))
@@ -598,7 +599,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
     let b = &with_scoped_expansions(b, wide);
     let lm = LayerMap::new(b);
     let nets = Nets { board: b };
-    let pour_settings = coppercraft_pour::Settings::from_board(b);
+    let (pour_settings, claims) = (coppercraft_pour::Settings::from_board(b), coppercraft_pour::claim_order(b));
     let mut layers = node("layers");
     for (id, name, plane, user) in lm.declared() {
         let mut l = node("").int(id).str(&name).atom(if plane { "power" } else { "signal" });
@@ -751,7 +752,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
                 if p.net.is_none() {
                     p.net = it.net;
                 }
-                n = n.child(zone_node(&lm, &nets, &p, &pour_settings, &s));
+                let priority = claims.iter().rev().position(|id| *id == it.id).unwrap_or(0);
+                n = n.child(zone_node(&lm, &nets, &p, priority, &pour_settings, &s));
             }
             Kind::Dimension(_) => {}
         }

@@ -83,6 +83,17 @@ pub(crate) fn splits(board: &Board, layers: &Copper, pos: usize) -> Vec<Split> {
     splits
 }
 
+/// The board's pours, the one that takes its area first at the front of its layer: in pour order,
+/// but smallest first on an internal plane, whatever the order.
+pub fn claim_order(board: &Board) -> Vec<Id> {
+    let layers = Copper::of(board);
+    let planes: Vec<Id> = (0..layers.0.len()).filter(|&pos| matches!(layers.0[pos], Layer::Plane(_))).flat_map(|pos| splits(board, &layers, pos)).map(|s| board.items[s.3].id).collect();
+    let mut ids = pour_ids(board);
+    ids.retain(|id| !planes.contains(id));
+    ids.extend(planes);
+    ids
+}
+
 /// The smaller splits that take their area from the pour `idx` of net `net` (or of none), whichever
 /// fills first.
 pub(crate) fn taken(splits: &[Split], idx: usize, net: Option<NetId>) -> impl Iterator<Item = &Split> {
