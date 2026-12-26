@@ -245,34 +245,40 @@ cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return
         Ok(json!({"count": items.len(), "clipboard": clip}))
     });
 
-cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link; nets are kept by name, and added to the board if it has not got them. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise.", edits: true,
+cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link; nets are kept by name, and added to the board if it has not got them. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "1000mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { clipboard: Value, at: P, sheet: Option<usize>, board: Option<usize> }
+        struct A { clipboard: Value, at: P, sheet: Option<usize>, board: Option<usize>, #[serde(default)] inline: bool }
         let a: A = params("edit.paste", v)?;
         // `edit.copy`'s whole reply is accepted as well as its `clipboard` field.
         let raw = a.clipboard.get("clipboard").cloned().unwrap_or(a.clipboard);
         let clip: Clip = params("edit.paste", raw)?;
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
         let delta = a.at.pt() - clip.at;
+        let before = s.project.clone();
         let (new, warning) = insert(s, clip, delta, target)?;
         s.selection = new.clone();
-        Ok(pasted(json!({"pasted": new.len(), "items": new}), warning))
+        let mut out = pasted(json!({"pasted": new.len(), "items": new}), warning);
+        super::inline::landed(s, &before, &new, a.inline, &mut out)?;
+        Ok(out)
     });
 
-cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the selection) and paste the copy `offset` away (default 100mil right and down). The copies become the selection.", edits: true,
+cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the selection) and paste the copy `offset` away (default 100mil right and down). The copies become the selection. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"offset": ["100mil", "-100mil"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(flatten)] t: Targets, offset: Option<P> }
+        struct A { #[serde(flatten)] t: Targets, offset: Option<P>, #[serde(default)] inline: bool }
         let a: A = params("edit.duplicate", v)?;
         let items = targets(s, a.t)?;
         let clip = collect(s, &super::bare::with_openings(s, items.clone()))?;
         let delta = a.offset.map(P::pt).unwrap_or(pt(25_400 * 100, -25_400 * 100));
+        let before = s.project.clone();
         let (new, _) = insert(s, clip, delta, index_of(&items))?;
         s.selection = new.clone();
-        Ok(json!({"duplicated": new.len(), "items": new}))
+        let mut out = json!({"duplicated": new.len(), "items": new});
+        super::inline::landed(s, &before, &new, a.inline, &mut out)?;
+        Ok(out)
     });
 
 /// The box an object fills, for aligning. A board part is its footprint without its designator

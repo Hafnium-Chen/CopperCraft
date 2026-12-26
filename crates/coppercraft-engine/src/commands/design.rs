@@ -84,11 +84,11 @@ cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by 
         }).collect()))
     });
 
-cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. The designator defaults to the part's prefix and `?` (annotate later). `mpn` (and `manufacturer`) give the orderable part number when the library has none for this value; `params` ([{\"name\", \"value\"}]) sets any other parameter. Both win over the library's own.", edits: true,
+cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. The designator defaults to the part's prefix and `?` (annotate later). `mpn` (and `manufacturer`) give the orderable part number when the library has none for this value; `params` ([{\"name\", \"value\"}]) sets any other parameter. Both win over the library's own. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it: the piece of wire between its pins is taken out, unless something else joins the wire there, and `wires_split` says which wire was cut and the ids left. Without it the wire stays and `warnings` says the part is shorted out. `shorted` names a part whose pins a wire still joins. Headers and connectors, whose pins point the same way, are never cut into a wire.", edits: true,
     example: json!({"sheet": 0, "part": "RES-0603", "at": ["1500mil", "1200mil"], "rotation": 0, "designator": "R1", "value": "12k 1%", "mpn": "RC0603FR-0712KL", "manufacturer": "Yageo"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param>, mpn: Option<String>, manufacturer: Option<String>, unit: Option<u32> }
+        struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param>, mpn: Option<String>, manufacturer: Option<String>, unit: Option<u32>, #[serde(default)] inline: bool }
         let a: A = params("sch.place.part", v)?;
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
         let ps = schematic_part_params(&part, a.value, a.params, a.mpn, a.manufacturer);
@@ -108,7 +108,9 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         let symbol = part.unit(unit);
         let pins: Vec<Value> = symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();
         let comp = sch::Component { designator: designator.clone(), part: unit, part_count: units, placement, symbol, lib_ref: part.id, description: part.description, params: ps, footprints: Some(part.footprint.name).filter(|f| !f.is_empty()).into_iter().collect(), unique_id: String::new(), shown: None, attrs: Default::default() };
+        let before = s.project.clone();
         let mut out = push_sch(s, a.sheet, sch::Kind::Component(comp))?;
+        if let Some(id) = out["id"].as_u64() { super::inline::landed(s, &before, &[crate::Sel::Sheet { sheet: a.sheet, id }], a.inline, &mut out)? }
         // New text goes clear of what is already there.
         if let Some(id) = out["id"].as_u64() && let Some(sheet) = s.project.sheets.get_mut(a.sheet) {
             super::labels::tidy_sheet(sheet, Some(&[coppercraft_model::Id(id)]), false, &mut vec![], &mut vec![]);
