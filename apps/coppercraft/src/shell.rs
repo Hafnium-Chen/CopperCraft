@@ -197,12 +197,14 @@ pub struct Doc {
     fit: Option<Fit>,
     /// World point (mils) at the canvas centre.
     centre: Pos2,
+    /// The canvas it was last drawn in, and the part of that no panel covers.
+    drawn: Option<(Rect, Rect)>,
 }
 
 impl Doc {
     fn new(key: DocKey, name: String, kind: DocKind, index: usize) -> Self {
         let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
-        Self { key, name, kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0) }
+        Self { key, name, kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0), drawn: None }
     }
 
     /// Centre on `r` with some of what is round it.
@@ -722,7 +724,7 @@ impl Shell {
         for (i, doc) in docs.iter_mut().enumerate() {
             if let Some(old_index) = previous(doc) {
                 let old = &self.docs[old_index];
-                (doc.zoom, doc.centre, doc.fit) = (old.zoom, old.centre, old.fit);
+                (doc.zoom, doc.centre, doc.fit, doc.drawn) = (old.zoom, old.centre, old.fit, old.drawn);
                 if old_index == self.active {
                     active = Some(i);
                 }
@@ -818,7 +820,6 @@ impl Shell {
             "help.release_notes" => return self.whats_new_show(false),
             "app.preferences" => return self.prefs_show(),
             "sch.tools.schematic_preferences" => return self.prefs_show_page("schematic"),
-            "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
             "help.about" => return crate::splash::request_about(),
             "help.shortcut_keys" | "help.keyboard_shortcuts" => return self.prefs_show_page("keys"),
             "help.check_for_updates" => return self.check_for_updates(),
@@ -1120,6 +1121,7 @@ impl Shell {
         if let (Some(how), Some(free)) = (doc.fit, free) {
             tiles::fit(doc, project, rect, free, how);
         }
+        doc.drawn = Some((rect, free.unwrap_or(rect)));
         // Ctrl+Shift+wheel while routing changes layer (and drops a via) instead of zooming.
         let layer_wheel = !over_panel && !self.opts.paused && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. })
             && ui.input(|i| i.modifiers.shift && (i.modifiers.ctrl || i.modifiers.command) && i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })));
@@ -1503,6 +1505,7 @@ impl eframe::App for Shell {
         self.control_frame(&ctx);
         self.agents_frame(&ctx);
         self.cross_frame();
+        self.cross_follow(&ctx);
         self.auto_panels();
         self.jobs_frame(&ctx);
         self.windows_frame(&ctx);

@@ -333,7 +333,7 @@ impl Shell {
                 }
             }
             Part::Status => {
-                ui.add(egui::Label::new(format!("{} objects, {} columns. Double-click a designator to cross probe.", rows.len(), columns.len())).truncate());
+                ui.add(egui::Label::new(format!("{} objects, {} columns. Double-click a designator to go to the part.", rows.len(), columns.len())).truncate());
             }
         });
         // Enter ends a cell here; only a click starts or runs the change order.

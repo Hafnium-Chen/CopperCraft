@@ -53,7 +53,7 @@ pub struct Prefs {
     pub output_dir: String,
     /// Board layer colours changed from the defaults, by layer name ("Top Layer"), as 0xRRGGBB.
     pub layer_colors: BTreeMap<String, u32>,
-    /// Cross Select Mode: parts selected in one editor are selected in the other when you switch.
+    /// Cross probing: parts selected in one editor are selected in the other, which shows them.
     pub cross_select: bool,
     /// A net highlighted with Ctrl+click lights up on the sheets and the board alike.
     pub cross_net: bool,
@@ -449,7 +449,7 @@ fn save_to(f: &std::path::Path, p: &Prefs) -> Result<(), String> {
 }
 
 /// Use `p` from now on and write it to app data.
-fn store(p: &Prefs) -> Result<(), String> {
+pub(super) fn store(p: &Prefs) -> Result<(), String> {
     #[cfg(test)]
     TEST_PREFS.with(|t| *t.borrow_mut() = Some(p.clone()));
     if let Ok(mut g) = PREFS.write() {
@@ -581,17 +581,6 @@ impl Shell {
     pub(super) fn prefs_show_page(&mut self, page: &str) {
         self.prefs_show();
         self.prefs_ui.page = Page::named(page);
-    }
-
-    /// Tools > Cross Select Mode: flip it and keep the choice.
-    pub(super) fn prefs_toggle_cross_select(&mut self) {
-        let mut p = get();
-        p.cross_select = !p.cross_select;
-        let on = p.cross_select;
-        if let Err(e) = store(&p) {
-            self.messages.push(e);
-        }
-        self.messages.push(format!("Cross Select Mode {}", if on { "on: selecting parts selects them in the other editor too" } else { "off" }));
     }
 
     /// True while the rebinding box waits for keys, so they do not also run commands.
@@ -811,8 +800,8 @@ impl Shell {
             Page::Keys => self.keys_page(ui, p),
             Page::Navigation => {
                 title(ui, "Cross Probing", "How the schematic and the board follow each other.");
-                ui.checkbox(&mut p.cross_select, "Cross Select Mode: select the same parts in the other editor");
-                ui.label(RichText::new("Select R1 on a sheet, switch to the board, and R1 is selected there too (and the other way). Tools > Cross Select Mode toggles it.").color(t.form_dim).small());
+                ui.checkbox(&mut p.cross_select, "Cross probe: a selected part is selected and shown in the other editor");
+                ui.label(RichText::new("Click R1 on a sheet and R1 is selected on the board too (and the other way). A board that is on screen, in its own window or tiled beside the sheet, moves so you see R1.").color(t.form_dim).small());
                 ui.add_space(8.0);
                 ui.checkbox(&mut p.cross_net, "Highlight nets in both editors");
                 ui.label(RichText::new("A net you Ctrl+click on a sheet lights up on the board, and a net Ctrl+clicked on the board lights up on the sheets.").color(t.form_dim).small());
