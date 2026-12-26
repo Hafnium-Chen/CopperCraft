@@ -4,6 +4,7 @@
 //! the files the design was imported from, as an import reads them, with their ids here.
 
 use crate::altium_merge::{board_pairs, renumber, sheet_pairs};
+use crate::altium_names::{Names, rename};
 use crate::altium_twins::find;
 use crate::commands::add_existing::each_id;
 use coppercraft_altium_import::import;
@@ -110,6 +111,21 @@ fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
 }
 
 impl Export {
+    /// With its documents under other names.
+    pub(crate) fn renamed(&self, to: &Names) -> Export {
+        let mut out = self.clone();
+        // One that cannot be read is left as it is, for `project` to say so.
+        let read = || Some((self.sheets.iter().map(|s| Some(read_sheet(s).ok()?.into())).collect::<Option<_>>()?, self.boards.iter().map(|b| Some(read_board(b).ok()?.into())).collect::<Option<_>>()?));
+        if let Some((sheets, boards)) = read().filter(|_| !to.is_empty()) {
+            let mut p = Project { sheets, boards, ..Default::default() };
+            rename(&mut p, to);
+            if let (Ok(sheets), Ok(boards)) = (p.sheets.iter().map(|s| write_sheet(s)).collect(), p.boards.iter().map(|b| write_board(b)).collect()) {
+                (out.sheets, out.boards) = (sheets, boards);
+            }
+        }
+        out
+    }
+
     /// What was new, as a design. Its other ids are new ones from `next`.
     fn project(&self, next: &mut u64) -> Option<Project> {
         let mut p = Project::default();

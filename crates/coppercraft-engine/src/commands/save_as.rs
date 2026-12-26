@@ -111,11 +111,18 @@ fn replaces(s: &crate::Session, dest: &Path) -> bool {
     dest.is_file() && dest.canonicalize().ok() != current(s)
 }
 
-/// Save the project to `path`, over another project's file when that is what it is.
-pub(super) fn save_to(s: &crate::Session, path: &Path) -> crate::Result<PathBuf> {
-    let dest = coppercraft_model::file::destination(&s.project, path).map_err(|e| Error::Refused(e.to_string()))?;
-    let save = if replaces(s, &dest) { coppercraft_model::file::save_replacing } else { coppercraft_model::file::save };
-    save(&s.project, path).map_err(|e| Error::Refused(e.to_string()))
+/// Save the project to `path`, over another project's file when that is what it is. Returns the
+/// file written, and a line for each file that should have gone to the Trash and is still there.
+pub(super) fn save_to(s: &mut crate::Session, path: &Path) -> crate::Result<(PathBuf, Vec<String>)> {
+    use coppercraft_model::file;
+    let refuse = |e: file::Error| Error::Refused(e.to_string());
+    let dest = file::destination(&s.project, path).map_err(refuse)?;
+    if replaces(s, &dest) {
+        return Ok((file::save_replacing(&s.project, path).map_err(refuse)?, vec![]));
+    }
+    let saved = file::save_own(&s.project, path, &s.trash).map_err(refuse)?;
+    s.project.left = saved.left;
+    Ok((saved.file, saved.warnings))
 }
 
 /// What a save to `path` had no place for, though it was saved.
@@ -147,8 +154,8 @@ pub(super) fn check_disk(s: &crate::Session, dest: &Path, overwrite: bool) -> cr
     if changed.is_empty() {
         return Ok(());
     }
-    let removed = s.removed_by_save();
-    let also = if removed.is_empty() { String::new() } else { format!(" (this also removes {}, which the project on disk has and the design open here does not)", removed.join(", ")) };
+    let out = s.unlisted_by_save();
+    let also = if out.is_empty() { String::new() } else { format!(" (this also takes {} out of the project, which the project on disk has and the design open here does not; the files stay)", out.join(", ")) };
     Err(Error::Refused(format!(
         "nothing was saved: {} changed on disk since this project was opened, by another program or git, and saving would undo that. Open the project again with project.open to take those changes (edits made here since the last save are lost), save this one elsewhere with project.save_as, or pass \"overwrite\": true to project.save to keep what is open here{also}",
         changed.join(", ")
@@ -239,7 +246,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
         std::fs::create_dir_all(&a.path).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", a.path.display())))?;
     }
     super::name_from_path(s, &a.path);
-    let path = save_to(s, &a.path)?;
+    let (path, kept) = save_to(s, &a.path)?;
     let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     // The old project's own library is rewritten under the new name below, not carried.
     let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));
@@ -268,8 +275,9 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
     s.load_project_parts();
     let repo = vcs::ensure_repo(&path)?;
     let count = left.len();
+    let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept).collect();
     left.truncate(LEFT_LISTED);
-    Ok((json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": not_saved(s, &path)}), old, moved))
+    Ok((json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings}), old, moved))
 }
 
 cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,

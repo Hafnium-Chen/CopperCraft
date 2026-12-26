@@ -1292,7 +1292,7 @@ fn primitives(b: &pcb::Board, special: bool) -> Vec<Prim> {
     out.extend(coppercraft_gerber::table::board_kinds(b).into_iter().map(|k| (layer_of(&k), k, None)));
     for c in &b.components {
         for i in &c.footprint.items {
-            let k = placed_kind(c, &i.kind, flip, special);
+            let k = seen_kind(c, &i.kind, flip, special);
             let net = match &k {
                 pcb::Kind::Pad(pad) => pad.net.or(i.net),
                 _ => i.net,
@@ -1311,6 +1311,57 @@ fn owners(b: &pcb::Board, count: usize) -> Vec<Owner> {
     out.resize(count.saturating_sub(parts.len()), (0, 0));
     out.extend(parts);
     out
+}
+
+/// Which copper of a through-hole pad shows while a layer is worked on: the bottom's from the bottom,
+/// the inner layers' from one of those, else the top's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PadSide {
+    #[default]
+    Top,
+    Mid,
+    Bottom,
+}
+
+impl PadSide {
+    pub fn of(b: &pcb::Board, active: Option<pcb::Layer>) -> Self {
+        match (board_side(b, active), active) {
+            (Some(true), _) => Self::Bottom,
+            (None, Some(pcb::Layer::Copper(_) | pcb::Layer::Plane(_))) => Self::Mid,
+            _ => Self::Top,
+        }
+    }
+
+    /// `k`, and when it is a pad with another shape or size on this side, with that.
+    pub fn see(self, k: &pcb::Kind) -> std::borrow::Cow<'_, pcb::Kind> {
+        let pcb::Kind::Pad(pad) = k else { return std::borrow::Cow::Borrowed(k) };
+        let own = match self {
+            Self::Top => None,
+            Self::Mid => pad.mid,
+            Self::Bottom => pad.bottom,
+        };
+        own.map_or(std::borrow::Cow::Borrowed(k), |(shape, size)| std::borrow::Cow::Owned(pcb::Kind::Pad(pcb::Pad { shape, size, ..pad.clone() })))
+    }
+}
+
+/// The side of `b` layer `active` is on: true for the bottom, `None` for neither.
+pub fn board_side(b: &pcb::Board, active: Option<pcb::Layer>) -> Option<bool> {
+    use pcb::Layer::{Copper, TopOverlay, TopPaste, TopSolder};
+    match active? {
+        Copper(0) | TopOverlay | TopPaste | TopSolder => Some(false),
+        Copper(n) if n >= b.stack.copper_count().max(2) as u8 - 1 => Some(true),
+        l => bottom_side(l).then_some(true),
+    }
+}
+
+/// [`placed_kind`] as it is seen on the board: a flipped part's pads have their top copper at the
+/// bottom. What a part's own pad says of itself stays as its footprint has it.
+pub fn seen_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip, special: bool) -> pcb::Kind {
+    let mut k = placed_kind(c, k, flip, special);
+    if let pcb::Kind::Pad(pad) = &mut k && c.placement.mirror {
+        pad.swap_sides();
+    }
+    k
 }
 
 /// A primitive of a placed part's footprint in board space, on the layer it lands on.
@@ -1592,6 +1643,7 @@ pub struct BoardCache {
     key: Option<u64>,
     /// What this was built from: the board, and whether special strings were filled in.
     source: Option<(pcb::Board, bool)>,
+    side: PadSide,
     prims: Vec<Prim>,
     owners: Vec<Owner>,
     tess: Vec<Option<Tess>>,
@@ -1797,6 +1849,7 @@ pub fn board<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook
 /// are drawn.
 pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer, lit: impl Into<Lit<'a>>) {
     let lit = lit.into();
+    cache.side = PadSide::of(b, Some(active));
     if !cache.edges.is_empty() {
         // The board shape, dark against the darker workspace, as Altium draws it. Its cutouts
         // are open: the workspace shows through them.
@@ -1836,7 +1889,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
                 let a = opacity(k);
                 if a > 0.0 {
                     let c = if over || matches!(k, pcb::Kind::Pour(_)) { sheer } else { solid };
-                    prim(&mut sink, xf, k, cache.tess[i].as_ref(), c, lit.fade(cache.owners[i], *net) * a);
+                    prim(&mut sink, xf, &cache.side.see(k), cache.tess[i].as_ref(), c, lit.fade(cache.owners[i], *net) * a);
                 }
             }
             sink.flush(p);
@@ -1905,6 +1958,7 @@ fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, pr
     let mut written: Vec<track_names::Name> = vec![];
     for (i, bright) in prims {
         let (layer, k, net) = &cache.prims[i];
+        let k = &*cache.side.see(k);
         if !matches!(k, pcb::Kind::Pad(_) | pcb::Kind::Via(_) | pcb::Kind::Track { .. }) {
             continue;
         }

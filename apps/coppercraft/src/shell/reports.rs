@@ -174,7 +174,7 @@ impl Shell {
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (raw, None) };
         let o = super::board_props::snap();
         let seen = |l| self.can_pick(l);
-        match super::measure_snap::find(b, raw, tol, &o, &seen) {
+        match super::measure_snap::find(b, raw, tol, &o, self.layers.get(self.active_layer).map(|l| l.id), &seen) {
             Some(hit) => (hit.at, Some(hit.what)),
             None => (o.free(raw, super::prefs::board_grid()), None),
         }
