@@ -25,7 +25,7 @@ mod top;
 mod variants;
 mod wrapped;
 
-pub use pcb::board;
+pub use pcb::{ISLANDS_REV, board};
 pub use sch::sheet;
 
 #[derive(Debug, thiserror::Error)]
@@ -126,6 +126,8 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PART_NAMES_REV => channel_part(fresh),
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
+        // A comparison gives the pours of an older import what was not read.
+        pcb::ISLANDS_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }

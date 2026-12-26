@@ -713,6 +713,13 @@ pub struct PourSettings {
     pub vias: Option<PourConnect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_width: Option<Coord>,
+    /// Pieces of copper smaller than this are left out, joined to the net or not (nm²; Altium's
+    /// Remove Islands Less Than). Not on an internal plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_island: Option<i64>,
+    /// `remove_islands` holds without a net too, where all copper is dead: such a pour stays empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remove_dead: bool,
 }
 
 impl PourSettings {

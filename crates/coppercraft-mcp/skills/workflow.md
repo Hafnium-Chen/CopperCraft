@@ -48,7 +48,8 @@ Regions and fills that Altium leaves bare of mask, or puts paste on, come in wit
 moving, turning, mirroring or copying the copper takes it along (edit.move, pcb.drag, edit.rotate, edit.mirror, edit.copy, edit.duplicate), but edit.delete and edit.align do not, so list both there. Deleting it covers the copper in Altium too; a change to its shape is not written back.
 Where the solder mask or paste rule is switched off in Altium, each pad keeps the expansion Altium last worked out as its own, and `warnings` says so.
 Polygon pours keep Altium's stored fill, and their neck width as the pour's `min_width`. A hatched polygon, or one that does not pour over
-its own net, is named in `warnings`: its copper is right as imported, but `pcb.pour.repour` fills it solid and joins its net. Internal planes have none, so they are filled from the plane rules, keeping
+its own net, is named in `warnings`: its copper is right as imported, but `pcb.pour.repour` fills it solid and joins its net. A repour leaves out pieces below the smallest island the polygon has in Altium
+(`min_island_mm2` in the settings of `pcb.pour.set`; 0 keeps all), and the dead copper of a No Net polygon set to remove it. Internal planes have none, so they are filled from the plane rules, keeping
 every copper neck as Altium does (also on repour). `info` in the result lists notes that need no action, such as how many planes were filled.
 A hidden pin joins the net in its Altium Connect To setting (`hidden_net` on the pin), else the net of its own name.
 A project imported by an older version keeps the pin's own name: import it again to get the setting.
@@ -405,9 +406,10 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours (in the app a click on "Pours out of date: N" in the status bar runs it); `shelve_selected` / `shelve_all_polygons` put pours aside
    (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back, refilled and selected.
    `pcb.pour.list {"board": 0}` gives the pours in pour order with `id`, `net`, `layer` and `state` ("poured", "out of date", "empty",
-   "shelved"); where pours overlap the earlier one takes the copper. A new pour goes first, or just below the pours it is drawn round;
+   "shelved"); where pours overlap the earlier one takes the copper. A pour drawn wholly inside one of another net on its layer always goes before it, whatever
+   their `order`, and lists it in `inside`. A new pour goes first, or just below the pours it is drawn round;
    `"order": 0` in `pcb.pour.add` names its place, the lowest pouring first, and the pours from there on move down.
-   `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour once, first poured first) changes who wins, and
+   `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour once, first poured first) changes who wins where pours only partly overlap (`notes` says where the order does nothing), and
    `pcb.pour.smallest_first {"board": 0}` puts the small pours of each layer before the big ones round them. A pour with `blocked_by` can never
    fill, because the pours of other nets listed there cover all of it: `pcb.pour.unblock {"board": 0, "id": 50}` moves it above them.
    None of these repours anything, and nor does `pcb.pour.add` beyond the new pour: `stale_pours` in the answer lists the pours to repour. The

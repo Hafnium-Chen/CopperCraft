@@ -553,6 +553,39 @@ mod tests {
         assert!(r["can_keep"] == false && why.contains("repeated sheets") && why.contains("(R1)") && why.contains("import it again"), "{r}");
     }
 
+    /// A design imported before the islands of polygons were read lacks them, which is no change that
+    /// anybody made: a change to the pour here and one made in Altium are both kept, and they come in.
+    #[test]
+    fn islands_that_were_not_read_are_no_change() {
+        let b = Bench::new("islands");
+        let mut s = b.open();
+        s.run("pcb.pour.add", json!({"board": 0, "layer": "bottom", "points": [["1mm", "1mm"], ["59mm", "1mm"], ["59mm", "39mm"], ["1mm", "39mm"]]})).unwrap();
+        b.to_altium(&mut s, true);
+        let file = b.prj.with_file_name("Board.PcbDoc");
+        let mut doc = PcbDoc::read(&file).unwrap();
+        doc.polygons_mut()[0].set("AREATHRESHOLD", "250000000000.000000");
+        doc.to_compound().write(&file).unwrap();
+        let settings = |s: &mut Session| s.project.boards[0].items.iter_mut().find_map(|i| if let Kind::Pour(p) = &mut i.kind { Some((p.name.clone(), p.settings.min_island.take())) } else { None }).unwrap();
+        let older = || {
+            let mut s = b.open();
+            assert_eq!(settings(&mut s).1, Some(1_612_900_000_000));
+            s.project.boards[0].imported = coppercraft_altium_import::ISLANDS_REV - 1;
+            s
+        };
+        let (mut plain, mut named) = (older(), older());
+        let id = named.project.boards[0].items.iter().find(|i| matches!(i.kind, Kind::Pour(_))).unwrap().id.0;
+        named.run("pcb.pour.set", json!({"board": 0, "id": id, "name": "rim"})).unwrap();
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        for (s, here, name) in [(&mut plain, 0, None), (&mut named, 1, Some("rim"))] {
+            let r = changes(s);
+            assert_eq!((&r["can_keep"], r["here"].as_array().map(Vec::len), r["theirs"].as_array().map(Vec::len)), (&json!(true), Some(here), Some(1)), "{r:#}");
+            s.run("project.reload_altium", json!({"keep": true})).unwrap();
+            assert_eq!(at(s, "R2"), (25, 10));
+            let (now, least) = settings(s);
+            assert!(least == Some(1_612_900_000_000) && name.is_none_or(|n| n == now), "{now} {least:?}");
+        }
+    }
+
     /// Before revision 13 a pad was read at its own place, not where its copper is. Only the files
     /// tell, so the kept copy of them is asked.
     #[test]
@@ -899,6 +932,7 @@ mod tests {
             ("pcb.place.fill", json!({"board": 0, "layer": "top", "a": ["5.1234mm", "25mm"], "b": ["8mm", "28mm"]})),
             ("pcb.place.region", json!({"board": 0, "kind": "copper", "layer": "top", "points": [["50.1234mm", "5mm"], ["55mm", "5mm"], ["55mm", "9mm"]]})),
             ("pcb.place.text", json!({"board": 0, "at": ["2.1234mm", "2mm"], "text": "REV A", "layer": "top_silk", "height": "1mm"})),
+            ("pcb.pour.add", json!({"board": 0, "layer": "top", "points": [["45mm", "33mm"], ["50mm", "33mm"], ["50mm", "38mm"]]})),
             ("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "bottom", "points": [["1.1234mm", "1mm"], ["59mm", "1mm"], ["59mm", "39mm"], ["1mm", "39mm"]]})),
         ] {
             s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
