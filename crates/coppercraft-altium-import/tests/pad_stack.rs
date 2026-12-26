@@ -462,3 +462,28 @@ fn new_files_have_each_sides_corner_radius_on_copper_and_mask() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The inner layers have a radius of their own too: read, written in a new file, and changed over one.
+#[test]
+fn inner_layers_have_their_own_corner_radius() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-inner-{}", std::process::id()));
+    let (_, mut p, _) = over(&dir, &rounded(false));
+    // Round with 25 % inside; 50 % with 10 % inside; 60 % over 10 % with 35 % inside.
+    let stacks = [(0, 25, 0), (50, 10, 50), (60, 35, 10)];
+    for (i, (top, inner, bottom)) in stacks.into_iter().enumerate() {
+        edit(&mut p, i, |p| (p.shape, p.mid, p.bottom) = (curve(top), Some((curve(inner), p.size)), (top != bottom).then_some((curve(bottom), p.size))));
+    }
+    let slots = |d: &PcbDoc, i: usize| [0, 1, 15, 30, 31].map(|k| slot(d, i, k).1);
+    let files = coppercraft_altium_import::writeback::render_new(&p).unwrap().0;
+    let new = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    assert_eq!([0, 1, 2].map(|i| slots(&new, i)), stacks.map(|(t, m, b)| [t, m, m, m, b]));
+    let (original, mut q, render) = over(&dir.join("back"), &new);
+    assert_eq!(pads(&q.boards[0]), pads(&p.boards[0]));
+    assert!(render(&q).0 == original, "an untouched board changed");
+
+    edit(&mut q, 0, |p| p.mid.as_mut().unwrap().0 = PadShape::RoundRect(45));
+    edit(&mut q, 1, |p| p.shape = PadShape::RoundRect(20));
+    let now = PcbDoc::from_bytes(&render(&q).0).unwrap();
+    assert_eq!([0, 1, 2].map(|i| slots(&now, i)), [[0, 45, 45, 45, 0], [20, 10, 10, 10, 20], [60, 35, 35, 35, 10]]);
+    std::fs::remove_dir_all(&dir).ok();
+}
