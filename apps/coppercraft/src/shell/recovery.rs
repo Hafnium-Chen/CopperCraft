@@ -125,6 +125,7 @@ impl Shell {
         self.rec.problem = None;
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(super) fn quit_or_replace_waiting(&self) -> bool {
         self.rec.closing.is_some()
     }
@@ -214,6 +215,7 @@ impl Shell {
     }
 
     /// Quitting waits on the unsaved-changes prompt (or has passed it and the window is closing).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn quitting(&self) -> bool {
         matches!(self.rec.closing, Some(After::Window | After::Restart)) || self.rec.may_close
     }
@@ -304,6 +306,7 @@ impl Shell {
 
     /// Native Quit can arrive while the window has logic frames only. Close a clean window
     /// immediately and restore a dirty one so its existing confirmation can render.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn quit_from_os(&mut self, ctx: &egui::Context) {
         // Already answered: this is the updater asking, to restart.
         if self.rec.may_close {
