@@ -89,8 +89,11 @@ pub(super) fn confirmed(path: &std::path::Path) -> bool {
 
 impl Shell {
     /// Save the schematic and PCB project off the window's thread, asking for a path on its first
-    /// save. `then` hears whether it was saved.
+    /// save. `then` hears whether it was saved, and nothing when another task is still running.
     pub(super) fn save_design(&mut self, ask: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        if self.job_refuses("Save Project") {
+            return self.not_saved();
+        }
         let path = if ask || self.session.path.is_none() {
             super::dialog::FileDialog::new()
                 .add_filter("CopperCraft project", &["ccprj"])
@@ -196,7 +199,10 @@ impl Shell {
         true
     }
 
-    fn save_as(&mut self, path: PathBuf) {
+    pub(super) fn save_as(&mut self, path: PathBuf) {
+        if self.job_refuses("Save Project As") {
+            return;
+        }
         self.engine_job("project.save_as", json!({"path": path, "overwrite": confirmed(&path)}), move |shell, saved| {
             if let Some(v) = saved {
                 shell.home.remember(&v["path"].as_str().map(PathBuf::from).unwrap_or(path));

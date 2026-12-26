@@ -240,6 +240,10 @@ impl Shell {
     /// Save the parts and the project before the session goes. `then` hears false when it is left
     /// unsaved, or waits for the answer to a question about a shared footprint.
     pub(super) fn save_all(&mut self, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        // Before the parts are written, too.
+        if self.job_refuses("Save All") {
+            return self.not_saved();
+        }
         if self.session.path.is_some() {
             return self.save_parts_and_design(then);
         }
@@ -771,6 +775,80 @@ mod tests {
         assert_eq!(sheets_on_disk(&dir).last().unwrap(), "Later");
         s.session.undo();
         assert_eq!(s.session.project.sheets.len(), first.len(), "undo goes on as before");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A save has written files, and the window has not heard of it yet: the disk holds something
+    /// else than what the window read, as from the first file written until the next frame.
+    fn saving(s: &mut Shell) {
+        s.dispatch("app.save");
+        let start = std::time::Instant::now();
+        while s.session.changed_on_disk().is_empty() {
+            assert!(start.elapsed().as_secs() < 60, "the save wrote nothing");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(s.job_writing(), "no frame came since");
+    }
+
+    /// The window's own save is not taken for another program's: every way to save again is turned
+    /// down before it looks at the disk or writes a part.
+    #[test]
+    fn a_save_during_a_save_does_not_ask_about_its_files() {
+        use serde_json::json;
+        let (ctx, mut s, dir) = changed("twice");
+        let library = dir.join("Own.cclib");
+        let mut part = s.session.library.get("RES-0603").unwrap().clone();
+        part.id = "LOCAL-R".into();
+        coppercraft_parts::cclib::merge_into(&library, [part]).unwrap();
+        s.pe_open(json!({"part": "LOCAL-R", "path": library}));
+        s.session.run("part.pin.set", json!({"part": "LOCAL-R", "pin": "1", "name": "IN"})).unwrap();
+        let part_tab = s.docs[std::mem::take(&mut s.active)].key.clone();
+        assert!(s.needs_save(&super::After::Tabs(vec![part_tab.clone()])));
+        let held = std::fs::read(&library).unwrap();
+        saving(&mut s);
+        let ways: [(&str, fn(&mut Shell, &egui::Context)); 5] = [
+            ("Save", |s, _| s.save_design(false, |_, _| panic!("a second save ran"))),
+            ("Save All", |s, _| s.save_all(|_, _| panic!("a second save ran"))),
+            ("Save As", |s, _| s.save_as(s.session.path.clone().unwrap())),
+            ("Save, asked on closing", |s, ctx| s.guard_save(ctx)),
+            ("Save, asked on closing the part's tab", |s, ctx| s.guard_save(ctx)),
+        ];
+        for (way, save) in ways {
+            s.guard(if way.contains("tab") { super::After::Tabs(vec![part_tab.clone()]) } else { super::After::Window });
+            let said = s.messages.len();
+            save(&mut s, &ctx);
+            assert_eq!(s.asking(), None, "{way}");
+            assert!(s.rec.closing.is_some() && !s.rec.may_close, "{way}: closing still waits");
+            assert!(s.messages.len() == said + 1 && s.messages.last().unwrap().contains("did not start"), "{way}");
+            assert_eq!(std::fs::read(&library).unwrap(), held, "{way}: the part waits too");
+        }
+        s.rec.closing = None;
+        finish(&ctx, &mut s, false);
+        assert!(!s.session.dirty && s.session.changed_on_disk().is_empty());
+        s.save_all(|_, saved| assert!(saved));
+        finish(&ctx, &mut s, false);
+        assert_ne!(std::fs::read(&library).unwrap(), held, "the part is saved once the other save is over");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Neither closing nor the autosave does anything with files half written.
+    #[test]
+    fn closing_and_autosave_wait_for_a_save_that_has_written_files() {
+        let (ctx, mut s, dir) = changed("autosave");
+        let file = dir.join("Work.ccprj");
+        saving(&mut s);
+        for i in 0..25 {
+            s.session.run("sch.sheet.add", serde_json::json!({"name": format!("Later {i}")})).unwrap();
+        }
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| s.background(ctx));
+        assert!(coppercraft_engine::autosave::pending(&s.session, Some(&file)).is_none(), "no autosave beside a save");
+        s.quit_from_os(&ctx);
+        assert_eq!((s.quitting(), s.rec.may_close, s.asking()), (true, false, None));
+        s.rec.closing = None;
+        finish(&ctx, &mut s, false);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| s.background(ctx));
+        coppercraft_engine::autosave::let_go(&s.session);
+        assert!(coppercraft_engine::autosave::pending(&s.session, Some(&file)).is_some(), "what came meanwhile is autosaved after it");
         let _ = std::fs::remove_dir_all(dir);
     }
 

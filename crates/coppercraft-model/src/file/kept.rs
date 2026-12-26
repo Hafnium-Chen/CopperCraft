@@ -95,6 +95,7 @@ impl Keeps {
 /// The documents of the `.ccprj` at `header` that `project`, autosaved at `at`, had too, for an
 /// autosave that does not say: those with its id and name, unless they hold something else since.
 /// A wrong no makes a copy, and a wrong yes would lose somebody's work.
+/// Known gap: a new one that both gave the same id and name, theirs saved before `at`, counts as shared.
 pub fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTreeSet<Entry> {
     let dir = dir_of(header);
     let had = |e: &Entry| {
