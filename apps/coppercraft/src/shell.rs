@@ -18,6 +18,7 @@ mod bom_tests;
 mod stack_doc;
 mod back_annotate;
 mod board_open;
+mod clean_check;
 mod board_panel;
 mod project_open;
 mod param_manager;
@@ -371,6 +372,8 @@ pub struct Shell {
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
+    /// The popup of a check that found nothing.
+    clean: Option<clean_check::Clean>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
@@ -504,6 +507,7 @@ impl Shell {
             layer_views: Default::default(),
             drc: None,
             check_reports: vec![],
+            clean: None,
             pn: Default::default(),
             bom: Default::default(),
             st: Default::default(),
@@ -1500,6 +1504,7 @@ impl eframe::App for Shell {
         self.windows_frame(&ctx);
         self.updates_frame(&ctx);
         self.whats_new_window(&ctx);
+        self.clean_keys(&ctx);
         if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);
         }
@@ -1588,6 +1593,7 @@ impl eframe::App for Shell {
         self.sheet_marks_poll();
         self.windows_show(&ctx);
         self.update_card(&ctx, docking::bar_area(work));
+        self.clean_popup(&ctx, work);
         self.finish_key_save(&ctx);
     }
 }

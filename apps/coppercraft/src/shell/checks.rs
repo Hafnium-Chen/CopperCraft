@@ -13,6 +13,15 @@ use egui::{Color32, Pos2, Stroke, pos2, vec2};
 use std::collections::HashMap;
 use serde_json::json;
 
+/// What a finished DRC shows besides Messages.
+enum Show {
+    Nothing,
+    /// The report, or the popup when the check found nothing.
+    Found,
+    /// The report, asked for by name.
+    Report,
+}
+
 /// The end of the pin ERC calls `R1.2`, when it is a pin of `c`.
 pub(super) fn pin_end(c: &sch::Component, pin: &str) -> Option<Point> {
     let number = pin.strip_prefix(c.designator.as_str())?.strip_prefix('.')?.rsplit('.').next()?;
@@ -179,15 +188,25 @@ impl Shell {
         self.run_drc_then(board, true, |_, _| {});
     }
 
-    /// `tab`: open the report. `then` hears whether the check ran.
+    /// `tab`: the person asked for this check, so say what it found: the report, or the popup
+    /// when clean. `then` hears whether the check ran.
     pub(super) fn run_drc_then(&mut self, board: usize, tab: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        self.drc_then(board, if tab { Show::Found } else { Show::Nothing }, then);
+    }
+
+    fn drc_then(&mut self, board: usize, show: Show, then: impl FnOnce(&mut Shell, bool) + 'static) {
         let seen = Seen::of(&self.session);
         self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
             if let Some(v) = &v {
                 shell.keep_check(Some(board), seen, v);
                 shell.drc_done(board, v);
-                if tab {
-                    shell.dr_open(board, v);
+                match show {
+                    Show::Nothing => {}
+                    Show::Found => shell.drc_result(board, v),
+                    Show::Report => {
+                        let report = shell.drc_report(board, v);
+                        shell.add_check_report(report);
+                    }
                 }
             }
             then(shell, v.is_some());
@@ -274,7 +293,7 @@ impl Shell {
     /// Reports > Design Rule Check: the check and its report tab, and the HTML report written to
     /// Project Outputs (the temp folder for a project not saved yet) as a file for others.
     pub(super) fn run_drc_report(&mut self, board: usize) {
-        self.run_drc_then(board, true, move |shell, _| {
+        self.drc_then(board, Show::Report, move |shell, _| {
             let params = if shell.session.path.is_some() { json!({"board": board}) } else { json!({"board": board, "path": std::env::temp_dir()}) };
             shell.engine_start("pcb.drc.report", params);
         });
@@ -394,7 +413,7 @@ impl Shell {
             (m.source, m.doc) = ("Electrical Rules Check".into(), String::new());
         }
         if tab {
-            self.er_open(v);
+            self.erc_result(v);
         }
     }
 
