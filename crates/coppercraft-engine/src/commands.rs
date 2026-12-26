@@ -122,6 +122,7 @@ mod guides;
 mod drawing;
 mod blanket;
 mod replace;
+mod replace_keep;
 mod component_mgmt;
 mod sch_audit;
 mod sch_design;

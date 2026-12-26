@@ -760,8 +760,13 @@ A project imported by an older version keeps the pin's own name: import it again
     throws it away. Until you do one of these, `project.save` keeps it and its result has `recovery` too; what you do meanwhile is autosaved beside it. Work in another window that is still open is not offered: it has its own autosave. After `project.save_as` it is still the old project's, so run the command in `next`, which gives its `path`. When recovering returns a `recovery` entry again, another one still waits. An entry with `older_than_files` is from before the files were last saved (by another window, or git): recovering it replaces that newer work in the open project, and saving then replaces it in the files, so ask the user first or commit the files. Symbols and footprints that were open with unsaved edits come back too: `parts` lists them, and
     `part.save` keeps each.
 - To change which library part a placed component is (other pins, other package), use
-  `sch.component.replace {"designators": ["R1"], "part": "RES-0805"}`. Read its `warnings`, `pins_off_wire`,
-  `pins_new_contacts`, `pins_added` and `pins_removed`, fix the wires, then run `pcb.update_from_schematic`,
+  `sch.component.replace {"designators": ["R1"], "part": "RES-0805"}`. Every pin stays on its net: the symbol is
+  moved or turned onto the wires (`moved`), or short wires are drawn (`wires_added`). If a connected pin cannot
+  keep its net, the command names each one and changes nothing. When the new part numbers its pins otherwise, say
+  which takes over: `"pins": {"1": "3", "3": "1"}` (old number to new; read the datasheet, do not guess). A warning says when a
+  pin name, such as K, is on another number of the new part. `"connections": "leave"` swaps the part where it stands and leaves
+  the wires to you: read `pins_off_wire` and `pins_new_contacts`. New pins (`pins_added`) are yours to wire.
+  Then run `pcb.update_from_schematic`,
   which swaps the footprint (`swapped_footprints`). Your own parameters stay; order numbers and datasheet are
   the new part's (`warnings` names a kept parameter such as `Mfr Part` or `Vendor Code` that may still be the old
   part's). Each board is swapped once; a footprint you then choose on the board stays. Also read Update PCB's
