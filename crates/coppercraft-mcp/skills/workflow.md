@@ -503,6 +503,12 @@ A project imported by an older version keeps the pin's own name: import it again
     Read `import_age` even when `ready` is true, as it is only a warning: an older CopperCraft imported this board, or a board on
     the panel, from Altium and may have read its copper or solder mask wrongly. Import the project again before making fab files.
     Changes made here since must then be made again, so tell the user first. The fab exports, `vcs.release` and output jobs go ahead.
+    Some Altium pads and vias cannot be held yet (inner layers of different sizes, copper off the hole's centre, square holes, vias of
+    different diameters), and files made here would build them wrong. So `export.gerbers`, `export.nc_drill`, `export.ipc2581`, `export.kicad`,
+    `vcs.release` and an output job with Gerber, drill or IPC-2581 outputs write nothing on such a board or a panel of it: the error names the pads.
+    Make those files in Altium from the original project. `"export_anyway": true` writes them as they are, so pass it only when a person has
+    agreed to those pads being wrong. A script that exported such a board before now fails until it does one or the other. Drawings, the
+    BOM, pick and place, netlists and STEP go ahead.
     `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
