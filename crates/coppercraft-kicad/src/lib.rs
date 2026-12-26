@@ -6,6 +6,7 @@
 //! `(x, page_height - y)`. Boards keep their own origin and only flip Y.
 
 pub mod import;
+pub mod project;
 pub mod sexpr;
 
 mod dru;

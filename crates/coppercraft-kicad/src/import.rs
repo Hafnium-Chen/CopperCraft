@@ -37,23 +37,23 @@ pub struct Report {
     pub skipped: Vec<(String, String)>,
 }
 
-fn num(n: &Node, i: usize) -> f64 {
+pub(crate) fn num(n: &Node, i: usize) -> f64 {
     n.arg(i).and_then(|s| s.parse().ok()).unwrap_or(0.0)
 }
 
 /// The value of a `(name value)` child.
-fn child_text<'a>(n: &'a Node, name: &'a str) -> Option<&'a str> {
+pub(crate) fn child_text<'a>(n: &'a Node, name: &'a str) -> Option<&'a str> {
     n.find(name).and_then(|c| c.arg(0))
 }
 
-fn pin_hidden(n: &Node) -> bool {
+pub(crate) fn pin_hidden(n: &Node) -> bool {
     match n {
         Node::List(v) => v.iter().any(|c| matches!(c, Node::Atom(a) if a == "hide") || (c.head() == Some("hide") && c.arg(0).is_none_or(|v| v == "yes" || v == "true"))),
         _ => false,
     }
 }
 
-fn stroke_of(n: &Node) -> f64 {
+pub(crate) fn stroke_of(n: &Node) -> f64 {
     n.find("stroke").and_then(|s| child_text(s, "width")).or_else(|| child_text(n, "width")).and_then(|s| s.parse().ok()).unwrap_or(0.0)
 }
 
@@ -63,11 +63,11 @@ fn width_of(n: &Node) -> i64 {
 }
 
 /// KiCad fill types: `outline` (stroke colour), `background` (the body colour), `none`.
-fn fill_type(n: &Node) -> &str {
+pub(crate) fn fill_type(n: &Node) -> &str {
     n.find("fill").and_then(|f| child_text(f, "type").or_else(|| f.arg(0))).unwrap_or("none")
 }
 
-fn filled(n: &Node) -> bool {
+pub(crate) fn filled(n: &Node) -> bool {
     !matches!(fill_type(n), "none" | "no")
 }
 
@@ -76,7 +76,7 @@ fn norm(a: f64) -> f64 {
 }
 
 /// An arc through three points, as KiCad stores it (start, mid, end), in a Y-up frame.
-fn arc3(s: (f64, f64), m: (f64, f64), e: (f64, f64)) -> Option<Arc> {
+pub(crate) fn arc3(s: (f64, f64), m: (f64, f64), e: (f64, f64)) -> Option<Arc> {
     let d = 2.0 * (s.0 * (m.1 - e.1) + m.0 * (e.1 - s.1) + e.0 * (s.1 - m.1));
     if d.abs() < 1e-9 {
         return None;
@@ -91,11 +91,11 @@ fn arc3(s: (f64, f64), m: (f64, f64), e: (f64, f64)) -> Option<Arc> {
     Some(Arc { centre: pt(mm(ux), mm(uy)), radius: mm(((s.0 - ux).powi(2) + (s.1 - uy).powi(2)).sqrt()), start: a0, sweep })
 }
 
-fn xy_list(n: &Node) -> Vec<(f64, f64)> {
+pub(crate) fn xy_list(n: &Node) -> Vec<(f64, f64)> {
     n.find("pts").map(|p| p.find_all("xy").map(|q| (num(q, 0), num(q, 1))).collect()).unwrap_or_default()
 }
 
-fn p2(n: &Node, name: &str) -> (f64, f64) {
+pub(crate) fn p2(n: &Node, name: &str) -> (f64, f64) {
     n.find(name).map(|c| (num(c, 0), num(c, 1))).unwrap_or((0.0, 0.0))
 }
 
@@ -371,7 +371,7 @@ pub struct ParsedFootprint {
 }
 
 /// KiCad footprints are Y down; ours are Y up.
-fn fp(p: (f64, f64)) -> Point {
+pub(crate) fn fp(p: (f64, f64)) -> Point {
     pt(mm(p.0), mm(-p.1))
 }
 
@@ -448,7 +448,7 @@ fn rule_area(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<
 
 /// One `(model ...)` of a footprint: its file, and where KiCad puts it: sized, then turned
 /// clockwise about X, Y and Z, then moved. None, with a warning, for one that cannot be shown.
-fn model(c: &Node, footprint: &str, warnings: &mut Vec<String>) -> Option<(String, ModelPlacement)> {
+pub(crate) fn model(c: &Node, footprint: &str, warnings: &mut Vec<String>) -> Option<(String, ModelPlacement)> {
     let path = c.arg(0).filter(|p| !p.is_empty())?.to_string();
     let xyz = |name: &str, none: f64| c.find(name).and_then(|n| n.find("xyz")).map_or([none; 3], |n| [0, 1, 2].map(|i| num(n, i)));
     let scale = xyz("scale", 1.0);
@@ -753,7 +753,7 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
 
 /// A pad's outline grown by `grow`, empty when nothing is left: each corner is an arc of the
 /// shape's corner radius (none for a rectangle, one straight cut for an octagon).
-fn outline(shape: PadShape, size: Point, at: Point, angle: f64, grow: i64) -> Vec<Point> {
+pub(crate) fn outline(shape: PadShape, size: Point, at: Point, angle: f64, grow: i64) -> Vec<Point> {
     let (w, h) = (size.x + 2 * grow, size.y + 2 * grow);
     if w <= 0 || h <= 0 {
         return vec![];

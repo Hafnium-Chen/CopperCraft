@@ -80,9 +80,18 @@ pub fn label(id: u64, at: Point, text: &str) -> sch::Item {
     item(id, sch::Kind::NetLabel(sch::Label { at, text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() }))
 }
 
+/// kicad-cli with a home of its own, so it neither reads nor writes the settings of whoever runs it.
+pub fn cli_command(cli: &Path) -> Command {
+    let home = std::env::temp_dir().join("coppercraft-kicad-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut c = Command::new(cli);
+    c.env("HOME", home);
+    c
+}
+
 /// Run kicad-cli and return its output, panicking on spawn failure only.
 pub fn run(cli: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(cli).args(args).output().expect("spawn kicad-cli")
+    cli_command(cli).args(args).output().expect("spawn kicad-cli")
 }
 
 pub fn out_text(o: &std::process::Output) -> String {
@@ -111,7 +120,7 @@ pub fn netlist(cli: &Path, sch: &Path, out: &Path) -> Vec<(String, Vec<(String, 
 /// Run kicad-cli with a deadline; `None` when it did not finish (some installs hang on `sch erc`).
 pub fn run_deadline(cli: &Path, args: &[&str], secs: u64) -> Option<std::process::Output> {
     use std::process::Stdio;
-    let mut child = Command::new(cli).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn kicad-cli");
+    let mut child = cli_command(cli).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn kicad-cli");
     let start = std::time::Instant::now();
     loop {
         if child.try_wait().expect("wait").is_some() {
