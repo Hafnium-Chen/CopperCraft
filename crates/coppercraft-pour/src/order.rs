@@ -64,7 +64,7 @@ pub fn blocked(board: &Board) -> Vec<Blocked> {
     let s = Settings::from_board(board);
     let copper = || copper.get_or_init(|| flat::flatten(board, s.tolerance.max(100))).as_slice();
     let old = std::cell::OnceCell::new();
-    let current = |a: &Area| !old.get_or_init(|| stale_among(board, &s, copper())).contains(&a.id);
+    let current = |a: &Area| !old.get_or_init(|| stale_among(board, &s, copper(), &|_| true)).contains(&a.id);
     all.iter().enumerate().filter(|(_, a)| !matches!(layers.0[a.layer], Layer::Plane(_)) && !a.shape.is_empty()).filter_map(|(i, a)| {
         // One poured and still empty takes no copper from anyone.
         let above: Vec<&Area> = all[..i].iter().filter(|b| b.layer == a.layer && b.bounds.meets(&a.bounds) && !(b.pour.poured != 0 && b.pour.fill.is_empty() && current(b))).collect();

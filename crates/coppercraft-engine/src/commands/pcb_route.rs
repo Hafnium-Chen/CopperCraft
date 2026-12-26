@@ -96,6 +96,7 @@ fn not_reached(b: &pcb::Board, what: &str, p: &Proposal) -> Error {
 /// Commit the route onto the board, with `replace` in place of the older routing between the same
 /// places; the result lists the new ids, what was pushed and what was removed.
 fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> Result<Value> {
+    let net = r.net();
     let ch = r.commit();
     let ids: Vec<Id> = (0..ch.ids_needed()).map(|_| s.project.new_id()).collect();
     let refill = s.refill_pours;
@@ -107,13 +108,16 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> 
         area.add(p);
     }
     let new = ch.apply(b, &mut ids.into_iter());
-    let (removed, kept) = if replace { super::routeclean::auto::replaced(s, board, &new)? } else { (vec![], false) };
+    // Without the new pieces of the tracks it pushed.
+    let own: Vec<Id> = b.items.iter().filter(|i| i.net == net && new.contains(&i.id)).map(|i| i.id).collect();
+    let old = if replace { super::routeclean::auto::replaced(s, board, &own)? } else { Default::default() };
     let b = board_mut(s, board)?;
-    let pours = repour_crossed(b, area, refill)?;
-    let net = b.items.iter().find(|i| new.contains(&i.id)).and_then(|i| b.net_name(i.net?));
+    let areas: Vec<_> = std::iter::once(area).chain(old.ran).collect();
+    let pours = repour_crossed(b, &areas, refill)?;
+    let net = net.and_then(|n| b.net_name(n));
     Ok(json!({
-        "replaced": removed,
-        "kept_nets": net.filter(|_| kept).into_iter().collect::<Vec<_>>(),
+        "replaced": old.ids,
+        "kept_nets": net.filter(|_| old.kept).into_iter().collect::<Vec<_>>(),
         "repoured": pours.repoured,
         "stale_pours": pours.stale,
         "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
@@ -134,17 +138,17 @@ fn apply_tuned(s: &mut Session, board: usize, t: &coppercraft_route::Tuned) -> R
         area.add(*p);
     }
     let new = t.apply(b, &mut ids.into_iter());
-    let pours = repour_crossed(b, area, refill)?;
+    let pours = repour_crossed(b, &[area], refill)?;
     Ok(json!({"net": b.net_name(t.net), "before": t.before, "after": t.after, "target": t.target, "short": (t.target - t.after).max(0), "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
 }
 
-/// The out-of-date pours whose outline comes near `area` (new copper cuts through them), repoured
-/// when `refill` says so.
-fn repour_crossed(b: &mut pcb::Board, area: coppercraft_model::geom::Rect, refill: bool) -> Result<super::pour::Touched> {
-    let area = area.inflate(nm_of_mm(1.0));
+/// The out-of-date pours whose outline comes near one of `areas` (new copper cuts through them, or
+/// old copper no longer does), repoured when `refill` says so.
+fn repour_crossed(b: &mut pcb::Board, areas: &[coppercraft_model::geom::Rect], refill: bool) -> Result<super::pour::Touched> {
+    let near = |o: coppercraft_model::geom::Rect| areas.iter().any(|a| o.intersects(&a.inflate(nm_of_mm(1.0))));
     let stale = coppercraft_pour::stale(b);
     let mut ids = coppercraft_pour::pour_ids(b);
-    ids.retain(|id| stale.contains(id) && b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if p.outline.iter().copied().collect::<coppercraft_model::geom::Rect>().intersects(&area))));
+    ids.retain(|id| stale.contains(id) && b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if near(p.outline.iter().copied().collect()))));
     super::pour::touch(b, ids, refill)
 }
 
@@ -165,7 +169,7 @@ fn check_pad(b: &pcb::Board, r: &InteractiveRoute, from: &str, to: &str) -> Resu
     Ok(q)
 }
 
-cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. The new route replaces the old way between the same places: its tracks, and vias only it used, go or are cut back to where the new route leaves them, and are listed in `replaced`. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay. A net that would lose a connection keeps all its routing and is named in `kept_nets`. `remove_loops` false keeps both ways.", edits: true,
+cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. The new route replaces the old way between the same places: its tracks, and vias only it used, go or are cut back to where the new route leaves them, and are listed in `replaced`. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay. A net that would lose a connection, or could because a pour of it is out of date, keeps all its routing and is named in `kept_nets`. `remove_loops` false keeps both ways.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to": "D1.2", "width": "0.25mm", "layer": 0, "mode": "walkaround"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -487,7 +491,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                 _ => {}
             }
         }
-        let pours = repour_crossed(&mut work, area, s.refill_pours)?;
+        let pours = repour_crossed(&mut work, &[area], s.refill_pours)?;
         *board_mut(s, a.board)? = work;
         Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped, "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
@@ -582,7 +586,7 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         let refill = s.refill_pours;
         let b = board_mut(s, a.board)?;
         *b = work;
-        let pours = repour_crossed(b, area, refill)?;
+        let pours = repour_crossed(b, &[area], refill)?;
         let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
         let (lp, ln) = (coppercraft_drc::net_length(b, r.pair.pos), coppercraft_drc::net_length(b, r.pair.neg));
         let mismatch = (lp - ln).abs();

@@ -28,15 +28,28 @@ pub(super) struct Plan {
     pub(super) opens: bool,
 }
 
-/// Take out of board `board` the older routing the route `new` replaces. Returns the ids of the
-/// tracks, arcs and vias removed or cut short, and whether they were all kept because the net would
-/// have been left with more unrouted connections.
-pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -> Result<(Vec<u64>, bool)> {
-    let Some(plan) = s.project.boards.get(board).and_then(|b| plan(b, new)) else { return Ok((vec![], false)) };
+/// What became of the older routing.
+#[derive(Default)]
+pub(in crate::commands) struct Replaced {
+    /// The tracks, arcs and vias removed or cut short.
+    pub ids: Vec<u64>,
+    /// Whether they were all kept because the net could have been left with more unrouted connections.
+    pub kept: bool,
+    /// Where they ran, each in a box of its own.
+    pub ran: Vec<Rect>,
+}
+
+/// Take out of board `board` the older routing the route `new` replaces.
+pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -> Result<Replaced> {
+    let Some(plan) = s.project.boards.get(board).and_then(|b| plan(b, new)) else { return Ok(Replaced::default()) };
     if plan.opens {
-        return Ok((vec![], true));
+        return Ok(Replaced { kept: true, ..Default::default() });
     }
     let (gone, cuts) = plan.gone;
+    let ran = s.project.boards[board].items.iter().filter(|i| gone.contains(&i.id) || cuts.contains_key(&i.id)).filter_map(|i| match &i.kind {
+        pcb::Kind::Via(v) => Some(Rect::new(v.at, v.at).inflate(v.diameter / 2)),
+        k => line_box(k),
+    }).collect();
     let extra: usize = cuts.values().map(|p| p.len() - 1).sum();
     let mut ids: Vec<Id> = (0..extra).map(|_| s.project.new_id()).collect();
     let b = board_mut(s, board)?;
@@ -61,7 +74,7 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
     b.items.extend(more);
     b.items.retain(|i| !gone.contains(&i.id));
     s.selection.retain(|x| !matches!(x, Sel::Board { board: k, id } if *k == board && gone.contains(&Id(*id))));
-    Ok((gone.iter().chain(cuts.keys()).map(|i| i.0).collect(), false))
+    Ok(Replaced { ids: gone.iter().chain(cuts.keys()).map(|i| i.0).collect(), kept: false, ran })
 }
 
 /// What the route `new` replaces, if anything.
@@ -107,7 +120,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let mut out: BTreeSet<Id> = g.vias.iter().filter(|v| bare.contains(&v.node)).map(|v| Id(v.id)).collect();
     out.extend(g.edges.iter().zip(&gone).filter(|(e, x)| **x && !pieces.contains_key(&e.0)).map(|(e, _)| Id(e.0)));
     let without: HashSet<Id> = out.iter().copied().chain(g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| Id(e.0))).collect();
-    let opens = opens(&whole, net, &without);
+    let opens = opens(&whole, net, &without) || leans_on_old_pours(b, &whole, net, &without, &fresh);
     let mut cuts = Cuts::new();
     let mut whole = BTreeSet::new();
     for (e, x) in g.edges.iter().zip(&gone) {
@@ -124,15 +137,34 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     Some(Plan { gone: (out, cuts), opens })
 }
 
-/// Leave of the parts only copper of `net` and pads near its routing, and leave out the rules: most
-/// of a big board is neither, and laying it all out takes longer than all the rest.
-fn only_near(b: &mut pcb::Board, net: pcb::NetId) {
-    let line = |k: &pcb::Kind| match k {
+/// Whether the net could come apart without the items `gone` because a pour of it is out of date:
+/// its fill is then not the copper it will have. Nothing is filled again to find out.
+fn leans_on_old_pours(b: &pcb::Board, whole: &World, net: pcb::NetId, gone: &HashSet<Id>, fresh: &BTreeSet<Id>) -> bool {
+    let own: HashSet<Id> = b.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pour(p) if p.net.or(i.net) == Some(net))).map(|i| i.id).collect();
+    // Which are out of date takes a look at the whole board, so first whether it matters.
+    if own.is_empty() || !whole.may_cut_off(net, gone, &own) {
+        return false;
+    }
+    // A fill flows into new tracks of its own net: those alone cut nothing.
+    let mut was = b.clone();
+    was.items.retain(|i| !(fresh.contains(&i.id) && i.net == Some(net) && line_box(&i.kind).is_some()));
+    let old: HashSet<Id> = coppercraft_pour::stale_of(&was, &|id| own.contains(&id)).into_iter().collect();
+    !old.is_empty() && whole.may_cut_off(net, gone, &old)
+}
+
+/// The box around a track or arc.
+fn line_box(k: &pcb::Kind) -> Option<Rect> {
+    match k {
         pcb::Kind::Track { a, b, width, .. } => Some(Rect::new(*a, *b).inflate(*width)),
         pcb::Kind::Arc { arc, width, .. } => Some(Rect::new(arc.centre, arc.centre).inflate(arc.radius + width)),
         _ => None,
-    };
-    let near = Near::new(b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| line(&i.kind)).collect(), 0);
+    }
+}
+
+/// Leave of the parts only copper of `net` and pads near its routing, and leave out the rules: most
+/// of a big board is neither, and laying it all out takes longer than all the rest.
+fn only_near(b: &mut pcb::Board, net: pcb::NetId) {
+    let near = Near::new(b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| line_box(&i.kind)).collect(), 0);
     let counts = |c: &pcb::Component, i: &pcb::Item| i.net == Some(net) || match &i.kind {
         pcb::Kind::Pad(p) => p.net == Some(net) || {
             // Its corners however it is turned, on any layer, and a hole wider than it.

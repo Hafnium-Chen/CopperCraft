@@ -199,9 +199,9 @@ fn nets_with_turned_pads_stay_connected() {
         assert!(probed(&s.project.boards[0], &stay) <= probed(&b, &stay), "seed {seed}: Remove Loops cut a via off");
 
         s.project.boards[0] = b.clone().into();
-        let (gone, held) = auto::replaced(&mut s, 0, &new).unwrap();
-        replaced += usize::from(!gone.is_empty());
-        kept += usize::from(held);
+        let done = auto::replaced(&mut s, 0, &new).unwrap();
+        replaced += usize::from(!done.ids.is_empty());
+        kept += usize::from(done.kept);
         assert!(islands(&s.project.boards[0]) <= was, "seed {seed}: the new route opened the net");
         let stay = vias(&s.project.boards[0]);
         assert!(probed(&s.project.boards[0], &stay) <= probed(&b, &stay), "seed {seed}: the new route cut a via off");
@@ -209,6 +209,60 @@ fn nets_with_turned_pads_stay_connected() {
     println!("{lost} nets had loops, {replaced} routes replaced something, {kept} kept by the check; Remove Loops would open {unchecked} without it, and {before} with the pads' upright boxes");
     assert!(lost > 500 && replaced > 200 && before > 0, "{lost} {replaced} {before}: the nets test too little");
     assert!(unchecked * 4 < before, "{unchecked} of {before} nets still open without the check");
+}
+
+/// Pours filled for real, then cut by tracks of another net without a repour. Once all is filled
+/// again, the net is in no more pieces than with its old routing still there.
+#[test]
+fn nets_with_out_of_date_pours_stay_connected() {
+    let plain = board(false);
+    let mut s = crate::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let pieces = |b: &pcb::Board| {
+        let mut b = b.clone();
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        World::new(&b).pad_pieces(NET, &HashSet::new())
+    };
+    let (mut replaced, mut kept, mut trusted, mut worse) = (0, 0, 0, vec![]);
+    for seed in 1..=3000 {
+        let (mut b, new) = random(&plain, seed);
+        let mut r = Dice(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
+        b.items.retain(|i| !matches!(i.kind, Kind::Pour(_)));
+        let route: Vec<_> = b.items.iter().filter(|i| new.contains(&i.id)).cloned().collect();
+        b.items.retain(|i| !new.contains(&i.id));
+        for k in 0..2 {
+            let (a, layer) = (r.point(5), if k == 0 { Layer::Copper(0) } else { r.layer() });
+            let z = a + pt(3_000_000, 2_500_000);
+            let settings = pcb::PourSettings { pads: Some(pcb::PourConnect::Direct), ..Default::default() };
+            b.items.push(item(9000 + k, NET, Kind::Pour(pcb::Pour { name: format!("P{k}"), layer, outline: vec![a, pt(z.x, a.y), z, pt(a.x, z.y)], net: Some(NET), order: k as u32, remove_islands: true, settings, fill: Shared::default(), poured: 0 })).into());
+            for n in 0..2 {
+                let at = a + pt(500_000 + 2_000_000 * n, 500_000 + 1_500_000 * r.below(2) as Coord);
+                b.items.push(item(9100 + 10 * k + n as u64, NET, Kind::Pad(pcb::Pad { size: pt(400_000, 400_000), layer, ..Dice(1).pad(at) })).into());
+            }
+        }
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        // One in four stays up to date.
+        for k in 0..r.below(4) {
+            let (layer, a) = (r.layer(), r.point(6));
+            let b2 = if r.one_in(2) { pt(a.x + 4_000_000, a.y) } else { pt(a.x, a.y + 4_000_000) };
+            b.items.push(item(9200 + k, pcb::NetId(1), Kind::Track { layer, a, b: b2, width: 250_000 }).into());
+        }
+        b.items.extend(route);
+        s.project.boards[0] = b.clone().into();
+        let done = auto::replaced(&mut s, 0, &new).unwrap();
+        kept += usize::from(done.kept);
+        if done.ids.is_empty() {
+            continue;
+        }
+        replaced += 1;
+        trusted += usize::from(!coppercraft_pour::stale(&b).is_empty());
+        if pieces(&s.project.boards[0]) > pieces(&b) {
+            worse.push(seed);
+        }
+    }
+    println!("{replaced} routes replaced something, {trusted} with a pour out of date; {kept} kept; {} worse once filled again: {worse:?}", worse.len());
+    assert!(worse.is_empty(), "{worse:?}: the new route opened the net");
+    assert!(trusted > 100 && kept > 50, "{trusted} {kept}: the nets test too little");
 }
 
 /// Rows of a net's tracks with a fanout to a via at each corner, `n` in all, and a new way round one

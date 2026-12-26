@@ -8,12 +8,12 @@ use coppercraft_model::rules::RuleSet;
 use coppercraft_route::{InteractiveRoute, Options, Start};
 use serde_json::{Value, json};
 
-fn p(x: f64, y: f64) -> Point {
+pub fn p(x: f64, y: f64) -> Point {
     pt(mm(x), mm(y))
 }
 
 /// A one-pad component `des` with pad 1 at `at` on net `net` (a through pad when `through`).
-fn part(s: &mut Session, des: &str, at: Point, net: u32, size: f64, through: bool) {
+pub fn part(s: &mut Session, des: &str, at: Point, net: u32, size: f64, through: bool) {
     let (cid, pid) = (s.project.new_id(), s.project.new_id());
     let (layer, hole) = if through { (Layer::MultiLayer, Some(Hole { diameter: mm(size / 2.0), slot: None, plated: true })) } else { (Layer::Copper(0), None) };
     let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Round, size: p(size, size), bottom: None, mid: None, expansion: Default::default(), hole, net: Some(NetId(net)) };
@@ -22,7 +22,7 @@ fn part(s: &mut Session, des: &str, at: Point, net: u32, size: f64, through: boo
     s.project.boards[0].components.push(c.into());
 }
 
-fn track(s: &mut Session, net: u32, pts: &[Point]) -> Vec<u64> {
+pub fn track(s: &mut Session, net: u32, pts: &[Point]) -> Vec<u64> {
     pts.windows(2)
         .map(|w| {
             let id = s.project.new_id();
