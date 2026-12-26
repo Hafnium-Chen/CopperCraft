@@ -37,12 +37,14 @@ struct Part {
     joined: bool,
     /// A No ERC mark between the pins: the wire is there on purpose.
     marked: bool,
+    /// A wire was drawn to the pins of this part, and is not cut.
+    kept: bool,
 }
 
 impl Part {
     fn of(item: &sch::Item) -> Option<Part> {
         let ((a, b), sch::Kind::Component(c)) = (two_pins(item)?, &item.kind) else { return None };
-        Some(Part { id: item.id, name: c.designator.clone(), a, b, wires: vec![], joined: false, marked: false })
+        Some(Part { id: item.id, name: c.designator.clone(), a, b, wires: vec![], joined: false, marked: false, kept: false })
     }
 
     fn bounds(&self) -> Rect {
@@ -164,26 +166,42 @@ fn cut_for(part: &Part, lines: &[(Id, &[Point])]) -> Option<(Id, [Vec<Point>; 2]
     (!joined).then_some((wire, left))
 }
 
-/// Cut the wire under each of `parts` on sheet `si`, or with `inline` false only warn of it. Only
-/// `wires` are cut, and a wire drawn to a pin of the part itself is not (see `meant`). What was
-/// done goes into the command's reply `out`.
-fn cut(s: &mut Session, si: usize, mut parts: Vec<Part>, mut index: HashMap<Id, usize>, mut wires: HashSet<Id>, meant: impl Fn(&Part, &[Vec<Point>; 2]) -> bool, inline: bool, out: &mut Value) {
+/// The parts to set in line on one sheet, and the wires near them.
+struct Work {
+    parts: Vec<Part>,
+    index: HashMap<Id, usize>,
+    /// The wires that may be cut.
+    wires: HashSet<Id>,
+}
+
+impl Work {
+    /// Mark the parts with a wire drawn to their pins, as `meant` tells from what a cut would leave.
+    /// Asked before any cut: the end that a cut leaves on the next part is not drawn to it.
+    fn keep(&mut self, sheet: &sch::Sheet, meant: impl Fn(&Part, &[Vec<Point>; 2]) -> bool) {
+        for part in &mut self.parts {
+            let near = lines(sheet, &self.index, &part.wires);
+            part.kept = near.iter().filter(|l| self.wires.contains(&l.0)).any(|l| without_run(l.1, part.a, part.b).iter().any(|left| meant(part, left)));
+        }
+    }
+}
+
+/// Cut the wire under each part of `work` on sheet `si`, or with `inline` false only warn of it.
+/// What was done goes into the command's reply `out`.
+fn cut(s: &mut Session, si: usize, work: Work, inline: bool, out: &mut Value) {
+    let Work { mut parts, mut index, mut wires } = work;
     let mut add = |key: &str, v: Value| match out[key].as_array_mut() {
         Some(list) => list.push(v),
         None => out[key] = json!([v]),
     };
-    // As the wires were before any cut: the end that a cut leaves on the next part is not drawn to it.
-    let sheet = &s.project.sheets[si];
-    let kept: Vec<bool> = parts.iter().map(|part| lines(sheet, &index, &part.wires).iter().filter(|l| wires.contains(&l.0)).any(|l| without_run(l.1, part.a, part.b).iter().any(|left| meant(part, left)))).collect();
     for k in 0..parts.len() {
         let part = &parts[k];
         let near = lines(&s.project.sheets[si], &index, &part.wires);
-        let found = cut_for(part, &near).filter(|f| wires.contains(&f.0) && !kept[k]);
+        let found = cut_for(part, &near).filter(|f| wires.contains(&f.0) && !part.kept);
         let Some((wire, left)) = found.filter(|_| inline) else {
             // Wires that came with the part are as they were; a No ERC mark says it is meant.
             if !part.marked && near.iter().any(|l| wires.contains(&l.0)) && part.shorted(&near) {
                 let name = &part.name;
-                let fix = if !inline && !kept[k] && cut_for(part, &near).is_some() {
+                let fix = if !inline && !part.kept && cut_for(part, &near).is_some() {
                     "undo this and run it again with `inline`: true, which takes out the wire between the pins, or cut the wire there with edit.break_wire"
                 } else {
                     "if that is not meant, move the part, or take out what joins its pins (edit.break_wire cuts a wire)"
@@ -233,7 +251,9 @@ pub(super) fn landed(s: &mut Session, before: &Project, parts: &[Sel], inline: b
             if index.get(&i.id).is_some_and(|ii| now.items[*ii].kind == i.kind) { wires.insert(i.id); }
         }
         let meant = |part: &Part, left: &[Vec<Point>; 2]| left.iter().all(Vec::is_empty) || old_parts.contains(&part.id) && left.iter().any(Vec::is_empty);
-        cut(s, si, parts, index, wires, meant, inline, out);
+        let mut work = Work { parts, index, wires };
+        work.keep(now, meant);
+        cut(s, si, work, inline, out);
     }
     Ok(())
 }
@@ -247,7 +267,9 @@ pub(super) fn drawn(s: &mut Session, si: usize, wire: Id, inline: bool, out: &mu
     let mut parts: Vec<Part> = sheet.items.iter().filter_map(|i| Part::of(i)).filter(along).collect();
     if parts.is_empty() { return Ok(()) }
     let index = survey(sheet, &mut parts);
-    cut(s, si, parts, index, HashSet::from([wire]), |_, left| left.iter().any(Vec::is_empty), inline, out);
+    let mut work = Work { parts, index, wires: HashSet::from([wire]) };
+    work.keep(sheet, |_, left| left.iter().any(Vec::is_empty));
+    cut(s, si, work, inline, out);
     Ok(())
 }
 
