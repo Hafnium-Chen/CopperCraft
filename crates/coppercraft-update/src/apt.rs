@@ -47,7 +47,8 @@ fn channel(source: &str) -> Option<Channel> {
     if field("Enabled").is_some_and(|v| v.eq_ignore_ascii_case("no")) {
         return None;
     }
-    Channel::from_id(field("Suites")?.trim_end_matches('/').rsplit_once("/apt/")?.1)
+    // Packages from before 0.2 wrote raw/branch/main/apt/<channel>/, and a changed source still says so.
+    Channel::from_id(field("Suites")?.trim_end_matches('/').rsplit('/').next()?)
 }
 
 /// The installed version and the one apt would install, from `apt-cache policy`.
@@ -69,9 +70,10 @@ mod tests {
 
     #[test]
     fn the_source_names_the_channel() {
-        let source = "# For the other channel, write staging or main in the Suites line.\nTypes: deb\nSuites: raw/branch/main/apt/staging/\n";
+        let source = "# For the other channel, write staging or main in the Suites line.\nTypes: deb\nSuites: staging/\n";
         assert_eq!(channel(source), Some(Channel::Staging));
-        assert_eq!(channel(&source.replace("/staging/", "/main/")), Some(Channel::Main));
+        assert_eq!(channel(&source.replace("staging/", "main/")), Some(Channel::Main));
+        assert_eq!(channel(&source.replace("staging/", "raw/branch/main/apt/staging/")), Some(Channel::Staging));
         assert_eq!(channel(&format!("{source}Enabled: no\n")), None);
         assert_eq!(channel("Suites: noble\n"), None);
     }
