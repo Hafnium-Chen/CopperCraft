@@ -71,6 +71,11 @@ impl Via {
         true
     }
 
+    /// Whether the record has the entry of [`Self::set_removed_entry`].
+    pub fn has_removed_entry(&self) -> bool {
+        self.main().len() >= 263 && self.main()[246..254] == [1, 0, 0, 0, 9, 0, 0, 0]
+    }
+
     /// Give the record the entry Altium writes in a via with pads removed, or take it out (`on`
     /// false): after their number (246) and size (250), 9 bytes with a layer id, the diameter and
     /// a 0. All 5922 such vias of four public boards have this one, and no other simple via does.
@@ -79,7 +84,7 @@ impl Via {
         const AT: usize = 254;
         const SIZE: usize = 9;
         let mut m = self.main().to_vec();
-        if m.get(246..AT) == Some(&[1, 0, 0, 0, SIZE as u8, 0, 0, 0]) && m.len() >= AT + SIZE {
+        if self.has_removed_entry() {
             m.drain(AT..AT + SIZE);
             m[246..AT].fill(0);
         }
