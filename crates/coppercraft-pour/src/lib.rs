@@ -15,7 +15,7 @@ mod plane;
 pub use geo::added;
 pub use kept::kept_off;
 pub use order::{Blocked, arrange, blocked, place, place_at, set_orders, smallest_first, touched, unblock};
-pub use plane::{plane_relief, resplit};
+pub use plane::{claim_order, plane_relief, resplit};
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
 use coppercraft_model::{Id, Project};
