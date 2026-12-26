@@ -18,6 +18,7 @@ mod bom_tests;
 mod stack_doc;
 mod back_annotate;
 mod board_open;
+mod clean_check;
 mod board_panel;
 mod project_open;
 mod param_manager;
@@ -29,6 +30,7 @@ mod docking;
 mod icons;
 mod kit_text;
 mod key_toast;
+mod leaving;
 mod lining;
 mod poly_grips;
 mod keys;
@@ -370,6 +372,8 @@ pub struct Shell {
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
+    /// The popup of a check that found nothing.
+    clean: Option<clean_check::Clean>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
@@ -503,6 +507,7 @@ impl Shell {
             layer_views: Default::default(),
             drc: None,
             check_reports: vec![],
+            clean: None,
             pn: Default::default(),
             bom: Default::default(),
             st: Default::default(),
@@ -1165,7 +1170,10 @@ impl Shell {
                         None => self.pn.lit(doc.index, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)),
                     };
                     view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
-                    blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[doc.index], p.ctx()), &self.layers);
+                    let held = self.drag_view.as_ref().and_then(|v| v.1.boards.get(doc.index)).map(|b| &**b);
+                    if let Some(real) = self.session.project.boards.get(doc.index) {
+                        blocked_pours::draw(&p, &xf, &self.blocked.during(real, held, p.ctx()), &self.layers);
+                    }
                     if self.pn.show.rats {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(doc.index)).map(|b| &**b)));
                     }
@@ -1499,6 +1507,7 @@ impl eframe::App for Shell {
         self.windows_frame(&ctx);
         self.updates_frame(&ctx);
         self.whats_new_window(&ctx);
+        self.clean_keys(&ctx);
         if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);
         }
@@ -1587,6 +1596,7 @@ impl eframe::App for Shell {
         self.sheet_marks_poll();
         self.windows_show(&ctx);
         self.update_card(&ctx, docking::bar_area(work));
+        self.clean_popup(&ctx, work);
         self.finish_key_save(&ctx);
     }
 }

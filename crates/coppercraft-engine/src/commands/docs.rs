@@ -4,9 +4,10 @@
 
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, params};
-use coppercraft_model::{Param, pcb, sch};
+use coppercraft_model::{Id, Param, file, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PCB_BOARD_SET, &SCH_SHEET_REMOVE, &PCB_BOARD_REMOVE, &PCB_COMPONENT_SET]
@@ -26,29 +27,70 @@ cmd!(PCB_BOARD_SET, "pcb.board.set", "Board Properties", "Rename board `board`. 
         Ok(json!({"board": a.board, "name": name}))
     });
 
-cmd!(SCH_SHEET_REMOVE, "sch.sheet.remove", "Remove Sheet", "Remove sheet `sheet` (index or name) and everything on it from the project. Its file is deleted at the next save. Later sheets move up one index.", edits: true,
+cmd!(SCH_SHEET_REMOVE, "sch.sheet.remove", "Remove Sheet", "Remove sheet `sheet` (index or name) and everything on it from the project. Its file stays on disk, unlisted after the next save, and project.add_existing_to_project adds it back. With `delete_file` true the next save moves the file to the system's Trash instead, or keeps it and says why in its `warnings`. A file outside the project folder is only deleted when `delete_file` is its full path. The result gives the `file` and what the next save does with it. Undo brings the sheet back, before and after a save. Later sheets move up one index.", edits: true,
     example: json!({"sheet": "Power"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: Value }
+        struct A { sheet: Value, #[serde(default)] delete_file: DeleteFile }
         let a: A = params("sch.sheet.remove", v)?;
         let i = index(&a.sheet, s.project.sheets.iter().map(|d| d.name.as_str()), "sheet")?;
-        let gone = s.project.sheets.remove(i);
+        let (id, name) = (s.project.sheets[i].id, s.project.sheets[i].name.clone());
+        let file = file_of_removed(s, id, &name, &a.delete_file)?;
+        s.project.sheets.remove(i);
         s.selection.clear();
-        Ok(json!({"removed": gone.name, "sheets": s.project.sheets.len()}))
+        Ok(json!({"removed": name, "sheets": s.project.sheets.len(), "file": file.0, "at_next_save": file.1}))
     });
 
-cmd!(PCB_BOARD_REMOVE, "pcb.board.remove", "Remove Board", "Remove board `board` (index or name) and everything on it from the project. Its file is deleted at the next save. Later boards move up one index.", edits: true,
+cmd!(PCB_BOARD_REMOVE, "pcb.board.remove", "Remove Board", "Remove board `board` (index or name) and everything on it from the project. Its file stays on disk, unlisted after the next save, and project.add_existing_to_project adds it back. With `delete_file` true the next save moves the file to the system's Trash instead, or keeps it and says why in its `warnings`. A file outside the project folder is only deleted when `delete_file` is its full path. The result gives the `file` and what the next save does with it. Undo brings the board back, before and after a save. Later boards move up one index.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { board: Value }
+        struct A { board: Value, #[serde(default)] delete_file: DeleteFile }
         let a: A = params("pcb.board.remove", v)?;
         let i = index(&a.board, s.project.boards.iter().map(|d| d.name.as_str()), "board")?;
-        let gone = s.project.boards.remove(i);
+        let (id, name) = (s.project.boards[i].id, s.project.boards[i].name.clone());
+        let file = file_of_removed(s, id, &name, &a.delete_file)?;
+        s.project.boards.remove(i);
         s.selection.clear();
-        Ok(json!({"removed": gone.name, "boards": s.project.boards.len()}))
+        Ok(json!({"removed": name, "boards": s.project.boards.len(), "file": file.0, "at_next_save": file.1}))
     });
+
+/// `delete_file`: whether to delete the file too. A path agrees to delete that one file.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DeleteFile {
+    Flag(bool),
+    Path(PathBuf),
+}
+
+impl Default for DeleteFile {
+    fn default() -> Self {
+        DeleteFile::Flag(false)
+    }
+}
+
+/// The file of the document being removed, and what the next save does with it.
+fn file_of_removed(s: &mut crate::Session, id: Id, name: &str, delete: &DeleteFile) -> Result<(Option<PathBuf>, &'static str)> {
+    let found = s.path.as_deref().and_then(|p| file::doc_file(&s.project, p, id));
+    if matches!(delete, DeleteFile::Flag(false)) {
+        return Ok(found.map_or((None, "nothing: it has no file"), |f| (Some(f.path), "stays on disk")));
+    }
+    let refuse = |why: String| Err(Error::Refused(format!("{name} was not removed: {why}")));
+    let Some(found) = found else {
+        return refuse("it has no file of its own in a saved project, so there is nothing to delete. Leave out `delete_file` to remove it".into());
+    };
+    let file = found.path.display();
+    if let Some(other) = found.shared {
+        return refuse(format!("{other} has the same file, {file}. Leave out `delete_file` to remove {name} and keep the file"));
+    }
+    match delete {
+        DeleteFile::Path(p) if file::place(p) != found.path => return refuse(format!("its file is {file}, not {}. Give that path as `delete_file`, or leave it out to keep the file", p.display())),
+        DeleteFile::Flag(_) if found.outside => return refuse(format!("its file is outside the project folder, at {file}. Pass that full path as `delete_file` if that file is to be deleted, or leave it out to keep the file")),
+        _ => {}
+    }
+    s.project.doomed.push(file::Doomed { id, file: found.path.clone() });
+    Ok((Some(found.path), "goes to the Trash"))
+}
 
 /// A document given by index or by name.
 pub(super) fn index<'a>(v: &Value, names: impl Iterator<Item = &'a str>, what: &str) -> Result<usize> {
