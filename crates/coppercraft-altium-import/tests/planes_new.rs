@@ -126,7 +126,10 @@ fn original() -> PcbDoc {
 }
 
 fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("coppercraft-planes-new-{}", std::process::id())).join(name);
+    // Two tests may ask for the same name at once, and each empties its folder first.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("coppercraft-planes-new-{}", std::process::id())).join(format!("{n}-{name}"));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     dir
