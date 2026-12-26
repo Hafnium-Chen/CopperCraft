@@ -595,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn exports_leave_removed_pads_out_or_say_they_cannot() {
+    fn exports_leave_removed_pads_out() {
         let mut s = usb_led();
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
@@ -629,13 +629,18 @@ mod tests {
         let mut t = s.project.clone();
         t.boards[0].stripped[0].layers.truncate(1);
         assert!(super::kicad_pads_warning(&t).is_some());
-        // A new Altium file's via records are the short form, with no place for the flags, so the
-        // vias are named. Its pad records have one, so the pads are not.
-        let b = &s.project.boards[0];
-        let n = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Via(_)) && !b.stripped_layers(i.id, None).is_empty()).count();
-        assert!(n > 0 && b.stripped.iter().any(|x| x.pad.is_some() && !x.layers.is_empty()));
+        // A new Altium file has them too: nothing to warn of, and the same come back.
+        let layers = |b: &pcb::Board| {
+            let mut l: Vec<_> = b.stripped.iter().filter(|x| !x.layers.is_empty()).map(|x| (x.pad.clone(), x.layers.clone())).collect();
+            l.sort();
+            l
+        };
+        let want = layers(&s.project.boards[0]);
+        assert!(want.iter().any(|x| x.0.is_none()) && want.iter().any(|x| x.0.is_some()));
         let r = s.run("export.altium", json!({"dir": dir.join("altium")})).unwrap();
-        assert!(r["warnings"].to_string().contains(&format!("{n} vias or through-hole pads")), "{n}: {r}");
+        assert!(!r["warnings"].to_string().contains("inner pads removed"), "{r}");
+        let file = std::fs::read_dir(dir.join("altium")).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
+        assert_eq!(layers(&coppercraft_altium_import::import(&file).unwrap().project.boards[0]), want);
         // Layer 2 of 4 becomes the bottom of 2: no pad there may stay removed.
         s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
         assert!(s.project.boards[0].stripped.is_empty());

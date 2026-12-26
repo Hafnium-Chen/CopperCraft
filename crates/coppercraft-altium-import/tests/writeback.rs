@@ -1784,7 +1784,8 @@ fn removed_via_pads_are_written_into_the_via_records() {
     let w = pads(&render(&q).1.warnings);
     assert!(w.len() == 1 && w[0].contains("1 vias or through-hole pads"), "{w:?}");
 
-    // New files, written from scratch, have short records: both vias are named, none flagged.
+    // A new file has no place for them in a via that does not go from top to bottom (no Altium file
+    // seen has one): both vias are named, none flagged.
     let mut q = p.clone();
     q.boards[0].stripped.push(Stripped { id: ids[1], pad: None, layers: vec![l2] });
     let fresh = dir.join("new");
