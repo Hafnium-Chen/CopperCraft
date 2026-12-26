@@ -234,7 +234,7 @@ pub fn known(project: &coppercraft_model::Project, path: &Path, dir: &Path) -> O
 /// autosaved it in `dir`, last at `written`, read or wrote them.
 fn outrun(path: &Path, dir: &Path, written: SystemTime) -> bool {
     match noted(dir).zip(locate(path).ok()) {
-        Some((known, header)) => !known.seen(&header).changed().is_empty(),
+        Some((known, header)) => known.seen(&header).differs(),
         None => files_saved(path) >= written,
     }
 }

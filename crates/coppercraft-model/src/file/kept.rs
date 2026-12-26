@@ -2,7 +2,7 @@
 //! save keeps them there, with their files and the models and pictures they show.
 
 use super::{DocRef, LogoRef, ModelRef, Previous, dir_of, listed_in, locate, parse_board, parse_sheet, removed::Left, seen::{Seen, older}};
-use crate::{Id, Project};
+use crate::{Id, Project, pcb::Board, sch::Sheet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -92,7 +92,7 @@ impl Keeps {
     }
 }
 
-/// Whether some of `now` is among `ours` as it is, or there is nothing in it.
+/// Whether some of `now` is among `ours` as it is, or it has none.
 fn share<'a, T: PartialEq + 'a>(now: impl ExactSizeIterator<Item = &'a T>, mut ours: impl Iterator<Item = &'a T>) -> bool {
     let now: Vec<&T> = now.collect();
     now.is_empty() || ours.any(|o| now.contains(&o))
@@ -103,7 +103,8 @@ fn share<'a, T: PartialEq + 'a>(now: impl ExactSizeIterator<Item = &'a T>, mut o
 /// something else. A wrong no makes a copy, and a wrong yes would lose somebody's work.
 /// Known gap: what somebody else saved before `at` cannot be told from what `project` was made
 /// from. But one with an id it has not is not its own, nor is one of another name that shares
-/// nothing with the one here, which else is that one before it was renamed.
+/// nothing with the one here, which else is that one before it was renamed. One that is as new
+/// has nothing to lose; one with only an outline, a sheet size or the like set has.
 fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTreeSet<Entry> {
     let dir = dir_of(header);
     let had = |e: &Entry| {
@@ -111,11 +112,11 @@ fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTre
         let text = std::fs::read_to_string(&file).ok()?;
         let (same, ours) = if e.sheet {
             let (now, ours) = (parse_sheet(&text, &e.rel).ok()?, project.sheets.iter().find(|s| s.id == e.id)?);
-            (now == **ours, now.name == ours.name || share(now.items.iter(), ours.items.iter()))
+            (now == **ours, now.name == ours.name || now == Sheet::new(now.id, &now.name, now.file.clone()) || !now.items.is_empty() && share(now.items.iter(), ours.items.iter()))
         } else {
             let (now, ours) = (parse_board(&text, &e.rel).ok()?, project.boards.iter().find(|b| b.id == e.id)?);
-            let items = now.items.is_empty() || share(now.items.iter(), ours.items.iter());
-            (now == **ours, now.name == ours.name || items && share(now.components.iter(), ours.components.iter()))
+            let shares = || !(now.items.is_empty() && now.components.is_empty()) && share(now.items.iter(), ours.items.iter()) && share(now.components.iter(), ours.components.iter());
+            (now == **ours, now.name == ours.name || now == Board { file: now.file.clone(), ..Board::new(now.id, &now.name) } || shares())
         };
         Some(same || ours && older(&file, at))
     };
@@ -123,7 +124,7 @@ fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTre
 }
 
 /// What the session that autosaved `project` to `autosave` knew of the project at `header`, when
-/// it left no word of that: its documents there, and the files, of which those saved since changed.
+/// it left no word of that: its documents there, and the files, which it cannot be sure of.
 pub fn guess_known(project: &Project, header: &Path, autosave: &Path) -> (BTreeSet<Entry>, Seen) {
     let at = autosave.metadata().and_then(|m| m.modified()).ok();
     let (docs, dir) = (shared_with(project, header, at), dir_of(header));

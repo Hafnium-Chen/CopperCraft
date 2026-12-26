@@ -146,7 +146,17 @@ impl Shell {
     pub(super) fn ask_changed_on_disk(&mut self, path: &Path, changed: &[String]) {
         self.rec.closing = None;
         let (files, were) = if let [one] = changed { (one.clone(), "was") } else { (changed.join(", "), "were") };
-        let fate = self.session.fate_on_disk().text();
+        let fate = self.session.fate_on_disk();
+        if fate.unsure {
+            return self.confirm(Confirm {
+                title: "Save Over the Project's Files?",
+                text: format!("{} If somebody else may have worked on it, choose Cancel, save this one elsewhere with File > Save Project As and compare the two.\n\nSave Over {}. Reload opens the project again as it is on disk, and loses the recovered work.", coppercraft_engine::Fate::UNSURE, fate.text()),
+                yes: "Save Over",
+                run: ("project.save", json!({"path": path, "overwrite": true})),
+                reload: Some(path.to_path_buf()),
+            });
+        }
+        let fate = fate.text();
         let fate = if fate.is_empty() { "keeps what is open here".to_string() } else { fate };
         self.confirm(Confirm {
             title: "Files Changed on Disk",
@@ -594,6 +604,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let said = s.messages.items.iter().filter(|m| m.level() == "Warning" && m.text.contains("square hole (J1.1)")).count();
         assert!(said == 1 && s.notice.contains("see Messages"), "{said}: {}", s.notice);
+    }
+
+    /// An autosave of 0.2.0 does not say what the files held: the save after it asks once, and
+    /// does not say that they changed.
+    #[test]
+    fn a_save_after_an_old_autosave_asks_once() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-old-autosave-{}", std::process::id()));
+        let file = dir.join("Work.ccprj");
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine_now("project.save", serde_json::json!({"path": file})).unwrap();
+        let mut crashed = coppercraft_engine::session();
+        crashed.run("project.open", serde_json::json!({"path": file})).unwrap();
+        crashed.run("sch.sheet.add", serde_json::json!({"name": "Mine"})).unwrap();
+        let autosave = coppercraft_engine::autosave::write(&crashed).unwrap();
+        coppercraft_engine::autosave::let_go(&crashed);
+        std::fs::remove_file(autosave.with_file_name("known.json")).unwrap();
+        s.engine_now("project.recover", serde_json::json!({"path": file})).unwrap();
+        assert!(!s.save_design_now());
+        assert_eq!(s.asking(), Some("Save Over the Project's Files?"));
+        assert!(!s.rec.confirm.as_ref().unwrap().text.contains("changed by another"));
+        let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.confirm_window(ui.ctx())).0;
+        frame(&mut s, vec![]);
+        let text = frame(&mut s, vec![]);
+        let at = text.iter().find(|t| t.0 == "Save Over").expect("the button").1.center();
+        for events in fake::click(at) {
+            frame(&mut s, events);
+        }
+        assert!(dir.join("Mine.ccsch").exists());
+        assert!(s.save_design_now() && s.asking().is_none(), "asked once");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Saving over files something else changed asks: Cancel leaves both as they are, Reload opens

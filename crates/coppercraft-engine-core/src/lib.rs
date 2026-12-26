@@ -284,7 +284,8 @@ impl Session {
         self.on_disk = seen;
     }
 
-    /// The names of the project's files that something else changed since: a save would undo that.
+    /// The names of the project's files that something else changed since, so a save would undo
+    /// that; all of them after a recovery that cannot tell ([`Fate::unsure`]).
     pub fn changed_on_disk(&self) -> Vec<String> {
         self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }

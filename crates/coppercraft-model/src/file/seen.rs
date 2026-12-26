@@ -14,6 +14,8 @@ pub struct Seen {
     files: Vec<(PathBuf, u64)>,
     /// The `.ccprj` and what it held itself.
     project: Option<(PathBuf, String)>,
+    /// It goes on from an autosave that does not say what the files held: any may have changed.
+    unsure: bool,
 }
 
 /// What a session knew of its project's files, for one that goes on with its work after a crash.
@@ -26,6 +28,9 @@ pub struct Known {
     own: Option<String>,
     /// The hash of each sheet and board, by its path from the project folder.
     files: BTreeMap<String, u64>,
+    /// See [`Seen::unsure`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsure: bool,
 }
 
 impl Known {
@@ -35,14 +40,14 @@ impl Known {
         let dir = dir_of(header);
         let ((first, hash), rest) = seen.files.split_first()?;
         let files = rest.iter().map(|(f, h)| Some((f.strip_prefix(&dir).ok()?.to_str()?.to_string(), *h))).collect::<Option<_>>()?;
-        (first == header).then(|| Known { docs, header: *hash, own: seen.project.as_ref().map(|p| p.1.clone()), files })
+        (first == header).then(|| Known { docs, header: *hash, own: seen.project.as_ref().map(|p| p.1.clone()), files, unsure: seen.unsure })
     }
 
     /// What it saw of the project, which is at `header` now.
     pub fn seen(&self, header: &Path) -> Seen {
         let dir = dir_of(header);
         let docs = self.files.iter().map(|(rel, h)| (dir.join(rel), *h));
-        Seen { files: std::iter::once((header.to_path_buf(), self.header)).chain(docs).collect(), project: self.own.clone().map(|own| (header.to_path_buf(), own)) }
+        Seen { files: std::iter::once((header.to_path_buf(), self.header)).chain(docs).collect(), project: self.own.clone().map(|own| (header.to_path_buf(), own)), unsure: self.unsure }
     }
 }
 
@@ -96,7 +101,7 @@ impl Seen {
     pub fn now(path: &Path) -> Seen {
         let files: Vec<_> = own_files(path).into_iter().filter_map(|f| hash(&f).map(|h| (f, h))).collect();
         let project = files.first().filter(|f| super::has_ext(&f.0, super::PROJECT_EXT)).and_then(|(f, _)| Some((f.clone(), own_content(f)?)));
-        Seen { files, project }
+        Seen { files, project, unsure: false }
     }
 
     /// Leave out `files`: they are not this session's to write.
@@ -106,10 +111,10 @@ impl Seen {
     }
 
     /// The project at `path` for a session that left no word of it, only when it was last heard of:
-    /// a file saved since has changed. `listed`: so has the `.ccprj`, which lists what it never read.
+    /// it is unsure of them all, and a file saved since differs. `listed`: so has the `.ccprj`, which lists what it never read.
     /// `own` is the `.ccprj` it wrote itself last.
     pub fn since(path: &Path, at: Option<SystemTime>, listed: bool, own: &Path) -> Seen {
-        let mut seen = Seen::now(path);
+        let mut seen = Seen { unsure: true, ..Seen::now(path) };
         for (n, (file, hash)) in seen.files.iter_mut().enumerate() {
             let changed = !older(file, at);
             if changed || n == 0 && listed {
@@ -122,15 +127,26 @@ impl Seen {
         seen
     }
 
-    /// The files that hold something else now. One that is gone has nothing left to lose.
+    /// Whether it cannot tell which files changed, as the autosave it goes on from does not say.
+    pub fn unsure(&self) -> bool {
+        self.unsure
+    }
+
+    /// The files that a save must ask about: those that hold something else now, or all there are
+    /// when it is unsure. One that is gone has nothing left to lose.
     pub fn changed(&self) -> Vec<PathBuf> {
-        self.files.iter().filter(|(f, was)| hash(f).is_some_and(|h| h != *was)).map(|(f, _)| f.clone()).collect()
+        self.files.iter().filter(|(f, was)| if self.unsure { f.is_file() } else { hash(f).is_some_and(|h| h != *was) }).map(|(f, _)| f.clone()).collect()
+    }
+
+    /// Whether a file holds something else now, as far as it can tell.
+    pub fn differs(&self) -> bool {
+        self.files.iter().any(|(f, was)| hash(f).is_some_and(|h| h != *was))
     }
 
     /// The `.ccprj`, when what it holds itself (parameters, variants, libraries...) is something
-    /// else now, and not only the documents it lists.
+    /// else now or may be, and not only the documents it lists.
     pub fn project_changed(&self) -> Option<&Path> {
         let (file, was) = self.project.as_ref()?;
-        own_content(file).is_some_and(|now| now != *was).then_some(file)
+        (self.unsure || own_content(file).is_some_and(|now| now != *was)).then_some(file)
     }
 }

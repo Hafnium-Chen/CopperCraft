@@ -313,6 +313,14 @@ fn as_0_2_0(autosave: &Path) {
     let _ = std::fs::remove_file(autosave.with_file_name("known.json"));
 }
 
+/// The first save after a recovery with nobody else at work: only one from an autosave of 0.2.0 asks.
+fn first_save(s: &mut Session, old: bool) -> Value {
+    if old {
+        s.run("project.save", json!({})).unwrap_err();
+    }
+    run(s, "project.save", json!({"overwrite": old}))
+}
+
 /// Save what was recovered: `theirs` must stay as they are, and be told of once.
 fn save_recovered(s: &mut Session, theirs: &[PathBuf]) {
     let held: Vec<_> = theirs.iter().map(|f| std::fs::read(f).unwrap()).collect();
@@ -416,7 +424,7 @@ fn recovering_alone_makes_no_copies() {
             as_0_2_0(&autosave);
         }
         let mut c = recover(&file);
-        let r = run(&mut c, "project.save", json!({}));
+        let r = first_save(&mut c, old);
         assert_eq!(r["kept"], Value::Null, "{r}");
         let mut want = vec![of("Main", &["R2"])];
         want.extend(old.then(|| of("Gone", &[])));
@@ -498,30 +506,89 @@ fn a_save_after_a_recovery_asks_as_without_the_crash() {
     }
 }
 
-/// An autosave that does not say what the files held, or says it in no way that can be read: a
-/// file saved after it has changed.
+/// An autosave that does not say what the files held, or says it in no way that can be read: the
+/// next save asks, whenever somebody saved, whatever time the files have, and also when nobody
+/// did. It does not say that the files changed, and asks once.
 #[test]
-fn a_recovery_that_knows_nothing_asks_about_newer_files() {
-    for (what, theirs) in THEIRS {
-        for note in [None, Some(""), Some("{"), Some("[]"), Some("null"), Some("{\"x\":1}")] {
+fn a_recovery_that_knows_nothing_asks_once() {
+    let nobody: (&str, Work) = ("nothing", |_| ());
+    for (what, theirs) in THEIRS.into_iter().chain([nobody]) {
+        for (note, before, aged) in [(None, true, false), (None, false, false), (None, false, true), (Some(""), true, false), (Some("{"), false, false), (Some("[]"), true, false), (Some("null"), false, true), (Some("{\"x\":1}"), true, false)] {
             let dir = temp("recover-unknown");
             let (mut a, mut b, file) = two_sheets(&dir);
             part(&mut a, 0, "R2");
+            theirs(&mut b);
+            if before {
+                run(&mut b, "project.save", json!({}));
+                later();
+            }
             let known = crash(a).with_file_name("known.json");
             match note {
                 Some(text) => std::fs::write(&known, text).unwrap(),
                 None => std::fs::remove_file(&known).unwrap(),
             }
             later();
-            theirs(&mut b);
-            run(&mut b, "project.save", json!({}));
+            if !before && what != "nothing" {
+                run(&mut b, "project.save", json!({}));
+            }
+            if aged {
+                let day = std::time::Duration::from_secs(86400);
+                for f in std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.path().is_file()) {
+                    std::fs::File::options().write(true).open(f.path()).unwrap().set_modified(std::time::SystemTime::now() - day).unwrap();
+                }
+            }
+            let case = format!("{what} {note:?}, before: {before}, aged: {aged}");
             let held = on_disk(&dir);
+            // A second crash before the answer: still asked.
+            crash(recover(&file));
             let mut c = recover(&file);
-            let e = c.run("project.save", json!({})).unwrap_err().to_string();
-            assert!(e.contains("p.ccprj") || what == "changed" && e.contains("Main.ccsch"), "{what} {note:?}: {e}");
-            assert_eq!(on_disk(&dir), held);
+            for _ in 0..2 {
+                let e = c.run("project.save", json!({})).expect_err(&case).to_string();
+                assert!(e.contains("cannot tell whether") && e.contains("\"overwrite\": true"), "{case}: {e}");
+                assert!(!e.contains("changed on disk since") && !e.contains("which changed") && !e.contains("added there since"), "{case}: {e}");
+                assert_eq!(on_disk(&dir), held, "a refused save writes nothing");
+            }
+            let r = run(&mut c, "project.save", json!({"overwrite": true}));
+            assert!(!["changed on disk", "added on disk"].iter().any(|w| r["warnings"].to_string().contains(w)), "{case}: {r}");
+            part(&mut c, 0, "R3");
+            run(&mut c, "project.save", json!({}));
+            part(&mut c, 0, "R4");
+            crash(c);
+            run(&mut recover(&file), "project.save", json!({}));
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+}
+
+/// A 0.2.0 autosave, and an older board of somebody else with the id of one here: only one as
+/// `pcb.board.add` makes it is empty, and the same goes for a sheet.
+#[test]
+fn an_older_board_with_something_set_is_not_an_empty_one() {
+    let sets: [(&str, Work); 5] = [
+        ("outline", |b| { run(b, "pcb.outline.rect", json!({"board": 1, "a": [0, 0], "b": ["50mm", "40mm"]})); }),
+        ("rules", |b| b.project.boards[1].rules.truncate(1)),
+        ("stack", |b| b.project.boards[1].stack.layers[1].thickness += 1),
+        ("size", |b| b.project.sheets[1].size.x += 1),
+        ("params", |b| { run(b, "sch.sheet.set", json!({"sheet": 1, "title": "Power"})); }),
+    ];
+    for (what, set) in sets {
+        let dir = temp("recover-not-empty");
+        let (mut a, mut b, file) = two(&dir);
+        add(&mut a, "Mine");
+        add(&mut b, "Theirs");
+        assert_eq!(ids_of(&a), ids_of(&b), "the case under test");
+        set(&mut b);
+        run(&mut b, "project.save", json!({}));
+        later();
+        as_0_2_0(&crash(a));
+        let theirs = dir.join(if matches!(what, "size" | "params") { "Theirs.ccsch" } else { "Theirs.ccpcb" });
+        let held = std::fs::read(&theirs).unwrap();
+        let mut c = recover(&file);
+        c.run("project.save", json!({})).unwrap_err();
+        let r = run(&mut c, "project.save", json!({"overwrite": true}));
+        assert_eq!(r["kept"], json!([theirs.file_name().unwrap().to_str().unwrap()]), "{what}");
+        assert_eq!(std::fs::read(&theirs).unwrap(), held, "{what}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -557,13 +624,13 @@ fn an_older_file_of_another_name_is_ours_only_when_it_shares_something() {
     let want = sheets(&b);
     later();
     as_0_2_0(&crash(b));
-    let r = run(&mut recover(&file), "project.save", json!({}));
+    let r = first_save(&mut recover(&file), true);
     assert_eq!((&r["kept"], sheets(&open(&file))), (&Value::Null, want));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// With nobody else at work a save after a recovery never asks: whatever was done, with a note of
-/// the files or none, after one crash or two, and wherever the autosave got its time from.
+/// With nobody else at work a save after a recovery never asks, but once without a note of the
+/// files, and makes no copies: whatever was done, after one crash or two, and wherever the autosave got its time from.
 #[test]
 fn a_recovery_alone_never_asks() {
     let mine: [(&str, Work); 4] = [
@@ -594,10 +661,10 @@ fn a_recovery_alone_never_asks() {
                 let opened = run(&mut c, "project.open", json!({"path": file}));
                 assert!(opened["recovery"].is_object() && opened["recovery"].get("older_than_files").is_none(), "{opened}");
                 run(&mut c, "project.recover", json!({}));
-                assert_eq!(asks(&c).0, Vec::<String>::new(), "{what}, 0.2.0: {old}, moved: {moved:?}");
+                assert_eq!(!asks(&c).0.is_empty(), old, "{what}, 0.2.0: {old}, moved: {moved:?}");
                 crash(c);
                 let mut d = recover(&file);
-                let r = run(&mut d, "project.save", json!({}));
+                let r = first_save(&mut d, old);
                 assert_eq!(r["kept"], Value::Null, "{r}");
                 let now = open(&file);
                 assert_eq!((sheets(&now), boards(&now)), want, "{what}, 0.2.0: {old}, moved: {moved:?}");
