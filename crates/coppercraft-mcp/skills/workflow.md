@@ -59,12 +59,24 @@ A project imported by an older version keeps the pin's own name: import it again
    lists the parts you can place.
 2. **Project and sheet.** `project.new {"name": ...}`, then `sch.sheet.add {"name": "Main"}`.
 3. **Place parts.** `sch.place.part {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}`.
+   To put a two-pin part (resistor, capacitor, LED) into a wire that is already there, place it on the wire with both pins and give
+   `"inline": true`: the piece of wire between the pins is taken out, so each pin has its own net, and `wires_split` names the wire
+   and the ids left. Without `inline` the wire stays, the part is shorted out and `warnings` says so. Only a part that comes to
+   the wire is cut in: one that had both pins on it already (moved along it, or by nothing) is left, so move it off and back on.
+   The wire is left too when a junction, label, port, other pin or other wire joins it between the pins, when two wires meet there,
+   when it was drawn to the part's own pins, and when a No ERC mark is on a pin. `shorted` and `warnings` name every part left with
+   a wire over both pins, and one that was cut in but has its pins on one net another way (a loop, the same label on both sides).
+   Left without a word: a wire under a No ERC mark between the pins, anything under a compile mask, headers and connectors (their
+   pins point the same way) and parts with more pins.
+   `edit.move`, `sch.drag`, `edit.paste`, `edit.paste_special`, `edit.paste_array` and `edit.duplicate` take `inline` too.
    Leave designators out; `sch.tools.annotate {}` numbers them (R1, R2, ...); it takes `order` (up_then_across, down_then_across, across_then_up, across_then_down), `start_index`, `suffix`, `sheets`, `only` (unannotated, all, or reset: back to `R?` without numbering) and `preview: true` to list the changes first. A part with parameter `DesignatorLocked` = true keeps its designator (`sch.set_param {"designator": "R1", "name": "DesignatorLocked", "value": "true"}`, or Lock designator in Properties). `sch.tools.annotation.reset_schematic_designators {}` takes every number back to `R?` and `sch.tools.annotation.reset_duplicate_schematic_designators {}` does so only for the later copies of a shared designator, so annotate can renumber. `sch.tools.annotation.force_annotate_all_schematics {}` is annotate with `only: all`: every unlocked part renumbered from 1. `inspect.pins {"designator": "R1"}` gives
    each pin's position.
 4. **Power ports.** `sch.place.power_port {"sheet": 0, "at": [...], "net": "GND", "style": "power_ground", "angle": 270}`.
    A power port names a net everywhere it touches a wire. Name supplies by voltage with a plus: `+5V0`, `+3V3`, `+1V1`; keep function names (`VBUS`, `VIN`, `VBAT`, `GND`).
 5. **Connect.** `sch.connect {"from": "R1.2", "to": "D1.2"}` wires pin to pin, or pin to a point `["800mil", "1000mil"]`.
-   `sch.place.wire` draws a polyline; put a `sch.place.manual_junction` where a wire tees into another.
+   `sch.place.wire` draws a polyline; put a `sch.place.manual_junction` where a wire tees into another. With `"inline": true` a
+   wire drawn right through two-pin parts stops at each one's pins instead of shorting it (a wire that starts or ends on the
+   part's own pin is left as drawn).
    A net label names the net at a wire or pin end: `sch.place.net_label {"sheet": 0, "at": [...], "text": "SDA", "angle": 180}`;
    `angle` points it away from that end (0 for a pin on a part's right side, 180 for the left; it still reads left to right).
    Overbars (active low) work in net labels, ports, power ports, sheet entries and pin names: `~{FAULT}_OUT` bars a part, a leading
@@ -373,8 +385,8 @@ A project imported by an older version keeps the pin's own name: import it again
    the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
    42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
    `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there).
-   `"style"` picks the pattern: `"accordion"` (square bumps, the default), `"trombone"` (one wide U, as high as needed) or
-   `"sawtooth"` (triangles). To lengthen both nets of a pair together (an interface that must reach a longer
+   `"style"` picks the pattern: `"accordion"` (bumps side by side, the default), `"trombone"` (one wide U, as high as needed) or
+   `"sawtooth"` (teeth). `"corners"` is `"rounded"` (the default: arcs, smaller where there is little room, then 45 degree lines), `"45"` or `"square"`. To lengthen both nets of a pair together (an interface that must reach a longer
    MatchedLengths target), give a track and the pair: `{"item": 42, "pair": "D", "target": "30mm"}` puts the bumps on
    track 42 and the partner track running beside it, keeping the gap, and leaves their skew as it was; it refuses
    when no partner track runs beside track 42 or the target is not longer than both nets. To even the pair
@@ -769,6 +781,8 @@ A project imported by an older version keeps the pin's own name: import it again
     `save_as` and `save_copy` refuse a new place beside another project and name a folder that works.
     All three also refuse an existing file the session was not opened from, unless `overwrite: true`
     (that replaces the project there, sheets and boards included; `--overwrite` on the command line).
+    When another session, program or git changed the open project's files, saving is refused too. `overwrite: true` then
+    replaces what both changed (`replaced` in the result; the `.ccprj` is in it when its parameters, variants or libraries changed there) and keeps sheets and boards added there (`kept`): run `project.open` again to see those.
     `project.add_existing_to_project {"path": "../other/Power.ccsch"}` copies the sheets and boards of another .ccsch, .ccpcb or .ccprj into this project; ids and names already in use are renumbered or renamed (Power becomes Power 2), and the result lists the new sheet and board indices.
     The other project's variants, project parameters, logo, libraries and sheet templates do not come along: `warnings` in the result names each one left out and the command that sets it here.
     Undo is per step: `edit.history {}` lists the undo and redo titles, and `edit.undo {"steps": 3}` or
@@ -777,7 +791,7 @@ A project imported by an older version keeps the pin's own name: import it again
     and saving keeps the model listed until its file is back.
 13. **Recover after a crash.** The app autosaves to `.coppercraft/autosave/` (ignored by git). When `project.open`
     returns a `recovery` entry, `project.recover {}` restores the unsaved work, or `project.recover {"discard": true}`
-    throws it away. Until you do one of these, `project.save` keeps it and its result has `recovery` too; what you do meanwhile is autosaved beside it. Work in another window that is still open is not offered: it has its own autosave. After `project.save_as` it is still the old project's, so run the command in `next`, which gives its `path`. When recovering returns a `recovery` entry again, another one still waits. An entry with `older_than_files` is from before the files were last saved (by another window, or git): recovering it replaces that newer work in the open project, and saving then replaces it in the files, so ask the user first or commit the files. Symbols and footprints that were open with unsaved edits come back too: `parts` lists them, and
+    throws it away. Until you do one of these, `project.save` keeps it and its result has `recovery` too; what you do meanwhile is autosaved beside it. Work in another window that is still open is not offered: it has its own autosave. After `project.save_as` it is still the old project's, so run the command in `next`, which gives its `path`. When recovering returns a `recovery` entry again, another one still waits. An entry with `older_than_files` lacks what another window or git saved to the files meanwhile: recovering it replaces that work in the open project. The save after recovering is then refused and names the files, and `overwrite: true` replaces them, so ask the user first or commit the files. After an autosave that an older version wrote, which does not say what the files held, that save is refused once in any case, and says so. Sheets and boards that somebody else added stay beside yours (`kept`). Symbols and footprints that were open with unsaved edits come back too: `parts` lists them, and
     `part.save` keeps each.
 - To change which library part a placed component is (other pins, other package), use
   `sch.component.replace {"designators": ["R1"], "part": "RES-0805"}`. Every pin stays on its net: the symbol is

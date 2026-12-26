@@ -77,30 +77,35 @@ fn the_usb_4layer_pair_lengthened_together_keeps_its_skew_then_skew_tuning_evens
     let e = s.run("pcb.route.tune_length", json!({"item": track, "pair": pair.name, "target": lp.max(ln)})).unwrap_err().to_string();
     assert!(e.contains("skew tuning"), "{e}");
 
-    // Both nets grow together on the clicked track and its partner, keeping their skew.
-    let target = lp.max(ln) + 1_000_000;
-    let r = s.run("pcb.route.tune_length", json!({"item": track, "pair": pair.name, "target": target, "amplitude": "0.5mm"})).unwrap();
-    assert_eq!(r["tuned"].as_array().map(Vec::len), Some(2), "{r}");
-    let b = &s.project.boards[0];
-    let (np, nn) = (coppercraft_drc::net_length(b, pair.pos), coppercraft_drc::net_length(b, pair.neg));
-    assert!((np.max(nn) - target).abs() <= 1000, "the longer net reaches the target: {np} {nn} {target}");
-    assert!(((np - nn) - (lp - ln)).abs() <= 2000, "the skew is kept: before {} after {}", lp - ln, np - nn);
-    let v = coppercraft_drc::check(b);
-    let real: Vec<&String> = v.iter().filter(|v| v.kind != coppercraft_drc::Kind::Unrouted && v.kind != coppercraft_drc::Kind::MatchedLength && !before.contains(&v.message)).map(|v| &v.message).collect();
-    assert!(real.is_empty(), "DRC after pair tuning: {real:#?}");
-
-    // Skew tuning: a track of the shorter net matched to its partner.
-    let (short, long) = if np < nn { (pair.pos, pair.neg) } else { (pair.neg, pair.pos) };
-    let long_name = b.net_name(long).unwrap().to_string();
-    for _ in 0..6 {
+    // Round bumps add less length than square ones of the same height, so they stand higher.
+    let routed = s.project.clone();
+    for (corners, amplitude) in [("square", "0.3mm"), ("rounded", "0.6mm")] {
+        s.project = routed.clone();
+        // Both nets grow together on the clicked track and its partner, keeping their skew.
+        let target = lp.max(ln) + 1_000_000;
+        let r = s.run("pcb.route.tune_length", json!({"item": track, "pair": pair.name, "target": target, "amplitude": "0.5mm", "corners": corners})).unwrap();
+        assert_eq!(r["tuned"].as_array().map(Vec::len), Some(2), "{r}");
         let b = &s.project.boards[0];
-        if coppercraft_drc::net_length(b, short) >= coppercraft_drc::net_length(b, long) - 1000 {
-            break;
+        let (np, nn) = (coppercraft_drc::net_length(b, pair.pos), coppercraft_drc::net_length(b, pair.neg));
+        assert!((np.max(nn) - target).abs() <= 1000, "the longer net reaches the target: {np} {nn} {target}");
+        assert!(((np - nn) - (lp - ln)).abs() <= 2000, "the skew is kept: before {} after {}", lp - ln, np - nn);
+        let v = coppercraft_drc::check(b);
+        let real: Vec<&String> = v.iter().filter(|v| v.kind != coppercraft_drc::Kind::Unrouted && v.kind != coppercraft_drc::Kind::MatchedLength && !before.contains(&v.message)).map(|v| &v.message).collect();
+        assert!(real.is_empty(), "DRC after pair tuning: {real:#?}");
+
+        // Skew tuning: a track of the shorter net matched to its partner.
+        let (short, long) = if np < nn { (pair.pos, pair.neg) } else { (pair.neg, pair.pos) };
+        let long_name = b.net_name(long).unwrap().to_string();
+        for _ in 0..6 {
+            let b = &s.project.boards[0];
+            if coppercraft_drc::net_length(b, short) >= coppercraft_drc::net_length(b, long) - 1000 {
+                break;
+            }
+            let t = longest(b, short);
+            s.run("pcb.route.tune_length", json!({"item": t, "match_to": long_name, "amplitude": amplitude, "corners": corners})).unwrap();
         }
-        let t = longest(b, short);
-        s.run("pcb.route.tune_length", json!({"item": t, "match_to": long_name, "amplitude": "0.3mm"})).unwrap();
+        assert_eq!(matched(&s), 0, "skew tuning evens the pair with {corners} corners");
     }
-    assert_eq!(matched(&s), 0, "skew tuning evens the pair");
 }
 
 #[test]

@@ -41,10 +41,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 mod format;
+mod kept;
 mod removed;
 mod seen;
+pub use kept::{Entry, Keeps, guess_known, kept_files, keeps};
 pub use removed::{DocFile, Doomed, Left, Saved, Trash, doc_file, load_pictures, other_project, place, unlisted_by_save};
-pub use seen::Seen;
+pub use seen::{Known, Seen};
 
 pub const PROJECT_EXT: &str = "ccprj";
 pub const SHEET_EXT: &str = "ccsch";
@@ -87,7 +89,7 @@ struct DocRef {
     path: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct ModelRef {
     id: Id,
     name: String,
@@ -409,23 +411,46 @@ struct Previous {
     boards: BTreeMap<Id, String>,
     /// Every document and model it listed, for removing what the project no longer has.
     files: Vec<String>,
+    /// Every sheet and board, in its order.
+    order: Vec<Entry>,
+    models: Vec<ModelRef>,
+    next_id: u64,
+    /// The documents the project being saved never had: see [`Previous::set_apart`].
+    kept: Vec<Entry>,
+}
+
+fn read_previous(header: &Path) -> Previous {
+    std::fs::read(header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default()
+}
+
+/// What the `.ccprj` at `header` lists, as a save of `project` over it takes it.
+fn listed_in(project: &Project, header: &Path) -> Previous {
+    let mut prev = read_previous(header);
+    prev.set_apart(&project.left, &dir_of(header));
+    prev
 }
 
 fn previous(header: &str) -> Previous {
     let mut out = Previous::default();
     let parsed: Result<(ProjectHeader, Vec<ProjectLine>), Error> = parse_doc(header, PROJECT_FORMAT, "");
-    let Ok((_, lines)) = parsed else { return out };
+    let Ok((head, lines)) = parsed else { return out };
+    out.next_id = head.next_id;
     for l in lines {
         match l {
             ProjectLine::Sheet(r) if relative(&r.path).is_ok() => {
                 out.files.push(r.path.clone());
+                out.order.push(Entry { id: r.id, sheet: true, rel: r.path.clone() });
                 out.sheets.entry(r.id).or_insert(r.path);
             }
             ProjectLine::Board(r) if relative(&r.path).is_ok() => {
                 out.files.push(r.path.clone());
+                out.order.push(Entry { id: r.id, sheet: false, rel: r.path.clone() });
                 out.boards.entry(r.id).or_insert(r.path);
             }
-            ProjectLine::Model(m) if relative(&m.path).is_ok() => out.files.push(m.path),
+            ProjectLine::Model(m) if relative(&m.path).is_ok() => {
+                out.files.push(m.path.clone());
+                out.models.push(m);
+            }
             ProjectLine::Logo(l) | ProjectLine::Image(l) if relative(&l.path).is_ok() => out.files.push(l.path),
             _ => {}
         }
@@ -443,6 +468,8 @@ fn doc_paths(project: &Project, prev: &Previous, listed: &[String], dir: Option<
         .iter()
         .filter_map(|s| prev.sheets.get(&s.id))
         .chain(project.boards.iter().filter_map(|b| prev.boards.get(&b.id)))
+        // Another document's, also where only upper and lower case differ: that is one file on some disks.
+        .chain(prev.kept.iter().map(|e| &e.rel))
         .map(|p| p.to_lowercase())
         .collect();
     let listed: BTreeSet<String> = listed.iter().map(|p| p.to_lowercase()).collect();
@@ -487,7 +514,7 @@ pub fn doc_names(project: &Project, saved: Option<&Path>) -> DocNames {
             DocNames { project: name.clone(), sheets: one(project.sheets.len()), boards: one(project.boards.len()) }
         }
         Some(Target::Project(header)) => {
-            let mut prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+            let mut prev = listed_in(project, &header);
             prev.recall(project, &dir_of(&header));
             let (sheets, boards) = doc_paths(project, &prev, &[], Some(&dir_of(&header)));
             DocNames { project: file_name(&header), sheets, boards }
@@ -524,13 +551,22 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
     }
     let (mut files, mut missing) = (BTreeMap::new(), BTreeSet::new());
     let (sheet_paths, board_paths) = doc_paths(project, prev, listed, Some(dir));
+    let keeps = prev.keeps(dir);
+    let mut listed = vec![];
     for (sheet, path) in project.sheets.iter().zip(sheet_paths) {
-        head.line("sheet", &DocRef { id: sheet.id, path: path.clone() })?;
+        listed.push(DocRef { id: sheet.id, path: path.clone() });
         files.insert(path, sheet_text(sheet)?.into_bytes());
     }
+    for r in prev.in_place(listed, true) {
+        head.line("sheet", &r)?;
+    }
+    let mut listed = vec![];
     for (board, path) in project.boards.iter().zip(board_paths) {
-        head.line("board", &DocRef { id: board.id, path: path.clone() })?;
+        listed.push(DocRef { id: board.id, path: path.clone() });
         files.insert(path, board_text(board)?.into_bytes());
+    }
+    for r in prev.in_place(listed, false) {
+        head.line("board", &r)?;
     }
     for m in &project.models {
         let path = format!("models/{}.step", m.sha256());
@@ -541,6 +577,12 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
             files.insert(path, m.step.clone());
         }
     }
+    for m in &keeps.model_refs {
+        if !project.models.iter().any(|o| o.id == m.id) {
+            head.line("model", m)?;
+        }
+        missing.insert(m.path.clone());
+    }
     if !project.logo.is_empty() {
         head.line("logo", &LogoRef { path: LOGO_FILE.into() })?;
         files.insert(LOGO_FILE.into(), project.logo.to_vec());
@@ -548,13 +590,14 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
     // Only pictures a sheet still uses are saved.
     let used: std::collections::BTreeSet<&str> = project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let sch::Kind::Image(m) = &i.kind { Some(m.hash.as_str()) } else { None }).collect();
     for (hash, png) in project.images.iter() {
-        if !used.contains(hash.as_str()) {
-            continue;
+        if used.contains(hash.as_str()) {
+            files.insert(format!("{IMAGE_DIR}/{hash}.png"), png.clone());
         }
-        let path = format!("{IMAGE_DIR}/{hash}.png");
-        head.line("image", &LogoRef { path: path.clone() })?;
-        files.insert(path, png.clone());
     }
+    for l in keeps.images_with(files.keys().filter(|f| f.starts_with("images/") && f.ends_with(".png")).cloned()) {
+        head.line("image", &l)?;
+    }
+    missing.extend(keeps.images);
     Ok(Rendered { header: head.0, files, missing })
 }
 
@@ -969,9 +1012,10 @@ fn write_project(project: &Project, path: &Path, over: Over) -> Result<Saved, Er
         Target::Project(h) => h,
     };
     let dir = dir_of(&header);
-    let mut prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    let mut prev = read_previous(&header);
     let (own, keep_names) = (matches!(over, Over::Own(_)), !matches!(over, Over::Other));
     if own {
+        prev.set_apart(&project.left, &dir);
         prev.recall(project, &dir);
     }
     let fresh = Previous::default();
@@ -1063,7 +1107,7 @@ pub fn open(path: &Path) -> Result<Project, Error> {
 pub fn own_files(path: &Path) -> Vec<PathBuf> {
     let Ok(file) = locate(path) else { return vec![] };
     let dir = dir_of(&file);
-    let prev = std::fs::read(&file).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    let prev = read_previous(&file);
     let docs: Vec<PathBuf> = prev.sheets.values().chain(prev.boards.values()).filter_map(|rel| Some(dir.join(relative(rel).ok()?))).collect();
     std::iter::once(file).chain(docs).collect()
 }

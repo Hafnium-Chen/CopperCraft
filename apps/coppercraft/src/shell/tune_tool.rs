@@ -38,6 +38,7 @@ pub enum Mode {
 pub struct Tune {
     pub mode: Mode,
     pub style: coppercraft_route::Style,
+    pub corners: coppercraft_route::Corners,
     pub start: Option<Start>,
     /// Typed target length; empty takes it from the rules.
     pub target: String,
@@ -83,7 +84,7 @@ impl Tune {
     }
     /// The same settings with no track clicked (Esc or right-click mid-tune).
     pub fn dropped(&self) -> Self {
-        Self { mode: self.mode, style: self.style, target: self.target.clone(), amplitude: self.amplitude.clone(), gap: self.gap.clone(), ..Default::default() }
+        Self { mode: self.mode, style: self.style, corners: self.corners, target: self.target.clone(), amplitude: self.amplitude.clone(), gap: self.gap.clone(), ..Default::default() }
     }
     pub fn name(&self) -> &'static str {
         match self.mode {
@@ -245,7 +246,7 @@ impl Shell {
             }
             Some(s) => {
                 let side = self.tune_preview(&t, at).and_then(|p| p.side);
-                let mut params = json!({"board": s.board, "net": b.net_name(s.net), "target": s.target, "item": s.track, "from": [s.at.x, s.at.y], "to": [at.x, at.y], "style": t.style.name()});
+                let mut params = json!({"board": s.board, "net": b.net_name(s.net), "target": s.target, "item": s.track, "from": [s.at.x, s.at.y], "to": [at.x, at.y], "style": t.style.name(), "corners": t.corners.name()});
                 match (&s.pair, t.mode) {
                     (Some((pn, _)), Mode::Pair) => params["pair"] = json!(pn),
                     (Some((_, other)), Mode::Skew) => {
@@ -301,8 +302,8 @@ impl Shell {
         let off = cross / a.distance(e).max(1.0);
         let side = (off.abs() > width as f64).then_some(if off > 0.0 { 1 } else { -1 });
         let opt = |v: &str| len(v).filter(|_| !v.trim().is_empty());
-        let opts = coppercraft_route::TuneOptions { target: s.target, amplitude: opt(&t.amplitude), spacing: opt(&t.gap), style: t.style, along: Some(coppercraft_route::Along { track: coppercraft_model::Id(s.track), from: s.at, to: at, side }) };
-        let path = |r: &coppercraft_route::Tuned| r.replace.first().map(|x| x.1.clone()).unwrap_or_default();
+        let opts = coppercraft_route::TuneOptions { target: s.target, amplitude: opt(&t.amplitude), spacing: opt(&t.gap), style: t.style, corners: t.corners, along: Some(coppercraft_route::Along { track: coppercraft_model::Id(s.track), from: s.at, to: at, side }) };
+        let path = |r: &coppercraft_route::Tuned| r.replace.first().map(|x| x.1.iter().flat_map(|p| p.chords(1000)).collect::<Vec<_>>()).unwrap_or_default();
         let v = match (&s.pair, t.mode) {
             (Some((_, other)), Mode::Pair) => match coppercraft_route::tune_pair(b, s.net, *other, &opts) {
                 Ok(r) => {
@@ -433,6 +434,13 @@ impl Shell {
                 }
             });
             ui.end_row();
+            ui.label("Corners");
+            egui::ComboBox::from_id_salt("tune_corners").selected_text(corners_title(t.corners)).show_ui(ui, |ui| {
+                for c in coppercraft_route::Corners::ALL {
+                    ui.selectable_value(&mut t.corners, c, corners_title(c));
+                }
+            });
+            ui.end_row();
             ui.label("Amplitude");
             let amp = if t.style == coppercraft_route::Style::Trombone { "10 x width" } else { "4 x width" };
             ui.add(egui::TextEdit::singleline(&mut t.amplitude).hint_text(amp).desired_width(90.0));
@@ -442,7 +450,7 @@ impl Shell {
             ui.end_row();
         });
         let Tool::Tune(cur) = &self.tool else { return true };
-        if (cur.target.as_str(), cur.amplitude.as_str(), cur.gap.as_str(), cur.style) != (t.target.as_str(), t.amplitude.as_str(), t.gap.as_str(), t.style) {
+        if (cur.target.as_str(), cur.amplitude.as_str(), cur.gap.as_str(), cur.style, cur.corners) != (t.target.as_str(), t.amplitude.as_str(), t.gap.as_str(), t.style, t.corners) {
             *t.preview.borrow_mut() = None;
             if cur.target != t.target {
                 // A new typed target applies to the track already clicked.
@@ -480,6 +488,14 @@ fn title(s: coppercraft_route::Style) -> &'static str {
         coppercraft_route::Style::Accordion => "Accordion",
         coppercraft_route::Style::Trombone => "Trombone",
         coppercraft_route::Style::Sawtooth => "Sawtooth",
+    }
+}
+
+fn corners_title(c: coppercraft_route::Corners) -> &'static str {
+    match c {
+        coppercraft_route::Corners::Rounded => "Rounded",
+        coppercraft_route::Corners::Lines => "45 degrees",
+        coppercraft_route::Corners::Square => "Square",
     }
 }
 

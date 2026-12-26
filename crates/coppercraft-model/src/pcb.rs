@@ -887,6 +887,15 @@ impl Component {
     }
 }
 
+impl Board {
+    /// An empty board as pcb.board.add makes it: two layers and the starter rules.
+    pub fn new(id: Id, name: &str) -> Board {
+        let copper = |i: u8, name: &str| StackLayer { layer: Some(Layer::Copper(i)), name: name.into(), kind: StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None };
+        let core = StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5), ply: None, altium: None };
+        Board { id, name: name.into(), file: format!("{name}.PcbDoc"), stack: LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: crate::rules::RuleSet::starter().rules, ..Default::default() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Board {
     pub id: Id,
