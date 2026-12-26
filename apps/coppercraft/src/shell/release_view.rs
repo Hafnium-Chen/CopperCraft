@@ -78,6 +78,24 @@ fn a_release_has_every_built_item_and_no_other() {
 }
 
 #[test]
+fn a_release_has_the_rows_added_since_0_2_0() {
+    let _view = release_view::set();
+    let s = shell();
+    let has = |menus: &[Node], c: &str| {
+        let mut all = vec![];
+        leaves(menus, "", &mut all);
+        all.iter().any(|(_, id)| id == c)
+    };
+    for menus in [&s.ui.sch_menus, &s.ui.pcb_menus] {
+        for c in ["edit.align.increase_horizontal_spacing", "edit.align.decrease_vertical_spacing", "view.workspace_panels.reset_panel_layout"] {
+            assert!(has(menus, c), "{c}");
+        }
+        assert!(!has(menus, "view.panel.snippets") && !has(menus, "view.panel.todo"));
+    }
+    assert!(has(&s.ui.pcb_menus, "pcb.place.rectangle") && has(&s.ui.pcb_bar, "pcb.place.rectangle"));
+}
+
+#[test]
 fn the_development_view_has_all_of_the_data() {
     let mut dev = shell();
     accel::reset(&mut dev.ui.sch_menus);
