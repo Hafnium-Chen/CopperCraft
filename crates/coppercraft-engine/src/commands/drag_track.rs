@@ -362,6 +362,7 @@ fn stub(c: Point, way: Point, ahead: Point, line: Point, room: f64, add: &mut Ve
 }
 
 /// What a drag takes along.
+#[derive(Clone, Copy)]
 pub(super) enum Dragging<'a> {
     /// One track, or the two halves of a pair, which run the same way.
     Tracks(&'a [u64]),

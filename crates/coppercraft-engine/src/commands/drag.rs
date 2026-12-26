@@ -313,8 +313,9 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
         Ok(out)
     });
 
-/// Drag board `items` by `d`, keeping connections.
-fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super::drag_track::Check) -> Result<serde_json::Value> {
+/// Slide one track, or a differential pair picked by one or both of its halves; None when `items` are
+/// anything else.
+fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super::drag_track::Check) -> Result<Option<serde_json::Value>> {
     use super::drag_track::{Check, Dragging, bumpy, drag_tracks, partner};
     if let [Sel::Board { board, id }, rest @ ..] = items
         && rest.len() < 2
@@ -334,7 +335,7 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super
                 Err(why) => json!({"moved": 0, "note": why}),
             };
             out["pair"] = json!(name);
-            return Ok(out);
+            return Ok(Some(out));
         }
         // A pair's other half comes along, whether it was picked too or not.
         match if pair { partner(b, i) } else { None } {
@@ -342,14 +343,22 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super
                 let mut out = drag_tracks(s, *board, Dragging::Tracks(&[*id, half.id]), &lands, d, Check::No)?;
                 // No room for the two at their gap: the one that was picked moves alone.
                 if out["moved"] == 0 && rest.is_empty() {
-                    return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, Check::No);
+                    return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, Check::No).map(Some);
                 }
                 out["pair"] = json!(half.name);
-                return Ok(out);
+                return Ok(Some(out));
             }
-            _ if rest.is_empty() => return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, Check::No),
+            _ if rest.is_empty() => return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, Check::No).map(Some),
             _ => {}
         }
+    }
+    Ok(None)
+}
+
+/// Drag board `items` by `d`, keeping connections.
+fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super::drag_track::Check) -> Result<serde_json::Value> {
+    if let Some(out) = drag_beside(s, items, d, pair, check)? {
+        return Ok(out);
     }
     // Every place a track may be plugged into, before it moves.
     let mut moving: Vec<(usize, Port)> = vec![];

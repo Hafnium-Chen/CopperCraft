@@ -26,6 +26,11 @@ impl Whole {
     }
 }
 
+/// What moves, or why nothing can, and all the items along that line.
+pub(super) type Joint = (Result<Whole, String>, Vec<usize>);
+
+type Stretch = ([Run; 2], Vec<Cut>);
+
 /// One way out from the middle of the stretch: `sign` turns places along the line into distances
 /// that grow on the way.
 struct Way {
@@ -66,8 +71,7 @@ impl Way {
 /// The stretch round the track `i`, a half of the pair on `nets` (its own net first), and all the
 /// items of both halves along that line. None when no bump is on it or `i` is part of one. The
 /// halves are at most `most` apart.
-#[allow(clippy::type_complexity)]
-pub(super) fn joint(b: &pcb::Board, lands: &[Port], i: usize, nets: [pcb::NetId; 2], most: f64) -> Option<(Result<Whole, String>, Vec<usize>)> {
+pub(super) fn joint(b: &pcb::Board, lands: &[Port], i: usize, nets: [pcb::NetId; 2], most: f64) -> Option<Joint> {
     let pcb::Kind::Track { layer, .. } = b.items[i].kind else { return None };
     let (here, at) = Net::of(b, lands, layer, Some(nets[0])).chain(i)?;
     let mine = here.lay(at);
@@ -153,8 +157,7 @@ type Side<'a> = (&'a Chain<'a>, &'a [Span], [Option<Point>; 2]);
 
 /// The runs of the two halves between their cuts, or why the stretch cannot move: that would pull
 /// at a bump.
-#[allow(clippy::type_complexity)]
-fn stretch(halves: [Side; 2], place: impl Fn(Point) -> f64) -> Option<Result<([Run; 2], Vec<Cut>), String>> {
+fn stretch(halves: [Side; 2], place: impl Fn(Point) -> f64) -> Option<Result<Stretch, String>> {
     let (mut runs, mut all) = (vec![], vec![]);
     for (chain, spans, cuts) in halves {
         let [lo, hi] = [(cuts[0], f64::NEG_INFINITY), (cuts[1], f64::INFINITY)].map(|(c, none)| c.map_or(none, &place));
