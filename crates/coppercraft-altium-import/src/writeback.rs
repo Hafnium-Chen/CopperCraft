@@ -1651,7 +1651,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots are not)"));
     }
     // Before the deletions, while the records are where the import found them.
-    let unflagged = write_pad_flags(board, &reference, doc, &cv, &cur, &old, report);
+    let (unflagged, unsure) = write_pad_flags(board, &reference, doc, &cv, &cur, &old, report);
     // Deletions. A deleted part goes with all it owns, and one with another footprint loses the old
     // one's objects. Designator and comment texts of the other parts stay, and so do pours.
     let kept: BTreeSet<u32> = board.components.iter().filter_map(|c| c.origin.as_ref().filter(|o| o.file == file).map(|o| o.index)).collect();
@@ -1712,7 +1712,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     // Where each part is in the file now: `None` for a new one.
     let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));
     unflagged.extend(add_new(board, known, doc, &cv, report, file, place));
-    warn_full_pads(board, &unflagged, file, report);
+    warn_full_pads(board, &unflagged, unsure, file, report);
     if let Some(models) = original {
         new::bodies(board, models, |c| c.origin.is_none() || place(c).is_some_and(|(_, swapped)| swapped), doc, file, report);
         setup::write_rules(board, &reference, |scope| plan.scope(scope), doc, file, report);
@@ -1864,9 +1864,11 @@ fn removed_pads(board: &Board) -> BTreeMap<coppercraft_model::Id, BTreeSet<Layer
 
 /// The vias and pads whose removed pads changed since the import get new flags in their records; every
 /// other record is left alone. `cur` and `old` are the board's and the original's items by
-/// record. Returns the vias whose records could not hold them.
-fn write_pad_flags(board: &Board, reference: &Board, doc: &mut PcbDoc, cv: &Conv, cur: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, old: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, report: &mut Report) -> Vec<coppercraft_model::Id> {
-    let mut failed = vec![];
+/// record. Returns the vias whose records could not hold them, and how many others lose pads here
+/// with no [`ap::Via::has_removed_entry`]: no Altium file seen has flags without it, so what Altium
+/// does with them is not known.
+fn write_pad_flags(board: &Board, reference: &Board, doc: &mut PcbDoc, cv: &Conv, cur: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, old: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, report: &mut Report) -> (Vec<coppercraft_model::Id>, usize) {
+    let (mut failed, mut unsure) = (vec![], 0);
     let (now, then) = (removed_pads(board), removed_pads(reference));
     for (key, &(it, pl)) in cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
@@ -1875,19 +1877,26 @@ fn write_pad_flags(board: &Board, reference: &Board, doc: &mut PcbDoc, cv: &Conv
             continue;
         }
         let layers: Vec<Layer> = layers.into_iter().flatten().copied().collect();
+        let via = |doc: &PcbDoc| (key.0 == "Vias6").then(|| doc.vias()[key.1 as usize].clone());
+        let had = via(doc).map_or(vec![], |v| v.unused_layer_ids());
         if !put_pad_flags(doc, cv, &key.0, key.1 as usize, &layers) {
             failed.push(it.id);
         } else if it.kind == was.kind && it.net == was.net && pl == wpl {
             // Not already counted as edited.
             *report.changed.entry(key.0.clone()).or_default() += 1;
         }
+        unsure += usize::from(via(doc).is_some_and(|v| !v.has_removed_entry() && v.unused_layer_ids().iter().any(|id| !had.contains(id))));
     }
-    failed
+    (failed, unsure)
 }
 
 /// The vias and through-hole pads in `unflagged` have inner pads removed, and are written full: say
-/// where.
-fn warn_full_pads(board: &Board, unflagged: &[coppercraft_model::Id], file: &str, report: &mut Report) {
+/// where. And say how many vias (`unsure`) may be read as full.
+fn warn_full_pads(board: &Board, unflagged: &[coppercraft_model::Id], unsure: usize, file: &str, report: &mut Report) {
+    if unsure > 0 {
+        let vias = if unsure == 1 { "1 via".into() } else { format!("{unsure} vias") };
+        report.warnings.push(format!("{file}: the removed inner pads of {vias} may come back in Altium, where they can short to copper poured close to them: run Remove Unused Pad Shapes there and repour before making fab files"));
+    }
     let removed = removed_pads(board);
     let items = board.items.iter().map(|i| (&**i, None)).chain(board.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (i, Some(c.placement.xf())))));
     let full: Vec<String> = items

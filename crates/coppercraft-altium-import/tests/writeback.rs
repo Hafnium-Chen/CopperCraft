@@ -1752,7 +1752,8 @@ fn removed_via_pads_are_written_into_the_via_records() {
     q.boards[0].stripped.push(Stripped { id: new.id, pad: None, layers: vec![l2] });
     q.boards[0].items.push(new.into());
     let (bytes, report) = render(&q);
-    assert!(pads(&report.warnings).is_empty(), "{report:?}");
+    let w = pads(&report.warnings);
+    assert!(w.len() == 1 && w[0].contains("inner pads of 1 via may come back in Altium"), "{w:?}");
     assert_eq!((report.changed.get("Vias6"), report.added.get("Vias6")), (Some(&2), Some(&1)), "{report:?}");
     let out = dir.join("out.PcbDoc");
     std::fs::write(&out, &bytes).unwrap();

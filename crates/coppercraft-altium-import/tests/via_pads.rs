@@ -194,3 +194,58 @@ fn a_new_file_has_the_removed_pads_of_through_vias() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Written over its original, a via that was there gets the flags but not the entry Altium has with
+/// them, unless it had one. What Altium makes of that is not known, so the export says it once.
+#[test]
+fn pads_removed_from_the_vias_of_an_original_may_come_back_in_altium() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-old-via-pads-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
+    // Three with all their pads, in the two lengths real files have, one with a pad removed as Altium
+    // writes it, and one with the flag alone.
+    for (k, (len, flag, entry)) in [(316, false, false), (321, false, false), (321, false, false), (321, true, true), (321, true, false)].into_iter().enumerate() {
+        let mut v = build::via();
+        v.set_x(10_000_000 * (k as i32 + 1));
+        v.set_diameter(500_000);
+        v.set_hole(250_000);
+        v.set_layers(1, 32);
+        let mut m = v.main().to_vec();
+        m.resize(len, 0);
+        v.prim_mut().replace_sub(0, &m);
+        v.set_removed_entry(entry);
+        v.patch(203, &[0x0f, 0, 3, 1]);
+        v.patch(210, &[u8::from(flag)]);
+        doc.vias_mut().push(v);
+    }
+    assert_eq!(doc.vias().iter().map(|v| v.main().len()).collect::<Vec<_>>(), [316, 321, 321, 330, 321]);
+    let src = dir.join("Board.PcbDoc");
+    doc.to_compound().write(&src).unwrap();
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    let ids: Vec<_> = p.boards[0].items.iter().map(|i| i.id).collect();
+    // The board with `layers` as the removed pads of via `k`: its file, and what is said of them.
+    let write = |set: &[(usize, &[Layer])]| {
+        let mut q = p.clone();
+        for &(k, layers) in set {
+            q.boards[0].stripped.retain(|s| s.id != ids[k]);
+            q.boards[0].stripped.push(Stripped { id: ids[k], pad: None, layers: layers.to_vec() });
+        }
+        let (files, report) = coppercraft_altium_import::writeback::render(&q, &src).unwrap();
+        let out = dir.join("out.PcbDoc");
+        std::fs::write(&out, files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+        (PcbDoc::read(&out).unwrap(), report.warnings.into_iter().filter(|w| w.contains("inner pads")).collect::<Vec<_>>())
+    };
+    let (l1, l2) = (Layer::Copper(1), Layer::Copper(2));
+    let (same, said) = write(&[]);
+    assert!(said.is_empty() && same.vias() == doc.vias(), "{said:?}");
+    // More removed from the via with the entry, and the pad of the one with the flag alone put back.
+    let (_, said) = write(&[(3, &[l1, l2]), (4, &[])]);
+    assert!(said.is_empty(), "{said:?}");
+    let (out, said) = write(&[(0, &[l1]), (2, &[l1, l2]), (3, &[l1, l2])]);
+    assert!(said.len() == 1 && said[0].contains("inner pads of 2 vias may come back in Altium"), "{said:?}");
+    assert_eq!(out.vias().iter().map(|v| (v.unused_layer_ids(), v.main().len())).collect::<Vec<_>>(), [(vec![2], 316), (vec![], 321), (vec![2, 3], 321), (vec![2, 3], 330), (vec![2], 321)]);
+    let (_, said) = write(&[(4, &[l1, l2])]);
+    assert!(said.len() == 1 && said[0].contains("inner pads of 1 via may"), "{said:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
