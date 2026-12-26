@@ -133,6 +133,7 @@ fi
 [ -n "$stamped" ] || cp "$brand/Coppercraft.icns" "$app/Contents/Resources/"
 # One Finder icon per document type, made by scripts/doctype_icons.py.
 cp "$root"/apps/coppercraft/assets/doctypes/icns/*.icns "$app/Contents/Resources/"
+"${PYTHON:-python3}" scripts/third_party.py "$app/Contents/Resources/Licences" aarch64-apple-darwin x86_64-apple-darwin
 
 doctype() { # ext name uti icon
   cat <<EOF
@@ -190,7 +191,7 @@ cat >"$app/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSHumanReadableCopyright</key><string>CopperCraft contributors, GPL-3.0-or-later</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright 2026 the CopperCraft contributors. GNU GPL 3 or later.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
 $docs  </array>

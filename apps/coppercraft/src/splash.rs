@@ -437,7 +437,7 @@ impl Boot {
             }
             Part::Buttons => ok = main_button(ui, "Close", true).clicked(),
             Part::Status => {
-                ui.label("Free and open source, GPL-3.0-or-later.");
+                ui.label("Free and open source: GNU GPL 3 or later. No warranty.");
             }
         });
         if ok || shown.enter || shown.close {

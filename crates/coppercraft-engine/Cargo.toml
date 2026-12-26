@@ -3,6 +3,7 @@ name = "coppercraft-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Coppercraft's session: every change is a named command with JSON params, undoable"
 # The integration tests are one program, tests/engine.rs, with each other file as a module of it.
 autotests = false

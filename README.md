@@ -179,6 +179,8 @@ The app uses the open-source UI crates from [SolidCraft](https://github.com/tang
 
 ## License
 
-GPL-3.0-or-later.
+CopperCraft is free and open source under the [GNU General Public License, version 3 or later](LICENSE). You can use it for any work, paid work included. The designs you make with it are yours: [COPYRIGHT](COPYRIGHT) says so. If you pass on a changed version of CopperCraft, you must share its source under the same licence, and [give it your own name](TRADEMARKS.md).
+
+The software and fonts it is built with keep their own licences. Each installer has them in `THIRD-PARTY.txt`.
 
 Altium and Altium Designer are trademarks of Altium Limited. CopperCraft is not affiliated with or endorsed by Altium. KiCad is a trademark of the KiCad project.

@@ -37,7 +37,7 @@ Parts are generated from parameters in `crates/coppercraft-parts/src/generate.rs
 ## Altium and KiCad compatibility
 
 - Altium files must round-trip byte for byte when nothing was edited. Readers keep unknown fields; writers re-encode only edited records.
-- Work out file formats from files and public write-ups. KiCad's importer is GPL: read it for understanding if you must, never copy from it.
+- Work out file formats from files and public write-ups. KiCad's importer is GPL and belongs to its authors: read it for understanding if you must, never copy from it. We could not offer CopperCraft under another licence with their code in it.
 - Never commit customer design files. Use `COPPERCRAFT_CORPUS` to point tests at a local corpus.
 
 ## UI
@@ -46,4 +46,6 @@ The app follows Altium's menus, panels and shortcut chords so Altium users are p
 
 ## License
 
-By contributing you agree that your contributions are licensed under GPL-3.0-or-later, like the rest of the project.
+CopperCraft is under the [GNU General Public License, version 3 or later](LICENSE). Contributions from outside the team need the [contributor agreement](CONTRIBUTOR-AGREEMENT.md), which is still a draft. Until it is in force we cannot merge them, but issues and ideas are welcome.
+
+A new dependency needs a licence that `deny.toml` allows. Fonts, icons and example files need their licence beside them.
