@@ -124,20 +124,20 @@ impl World {
     /// How many separate pieces of copper the pads of `net` are on once the free items `without` are
     /// gone. DRC reports one unrouted connection less than that.
     pub fn pad_pieces(&self, net: NetId, without: &HashSet<Id>) -> usize {
-        self.pieces(net, without).0
+        self.pieces(net, without).1
     }
 
-    /// Whether pads of `net` that are joined would no longer be once the free items `without` are gone,
-    /// or a via, track or area that stays would no longer be joined to a pad. DRC does not tell of those.
+    /// Whether copper of `net` that stays (pads, vias, tracks, areas) and is joined would no longer be
+    /// once the free items `without` are gone. DRC tells only of pads.
     pub fn cuts_off(&self, net: NetId, without: &HashSet<Id>) -> bool {
-        let ((was, held), (now, still)) = (self.pieces(net, &HashSet::new()), self.pieces(net, without));
-        let gone = |i: usize| matches!(&self.objs[i].key, ItemRef::Item(id) if without.contains(id));
-        now > was || held.iter().any(|i| !still.contains(i) && !gone(*i))
+        let ((was, pads), (now, left)) = (self.pieces(net, &HashSet::new()), self.pieces(net, without));
+        let mut part = HashMap::new();
+        left > pads || now.iter().any(|(i, piece)| part.insert(was[i], piece).is_some_and(|p| p != piece))
     }
 
-    /// How many pieces of copper the pads of `net` are on without `without`, and the copper of those
-    /// pieces by its place in `objs`.
-    fn pieces(&self, net: NetId, without: &HashSet<Id>) -> (usize, HashSet<usize>) {
+    /// The piece of copper each object of `net` is on without `without`, by its place in `objs`, and
+    /// how many of the pieces have pads.
+    fn pieces(&self, net: NetId, without: &HashSet<Id>) -> (HashMap<usize, usize>, usize) {
         let (at, objs): (Vec<usize>, Vec<&Copper>) = self.objs.iter().enumerate().filter(|(_, o)| o.net == Some(net) && !matches!(&o.key, ItemRef::Item(id) if without.contains(id))).unzip();
         let mut uf = Uf::new(objs.len());
         let pads: Vec<_> = objs.iter().enumerate().filter(|(_, o)| o.is_pad).map(|(i, o)| (o.info, i)).collect();
@@ -157,8 +157,7 @@ impl World {
             }
         }
         let roots: HashSet<usize> = pad_islands(&pads, &self.unplated, &mut uf).into_iter().map(|p| p.0).collect();
-        let held = (0..objs.len()).filter(|&i| roots.contains(&uf.find(i))).map(|i| at[i]).collect();
-        (roots.len(), held)
+        ((0..objs.len()).map(|i| (at[i], uf.find(i))).collect(), roots.len())
     }
 
     /// Position of a copper layer in the stack (top is 0).

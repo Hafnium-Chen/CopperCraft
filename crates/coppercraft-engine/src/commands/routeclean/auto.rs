@@ -1,6 +1,7 @@
 //! Automatically Remove Loops, as Altium's: a new route that joins two places an older route of the
-//! net already joined takes the older one's place. Only what the new route makes redundant goes;
-//! loops that were there before, such as a ground mesh, stay.
+//! net already joined takes the older one's place. Only what lies
+//! between places the new route joins, and is redundant with it, goes; loops that were there before,
+//! such as a ground mesh, and connections by way of another pad stay.
 
 use super::blocks::Blocks;
 use super::routes::{on_routes, quick};
@@ -82,10 +83,13 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     if !closes(&g, &joins, &is_new) {
         return None;
     }
-    g.loose = loose_vias(&work, net, &g, &fresh);
-    let may = replaceable(&g, &joins, &is_new);
-    let on = on_routes(&g, &joins, net, &quick);
-    let gone = loops_in(&g, &joins, &|e| may[e] && on[e], &|e| !is_new[e] && on[e], &|| Touching::new(&work, &world, net, &g));
+    g.loose = loose_vias(b, net, &g, &fresh);
+    let old = replaceable(&g, &joins, &is_new, &quick);
+    // Only one of several ways has to be a second route between pads: a ring or mesh is no such route.
+    let on = if old.iter().any(|o| o.between && !o.only) { on_routes(&g, &joins, net, &quick) } else { vec![false; joins.len()] };
+    let may = |e: usize| old[e].between && (old[e].only || old[e].direct && on[e]);
+    let stub = |e: usize| old[e].between && (old[e].only || on[e]);
+    let gone = loops_in(&g, &joins, &may, &stub, &|| Touching::new(&work, &world, net, &g));
     if !gone.contains(&true) {
         return None;
     }
@@ -187,44 +191,73 @@ fn closes(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> bool {
 
 /// The older vias that lead nowhere but to tracks: a pour or plane of the net may need the others.
 fn loose_vias(b: &pcb::Board, net: pcb::NetId, g: &Graph, fresh: &BTreeSet<Id>) -> BTreeSet<usize> {
-    let planes = b.stack.layers.iter().filter_map(|l| l.layer).any(|l| copper::plane(b, l).is_some());
-    let areas: Vec<&pcb::Kind> = b.items.iter().filter(|i| i.net == Some(net) && matches!(i.kind, pcb::Kind::Pour(_) | pcb::Kind::Fill { .. } | pcb::Kind::Region { .. })).map(|i| &i.kind).collect();
-    let held = |at: Point| planes || areas.iter().any(|k| match k {
-        pcb::Kind::Pour(p) => coppercraft_model::outline::contains(&p.outline, at),
-        _ => true,
-    });
+    let held = holding(b, net);
     let stay: BTreeSet<u64> = g.vias.iter().filter(|h| fresh.contains(&Id(h.id)) || held(h.at)).map(|h| h.node).collect();
     g.via_nodes.iter().filter(|(v, _)| !stay.contains(v)).map(|(_, n)| *n).collect()
 }
 
-/// The older edges the new route may replace: the only link between two parts of the older routing,
-/// and routing with no branch, pad or held via between places the new route passes too (there may
-/// be several such routes side by side).
-fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<bool> {
+/// Whether a via of `net` at a place may be there for a pour, fill, region or plane of the net. A
+/// plane is on the nets of the pours on its layer; without one, its net is not known.
+pub(super) fn holding(b: &pcb::Board, net: pcb::NetId) -> impl Fn(Point) -> bool + '_ {
+    let layers = copper::layers(b);
+    let pour = |i: &pcb::Item| if let pcb::Kind::Pour(p) = &i.kind { Some((p.layer, p.net.or(i.net)?)) } else { None };
+    let poured: BTreeSet<usize> = b.items.iter().filter_map(|i| copper::position(&layers, pour(i)?.0)).collect();
+    let unknown = layers.iter().enumerate().any(|(k, l)| copper::plane(b, *l).is_some() && !poured.contains(&k));
+    let areas: Vec<&pcb::Kind> = b.items.iter().filter(|i| match &i.kind {
+        pcb::Kind::Pour(_) => pour(i).is_some_and(|p| p.1 == net),
+        pcb::Kind::Fill { .. } | pcb::Kind::Region { .. } => i.net == Some(net),
+        _ => false,
+    }).map(|i| &i.kind).collect();
+    move |at| unknown || areas.iter().any(|k| match k {
+        pcb::Kind::Pour(p) => coppercraft_model::outline::contains(&p.outline, at),
+        _ => true,
+    })
+}
+
+/// How an older edge stands to the new route. Nothing holds for a new edge.
+#[derive(Clone, Copy, Default)]
+struct Old {
+    /// On a way through the older routing from one place the new route passes to another, with no
+    /// other pad or held via on it: those have connections of their own.
+    between: bool,
+    /// The only link between two parts of the older routing.
+    only: bool,
+    /// Part of a run with no branch, pad or held via between places the new route passes (there may
+    /// be several such runs side by side).
+    direct: bool,
+}
+
+/// What of the older routing the new route may replace. `around` is as for `on_routes`.
+fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool], around: &dyn Fn(usize, Vec<[usize; 2]>) -> Vec<bool>) -> Vec<Old> {
+    let nodes = g.nodes.len();
     let old: Vec<usize> = (0..joins.len()).filter(|&e| !is_new[e]).collect();
     let on_new: BTreeSet<usize> = joins.iter().zip(is_new).filter(|(_, new)| **new).flat_map(|(j, _)| j.iter().copied()).collect();
     let passes = |n: usize| !on_new.contains(&n) && (matches!(g.nodes[n], Node::Free(..)) || g.loose.contains(&n));
-    let mut group: Vec<usize> = (0..g.nodes.len() + joins.len()).collect();
+    let mut group: Vec<usize> = (0..nodes + joins.len()).collect();
     for &e in &old {
         for &n in joins[e].iter().filter(|n| passes(**n)) {
-            let (a, b) = (find(&mut group, g.nodes.len() + e), find(&mut group, n));
+            let (a, b) = (find(&mut group, nodes + e), find(&mut group, n));
             group[a] = b;
         }
     }
     let mut ends: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for &e in &old {
-        ends.entry(find(&mut group, g.nodes.len() + e)).or_default().extend(joins[e].iter().filter(|n| !passes(**n)));
+        ends.entry(find(&mut group, nodes + e)).or_default().extend(joins[e].iter().filter(|n| !passes(**n)));
     }
     ends.retain(|_, at| at.len() > 1 && at.iter().all(|n| on_new.contains(n)));
-    // An old edge is the only link when it is where blocks of the older routing meet.
     let older: Vec<Vec<usize>> = joins.iter().zip(is_new).map(|(j, new)| if *new { vec![] } else { j.clone() }).collect();
-    let mut ways = Blocks::new(g.nodes.len() + joins.len(), links(&older, g.nodes.len()));
-    let mut may = vec![false; joins.len()];
+    let older = links(&older, nodes);
+    // With the places the new route passes joined to one more, the ways between them come back to it.
+    let hub = nodes + joins.len();
+    let own = older.iter().copied().filter(|l| on_new.contains(&l[1]) || passes(l[1]));
+    let between = around(hub + 1, own.chain(on_new.iter().map(|&n| [n, hub])).collect());
+    // An old edge is the only link when it is where blocks of the older routing meet.
+    let mut ways = Blocks::new(hub, older);
+    let mut out = vec![Old::default(); joins.len()];
     for &e in &old {
-        let direct = ends.contains_key(&find(&mut group, g.nodes.len() + e));
-        may[e] = direct || !ways.joined_without(g.nodes.len() + e, |_| true);
+        out[e] = Old { between: between[nodes + e], only: !ways.joined_without(nodes + e, |_| true), direct: ends.contains_key(&find(&mut group, nodes + e)) };
     }
-    may
+    out
 }
 
 #[cfg(test)]
@@ -259,7 +292,7 @@ mod tests {
     }
 
     fn route(s: &mut Session, pts: &[[i64; 2]]) -> Value {
-        s.run("pcb.route.interactive", json!({"from": um(pts[0]), "layer": 0, "width": "0.25mm", "to_points": pts[1..].iter().map(|p| um(*p)).collect::<Vec<_>>(), "remove_loops": true})).unwrap()
+        s.run("pcb.route.interactive", json!({"from": um(pts[0]), "layer": 0, "width": "0.25mm", "to_points": pts[1..].iter().map(|p| um(*p)).collect::<Vec<_>>()})).unwrap()
     }
 
     fn unrouted(s: &mut Session) -> usize {
@@ -349,6 +382,70 @@ mod tests {
         }
     }
 
+    fn via(s: &mut Session, at: [i64; 2]) {
+        s.run("pcb.place.via", json!({"board": 0, "at": um(at), "diameter": "0.6mm", "hole": "0.3mm", "net": "N"})).unwrap();
+    }
+
+    fn vias(s: &Session) -> usize {
+        s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Via(_))).count()
+    }
+
+    /// A route down to the bottom and up again, on four layers of which the second is a plane: of
+    /// no net known, of another net or of this one.
+    #[test]
+    fn a_plane_keeps_the_vias_of_its_own_net_only() {
+        for (plane, stay) in [("", 2), ("GND", 0), ("N", 2)] {
+            let mut s = board(&[[15000, 20000], [18000, 20000]]);
+            s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "Plane", "kind": "plane"}, "Signal", "Bottom Layer"]})).unwrap();
+            line(&mut s, 3, &[[18000, 20000], [18000, 12000]]);
+            line(&mut s, 0, &[[18000, 12000], [10000, 12000]]);
+            [[18000, 20000], [18000, 12000]].into_iter().for_each(|at| via(&mut s, at));
+            if !plane.is_empty() {
+                s.run("pcb.place.pad", json!({"at": ["25mm", "25mm"], "layer": 0, "name": "G", "net": "GND", "size": ["0.6mm", "0.6mm"]})).unwrap();
+                s.run("pcb.pour.add", json!({"net": plane, "layer": "Plane", "points": [["1mm", "1mm"], ["29mm", "1mm"], ["29mm", "29mm"], ["1mm", "29mm"]]})).unwrap();
+            }
+            let was = s.project.clone();
+            let r = route(&mut s, &HIGH);
+            assert_eq!(vias(&s), stay, "{plane}: {r}");
+            assert_eq!(copper(&s) == long(&HIGH), stay == 0, "{plane}: {r}");
+            assert_eq!(unrouted(&mut s), 0, "{plane}: {r}");
+            s.undo();
+            assert!(s.project == was, "{plane}: one undo step brings all of it back");
+        }
+    }
+
+    #[test]
+    fn a_route_to_a_via_a_pour_needs_replaces_the_old_one_there() {
+        let mut s = board(&HIGH);
+        let old = [[15000, 20000], [20000, 20000], [20000, 24000]];
+        line(&mut s, 0, &old);
+        via(&mut s, [20000, 24000]);
+        s.run("pcb.pour.add", json!({"net": "N", "layer": "bottom", "points": [["16mm", "22mm"], ["24mm", "22mm"], ["24mm", "28mm"], ["16mm", "28mm"]]})).unwrap();
+        let new = [[15000, 20000], [15000, 24000], [20000, 24000]];
+        let r = route(&mut s, &new);
+        assert_eq!((copper(&s), vias(&s)), (long(&HIGH) + long(&new), 1), "{r}");
+    }
+
+    #[test]
+    fn nothing_goes_but_what_is_between_the_places_the_new_route_joins() {
+        let mut s = board(&HIGH);
+        // More of the net beyond both pads: a stub, a loop between two more pads, and a ring.
+        pad(&mut s, "T", [20000, 25000]);
+        line(&mut s, 0, &[[15000, 20000], [15000, 25000], [20000, 25000]]);
+        line(&mut s, 0, &[[15000, 20000], [20000, 20000], [20000, 25000]]);
+        line(&mut s, 0, &[[10000, 12000], [6000, 12000], [6000, 8000], [3000, 8000], [3000, 12000], [6000, 12000]]);
+        line(&mut s, 0, &[[10000, 12000], [10000, 6000]]);
+        let rest = copper(&s) - long(&HIGH);
+        let r = route(&mut s, &LOW);
+        assert_eq!(copper(&s) - long(&LOW), rest, "{r}");
+        // One that ends in the open, or on routing it was not joined to, replaces nothing.
+        let all = copper(&s);
+        let open = [[15000, 20000], [12000, 23000]];
+        let r = route(&mut s, &open);
+        assert!((copper(&s) - all - long(&open)).abs() <= 1, "{r}");
+        assert_eq!(r["replaced"], json!([]));
+    }
+
     #[test]
     fn what_was_there_on_purpose_stays() {
         // A branch to another pad keeps the part of the old route it needs.
@@ -365,15 +462,41 @@ mod tests {
         let chord = [[15000, 20000], [12000, 17000], [12000, 14000], [10000, 12000]];
         let r = route(&mut s, &chord);
         assert_eq!(copper(&s) - long(&chord), long(&ring), "{r}");
-        // Turned off, both routes stay; left out, it is off.
+        // Turned off, both routes stay.
         let (from, to): (_, Vec<_>) = (um(LOW[0]), LOW[1..].iter().map(|p| um(*p)).collect());
-        for off in [json!({"remove_loops": false}), json!({})] {
-            let mut p = json!({"from": from, "layer": 0, "width": "0.25mm", "to_points": to});
-            p.as_object_mut().unwrap().extend(off.as_object().unwrap().clone());
-            let mut s = board(&HIGH);
-            let r = s.run("pcb.route.interactive", p).unwrap();
-            assert_eq!(copper(&s), long(&HIGH) + long(&LOW), "{r}");
-            assert_eq!(r["replaced"], json!([]));
-        }
+        let mut s = board(&HIGH);
+        let r = s.run("pcb.route.interactive", json!({"from": from, "layer": 0, "width": "0.25mm", "to_points": to, "remove_loops": false})).unwrap();
+        assert_eq!(copper(&s), long(&HIGH) + long(&LOW), "{r}");
+        assert_eq!(r["replaced"], json!([]));
+    }
+
+    /// The old way goes by way of another pad: those are two connections, not the one routed now.
+    #[test]
+    fn a_way_through_another_pad_stays() {
+        let mut s = board(&HIGH);
+        pad(&mut s, "T", [15000, 14000]);
+        let new = [[15000, 20000], [10000, 15000], [10000, 12000]];
+        let r = route(&mut s, &new);
+        assert_eq!((copper(&s), &r["replaced"]), (long(&HIGH) + long(&new), &json!([])));
+        // Drawn over that pad, the route replaces both.
+        let mut s = board(&HIGH);
+        pad(&mut s, "T", [15000, 14000]);
+        let new = [[15000, 20000], [12000, 17000], [15000, 14000], [15000, 12000], [13500, 10500], [11500, 10500], [10000, 12000]];
+        let r = route(&mut s, &new);
+        assert_eq!((copper(&s), unrouted(&mut s)), (long(&new), 0), "{r}");
+    }
+
+    /// A branch half way needs only one side of the old route.
+    #[test]
+    fn a_branch_keeps_one_way_to_it() {
+        let mut s = board(&HIGH);
+        pad(&mut s, "T", [20000, 14000]);
+        let branch = [[15000, 14000], [20000, 14000]];
+        line(&mut s, 0, &branch);
+        let new = [[15000, 20000], [10000, 15000], [10000, 12000]];
+        let r = route(&mut s, &new);
+        assert_eq!((copper(&s), unrouted(&mut s)), (long(&HIGH[1..]) + long(&branch) + long(&new), 0), "{r}");
+        s.undo();
+        assert_eq!(copper(&s), long(&HIGH) + long(&branch));
     }
 }

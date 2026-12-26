@@ -72,13 +72,13 @@ fn routes_around_a_blocking_pad() {
 }
 
 #[test]
-fn routing_a_connection_again_keeps_the_old_way_unless_asked() {
+fn routing_a_connection_again_replaces_the_old_way_unless_told_not_to() {
     for on in [false, true] {
         let mut s = session();
         let old = track(&mut s, 0, &[p(5.0, 10.0), p(5.0, 14.0), p(25.0, 14.0), p(25.0, 10.0)]);
         let mut a = json!({"from": "R1.1", "to": "R2.1", "width": "0.25mm"});
-        if on {
-            a["remove_loops"] = json!(true);
+        if !on {
+            a["remove_loops"] = json!(false);
         }
         let r = s.run("pcb.route", a).unwrap();
         assert_eq!(r["replaced"].as_array().unwrap().len(), if on { old.len() } else { 0 }, "{r}");
