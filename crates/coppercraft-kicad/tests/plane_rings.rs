@@ -1,6 +1,6 @@
-//! Our planes clear each hole from its edge and have no pads on them. KiCad must get no pad on a
-//! plane its hole does not join, nor where the ring reaches over the edge of its split: it could
-//! touch the plane.
+//! Our planes clear each hole from its edge and have no pads on them. KiCad must get no ring where
+//! it would touch a plane of another net, unless copper of its own net needs that ring: then the
+//! export warns.
 
 mod common;
 use common::*;
@@ -40,7 +40,7 @@ fn pour(id: u64, name: &str, layer: Layer, net: Option<NetId>, outline: Vec<Poin
 }
 
 /// Top, a GND plane that clears holes by 0.2 mm and has a 3V3 split, a signal layer with a GND
-/// pour, a GND plane that clears them by the default 20 mil, and the bottom. Without `planes` the
+/// pour, a GND plane that clears them by 0.5 mm, and the bottom. Without `planes` the
 /// two are signal layers.
 fn board(planes: bool) -> Board {
     let (p1, p2, kind) = if planes { (Layer::Plane(1), Layer::Plane(2), StackKind::Plane) } else { (Layer::Copper(3), Layer::Copper(4), StackKind::Signal) };
@@ -54,7 +54,7 @@ fn board(planes: bool) -> Board {
     b.items = [
         pour(200, "p1", p1, GND, inside(), Some(0.2), None),
         pour(201, "split", p1, V3, square(35.0, 5.0, 20.0, 30.0), Some(0.2), None),
-        pour(202, "p2", p2, GND, inside(), None, None),
+        pour(202, "p2", p2, GND, inside(), Some(0.5), None),
         pour(203, "in", INNER, GND, inside(), Some(0.2), None),
         // Free pads: another net with a small ring and a big one, no net, the plane's net, and each
         // of the two nets in the split.
@@ -78,53 +78,76 @@ fn board(planes: bool) -> Board {
     b
 }
 
-fn write(b: Board, tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+fn write(b: Board, tag: &str) -> (std::path::PathBuf, coppercraft_kicad::Files) {
     let mut p = Project::new("rings");
     p.boards = vec![b.into()];
     coppercraft_pour::repour_all(&mut p.boards[0]).unwrap();
     let dir = temp_dir(tag);
     let f = coppercraft_kicad::write_project(&p, &dir, "rings").unwrap();
-    (dir, f.boards[0].clone())
+    (dir, f)
 }
 
-/// The inner layers each pad and via keeps its ring on, `None` for all of them, in board order.
-fn rings(b: Board) -> Vec<Option<Vec<String>>> {
-    let (dir, file) = write(b, "rings");
-    let root = sexpr::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+/// The inner layers each pad and via keeps its ring on, `None` for all of them, in board order, and
+/// the warnings of rings.
+fn rings(b: Board) -> (Vec<Option<Vec<String>>>, Vec<String>) {
+    let (dir, files) = write(b, "rings");
+    let root = sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
     std::fs::remove_dir_all(dir).ok();
     let kept = |n: &Node| n.find("zone_layer_connections").map(|k| (0..).map_while(|i| k.arg(i)).map(String::from).collect());
     let pads = root.find_all("footprint").flat_map(|f| f.find_all("pad").map(kept).collect::<Vec<_>>());
-    pads.chain(root.find_all("via").map(kept)).collect()
+    (pads.chain(root.find_all("via").map(kept)).collect(), files.warnings.into_iter().filter(|w| w.contains("ring")).collect())
 }
 
-#[test]
-fn a_pad_or_via_has_no_ring_on_a_plane_it_does_not_join() {
-    let on = |l: &[&str]| Some(l.iter().map(|l| l.to_string()).collect::<Vec<_>>());
-    let all = || on(&["In1.Cu", "In2.Cu", "In3.Cu"]);
-    let want = [
-        on(&["In2.Cu"]), all(), // the part's
-        on(&["In2.Cu"]), on(&["In2.Cu"]), on(&["In2.Cu"]), all(), on(&["In1.Cu", "In2.Cu"]), on(&["In2.Cu", "In3.Cu"]), on(&["In2.Cu"]),
-        on(&["In2.Cu"]), None, on(&["In1.Cu", "In2.Cu"]), on(&["In2.Cu", "In3.Cu"]),
-    ];
-    assert_eq!(rings(board(true)), want);
-    assert!(rings(board(false)).iter().all(Option::is_none), "a board without planes changed");
-}
-
-#[test]
-fn a_ring_goes_where_the_plane_is_told_not_to_join() {
+/// `board` where rings that touch a plane of another net also join their own: a track and a fill
+/// that end on the ring of a SIG via each, a 3V3 pad centred on its split's edge and a 3V3 via past it.
+fn needed() -> Board {
     let mut b = board(true);
-    b.items[2] = pour(202, "p2", Layer::Plane(2), GND, square(1.0, 1.0, 58.0, 38.0), None, Some(PourConnect::None)).into();
-    // All but the last: that via stops above the plane.
-    let kept = rings(b);
-    assert!(kept[..12].iter().all(|k| k.as_ref().is_some_and(|k| !k.contains(&"In3.Cu".to_string()))), "{kept:?}");
+    let track = |id, x0, y0, x1, y1| item(id, SIG, Kind::Track { layer: INNER, a: pt(mm(x0), mm(y0)), b: pt(mm(x1), mm(y1)), width: mm(0.2) });
+    let more = [
+        // Copper from 0.3 mm off the via's centre: past the hole (0.2), on the ring (0.5).
+        track(20, 5.4, 20.0, 5.4, 10.0),
+        via(21, SIG, 25.0, 20.0, TOP, BOTTOM),
+        item(22, SIG, Kind::Fill { layer: INNER, a: pt(mm(25.3), mm(19.5)), b: pt(mm(27.0), mm(20.5)), angle: 0.0 }),
+        track(23, 26.5, 20.0, 26.5, 15.0),
+        pad(24, "1", SIG, 26.5, 15.0, 0.3),
+        pad(25, "1", V3, 35.0, 15.0, 0.6),
+        via(26, V3, 34.7, 30.0, TOP, BOTTOM),
+    ];
+    b.items.extend(more.map(Into::into));
+    b
+}
+
+#[test]
+fn a_ring_goes_only_where_it_touches_a_plane_of_another_net() {
+    let on = |l: &[&str]| Some(l.iter().map(|l| l.to_string()).collect::<Vec<_>>());
+    let (p1, both) = (|| on(&["In2.Cu", "In3.Cu"]), || on(&["In2.Cu"]));
+    let want = [
+        p1(), None, // the part's
+        p1(), both(), p1(), None, None, p1(), both(),
+        p1(), None, None, p1(),
+    ];
+    assert_eq!(rings(board(true)), (want.to_vec(), vec![]));
+    let (kept, warnings) = rings(board(false));
+    assert!(kept.iter().all(Option::is_none) && warnings.is_empty(), "a board without planes changed");
+}
+
+#[test]
+fn a_ring_its_net_needs_stays_and_is_warned_of() {
+    let (kept, warnings) = rings(needed());
+    // Pads 24 and 25 follow the nine before them; then come the vias.
+    let stays: Vec<usize> = (0..kept.len()).filter(|&i| kept[i].is_none()).collect();
+    assert_eq!(stays, [1, 5, 6, 10, 11, 12, 13, 15, 16], "{kept:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("rings of 4 pads or vias") && warnings[0].contains("5, 20 mm") && warnings[0].contains("25, 20 mm") && warnings[0].contains("and 1 more") && warnings[0].contains("do not make the board from this file"), "{warnings:?}");
 }
 
 /// KiCad's faults about copper that touches or does not, each its kind and the things it is between.
+/// Copper that is too near but does not touch is left out: until a refill, rings are.
 fn faults(cli: &std::path::Path, dir: &std::path::Path, board: &std::path::Path, refill: bool) -> Vec<(String, String)> {
     let out = dir.join("drc.json");
     let mut args = vec!["pcb", "drc", "--format", "json", "-o", out.to_str().unwrap()];
     if refill {
-        args.push("--refill-zones");
+        args.extend(["--refill-zones", "--save-board"]);
     }
     args.push(board.to_str().unwrap());
     let o = run(cli, &args);
@@ -132,7 +155,8 @@ fn faults(cli: &std::path::Path, dir: &std::path::Path, board: &std::path::Path,
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     let all = ["violations", "unconnected_items"].into_iter().flat_map(|k| report[k].as_array().unwrap());
     let between = |v: &serde_json::Value| v["items"].as_array().unwrap().iter().map(|i| i["description"].as_str().unwrap()).collect::<Vec<_>>().join(" / ");
-    all.map(|v| (v["type"].as_str().unwrap().to_string(), between(v))).filter(|(t, _)| ["shorting_items", "clearance", "unconnected_items", "lib_footprint_mismatch"].contains(&t.as_str())).collect()
+    let near = |v: &serde_json::Value| v["type"] == "clearance" && !v["description"].as_str().unwrap().contains("actual 0.0000 mm");
+    all.filter(|v| !near(v)).map(|v| (v["type"].as_str().unwrap().to_string(), between(v))).filter(|(t, _)| ["shorting_items", "clearance", "unconnected_items", "lib_footprint_mismatch"].contains(&t.as_str())).collect()
 }
 
 #[test]
@@ -141,14 +165,39 @@ fn kicad_finds_no_short_before_or_after_a_refill() {
         eprintln!("kicad-cli not found, skipping");
         return;
     };
-    let (dir, file) = write(board(true), "rings-drc");
+    let (dir, files) = write(board(true), "rings-drc");
     // The SIG pads and vias have no tracks. Until a refill KiCad does not see that the barrel of the
     // pad at the split's edge joins the split.
     for (refill, edge) in [(false, 1), (true, 0)] {
-        let faults = faults(&cli, &dir, &file, refill);
+        let faults = faults(&cli, &dir, &files.boards[0], refill);
         assert!(faults.iter().all(|(t, _)| t == "unconnected_items"), "refill {refill}: {faults:#?}");
         let (sig, other): (Vec<_>, Vec<_>) = faults.iter().partition(|(_, w)| w.contains("[SIG]"));
         assert_eq!((sig.len(), other.len()), (4, edge), "refill {refill}: {faults:#?}");
     }
     std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn kicad_keeps_what_a_ring_joins_after_a_refill() {
+    let Some(cli) = kicad_cli() else {
+        eprintln!("kicad-cli not found, skipping");
+        return;
+    };
+    let (dir, files) = write(needed(), "rings-needed");
+    let nets = || {
+        let root = sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
+        let name = |id: &str| root.find_all("net").find(|n| n.arg(0) == Some(id)).and_then(|n| n.arg(1)).unwrap_or(id).to_string();
+        root.find_all("via").map(|v| (v.find("at").unwrap().to_text(), name(v.find("net").unwrap().arg(0).unwrap()))).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let ours = nets();
+    let touching = faults(&cli, &dir, &files.boards[0], false).iter().filter(|f| f.0 == "clearance").count();
+    let faults = faults(&cli, &dir, &files.boards[0], true);
+    let theirs = nets();
+    std::fs::remove_dir_all(dir).ok();
+    assert_eq!(theirs, ours, "KiCad gave a via the net of the plane it touched");
+    assert!(touching >= 3, "the rings that stay do not touch: {touching}");
+    // As `board`, whose five loose SIG pads and vias need four joins: the track makes one of them,
+    // and the fill joins the new via to its pad, which leaves the two one more to make.
+    assert!(faults.iter().all(|(t, w)| t == "unconnected_items" && w.contains("[SIG]")), "{faults:#?}");
+    assert_eq!(faults.len(), 4, "{faults:#?}");
 }
