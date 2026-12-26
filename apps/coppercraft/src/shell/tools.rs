@@ -500,19 +500,13 @@ impl Shell {
                 }
             }
             Tool::Route { .. } => {
-                let mut on = None;
-                let (snapped, copper) = match self.board_index().and_then(|i| self.session.project.boards.get(i)) {
-                    Some(b) if self.live.is_none() => {
-                        let (at, copper, layer) = route_start(b, raw, tol, super::prefs::board_grid(), &|l| self.can_pick(l));
-                        on = layer;
-                        (at, copper)
-                    }
-                    _ => self.board_snap(raw, tol),
-                };
-                // Started mid-track on another layer: route on that track's layer, as Altium does.
-                if let Some(i) = on.and_then(|l| self.layers.iter().position(|x| x.id == l)) {
-                    self.active_layer = i;
-                }
+                let start = if self.live.is_none() { self.route_from(raw, tol) } else { None };
+                let (snapped, copper, on) = start.unwrap_or_else(|| {
+                    let (at, copper) = self.board_snap(raw, tol);
+                    (at, copper, None)
+                });
+                // Started on copper of another layer: route there, as Altium does.
+                self.route_layer_current(on);
                 if copper.is_none() && self.live.is_none() {
                     self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track to route a net)".into());
                 }

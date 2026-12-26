@@ -163,17 +163,19 @@ impl BoardPickCache {
     /// number is not there, and the least comes first. Asked on every frame, so only what is close
     /// by is looked at in full.
     pub fn copper_at(&self, b: &Board, q: Point, tol: Coord, rank: &dyn Fn(Layer) -> Option<u8>) -> Option<Option<NetId>> {
-        self.under(b, q, tol).filter_map(|(l, net, _)| Some((rank(l)?, net))).min_by_key(|x| x.0).map(|x| x.1)
+        self.under(b, q, tol).filter_map(|(l, net, ..)| Some((rank(l)?, net))).min_by_key(|x| x.0).map(|x| x.1)
     }
 
     /// The middle of the pad or via of `net` under `q`, whatever its shape and angle, the nearest of
     /// several, on the layers `on` lets through.
     pub fn land_on(&self, b: &Board, q: Point, tol: Coord, net: NetId, on: &dyn Fn(Layer) -> bool) -> Option<Point> {
-        self.under(b, q, tol).filter(|(l, n, _)| *n == Some(net) && on(*l)).filter_map(|x| x.2).min_by_key(|at| q.distance(*at) as i64)
+        self.under(b, q, tol).filter(|(l, n, ..)| *n == Some(net) && on(*l)).filter_map(|x| x.2).min_by_key(|at| q.distance(*at) as i64)
     }
 
-    /// Each pad, via, track and arc within `tol` of `q`: its layer, its net, and the middle of a pad or via.
-    fn under(&self, b: &Board, q: Point, tol: Coord) -> impl Iterator<Item = (Layer, Option<NetId>, Option<Point>)> {
+    /// Each pad, via, track and arc within `tol` of `q`: its layer, its net, the middle of a pad or
+    /// via, and the two layers a via goes between.
+    pub fn under(&self, b: &Board, q: Point, tol: Coord) -> impl Iterator<Item = (Layer, Option<NetId>, Option<Point>, Option<[Layer; 2]>)> {
+        let ends = |k: &Kind| if let Kind::Via(v) = k { Some([v.from, v.to]) } else { None };
         let middle = |k: &Kind| match k {
             Kind::Pad(p) => Some(p.at),
             Kind::Via(v) => Some(v.at),
@@ -186,12 +188,12 @@ impl BoardPickCache {
             c.footprint.items.iter().rev().filter(move |i| on_copper(&i.kind, own, tol + 10)).filter_map(move |i| {
                 let k = placed_kind(c, &i.kind, flip, false);
                 let net = if let Kind::Pad(pad) = &k { pad.net.or(i.net) } else { i.net };
-                on_copper(&k, q, tol).then(|| (layer_of(&k), net, middle(&k)))
+                on_copper(&k, q, tol).then(|| (layer_of(&k), net, middle(&k), ends(&k)))
             })
         });
         // A turned round pad counts as its whole box here, which reaches past its outline.
         let near = move |r: &Rect| r.inflate(tol + (r.max.x - r.min.x).min(r.max.y - r.min.y) / 2).contains(q);
-        let loose = b.items.iter().zip(&self.boxes).rev().filter(move |(i, r)| near(r) && on_copper(&i.kind, q, tol)).map(move |(i, _)| (layer_of(&i.kind), i.net, middle(&i.kind)));
+        let loose = b.items.iter().zip(&self.boxes).rev().filter(move |(i, r)| near(r) && on_copper(&i.kind, q, tol)).map(move |(i, _)| (layer_of(&i.kind), i.net, middle(&i.kind), ends(&i.kind)));
         placed.chain(loose)
     }
 }
