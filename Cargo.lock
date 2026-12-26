@@ -1184,6 +1184,7 @@ name = "coppercraft-vcs"
 version = "0.2.0"
 dependencies = [
  "coppercraft-model",
+ "coppercraft-parts",
  "gix",
  "serde",
  "serde_json",

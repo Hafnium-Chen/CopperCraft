@@ -455,3 +455,30 @@ fn two_branches_each_adding_a_3d_model_never_lose_or_swap_one() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Each branch places a part the library does not have yet, and git merges the library too.
+#[test]
+fn a_library_part_added_on_each_branch_is_kept_whole() {
+    for prefer in [None, Some("ours"), Some("theirs")] {
+        let Some((dir, file, base, _)) = led_repo(&format!("library-{}", prefer.unwrap_or("none"))) else { return };
+        for (branch, part, x) in [("a", "RES-0402", "7000mil"), ("b", "RES-0805", "8000mil")] {
+            checkout(&dir, &["-B", branch, &base]);
+            let mut s = open(&file);
+            s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": [x, "4000mil"]})).unwrap();
+            s.run("vcs.commit", json!({"message": part})).unwrap();
+        }
+        let m = merge(&dir, "a", prefer);
+        assert!(m.status.success(), "preferring {prefer:?}: {}", said(&m));
+        let text = std::fs::read_to_string(dir.join("LED Board.cclib")).unwrap();
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let has = |kind: &str, id: &Value| lines.iter().any(|l| l[kind]["id"] == *id);
+        for part in ["RES-0402", "RES-0805"] {
+            assert!(has("part", &part.into()), "{part} preferring {prefer:?}");
+        }
+        for p in lines.iter().map(|l| &l["part"]).filter(|p| !p.is_null()) {
+            assert!(has("symbol", &p["symbol"]) && has("footprint", &p["footprint"]), "{p}");
+        }
+        open(&file).run("project.save", json!({})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -829,3 +829,182 @@ fn change_orders_made_on_two_branches_are_both_kept() {
         assert_eq!(coppercraft_model::file::canonical(&m.text).unwrap(), want);
     }
 }
+
+mod libraries {
+    use super::{GITATTRIBUTES, driver_command, git_cli, repo_without_driver};
+    use crate::merge::merge_prefer;
+    use coppercraft_parts::cclib::{parse, parse_all, text_with, to_text};
+    use coppercraft_parts::{Part, Verification, builtin};
+
+    const PREFER: [Option<&str>; 3] = [None, Some("ours"), Some("theirs")];
+
+    fn part(id: &str) -> Part {
+        builtin().into_iter().find(|p| p.id == id).unwrap()
+    }
+
+    fn with(parts: &[Part], more: Part) -> String {
+        to_text(&[parts, &[more]].concat())
+    }
+
+    /// Each pair of parts, added to a library and to none. A part whose id sorts first gives its
+    /// name to a symbol it shares, which changes the lines of the parts there are.
+    #[test]
+    fn a_part_added_on_each_side_is_kept_with_its_symbol_and_footprint() {
+        let first = Part { id: "A-FIRST".into(), ..part("RES-0603") };
+        let new = [part("RES-0402"), part("RES-0805"), first, Part { id: "RES-0603-B".into(), ..part("RES-0603") }];
+        for have in [vec![], vec![part("RES-0603"), part("CAP-0603")]] {
+            for a in &new {
+                for b in new.iter().filter(|b| b.id != a.id) {
+                    for prefer in PREFER {
+                        let base = if have.is_empty() { String::new() } else { to_text(&have) };
+                        let m = merge_prefer(&base, &with(&have, a.clone()), &with(&have, b.clone()), prefer);
+                        assert!(m.conflicts.is_empty(), "{} and {}: {:?}", a.id, b.id, m.conflicts);
+                        assert_eq!(m.text, to_text(&[&have[..], &[a.clone(), b.clone()]].concat()), "{} and {}, {prefer:?}", a.id, b.id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_changed_on_both_sides_is_a_conflict_that_either_version_settles() {
+        let have = [part("CAP-0603"), part("RES-0603")];
+        let said = |text: &str| Part { description: text.into(), ..part("RES-0603") };
+        let (base, ours, theirs) = (to_text(&have), with(&have, said("ours")), with(&have, said("theirs")));
+        let m = merge_prefer(&base, &ours, &theirs, None);
+        assert_eq!(m.conflicts, ["part RES-0603 was changed differently on both sides"]);
+        assert_eq!(m.ids.len(), 1);
+        assert!(parse(&m.text).is_err(), "a file with markers does not open");
+        for (side, want) in [("ours", &ours), ("theirs", &theirs)] {
+            let mut on = "both";
+            let kept: String = m.text.lines().filter(|l| {
+                on = if l.starts_with("<<<<<<<") { "ours" } else if l.starts_with("=======") { "theirs" } else if l.starts_with(">>>>>>>") { "both" } else { return on == "both" || on == side };
+                false
+            }).map(|l| format!("{l}\n")).collect();
+            assert_eq!(&to_text(&parse(&kept).unwrap()), want);
+            assert_eq!(&merge_prefer(&base, &ours, &theirs, Some(side)).text, want);
+        }
+        // Deleted on one side and changed on the other.
+        let gone = to_text(&have[..1]);
+        assert_eq!(merge_prefer(&base, &gone, &theirs, None).conflicts, ["part RES-0603 was deleted on our side and changed on theirs"]);
+        assert_eq!(merge_prefer(&base, &gone, &base, None).text, gone, "a part one side deleted stays deleted");
+    }
+
+    /// Many parts share a footprint: editing it on one side does not clash with the words of one of
+    /// them on the other, unless those say that the part was checked.
+    #[test]
+    fn a_shared_footprint_and_the_data_of_a_part_merge_but_not_its_check() {
+        let have = [part("RES-0603"), Part { id: "RES-0603-B".into(), ..part("RES-0603") }];
+        let mut drawn = have.clone();
+        drawn.iter_mut().for_each(|p| p.footprint.description.push_str(" edited"));
+        let mut words = have.clone();
+        words[1].description = "ten ohms".into();
+        let mut want = drawn.clone();
+        want[1].description = "ten ohms".into();
+        for prefer in PREFER {
+            for (a, b) in [(&drawn, &words), (&words, &drawn)] {
+                let m = merge_prefer(&to_text(&have), &to_text(a), &to_text(b), prefer);
+                assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+                assert_eq!(m.text, to_text(&want));
+            }
+        }
+        words[1].verified = Some(Verification { by: "A".into(), ..Default::default() });
+        assert_eq!(merge_prefer(&to_text(&have), &to_text(&drawn), &to_text(&words), None).conflicts.len(), 1);
+    }
+
+    #[test]
+    fn a_library_that_does_not_open_is_a_conflict_whatever_is_preferred() {
+        let good = to_text(&[part("RES-0603")]);
+        let broken: String = good.lines().filter(|l| !l.starts_with("{\"symbol\"")).map(|l| format!("{l}\n")).collect();
+        let more = with(&[part("RES-0603")], part("CAP-0603"));
+        for prefer in PREFER {
+            for (base, ours, theirs) in [(&good, &broken, &more), (&good, &more, &broken), (&broken, &good, &more)] {
+                let m = merge_prefer(base, ours, theirs, prefer);
+                assert!(m.conflicts.len() == 1 && m.conflicts[0].contains("cannot be read") && m.conflicts[0].contains("not in the file"), "{:?}", m.conflicts);
+            }
+        }
+    }
+
+    #[test]
+    fn footprints_no_part_names_are_merged_too() {
+        let r = part("RES-0603");
+        let named = |name: &str| coppercraft_model::pcb::Footprint { name: name.into(), ..r.footprint.clone() };
+        let (kept, a, b) = (named("KEPT"), named("A"), named("B"));
+        let base = text_with(&[], std::slice::from_ref(&kept));
+        // One side makes a part of the footprint, the other adds one.
+        let ours = text_with(&[Part { footprint: kept.clone(), ..r.clone() }], std::slice::from_ref(&a));
+        let m = merge_prefer(&base, &ours, &text_with(&[], &[kept, b.clone()]), None);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        let c = parse_all(&m.text).unwrap();
+        assert_eq!((c.parts[0].footprint.name.as_str(), c.footprints), ("KEPT", vec![a, b]));
+    }
+
+    /// Repositories set up before libraries were merged get the line once, and one that says
+    /// itself how to merge them is left alone.
+    #[test]
+    fn an_older_repository_merges_its_libraries_from_now_on() {
+        let (d, r) = repo_without_driver("driver-library");
+        let file = d.join("hw/board/.gitattributes");
+        let old = GITATTRIBUTES.replace("*.cclib merge=coppercraft\n", "");
+        assert_ne!(old, GITATTRIBUTES);
+        let check = || git_cli(&d, &["check-attr", "merge", "hw/board/libs/a.cclib"]);
+        std::fs::write(&file, &old).unwrap();
+        r.install_driver_here().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old, "a pull changes no file of the project");
+        assert_eq!(check(), "hw/board/libs/a.cclib: merge: coppercraft");
+        for _ in 0..2 {
+            r.install_merge_driver().unwrap();
+            r.install_driver_here().unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), GITATTRIBUTES);
+        assert_eq!(std::fs::read_to_string(d.join(".git/info/attributes")).unwrap().matches("*.cclib").count(), 1);
+        let own = format!("{old}*.cclib filter=lfs merge=lfs\n");
+        std::fs::write(&file, &own).unwrap();
+        r.install_merge_driver().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), own);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Without coppercraft-cli git merges lines, which can break a library.
+    #[test]
+    fn a_library_is_a_conflict_when_the_merge_program_is_missing() {
+        let (d, r) = repo_without_driver("driver-missing");
+        r.install_merge_driver().unwrap();
+        let command = driver_command();
+        let missing = format!("'/nowhere/coppercraft-cli'{}", &command[command.find(" merge-driver").unwrap()..]);
+        git_cli(&d, &["config", "merge.coppercraft.driver", &missing]);
+        let lines = |a: &str, b: &str| format!("one\n{a}\ntwo\nthree\nfour\n{b}\nfive\n");
+        for (step, a, b) in [("base", "x", "y"), ("a", "A", "y"), ("b", "x", "B")] {
+            if step != "base" {
+                git_cli(&d, &["checkout", "-q", "-B", step, "base"]);
+            }
+            for f in ["p.cclib", "p.ccsch"] {
+                std::fs::write(d.join("hw/board").join(f), lines(a, b)).unwrap();
+            }
+            git_cli(&d, &["add", "-A"]);
+            git_cli(&d, &["commit", "-qm", step]);
+            if step == "base" {
+                git_cli(&d, &["branch", "base"]);
+            }
+        }
+        let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"]).arg(&d).args(["merge", "--no-edit", "a"]).output().unwrap();
+        assert!(!out.status.success());
+        assert_eq!(git_cli(&d, &["diff", "--name-only", "--diff-filter=U"]), "hw/board/p.cclib", "a sheet is still merged by lines");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// Both sides add a keepout, which get one id, and one of them is for vias only.
+#[test]
+fn what_a_keepout_keeps_out_stays_with_it() {
+    let file = |lines: &str| format!("{{\"format\":\"ccprj 1\",\"name\":\"P\"}}\n{{\"item\":{{\"id\":1,\"text\":\"a\"}}}}\n{lines}");
+    let vias = "{\"item\":{\"id\":2,\"text\":\"vias\"}}\n{\"keepout_kinds\":{\"id\":2,\"kinds\":[\"via\"]}}\n";
+    let all = "{\"item\":{\"id\":2,\"text\":\"all\"}}\n";
+    for (ours, theirs) in [(vias, all), (all, vias)] {
+        let m = crate::merge::merge(&file(""), &file(ours), &file(theirs));
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        let lines: Vec<serde_json::Value> = m.text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let kept = lines.iter().find(|l| l["item"]["text"] == "vias").unwrap()["item"]["id"].clone();
+        assert_eq!(lines.iter().filter(|l| !l["keepout_kinds"].is_null()).map(|l| l["keepout_kinds"]["id"].clone()).collect::<Vec<_>>(), [kept]);
+    }
+}
