@@ -284,7 +284,7 @@ fn a_joint_only_we_make_is_told() {
 }
 
 #[test]
-fn a_sheet_outside_the_project_is_named_from_its_folder() {
+fn a_sheet_outside_the_project_keeps_only_its_name() {
     let dir = temp_dir("outside");
     let home = dir.join("design");
     for d in [&home, &dir.join("shared")] {
@@ -292,11 +292,13 @@ fn a_sheet_outside_the_project_is_named_from_its_folder() {
     }
     let (mut top, mut sub) = (Page::new(), Page::new());
     top.sheet("Sub", "../shared/sub.kicad_sch", (10.0, 10.0), "", &[]);
+    top.sheet("Own", "sub.kicad_sch", (20.0, 10.0), "", &[]);
     top.save(&home.join("p.kicad_sch"), &[]);
     sub.wire((10.0, 10.0), (20.0, 10.0)).save(&dir.join("shared/sub.kicad_sch"), &[]);
+    sub.save(&home.join("sub.kicad_sch"), &[]);
     let got = import_project(&home.join("p.kicad_sch")).unwrap();
-    let from: Vec<&str> = got.project.sheets[1].items.iter().filter_map(|i| i.origin.as_ref()).map(|o| o.file.as_str()).collect();
-    assert_eq!(from, ["../shared/sub.kicad_sch"]);
+    let from: std::collections::BTreeSet<&str> = got.project.sheets.iter().flat_map(|s| &s.items).filter_map(|i| i.origin.as_ref()).map(|o| o.file.as_str()).collect();
+    assert_eq!(from.into_iter().collect::<Vec<_>>(), ["p.kicad_sch", "sub 2.kicad_sch", "sub.kicad_sch"]);
 }
 
 #[test]

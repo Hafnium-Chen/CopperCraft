@@ -79,6 +79,8 @@ impl Cx<'_> {
             pads: Some(pads),
             vias: Some(PourConnect::Direct),
             min_width: length(zone, "min_thickness"),
+            min_island: None,
+            remove_dead: false,
         }
     }
 

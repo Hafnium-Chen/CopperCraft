@@ -4,6 +4,7 @@ use super::{Age, Format, read, tree};
 use crate::import::child_text;
 use crate::sexpr::Node;
 use coppercraft_connect::channels::MAX_SHEETS;
+use coppercraft_model::altium_link::free_name;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
@@ -14,7 +15,7 @@ const DEEPEST: usize = 100;
 
 pub(super) struct File {
     path: PathBuf,
-    /// Its path from the project's folder, with `/` between folders.
+    /// Its path from the project's folder, with `/` between folders. One outside it has only a name.
     pub name: String,
     pub root: Node,
 }
@@ -53,16 +54,6 @@ fn plain(path: &Path) -> PathBuf {
         }
     }
     out
-}
-
-/// `path` as seen from the folder `dir`, with `..` where it is outside: the name kept in the design,
-/// which never holds the folders above the two.
-fn from_folder(dir: &Path, path: &Path) -> String {
-    let (dir, path) = (plain(dir), plain(path));
-    let shared = dir.components().zip(path.components()).take_while(|(a, b)| a == b).count();
-    let up = dir.components().skip(shared).map(|_| "..".into());
-    let down = path.components().skip(shared).map(|c| c.as_os_str().to_string_lossy());
-    up.chain(down).collect::<Vec<_>>().join("/")
 }
 
 /// The value of a sheet symbol's field, which older files call by another name.
@@ -106,7 +97,15 @@ impl Tree {
         if above.len() >= DEEPEST {
             return Err(format!("more than {DEEPEST} sheets stand inside each other; move some up in KiCad"));
         }
-        let name = from_folder(dir, &path);
+        let name = match plain(&path).strip_prefix(plain(dir)) {
+            Ok(inside) => inside.to_string_lossy().replace('\\', "/"),
+            // The path to one outside the project's folder is not to be shared.
+            Err(_) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let here = dir.join(&*name).exists().then(|| name.to_lowercase());
+                free_name(&name, &mut self.files.iter().map(|f| f.name.to_lowercase()).chain(here).collect())
+            }
+        };
         let (root, age) = tree(&read(&path)?, &name, &SCHEMATIC)?;
         *ages.entry(age).or_default() += 1;
         let i = self.files.len();
