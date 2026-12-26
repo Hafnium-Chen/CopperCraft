@@ -13,8 +13,10 @@
 //! it (`<other>.above`, `<other>.below`); `hold:` in place of `dock:` stops before the release to
 //! show the drop target.
 
+use super::panel_rows::{NOTE, TEXT};
 use super::{DocKind, Shell, recovery};
 use solidcraft_panel_layout::*;
+use solidcraft_theme::{Tokens, scoped_panel_tokens};
 use solidcraft_ui_kit::panel_runtime::*;
 use std::collections::VecDeque;
 
@@ -89,11 +91,15 @@ impl PanelController for Panel {
     }
 }
 
-/// Draws the panel bodies with the shell borrowed for this frame.
-struct Bodies<'a>(&'a mut Shell);
+/// Draws the panel bodies with the shell borrowed for this frame, in the theme's own sizes and not
+/// the ones [`header_tokens`] gives the headers around them.
+struct Bodies<'a>(&'a mut Shell, Tokens);
 impl FramePanelContent for Bodies<'_> {
     fn render(&mut self, slot: ContentSlot, ui: &mut egui::Ui, context: &PanelContext, _content: &mut dyn PanelController, _services: &mut ContentServices<'_>) -> PanelResult<()> {
         if matches!(slot, ContentSlot::Body | ContentSlot::Inline) {
+            let _sizes = scoped_panel_tokens(Tokens { font_label: TEXT, font_small: NOTE, ..self.1 });
+            // What does not ask for a size gets the panels' own, and so do the rows of Properties.
+            ui.style_mut().override_font_id = Some(egui::FontId::proportional(TEXT));
             // Its message box stays at the bottom; it scrolls the conversation itself.
             if context.instance.0 == "view.panel.agents" {
                 self.0.agents_panel(ui);
@@ -116,6 +122,13 @@ impl FramePanelContent for Bodies<'_> {
 #[derive(Default)]
 struct Script {
     events: VecDeque<Vec<egui::Event>>,
+}
+
+/// The tokens of the panels' headers: a panel alone has its title at the size of a tab's and as far
+/// from the card's edge. The kit puts them at `space_12 + space_10 + space_8` and at
+/// `space_10 + 2 * space_8 + space_2 / 2`.
+fn header_tokens(t: Tokens) -> Tokens {
+    Tokens { font_heading: t.font_button, space_12: t.space_8 + t.space_2 / 2.0, ..t }
 }
 
 /// The icon buttons on a panel's card header.
@@ -868,11 +881,11 @@ impl Shell {
         let mut documents = Some(documents);
         // SolidCraft draws panel tabs in its application bar's colours, which are light on dark
         // in both themes; on light cards give them the cards' own ink.
-        let _tabs = (!solidcraft_theme::is_dark()).then(|| {
-            let mut t = solidcraft_theme::Tokens::get();
-            (t.app_bar_text, t.app_bar_tab_active, t.app_bar_hover) = (t.text, t.accent_soft, t.hover);
-            solidcraft_theme::scoped_panel_tokens(t)
-        });
+        let mut body = Tokens::get();
+        if !solidcraft_theme::is_dark() {
+            (body.app_bar_text, body.app_bar_tab_active, body.app_bar_hover) = (body.text, body.accent_soft, body.hover);
+        }
+        let _headers = scoped_panel_tokens(header_tokens(body));
         let result = (|| -> PanelResult<()> {
             let mut services = ContentServices { models: &models, commands: &mut commands, local: &mut local };
             let _ = d.runtime.update(&mut services);
@@ -919,10 +932,11 @@ impl Shell {
                     d.wheel_started_on_panel = over_panel;
                 }
                 // egui can keep delivering smooth wheel delta after the pointer leaves a panel.
+                let _own = scoped_panel_tokens(body);
                 f(self, ui, viewport, over_panel || d.wheel_started_on_panel);
             }
             let Docking { runtime, host, native, store, .. } = &mut *d;
-            let mut content = Bodies(self);
+            let mut content = Bodies(self, body);
             host.show_deferred_with_content(ui, runtime, native, &mut services, &mut content)?;
             host.finish(ui, runtime, native, &mut services, store)
         })();
@@ -1273,6 +1287,72 @@ mod tests {
         // A panel the user closes on the board stays closed on the sheet.
         shell.dock_toggle("view.panel.agents");
         assert!(!has(&see(&mut shell, board), "agents") && !has(&see(&mut shell, sheet), "agents"));
+    }
+
+    /// Draws `shell` and gives each text painted: what it says, where, and its sizes.
+    fn texts(ctx: &egui::Context, shell: &mut Shell) -> Vec<(String, egui::Rect, Vec<f32>)> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect, Vec<f32>)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.job.text.clone(), t.galley.rect.translate(t.pos.to_vec2()), t.galley.job.sections.iter().map(|s| s.format.font_id.size).collect())),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = vec![];
+        for _ in 0..3 {
+            out.clear();
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1400.0)));
+            let mut drawn = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |_, _, _, _| {}));
+            drawn.textures_delta.clear();
+            drawn.shapes.iter().for_each(|s| collect(&s.shape, &mut out));
+        }
+        out
+    }
+
+    #[test]
+    fn every_side_panel_has_the_same_two_text_sizes() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let (mut wrong, mut seen) = (vec![], 0);
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            shell.active = shell.docs.iter().position(|d| d.kind == kind).unwrap();
+            let editor = if kind == DocKind::Pcb { "pcb" } else { "sch" };
+            let panels: Vec<String> = shell.ui.panels.iter().filter(|p| panel_works_in(p, editor)).filter_map(|p| p.command.clone()).collect();
+            for panel in panels {
+                shell.dock_show(&panel);
+                let drawn = texts(&ctx, &mut shell);
+                let frame = shell.docking.as_ref().unwrap().host.frame().unwrap();
+                let Some(body) = frame.layout.sections.iter().find(|s| s.instance.0 == panel).and_then(|s| s.body) else { continue };
+                seen += 1;
+                for (text, _, sizes) in drawn.iter().filter(|t| egui_rect(body).contains(t.1.center())) {
+                    // 20 is the name at the top of Properties.
+                    if !sizes.iter().all(|s| [TEXT, NOTE, 20.0].contains(s)) {
+                        wrong.push(format!("{panel} on {editor}: {text:?} at {sizes:?}"));
+                    }
+                }
+            }
+        }
+        assert!(seen > 20, "{seen} panels drawn");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_panel_alone_has_its_title_where_a_tab_has_it() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        let drawn = texts(&ctx, &mut shell);
+        let frame = shell.docking.as_ref().unwrap().host.frame().unwrap();
+        // How far the first title is from the left of its card, and its size.
+        let title = |panel: &str| {
+            let s = frame.layout.sections.iter().find(|s| s.instance.0 == format!("view.panel.{panel}") || s.tabs.iter().any(|t| t.instance.0 == format!("view.panel.{panel}"))).unwrap();
+            let header = egui_rect(s.header);
+            let first = drawn.iter().filter(|t| header.contains(t.1.center())).min_by(|a, b| a.1.left().total_cmp(&b.1.left())).unwrap();
+            (s.tabs.len(), (first.1.left() - header.left()).round(), first.2.clone())
+        };
+        let (alone, tabbed) = (title("messages"), title("components"));
+        assert!(alone.0 < 2 && tabbed.0 == 2);
+        assert_eq!((alone.1, alone.2), (tabbed.1, tabbed.2));
     }
 
     #[test]

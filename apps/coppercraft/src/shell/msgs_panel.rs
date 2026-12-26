@@ -6,7 +6,7 @@ use super::Shell;
 use super::dialog::Kept;
 use super::msgs::{CHIPS, COLS, Dest, Kind, Msg, View, checked_at, clock, date, icon, utc_offset};
 use super::panel_parts::{CONTROL, Col, More, Table, button, chip, dim, empty};
-use super::panel_rows::TEXT;
+use super::panel_rows::{NOTE, TEXT};
 use super::prop_rows;
 use coppercraft_model::Id;
 use coppercraft_model::geom::Point;
@@ -300,7 +300,7 @@ impl Shell {
                     clear = button(ui, "Clear", "Take every message out of the list").clicked();
                     again = button(ui, "Check again", "Validate the project and check every board").clicked();
                     if let Some(said) = said {
-                        ui.label(egui::RichText::new(said).size(TEXT).color(Tokens::get().form_dim));
+                        ui.label(egui::RichText::new(said).size(NOTE).color(Tokens::get().form_dim));
                     }
                 });
             });
@@ -429,7 +429,7 @@ impl Shell {
                 ui.painter().galley(r.min + vec2(LEFT, PAD), ui.painter().layout_job(job), ink);
                 let under = Rect::from_min_max(pos2(r.left() + LEFT, r.bottom() - PAD - LINE), pos2(r.right() - 6.0, r.bottom() - PAD));
                 let says = [m.from(), m.doc.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
-                super::panel_rows::line_text(ui, under, egui::Align::Min, &says, FontId::proportional(TEXT - 1.0), if on { t.form_ink } else { t.form_dim });
+                super::panel_rows::line_text(ui, under, egui::Align::Min, &says, FontId::proportional(NOTE), if on { t.form_ink } else { t.form_dim });
                 view.row(m, &resp, counts, acts);
             }
         });
