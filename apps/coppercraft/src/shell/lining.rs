@@ -11,7 +11,7 @@ use crate::view::{self, Nearby};
 use coppercraft_engine::line_up::{Corner, Guide, Hold, Rule};
 use coppercraft_engine::{Sel, commands, sch_snap};
 use coppercraft_model::geom::{Coord, Point, Rect};
-use coppercraft_model::{Id, pcb, sch};
+use coppercraft_model::{Id, copper, pcb, sch};
 use egui::{Align2, Color32, FontId, Shape, Stroke, vec2};
 
 /// How far a guide pulls from, and how far away the objects it knows of may be, on screen.
@@ -157,14 +157,62 @@ impl Shell {
 
     /// The copper a click of the routing tool would start or end on, for its marker.
     pub(super) fn route_target(&self, raw: Point, tol: Coord) -> Option<Point> {
-        let b = self.board_index().and_then(|i| self.session.project.boards.get(i)).filter(|_| matches!(self.tool, Tool::Route { .. }) && !self.opts.paused)?;
+        if !matches!(self.tool, Tool::Route { .. }) || self.opts.paused {
+            return None;
+        }
         let (at, copper) = if self.live.is_some() {
             self.board_snap(raw, tol)
         } else {
-            let (at, copper, _) = super::tools::route_start(b, raw, tol, prefs::board_grid(), &|l| self.can_pick(l));
+            let (at, copper, _) = self.route_from(raw, tol)?;
             (at, copper)
         };
         copper.map(|_| at)
+    }
+
+    /// Where a click at `raw` starts a route: [`super::tools::route_start`], with the current layer
+    /// first when copper on it is under the click, and the layer to start on. That is the current
+    /// one where the copper found is on it, else the nearest signal layer the copper is on, shown
+    /// ones first. None leaves it to `route_start_layer`: no copper, or it goes through a plane.
+    pub(super) fn route_from(&self, raw: Point, tol: Coord) -> Option<(Point, Option<Option<String>>, Option<pcb::Layer>)> {
+        let index = self.board_index()?;
+        let b = self.session.project.boards.get(index)?;
+        let (layers, now) = (copper::layers(b), self.layers.get(self.active_layer)?.id);
+        let (cache, place) = (self.pick_cache(index, b), |l| copper::position(&layers, l));
+        let here = place(now);
+        // The copper at a point: its layer, its net, and the first and last position it is on.
+        let copper_at = |q: Point, tol: Coord| -> Vec<_> {
+            let on = cache.under(b, q, tol).filter(|c| self.can_pick(c.0) && (c.0 == pcb::Layer::MultiLayer || place(c.0).is_some()));
+            on.map(|(l, net, _, ends)| {
+                let [from, to] = ends.unwrap_or([l, l]).map(place);
+                (l, net, from.zip(to).map_or((0, layers.len() - 1), |(a, z)| (a.min(z), a.max(z))))
+            }).collect()
+        };
+        let reaches = |(first, last): (usize, usize), p: Option<usize>| p.is_some_and(|p| (first..=last).contains(&p));
+        let mut under = copper_at(raw, 0);
+        if under.is_empty() {
+            under = copper_at(raw, tol);
+        }
+        let first = under.iter().any(|c| reaches(c.2, here));
+        let missed = under.iter().any(|c| c.0 == pcb::Layer::MultiLayer && !reaches(c.2, here));
+        let pull = |l| self.can_pick(l) && (!first || l == now || l == pcb::Layer::MultiLayer && !missed);
+        let (at, net, line) = super::tools::route_start(b, raw, tol, prefs::board_grid(), &pull);
+        let Some(name) = &net else { return Some((at, net, None)) };
+        let mut found = copper_at(at, 0);
+        found.retain(|c| pull(c.0) && c.1.and_then(|n| b.net_name(n)) == name.as_deref());
+        if copper::plane(b, now).is_some() && found.iter().any(|c| c.2 == (0, layers.len() - 1)) {
+            return Some((at, net, None));
+        }
+        let hidden = |l| self.layers.iter().any(|x| x.id == l && !x.visible);
+        let signal = layers.iter().enumerate().filter(|(i, l)| copper::plane(b, **l).is_none() && found.iter().any(|c| reaches(c.2, Some(*i))));
+        let near = signal.min_by_key(|(i, l)| (Some(*i) != here, hidden(**l), i.abs_diff(here.unwrap_or(0))));
+        Some((at, net, near.map(|(_, l)| *l).or(line)))
+    }
+
+    /// Make the layer a route starts on the current one.
+    pub(super) fn route_layer_current(&mut self, layer: Option<pcb::Layer>) {
+        if let Some(i) = layer.and_then(|l| self.layers.iter().position(|x| x.id == l)) {
+            self.active_layer = i;
+        }
     }
 
     /// The boxes on board `index` near `at` to line up with, and the board's own. `skip` is what is
