@@ -87,7 +87,7 @@ impl Writing {
         self.temps.push(tmp.clone());
         std::fs::write(&tmp, bytes)?;
         fault::at("write", &path)?;
-        if let Ok(old) = path.metadata() {
+        if let (Ok(old), Ok(new)) = (path.metadata(), tmp.metadata()) && old.permissions() != new.permissions() {
             // Not every disk keeps permissions, and no save should fail for them.
             let _ = std::fs::set_permissions(&tmp, old.permissions());
         }
