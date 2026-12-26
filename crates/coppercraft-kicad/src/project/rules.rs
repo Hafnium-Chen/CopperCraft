@@ -30,12 +30,24 @@ fn quoted(s: &str) -> String {
 
 /// Whether `name` fits `pattern`, in which `*` is any text and `?` any one character.
 fn fits(pattern: &[char], name: &[char]) -> bool {
-    match (pattern.first(), name.first()) {
-        (None, None) => true,
-        (Some('*'), _) => fits(&pattern[1..], name) || !name.is_empty() && fits(pattern, &name[1..]),
-        (Some(p), Some(n)) if *p == '?' || p == n => fits(&pattern[1..], &name[1..]),
-        _ => false,
+    let (mut p, mut n) = (0, 0);
+    // The last `*`, and how much of the name it has taken: only that one ever has to give.
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, n));
+                p += 1;
+            }
+            Some(c) if *c == '?' || *c == name[n] => (p, n) = (p + 1, n + 1),
+            _ => {
+                let Some((at, taken)) = star else { return false };
+                star = Some((at, taken + 1));
+                (p, n) = (at + 1, taken + 1);
+            }
+        }
     }
+    pattern[p..].iter().all(|c| *c == '*')
 }
 
 fn mm_text(v: f64) -> String {
@@ -284,6 +296,7 @@ mod tests {
     fn patterns_and_conditions_are_read() {
         let is = |p: &str, n: &str| fits(&p.chars().collect::<Vec<_>>(), &n.chars().collect::<Vec<_>>());
         assert!(is("USB_*", "USB_DP") && is("*", "") && is("A?C", "ABC") && !is("USB_*", "XUSB_") && !is("A", "AB"));
+        assert!(is("*A*B*", "xAyABz") && !is("*A*B", "AxBy") && !is(&"*a".repeat(40), &"a".repeat(39)));
         let names = |l: &str| (l == "F.Cu").then(|| "Top Layer".to_string());
         assert_eq!(condition("A.NetClass == 'It' && B.Type == 'Via' && A.Layer == 'F.Cu'", &names).unwrap(), ["InNetClass('It') and OnLayer('Top Layer')", "IsVia"]);
         assert_eq!(condition("", &names).unwrap(), ["All", "All"]);
