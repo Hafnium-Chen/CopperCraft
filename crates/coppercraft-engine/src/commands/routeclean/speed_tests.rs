@@ -211,8 +211,9 @@ fn nets_with_turned_pads_stay_connected() {
     assert!(unchecked * 4 < before, "{unchecked} of {before} nets still open without the check");
 }
 
-/// Pours filled for real, then cut by tracks of another net without a repour. Once all is filled
-/// again, the net is in no more pieces than with its old routing still there.
+/// Pours filled for real, then cut by tracks of another net without a repour; with `rivals`, pours
+/// of another net lie over them, some of them out of date. Once all is filled again, the net is in
+/// no more pieces than with its old routing still there.
 #[test]
 fn nets_with_out_of_date_pours_stay_connected() {
     let plain = board(false);
@@ -223,46 +224,90 @@ fn nets_with_out_of_date_pours_stay_connected() {
         coppercraft_pour::repour_all(&mut b).unwrap();
         World::new(&b).pad_pieces(NET, &HashSet::new())
     };
-    let (mut replaced, mut kept, mut trusted, mut worse) = (0, 0, 0, vec![]);
-    for seed in 1..=3000 {
-        let (mut b, new) = random(&plain, seed);
-        let mut r = Dice(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
-        b.items.retain(|i| !matches!(i.kind, Kind::Pour(_)));
-        let route: Vec<_> = b.items.iter().filter(|i| new.contains(&i.id)).cloned().collect();
-        b.items.retain(|i| !new.contains(&i.id));
-        for k in 0..2 {
-            let (a, layer) = (r.point(5), if k == 0 { Layer::Copper(0) } else { r.layer() });
-            let z = a + pt(3_000_000, 2_500_000);
-            let settings = pcb::PourSettings { pads: Some(pcb::PourConnect::Direct), ..Default::default() };
-            b.items.push(item(9000 + k, NET, Kind::Pour(pcb::Pour { name: format!("P{k}"), layer, outline: vec![a, pt(z.x, a.y), z, pt(a.x, z.y)], net: Some(NET), order: k as u32, remove_islands: true, settings, fill: Shared::default(), poured: 0 })).into());
-            for n in 0..2 {
-                let at = a + pt(500_000 + 2_000_000 * n, 500_000 + 1_500_000 * r.below(2) as Coord);
-                b.items.push(item(9100 + 10 * k + n as u64, NET, Kind::Pad(pcb::Pad { size: pt(400_000, 400_000), layer, ..Dice(1).pad(at) })).into());
+    for rivals in [false, true] {
+        let (mut fresh, mut replaced, mut kept, mut trusted, mut worse) = ([0, 0], 0, 0, 0, vec![]);
+        for seed in 1..=if rivals { 1000 } else { 3000 } {
+            let (mut b, new) = random(&plain, seed);
+            let mut r = Dice(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
+            pour_over(&mut b, &new, &mut r, rivals);
+            s.project.boards[0] = b.clone().into();
+            let done = auto::replaced(&mut s, 0, &new).unwrap();
+            // Without the new route, which puts pours out of date itself.
+            let mut was = b.clone();
+            was.items.retain(|i| !new.contains(&i.id));
+            let current = coppercraft_pour::stale(&was).is_empty();
+            kept += usize::from(done.kept);
+            if current && (done.kept || !done.ids.is_empty()) {
+                fresh[usize::from(done.kept)] += 1;
+            }
+            if done.ids.is_empty() {
+                continue;
+            }
+            replaced += 1;
+            trusted += usize::from(!current);
+            if pieces(&s.project.boards[0]) > pieces(&b) {
+                worse.push(seed);
             }
         }
-        coppercraft_pour::repour_all(&mut b).unwrap();
-        // One in four stays up to date.
-        for k in 0..r.below(4) {
-            let (layer, a) = (r.layer(), r.point(6));
-            let b2 = if r.one_in(2) { pt(a.x + 4_000_000, a.y) } else { pt(a.x, a.y + 4_000_000) };
-            b.items.push(item(9200 + k, pcb::NetId(1), Kind::Track { layer, a, b: b2, width: 250_000 }).into());
-        }
-        b.items.extend(route);
-        s.project.boards[0] = b.clone().into();
-        let done = auto::replaced(&mut s, 0, &new).unwrap();
-        kept += usize::from(done.kept);
-        if done.ids.is_empty() {
-            continue;
-        }
-        replaced += 1;
-        trusted += usize::from(!coppercraft_pour::stale(&b).is_empty());
-        if pieces(&s.project.boards[0]) > pieces(&b) {
-            worse.push(seed);
+        println!("rivals {rivals}: {replaced} routes replaced something, {trusted} with a pour out of date; {kept} kept; with fresh pours {} replaced, {} kept; {} worse once filled again: {worse:?}", fresh[0], fresh[1], worse.len());
+        assert!(worse.is_empty(), "rivals {rivals}: {worse:?}: the new route opened the net");
+        assert!(trusted > 100 && kept > 50, "{trusted} {kept}: the nets test too little");
+    }
+}
+
+/// Two pours of the net on `b`, for `nets_with_out_of_date_pours_stay_connected`. The new route
+/// `new` comes after them.
+fn pour_over(b: &mut pcb::Board, new: &[Id], r: &mut Dice, rivals: bool) {
+    let (rival, cut) = (pcb::NetId(1), pcb::NetId(2));
+    b.nets.push(pcb::Net { name: "X".into() });
+    b.items.retain(|i| !matches!(i.kind, Kind::Pour(_)));
+    let route: Vec<_> = b.items.iter().filter(|i| new.contains(&i.id)).cloned().collect();
+    b.items.retain(|i| !new.contains(&i.id));
+    let add = |b: &mut pcb::Board, id: u64, net, a: Point, layer, order, remove_islands| {
+        let z = a + pt(3_000_000, 2_500_000);
+        let settings = pcb::PourSettings { pads: Some(pcb::PourConnect::Direct), ..Default::default() };
+        b.items.push(item(9000 + id, net, Kind::Pour(pcb::Pour { name: format!("P{id}"), layer, outline: vec![a, pt(z.x, a.y), z, pt(a.x, z.y)], net: Some(net), order, remove_islands, settings, fill: Shared::default(), poured: 0 })).into());
+    };
+    let line = |id: u64, net, layer, a: Point, right: bool| {
+        let to = if right { pt(a.x + 4_000_000, a.y) } else { pt(a.x, a.y + 4_000_000) };
+        item(id, net, Kind::Track { layer, a, b: to, width: 250_000 })
+    };
+    let mut areas = vec![];
+    for k in 0..2 {
+        let (a, layer) = (r.point(5), if k == 0 { Layer::Copper(0) } else { r.layer() });
+        add(b, k, NET, a, layer, if rivals { r.below(4) as u32 } else { k as u32 }, true);
+        areas.push((a, layer));
+        for n in 0..2 {
+            let at = a + pt(500_000 + 2_000_000 * n, 500_000 + 1_500_000 * r.below(2) as Coord);
+            b.items.push(item(9100 + 10 * k + n as u64, NET, Kind::Pad(pcb::Pad { size: pt(400_000, 400_000), layer, ..Dice(1).pad(at) })).into());
         }
     }
-    println!("{replaced} routes replaced something, {trusted} with a pour out of date; {kept} kept; {} worse once filled again: {worse:?}", worse.len());
-    assert!(worse.is_empty(), "{worse:?}: the new route opened the net");
-    assert!(trusted > 100 && kept > 50, "{trusted} {kept}: the nets test too little");
+    if rivals {
+        for k in 0..1 + r.below(3) {
+            let (at, layer) = areas[r.below(2) as usize];
+            let a = at + pt(r.below(9) as Coord - 4, r.below(9) as Coord - 4) * 500_000;
+            add(b, 10 + k, if r.one_in(4) { cut } else { rival }, a, layer, r.below(4) as u32, r.one_in(2));
+            let pad = pcb::Pad { size: pt(300_000, 300_000), layer, net: Some(rival), ..Dice(1).pad(a + pt(1_500_000, 250_000)) };
+            b.items.push(item(9300 + k, rival, Kind::Pad(pad)).into());
+            // Taken away again once all is filled, on some boards.
+            b.items.push(line(9400 + k, cut, layer, a + pt(500_000 * r.below(6) as Coord, 500_000 * r.below(5) as Coord), r.one_in(2)).into());
+        }
+    }
+    coppercraft_pour::repour_all(b).unwrap();
+    if rivals && r.one_in(2) {
+        b.items.retain(|i| !(9400..9410).contains(&i.id.0));
+    }
+    // One in four stays up to date.
+    for k in 0..r.below(4) {
+        let (layer, a) = (r.layer(), r.point(6));
+        b.items.push(line(9200 + k, if rivals { cut } else { rival }, layer, a, r.one_in(2)).into());
+    }
+    // The net's own pours are up to date again, those over them are not.
+    if rivals && r.one_in(2) {
+        let set = coppercraft_pour::Settings::from_board(b);
+        coppercraft_pour::repour_many(b, &[Id(9000), Id(9001)], &set).unwrap();
+    }
+    b.items.extend(route);
 }
 
 /// Rows of a net's tracks with a fanout to a via at each corner, `n` in all, and a new way round one

@@ -2,6 +2,8 @@
 //! them, and order changes that leave the pours they do not reach up to date.
 
 use super::*;
+use coppercraft_model::Shared;
+use coppercraft_model::pcb::NetId;
 use geo::{Bounds, area, op};
 
 /// Less area than this is rounding, not copper (nm²: a square of 10 µm).
@@ -19,8 +21,10 @@ pub struct Blocked {
 /// A pour's outline on its copper layer.
 struct Area<'a> {
     id: Id,
+    /// Its place among the board's items.
+    item: usize,
     layer: usize,
-    net: Option<coppercraft_model::pcb::NetId>,
+    net: Option<NetId>,
     pour: &'a coppercraft_model::pcb::Pour,
     shape: Shapes,
     bounds: Bounds,
@@ -47,7 +51,7 @@ fn areas(board: &Board) -> Vec<Area<'_>> {
         let Kind::Pour(pour) = &it.kind else { return None };
         let shape = geo::union(&geo::polygon(std::slice::from_ref(&pour.outline)));
         let bounds = geo::bounds(shape.iter().flatten().flatten());
-        Some((pour.order, i, Area { id: it.id, layer: layers.pos(pour.layer)?, net: pour.net.or(it.net), pour, shape, bounds }))
+        Some((pour.order, i, Area { id: it.id, item: i, layer: layers.pos(pour.layer)?, net: pour.net.or(it.net), pour, shape, bounds }))
     }).collect();
     v.sort_by_key(|a| (a.0, a.1));
     v.into_iter().map(|a| a.2).collect()
@@ -126,6 +130,66 @@ fn in_a_gap<'c>(board: &Board, a: &Area, by: &[&Area], copper: impl Fn() -> &'c 
         left += op(&geo::union(g), &geo::union(&near), OverlayRule::Difference).iter().map(area).sum::<f64>();
         left >= NOTHING
     })
+}
+
+/// Pours that lie over or beside each other on one layer, directly or by way of more of them: any
+/// of them can take copper from the others when they are filled again.
+pub struct Rivals {
+    /// Those of the net asked about.
+    pub own: Vec<Id>,
+    pub others: Vec<Id>,
+    /// Whether the others change with the board: what goes held one of them off, or what is new
+    /// takes copper from one that kept another off.
+    pub shift: bool,
+}
+
+/// The pours of `net` with those of other nets that can take copper from them, when the items
+/// `gone` of the net go and `new` ones came. Outlines count, not fills, which may be out of date.
+/// Internal planes are left out: their pours split them by size, whatever is filled.
+pub fn rivals(board: &Board, net: NetId, gone: &[Shared<Item>], new: &[Shared<Item>]) -> Vec<Rivals> {
+    let layers = Copper::of(board);
+    let mut all = areas(board);
+    all.retain(|a| !matches!(layers.0[a.layer], Layer::Plane(_)) && !a.shape.is_empty());
+    let own = |a: &Area| a.net == Some(net);
+    let on: BTreeSet<usize> = all.iter().filter(|a| own(a)).map(|a| a.layer).collect();
+    all.retain(|a| on.contains(&a.layer));
+    if all.iter().all(own) {
+        return vec![];
+    }
+    let (s, book) = (Settings::from_board(board), Book::of(board));
+    let tol = s.tolerance.max(100);
+    let gap = all.iter().map(|a| book.gaps(a.item, &s).reach()).fold(s.clearance, Coord::max) + 2 * tol + 1000;
+    let copper = |items: &[Shared<Item>]| flat::flatten(&Board { items: items.to_vec(), components: vec![], ..board.clone() }, tol);
+    let near = |cu: &[Cu], a: &Area| cu.iter().filter(|c| c.layer == a.layer).any(|c| {
+        let mut around = vec![];
+        c.geo.grown_near(gap as f64, tol as f64, &a.bounds, &mut around);
+        geo::union(&around).iter().any(|g| geo::overlaps(g, &a.shape))
+    });
+    let (gone, new) = (copper(gone), copper(new));
+    let mut out = vec![];
+    while let Some(first) = all.iter().position(own) {
+        let mut group = vec![all.swap_remove(first)];
+        let mut next = 0;
+        while next < group.len() {
+            let (layer, bounds, mut wide) = (group[next].layer, group[next].bounds.grow(gap), vec![]);
+            for c in group[next].shape.iter().flatten() {
+                geo::stroke_ring(c, gap as f64, tol as f64, &mut wide);
+                wide.push(c.clone());
+            }
+            let wide = geo::union(&wide);
+            let (met, rest) = all.into_iter().partition(|a| a.layer == layer && a.bounds.meets(&bounds) && a.shape.iter().any(|g| geo::overlaps(g, &wide)));
+            all = rest;
+            group.extend::<Vec<Area>>(met);
+            next += 1;
+        }
+        let (own, others): (Vec<_>, Vec<_>) = group.into_iter().partition(own);
+        // One that loses copper leaves room for another only where there are two.
+        let several = others.iter().any(|a| a.net != others[0].net);
+        let shift = others.iter().any(|a| near(&gone, a) || several && near(&new, a));
+        let ids = |v: Vec<Area>| v.iter().map(|a| a.id).collect();
+        out.push(Rivals { own: ids(own), others: ids(others), shift });
+    }
+    out
 }
 
 /// Mark out of date the pours below `id` that the change of its outline from `was` reaches. Their

@@ -15,7 +15,7 @@ mod plane;
 mod rings;
 pub use geo::added;
 pub use kept::kept_off;
-pub use order::{Blocked, arrange, blocked, place, place_at, set_orders, smallest_first, touched, unblock};
+pub use order::{Blocked, Rivals, arrange, blocked, place, place_at, rivals, set_orders, smallest_first, touched, unblock};
 pub use plane::{claim_order, plane_relief, resplit};
 pub use rings::{Holed, Rings, rings_on_planes};
 

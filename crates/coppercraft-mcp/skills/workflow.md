@@ -316,7 +316,7 @@ A project imported by an older version keeps the pin's own name: import it again
    the tracks and vias only it used go, and `replaced` lists them. Branches, connections by way of another pad,
    rings, meshes, stubs and vias in a pour or plane of the net stay. A net that would lose a connection keeps all
    its routing and is named in `kept_nets`; so does one that could because a pour of it is out of date (repour, then
-   route again). `"remove_loops": false` keeps both ways.
+   route again), or because a pour of another net over it can take its copper at the next repour. `"remove_loops": false` keeps both ways.
    To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12mm", "8mm"], "via", "R1.1"]}`:
    it goes to each point or pad in turn, and `"via"` drops a via and carries on on the next signal layer down (`"via:top"` for a
    given layer). No route goes on an internal plane: give its net a pour there and drop vias to it. `mode` is walkaround, shove, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"

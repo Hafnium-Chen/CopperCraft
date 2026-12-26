@@ -9,8 +9,8 @@ use super::{Graph, Near, Node, Pads, Touching, find, graph, joins_of, links, loo
 use crate::commands::board_mut;
 use crate::{Result, Sel, Session};
 use coppercraft_drc::world::World;
-use coppercraft_model::geom::{Point, Rect, distance_to_segment};
-use coppercraft_model::{Id, copper, pcb};
+use coppercraft_model::geom::{Point, Polygon, Rect, distance_to_segment};
+use coppercraft_model::{Id, Shared, copper, pcb};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -120,7 +120,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let mut out: BTreeSet<Id> = g.vias.iter().filter(|v| bare.contains(&v.node)).map(|v| Id(v.id)).collect();
     out.extend(g.edges.iter().zip(&gone).filter(|(e, x)| **x && !pieces.contains_key(&e.0)).map(|(e, _)| Id(e.0)));
     let without: HashSet<Id> = out.iter().copied().chain(g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| Id(e.0))).collect();
-    let opens = opens(&whole, net, &without) || leans_on_old_pours(b, &whole, net, &without, &fresh);
+    let opens = opens(&whole, net, &without) || leans_on_unsure_pours(b, &work, &whole, net, &without, &fresh);
     let mut cuts = Cuts::new();
     let mut whole = BTreeSet::new();
     for (e, x) in g.edges.iter().zip(&gone) {
@@ -137,19 +137,50 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     Some(Plan { gone: (out, cuts), opens })
 }
 
-/// Whether the net could come apart without the items `gone` because a pour of it is out of date:
-/// its fill is then not the copper it will have. Nothing is filled again to find out.
-fn leans_on_old_pours(b: &pcb::Board, whole: &World, net: pcb::NetId, gone: &HashSet<Id>, fresh: &BTreeSet<Id>) -> bool {
+/// Whether the net could come apart without the items `gone` (as they are in `work`) because a pour
+/// of it cannot be counted on: its fill is out of date, or a pour of another net can take copper
+/// from it when that is filled again. Nothing is filled here to find out.
+fn leans_on_unsure_pours(b: &pcb::Board, work: &pcb::Board, whole: &World, net: pcb::NetId, gone: &HashSet<Id>, fresh: &BTreeSet<Id>) -> bool {
     let own: HashSet<Id> = b.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pour(p) if p.net.or(i.net) == Some(net))).map(|i| i.id).collect();
+    if own.is_empty() {
+        return false;
+    }
+    let these = |items: &[Shared<pcb::Item>], ids: &dyn Fn(Id) -> bool| items.iter().filter(|i| ids(i.id)).cloned().collect::<Vec<_>>();
+    let rivals = coppercraft_pour::rivals(b, net, &these(&work.items, &|id| gone.contains(&id)), &these(&b.items, &|id| fresh.contains(&id)));
+    let lost: HashSet<Id> = rivals.iter().filter(|r| r.shift).flat_map(|r| r.own.iter().copied()).collect();
+    // Filled again next to the old routing, one out of date could join all that is in its outline.
+    let filled = |ids: &HashSet<Id>| {
+        let mut full = work.clone();
+        for i in full.items.iter_mut().filter(|i| ids.contains(&i.id)) {
+            if let pcb::Kind::Pour(p) = &mut i.kind {
+                p.fill = vec![Polygon::new(p.outline.clone())].into();
+            }
+        }
+        World::new(&full)
+    };
     // Which are out of date takes a look at the whole board, so first whether it matters.
-    if own.is_empty() || !whole.may_cut_off(net, gone, &own) {
+    let matters = if lost.is_empty() {
+        whole.may_cut_off(net, gone, &own, &lost)
+    } else if whole.may_cut_off(net, gone, &HashSet::new(), &lost) {
+        return true;
+    } else {
+        filled(&lost).may_cut_off(net, gone, &own.difference(&lost).copied().collect(), &lost)
+    };
+    if !matters {
         return false;
     }
     // A fill flows into new tracks of its own net: those alone cut nothing.
     let mut was = b.clone();
     was.items.retain(|i| !(fresh.contains(&i.id) && i.net == Some(net) && line_box(&i.kind).is_some()));
-    let old: HashSet<Id> = coppercraft_pour::stale_of(&was, &|id| own.contains(&id)).into_iter().collect();
-    !old.is_empty() && whole.may_cut_off(net, gone, &old)
+    let asked = |id: Id| own.contains(&id) || rivals.iter().any(|r| r.others.contains(&id));
+    let stale: HashSet<Id> = coppercraft_pour::stale_of(&was, &asked).into_iter().collect();
+    let beside = rivals.iter().filter(|r| r.others.iter().any(|id| stale.contains(id))).flat_map(|r| r.own.iter());
+    let old: HashSet<Id> = own.iter().filter(|id| stale.contains(id)).chain(beside).filter(|id| !lost.contains(id)).copied().collect();
+    let blind: HashSet<Id> = lost.intersection(&stale).copied().collect();
+    if blind.is_empty() {
+        return !old.is_empty() && whole.may_cut_off(net, gone, &old, &lost);
+    }
+    filled(&blind).may_cut_off(net, gone, &old, &lost)
 }
 
 /// The box around a track or arc.

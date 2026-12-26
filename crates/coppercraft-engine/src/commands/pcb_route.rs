@@ -143,13 +143,18 @@ fn apply_tuned(s: &mut Session, board: usize, t: &coppercraft_route::Tuned) -> R
 }
 
 /// The out-of-date pours whose outline comes near one of `areas` (new copper cuts through them, or
-/// old copper no longer does), repoured when `refill` says so.
+/// old copper no longer does), repoured when `refill` says so. Pours that this puts out of date in
+/// turn are named as such.
 fn repour_crossed(b: &mut pcb::Board, areas: &[coppercraft_model::geom::Rect], refill: bool) -> Result<super::pour::Touched> {
     let near = |o: coppercraft_model::geom::Rect| areas.iter().any(|a| o.intersects(&a.inflate(nm_of_mm(1.0))));
     let stale = coppercraft_pour::stale(b);
     let mut ids = coppercraft_pour::pour_ids(b);
     ids.retain(|id| stale.contains(id) && b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if near(p.outline.iter().copied().collect()))));
-    super::pour::touch(b, ids, refill)
+    let mut done = super::pour::touch(b, ids, refill)?;
+    if !done.repoured.is_empty() {
+        done.stale = coppercraft_pour::stale_of(b, &|id| !stale.contains(&id)).iter().map(|i| i.0).collect();
+    }
+    Ok(done)
 }
 
 fn options(mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>) -> Options {
@@ -169,7 +174,7 @@ fn check_pad(b: &pcb::Board, r: &InteractiveRoute, from: &str, to: &str) -> Resu
     Ok(q)
 }
 
-cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. The new route replaces the old way between the same places: its tracks, and vias only it used, go or are cut back to where the new route leaves them, and are listed in `replaced`. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay. A net that would lose a connection, or could because a pour of it is out of date, keeps all its routing and is named in `kept_nets`. `remove_loops` false keeps both ways.", edits: true,
+cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. The new route replaces the old way between the same places: its tracks, and vias only it used, go or are cut back to where the new route leaves them, and are listed in `replaced`. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay. A net that would lose a connection, or could because a pour of it is out of date or a pour of another net over it can take its copper at the next repour, keeps all its routing and is named in `kept_nets`. `remove_loops` false keeps both ways.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to": "D1.2", "width": "0.25mm", "layer": 0, "mode": "walkaround"}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -140,12 +140,12 @@ impl World {
 
     /// [`cuts_off`](World::cuts_off), but the pours `old` are out of date, so what their fills join
     /// may not be joined. Those that touch what goes may have joined it to all they touch, and join
-    /// nothing afterwards.
-    pub fn may_cut_off(&self, net: NetId, without: &HashSet<Id>, old: &HashSet<Id>) -> bool {
+    /// nothing afterwards. The pours `lost` join what they touch, and may not once `without` is gone.
+    pub fn may_cut_off(&self, net: NetId, without: &HashSet<Id>, old: &HashSet<Id>, lost: &HashSet<Id>) -> bool {
         let (piece, _) = self.pieces(net, &|o| of(&self.objs[o], without) || of(&self.objs[o], old));
         let met: HashSet<usize> = piece.iter().filter(|(o, _)| of(&self.objs[**o], without)).map(|(_, p)| *p).collect();
         let known = |o: usize| !of(&self.objs[o], old);
-        self.parts(net, &|o| known(o) || piece.get(&o).is_some_and(|p| met.contains(p)), &|o| known(o) && !of(&self.objs[o], without))
+        self.parts(net, &|o| known(o) || piece.get(&o).is_some_and(|p| met.contains(p)), &|o| known(o) && !of(&self.objs[o], lost) && !of(&self.objs[o], without))
     }
 
     /// Whether copper of `net` that is joined with the objects `before` is not with those `after`.
