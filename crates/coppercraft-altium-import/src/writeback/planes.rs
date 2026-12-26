@@ -82,7 +82,9 @@ pub(super) fn prepare(b: &mut Board, file: &str, report: &mut Report) -> Planes 
         let direct = b.items.iter().all(|it| !matches!(&it.kind, Kind::Pour(p) if p.layer == layer && !matches!(p.settings.vias, None | Some(PourConnect::Direct))));
         solid = Some(solid.unwrap_or(true) && made && direct);
         if made {
+            let kept = coppercraft_pour::kept_off(b, layer);
             set_plane(b, place, true);
+            keep_off(b, at, kept, file, report);
         }
         kept.push((at, id));
     }
@@ -96,6 +98,19 @@ pub(super) fn prepare(b: &mut Board, file: &str, report: &mut Report) -> Planes 
     let edge = edge(b);
     let planes = kept.into_iter().filter_map(|(at, id)| plane(b, at, id, &edge, file, report)).collect();
     Planes { planes, outline: b.outline.clone() }
+}
+
+/// Make what keepouts take from the pours of the plane on stack layer `at` cutouts of it: Altium's planes
+/// go through keepouts.
+fn keep_off(b: &mut Board, at: usize, kept: coppercraft_pour::KeptOff, file: &str, report: &mut Report) {
+    let l = &b.stack.layers[at];
+    let Some(layer) = l.layer else { return };
+    if !kept.in_doubt.is_empty() {
+        let place = |&(c, p): &(Option<usize>, Point)| format!("{} at {:.3}, {:.3} mm", c.map_or("a free pad or via", |c| &b.components[c].designator), p.x as f64 / 1e6, p.y as f64 / 1e6);
+        let more = if kept.in_doubt.len() > 8 { format!(" and {} more", kept.in_doubt.len() - 8) } else { String::new() };
+        report.warnings.push(format!("{file}: a keepout on plane {} reaches over the hole of {}{more}, which joins the plane beside it here. Altium joins a plane at the hole, so check there that it is connected, or move the keepout away from it", l.name, kept.in_doubt.iter().take(8).map(place).collect::<Vec<_>>().join(", ")));
+    }
+    b.items.extend(kept.voids.into_iter().map(|polygon| Item { id: Id(0), origin: None, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } }.into()));
 }
 
 /// The rule that has vias join planes directly, put before the others of its kind. A board whose

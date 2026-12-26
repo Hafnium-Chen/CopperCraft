@@ -9,9 +9,11 @@ mod apart;
 mod book;
 mod flat;
 mod geo;
+mod kept;
 mod order;
 mod plane;
 pub use geo::added;
+pub use kept::{KeptOff, kept_off};
 pub use order::{Blocked, arrange, blocked, place, place_at, set_orders, smallest_first, touched, unblock};
 pub use plane::{plane_relief, resplit};
 
