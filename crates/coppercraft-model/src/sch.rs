@@ -858,6 +858,20 @@ pub struct PartAttrs {
     /// library reference.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub design_item_id: String,
+    /// What the part is in the other channels of a sheet used more than once, where each use has
+    /// its own designator, as in KiCad: by the key of the part there (the sheet symbols above it
+    /// and the part, by item id, as `12/40/7`). Without an entry a channel's part is named after the
+    /// drawn one.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub channels: std::collections::BTreeMap<String, ChannelPart>,
+}
+
+/// A part in one channel of a repeated sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ChannelPart {
+    pub designator: String,
+    /// Which part of a multi-part component it is there, from 1.
+    pub part: u32,
 }
 
 impl Component {
