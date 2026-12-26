@@ -25,8 +25,12 @@ fn empty() -> Session {
 }
 
 fn line(s: &mut Session, net: &str, pts: &[Mm]) -> Vec<u64> {
+    wide(s, net, 0.2, pts)
+}
+
+fn wide(s: &mut Session, net: &str, width: f64, pts: &[Mm]) -> Vec<u64> {
     let pts: Vec<_> = pts.iter().map(|p| json!([nm(p.0), nm(p.1)])).collect();
-    let r = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": pts, "width": "0.2mm", "net": net})).unwrap();
+    let r = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": pts, "width": nm(width), "net": net})).unwrap();
     r["ids"].as_array().unwrap().iter().map(|i| i.as_u64().unwrap()).collect()
 }
 
@@ -123,7 +127,7 @@ fn safe(s: &mut Session, ids: &[u64], dy: f64, mode: Option<&str>) -> Value {
         assert!(r["note"].as_str().is_some_and(|n| n.len() > 20), "says why: {r}");
     }
     let after = faults(s);
-    let mut told = || s.run("pcb.drc", json!({"board": 0})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] != "diff_pair").map(|v| v["message"].to_string()).collect::<Vec<_>>();
+    let mut told = || s.run("pcb.drc", json!({"board": 0})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| ["clearance", "short", "unrouted", "edge_clearance", "keep_out"].contains(&v["kind"].as_str().unwrap())).map(|v| v["message"].to_string()).collect::<Vec<_>>();
     assert!(!worse(&before, &after), "{:?} {before:?} became {after:?}: {r}", told());
     r
 }
@@ -161,6 +165,32 @@ fn an_arc_in_a_bump_pushes_what_can_move() {
     let r = safe(&mut s, &[p], -0.5, Some("shove"));
     assert_eq!((&r["moved"], r["note"].is_null()), (&json!(4), true), "{r}");
     assert!(r["pushed"].as_u64() > Some(0), "{r}");
+}
+
+/// Where both halves leave the line at once, away from each other or one inside the other, no piece of
+/// either, picked alone or with one of the other half, may be dragged into a fault or a narrower gap.
+#[test]
+fn bumps_opposite_or_inside_each_other_keep_the_rules() {
+    let opposite = ([(-6.0, 0.0), (-6.0, 0.6), (-5.0, 0.6), (-5.0, 0.0)], [(-6.0, -0.4), (-6.0, -1.0), (-5.0, -1.0), (-5.0, -0.4)]);
+    let nested = ([(-3.0, 0.0), (-3.0, 0.9), (1.0, 0.9), (1.0, 0.0)], [(-2.6, -0.4), (-2.6, 0.5), (0.6, 0.5), (0.6, -0.4)]);
+    for (p, n) in [opposite, nested] {
+        let path = |y: f64, mid: [Mm; 4]| [&[(-9.0, y)][..], &mid, &[(9.0, y)]].concat();
+        let mut s = empty();
+        let ids = [line(&mut s, NETS[0], &path(0.0, p)), line(&mut s, NETS[1], &path(-0.4, n))];
+        let was = s.project.boards.clone();
+        let mut moved = 0;
+        for mode in [None, Some("stop"), Some("shove")] {
+            for dy in [0.7, -0.7] {
+                for k in 0..5 {
+                    for picks in [vec![ids[0][k]], vec![ids[1][k]], vec![ids[0][k], ids[1][k]], vec![ids[0][k], ids[1][4 - k]]] {
+                        s.project.boards = was.clone();
+                        moved += usize::from(safe(&mut s, &picks, dy, mode)["moved"] != 0);
+                    }
+                }
+            }
+        }
+        assert!(moved > 40, "most of them can move: {moved}");
+    }
 }
 
 /// P with a branch or a via at x = 0; N straight below with a square bump from `x0` to `x1`.
@@ -280,6 +310,84 @@ fn a_drag_that_moves_nothing_says_why() {
     }
 }
 
+/// A board of the review of #1194 (its random boards 632, 11169, 11919, 2769 and 180, turned so that
+/// the pair runs along x): the tracks of P and N, and which one was dragged how far.
+struct Found {
+    seed: u32,
+    width: f64,
+    p: &'static [Mm],
+    n: &'static [Mm],
+    /// Ends on vias.
+    vias: &'static [(usize, Mm)],
+    /// The half and its track, from 0.
+    pick: (usize, usize),
+    dy: f64,
+}
+
+const FOUND: [Found; 4] = [
+    Found {
+        seed: 632, width: 0.224, vias: &[], pick: (0, 1), dy: -0.749,
+        p: &[(-2.916, -2.916), (0.0, 0.0), (2.487, 0.0), (3.646, 1.159), (4.599, 1.159), (5.758, 0.0), (5.758, -4.212)],
+        n: &[(-2.631, -3.201), (0.167, -0.403), (0.856, -1.092), (2.029, -1.092), (2.718, -0.403), (3.858, -0.403), (3.858, -1.194), (4.386, -1.194), (4.386, -0.403), (5.355, -0.403), (5.355, -4.212)],
+    },
+    Found {
+        seed: 11169, width: 0.134, vias: &[(0, (5.12, 0.0)), (1, (5.12, -0.294))], pick: (0, 5), dy: -1.392,
+        p: &[(0.0, 4.927), (0.0, 0.0), (0.883, 0.0), (0.883, 1.12), (1.946, 1.12), (1.946, 0.0), (3.938, 0.0), (4.529, 1.245), (5.12, 0.0)],
+        n: &[(-0.294, 4.927), (-0.294, -0.294), (-0.294, -1.517), (0.767, -1.517), (0.767, -0.294), (2.635, -0.294), (2.635, -1.053), (3.814, -1.053), (3.814, -0.294), (5.12, -0.294)],
+    },
+    Found {
+        seed: 11919, width: 0.158, vias: &[(0, (-0.74, -0.74)), (1, (-0.516, -0.963))], pick: (1, 1), dy: -0.605,
+        p: &[(-0.74, -0.74), (0.0, 0.0), (0.992, 0.992), (1.951, 0.992), (2.943, 0.0), (8.65, 0.0), (8.65, -4.299)],
+        n: &[(-0.516, -0.963), (0.131, -0.316), (5.255, -0.316), (6.202, -1.263), (7.387, -1.263), (8.334, -0.316), (8.334, -4.299)],
+    },
+    Found {
+        seed: 2769, width: 0.101, vias: &[], pick: (1, 8), dy: 0.1467,
+        p: &[(-3.0, -0.773), (0.0, -0.773), (0.0, 0.0), (2.479, 0.0), (3.627, 1.148), (4.695, 1.148), (5.843, 0.0), (8.497, -2.654), (11.497, -2.654)],
+        n: &[(-3.0, -1.039), (0.266, -1.039), (0.266, -0.266), (0.829, -0.829), (1.414, -0.829), (1.977, -0.266), (4.171, -0.266), (4.43, -1.362), (4.689, -0.266), (5.733, -0.266), (8.387, -2.92), (11.497, -2.92)],
+    },
+];
+
+#[test]
+fn one_half_dragged_alone_stops_at_the_other() {
+    for f in &FOUND {
+        for mode in [None, Some("stop"), Some("shove")] {
+            let mut s = empty();
+            let ids = [wide(&mut s, NETS[0], f.width, f.p), wide(&mut s, NETS[1], f.width, f.n)];
+            for (h, at) in f.vias {
+                via(&mut s, NETS[*h], *at);
+            }
+            let id = ids[f.pick.0][f.pick.1];
+            if f.vias.is_empty() {
+                safe(&mut s, &[id], f.dy, mode);
+                continue;
+            }
+            // Two vias are too close from the start, so another track of the same net beside one is
+            // another fault in the count, though nothing is closer than it was.
+            let (was, before) = (gap(&s.project.boards[0]), faults(&mut s));
+            let r = drag(&mut s, &[id], f.dy, mode);
+            let after = faults(&mut s);
+            assert!(gap(&s.project.boards[0]) >= was - 10.0 && after.get("short") <= before.get("short"), "{} {mode:?} {before:?} became {after:?}: {r}", f.seed);
+        }
+    }
+}
+
+#[test]
+fn the_gap_stays_where_bumps_of_both_halves_overlap() {
+    for mode in [None, Some("stop"), Some("shove")] {
+        // Board 180 of the review.
+        let mut s = empty();
+        line(&mut s, NETS[0], &[(-0.429, -0.429), (0.0, 0.0), (0.566, 0.544), (1.131, 0.0), (3.278, 0.0), (3.541, 0.549), (3.804, 0.0), (5.311, 0.0)]);
+        arc(&mut s, NETS[0], (5.8255, 0.0), 0.5145, 0.0, 180.0);
+        let p = line(&mut s, NETS[0], &[(6.34, 0.0), (8.659, 0.0)])[0];
+        line(&mut s, NETS[1], &[(-0.133, -0.725), (0.174, -0.419), (2.069, -0.419), (2.353, -1.208), (2.637, -0.419), (3.732, -0.419), (4.043, -0.975), (4.354, -0.419), (8.659, -0.419)]);
+        let r = safe(&mut s, &[p], -0.206, mode);
+        assert!(r["note"].is_string(), "{r}");
+        // The other way there is room.
+        let r = safe(&mut s, &[p], 0.206, mode);
+        assert!(r["note"].is_null() && r["moved"].as_u64() > Some(0), "{r}");
+    }
+}
+
 /// A pair between pads with, in each slot along it, a bump of either kind, a via, a branch or
 /// nothing on one half, and pads and tracks of other nets round it; the straight tracks of each half.
 fn any_board(rng: &mut Rng) -> (Session, [Vec<u64>; 2]) {
@@ -355,11 +463,7 @@ fn no_drag_makes_a_fault_a_narrower_gap_or_a_loose_end() {
                 continue;
             }
         };
-        // Without a bump beside the picked track it is a plain drag, which may be put anywhere.
-        if r["bumps"].is_null() && r["note"].is_null() {
-            continue;
-        }
-        bumps += 1;
+        bumps += usize::from(r["bumps"].is_number());
         moved += usize::from(r["moved"] != 0);
         let now = &s.project.boards[0];
         let what = format!("case {case}: {ids:?} by {dy} {mode:?}: {r}");

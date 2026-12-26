@@ -13,9 +13,11 @@ use super::drag::{Port, TOUCH, cross_point, left_off, nearest_on, on_arc, on_seg
 use crate::{Error, Result, Session, commands::board_mut};
 
 mod joint;
+mod loose;
 mod pair;
 mod run;
 pub(super) use joint::Whole;
+pub(super) use loose::drag_loose;
 pub(super) use pair::{bumpy, partner};
 use run::{Cut, Run};
 
@@ -379,12 +381,21 @@ pub(super) enum Check {
     Fixed,
 }
 
+/// Why a track, or a pair at its gap, does not move at all when no shape lets it.
+pub(super) const NO_ROOM: &str = "there is no room to slide that way with what the track is joined to: drag the other way, or move the tracks at its ends first";
+
 /// Why a drag went no farther.
 enum Stop {
     /// There is no such shape: a corner reaches a bump, or the tracks run out.
     Room,
     /// This is in the way (None: the board edge).
     Item(Option<coppercraft_route::ItemRef>),
+}
+
+/// What tells of `it` being in the way (None: the board edge).
+fn in_the_way(b: &pcb::Board, it: Option<&coppercraft_route::ItemRef>) -> String {
+    let what = it.map_or_else(|| "the board edge or a keepout".into(), |r| super::pcb_route::name_of(b, r));
+    format!("{what} is in the way, and any farther would be too close to it: move it first, or drag the other way")
 }
 
 /// `b` with the tracks of `cuts` in two pieces, the staying ones last with the ids `new` gives.
@@ -399,23 +410,45 @@ fn cut(b: &mut pcb::Board, cuts: &[Cut], mut new: impl FnMut() -> Id) {
     }
 }
 
-/// What is in the way of the two halves `s` of a pair where `plans` puts them. `room` is the copper
-/// round them, looked up when first asked for.
-fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<coppercraft_route::Room>, check: Check) -> Option<Stop> {
-    let gone = plans.iter().flat_map(|p| p.slid.iter().chain(&p.gone).copied().chain(p.moved.iter().map(|m| m.0))).map(|j| b.items[j].id).collect();
-    let nets: Vec<_> = s.iter().filter_map(|s| b.items[s.i].net).collect();
+/// The nets of a pair and the gap the rules ask for between them.
+type Own = Option<([pcb::NetId; 2], i64)>;
+
+/// The other half for one on `net`, as [`Room::narrowed`](coppercraft_route::Room::narrowed) takes it.
+fn half(own: Own, net: Option<pcb::NetId>) -> Option<(pcb::NetId, i64)> {
+    own.and_then(|(nets, gap)| Some((nets.into_iter().find(|n| Some(*n) != net)?, gap)))
+}
+
+/// What is in the way of the track or the two halves `s` of a pair where `plans` puts them. `room` is
+/// the copper round them, looked up when first asked for; `own` the pair whose gap is kept.
+fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<coppercraft_route::Room>, check: Check, own: Own) -> Option<Stop> {
+    let gone = plans.iter().flat_map(|p| p.slid.iter().chain(&p.gone).copied().chain(p.moved.iter().map(|m| m.0)).chain([p.item])).map(|j| b.items[j].id).collect();
+    let nets: Vec<_> = s.iter().filter_map(|s| b.items[s.i].net).chain(own.into_iter().flat_map(|o| o.0)).collect();
+    // Two halves beside each other at an odd angle turn a little against what stays of them.
+    let rounding = if s.len() == 2 && s[0].run.is_none() { 400.0 } else { pair::SLACK };
     s.iter().zip(plans).find_map(|(s, plan)| {
-        let (was, now) = (pair::lines(s, None, check == Check::Fixed), pair::lines(s, Some(plan), check == Check::Fixed));
+        let copper = |push: bool| {
+            let mut was = pair::lines(s, None, push);
+            was.extend(plan.moved.iter().map(|m| m.0).chain(plan.gone.iter().copied()).filter_map(|j| pair::track(s, j)));
+            (was, pair::lines(s, Some(plan), push))
+        };
+        let (was, now) = copper(check == Check::Fixed);
         if !room.as_ref().is_some_and(|r| r.covers(&now)) {
             *room = coppercraft_route::Room::new(b, &[&was[..], &now].concat());
         }
-        room.as_ref()?.blocker(b.items[s.i].id, &was, &now, &gone, (check == Check::Fixed).then_some(&nets[..])).map(Stop::Item)
+        let (room, like) = (room.as_ref()?, b.items[s.i].id);
+        let narrowed = |half| {
+            let (was, now) = copper(false);
+            room.narrowed(like, (&was, &now), &gone, half, rounding)
+        };
+        let half = half(own, b.items[s.i].net).and_then(narrowed).map(Some);
+        half.or_else(|| room.blocker(like, &was, &now, &gone, (check == Check::Fixed).then_some(&nets[..]))).map(Stop::Item)
     })
 }
 
 /// Drag `what` of `board` by `d`: it slides square to itself, both halves of a pair by the same
-/// amount, as far as there is room. `lands` are the pads and vias of the board.
-pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: &[Port], d: Point, check: Check) -> Result<serde_json::Value> {
+/// amount, as far as there is room. `lands` are the pads and vias of the board. With `pair` one half
+/// keeps its gap to the other.
+pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: &[Port], d: Point, check: Check, pair: bool) -> Result<serde_json::Value> {
     let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     let whole = if let Dragging::Whole(w) = what { Some(w) } else { None };
     let cuts = whole.map_or(&[][..], |w| &w.cuts);
@@ -439,15 +472,18 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
         return still("a track slides square to itself, and this drag goes along it or nowhere: give a dx, dy across the track".into());
     }
     let (mut room, mut stop) = (None, Stop::Room);
-    let mut plans = |k: f64| {
-        let off = scaled(n, k);
+    // The push itself refuses what one track of no pair cannot move.
+    let own = if pair && check != Check::No { pair::pair_of(b, first.i).map(|p| (p.1, p.2)) } else { None };
+    let check = if check == Check::Fixed && own.is_none() { Check::No } else { check };
+    let mut plans = |t: f64| {
+        let off = scaled(n, t);
         stop = Stop::Room;
         // With no room before a bump there is no drag, not one of a rounding.
         if off == Point::ZERO || whole.is_some() && off.length() <= (4 * TOUCH) as f64 {
             return None;
         }
         let plans: Vec<Plan> = if let [a, b] = &slides[..] { pair::plan(a, b, off).map(Vec::from) } else { slides.iter().map(|s| s.plan(off, None)).collect() }?;
-        if whole.is_some() && check != Check::No && let Some(why) = blocker(b, &slides, &plans, &mut room, check) {
+        if check != Check::No && let Some(why) = blocker(b, &slides, &plans, &mut room, check, own) {
             stop = why;
             return None;
         }
@@ -471,15 +507,16 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
             }
             // Just past there, what stopped it.
             plans(k * bad);
+            if matches!(stop, Stop::Item(_)) && scaled(n, k * good).length() <= (4 * TOUCH) as f64 {
+                found = None;
+            }
         }
     }
+    let tell = short && (whole.is_some() || matches!(stop, Stop::Item(_)));
     let why = match stop {
-        Stop::Item(it) => {
-            let what = it.map_or_else(|| "the board edge or a keepout".into(), |r| super::pcb_route::name_of(b, &r));
-            format!("{what} is in the way, and any farther would be too close to it: move it first, or drag the other way")
-        }
+        Stop::Item(it) => in_the_way(b, it.as_ref()),
         Stop::Room if whole.is_some() => "a corner of the pair is right at a length matching bump or has no straight track left to move along: drag the other way, or make the bump narrower".into(),
-        Stop::Room => "there is no room to slide that way with what the track is joined to: drag the other way, or move the tracks at its ends first".into(),
+        Stop::Room => NO_ROOM.into(),
     };
     let Some(plans) = found else { return still(why) };
     let (mut gone, mut new) = (vec![], vec![]);
@@ -528,7 +565,7 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
         board_mut(s, board)?.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Track { layer, a, b, width } }.into());
     }
     let mut out = json!({"moved": moved, "tracks_added": added});
-    if short && whole.is_some() {
+    if tell {
         out["note"] = json!(format!("stopped short: {why}"));
     }
     Ok(out)

@@ -7,7 +7,7 @@ use super::joint::{Whole, joint};
 use super::{Line, Plan, Port, Side, Slide};
 
 /// Rounding of the corners, which the gap may lose.
-const SLACK: f64 = 10.0;
+pub(super) const SLACK: f64 = 10.0;
 
 /// Tracks whose distances to a line differ by less than this are on one line.
 pub(super) const LEVEL: f64 = 1_000.0;
@@ -20,23 +20,32 @@ pub(in crate::commands) struct Half {
     pub(in crate::commands) name: String,
 }
 
-/// The pair that the track `i` is one half of: its name, the nets with that of `i` first, and how
-/// far apart the two can be: two and a half times the pair's gap (farther off they are not coupled).
-fn pair_of(b: &pcb::Board, i: usize) -> Option<(String, [pcb::NetId; 2], f64)> {
-    let pcb::Kind::Track { layer, a, b: e, .. } = b.items[i].kind else { return None };
-    let net = b.items[i].net.filter(|_| layer.is_copper() && a != e)?;
+/// The pair that the track or arc `i` is one half of: its name, the nets with that of `i` first, and the
+/// gap the rules ask for.
+pub(super) fn pair_of(b: &pcb::Board, i: usize) -> Option<(String, [pcb::NetId; 2], i64)> {
+    let layer = match &b.items[i].kind {
+        pcb::Kind::Track { layer, a, b, .. } if a != b => *layer,
+        pcb::Kind::Arc { layer, .. } => *layer,
+        _ => return None,
+    };
+    let net = b.items[i].net.filter(|_| layer.is_copper())?;
     let pair = pairs::diff_pairs(b).into_iter().find(|p| p.pos == net || p.neg == net)?;
     let other = if pair.pos == net { pair.neg } else { pair.pos };
-    let most = 2.5 * coppercraft_route::pair_rules(b, &pair, Some(layer)).gap.max(100_000) as f64;
-    Some((pair.name, [net, other], most))
+    let gap = coppercraft_route::pair_rules(b, &pair, Some(layer)).gap;
+    Some((pair.name, [net, other], gap))
+}
+
+/// How far apart the halves can be: farther off than two and a half times the gap they are not coupled.
+fn most(gap: i64) -> f64 {
+    2.5 * gap.max(100_000) as f64
 }
 
 /// The track that runs beside track `i` as the other half of its pair.
 pub(in crate::commands) fn partner(b: &pcb::Board, i: usize) -> Option<Half> {
-    let (name, [_, other], most) = pair_of(b, i)?;
+    let (name, [_, other], rule) = pair_of(b, i)?;
     let pcb::Kind::Track { a, b: e, .. } = b.items[i].kind else { return None };
     let (j, gap, _) = beside(b, i, &[(a, e)], other).min_by(|x, y| x.1.total_cmp(&y.1))?;
-    (gap <= most).then(|| Half { id: b.items[j].id.0, name })
+    (gap <= most(rule)).then(|| Half { id: b.items[j].id.0, name })
 }
 
 /// What moves as one when the `picks` (one or two items) are parts of a pair with length matching
@@ -47,8 +56,8 @@ pub(in crate::commands) fn bumpy(b: &pcb::Board, lands: &[Port], picks: &[usize]
     order.sort_unstable_by_key(|&i| b.items[i].id);
     order.dedup();
     let whole = order.iter().find_map(|&i| {
-        let (name, nets, most) = pair_of(b, i)?;
-        Some((name, joint(b, lands, i, nets, most)?))
+        let (name, nets, gap) = pair_of(b, i)?;
+        Some((name, joint(b, lands, i, nets, most(gap))?))
     });
     let (name, (whole, beyond)) = whole?;
     let has = |all: &[usize]| order.iter().all(|i| all.contains(i));
@@ -115,6 +124,11 @@ fn apart([a, b]: &[Vec<(Line, i64)>; 2]) -> f64 {
     a.iter().flat_map(|p| b.iter().map(|q| segment_distance(p.0.0, p.0.1, q.0.0, q.0.1))).fold(f64::INFINITY, f64::min)
 }
 
+/// The least room between the edges of the two halves.
+pub(super) fn gap([a, b]: &[Vec<(Line, i64)>; 2]) -> f64 {
+    a.iter().flat_map(|p| b.iter().map(|q| segment_distance(p.0.0, p.0.1, q.0.0, q.0.1) - (p.1 + q.1) as f64 / 2.0)).fold(f64::INFINITY, f64::min)
+}
+
 /// The dragged track and what meets it with their widths, as they were or as planned; `push` as for
 /// [`Run::lines`](super::Run::lines).
 pub(super) fn lines(s: &Slide, plan: Option<&Plan>, push: bool) -> Vec<(Line, i64)> {
@@ -137,7 +151,7 @@ pub(super) fn lines(s: &Slide, plan: Option<&Plan>, push: bool) -> Vec<(Line, i6
     left.chain(plan.add.iter().map(|l| (*l, s.width))).chain(own).collect()
 }
 
-fn track(s: &Slide, j: usize) -> Option<(Line, i64)> {
+pub(super) fn track(s: &Slide, j: usize) -> Option<(Line, i64)> {
     if let pcb::Kind::Track { a, b, width, .. } = s.b.items[j].kind { Some(((a, b), width)) } else { None }
 }
 

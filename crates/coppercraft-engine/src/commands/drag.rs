@@ -286,7 +286,7 @@ pub(super) fn left_off(b: &pcb::Board, wiring: &[usize], lands: &[&Port], but: &
     lost.chain(on).max_by(|p, q| far.distance(*p).total_cmp(&far.distance(*q)))
 }
 
-cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false; length matching bumps (where one half goes round while the other runs straight on) move along whole. Such a drag ends for both halves at the first via, pad or branch on either, and stops short, saying why in `note`, where a corner reaches a bump or, unless `mode` is \"ignore\", where any of it would come too close to other copper. A drag that moves nothing says why in `note` too. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round.", edits: true,
+cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false; length matching bumps (where one half goes round while the other runs straight on) move along whole. Such a drag ends for both halves at the first via, pad or branch on either, and stops short where a corner reaches a bump. Unless `mode` is \"ignore\", a drag of one track or of parts of a pair also stops short where it would come too close to other copper or narrow the gap of the pair; `note` says why. A drag that moves nothing says why in `note` too. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round.", edits: true,
     example: json!({"dx": "0.5mm", "dy": 0}),
     run: |s, v| {
         let a: DragArgs = params("pcb.drag", v)?;
@@ -316,7 +316,7 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
 /// Slide one track, or a differential pair picked by one or both of its halves; None when `items` are
 /// anything else.
 fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super::drag_track::Check) -> Result<Option<serde_json::Value>> {
-    use super::drag_track::{Check, Dragging, bumpy, drag_tracks, partner};
+    use super::drag_track::{Dragging, NO_ROOM, bumpy, drag_tracks, partner};
     if let [Sel::Board { board, id }, rest @ ..] = items
         && rest.len() < 2
         && let Some(b) = s.project.boards.get(*board)
@@ -328,7 +328,7 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: supe
         if pair && others.len() == rest.len() && let Some((name, what)) = bumpy(b, &lands, &[&[i][..], &others].concat()) {
             let mut out = match what {
                 Ok(whole) => {
-                    let mut out = drag_tracks(s, *board, Dragging::Whole(&whole), &lands, d, check)?;
+                    let mut out = drag_tracks(s, *board, Dragging::Whole(&whole), &lands, d, check, true)?;
                     out["bumps"] = json!(whole.bumps());
                     out
                 }
@@ -340,15 +340,15 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: supe
         // A pair's other half comes along, whether it was picked too or not.
         match if pair { partner(b, i) } else { None } {
             Some(half) if rest.iter().all(|r| *r == Sel::Board { board: *board, id: half.id }) => {
-                let mut out = drag_tracks(s, *board, Dragging::Tracks(&[*id, half.id]), &lands, d, Check::No)?;
+                let mut out = drag_tracks(s, *board, Dragging::Tracks(&[*id, half.id]), &lands, d, check, true)?;
                 // No room for the two at their gap: the one that was picked moves alone.
-                if out["moved"] == 0 && rest.is_empty() {
-                    return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, Check::No).map(Some);
+                if out["note"] == NO_ROOM && rest.is_empty() {
+                    return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, check, pair).map(Some);
                 }
                 out["pair"] = json!(half.name);
                 return Ok(Some(out));
             }
-            _ if rest.is_empty() => return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, Check::No).map(Some),
+            _ if rest.is_empty() => return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, check, pair).map(Some),
             _ => {}
         }
     }
@@ -360,6 +360,21 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super
     if let Some(out) = drag_beside(s, items, d, pair, check)? {
         return Ok(out);
     }
+    if pair
+        && check != super::drag_track::Check::No
+        && let [Sel::Board { board, .. }, rest @ ..] = items
+        && rest.len() < 2
+        && let picks = items.iter().filter_map(|i| if let Sel::Board { board: b, id } = i { (b == board).then_some(Id(*id)) } else { None }).collect::<Vec<_>>()
+        && picks.len() == items.len()
+        && let Some(out) = super::drag_track::drag_loose(s, *board, &picks, d, check, |s, d| drag_all(s, items, d))?
+    {
+        return Ok(out);
+    }
+    drag_all(s, items, d)
+}
+
+/// Move all of `items` by `d`, what is joined to them following.
+fn drag_all(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Value> {
     // Every place a track may be plugged into, before it moves.
     let mut moving: Vec<(usize, Port)> = vec![];
     for sel in items {

@@ -6,6 +6,7 @@ use coppercraft_drc::world::{SLACK, Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, NetId};
+use coppercraft_model::rules::ObjectKind;
 use std::collections::HashSet;
 
 /// Arcs are measured as chords this close to them, as DRC does it.
@@ -77,11 +78,34 @@ impl Room {
         bounds(lines).is_none_or(|r| self.area.contains(r.min) && self.area.contains(r.max))
     }
 
+    /// The track or arc of the other half of a pair, on `net`, that the lines `now` would come closer
+    /// to than `gap`, the rules' gap, or than the lines `was` were to that half when that is less.
+    /// `rounding` is what the corners may take of it.
+    pub fn narrowed(&self, like: Id, (was, now): (&Lines, &Lines), gone: &HashSet<Id>, (net, gap): (NetId, Coord), rounding: f64) -> Option<ItemRef> {
+        let layer = self.item(like)?.layer?;
+        let was: Vec<Shape> = was.iter().map(|((a, b), w)| Shape::capsule(*a, *b, *w)).collect();
+        let before = |o: &Ob| was.iter().map(|w| distance(w, &o.shape).0).fold(f64::INFINITY, f64::min);
+        let wiring = |o: &&Ob| o.layer == Some(layer) && o.net == Some(net) && o.info.is_some_and(|i| matches!(self.ix.world.infos[i].kind, ObjectKind::Track | ObjectKind::Arc));
+        let had = std::cell::LazyCell::new(|| self.ix.obs.iter().filter(wiring).map(before).fold(f64::INFINITY, f64::min));
+        now.iter().find_map(|&((a, b), width)| {
+            let new = Shape::capsule(a, b, width);
+            let stays = |o: &&Ob| wiring(o) && !o.src.is_some_and(|s| gone.contains(&self.board.items[s].id));
+            self.ix.near(layer, new.bbox.inflate(gap)).map(|o| &self.ix.obs[o]).filter(stays).find(|o| {
+                let d = distance(&new, &o.shape).0;
+                d + rounding < gap as f64 && d + 2.0 < before(o) && d + rounding < *had
+            })?.key.clone()
+        })
+    }
+
+    fn item(&self, id: Id) -> Option<&Ob> {
+        self.ix.obs.iter().find(|o| matches!(&o.key, Some(ItemRef::Item(i)) if *i == id))
+    }
+
     /// What `now`, where the lines `was` of the net of item `like` go, would be too close to and was
     /// not, or not as close; `Some(None)` is the board edge. The items `gone` have moved too. What
     /// can be pushed aside is no matter with `push`, unless it is of one of the nets given there.
     pub fn blocker(&self, like: Id, was: &Lines, now: &Lines, gone: &HashSet<Id>, push: Option<&[NetId]>) -> Option<Option<ItemRef>> {
-        let ob = self.ix.obs.iter().find(|o| matches!(&o.key, Some(ItemRef::Item(id)) if *id == like))?;
+        let ob = self.item(like)?;
         let info = &self.ix.world.infos[ob.info?];
         // Pushing keeps the full clearance; the check lets a rounding of it go.
         let slack = if push.is_some() { 0.0 } else { SLACK };
