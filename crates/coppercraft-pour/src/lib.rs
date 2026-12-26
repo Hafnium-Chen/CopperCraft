@@ -12,10 +12,12 @@ mod geo;
 mod kept;
 mod order;
 mod plane;
+mod rings;
 pub use geo::added;
 pub use kept::kept_off;
 pub use order::{Blocked, arrange, blocked, place, place_at, set_orders, smallest_first, touched, unblock};
 pub use plane::{claim_order, plane_relief, resplit};
+pub use rings::{Holed, Rings, rings_on_planes};
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
 use coppercraft_model::{Id, Project};
