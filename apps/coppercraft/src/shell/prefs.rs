@@ -510,6 +510,12 @@ const SCH_TREE: [(Page, &str); 8] = {
     out
 };
 
+/// Whether the tree lists `page`: a release leaves out a page with nothing built on it.
+fn listed(page: Page) -> bool {
+    let Page::Sch(s) = page else { return true };
+    SCH_PAGES.iter().find(|p| p.0 == s).and_then(|p| super::panel_fields::kind(&format!("prefs.schematic.{}", p.1))).is_some_and(|k| !k.sections.is_empty())
+}
+
 const TREE: [(&str, &[(Page, &str)]); 4] = [
     ("System", &[(Page::General, "General"), (Page::Autosave, "Autosave"), (Page::Keys, "Keyboard Shortcuts"), (Page::Navigation, "Cross Probing"), (Page::Outputs, "Outputs")]),
     ("Data Management", &[(Page::DeviceSheets, "Device Sheets")]),
@@ -620,7 +626,7 @@ impl Shell {
                             .show(ui, |ui| ui.vertical(|ui| {
                                 for (group, pages) in TREE {
                                     egui::CollapsingHeader::new(RichText::new(group).strong()).default_open(true).show(ui, |ui| {
-                                        for (page, label) in pages {
+                                        for (page, label) in pages.iter().filter(|p| listed(p.0)) {
                                             if ui.selectable_label(self.prefs_ui.page == *page, *label).clicked() {
                                                 self.prefs_ui.page = *page;
                                             }
@@ -950,6 +956,7 @@ impl Shell {
             .bindings
             .iter()
             .enumerate()
+            .filter(|(_, b)| !self.ui.leaves_out(&b.command, b.context))
             .map(|(i, b)| Row { index: Some(i), command: b.command.clone(), title: self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command)), keys: coppercraft_keymap::chord_text(&b.keys).replace(',', ", "), ctx: b.context })
             .collect();
         if self.prefs_ui.show_unbound {
@@ -1023,8 +1030,7 @@ impl Shell {
                 ui.label(RichText::new(format!("Rebinding {title}:")).strong());
                 ui.monospace(if typed.is_empty() { "press the keys now (several keys make a chord)".to_string() } else { typed.clone() });
             });
-            for &i in &conflicts {
-                let b = &map.bindings[i];
+            for b in conflicts.iter().map(|&i| &map.bindings[i]).filter(|b| !self.ui.leaves_out(&b.command, b.context)) {
                 let what = self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command));
                 ui.label(RichText::new(format!("{} clashes with {what} ({}). Set will unbind it.", coppercraft_keymap::chord_text(&b.keys).replace(',', ", "), match b.context { Context::Any => "all editors", Context::Schematic => "Schematic", Context::Pcb => "PCB" })).color(solidcraft_theme::Tokens::get().warning));
             }
@@ -1091,6 +1097,27 @@ mod tests {
         assert_eq!((grid_label(d.sheet_grid), grid_label(d.board_grid)), ("25mil".to_string(), "0.1mm".to_string()));
         assert!(!d.units_mm, "units open in mil, as the 25 mil sheet grid reads, so Location X and Y land on the grid");
         assert!(SHEET_GRIDS.iter().any(|g| g.0 == d.sheet_grid) && BOARD_GRIDS.iter().any(|g| g.0 == d.board_grid) && AUTOSAVE.iter().any(|a| a.0 == d.autosave_secs));
+    }
+
+    #[test]
+    fn keyboard_shortcuts_of_a_release_name_no_unbuilt_command() {
+        use super::super::{popout::fake, soon::release_view};
+        let listed = |what: &str| {
+            let ctx = fake::context();
+            let mut s = Shell::new(&ctx, None);
+            s.prefs_show_page("keys");
+            (s.prefs_ui.show_unbound, s.prefs_ui.filter) = (true, what.into());
+            fake::pass(&ctx, vec![], |ui| s.prefs_dialog(ui.ctx()));
+            let shown = fake::pass(&ctx, vec![], |ui| s.prefs_dialog(ui.ctx())).0;
+            assert!(s.prefs_ui.map.as_ref().unwrap().1.bindings.iter().any(|b| b.command == "edit.select.board"), "the keymap itself keeps its line");
+            shown.iter().filter(|t| t.0 == what).count()
+        };
+        // One with a shortcut, one with none, and a built one. The search box shows the text once.
+        let of = || ["edit.select.board", "pcb.design.xsignals.create_xsignals", "edit.properties"].map(&listed);
+        let dev = of();
+        assert!(dev.iter().all(|n| *n > 1), "{dev:?}");
+        let _view = release_view::set();
+        assert_eq!(of(), [1, 1, dev[2]]);
     }
 
     #[test]

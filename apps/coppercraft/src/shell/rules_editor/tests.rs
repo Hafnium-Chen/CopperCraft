@@ -212,6 +212,30 @@ fn a_scope_choice_and_its_query_are_the_same_thing() {
 }
 
 /// Every kind the board can hold is in the tree, with its rules under it, and opens without trouble.
+/// A release lists a kind nothing uses only for the rules the board has of it, and says so plainly.
+#[test]
+fn a_release_shows_an_unbuilt_kind_only_with_its_rules() {
+    let _view = crate::shell::soon::release_view::set();
+    let mut ui = Ui::new();
+    let idle: Vec<&RuleKind> = RuleKind::ALL.iter().filter(|k| !kinds::built(k)).collect();
+    let (bare, ruled) = (idle[0], idle[1]);
+    ui.shell.rules_ed.draft.retain(|r| r.kind() != *bare && r.kind() != *ruled);
+    ui.shell.rules_ed.draft.push(Rule::new(ruled.clone(), "Imported", 1));
+    ui.shell.rules_ed.folds.extend(kinds::CATEGORIES.iter().map(|c| c.1.to_string()));
+    let lines = ui.shell.rules_ed.lines(true);
+    let shown: Vec<&RuleKind> = lines.iter().filter_map(|l| if let Some(Sel::Kind(k)) = &l.sel { Some(k) } else { None }).collect();
+    assert!(shown.contains(&ruled) && !shown.contains(&bare));
+    assert!(shown.iter().all(|k| kinds::built(k) || !ui.shell.rules_ed.ranked(k).is_empty()));
+    assert!(RuleKind::ALL.iter().filter(|k| kinds::built(k)).all(|k| shown.contains(&k)));
+    assert!(lines.iter().all(|l| l.value != "Soon"));
+    assert!(lines.windows(2).all(|w| w[0].level > 0 || w[1].level > 0) && lines.last().unwrap().level > 0, "no empty folder");
+    for sel in [Sel::Kind(RuleKind::Clearance), Sel::Rule(0), Sel::Kind(ruled.clone())] {
+        ui.shell.rules_ed.select(sel);
+        assert!(ui.text().iter().all(|t| !t.0.to_lowercase().contains("soon") && t.0 != "Rule Wizard" && t.0 != "Table"));
+    }
+    assert!(ui.shows("Imported") && ui.shows(kinds::unused_note()));
+}
+
 #[test]
 fn every_kind_is_in_the_tree_and_opens() {
     let mut ui = Ui::new();

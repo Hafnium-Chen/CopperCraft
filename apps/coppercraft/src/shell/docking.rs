@@ -1406,6 +1406,25 @@ mod tests {
         assert!(back.instance(&InstanceId::new("view.panel.projects").unwrap()).unwrap().requested_open);
     }
 
+    /// A layout a beta saved with a panel that is not built opens in a release without it.
+    #[test]
+    fn a_layout_with_an_unbuilt_panel_opens_in_a_release() {
+        let all = registry(&panels());
+        let mut service = LayoutService::new(all.clone(), default_layout(&all).unwrap(), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 }).unwrap();
+        let (kind, id) = (PanelKind::new("view.panel.snippets").unwrap(), InstanceId::new("view.panel.snippets").unwrap());
+        let mutations = vec![
+            Mutation::Open { kind, instance: id.clone(), destination: Some(Destination::JoinTab { section: section("left"), index: 0 }) },
+            Mutation::Close { instance: InstanceId::new("view.panel.messages").unwrap() },
+        ];
+        service.dispatch(LayoutAction::Apply { expected_revision: None, mutations }).unwrap();
+        let bytes = save_bytes(&service.inspect().layout, &Away::new(), &all).unwrap();
+        let _view = super::super::soon::release_view::set();
+        let shell = Shell::new(&egui::Context::default(), None);
+        let back = load_bytes(Some(&bytes), &registry(&shell.ui.panels)).unwrap().0;
+        let open = |id: &str| back.instance(&InstanceId::new(id).unwrap()).is_ok_and(|i| i.requested_open);
+        assert!(!open("view.panel.snippets") && !open("view.panel.messages") && open("view.panel.projects"));
+    }
+
     #[test]
     fn side_docks_are_320_wide_unless_the_user_set_a_width() {
         let registry = registry(&panels());

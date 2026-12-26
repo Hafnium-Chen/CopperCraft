@@ -31,7 +31,7 @@ Parts are generated from parameters in `crates/coppercraft-parts/src/generate.rs
 1. Define it with `cmd!` in `crates/coppercraft-engine/src/commands.rs` or `commands/design.rs`, with an id that follows the Altium-like namespace and matches `keymap/altium.toml` if it has a shortcut.
 2. Parse params with `params::<T>()`; accept units through `Len` and points through `P`.
 3. Return JSON with created ids; refuse with a message that names objects and the next step.
-4. Add it to `BUILT` in `apps/coppercraft/src/shell/soon.rs` if the app exposes it, so its Soon badge goes away.
+4. Add it to `BUILT` in `apps/coppercraft/src/shell/soon.rs` if the app exposes it, so its Soon badge goes away and releases show it. `COPPERCRAFT_RELEASE_VIEW=1` gives a development build the release's view, without anything marked Soon.
 5. Add a test, and a line in `crates/coppercraft-mcp/skills/` if agents should know about it.
 
 ## Altium and KiCad compatibility
