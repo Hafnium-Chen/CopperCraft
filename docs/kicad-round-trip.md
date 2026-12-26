@@ -70,3 +70,7 @@ Each is finished, checked and pushed before the next. KiCad's own command line t
 2. **Board import** (`project.import_kicad`): stackup, nets, classes, footprints, copper, zones with fill, drawings, text, outline, rules. Checked by exporting the import and comparing Gerber and drill images, and pad nets, with those KiCad makes from the original.
 3. **Schematic import**: hierarchy, repeated sheets, labels, buses, symbols, fields, variants. Our netlist must equal the one KiCad exports.
 4. **Save into the originals** (`export.kicad` with the originals as `source`): no edit gives identical bytes; one edit changes only that object's lines; KiCad opens the result, and its netlist, Gerbers and checks differ from the original's only by that edit.
+
+## Running the tests on public projects
+
+The public KiCad projects are kept outside the repo. Set `COPPERCRAFT_KICAD_CORPUS` to their folder; without it those tests print `skipped`.
