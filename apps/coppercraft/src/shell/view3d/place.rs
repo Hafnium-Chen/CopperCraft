@@ -31,7 +31,7 @@ impl Canvas {
     }
 
     /// Put the place in the middle of the 2D view in the middle of 3D, at the same scale. The
-    /// camera keeps the way it looks.
+    /// camera keeps the way it looks: straight on, as it was made.
     pub fn look_as(self, cam: &mut Camera, doc: &Doc, b3: &Board3d) {
         let (at, half) = (doc.to_world(self.rect, self.free.center()), self.height() / 2.0 * f64::from(MM_PER_MIL / doc.zoom));
         cam.target = Vec3::new(f64::from(at.x * MM_PER_MIL), f64::from(at.y * MM_PER_MIL), face(b3, -cam.back().z));
@@ -255,6 +255,24 @@ mod tests {
         }
     }
 
+    /// #1119: nothing moves at the switch, whatever was done in 3D before.
+    #[test]
+    fn three_d_opens_straight_on_with_every_point_where_2d_had_it() {
+        let mut rig = Rig::board();
+        let points = [pos2(300.0, 250.0), pos2(720.0, 520.0), pos2(380.0, 610.0)];
+        for turn in [|_: &mut Camera| {}, |c: &mut Camera| c.orbit(90.0, -30.0), coppercraft_3d::flip_board] {
+            rig.look(CLOSE, 0.8);
+            let flat = points.map(|p| rig.shell.docs[rig.shell.active].to_screen(rig.window, p));
+            rig.enter();
+            for (at, was) in points.into_iter().zip(flat) {
+                assert!(rig.drawn(at).distance(was) < 1.0, "{at:?} is at {:?}, was at {was:?}", rig.drawn(at));
+            }
+            rig.cam(turn);
+            rig.frame();
+            rig.leave();
+        }
+    }
+
     #[test]
     fn two_d_opens_where_the_3d_view_was_left() {
         let mut rig = Rig::board();
@@ -371,7 +389,7 @@ mod tests {
         rig.shell.dispatch("view.3d_layout_mode");
         rig.settle();
         let (at, b) = (rig.drawn(rig.whole()), rig.cam(|c| *c));
-        assert!(at.distance(rig.free.center()) < 40.0 && b.pitch == 0.75, "{at:?} {b:?}");
+        assert!(at.distance(rig.free.center()) < 40.0 && b.pitch > 1.5, "{at:?} {b:?}");
         rig.leave();
         let fitted = rig.view();
         rig.look(CLOSE, 5.0);

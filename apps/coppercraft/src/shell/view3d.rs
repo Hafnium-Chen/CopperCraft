@@ -513,7 +513,9 @@ impl Shell {
         v.canvas = Some(canvas);
         let doc = &mut self.docs[self.active];
         if v.cam.is_none() {
-            let mut c = coppercraft_3d::camera(&b3, &std::env::var("COPPERCRAFT_3D_VIEW").unwrap_or_default(), f64::from(free.width() / free.height().max(1.0))).unwrap_or_default();
+            // Straight on from above, as the 2D view looks: nothing moves but the models appearing.
+            let (spec, aspect) = (std::env::var("COPPERCRAFT_3D_VIEW").unwrap_or_default(), f64::from(free.width() / free.height().max(1.0)));
+            let mut c = coppercraft_3d::camera(&b3, if spec.is_empty() { "top" } else { &spec }, aspect).unwrap_or_default();
             // A 2D view still to be fitted has no place yet: the whole board, as fitted.
             if doc.fit.is_none() {
                 canvas.look_as(&mut c, doc, &b3);
