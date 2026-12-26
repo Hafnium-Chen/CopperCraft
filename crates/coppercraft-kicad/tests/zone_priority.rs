@@ -8,8 +8,8 @@ use coppercraft_model::{Id, Project};
 const TOP: Layer = Layer::Copper(0);
 const PLANE: Layer = Layer::Plane(1);
 
-/// The names of square pours (name, layer, order, left edge, size in mm), each on its own net, as
-/// KiCad fills them: highest priority first. No two may share a priority.
+/// The names of square pours (name, layer, order, left edge, size in mm), each on its own net
+/// (none if the name starts with "free"), as KiCad fills them: highest priority first. No two may share a priority.
 fn filled(test: &str, pours: &[(&str, Layer, u32, f64, f64)]) -> Vec<String> {
     let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = pcb::Board { id: Id(1), name: "Main".into(), file: "Main.PcbDoc".into(), ..Default::default() };
@@ -17,7 +17,7 @@ fn filled(test: &str, pours: &[(&str, Layer, u32, f64, f64)]) -> Vec<String> {
     for (k, &(name, layer, order, x, size)) in pours.iter().enumerate() {
         b.nets.push(Net { name: format!("N{k}") });
         let outline = [(x, 0.0), (x + size, 0.0), (x + size, size), (x, size)].map(|(x, y)| pt(mm(x), mm(y))).to_vec();
-        let pour = Pour { name: name.into(), layer, outline, net: Some(NetId(k as u32)), order, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+        let pour = Pour { name: name.into(), layer, outline, net: (!name.starts_with("free")).then_some(NetId(k as u32)), order, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
         // Ids run against the list, so the order cannot come from them.
         b.items.push(pcb::Item { id: Id(100 - k as u64), origin: None, net: None, kind: Kind::Pour(pour) }.into());
     }
@@ -55,6 +55,12 @@ fn the_smaller_area_wins_on_a_plane_whatever_the_order() {
     let order = filled("plane", &[("whole", PLANE, 0, 0.0, 40.0), ("area", PLANE, 1, 10.0, 20.0), ("inner", PLANE, 2, 15.0, 5.0)]);
     assert_eq!(order, ["inner", "area", "whole"]);
     // Named by its place in the stack, the plane is still a plane; of two the same size the first wins.
-    let order = filled("place", &[("whole", Layer::Copper(1), 0, 0.0, 40.0), ("left", PLANE, 5, 10.0, 20.0), ("right", PLANE, 5, 15.0, 20.0)]);
+    let order = filled("place", &[("whole", Layer::Copper(1), 0, 0.0, 40.0), ("left", PLANE, 5, 10.0, 20.0), ("right", PLANE, 4, 15.0, 20.0)]);
     assert_eq!(order, ["left", "right", "whole"]);
+}
+
+#[test]
+fn an_area_of_no_net_takes_nothing_from_a_plane() {
+    let order = filled("free", &[("free", PLANE, 0, 10.0, 5.0), ("whole", PLANE, 1, 0.0, 40.0), ("area", PLANE, 2, 8.0, 20.0)]);
+    assert_eq!(order, ["area", "whole", "free"]);
 }
