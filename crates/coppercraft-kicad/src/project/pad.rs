@@ -291,10 +291,13 @@ impl Cx<'_> {
             pad.expansion.tented = tented;
         }
         let mut out = vec![self.item(r.uuid, Kind::Pad(pad), r.net)];
-        // Paste a through-hole pad asks for, or by a share of the pad, is drawn.
+        // Paste a through-hole pad asks for, or by a share of the pad, is drawn, and so are the
+        // openings on a side that the pad's copper is not on.
         let base = Form { exact: vec![], ..form.clone() };
-        for (l, side) in [("F.Paste", Layer::TopPaste), ("B.Paste", Layer::BottomPaste)] {
-            if !r.layers.is_empty() && takes_in(&r.layers, l) && (through || sized && pasted) {
+        let ours = |side: bool| through || (if side == mirror { layer == Layer::Copper(last) } else { layer == Layer::Copper(0) });
+        for (l, side, top) in [("F.Mask", Layer::TopSolder, true), ("B.Mask", Layer::BottomSolder, false), ("F.Paste", Layer::TopPaste, true), ("B.Paste", Layer::BottomPaste, false)] {
+            let drawn = !ours(top) || l.ends_with("Paste") && (through || sized);
+            if drawn && takes_in(&r.layers, l) {
                 out.extend(self.opening(r, &base, side));
             }
         }

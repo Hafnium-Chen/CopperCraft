@@ -226,6 +226,7 @@ impl Cx<'_> {
             rule(RuleKind::SilkToSilkClearance, "SilkToSilkClearance", whole, &[("SILKTOSILKCLEARANCE", least("min_silk_clearance"))]),
             rule(RuleKind::BoardOutlineClearance, "BoardOutlineClearance", whole, &[("GAP", least("min_copper_edge_clearance"))]),
             rule(RuleKind::SolderMaskExpansion, "SolderMaskExpansion", whole, &[("EXPANSION", Some(setup(root, "pad_to_mask_clearance").unwrap_or(0.0)))]),
+            rule(RuleKind::MinimumSolderMaskSliver, "MinimumSolderMaskSliver", whole, &[("MINSOLDERMASKWIDTH", setup(root, "solder_mask_min_width").filter(|v| *v > 0.0))]),
             rule(RuleKind::PasteMaskExpansion, "PasteMaskExpansion", whole, &[("EXPANSION", Some(setup(root, "pad_to_paste_clearance").unwrap_or(0.0)))]),
         ].into_iter().flatten());
         // KiCad always checks these.

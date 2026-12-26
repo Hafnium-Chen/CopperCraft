@@ -249,6 +249,9 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     for how in root.find("setup").map(routing::closed_up).unwrap_or_default() {
         cx.notes.fab(&format!("the board's vias are to be {how}, which files made here do not say; tell your fab"), "");
     }
+    if let Some(w) = stack::setup(root, "solder_mask_min_width").filter(|w| *w > 0.0) {
+        cx.notes.fab(&format!("KiCad leaves out solder mask narrower than {w} mm between openings, and files made here keep it; tell your fab, or make the openings smaller"), "");
+    }
     let shape = outline::shape(std::mem::take(&mut read.edges), std::mem::take(&mut read.part_edges));
     for (part, edges) in shape.inner {
         let id = cx.project.new_id();

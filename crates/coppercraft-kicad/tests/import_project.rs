@@ -7,9 +7,9 @@ mod raster;
 use common::*;
 use coppercraft_kicad::project::import_project;
 use coppercraft_model::geom::{Point, Polygon, Rect, pt};
-use coppercraft_model::pcb::{Board, Kind, Layer};
+use coppercraft_model::pcb::{Board, Kind, Layer, RuleKind};
 use coppercraft_shapes::Place;
-use raster::{differences, layers, raster};
+use raster::{Raster, differences, layers, raster};
 use std::path::{Path, PathBuf};
 
 /// The boards of the corpus in formats we read.
@@ -108,6 +108,46 @@ struct Apart {
     at: Vec<(Point, bool)>,
 }
 
+/// A layer as KiCad and as we plot it.
+struct Pair {
+    area: Rect,
+    kicad: Raster,
+    ours: Raster,
+}
+
+const PIXEL: i64 = 40_000;
+
+impl Pair {
+    fn of(k: &coppercraft_gerber::read::Layer, o: &coppercraft_gerber::read::Layer) -> Option<Pair> {
+        let area = match (k.objs.is_empty(), o.objs.is_empty()) {
+            (true, true) => return None,
+            (true, _) => o.extent(),
+            (_, true) => k.extent(),
+            _ => {
+                let (mut area, other) = (k.extent(), o.extent());
+                area.add(other.min);
+                area.add(other.max);
+                area
+            }
+        };
+        Some(Pair { area, kicad: raster(k, area, PIXEL), ours: raster(o, area, PIXEL) })
+    }
+
+    fn on(&self, r: &Raster, p: Point) -> bool {
+        let (x, y) = ((p.x - self.area.min.x) / PIXEL, (p.y - self.area.min.y) / PIXEL);
+        x >= 0 && y >= 0 && (x as usize) < r.width && r.bits.get(y as usize * r.width + x as usize) == Some(&true)
+    }
+
+    /// Whether `p` is mask that only KiCad takes away, for being narrower than `least` between our
+    /// openings: no disc that wide fits between them and covers `p`. A pixel is let go for rounding.
+    fn sliver(&self, p: Point, least: i64) -> bool {
+        let disc = |r: i64| (-r..=r).flat_map(move |y| (-r..=r).map(move |x| (x, y))).filter(move |(x, y)| x * x + y * y <= r * r);
+        let r = least / 2 / PIXEL;
+        let to = |p: Point, (x, y)| p + pt(x * PIXEL, y * PIXEL);
+        self.on(&self.kicad, p) && !self.on(&self.ours, p) && disc(r).all(|c| disc(r + 1).any(|o| self.on(&self.ours, to(to(p, c), o))))
+    }
+}
+
 /// Pixels of 0.04 mm that differ on each layer between KiCad's Gerbers of `board` and ours, and
 /// the holes only one of the two drills.
 fn plotted_apart(cli: &Path, board: &Path, dir: &Path) -> Vec<Apart> {
@@ -128,21 +168,27 @@ fn plotted_apart(cli: &Path, board: &Path, dir: &Path) -> Vec<Apart> {
     for (what, (n, some)) in [("holes we lack", missing(&drilled, &drills)), ("holes KiCad lacks", missing(&drills, &drilled))] {
         out.push(Apart { what: format!("{what} of {}", drilled.len()), n, some, at: vec![] });
     }
+    let ours_of = |what: &str| ours.iter().find(|((w, _), _)| w == what).map(|(_, l)| l);
+    // Only a board that says so has them, and then we warn of it.
+    let sliver = imported.warnings.iter().any(|w| w.contains("solder mask narrower than")).then(|| {
+        let rule = imported.project.boards[0].rules.iter().find(|r| r.kind() == RuleKind::MinimumSolderMaskSliver).unwrap();
+        rule.length("MINSOLDERMASKWIDTH").unwrap()
+    });
+    let masks: Vec<_> = theirs.iter().filter(|((w, _), _)| sliver.is_some() && w.starts_with("Mask")).filter_map(|((w, _), k)| Some((w, Pair::of(k, ours_of(w)?)?))).collect();
     for ((what, file), k) in &theirs {
-        let Some((_, o)) = ours.iter().find(|((w, _), _)| w == what) else {
+        let Some(o) = ours_of(what) else {
             out.push(Apart { what: what.clone(), n: usize::MAX, some: format!("we have no {file}"), at: vec![] });
             continue;
         };
-        let mut area = k.extent();
-        let other = o.extent();
-        if k.objs.is_empty() { area = other } else if !o.objs.is_empty() { area.add(other.min); area.add(other.max) }
-        if k.objs.is_empty() && o.objs.is_empty() {
-            continue;
-        }
-        let pixel = 40_000;
-        let (a, b) = (raster(k, area, pixel), raster(o, area, pixel));
-        let mut at: Vec<_> = differences(&a, &b).iter().map(|(x, y)| (pt(area.min.x + *x as i64 * pixel, area.min.y + *y as i64 * pixel), a.bits[y * a.width + x])).collect();
+        let Some(pair) = Pair::of(k, o) else { continue };
+        let min = pair.area.min;
+        let mut at: Vec<_> = differences(&pair.kicad, &pair.ours).iter().map(|(x, y)| (pt(min.x + *x as i64 * PIXEL, min.y + *y as i64 * PIXEL), pair.kicad.bits[y * pair.kicad.width + x])).collect();
         at.retain(|(p, _)| !in_text(&letters, what, *p));
+        // Slivers of mask that KiCad takes away, and the silk of ours that stands on them.
+        if let Some(least) = sliver {
+            let side = what.rsplit(' ').next().unwrap();
+            at.retain(|(p, kicad)| !masks.iter().any(|(w, m)| w.ends_with(side) && *kicad == what.starts_with("Mask") && (what.starts_with("Mask") || what.starts_with("Legend")) && m.sliver(*p, least.0)));
+        }
         let say = |(p, k): &(Point, bool)| format!("{:.2},{:.2} {}", p.x as f64 / 1e6, -p.y as f64 / 1e6, if *k { "KiCad" } else { "ours" });
         let some: Vec<String> = at.iter().step_by((at.len() / 6).max(1)).take(6).map(say).collect();
         out.push(Apart { what: what.clone(), n: at.len(), some: some.join("; "), at });
@@ -189,7 +235,7 @@ fn the_corpus_plots_as_kicad_plots_it() {
                 failed.push(format!("{name} {what}: {n}"));
             }
         }
-        std::fs::remove_dir_all(&dir).ok();
+        if std::env::var_os("COPPERCRAFT_KEEP").is_some() { println!("kept {}", dir.display()) } else { std::fs::remove_dir_all(&dir).ok(); }
     }
     println!("boards compared {compared}, {upgraded} of them brought up to date by KiCad first");
     assert!(failed.is_empty(), "{failed:#?}");
@@ -297,6 +343,7 @@ fn pads_of_every_shape_plot_as_kicad_plots_them() {
     let parts = [
         ("\"F.Cu\" \"F.Mask\" \"F.Paste\"", false), ("\"B.Cu\" \"B.Mask\" \"B.Paste\"", false), ("\"F.Cu\"", false), ("\"F.Paste\"", false), ("\"F.Mask\"", false),
         ("\"*.Cu\" \"*.Mask\"", true), ("\"*.Cu\" \"F.Mask\" \"F.Paste\"", true),
+        ("\"F.Cu\" \"*.Mask\"", false), ("\"B.Cu\" \"F.Mask\" \"*.Paste\"", false),
     ];
     let margins = ["", "(solder_mask_margin 0.1) (solder_paste_margin -0.08)", "(solder_paste_margin_ratio -0.1)", "(solder_mask_margin -0.05) (solder_paste_margin 0.1) (solder_paste_margin_ratio 0.05)"];
     let (mut body, mut n) = (String::new(), 0);
