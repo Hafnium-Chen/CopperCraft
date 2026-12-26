@@ -14,14 +14,13 @@ use std::sync::OnceLock;
 /// The board an example's script builds, before its outputs.
 fn built(name: &str, script: &str) -> Project {
     let script: Value = serde_json::from_str(script).unwrap();
-    let root = std::env::temp_dir().join(format!("coppercraft-drag-needed-{name}-{}", std::process::id()));
+    let root = tempfile::tempdir().unwrap();
     let mut steps: Vec<Value> = script.as_array().unwrap().iter().filter(|s| !matches!(s["command"].as_str(), Some("project.add_template" | "outjob.run" | "pcb.drc" | "design.check"))).cloned().collect();
     for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
-        c["params"]["path"] = json!(root.join(format!("{name}.ccprj")));
+        c["params"]["path"] = json!(root.path().join(format!("{name}.ccprj")));
     }
     let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps)).unwrap();
-    let _ = std::fs::remove_dir_all(&root);
     s.project
 }
 
