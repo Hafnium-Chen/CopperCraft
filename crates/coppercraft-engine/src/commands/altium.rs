@@ -86,9 +86,9 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         }
         let alternates: Vec<_> = s.project.variants.iter().flat_map(|v| &v.overrides).filter(|(_, q)| q.name == "LibReference").filter_map(|(_, q)| s.library.get(&q.value).cloned()).collect();
         let r = match source {
-            Some(source) => coppercraft_altium_import::writeback::export_with(&coppercraft_model::panel::with_text(&s.project), &alternates, &source, &dir),
+            Some(source) => coppercraft_altium_import::writeback::export_with(&coppercraft_model::panel::with_text(&s.project, false), &alternates, &source, &dir),
             None if s.project.sheets.is_empty() && s.project.boards.is_empty() => return Err(Error::Refused("the project has no sheets and no boards to write; add a sheet (sch.sheet.add) or a board (pcb.board.add), or give `source`, an Altium .PrjPcb or .PcbDoc this design came from".into())),
-            None => coppercraft_altium_import::writeback::export_new_with(&with_models(&coppercraft_model::panel::with_text(&s.project)), &alternates, &dir).map(|mut r| {
+            None => coppercraft_altium_import::writeback::export_new_with(&with_models(&coppercraft_model::panel::with_text(&s.project, false)), &alternates, &dir).map(|mut r| {
                 r.warnings.splice(0..0, said);
                 r
             }),

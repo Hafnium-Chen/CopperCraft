@@ -39,7 +39,7 @@ pub fn date_of(secs: i64) -> String {
 
 /// The values a sheet's frame fills its fields from.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Fields(Vec<(String, String)>);
+pub struct Fields(pub(super) Vec<(String, String)>);
 
 /// A field or parameter name as it is matched: case, spaces, `_` and `-` do not count, and
 /// common short names mean the long ones.

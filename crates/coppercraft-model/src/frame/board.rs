@@ -136,7 +136,16 @@ impl Fields {
         ] {
             f.set(name, &value);
         }
+        // The names Altium's text shows (`.Name`) are the parameters' own, but for case.
+        for p in project.params.iter().filter(|p| !p.value.trim().is_empty() && p.value != "*" && !crate::part_text::per_plot(&p.name)) {
+            f.0.push((format!(".{}", p.name.to_ascii_lowercase()), p.value.clone()));
+        }
         f
+    }
+
+    /// Free board text with each `.Name` of a project parameter filled in, as Altium does.
+    pub fn fill_dots(&self, text: &str, boxed: bool) -> String {
+        crate::part_text::fill(text, boxed, |n| self.0.iter().find(|(k, _)| k.strip_prefix('.').is_some_and(|k| k.eq_ignore_ascii_case(n))).map(|(_, v)| v.as_str()))
     }
 
     /// Every name board text can show, as it is written: [`BOARD_VALUES`], then the project's

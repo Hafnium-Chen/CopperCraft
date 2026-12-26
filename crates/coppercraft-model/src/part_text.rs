@@ -58,15 +58,47 @@ pub fn set(c: &mut Component, name: &str, t: &PartText) {
 /// it alone until it is reset.
 const BY_HAND: [&str; 2] = ["_DesignatorByHand", "_CommentByHand"];
 
-/// A footprint string as Altium converts it: `.Designator`, `.Comment` (the value when the part has
-/// no comment) and any `.Name` the part has a parameter for. Anything else is kept as typed.
-pub fn special(c: &pcb::Component, text: &str) -> String {
-    let Some(name) = text.trim().strip_prefix('.').filter(|n| !n.is_empty()) else { return text.to_string() };
-    if name.eq_ignore_ascii_case("Designator") {
-        return c.designator.clone();
+/// The name in `word`, `.Name` or `'.Name'`; none unless it starts with a letter, so `.5mm`, `...`
+/// and `(.GTL)` are words.
+fn dot_name(word: &str) -> Option<&str> {
+    let w = word.strip_prefix('\'').and_then(|w| w.strip_suffix('\'')).unwrap_or(word);
+    w.strip_prefix('.').filter(|n| n.starts_with(char::is_alphabetic))
+}
+
+/// The `.Name`s between the spaces and line breaks of board text.
+pub fn dot_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace().filter_map(dot_name)
+}
+
+/// Board text as Altium shows it: a `.Name` that is the whole text becomes its value, and in a text
+/// with a box (`boxed`) so does each one among other words. Single quotes round a name go with it.
+/// Anything else, and a name with no value, is kept as typed.
+pub fn fill<'a>(text: &str, boxed: bool, value: impl Fn(&str) -> Option<&'a str>) -> String {
+    if let Some(v) = dot_name(text.trim()).and_then(&value) {
+        return v.to_string();
     }
-    let value = || name.eq_ignore_ascii_case("Comment").then(|| crate::param(&c.params, "Value")).flatten();
-    crate::param(&c.params, name).or_else(value).unwrap_or(text).to_string()
+    if !boxed {
+        return text.to_string();
+    }
+    let word = |w: &str| dot_name(w.trim_end()).and_then(&value).map_or_else(|| w.to_string(), |v| format!("{v}{}", &w[w.trim_end().len()..]));
+    text.split_inclusive(char::is_whitespace).map(word).collect()
+}
+
+/// Whether `.name` depends on the day or on the layer plotted, which board text cannot show.
+pub fn per_plot(name: &str) -> bool {
+    ["Layer_Name", "Legend", "Plot_File_Name", "Print_Date", "Print_Scale", "Print_Time"].iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// A footprint string as Altium converts it ([`fill`]): `.Designator`, `.Comment` (the value when
+/// the part has no comment) and any `.Name` the part has a parameter for.
+pub fn special(c: &pcb::Component, text: &str) -> String {
+    fill(text, false, |name| {
+        if name.eq_ignore_ascii_case("Designator") {
+            return Some(&c.designator);
+        }
+        let value = || name.eq_ignore_ascii_case("Comment").then(|| crate::param(&c.params, "Value")).flatten();
+        crate::param(&c.params, name).or_else(value)
+    })
 }
 
 /// Which of a board part's own texts `t` is: `Some(false)` its designator, `Some(true)` its
@@ -118,4 +150,26 @@ pub(crate) fn styled(c: &Component, name: &str, drawn: LabelPlace, auto: impl Fn
         }
     }
     l
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each line is what Altium lists for the public boards, or text it leaves alone.
+    #[test]
+    fn names_fill_in_as_altium_shows_them() {
+        let params = [("project_title", "DD2090 4CAM FFC"), ("rev", "R7M1E7")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() });
+        let shown = |text: &str, boxed| fill(text, boxed, |n| crate::param(&params, n));
+        assert_eq!(shown(".project_title  .rev", true), "DD2090 4CAM FFC  R7M1E7");
+        assert_eq!(shown(".project_title \r\n.rev", true), "DD2090 4CAM FFC \r\nR7M1E7");
+        assert_eq!(shown(".project_title  .rev", false), ".project_title  .rev", "without a box only a name alone counts");
+        assert_eq!([shown(".PROJECT_TITLE", false), shown("'.Rev'", false), shown(".Rev\r\n", true)], ["DD2090 4CAM FFC", "R7M1E7", "R7M1E7"].map(String::from));
+        assert_eq!(shown("REV .rev .lot 'x'", true), "REV R7M1E7 .lot 'x'");
+        for plain in [".5mm", "...", ".", "", "'", "''", "(.GTL)", "a.rev", "It's 1.rev", ". rev"] {
+            assert_eq!((shown(plain, true).as_str(), dot_names(plain).count()), (plain, 0));
+        }
+        assert_eq!(dot_names(".rev\n'.Lot' .5mm").collect::<Vec<_>>(), ["rev", "Lot"]);
+        assert!(per_plot("print_date") && !per_plot("rev"));
+    }
 }

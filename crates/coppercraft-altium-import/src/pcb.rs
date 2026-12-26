@@ -214,6 +214,22 @@ pub(crate) fn not_held(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String) -
     (!said.is_empty()).then(|| format!("{file}: {}. Do not make fab files from a board with them in CopperCraft yet", said.join("; ")))
 }
 
+/// The dimensions of the board, by layer: Altium keeps their lines and text in the dimension alone,
+/// so nothing of them is read.
+fn dimensions(d: &PcbDoc) -> Option<String> {
+    let Some(ap::Data::Rules(all)) = d.streams.get("Dimensions6") else { return None };
+    let mut on = BTreeMap::<Option<AL>, usize>::new();
+    for r in &all.items {
+        *on.entry(r.get("LAYER").and_then(|l| AL::from_v7_name(&l))).or_default() += 1;
+    }
+    let said: Vec<String> = on.iter().enumerate().map(|(i, (layer, n))| {
+        let what = if i > 0 { "" } else if *n == 1 { " dimension" } else { " dimensions" };
+        format!("{n}{what} on {}", layer.map_or("an unknown layer".into(), AL::name))
+    }).collect();
+    let (were, them) = if all.items.len() == 1 { ("was", "it") } else { ("were", "them") };
+    (!said.is_empty()).then(|| format!("{} {were} not imported, so Gerbers and drawings made here lack {them}: draw {them} again here if you need {them}. An Altium export that starts from the Altium originals, into another folder, keeps {them}", said.join(", ")))
+}
+
 /// What became of polygon `i`, which is not on copper and so is no pour here; `filled` when its
 /// regions were read as shapes. A hatched one is tracks and arcs, which are read as any others.
 fn off_copper(d: &PcbDoc, i: usize, filled: bool) -> &'static str {
@@ -751,6 +767,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if askew > 0 {
         warnings.push(format!("{file}: {askew} slotted hole(s) are turned to an angle other than 0 or 90 degrees inside their pad, which is not imported: they were read as running along the pad, so check those slots before making drill files"));
     }
+    warnings.extend(dimensions(d).map(|w| format!("{file}: {w}")));
     if rev >= MASK_REV {
         warnings.extend(crate::mask::not_kept(d).into_iter().map(|w| format!("{file}: {w}")));
     }
