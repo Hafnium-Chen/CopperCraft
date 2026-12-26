@@ -4,7 +4,7 @@
 use crate::shell::Shell;
 use crate::shell::prop_rows::{self as rows, Shown};
 use coppercraft_engine::commands::NetInfo;
-use egui::{RichText, TextEdit, Ui};
+use egui::Ui;
 use serde_json::json;
 
 /// The row being added: (is the net class, name, value).

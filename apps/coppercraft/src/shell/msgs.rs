@@ -459,7 +459,7 @@ impl Shell {
                 let p = ui.painter().with_clip_rect(r);
                 icon(&p, pos2(r.left() + 11.0, r.center().y), m.sev);
                 let txt = ui.visuals().text_color();
-                p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, clock(m.secs, off), FontId::monospace(11.0), txt);
+                p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, clock(m.secs, off), FontId::monospace(NOTE), txt);
                 let text = if m.source.is_empty() { m.text.clone() } else { format!("{}: {}", m.source, m.text) };
                 p.text(pos2(r.left() + 88.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(TEXT), txt);
                 resp.on_hover_text(&m.text).context_menu(|ui| {

@@ -1325,8 +1325,8 @@ mod tests {
                 let Some(body) = frame.layout.sections.iter().find(|s| s.instance.0 == panel).and_then(|s| s.body) else { continue };
                 seen += 1;
                 for (text, _, sizes) in drawn.iter().filter(|t| egui_rect(body).contains(t.1.center())) {
-                    // 20 is the name at the top of Properties.
-                    if !sizes.iter().all(|s| [TEXT, NOTE, 20.0].contains(s)) {
+                    // 20 is the name at the top of Properties; "Soon" and the agent's state are badges.
+                    if !sizes.iter().all(|s| [TEXT, NOTE, 20.0].contains(s)) && !["Soon", "Not set up"].contains(&text.as_str()) {
                         wrong.push(format!("{panel} on {editor}: {text:?} at {sizes:?}"));
                     }
                 }

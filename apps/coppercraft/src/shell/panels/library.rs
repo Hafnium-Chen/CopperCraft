@@ -209,7 +209,7 @@ impl Shell {
                 ui.end_row();
             }
             ui.label("Designator");
-            let r = entry(ui, FIELD, &mut self.pn.place_des, prefix, false);
+            let r = entry(ui, FIELD, &mut self.pn.place_des, &prefix, false);
             if focus && self.opts.paused {
                 r.request_focus();
             }
