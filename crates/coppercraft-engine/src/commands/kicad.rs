@@ -1,12 +1,28 @@
-//! Export the whole project as a KiCad 10 project.
+//! Open a KiCad project, and export the whole project as a KiCad 10 project.
 
 use crate::{Command, Error, params};
 use serde::Deserialize;
 use serde_json::json;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&EXPORT_KICAD]
+    vec![&PROJECT_IMPORT_KICAD, &EXPORT_KICAD]
 }
+
+cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Replace the open project with the board of a KiCad 8, 9 or 10 project: give its .kicad_pro, its .kicad_pcb or its folder. The layer stack, nets, net classes, design rules (from the .kicad_pro and .kicad_dru), footprints with their 3D models, tracks, arcs, vias, zones (kept as pours with their stored fill), drawings, text, dimensions and board outline come across; every object records the KiCad file and uuid it came from. The schematic is not read yet, and the KiCad files are not changed. Save it with project.save. Parts open in the editor are closed without saving; `parts_closed` lists them. `warnings` lists what differs from the KiCad board or was not imported: read it before ordering; `info` lists notes that need no action. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+    example: json!({"path": "/path/to/design.kicad_pro"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { path: std::path::PathBuf }
+        let a: A = params("project.import_kicad", v)?;
+        let mut imp = coppercraft_kicad::project::import_project(&a.path).map_err(Error::Refused)?;
+        // KiCad's own models are found by their variable; the project's go with the design.
+        let missing = super::part_3d::embed_named(&mut imp.project, |file| !file.starts_with("${"));
+        if !missing.is_empty() {
+            let more = if missing.len() > 5 { ", ..." } else { "" };
+            imp.warnings.push(format!("{} 3D models could not be read as STEP files, so 3D shows those parts without them: {}{more}", missing.len(), missing[..missing.len().min(5)].join(", ")));
+        }
+        Ok(super::imported::show(s, imp.project, imp.warnings, imp.info))
+    });
 
 cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics (a repeated sheet is one file with references for each channel; parts not fitted in the active variant are marked Do Not Populate), boards (with pours, nets, and every 3D model at its own offset, rotation and scale: the STEP files go in `<name>.3dshapes`, and standard chip footprints with none use KiCad's own), a footprint and symbol library, and a .kicad_dru for design rules. Each board after the first gets a .kicad_pro of its own for its net classes and rules, and libraries listed by a KiCad project already in `dir` stay listed. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, sheet pictures, a part not fitted in only some channels of a repeated sheet) and the nets KiCad will join or leave apart (signal harnesses, names used by more than one net, hidden pins), naming the parts and nets (nothing is dropped silently). Refused while a polygon pour is out of date (repour first). A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false, effect: Files,
     example: json!({"dir": "kicad", "name": "MyBoard"}),
@@ -62,6 +78,48 @@ mod tests {
         assert_eq!(r["project"], "Demo.kicad_pro");
         assert_eq!(r["boards"][0], "Demo.kicad_pcb");
         assert!(dir.join("Demo.kicad_pcb").exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_kicad_project_opens_as_a_new_design_and_a_wrong_file_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-open-kicad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.step"), "ISO-10303-21;\nEND-ISO-10303-21;\n").unwrap();
+        let model = |file: &str| format!("(model \"{file}\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))");
+        let board = format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+              (footprint \"L:R\" (layer \"F.Cu\") (uuid \"a\") (at 10 10) (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\") (uuid \"b\"))
+                (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"VIN\") (uuid \"c\")) {} {} {})
+              (segment (start 10 10) (end 12 10) (width 0.2) (layer \"F.Cu\") (net \"VIN\") (uuid \"d\"))
+              (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"e\")))",
+            model("${KIPRJMOD}/mine.step"), model("${KIPRJMOD}/gone.step"), model("${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step")
+        );
+        std::fs::write(dir.join("Demo.kicad_pcb"), &board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
+        assert_eq!((&r["name"], &r["boards"], &r["board_components"], &r["tracks"], &r["nets"]), (&json!("Demo"), &json!(1), &json!(1), &json!(1), &json!(1)), "{r}");
+        assert!(s.dirty && s.path.is_none());
+        let bodies = &s.project.boards[0].components[0].footprint.bodies;
+        assert!(bodies[0].model.is_some() && bodies[0].file.is_empty() && s.project.models.len() == 1);
+        assert!(bodies[1].model.is_none() && bodies[2].file.starts_with("${KICAD10_3DMODEL_DIR}"));
+        let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("STEP")).collect();
+        assert!(said.len() == 1 && said[0].starts_with("1 3D models") && said[0].contains("gone.step"), "{said:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("Demo.kicad_pcb")).unwrap(), board);
+
+        s.run("project.save_as", json!({"path": dir.join("ours")})).unwrap();
+        let mut again = crate::session();
+        again.run("project.open", json!({"path": s.path})).unwrap();
+        assert!(again.project.boards == s.project.boards, "a saved import opens as it was, with where each object came from");
+
+        let before = s.project.clone();
+        std::fs::write(dir.join("Demo.kicad_pcb"), &board[..board.len() / 2]).unwrap();
+        for (file, says) in [("Demo.kicad_pro", "damaged"), ("none.kicad_pcb", "not there"), ("mine.step", ".kicad_pro")] {
+            let e = s.run("project.import_kicad", json!({"path": dir.join(file)})).unwrap_err().to_string();
+            assert!(e.contains(says), "{file}: {e}");
+            assert!(s.project == before, "{file}");
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -18,7 +18,7 @@ To work in the user's open CopperCraft window instead, use `coppercraft-cli mcp 
 every command runs in the app, so the user watches it land and can undo it there, and `screenshot` shows the
 window's design. The app listens on 127.0.0.1 (port 27879, or the next free one) with a token file in its data
 folder; `--port <port>` picks another. Without `--attach` the server works headless on its own copy.
-In the window, `project.new`, `project.open`, `project.import_altium`, `project.recover`, `vcs.open` and `vcs.discard` are refused while the
+In the window, `project.new`, `project.open`, `project.import_altium`, `project.import_kicad`, `project.recover`, `vcs.open` and `vcs.discard` are refused while the
 project or an open part has unsaved changes: save them (`project.save`, `part.save`), or, when the user says they can go, add
 `"discard_unsaved": true`.
 
@@ -27,6 +27,11 @@ reading and checks run at once, design changes follow the user's setting (ask be
 importing or anything else that touches files always asks. A refusal is the user's answer: say what you wanted to do instead of
 trying another command. Each request names the `editor` in front, and the guide of that name comes with it when the user has changed
 editor. All changes for one request undo as one step; `edit.undo` alone takes back your own last change.
+
+Starting from a KiCad design: `project.import_kicad {"path": "design.kicad_pro"}` (or its .kicad_pcb or folder; KiCad 8, 9 or 10) loads its
+board as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.kicad_pro out/`. The schematic is not read yet,
+so do not update the PCB from the (empty) schematic. `warnings` names each thing that differs from the KiCad board: tell the user about them,
+and run `pcb.drc` before `export.gerbers`. The KiCad files are never changed; `export.kicad` writes a new KiCad project, not the old one with your edits.
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their

@@ -158,7 +158,7 @@ impl Cx<'_> {
                 if fill.is_empty() && zone.find("filled_polygon").is_none() {
                     self.notes.note("a zone was saved with no fill; pour it (Tools > Polygon Pours > Repour All)", &who);
                 }
-                let pour = Pour { name: name.clone(), layer, outline: bridged(o), net, order: 0, remove_islands: !keeps, settings: settings.clone(), fill: fill.into(), poured: 0 };
+                let pour = Pour { name: name.clone(), layer, outline: bridged(o), net, order: 0, remove_islands: !keeps, settings, fill: fill.into(), poured: 0 };
                 let it = self.item(&uuid, Kind::Pour(pour), net);
                 self.pours.0.push((priority, it));
             }

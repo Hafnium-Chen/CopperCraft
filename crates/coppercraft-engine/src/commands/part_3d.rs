@@ -335,15 +335,16 @@ pub(super) fn read_model(dir: Option<&Path>, path: &str) -> Result<(Vec<u8>, Str
     Ok((check_step(&file)?, file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
 }
 
-/// Embed the models that `project`'s boards name by a `${VAR}` path, for a file format that holds
-/// only the models themselves. The ones that cannot be read stay as they are.
-pub(super) fn embed_named(project: &mut Project) {
-    let mut done = std::collections::HashMap::new();
+/// Embed the models that `project`'s boards name by their files and `which` picks, such as those
+/// with a `${VAR}` path for a file format that holds only the models themselves. The ones that
+/// cannot be read stay as they are; returns those files.
+pub(super) fn embed_named(project: &mut Project, which: fn(&str) -> bool) -> Vec<String> {
+    let mut done = std::collections::BTreeMap::new();
     for bi in 0..project.boards.len() {
         for ci in 0..project.boards[bi].components.len() {
             for i in 0..project.boards[bi].components[ci].footprint.bodies.len() {
                 let b = &project.boards[bi].components[ci].footprint.bodies[i];
-                if b.model.is_some() || b.file.is_empty() {
+                if b.model.is_some() || b.file.is_empty() || !which(&b.file) {
                     continue;
                 }
                 let file = b.file.clone();
@@ -355,6 +356,7 @@ pub(super) fn embed_named(project: &mut Project) {
             }
         }
     }
+    done.into_iter().filter(|(_, id)| id.is_none()).map(|(file, _)| file).collect()
 }
 
 /// STEP models by the footprint name that uses them and their path: the model's name and its bytes.

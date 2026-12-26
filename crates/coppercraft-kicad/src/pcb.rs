@@ -217,8 +217,7 @@ fn fill_corners(a: Point, b: Point, angle: f64) -> [Point; 4] {
 /// Our board text starts at its lower left corner, or its lower right when mirrored (it runs the
 /// other way); KiCad centres text unless told otherwise. Where it would read upside down the
 /// Gerbers turn it 180 degrees in place (`font::board_text`), so here the angle turns and the
-/// anchor moves to the opposite corner. Returns the point and
-/// the angle to write, and the effects.
+/// anchor moves to the opposite corner. Returns the point, the angle and the effects to write.
 fn text_effects(at: Point, height: Coord, stroke_w: Coord, angle: f64, mirror: bool) -> (Point, f64, Node) {
     let reads = norm_angle(if mirror { -angle } else { angle }).round();
     let turned = reads > 90.0 && reads <= 270.0;

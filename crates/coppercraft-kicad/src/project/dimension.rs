@@ -5,7 +5,7 @@ use super::layers::names;
 use crate::import::{child_text, fp, num, xy_list};
 use crate::sexpr::Node;
 use coppercraft_model::dimension::{DimFormat, DimKind, DimUnit, Dimension};
-use coppercraft_model::geom::{Coord, Point, mm, pt};
+use coppercraft_model::geom::{Coord, Point, mm};
 use coppercraft_model::pcb::{Item, Kind};
 
 fn number(n: Option<&Node>, name: &str) -> Option<f64> {
@@ -75,8 +75,12 @@ impl Cx<'_> {
 
 /// Whether the text of a dimension from `a` to `b` is away from the middle of its line.
 fn moved(d: &Dimension, a: Point, b: Point, label: Point) -> bool {
-    let along = if d.kind == DimKind::Linear { pt(1, 0).rotated(0.0) } else { b + pt(-a.x, -a.y) };
-    let (ux, uy) = if d.kind == DimKind::Linear { (d.angle.to_radians().cos(), d.angle.to_radians().sin()) } else { let l = a.distance(b).max(1.0); (along.x as f64 / l, along.y as f64 / l) };
+    let (ux, uy) = if d.kind == DimKind::Linear {
+        (d.angle.to_radians().cos(), d.angle.to_radians().sin())
+    } else {
+        let length = a.distance(b).max(1.0);
+        ((b.x - a.x) as f64 / length, (b.y - a.y) as f64 / length)
+    };
     let on = |p: Point| (p.x - a.x) as f64 * ux + (p.y - a.y) as f64 * uy;
     let across = |p: Point| (p.y - a.y) as f64 * ux - (p.x - a.x) as f64 * uy;
     let near: Coord = 4 * d.text_height;

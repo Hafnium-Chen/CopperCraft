@@ -128,6 +128,7 @@ mod sch_more;
 mod netparams;
 mod edit2;
 pub use edit2::unannotated;
+mod imported;
 mod kicad;
 mod find;
 mod labels;

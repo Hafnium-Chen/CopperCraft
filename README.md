@@ -113,7 +113,7 @@ Press the keys one after another. [Getting started](docs/getting-started.md) cov
 | **Parts** | Built-in starter library, symbol and footprint editing, footprint generators, Altium and KiCad library import, supplier search |
 | **Outputs** | Gerber X2, Excellon drill, IPC-2581, BOM, pick-and-place, PDF, reusable output jobs |
 | **Altium** | Import projects, schematics and boards; write supported edits back to the original files |
-| **KiCad** | Export a project for KiCad 10 |
+| **KiCad** | Open the board of a KiCad 8, 9 or 10 project, export a project for KiCad 10 |
 | **Revisions** | Built-in git history, visual compare, object-level merge, push and pull |
 
 Known limits:
@@ -166,7 +166,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which 
 | `coppercraft-outjob` | Output jobs, BOM, pick-and-place |
 | `coppercraft-altium` | Altium file reading and writing |
 | `coppercraft-altium-import` | Altium designs into the native model |
-| `coppercraft-kicad` | KiCad project export |
+| `coppercraft-kicad` | KiCad board import and project export |
 | `coppercraft-vcs` | Git revisions and object-level diffs |
 | `coppercraft-mcp` | MCP server for agents |
 | `coppercraft-agent` | The Agents panel's connection to the installed agent, and what it may do |

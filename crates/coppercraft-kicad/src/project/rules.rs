@@ -147,6 +147,7 @@ fn custom(n: &Node, layer_name: &dyn Fn(&str) -> Option<String>) -> Result<Vec<R
             "annular_width" => rule(RuleKind::MinimumAnnularRing, name, scope, &[("MINIMUMRING", min)]),
             "hole_to_hole" => rule(RuleKind::HoleToHoleClearance, name, scope, &[("GAP", min)]),
             "silk_clearance" => rule(RuleKind::SilkToSilkClearance, name, scope, &[("SILKTOSILKCLEARANCE", min)]),
+            "courtyard_clearance" => rule(RuleKind::ComponentClearance, name, scope, &[("GAP", min)]),
             "edge_clearance" => rule(RuleKind::BoardOutlineClearance, name, scope, &[("GAP", min)]),
             _ => None,
         };
@@ -226,9 +227,14 @@ impl Cx<'_> {
             rule(RuleKind::SilkToSilkClearance, "SilkToSilkClearance", whole, &[("SILKTOSILKCLEARANCE", least("min_silk_clearance"))]),
             rule(RuleKind::BoardOutlineClearance, "BoardOutlineClearance", whole, &[("GAP", least("min_copper_edge_clearance"))]),
             rule(RuleKind::SolderMaskExpansion, "SolderMaskExpansion", whole, &[("EXPANSION", Some(setup(root, "pad_to_mask_clearance").unwrap_or(0.0)))]),
-            rule(RuleKind::MinimumSolderMaskSliver, "MinimumSolderMaskSliver", whole, &[("MINSOLDERMASKWIDTH", setup(root, "solder_mask_min_width").filter(|v| *v > 0.0))]),
+            rule(RuleKind::MinimumSolderMaskSliver, "MinimumSolderMaskSliver", whole, &[("MINSOLDERMASKWIDTH", Some(setup(root, "solder_mask_min_width").unwrap_or(0.0)))]),
+            // Courtyards may touch. Without a rule Altium's default would keep them 10 mil apart.
+            rule(RuleKind::ComponentClearance, "ComponentClearance", whole, &[("GAP", Some(0.0))]),
             rule(RuleKind::PasteMaskExpansion, "PasteMaskExpansion", whole, &[("EXPANSION", Some(setup(root, "pad_to_paste_clearance").unwrap_or(0.0)))]),
         ].into_iter().flatten());
+        if let Some(hole) = least("min_hole_clearance").filter(|h| classes.iter().any(|c| c.get("clearance").is_some_and(|gap| gap < *h))) {
+            self.notes.note("the clearance from copper to holes is not a rule here: copper is checked, and poured again, at the copper clearance from them", &format!("{hole} mm"));
+        }
         // KiCad always checks these.
         out.extend(RuleSet::starter().rules.into_iter().filter(|r| matches!(r.kind(), RuleKind::ShortCircuit | RuleKind::UnRoutedNet | RuleKind::ModifiedPolygon | RuleKind::PolygonConnect)));
         // Our own export says some rules in the project's settings and in the rules file.

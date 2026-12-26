@@ -134,6 +134,16 @@ fn a_mask_kicad_would_thin_out_is_told_to_the_fab() {
 }
 
 #[test]
+fn a_board_is_not_held_to_limits_kicad_does_not_set() {
+    let pro = |hole: f64| format!("{{\"net_settings\": {{\"classes\": [{{\"name\": \"Default\", \"clearance\": 0.2}}]}}, \"board\": {{\"design_settings\": {{\"rules\": {{\"min_hole_clearance\": {hole}}}}}}}}}");
+    let r = open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_pro", &pro(0.25))]).unwrap();
+    let length = |kind: RuleKind, key: &str| r.project.boards[0].rules.iter().find(|r| r.kind() == kind).and_then(|r| r.length(key)).map(|l| l.0);
+    assert_eq!((length(RuleKind::ComponentClearance, "GAP"), length(RuleKind::MinimumSolderMaskSliver, "MINSOLDERMASKWIDTH")), (Some(0), Some(0)));
+    assert!(warned(&r, "from copper to holes"));
+    assert!(!warned(&open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_pro", &pro(0.2))]).unwrap(), "from copper to holes"));
+}
+
+#[test]
 fn parts_keep_their_side_and_a_text_upside_down_is_told() {
     let part = "(footprint \"lib:X\" (layer \"B.Cu\") (uuid \"00000000-0000-4000-9000-000000000001\") (at 10 5 90) (property \"Reference\" \"R1\" (at 0 0 90) (layer \"B.SilkS\") (uuid \"00000000-0000-4000-9000-000000000002\") (effects (font (size 1 1)) (justify mirror))) (attr smd dnp) (pad \"1\" smd rect (at 2 0 90) (size 1 2) (layers \"B.Cu\" \"B.Mask\") (net \"A\") (uuid \"00000000-0000-4000-9000-000000000003\")))";
     let text = "(gr_text \"UP\" (at 5 5 180) (layer \"F.SilkS\") (uuid \"00000000-0000-4000-8000-000000000009\") (effects (font (size 1 1) (thickness 0.15))))";
