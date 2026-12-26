@@ -331,7 +331,8 @@ fn a_shared_frame_does_not_make_two_circuits_one() {
     text(&mut s, 0, "mine on A");
     list(&b, &["C"]);
     let was = held(&s.project);
-    s.run("project.reload_altium", json!({"keep": true})).unwrap_err();
+    let e = s.run("project.reload_altium", json!({"keep": true})).unwrap_err().to_string();
+    assert!(e.contains("A/Top.SchDoc") && e.contains("C/Top.SchDoc"), "{e}");
     assert_eq!(held(&s.project), was);
 }
 
@@ -349,4 +350,118 @@ fn a_sheet_made_here_is_not_the_new_one_beside_the_project() {
     let e = s.run("project.reload_altium", json!({"keep": true})).unwrap_err().to_string();
     assert!(e.contains("was made here"), "{e}");
     assert_eq!(held(&s.project), was);
+}
+
+/// A top sheet that Altium's project has no more is said, as the netlist then has every sheet.
+#[test]
+fn a_top_sheet_that_is_gone_is_said() {
+    let b = bench("topgone", &["A", "B"]);
+    let mut s = b.open();
+    s.run("sch.set_top_sheet", json!({"sheet": 0})).unwrap();
+    list(&b, &["B"]);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!(coppercraft_connect::top::top_sheet(&s.project), None);
+    assert!(r["warnings"].to_string().contains("Top was the top sheet and is not any more"), "{r:#}");
+}
+
+/// A sheet and a board made here under the names of imported ones are exported under free names,
+/// which the export says, and are the same ones when they come back.
+#[test]
+fn documents_made_here_under_a_name_that_is_taken_are_exported_and_come_back() {
+    for (name, folder) in [("free1", "A"), ("free2", "")] {
+        let b = bench(name, &[folder]);
+        let mut s = b.open();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R77"})).unwrap();
+        text(&mut s, 1, "second");
+        s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 1, "a": [0, 0], "b": ["60mm", "40mm"]})).unwrap();
+        put_via(&mut s, 1);
+        let out = b.root.join("out");
+        let r = s.run("export.altium", json!({"dir": out})).unwrap();
+        for f in ["Top_2.SchDoc", "Board_2.PcbDoc"] {
+            assert!(r["files"].to_string().contains(f) && r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with(&format!("{f}: this is the"))), "{r:#}");
+        }
+        assert_eq!(r["unwritten"], json!([]));
+        for f in r["files"].as_array().unwrap() {
+            std::fs::copy(out.join(f.as_str().unwrap()), b.root.join("altium").join(f.as_str().unwrap())).unwrap();
+        }
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        let now = held(&s.project);
+        assert_eq!((s.project.sheets.len(), s.project.boards.len()), (2, 2), "{now:?}");
+        assert!(now.contains(&"Top_2: R77, second".to_string()) && now.contains(&"Board_2: , 1 vias".to_string()), "{now:?}");
+    }
+}
+
+/// An export of one document names each sheet and board that it did not write.
+#[test]
+fn an_export_of_one_document_names_what_it_leaves_out() {
+    let b = bench("lone", &[""]);
+    let mut s = b.open();
+    s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+    s.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
+    let r = s.run("export.altium", json!({"dir": b.root.join("out"), "source": b.root.join("altium/Top.SchDoc")})).unwrap();
+    let left: Vec<&str> = r["unwritten"].as_array().unwrap().iter().map(|u| u["object"].as_str().unwrap()).collect();
+    assert_eq!(left, ["sheet Top", "sheet Power", "board Board"], "{r:#}");
+    assert_eq!(r["files"], json!(["Top.SchDoc"]));
+}
+
+/// Put a sheet `Top_2` drawn in Altium, with the parts and 12 frame texts, beside the project.
+fn foreign_top_2(b: &Bench, parts: &[(&str, i32)]) {
+    let mut a = crate::session();
+    a.run("project.new", json!({"name": "L"})).unwrap();
+    a.run("sch.sheet.add", json!({"name": "Top_2"})).unwrap();
+    framed(&mut a, 0, parts, "theirs");
+    // Altium gives its own ids; an export makes them from the file and the part.
+    for i in &mut a.project.sheets[0].items {
+        if let sch::Kind::Component(c) = &mut i.kind {
+            c.unique_id = format!("ALTIUM{}", c.designator);
+        }
+    }
+    a.run("export.altium", json!({"dir": b.root.join("foreign")})).unwrap();
+    std::fs::copy(b.root.join("foreign/Top_2.SchDoc"), b.root.join("altium/Top_2.SchDoc")).unwrap();
+    let prj = std::fs::read_to_string(&b.prj).unwrap();
+    std::fs::write(&b.prj, prj + "\r\n[Document3]\r\nDocumentPath=Top_2.SchDoc\r\n").unwrap();
+}
+
+fn framed(s: &mut Session, sheet: usize, parts: &[(&str, i32)], words: &str) {
+    for (r, x) in parts {
+        s.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [format!("{x}mil"), "1000mil"], "designator": r})).unwrap();
+    }
+    for n in 0..12 {
+        s.run("sch.place.text", json!({"sheet": sheet, "at": [format!("{}mil", 200 * n), "200mil"], "text": format!("frame {n}")})).unwrap();
+    }
+    s.run("sch.place.text", json!({"sheet": sheet, "at": ["1000mil", "5000mil"], "text": words})).unwrap();
+}
+
+/// A `Top_2` that was drawn in Altium is not the sheet `Top` made here, however alike: that one was
+/// never exported, so both are kept; once exported, it cannot be told, and nothing is changed.
+#[test]
+fn another_top_2_in_altium_is_not_the_sheet_made_here() {
+    type Parts = &'static [(&'static str, i32)];
+    let cases: [(Parts, Parts); 4] = [(&[("R77", 1000)], &[]), (&[], &[("R5", 2000)]), (&[], &[]), (&[("R7", 1000)], &[("R7", 1000), ("R8", 3000), ("R9", 5000)])];
+    for (n, (mine, theirs)) in cases.into_iter().enumerate() {
+        for exported in [false, true] {
+            let b = bench(&format!("foreign{n}{exported}"), &["A"]);
+            let mut s = b.open();
+            s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+            framed(&mut s, 1, mine, "mine");
+            if exported {
+                s.run("export.altium", json!({"dir": b.root.join("out")})).unwrap();
+            }
+            foreign_top_2(&b, theirs);
+            let was = s.project.clone();
+            let r = s.run("project.reload_altium", json!({"keep": true}));
+            if exported {
+                let e = r.unwrap_err().to_string();
+                assert!(e.contains("Top.SchDoc made here was exported as Top_2.SchDoc"), "{n}: {e}");
+                assert_eq!(s.project, was);
+                continue;
+            }
+            let kept = r.unwrap()["kept"].to_string();
+            assert!(kept.contains("Top (made here)") && !kept.contains("A/Top.SchDoc"), "{n}: {kept}");
+            let now = held(&s.project);
+            assert!(s.project.sheets.len() == 3 && !now.iter().any(|x| x.contains("mine") && x.contains("theirs")), "{n}: {now:?}");
+        }
+    }
 }
