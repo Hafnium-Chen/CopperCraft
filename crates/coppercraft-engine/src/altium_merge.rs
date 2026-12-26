@@ -422,11 +422,12 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
-    altium_names::as_exported(&mut ours, &theirs);
+    let wrote = altium_names::Wrote::new(exports);
+    altium_names::as_exported(&mut ours, &theirs, Some(&wrote))?;
     let (names, moved) = altium_names::between(&base, &theirs)?;
     altium_names::rename(&mut ours, &names);
     altium_names::rename(&mut base, &names);
-    if let Some(why) = altium_names::made_twice(&ours, &theirs, &names, &sheet_pairs(&ours, &theirs), &board_pairs(&ours, &theirs)) {
+    if let Some(why) = altium_names::made_twice(&ours, &theirs, &names, &wrote, &sheet_pairs(&ours, &theirs), &board_pairs(&ours, &theirs)) {
         return Err(why);
     }
     let exports: Vec<Export> = exports.iter().map(|e| e.renamed(&names)).collect();

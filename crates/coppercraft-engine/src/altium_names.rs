@@ -3,6 +3,7 @@
 //! the order of the list: a document added before another of its name takes that name over. Before
 //! two imports are compared, their documents are given one set of names, by where they are.
 
+use crate::altium_exports::Export;
 use crate::altium_twins::place;
 use coppercraft_connect::top::{TOP_PARAM, top_sheet};
 use coppercraft_model::altium_link::{base_name, plain_path};
@@ -155,22 +156,73 @@ pub(crate) fn rename(p: &mut Project, to: &Names) {
     }
 }
 
+/// What the remembered exports wrote, to know a document made here by when it comes back.
+pub(crate) struct Wrote(Vec<(Project, bool)>);
+
+/// Whether a document in Altium's files is one that was made here.
+#[derive(PartialEq)]
+enum Ours {
+    Yes,
+    /// An export wrote it there, but what is there now has nothing that proves it.
+    Unsure,
+    No,
+}
+
+impl Wrote {
+    pub fn new(exports: &[Export]) -> Wrote {
+        Wrote(exports.iter().filter_map(Export::wrote).collect())
+    }
+
+    /// Whether `b`, in Altium's files, is `a`, made here with the id `id`. How the two look is no
+    /// proof: another sheet can have the same frame, and a part of the same name in one place.
+    fn has(&self, id: Id, a: &Doc, b: &Doc) -> Ours {
+        let mut there = false;
+        for (p, taken) in &self.0 {
+            let ids = p.sheets.iter().map(|s| s.id).chain(p.boards.iter().map(|b| b.id));
+            for (_, e) in ids.zip(docs(p)).filter(|(i, _)| *i == id) {
+                let one_place = plain_path(&e.path) == plain_path(&b.path);
+                if e.is(b) || *taken && one_place {
+                    return Ours::Yes;
+                }
+                there |= one_place;
+            }
+        }
+        if a.is(b) { Ours::Yes } else if there && a.became(b) { Ours::Unsure } else { Ours::No }
+    }
+}
+
 /// Give each document made here under the name of an imported one the name that an export wrote it
-/// under, `Top_2`, where `there` has it.
-pub(crate) fn as_exported(p: &mut Project, there: &Project) {
+/// under, `Top_2`, where `there` has it. With no `wrote`, `there` is what an export just wrote.
+/// Refused, naming both, when it cannot be told whether the one there is it.
+pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote>) -> Result<(), String> {
     let (here, found) = (docs(p), docs(there));
     let count = p.sheets.len();
     let made = |k: usize| if k < count { p.sheets[k].imported == 0 } else { p.boards[k - count].imported == 0 };
+    let id = |k: usize| if k < count { p.sheets[k].id } else { p.boards[k - count].id };
     let written = |name: &str, file: &str| {
         let stem = |f: &str| f.rsplit_once('.').map_or(f, |x| x.0).to_lowercase();
         stem(file).strip_prefix(&format!("{}_", stem(name))).is_some_and(|n| n.parse::<u32>().is_ok())
     };
+    let imported = |f: &str| here.iter().enumerate().any(|(i, o)| !made(i) && o.name.eq_ignore_ascii_case(f));
     let mut to: Vec<(usize, usize)> = vec![];
-    for (k, a) in here.iter().enumerate().filter(|(k, _)| made(*k)) {
-        let same = |f: &str| here.iter().enumerate().any(|(i, o)| !made(i) && o.name.eq_ignore_ascii_case(f));
-        let fits = |j: usize, b: &Doc| (k < count) == (j < there.sheets.len()) && written(&a.name, &b.name) && !same(&b.name) && !to.iter().any(|t| t.1 == j) && a.became(b);
-        if same(&a.name) && let Some(j) = found.iter().enumerate().position(|(j, b)| fits(j, b)) {
-            to.push((k, j));
+    for (k, a) in here.iter().enumerate().filter(|(k, a)| made(*k) && imported(&a.name)) {
+        let mut unsure = None;
+        for (j, b) in found.iter().enumerate() {
+            if (k < count) != (j < there.sheets.len()) || !written(&a.name, &b.name) || imported(&b.name) || to.iter().any(|t| t.1 == j) {
+                continue;
+            }
+            match wrote.map_or(if a.became(b) { Ours::Yes } else { Ours::No }, |w| w.has(id(k), a, b)) {
+                Ours::Yes => {
+                    to.push((k, j));
+                    unsure = None;
+                    break;
+                }
+                Ours::Unsure => unsure = Some(b),
+                Ours::No => {}
+            }
+        }
+        if let Some(b) = unsure {
+            return Err(format!("{} made here was exported as {}, and it is not clear whether the {} in Altium is that one or another: if it is another, give it another file name in Altium", a.name, b.path, b.path));
         }
     }
     for (k, j) in to {
@@ -182,6 +234,7 @@ pub(crate) fn as_exported(p: &mut Project, there: &Project) {
             (b.name, b.file) = (t.name.clone(), t.file.clone());
         }
     }
+    Ok(())
 }
 
 /// Have `p`, the changes of both sides in one design, name the top sheet that the design here has,
@@ -196,11 +249,12 @@ pub(crate) fn keep_top(p: &mut Project, base: &Project, ours: &Project, theirs: 
 
 /// Why a document made here cannot be told from one of its file name that Altium has in a folder,
 /// or has where an imported one was called that until `to`.
-pub(crate) fn made_twice(ours: &Project, theirs: &Project, to: &Names, sheets: &[(usize, usize)], boards: &[(usize, usize)]) -> Option<String> {
+pub(crate) fn made_twice(ours: &Project, theirs: &Project, to: &Names, wrote: &Wrote, sheets: &[(usize, usize)], boards: &[(usize, usize)]) -> Option<String> {
     let (here, there) = (docs(ours), docs(theirs));
+    let id = |i: usize| ours.sheets.get(i).map_or_else(|| ours.boards[i - ours.sheets.len()].id, |s| s.id);
     let sheet = sheets.iter().filter(|p| ours.sheets[p.0].imported == 0).copied();
     let board = boards.iter().filter(|p| ours.boards[p.0].imported == 0).map(|(i, j)| (ours.sheets.len() + i, theirs.sheets.len() + j));
-    sheet.chain(board).map(|(i, j)| (&here[i], &there[j])).find(|(a, b)| (b.path.contains('/') && plain_path(&a.name) != plain_path(&b.path) || to.contains_key(&a.name.to_lowercase())) && !a.became(b)).map(|(a, b)| {
+    sheet.chain(board).map(|(i, j)| (id(i), &here[i], &there[j])).find(|(id, a, b)| (b.path.contains('/') && plain_path(&a.name) != plain_path(&b.path) || to.contains_key(&a.name.to_lowercase())) && wrote.has(*id, a, b) != Ours::Yes).map(|(_, a, b)| {
         format!("{} was made here, and Altium has another document of that name, {}: give one of them another name", if a.name.is_empty() { base_name(&b.path) } else { &a.name }, b.path)
     })
 }
@@ -208,6 +262,8 @@ pub(crate) fn made_twice(ours: &Project, theirs: &Project, to: &Names, sheets: &
 /// What to call the documents of these designs, which have one set of ids, where several have one
 /// name: `Top (B/Top.SchDoc)`.
 pub(crate) fn called(all: [&Project; 3], theirs: &Project) -> HashMap<Id, String> {
+    // A document only here is not at the path of an imported one that has its file name.
+    let made: HashSet<Id> = all[1].sheets.iter().filter(|s| s.imported == 0).map(|s| s.id).chain(all[1].boards.iter().filter(|b| b.imported == 0).map(|b| b.id)).collect();
     let mut docs: HashMap<Id, (bool, &str, &str)> = HashMap::new();
     for p in all {
         docs.extend(p.sheets.iter().map(|s| (s.id, (true, s.name.as_str(), s.file.as_str()))));
@@ -215,7 +271,7 @@ pub(crate) fn called(all: [&Project; 3], theirs: &Project) -> HashMap<Id, String
     }
     let mut uses: HashMap<(bool, String), usize> = HashMap::new();
     docs.values().for_each(|d| *uses.entry((d.0, d.1.to_lowercase())).or_default() += 1);
-    docs.iter().filter(|(_, d)| uses[&(d.0, d.1.to_lowercase())] > 1).map(|(id, d)| (*id, format!("{} ({})", d.1, path_in(theirs, d.2)))).collect()
+    docs.iter().filter(|(_, d)| uses[&(d.0, d.1.to_lowercase())] > 1).map(|(id, d)| (*id, if made.contains(id) { format!("{} (made here)", d.1) } else { format!("{} ({})", d.1, path_in(theirs, d.2)) })).collect()
 }
 
 /// `p` with its documents named as `called` has them, to say what changed.
