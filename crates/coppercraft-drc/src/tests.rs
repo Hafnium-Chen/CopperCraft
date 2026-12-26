@@ -250,6 +250,28 @@ fn copper_a_nanometre_apart_is_joined() {
     }
 }
 
+/// The rule check finds them joined with no Clearance rule too, or one of no gap.
+#[test]
+fn copper_a_nanometre_apart_is_joined_without_a_clearance() {
+    let mut none = Rule::new(RuleKind::Clearance, "None", 1);
+    none.set("GAP", "0mm");
+    for rules in [vec![], vec![none]] {
+        for (gap, open) in [(0, false), (1, false), (2, true)] {
+            let far = mm(1.0) + gap;
+            for at in [pt(far, 0), pt(0, far), pt(0, -far)] {
+                let mut b = board();
+                b.rules = rules.clone();
+                let mut other = pad(2, "2", n(0), (0.0, 0.0));
+                let pcb::Kind::Pad(p) = &mut other.kind else { unreachable!() };
+                p.at = at;
+                b.items = vec![pad(1, "1", n(0), (0.0, 0.0)).into(), other.into()];
+                assert_eq!(kinds(&run(&b)).contains(&Kind::Unrouted), open, "{} rules, gap {gap}, {at:?}", rules.len());
+                assert_eq!(ratsnest(&b).len(), usize::from(open), "{} rules, gap {gap}, {at:?}", rules.len());
+            }
+        }
+    }
+}
+
 #[test]
 fn led_example_has_no_ratsnest() {
     let mut s = coppercraft_engine::session();
