@@ -37,7 +37,7 @@ impl Place {
 /// The originals of a project are not known on this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lost {
-    /// What is known, and what to do.
+    /// What is known.
     pub why: String,
     /// Files that may be the originals of this project, or are those of another.
     pub near: Vec<PathBuf>,
@@ -227,6 +227,36 @@ impl AltiumLink {
         self.record(store, &project, (!said && path.file_name().is_some()).then_some(path))
     }
 
+    /// This link with the originals at `source`, the imported file or the folder it is in, as
+    /// somebody who knows says: they may have changed since. Refused when the files there are not
+    /// called as those that were imported.
+    pub fn given(&self, source: &Path) -> Result<AltiumLink, String> {
+        let name = Self::name(&self.path);
+        let file = if source.is_dir() { source.join(&name) } else { source.to_path_buf() };
+        if Self::name(&file) != name || !file.is_file() {
+            return Err(format!("{} is not the Altium original: this design was imported from {name}, so choose that file, or the folder it is in", source.display()));
+        }
+        let link = self.at(&file);
+        let dir = file.parent().unwrap_or(Path::new(""));
+        let documents: Vec<&str> = link.files.keys().filter(|f| **f != name).map(|f| link.place(f)).collect();
+        if !documents.is_empty() && !documents.iter().any(|f| dir.join(f).is_file()) {
+            let named = documents.iter().take(NAMED).copied().collect::<Vec<_>>().join(", ");
+            let more = documents.len().saturating_sub(NAMED);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            return Err(format!("{} is not the Altium original: none of the documents this design was imported from is with it ({named}{more})", file.display()));
+        }
+        Ok(link)
+    }
+
+    /// Keep in `store` that the originals of the project saved as `project` are where this link
+    /// has them. False when that file says something else, which counts until its next save.
+    pub fn keep_place(&self, store: &Path, project: &Path, was: &AltiumLink) -> std::io::Result<bool> {
+        let project = real(project);
+        let dir = project.parent().unwrap_or(&project);
+        self.record(store, &project, Some(self.path.clone()))?;
+        Ok(self.shared_from(dir) == was.shared_from(dir))
+    }
+
     /// Make `path` the place of the originals of `project`, or forget the one it has.
     fn record(&self, store: &Path, project: &Path, path: Option<PathBuf>) -> std::io::Result<()> {
         let was = self.places(store);
@@ -322,7 +352,7 @@ impl AltiumLink {
         }
         if !near.is_empty() {
             let named: Vec<String> = near.iter().take(NAMED).map(|p| p.display().to_string()).collect();
-            why += &format!(". Projects made from the same files have them at {}: if they are this one's too, give export.altium that path as `source` once and save", named.join(" and "));
+            why += &format!(". Projects made from the same files have them at {}", named.join(" and "));
         }
         near.extend(beside);
         Lost { why, near }

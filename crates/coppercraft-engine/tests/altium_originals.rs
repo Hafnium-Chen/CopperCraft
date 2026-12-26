@@ -348,3 +348,66 @@ fn an_old_project_with_the_paths_in_it_is_cleaned() {
     }
     b.is("1/cc", "same", "1/altium");
 }
+
+/// Told where they are, a project takes its originals though they changed since: what changed is
+/// listed and loaded, and goes back into them.
+#[test]
+fn originals_that_changed_are_taken_when_somebody_says_where_they_are() {
+    let b = Bench::new("said");
+    b.convert("1/altium", "1/cc");
+    b.rename("1/cc", "1/new");
+    b.edit("1/altium");
+    b.is("1/new", "missing", "1/altium");
+    let mut s = b.open("1/new");
+    run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["5000mil", "1000mil"], "designator": "R9"}));
+    let (prj, out) = (b.at("1/altium/L.PrjPcb"), b.at("out"));
+    copy(&b.at("1/altium"), &out);
+    let e = s.run("export.altium", json!({"dir": out, "source": prj})).unwrap_err().to_string();
+    assert!(e.contains("changed: Main.SchDoc") && e.contains(&format!("project.find_altium {}", json!({"source": prj}))) && e.contains("project.reload_altium"), "{e}");
+    let file = std::fs::read(b.at("1/new/L.ccprj")).unwrap();
+    let r = run(&mut s, "project.find_altium", json!({"source": prj}));
+    assert_eq!((&r["state"], &r["files"], &r["theirs"], &r["can_keep"], &r["warnings"]), (&json!("changed"), &json!(["Main.SchDoc"]), &json!(["R2 added"]), &json!(true), &json!([])), "{r}");
+    assert_eq!(std::fs::read(b.at("1/new/L.ccprj")).unwrap(), file);
+    // Kept without a save, for this project only.
+    b.is("1/new", "changed", "1/altium");
+    copy(&b.at("1/new"), &b.at("other"));
+    b.is("other", "missing", "1/altium");
+
+    run(&mut s, "project.reload_altium", json!({"keep": true}));
+    let named = |s: &Session| {
+        let mut all: Vec<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(named(&s), ["R1", "R2", "R9"]);
+    run(&mut s, "project.save", json!({}));
+    b.is("1/new", "same", "1/altium");
+    run(&mut s, "export.altium", json!({"dir": out}));
+    let mut back = b.session();
+    run(&mut back, "project.import_altium", json!({"path": out.join("L.PrjPcb")}));
+    assert_eq!(named(&back), ["R1", "R2", "R9"]);
+}
+
+#[test]
+fn files_that_cannot_be_the_originals_are_refused_and_not_kept() {
+    let b = Bench::new("wrong");
+    b.convert("1/altium", "1/cc");
+    b.rename("1/cc", "1/new");
+    b.edit("1/altium");
+    std::fs::create_dir_all(b.at("wrong")).unwrap();
+    std::fs::copy(b.at("v1/L.PrjPcb"), b.at("wrong/L.PrjPcb")).unwrap();
+    std::fs::copy(b.at("v1/L.PrjPcb"), b.at("wrong/Other.PrjPcb")).unwrap();
+    let store = |b: &Bench| b.named("store", "").into_iter().map(|f| (f.clone(), std::fs::read(f).unwrap())).collect::<Vec<_>>();
+    let (before, mut s) = (store(&b), b.open("1/new"));
+    let link = s.project.altium.clone();
+    for (source, says) in [("wrong", "Main.SchDoc"), ("wrong/L.PrjPcb", "Main.SchDoc"), ("wrong/Other.PrjPcb", "L.PrjPcb"), ("v1/Main.SchDoc", "L.PrjPcb"), ("store", "L.PrjPcb"), ("nowhere", "L.PrjPcb")] {
+        let e = s.run("project.find_altium", json!({"source": b.at(source)})).unwrap_err().to_string();
+        assert!(e.contains("is not the Altium original") && e.contains(says), "{source}: {e}");
+        assert!(s.project.altium == link && !s.dirty && store(&b) == before, "{source}");
+    }
+    b.is("1/new", "missing", "1/altium");
+    // The folder will do, and so do files that did not change.
+    let r = run(&mut s, "project.find_altium", json!({"source": b.at("v1")}));
+    assert_eq!((&r["state"], &r["warnings"], s.dirty), (&json!("same"), &json!([]), false), "{r}");
+    b.is("1/new", "same", "v1");
+}

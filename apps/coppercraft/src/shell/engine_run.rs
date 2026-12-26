@@ -94,9 +94,9 @@ impl Shell {
                         here.take_save(session);
                     } else if same
                         && let (Some(now), Some(found)) = (&mut here.project.altium, session.project.altium)
-                        && now.files == found.files && now.path != found.path
+                        && now.files == found.files && *now != found
                     {
-                        now.path = found.path;
+                        *now = found;
                         here.dirty = true;
                     }
                     result

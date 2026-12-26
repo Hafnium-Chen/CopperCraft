@@ -149,7 +149,7 @@ pub(super) fn save_to(s: &mut crate::Session, path: &Path) -> crate::Result<(Pat
 fn remember_originals(s: &crate::Session, file: &Path) -> Vec<String> {
     let (Some(link), Some(store)) = (s.project.altium.as_ref().filter(|_| ext_is(file, &["ccprj"])), &s.altium_originals) else { return vec![] };
     let e = link.remember(store, file).err();
-    e.map(|e| format!("where the Altium files are could not be kept in {} ({e}). Once the project is opened again, give export.altium that place as `source`", store.display())).into_iter().collect()
+    e.map(|e| format!("where the Altium files are could not be kept in {} ({e}). Once the project is opened again, give project.find_altium that place as `source`", store.display())).into_iter().collect()
 }
 
 /// What a save to `path` had no place for, though it was saved.
