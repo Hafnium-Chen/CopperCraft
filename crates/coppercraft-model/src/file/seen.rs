@@ -66,6 +66,12 @@ impl Seen {
         self
     }
 
+    /// The `.ccprj` lists what this session never read: it counts as changed.
+    pub fn outdated(mut self) -> Seen {
+        self.files.iter_mut().take(1).for_each(|(_, h)| *h = !*h);
+        self
+    }
+
     /// The files that hold something else now. One that is gone has nothing left to lose.
     pub fn changed(&self) -> Vec<PathBuf> {
         self.files.iter().filter(|(f, was)| hash(f).is_some_and(|h| h != *was)).map(|(f, _)| f.clone()).collect()

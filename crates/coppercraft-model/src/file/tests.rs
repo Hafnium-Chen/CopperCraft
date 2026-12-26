@@ -930,3 +930,10 @@ fn a_part_whose_display_modes_disagree_opens_again() {
     sheet.items.push(sch::Item { id: Id(10), origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
     assert_eq!(parse_sheet(&sheet_text(&sheet).unwrap(), "").unwrap(), sheet);
 }
+
+#[test]
+fn what_is_known_is_found_for_a_project_named_without_a_folder() {
+    let mut left = Left::default();
+    left.know(Path::new("none-here.ccprj"), &[]);
+    assert!(left.known(Path::new("")).is_some() && left.known(Path::new(".")).is_some());
+}

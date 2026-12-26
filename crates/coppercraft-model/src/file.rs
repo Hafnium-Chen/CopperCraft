@@ -44,7 +44,7 @@ mod format;
 mod kept;
 mod removed;
 mod seen;
-pub use kept::{Entry, Keeps, kept_files, keeps};
+pub use kept::{Entry, Keeps, kept_files, keeps, shared_with};
 pub use removed::{DocFile, Doomed, Left, Saved, Trash, doc_file, load_pictures, other_project, place, unlisted_by_save};
 pub use seen::Seen;
 

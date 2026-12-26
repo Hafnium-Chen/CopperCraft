@@ -3,11 +3,13 @@
 
 use super::{DocRef, LogoRef, ModelRef, Previous, dir_of, listed_in, locate, parse_board, parse_sheet, removed::Left};
 use crate::{Id, Project};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// A sheet or board as the `.ccprj` lists it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Entry {
     pub id: Id,
     pub sheet: bool,
@@ -88,6 +90,26 @@ impl Keeps {
     pub(super) fn images_with(&self, ours: impl Iterator<Item = String>) -> Vec<LogoRef> {
         ours.chain(self.images.iter().cloned()).collect::<BTreeSet<_>>().into_iter().map(|path| LogoRef { path }).collect()
     }
+}
+
+/// The documents of the `.ccprj` at `header` that `project`, autosaved at `at`, had too, for an
+/// autosave that does not say: those with its id and name, unless they hold something else since.
+/// A wrong no makes a copy, and a wrong yes would lose somebody's work.
+pub fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTreeSet<Entry> {
+    let dir = dir_of(header);
+    let had = |e: &Entry| {
+        let file = dir.join(super::relative(&e.rel).ok()?);
+        let text = std::fs::read_to_string(&file).ok()?;
+        let older = || file.metadata().and_then(|m| m.modified()).ok().zip(at).is_some_and(|(saved, at)| saved <= at);
+        Some(if e.sheet {
+            let (now, ours) = (parse_sheet(&text, &e.rel).ok()?, project.sheets.iter().find(|s| s.id == e.id)?);
+            now.name == ours.name && (now == **ours || older())
+        } else {
+            let (now, ours) = (parse_board(&text, &e.rel).ok()?, project.boards.iter().find(|b| b.id == e.id)?);
+            now.name == ours.name && (now == **ours || older())
+        })
+    };
+    super::read_previous(header).order.into_iter().filter(|e| had(e) == Some(true)).collect()
 }
 
 /// What a save of `project` to `path`, its own file, keeps of others' work.

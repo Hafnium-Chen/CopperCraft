@@ -12,7 +12,7 @@ use crate::Session;
 use coppercraft_engine_core::Waiting;
 use coppercraft_parts::Part;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -20,6 +20,8 @@ pub use coppercraft_engine_core::app_data;
 
 const PROJECT: &str = "autosave.ccprj";
 const PARTS: &str = "parts.json";
+/// Which documents of the project on disk the session knew of: 0.2.0 did not write it.
+const KNOWN: &str = "known.json";
 /// Held, in the folder a session autosaves to, for as long as the program that wrote it runs.
 const LOCK: &str = "lock";
 
@@ -187,11 +189,36 @@ fn write_parts(s: &Session, dir: &Path) -> Result<(), String> {
         footprint_base: s.footprint_base.iter().filter(|(id, _)| of(id)).map(|(id, f)| (id.clone(), f.clone())).collect(),
         copied_from: s.copied_from.iter().filter(|(id, _)| of(id)).map(|(id, f)| (id.clone(), f.clone())).collect(),
     };
-    let text = serde_json::to_string(&parts).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
+    put(dir, PARTS, &parts)
+}
+
+/// Write `what` to the file `name` in `dir`.
+fn put(dir: &Path, name: &str, what: &impl Serialize) -> Result<(), String> {
+    let text = serde_json::to_string(what).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
     std::fs::create_dir_all(dir).map_err(failed(dir))?;
     // Whole or not at all: a crash while writing must not cost the last good one.
-    let scratch = dir.join(format!("{PARTS}.new"));
-    std::fs::write(&scratch, text).and_then(|()| std::fs::rename(&scratch, &file)).map_err(failed(dir))
+    let scratch = dir.join(format!("{name}.new"));
+    std::fs::write(&scratch, text).and_then(|()| std::fs::rename(&scratch, dir.join(name))).map_err(failed(dir))
+}
+
+/// Note in `dir` which documents of the project on disk the session knows of.
+fn write_known(s: &Session, dir: &Path) -> Result<(), String> {
+    let header = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok());
+    match header.as_deref().and_then(Path::parent).and_then(|d| s.project.left.known(d)) {
+        Some(known) => put(dir, KNOWN, known),
+        None => match std::fs::remove_file(dir.join(KNOWN)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(dir)(e)),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// The documents of the project at `path` that `project`, autosaved in `dir`, had or had read. The
+/// others were saved there by somebody else since.
+pub fn known(project: &coppercraft_model::Project, path: &Path, dir: &Path) -> BTreeSet<coppercraft_model::file::Entry> {
+    use coppercraft_model::file::{locate, shared_with};
+    let noted = std::fs::read(dir.join(KNOWN)).ok().and_then(|text| serde_json::from_slice(&text).ok());
+    noted.unwrap_or_else(|| locate(path).map(|header| shared_with(project, &header, modified(&dir.join(PROJECT)))).unwrap_or_default())
 }
 
 /// The ids of the parts in `dir`'s `parts.json`.
@@ -247,6 +274,8 @@ pub fn write(s: &Session) -> Result<PathBuf, String> {
         }
     }
     if s.dirty {
+        // First: a crash between the two must not leave the project without it.
+        write_known(s, &dir)?;
         coppercraft_model::file::save_mirror(&s.project, &dir.join(PROJECT)).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
     } else {
         remove_project(&dir);

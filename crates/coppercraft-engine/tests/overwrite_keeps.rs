@@ -293,3 +293,134 @@ fn a_name_that_differs_in_case_from_an_unreadable_sheet_is_taken() {
     assert_eq!((listed.len(), listed.iter().collect::<std::collections::BTreeSet<_>>().len()), (3, 3), "{listed:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `s` autosaves and crashes. Returns the autosave.
+fn crash(s: Session) -> PathBuf {
+    let autosave = coppercraft_engine::autosave::write(&s).unwrap();
+    coppercraft_engine::autosave::let_go(&s);
+    autosave
+}
+
+/// A new session that opens the project and takes the autosave back.
+fn recover(file: &Path) -> Session {
+    let mut s = open(file);
+    run(&mut s, "project.recover", json!({}));
+    s
+}
+
+/// As 0.2.0 wrote it: without what the session knew of the project on disk.
+fn as_0_2_0(autosave: &Path) {
+    let _ = std::fs::remove_file(autosave.with_file_name("known.json"));
+}
+
+/// Save what was recovered: `theirs` must stay as they are, and be told of once.
+fn save_recovered(s: &mut Session, theirs: &[PathBuf]) {
+    let held: Vec<_> = theirs.iter().map(|f| std::fs::read(f).unwrap()).collect();
+    let names: Vec<_> = theirs.iter().map(|f| f.file_name().unwrap().to_str().unwrap()).collect();
+    let e = s.run("project.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains(&format!("keeps {} in the project", names.join(", "))), "{e}");
+    let r = run(s, "project.save", json!({"overwrite": true}));
+    assert_eq!(r["kept"], json!(names), "{r}");
+    assert_eq!(theirs.iter().map(|f| std::fs::read(f).unwrap()).collect::<Vec<_>>(), held);
+    assert_eq!(run(s, "project.save", json!({}))["kept"], Value::Null, "told once");
+}
+
+#[test]
+fn recovering_keeps_what_was_saved_meanwhile() {
+    for (old, mine) in [(false, true), (false, false), (true, true), (true, false)] {
+        let dir = temp("recover");
+        let (mut a, mut b, file) = two(&dir);
+        part(&mut a, 0, "R2");
+        if mine {
+            run(&mut a, "sch.sheet.add", json!({"name": "Mine"}));
+            run(&mut a, "pcb.board.add", json!({"name": "Mine"}));
+        }
+        let autosave = crash(a);
+        if old {
+            as_0_2_0(&autosave);
+        }
+        run(&mut b, "sch.sheet.add", json!({"name": "Theirs"}));
+        part(&mut b, 1, "R1");
+        run(&mut b, "pcb.board.add", json!({"name": "Theirs"}));
+        run(&mut b, "project.save", json!({}));
+        let mut c = recover(&file);
+        save_recovered(&mut c, &[dir.join("Theirs.ccsch"), dir.join("Theirs.ccpcb")]);
+        let now = open(&file);
+        let mut want = vec![of("Main", &["R2"]), of("Theirs", &["R1"])];
+        let mut names = vec!["Main", "Theirs"];
+        if mine {
+            want.push(of("Mine", &[]));
+            names.push("Mine");
+        }
+        let (mut got, mut got_boards) = (sheets(&now), boards(&now).into_iter().map(|b| b.0).collect::<Vec<_>>());
+        for v in [&mut got, &mut want] { v.sort() }
+        got_boards.sort();
+        names.sort();
+        assert_eq!((got, got_boards), (want, names.iter().map(|n| n.to_string()).collect()), "0.2.0: {old}, mine: {mine}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The same name and the same id: only the record, or the time it was saved, tells them apart.
+#[test]
+fn recovering_keeps_both_of_one_name() {
+    for old in [false, true] {
+        let dir = temp("recover-twins");
+        let (mut a, mut b, file) = two(&dir);
+        for (s, r) in [(&mut a, "R2"), (&mut b, "R1")] {
+            run(s, "sch.sheet.add", json!({"name": "Power"}));
+            part(s, 1, r);
+            run(s, "pcb.board.add", json!({"name": "Power"}));
+        }
+        run(&mut b, "pcb.place.via", json!({"board": 1, "at": [0, 0], "diameter": 600_000, "hole": 300_000}));
+        assert_eq!(a.project.sheets[1].id, b.project.sheets[1].id, "the case under test");
+        let autosave = crash(a);
+        if old {
+            as_0_2_0(&autosave);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        run(&mut b, "project.save", json!({}));
+        let mut c = recover(&file);
+        save_recovered(&mut c, &[dir.join("Power.ccsch"), dir.join("Power.ccpcb")]);
+        let now = open(&file);
+        let mut got = sheets(&now);
+        got.sort();
+        assert_eq!(got, [of("Main", &[]), of("Power", &["R1"]), of("Power 2", &["R2"])], "0.2.0: {old}");
+        let mut got = boards(&now);
+        got.sort();
+        assert_eq!(got.iter().map(|b| (b.0.as_str(), b.1)).collect::<Vec<_>>(), [("Main", 0), ("Power", 1), ("Power 2", 0)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// With nobody else at work, a recovery has nothing to keep: also where a file is not named after
+/// its sheet, and a sheet removed before the crash stays removed.
+#[test]
+fn recovering_alone_makes_no_copies() {
+    for old in [false, true] {
+        let dir = temp("recover-alone");
+        let (mut a, _, file) = two(&dir);
+        run(&mut a, "sch.sheet.add", json!({"name": "Gone"}));
+        run(&mut a, "project.save", json!({}));
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::rename(dir.join("Main.ccsch"), dir.join("sub/Core.ccsch")).unwrap();
+        std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace("Main.ccsch", "sub/Core.ccsch")).unwrap();
+        let mut a = open(&file);
+        part(&mut a, 0, "R2");
+        if !old {
+            run(&mut a, "sch.sheet.remove", json!({"sheet": 1}));
+        }
+        let autosave = crash(a);
+        if old {
+            as_0_2_0(&autosave);
+        }
+        let mut c = recover(&file);
+        let r = run(&mut c, "project.save", json!({}));
+        assert_eq!(r["kept"], Value::Null, "{r}");
+        let mut want = vec![of("Main", &["R2"])];
+        want.extend(old.then(|| of("Gone", &[])));
+        assert_eq!(sheets(&open(&file)), want, "0.2.0: {old}");
+        assert!(dir.join("sub/Core.ccsch").exists() && !dir.join("Main.ccsch").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
