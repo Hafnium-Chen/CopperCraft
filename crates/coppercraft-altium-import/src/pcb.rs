@@ -395,8 +395,11 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
-/// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`].
-pub(crate) const BOARD_REV: u32 = PADS_REV;
+/// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`].
+pub(crate) const BOARD_REV: u32 = ISLANDS_REV;
+/// The [`BOARD_REV`] from which a polygon has its smallest island, and one on no net its dead copper
+/// removed.
+pub const ISLANDS_REV: u32 = PADS_REV + 1;
 /// The [`BOARD_REV`] from which a solder mask rule covers vias.
 pub(crate) const TENT_REV: u32 = SPLIT_REV;
 /// The [`BOARD_REV`] from which a second document of the same name keeps its folder in `file`.
@@ -924,7 +927,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             net: netid,
             order: pr.get_i64("POURINDEX").and_then(|v| u32::try_from(v).ok()).unwrap_or(i as u32),
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
-            settings: pour_settings(pr),
+            settings: if rev >= ISLANDS_REV { PourSettings { remove_dead: netid.is_none() && pr.get_bool("REMOVEDEAD") == Some(true), min_island: smallest_island(pr), ..pour_settings(pr) } } else { pour_settings(pr) },
             fill: if shelved { Default::default() } else { fill.into() },
             poured: 0,
         };
@@ -1182,6 +1185,13 @@ fn pour_settings(pr: &PropRecord) -> PourSettings {
     PourSettings { min_width, ..Default::default() }
 }
 
+/// The area below which a polygon leaves out a piece of copper, in nm². The file has it in squares of
+/// its own unit, a ten-thousandth of a mil.
+fn smallest_island(pr: &PropRecord) -> Option<i64> {
+    let area = pr.get("AREATHRESHOLD").filter(|_| pr.get_bool("REMOVEISLANDSBYAREA") == Some(true))?;
+    area.trim().parse::<f64>().ok().filter(|a| *a > 0.0 && *a < 1e17).map(|a| (a * 2.54 * 2.54).round() as i64)
+}
+
 /// What a polygon is set to do that a repour here does differently, so its stored copper is
 /// right only until then: a hatched or outline-only fill, and not pouring over its own net.
 fn pour_not_kept(pr: &PropRecord) -> impl Iterator<Item = String> {
@@ -1378,6 +1388,16 @@ mod font_tests {
         assert_eq!(width(&[("NECKWIDTHTHRESHOLD", "3.937mil")]).map(|w| (w as f64 / 100.0).round()), Some(1000.0));
         assert_eq!(width(&[("REMOVENECKS", "FALSE"), ("NECKWIDTHTHRESHOLD", "5mil")]), Some(0), "necks are kept");
         assert_eq!(width(&[]), None, "nothing said: the board's rules decide");
+    }
+
+    /// 2500 square mils, as Altium's dialog has it: read only where the polygon uses it.
+    #[test]
+    fn a_polygons_smallest_island_is_read_where_it_is_on() {
+        let least = |pairs: &[(&str, &str)]| super::smallest_island(&super::PropRecord::from_pairs(pairs));
+        let area = ("AREATHRESHOLD", "250000000000.000000");
+        assert_eq!(least(&[("REMOVEISLANDSBYAREA", "TRUE"), area]), Some((2500.0 * 25_400.0 * 25_400.0) as i64));
+        assert_eq!(least(&[("REMOVEISLANDSBYAREA", "FALSE"), area]), None);
+        assert_eq!((least(&[area]), least(&[("REMOVEISLANDSBYAREA", "TRUE"), ("AREATHRESHOLD", "x")])), (None, None));
     }
 
     /// Hatching and the pour-over mode are not imported, and each is said by name with what a

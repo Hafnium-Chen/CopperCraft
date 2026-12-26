@@ -278,11 +278,13 @@ pub fn write(path: &Path, parts: &[Part], footprints: &[Footprint]) -> Result<()
     use std::io::Write;
 
     let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // A name that says whose it is, so it is not taken for a user's file if it is left behind.
+    let prefix = format!(".{}.tmp", path.file_name().unwrap_or_default().to_string_lossy());
     // A temporary file is private to its owner unless told otherwise; the system's umask still applies.
     #[cfg(unix)]
-    let mut tmp = tempfile::Builder::new().permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666)).tempfile_in(parent)?;
+    let mut tmp = tempfile::Builder::new().prefix(&prefix).permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666)).tempfile_in(parent)?;
     #[cfg(not(unix))]
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut tmp = tempfile::Builder::new().prefix(&prefix).tempfile_in(parent)?;
     if let Ok(metadata) = path.metadata() {
         tmp.as_file().set_permissions(metadata.permissions())?;
     }

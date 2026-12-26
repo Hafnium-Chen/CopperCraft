@@ -32,12 +32,12 @@ fn on_layer(k: &mut pcb::Kind) -> Option<&mut pcb::Layer> {
     }
 }
 
-cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard from edit.copy so its reference point (`at` of the clipboard, the middle unless the copy chose one) lands on `at`, with options. `keep_nets` (default true) false pastes board copper on no net. `keep_designators` (default false) true keeps R7 instead of giving R? (you then have duplicates to fix). `layer` moves every pasted board object that sits on one layer (tracks, arcs, fills, regions, text, pours) onto that layer, e.g. a top track pasted onto bottom. Otherwise the same as edit.paste.", edits: true,
+cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard from edit.copy so its reference point (`at` of the clipboard, the middle unless the copy chose one) lands on `at`, with options. `keep_nets` (default true) false pastes board copper on no net. `keep_designators` (default false) true keeps R7 instead of giving R? (you then have duplicates to fix). `layer` moves every pasted board object that sits on one layer (tracks, arcs, fills, regions, text, pours) onto that layer, e.g. a top track pasted onto bottom. Otherwise the same as edit.paste, `inline` included.", edits: true,
     example: json!({"clipboard": {"kind": "board", "at": [0, 0], "board_items": []}, "at": ["10mm", "10mm"], "board": 0, "keep_nets": false, "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct A { clipboard: Value, at: P, sheet: Option<usize>, board: Option<usize>, #[serde(default = "yes")] keep_nets: bool, #[serde(default)] keep_designators: bool, layer: Option<LayerArg> }
+        struct A { clipboard: Value, at: P, sheet: Option<usize>, board: Option<usize>, #[serde(default = "yes")] keep_nets: bool, #[serde(default)] keep_designators: bool, layer: Option<LayerArg>, #[serde(default)] inline: bool }
         fn yes() -> bool { true }
         let a: A = params("edit.paste_special", v)?;
         let mut clip = clip_of(a.clipboard)?;
@@ -78,12 +78,15 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
         }
         let names = designators(&clip);
         let delta = a.at.pt() - clip.at;
+        let before = s.project.clone();
         let (new, warning) = insert(s, clip, delta, target)?;
         if a.keep_designators {
             restore_designators(s, &new, &names);
         }
         s.selection = new.clone();
-        Ok(pasted(json!({"pasted": new.len(), "items": new}), warning))
+        let mut out = pasted(json!({"pasted": new.len(), "items": new}), warning);
+        super::inline::landed(s, &before, &new, a.inline, &mut out)?;
+        Ok(out)
     });
 
 /// The designators of the copied parts, in the order they are pasted.

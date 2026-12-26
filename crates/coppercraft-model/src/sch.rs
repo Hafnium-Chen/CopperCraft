@@ -24,6 +24,14 @@ pub use part_labels::*;
 pub use text_metrics::*;
 pub use overlaps::*;
 
+impl Sheet {
+    /// An empty sheet as sch.sheet.add makes it: A4 landscape with the usual template.
+    pub fn new(id: Id, name: &str, file: String) -> Sheet {
+        use crate::frame::{NEW, Orientation, PAPERS, paper_size};
+        Sheet { id, name: name.into(), file, size: paper_size(&PAPERS[0], Orientation::Landscape), template: NEW.into(), ..Default::default() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Sheet {
     pub id: Id,
@@ -213,9 +221,14 @@ impl Kind {
     }
 }
 
+/// The compile masks of `sheet`.
+pub fn masks(sheet: &Sheet) -> Vec<coppercraft_geom::Rect> {
+    sheet.items.iter().filter_map(|i| if let Kind::CompileMask { a, b } = i.kind { Some(coppercraft_geom::Rect::new(a, b)) } else { None }).collect()
+}
+
 /// The ids of the items wholly inside a compile mask on `sheet`, which the netlist and ERC skip.
 pub fn masked(sheet: &Sheet) -> std::collections::HashSet<Id> {
-    let masks: Vec<coppercraft_geom::Rect> = sheet.items.iter().filter_map(|i| if let Kind::CompileMask { a, b } = i.kind { Some(coppercraft_geom::Rect::new(a, b)) } else { None }).collect();
+    let masks = masks(sheet);
     if masks.is_empty() {
         return Default::default();
     }

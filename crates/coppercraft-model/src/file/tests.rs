@@ -45,7 +45,7 @@ fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
     }
 }
 
-fn sample() -> Project {
+pub fn sample() -> Project {
     let mut p = Project::new("Demo");
     p.params.push(Param { name: "Revision".into(), value: "A".into() });
     p.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into(), "MOSI".into()] });
@@ -98,7 +98,7 @@ fn sample() -> Project {
 }
 
 /// Every file under `dir`, relative path to bytes.
-fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+pub fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -347,7 +347,7 @@ fn a_document_the_merge_gave_a_new_id_opens_and_saves_with_it() {
 
     // Any other id is another file.
     std::fs::write(&twin, text.replacen("\"id\":2000", "\"id\":77", 1)).unwrap();
-    assert!(open(&header).unwrap_err().to_string().contains("sheet id 77 but the project lists"));
+    assert!(open(&header).unwrap_err().to_string().contains("holds sheet id 77, but "));
 }
 
 #[test]
@@ -929,4 +929,11 @@ fn a_part_whose_display_modes_disagree_opens_again() {
     let mut sheet = sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() };
     sheet.items.push(sch::Item { id: Id(10), origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
     assert_eq!(parse_sheet(&sheet_text(&sheet).unwrap(), "").unwrap(), sheet);
+}
+
+#[test]
+fn what_is_known_is_found_for_a_project_named_without_a_folder() {
+    let mut left = Left::default();
+    left.know(Path::new("none-here.ccprj"), &[]);
+    assert!(left.known(Path::new("")).is_some() && left.known(Path::new(".")).is_some());
 }

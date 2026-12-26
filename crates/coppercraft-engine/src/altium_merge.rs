@@ -11,7 +11,7 @@ use crate::altium_rest::rest;
 use crate::altium_names;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
-use coppercraft_altium_import::{board_read_otherwise, sheet_read_otherwise};
+use coppercraft_altium_import::{ISLANDS_REV, board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::altium_link::base_name;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
@@ -378,6 +378,25 @@ fn give_boxes(ours: &mut Project, base: &Project) {
     }
 }
 
+/// Give the pours of the boards `older`, imported before the smallest island and the dead copper of
+/// a polygon were read, what they have of them in `base`: that is no change anybody made.
+fn give_islands(ours: &mut Project, base: &Project, older: &[Id]) {
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        let read: HashMap<Id, pcb::PourSettings> = from.items.iter().filter_map(|i| if let pcb::Kind::Pour(p) = &i.kind { (p.settings.min_island.is_some() || p.settings.remove_dead).then_some((i.id, p.settings)) } else { None }).collect();
+        if read.is_empty() {
+            continue;
+        }
+        for i in b.items.iter_mut().filter(|i| read.contains_key(&i.id)) {
+            let was = read[&i.id];
+            if let pcb::Kind::Pour(p) = &mut i.kind {
+                p.settings.min_island = p.settings.min_island.or(was.min_island);
+                p.settings.remove_dead |= was.remove_dead;
+            }
+        }
+    }
+}
+
 /// Give the boards of `ours` the pad, polygon and differential pair classes their files had, where
 /// it has none of a kind: it was imported before those were read, as no command here deletes one.
 /// Their members follow what was renamed or deleted here since.
@@ -419,6 +438,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
         return Err(why);
     }
     let mut ours = ours.clone();
+    let islands: Vec<Id> = boards.iter().filter(|b| b.1 != 0 && b.1 < ISLANDS_REV).map(|b| ours.boards[b.0].id).collect();
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
@@ -469,6 +489,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     let (mut ids, asks) = start_from(&exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
     give_heights(&mut ours, &base);
     give_boxes(&mut ours, &base);
+    give_islands(&mut ours, &base, &islands);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     renumber(&mut theirs, &mut ids, &mut next);
@@ -486,6 +507,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     for p in [&mut base, &mut theirs] {
         (p.libraries, p.logo, p.templates, p.stamp) = (ours.libraries.clone(), ours.logo.clone(), ours.templates.clone(), ours.stamp.clone());
         p.change_orders = ours.change_orders.clone();
+        p.logo_missing = ours.logo_missing;
     }
     let quiet = altium_twins::quiet(&base, &ours);
     let called = altium_names::called([&base, &ours, &theirs], &theirs);

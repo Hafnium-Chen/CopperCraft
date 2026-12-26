@@ -1,7 +1,7 @@
 //! Add Existing to Project: bring the sheets and boards of another Coppercraft file into this
 //! project. Ids the project already uses are renumbered, and so are names already taken.
 
-use crate::{Command, Error, params};
+use crate::{Command, Error, params, rename};
 use coppercraft_connect::{channels::LINK, child_sheet, variants};
 use coppercraft_model::sch::Kind;
 use coppercraft_model::variant::map_key;
@@ -58,16 +58,6 @@ pub(crate) fn each_reference(p: &mut Project, follow: &mut impl FnMut(u64) -> Id
         b.keepout_kinds.iter_mut().for_each(|x| x.id = follow(x.id.0));
         b.unions.iter_mut().flat_map(|u| &mut u.members).for_each(|m| *m = follow(m.0));
     }
-}
-
-/// A new name and file for a document whose name or file is in `taken` (lower case): `name 2`,
-/// `name 3`... with the file named after it. None when both are free.
-fn rename(name: &str, file: &str, ext: &str, taken: &HashSet<String>) -> Option<(String, String)> {
-    let free = |n: &str, f: &str| !taken.contains(&n.to_lowercase()) && !taken.contains(&f.to_lowercase());
-    if free(name, file) {
-        return None;
-    }
-    (2..).map(|k| format!("{name} {k}")).map(|n| (format!("{n}.{ext}"), n)).find(|(f, n)| free(n, f)).map(|(f, n)| (n, f))
 }
 
 /// Merge `inc` into `p`: ids `p` has already given out get fresh ones (references to them follow),

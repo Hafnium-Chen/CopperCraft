@@ -410,10 +410,11 @@ fn a_plane_made_here_stays_out_of_the_keepouts_its_pours_do() {
 
     let (doc, said, back) = there_and_back("kept-back", &p);
     // Each void is a polygon cutout, as Altium draws one on a plane. The four keepouts on
-    // that layer are there too, each inside its void.
+    // that layer are there too, each inside its void. The one over two areas has a void in each: the
+    // small area fills first, as it lies inside the big one.
     for regions in [doc.regions(), doc.shape_regions()] {
         let on: Vec<_> = regions.iter().filter(|r| matches!(r.layer(), AL::Plane(_)) && !r.is_keepout()).collect();
-        assert_eq!(on.len(), 6, "{:?}", on.iter().map(|r| (r.kind(), r.vertex_count())).collect::<Vec<_>>());
+        assert_eq!(on.len(), 7, "{:?}", on.iter().map(|r| (r.kind(), r.vertex_count())).collect::<Vec<_>>());
         assert!(on.iter().all(|r| r.kind() == Some(1) && r.net().is_none() && r.polygon().is_none() && r.component().is_none()));
     }
     let (b, back) = (&p.boards[0], &back.boards[0]);
@@ -437,7 +438,7 @@ fn a_plane_made_here_stays_out_of_the_keepouts_its_pours_do() {
     assert!(copper_at(back, 1, pt(nm(2015), nm(2000))) && copper_at(back, 1, pt(nm(2060), nm(2000))));
     assert!(!copper_at(back, 1, pt(nm(620), nm(2400))));
     assert!(!said.iter().any(|w| w.contains("keepout")), "{said:?}");
-    assert_eq!(voids(back, to).len(), voids(&plain.2.boards[0], to).len() + 6);
+    assert_eq!(voids(back, to).len(), voids(&plain.2.boards[0], to).len() + 7);
     // Without keepouts there is nothing to add.
     assert!(coppercraft_pour::kept_off(&bare, on).is_empty());
 }

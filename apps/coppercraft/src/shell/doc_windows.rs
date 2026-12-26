@@ -775,4 +775,38 @@ mod tests {
         let own = rig.shell.window_of(rig.board);
         assert!(own != ViewportId::ROOT && out.viewport_output[&own].commands.contains(&ViewportCommand::Focus));
     }
+
+    /// #1121: going to 3D and back leaves the panels as they were, with View Configuration in
+    /// front, docked or floating, and with the board in a window of its own.
+    #[test]
+    fn three_d_and_back_keeps_the_panels() {
+        for (float, apart) in [(false, false), (true, false), (false, true)] {
+            let mut rig = if apart { Rig::apart("vc") } else { Rig::new("vc") };
+            rig.shell.work_in(&rig.ctx, rig.board);
+            rig.shell.show_panel("view.panel.view_configuration");
+            let settle = |rig: &mut Rig| for _ in 0..25 {
+                rig.shell.auto_panels();
+                rig.main(vec![]);
+                rig.shell.v3_poll();
+            };
+            settle(&mut rig);
+            if float {
+                rig.shell.docking.as_mut().unwrap().float_for_test("view.panel.view_configuration");
+                settle(&mut rig);
+            }
+            let was = rig.shell.panel_state();
+            assert!(was.1.iter().any(|p| p == "view.panel.view_configuration"), "in front: {:?}", was.1);
+            for (key, in_3d) in [(Key::Num3, true), (Key::Num2, false), (Key::Num3, true), (Key::Num2, false)] {
+                // Pressed and let go: a key still down counts as repeating.
+                for pressed in [true, false] {
+                    let event = vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }];
+                    if apart { rig.other(event) } else { rig.main(event) }
+                }
+                settle(&mut rig);
+                assert_eq!(rig.shell.v3_shows(rig.board), in_3d, "float {float} apart {apart}");
+                assert_eq!(rig.shell.panel_state(), was, "float {float} apart {apart}: {}", key.name());
+            }
+            rig.shell.v3_reset();
+        }
+    }
 }

@@ -305,6 +305,14 @@ impl Shell {
         self.jobs.running.is_some()
     }
 
+    /// Turn `title` down, with a line in Messages, while another task is still running. A save asks
+    /// before it reads the disk: a running save's own files look like another program's changes.
+    pub(super) fn job_refuses(&mut self, title: &str) -> bool {
+        let Some(busy) = &self.jobs.running else { return false };
+        self.messages.push(format!("{title} did not start: {} is still running, wait for it to finish", busy.view.title()));
+        true
+    }
+
     /// Start `work` off the window's thread; `then` gets its result on the window's thread, or
     /// the error if it failed or panicked. `can_cancel` offers Cancel, which throws the result
     /// away without calling `then`, so only work that changes nothing until `then` may allow it.
@@ -312,8 +320,7 @@ impl Shell {
     pub(super) fn start_job<T: Send + 'static>(
         &mut self, title: &str, can_cancel: bool, work: impl FnOnce(&Worker<T>) -> T + Send + 'static, then: impl FnOnce(&mut Shell, Result<T, String>) + 'static,
     ) -> bool {
-        if let Some(busy) = &self.jobs.running {
-            self.messages.push(format!("{title} did not start: {} is still running, wait for it to finish", busy.view.title()));
+        if self.job_refuses(title) {
             return false;
         }
         let mut job = Job::start(title, &self.jobs.ctx, work);
