@@ -483,12 +483,13 @@ A project imported by an older version keeps the pin's own name: import it again
     `"flip iso"` for the underside): check that parts are on the side you meant and nothing tall sits where it should not.
     In the app, 3 (View > 3D Layout Mode) shows the same, 2 goes back, 0 looks straight down and V,B flips the board.
     Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
-    `"variant": "Lite"` checks another variant than the active one. `ready: true` means outline, import age, ERC, DRC, routing, MPNs, annotation, one designator per part, schematic sync, placement and keepouts all pass;
+    `"variant": "Lite"` checks another variant than the active one. `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, one designator per part, schematic sync, placement and keepouts all pass;
     each failing check carries a `fix`, its `count`, and its first 50 problems; when there are more, `more` says how many, and `"limit": 0` lists them all. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
     part that is on the board, run `pcb.update_from_schematic` again. A net with the same pins but another name on the board
     is only a warning (`net_names`); rules and net classes go by name, so update the board before relying on them.
-    `import_age` fails for a board, or a board on the panel, that an older CopperCraft imported from Altium and may have read
-    wrongly: the fab exports warn of it too. Import the project again; changes made here since must be made again, so tell the user first.
+    Read `import_age` even when `ready` is true, as it is only a warning: an older CopperCraft imported this board, or a board on
+    the panel, from Altium and may have read its copper or solder mask wrongly. Import the project again before making fab files.
+    Changes made here since must then be made again, so tell the user first. The fab exports, `vcs.release` and output jobs go ahead.
     `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
