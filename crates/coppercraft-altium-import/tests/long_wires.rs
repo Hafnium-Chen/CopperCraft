@@ -1,5 +1,5 @@
 //! Altium keeps the first 50 points of a wire as `X1,Y1`... and the others as `EX51,EY51`...
-//! after an `EXTRALOCATIONCOUNT`. Hand-made sheets only.
+//! after an `EXTRALOCATIONCOUNT`, and leaves out a coordinate that is 0. Hand-made sheets only.
 
 use coppercraft_altium::sch::{Record, RecordType, SchDoc};
 use coppercraft_altium_import::writeback::{Report, export_new, render};
@@ -156,7 +156,7 @@ fn an_older_import_does_not_cut_the_wire_in_the_file() {
         outlines(&mut older).into_iter().for_each(|o| o.truncate(50));
         let report = unchanged(&older, &src);
         assert!(report.warnings.iter().any(|w| w.contains("a wire of 120 points")), "{rev}: {:?}", report.warnings);
-        assert!(sheet_read_otherwise(rev, &read).is_some_and(|w| rev == 1 || w.contains("cut wires of more than 50 points")));
+        assert!(sheet_read_otherwise(rev, &read).is_some_and(|w| rev == 1 || w.contains("did not read every point of a wire")));
 
         // An edit beside it is written, and one of a part takes its whole outline along.
         let mut beside = older.clone();
@@ -218,5 +218,69 @@ fn a_long_wire_from_an_older_export_is_read_and_put_right() {
     let (read, doc, _) = back(&p, &src, &dir.join("out"));
     in_altiums_form(&doc, &[60, 60]);
     assert_eq!((points(&read, false), points(&read, true)), (points(&p, false), points(&p, true)));
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sheet with one wire between two pins, as Altium writes it: without its coordinates of 0.
+fn on_the_edge(wire_points: &[Point], dir: &Path) -> (Project, PathBuf) {
+    let mut p = Project::new("P");
+    let items = [part(2, "TP1", wire_points[0]), part(3, "TP2", *wire_points.last().unwrap()), wire(4, wire_points.to_vec(), false)];
+    p.sheets.push(Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: pt(400_000_000, 500_000_000), items: items.into_iter().map(Into::into).collect(), ..Default::default() }.into());
+    export_new(&p, dir).unwrap();
+    let file = dir.join("Top.SchDoc");
+    let mut doc = SchDoc::read(&file).unwrap();
+    for r in doc.objects_mut().iter_mut().filter(|r| r.kind() == Some(RecordType::Wire)) {
+        let zeros: Vec<String> = r.fields().iter().filter(|(k, v)| k.starts_with(['X', 'Y']) && v == b"0").map(|f| f.0.clone()).collect();
+        assert!(!zeros.is_empty());
+        zeros.iter().for_each(|k| r.remove(k));
+    }
+    doc.write(&file).unwrap();
+    let src = dir.join("P.PrjPcb");
+    (import(&src).unwrap().project, src)
+}
+
+#[test]
+fn a_wire_on_the_sheets_edge_keeps_its_points_and_nets() {
+    let at = |p: &[(i64, i64)]| p.iter().map(|p| pt(p.0 * STEP, p.1 * STEP)).collect::<Vec<_>>();
+    let dir = folder("edge");
+    for (n, w) in [at(&[(20, 10), (0, 10), (0, 30), (20, 30)]), at(&[(20, 10), (0, 10)]), at(&[(20, 10), (20, 30), (0, 30)]), at(&[(10, 20), (10, 0), (30, 0), (30, 20)]), at(&[(20, 10), (0, 10), (0, 0)])].into_iter().enumerate() {
+        let (p, src) = on_the_edge(&w, &dir.join(format!("{n}")));
+        assert_eq!(points(&p, false), std::slice::from_ref(&w));
+        assert!(coppercraft_connect::netlist(&p).nets.iter().any(|net| net.pins.len() == 2), "{n}");
+        assert!(unchanged(&p, &src).warnings.is_empty());
+
+        // Moved, one point moved, and a point added in front.
+        for (e, edit) in [(|w| w.iter_mut().for_each(|p| p.x += STEP)) as fn(&mut Vec<Point>), |w| w[1].y += 3 * STEP, |w| w.insert(0, pt(25 * STEP, 0))].into_iter().enumerate() {
+            let mut q = p.clone();
+            set_points(&mut q, edit);
+            let (read, _, report) = back(&q, &src, &dir.join(format!("out-{n}-{e}")));
+            assert_eq!(points(&read, false), points(&q, false), "{n} {e}: {:?}", report.warnings);
+        }
+
+        // As 0.2 read it: without the points on the edge. That is no edit.
+        for rev in 1..5 {
+            let mut older = p.clone();
+            older.sheets[0].imported = rev;
+            set_points(&mut older, |w| w.retain(|p| p.x != 0 && p.y != 0));
+            let report = unchanged(&older, &src);
+            assert!(report.warnings.iter().any(|t| t.contains(&format!("a wire of {} points", w.len()))), "{n} {rev}: {:?}", report.warnings);
+            assert!(sheet_read_otherwise(rev, &p).is_some());
+            // Its colour is written, unless only one point was read, and its points stay.
+            let mut red = older.clone();
+            for i in &mut red.sheets[0].items {
+                if let Kind::Wire { style, .. } = &mut i.kind {
+                    style.color = Some(0xFF_0000);
+                }
+            }
+            let (read, doc, report) = back(&red, &src, &dir.join(format!("red-{n}-{rev}")));
+            assert_eq!(points(&read, false), std::slice::from_ref(&w));
+            let written = doc != SchDoc::read(&src.with_file_name("Top.SchDoc")).unwrap();
+            let refused = report.warnings.iter().any(|t| t.contains("wires with fewer than two points"));
+            assert_eq!((written, refused), if points(&older, false)[0].len() < 2 { (false, true) } else { (true, false) }, "{n} {rev}: {:?}", report.warnings);
+            set_points(&mut older, |w| w.iter_mut().for_each(|p| p.x += STEP));
+            let report = unchanged(&older, &src);
+            assert!(report.warnings.iter().any(|w| w.contains("changed here") && w.contains("import it again")), "{n} {rev}: {:?}", report.warnings);
+        }
+    }
     _ = std::fs::remove_dir_all(&dir);
 }

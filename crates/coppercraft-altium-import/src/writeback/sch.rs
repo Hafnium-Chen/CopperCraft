@@ -1053,19 +1053,13 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         if matches!(it.kind, Kind::Component(_) | Kind::SheetSymbol(_)) && k.0 == "FileHeader" {
             whole.is_in_file(it.id, &doc.objects()[k.1]);
         }
-        let as_read;
-        let was = if sheet.imported < crate::sch::LONG_REV && doc.objects().get(k.1).is_some_and(|r| r.count("EXTRALOCATIONCOUNT") > 0) && crate::sch::is_long(was) {
-            let Some(cut) = older::as_cut(was, it, &mut kept) else {
-                report.warnings.push(format!("{file}: a wire of more than {PLAIN_POINTS} points was changed here, but an older CopperCraft imported only its first {PLAIN_POINTS}. The SchDoc keeps its own: import it again, then change it"));
+        let as_read = if k.0 == "FileHeader" { older::as_imported(was, it, &doc.objects()[k.1], sheet.imported, &mut kept) } else { Ok(None) };
+        let was = match &as_read {
+            Ok(older) => older.as_ref().unwrap_or(was),
+            Err(why) => {
+                report.warnings.push(format!("{file}: {why}"));
                 continue;
-            };
-            as_read = cut;
-            &as_read
-        } else if sheet.imported < crate::sch::LOOKS_REV && k.0 == "FileHeader" {
-            as_read = older::as_read(was, it, &doc.objects()[k.1], &mut kept);
-            &as_read
-        } else {
-            was
+            }
         };
         // An object's own colour, fill and dash are not written to an existing record yet, but a port's colours are.
         if matches!(it.kind, Kind::Port(_)) && k.0 == "FileHeader" && (was.style.dash, was.style.hollow) == (it.style.dash, it.style.hollow) {

@@ -1,7 +1,8 @@
 //! Sheets imported before [`crate::sch::LOOKS_REV`], when some of how an object looks was not
 //! read. The project has the default there, which is no edit: Altium's own is kept, and named.
 
-use coppercraft_altium::sch::{PLAIN_POINTS, Record};
+use coppercraft_altium::sch::Record;
+use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Item, Kind, Sheet, SheetFrame};
 use std::collections::BTreeSet;
 
@@ -13,7 +14,7 @@ fn unread<T: PartialEq + Default>(was: &mut T, now: &T) -> bool {
 
 /// The object `was`, which record `r` gives today, as the older import read it, to compare `now`
 /// with. What the project does not have of it is added to `kept`.
-pub(super) fn as_read(was: &Item, now: &Item, r: &Record, kept: &mut BTreeSet<String>) -> Item {
+fn as_read(was: &Item, now: &Item, r: &Record, kept: &mut BTreeSet<String>) -> Item {
     let mut was = was.clone();
     let mut hidden = vec![];
     let name = match (&mut was.kind, &now.kind) {
@@ -51,16 +52,33 @@ pub(super) fn as_read(was: &Item, now: &Item, r: &Record, kept: &mut BTreeSet<St
     was
 }
 
-/// The wire or bus `was` of a sheet from before [`crate::sch::LONG_REV`] as that import read it,
-/// cut short, to compare `now` with. None when `now` has other points.
-pub(super) fn as_cut(was: &Item, now: &Item, kept: &mut BTreeSet<String>) -> Option<Item> {
-    let mut was = was.clone();
-    if let (Kind::Wire { points: a, .. }, Kind::Wire { points: b, .. }) | (Kind::Bus { points: a, .. }, Kind::Bus { points: b, .. }) = (&mut was.kind, &now.kind) {
-        kept.insert(format!("a wire of {} points (import the project again to have all of it here)", a.len()));
-        a.truncate(PLAIN_POINTS);
-        return (a == b).then_some(was);
+/// The object `was`, which record `r` gives today, as revision `rev` of the import read it, to
+/// compare `now` with. None when that is the same, and an error when `now` cannot be compared.
+pub(super) fn as_imported(was: &Item, now: &Item, r: &Record, rev: u32, kept: &mut BTreeSet<String>) -> Result<Option<Item>, String> {
+    if rev < crate::sch::POINTS_REV && let Some((fewer, all)) = with_fewer_points(was, r) {
+        if line(&fewer.kind) != line(&now.kind) {
+            return Err(format!("a wire of {all} points was changed here, but an older CopperCraft did not read all of them. The SchDoc keeps its own: import it again, then change it"));
+        }
+        kept.insert(format!("a wire of {all} points (import the project again to have all of it here)"));
+        return Ok(Some(fewer));
     }
-    None
+    Ok((rev < crate::sch::LOOKS_REV).then(|| as_read(was, now, r, kept)))
+}
+
+/// The points of a wire or bus.
+fn line(k: &Kind) -> Option<&[Point]> {
+    if let Kind::Wire { points, .. } | Kind::Bus { points, .. } = k { Some(points) } else { None }
+}
+
+/// The wire or bus `was` as an import from before [`crate::sch::POINTS_REV`] read it, without the
+/// points after the 50th or with a coordinate left out, and how many it has. None when it read all.
+fn with_fewer_points(was: &Item, r: &Record) -> Option<(Item, usize)> {
+    let mut was = was.clone();
+    let (Kind::Wire { points, .. } | Kind::Bus { points, .. }) = &mut was.kind else { return None };
+    let (names, all) = (r.points(), points.len());
+    let mut names = names.iter();
+    points.retain(|_| names.next().is_none_or(|[x, y]| !x.starts_with('E') && r.coord(x).is_some() && r.coord(y).is_some()));
+    (points.len() < all).then_some((was, all))
 }
 
 /// The frame `was` of a sheet from before [`crate::sch::PAPER_REV`] as that import read it, to

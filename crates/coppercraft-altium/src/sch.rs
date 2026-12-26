@@ -218,16 +218,22 @@ impl Record {
     }
 
     /// The names of the coordinates of each vertex: `LOCATIONCOUNT` points `X1,Y1`... and then
-    /// `EXTRALOCATIONCOUNT` points `EX51,EY51`..., see [`point_names`].
-    pub fn points(&self) -> impl Iterator<Item = [String; 2]> + use<> {
+    /// `EXTRALOCATIONCOUNT` points `EX51,EY51`..., see [`point_names`]. Altium leaves out a coordinate
+    /// that is 0, so the last point can have neither. A count of more than that only claims them.
+    pub fn points(&self) -> Vec<[String; 2]> {
         let n = self.count("LOCATIONCOUNT");
-        (1..=n).map(|i| [format!("X{i}"), format!("Y{i}")]).chain((n + 1..=n + self.count("EXTRALOCATIONCOUNT")).map(|i| [format!("EX{i}"), format!("EY{i}")]))
+        let extra = (n + 1..=n + self.count("EXTRALOCATIONCOUNT")).map(|i| [format!("EX{i}"), format!("EY{i}")]);
+        let mut names: Vec<_> = (1..=n).map(|i| [format!("X{i}"), format!("Y{i}")]).chain(extra).collect();
+        let there = names.iter().rposition(|p| p.iter().any(|c| self.coord(c).is_some())).map_or(0, |i| i + 1);
+        if there == 0 || names.len() > there + 1 {
+            names.truncate(there);
+        }
+        names
     }
 
-    /// Vertices of wires, polylines, polygons and buses in 1/100000 mil. Points missing a
-    /// coordinate are skipped.
+    /// Vertices of wires, polylines, polygons and buses in 1/100000 mil.
     pub fn vertices(&self) -> Vec<(i64, i64)> {
-        self.points().filter_map(|[x, y]| Some((self.coord(&x)?, self.coord(&y)?))).collect()
+        self.points().iter().map(|p| p.each_ref().map(|c| self.coord(c).unwrap_or(0)).into()).collect()
     }
 }
 
@@ -677,6 +683,26 @@ mod tests {
             let want: Vec<_> = (1..=n).map(|i| (i * 1_000_000 + 70, -i * 1_000_000)).collect();
             assert_eq!(Record::from_payload(0, (s + "\0").into_bytes()).vertices(), want);
         }
+    }
+
+    /// Altium leaves out a coordinate that is 0, and both of a point at the origin.
+    #[test]
+    fn a_missing_coordinate_is_zero() {
+        const U: i64 = 1_000_000;
+        for (points, want) in [
+            ("LOCATIONCOUNT=3|X1=5|Y1=1|Y2=1|Y3=7", vec![(5, 1), (0, 1), (0, 7)]),
+            ("LOCATIONCOUNT=2|X2=-11|Y2=5", vec![(0, 0), (-11, 5)]),
+            ("LOCATIONCOUNT=2|X1=-11|Y1=5", vec![(-11, 5), (0, 0)]),
+            ("LOCATIONCOUNT=4|X1=3|X4=3|Y4=2", vec![(3, 0), (0, 0), (0, 0), (3, 2)]),
+            // More points than one at the origin are only claimed.
+            ("LOCATIONCOUNT=9|X1=3|X2=3|Y2=2|COLOR=1|LINEWIDTH=1|OWNERINDEX=1", vec![(3, 0), (3, 2)]),
+        ] {
+            let r = Record::from_payload(0, format!("|RECORD=6|{points}\0").into_bytes());
+            assert_eq!(r.vertices(), want.iter().map(|p| (p.0 * U, p.1 * U)).collect::<Vec<_>>(), "{points}");
+        }
+        let plain: String = (1..=50).map(|i| format!("|X{i}={i}|Y{i}=1")).collect();
+        let r = Record::from_payload(0, format!("|RECORD=27|LOCATIONCOUNT=50{plain}|EXTRALOCATIONCOUNT=3|EX51=9|EY52=8\0").into_bytes());
+        assert_eq!(r.vertices()[49..], [(50 * U, U), (9 * U, 0), (0, 8 * U), (0, 0)]);
     }
 
     #[test]
