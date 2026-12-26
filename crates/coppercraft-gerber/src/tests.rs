@@ -717,6 +717,26 @@ fn a_blind_via_in_a_bottom_part_is_drilled_from_the_bottom() {
     }
 }
 
+/// A panel is not imported itself: it says which of its boards an older import may have read wrongly.
+#[test]
+fn a_panel_names_its_boards_from_an_older_import() {
+    use coppercraft_model::panel::flatten;
+    let says = |revs: &[(&str, u32)]| {
+        let mut p = coppercraft_model::Project::new("P");
+        let array = |name: &str| EmbeddedBoard { id: Id(900), child: name.into(), at: pt(0, 0), rows: 2, cols: 2, spacing: pt(mm(60.0), mm(40.0)), rotation: 0.0, mirror: false };
+        let arrays = revs.iter().map(|r| array(r.0)).collect();
+        p.boards = revs.iter().map(|&(name, imported)| Board { name: name.into(), imported, ..board() }.into()).collect();
+        p.boards.push(Board { name: "Panel".into(), stack: board().stack, arrays, ..Default::default() }.into());
+        fab_warnings(&flatten(&p, revs.len()).unwrap()).into_iter().filter(|w| w.contains("import it again")).collect::<Vec<_>>()
+    };
+    assert_eq!(says(&[("Old", 0), ("New", PADS_REV)]), Vec::<String>::new());
+    let one = says(&[("Old", PADS_REV - 1)]);
+    assert!(one.len() == 1 && one[0].starts_with("board `Old` was imported from Altium by an older CopperCraft"), "{one:?}");
+    assert_eq!(says(&[("New", PADS_REV), ("Old", PADS_REV - 1)]), one);
+    let both = says(&[("Older", VIA_REV), ("Old", PADS_REV - 1)]);
+    assert!(both.len() == 3 && both[..2].iter().all(|w| w.starts_with("board `Older` ")) && both[2] == one[0], "{both:?}");
+}
+
 /// A via on a layer the stack lacks is refused by name; a plane stack is read by position.
 #[test]
 fn vias_outside_the_stack_are_refused() {

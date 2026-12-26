@@ -487,6 +487,9 @@ A project imported by an older version keeps the pin's own name: import it again
     each failing check carries a `fix`, its `count`, and its first 50 problems; when there are more, `more` says how many, and `"limit": 0` lists them all. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
     part that is on the board, run `pcb.update_from_schematic` again. A net with the same pins but another name on the board
     is only a warning (`net_names`); rules and net classes go by name, so update the board before relying on them.
+    Read `import_age` even when `ready` is true, as it is only a warning: an older CopperCraft imported this board, or a board on
+    the panel, from Altium and may have read its copper or solder mask wrongly. Import the project again before making fab files.
+    Changes made here since must then be made again, so tell the user first. The fab exports, `vcs.release` and output jobs go ahead.
     `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
