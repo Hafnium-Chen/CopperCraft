@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: COPPERCRAFT_CHANNEL=staging|main packaging/linux/apt-source.sh <package root>
+# Usage: COPPERCRAFT_CHANNEL=staging|main DOWNLOADS_ADDRESS=https://... packaging/linux/apt-source.sh <package root>
 #
 # Makes the Debian package bring its own updates: it adds CopperCraft's apt repository, so the system's
 # updater offers new versions as it does for other software. The repository is signed; its public key is
@@ -28,8 +28,8 @@ cat > "$package/usr/share/coppercraft/apt.sources" <<SOURCE
 # Updates for CopperCraft. The package keeps this file up to date until you change or delete it.
 # For the other channel, write staging or main in the Suites line.
 Types: deb
-URIs: https://git.example.com/public/coppercraft-downloads/
-Suites: raw/branch/main/apt/$channel/
+URIs: ${DOWNLOADS_ADDRESS:?}/
+Suites: $channel/
 Architectures: amd64
 Signed-By: /usr/share/keyrings/$key
 SOURCE
