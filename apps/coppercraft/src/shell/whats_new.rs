@@ -69,7 +69,7 @@ fn this_version() -> Option<(News, bool)> {
 
 /// Which version was used before this start: the one whose notes were seen, else the one an update
 /// started from whose window never opened, else the one that `ran`. Versions before 0.2.0 noted none
-/// of these but had recent projects (`used`): those are an empty one. None on a new install.
+/// of these but left recent projects or settings (`used`): those are an empty one. None on a new install.
 fn last_ran(p: &prefs::Prefs, ran: Option<&str>, used: bool) -> Option<String> {
     let seen = Some(p.notes_seen.clone()).filter(|v| !v.is_empty());
     seen.or_else(|| p.notes_from.clone()).or_else(|| ran.map(|v| v.trim().to_string())).or_else(|| used.then(String::new))

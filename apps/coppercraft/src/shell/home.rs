@@ -52,7 +52,7 @@ pub struct State {
     /// The Home tab is the one shown.
     pub active: bool,
     recent: Vec<PathBuf>,
-    /// The app was used before this start.
+    /// The app was used before this start, as it was before this start wrote anything.
     pub(super) used: bool,
     /// When each recent project was last opened, in unix seconds.
     opened: HashMap<PathBuf, u64>,
@@ -70,7 +70,7 @@ pub struct State {
 impl State {
     pub fn new(show: bool) -> Self {
         let (recent, opened) = load_recent();
-        Self { active: show, used: !recent.is_empty(), recent, opened, art: None, pictures: vec![], all_notes: false, error: None, kept: None, resuming: false }
+        Self { active: show, used: !recent.is_empty() || has_settings(eframe::storage_dir("Coppercraft").as_deref()), recent, opened, art: None, pictures: vec![], all_notes: false, error: None, kept: None, resuming: false }
     }
 
     /// Keep note of the project that is open, for the next start.
@@ -114,6 +114,12 @@ impl State {
             let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).and_then(|_| std::fs::write(&file, text));
         }
     }
+}
+
+/// Whether an earlier start left its preferences or panel layout in the app data folder `dir`: the
+/// recent projects can be cleared.
+pub(super) fn has_settings(dir: Option<&Path>) -> bool {
+    dir.is_some_and(|d| ["prefs.json", "layout.json"].iter().any(|f| d.join(f).is_file()))
 }
 
 /// Whether Home shows at start: when no project was given, except in dev runs.

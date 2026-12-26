@@ -271,6 +271,35 @@ fn a_window_that_never_opened_opens_at_the_next_start() {
     assert_eq!(last_ran(&prefs::Prefs::default(), None, false), None, "a new install");
 }
 
+/// Someone from 0.1.x who cleared the recent projects still has settings and gets the wrong-board
+/// checks; on a new install nothing opens and there is no version before.
+#[test]
+fn old_settings_without_recent_projects_are_no_new_install() {
+    let (ctx, all) = (fake::context(), with_0_2_1(true));
+    let dir = std::env::temp_dir().join(format!("cc-used-before-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // The new install first: the preferences of a test last as long as its thread.
+    for file in [None, Some("prefs.json"), Some("layout.json")] {
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(file) = file {
+            std::fs::write(dir.join(file), "{}").unwrap();
+        }
+        let used = super::super::home::has_settings(Some(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(used, file.is_some(), "{file:?}");
+
+        let mut s = Shell::new(&ctx, None);
+        prefs::set_notes_seen("").unwrap();
+        s.whats_new_due(all, last_ran(&prefs::Prefs::default(), None, used).as_deref(), "0.2.1");
+        match &s.whats_new.due {
+            Some(due) => assert!(used && checks_of(&["0.2.0", "0.1.3"]).iter().all(|c| titles(due).contains(c))),
+            None => assert!(!used && !prefs::get().notes_seen.is_empty()),
+        }
+        assert_eq!(prefs::get().notes_from.is_some(), used, "{file:?}");
+    }
+    assert!(!super::super::home::has_settings(None));
+}
+
 /// Help > Release Notes and the amber line on Home open the checks since the version before.
 #[test]
 fn help_has_the_checks_since_the_version_before() {
