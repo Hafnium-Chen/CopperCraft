@@ -179,6 +179,9 @@ mod tests {
         assert_eq!(reach("part.open", true, &json!({"part": "X", "path": "/tmp/x.cclib"})), Reach::Outside);
         assert_eq!(reach("part.footprint.use", true, &json!({"from": "RES-0805"})), Reach::Design);
         assert_eq!(reach("part.footprint.use", true, &json!({"from": "/x/a.kicad_mod"})), Reach::Outside);
+        for (delete, want) in [(json!(false), Reach::Design), (json!(true), Reach::Outside), (json!("/x/A.ccsch"), Reach::Outside)] {
+            assert_eq!(reach("sch.sheet.remove", true, &json!({"sheet": 0, "delete_file": delete})), want);
+        }
     }
 
     #[test]

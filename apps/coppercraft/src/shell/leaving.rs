@@ -92,3 +92,59 @@ impl Shell {
         .unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::popout::fake;
+    use super::*;
+
+    /// Delete File names the file, in full when it is outside the folder, and only its button
+    /// runs it. The file is there until the save. A sheet that was never saved offers no such thing.
+    #[test]
+    fn delete_file_names_the_file_and_waits_for_the_button() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-delete-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("p")).unwrap();
+        let header = dir.join("p/P.ccprj");
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let run = |s: &mut Shell, id: &str, v| s.session.run(id, v).unwrap();
+        run(&mut s, "project.new", json!({"name": "P"}));
+        for name in ["Main", "Power", "Away"] {
+            run(&mut s, "sch.sheet.add", json!({"name": name}));
+        }
+        run(&mut s, "project.save", json!({"path": header}));
+        std::fs::rename(dir.join("p/Away.ccsch"), dir.join("Away.ccsch")).unwrap();
+        std::fs::write(&header, std::fs::read_to_string(&header).unwrap().replace("\"Away.ccsch\"", "\"../Away.ccsch\"")).unwrap();
+        run(&mut s, "project.open", json!({"path": header}));
+        run(&mut s, "sch.sheet.add", json!({"name": "New"}));
+        let at = |s: &Shell, name: &str| s.session.project.sheets.iter().position(|x| x.name == name);
+
+        let new = at(&s, "New").unwrap();
+        assert!(s.doc_file(DocKind::Schematic, new).is_none());
+        s.ask_delete_file(DocKind::Schematic, new);
+        assert_eq!(s.asking(), None);
+
+        let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.confirm_window(ui.ctx())).0;
+        let away = at(&s, "Away").unwrap();
+        s.ask_delete_file(DocKind::Schematic, away);
+        let full = dir.canonicalize().unwrap().join("Away.ccsch");
+        frame(&mut s, vec![]);
+        assert!(frame(&mut s, vec![]).iter().any(|t| t.0.contains(full.to_str().unwrap())));
+
+        let power = at(&s, "Power").unwrap();
+        for button in ["Cancel", "Delete File"] {
+            s.ask_delete_file(DocKind::Schematic, power);
+            frame(&mut s, vec![]);
+            let text = frame(&mut s, vec![]);
+            assert!(text.iter().any(|t| t.0.contains("Delete the file Power.ccsch?")));
+            let on = text.iter().rfind(|t| t.0 == button).expect("the button").1.center();
+            for events in fake::click(on) {
+                frame(&mut s, events);
+            }
+            assert_eq!((s.asking(), at(&s, "Power").is_some()), (None, button == "Cancel"));
+            assert!(dir.join("p/Power.ccsch").is_file());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -228,6 +228,7 @@ fn removing_a_sheet_keeps_its_file_and_deleting_it_takes_only_that() {
     assert!(files.contains_key("Power_IO_ main.ccsch"));
     assert!(!files.keys().any(|k| k.ends_with(".step")));
     assert!(files.contains_key("R.cclib") && files.contains_key("notes.txt"));
+    p.doomed.clear();
     assert_eq!(open(&header).unwrap(), p);
 }
 
@@ -824,8 +825,8 @@ fn model_files_are_named_by_a_hash_worked_out_once() {
     assert_eq!(tree(&dir), before);
 }
 
-/// Deleting "Main" and adding "main" writes and removes the same file where names ignore case
-/// (macOS, Windows): the new sheet must survive.
+/// Where names ignore case (macOS, Windows) `Main` and `main` are one file: a new sheet "main"
+/// must not be written over the file that the removed "Main" keeps, nor go with it when that is deleted.
 #[test]
 fn a_sheet_replaced_by_one_differing_only_in_case_is_not_deleted() {
     let dir = scratch("case");
@@ -834,12 +835,16 @@ fn a_sheet_replaced_by_one_differing_only_in_case_is_not_deleted() {
     (main.id, main.name) = (p.new_id(), "Main".into());
     p.sheets.push(main.clone().into());
     let file = save(&p, &dir.join("demo.ccprj")).unwrap();
+    let (gone, was) = (main.id, tree(&dir));
     (main.id, main.name) = (p.new_id(), "main".into());
     p.sheets = vec![main.into()];
-    save(&p, &file).unwrap();
+    p.left = save_own(&p, &file, &|_| panic!("nothing was to be deleted")).unwrap().left;
     assert_eq!(open(&file).unwrap().sheets[0].name, "main");
-    let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".ccsch")).collect();
-    assert_eq!(names, ["main.ccsch"]);
+    assert_eq!(tree(&dir)["Main.ccsch"], was["Main.ccsch"]);
+    p.doomed.push(Doomed { id: gone, file: place(&dir.join("Main.ccsch")) });
+    save_own(&p, &file, &|f| std::fs::remove_file(f).map_err(|e| e.to_string())).unwrap();
+    assert_eq!(open(&file).unwrap().sheets[0].name, "main");
+    assert_eq!(tree(&dir).keys().filter(|k| k.ends_with(".ccsch")).count(), 1);
 }
 
 /// macOS also takes a Korean syllable written as one character or as its letters as one file name.

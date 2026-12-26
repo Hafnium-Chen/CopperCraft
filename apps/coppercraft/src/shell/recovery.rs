@@ -609,7 +609,7 @@ mod tests {
             s.guard(super::After::Window);
             assert!(!s.save_all_now() && !s.quitting(), "the quit waits to be asked for again");
             assert_eq!(s.asking(), Some("Files Changed on Disk"));
-            assert!(!s.rec.confirm.as_ref().unwrap().text.contains("removes"));
+            assert!(!s.rec.confirm.as_ref().unwrap().text.contains("the files stay"));
             frame(&mut s, vec![]);
             let text = frame(&mut s, vec![]);
             let at = text.iter().find(|t| t.0 == button).expect("the button").1.center();
@@ -621,15 +621,15 @@ mod tests {
             assert_eq!(s.session.changed_on_disk().is_empty(), button != "Cancel", "{button}");
         }
         assert!(s.save_design_now(), "nothing left to ask about");
-        // Sheets that something else added are named, as Save Over removes them.
+        // Sheets that something else added are named, as Save Over takes them out and keeps their files.
         let mut other = coppercraft_engine::session();
         other.run("project.open", serde_json::json!({"path": file})).unwrap();
         other.run("sch.sheet.add", serde_json::json!({"name": "Theirs"})).unwrap();
         other.run("project.save", serde_json::json!({})).unwrap();
         assert!(!s.save_design_now());
-        assert!(s.rec.confirm.take().unwrap().text.contains("removes Theirs.ccsch"));
+        assert!(s.rec.confirm.take().unwrap().text.contains("takes Theirs.ccsch out of the project"));
         s.engine_now("project.save", serde_json::json!({"overwrite": true})).unwrap();
-        assert!(!dir.join("Theirs.ccsch").exists());
+        assert!(dir.join("Theirs.ccsch").exists() && !std::fs::read_to_string(&file).unwrap().contains("Theirs"));
         // A Reload keeps the autosave until the files have opened.
         let (autosaved, good) = (coppercraft_engine::autosave::dir_for(&file), std::fs::read_to_string(&sheet).unwrap());
         for (text, kept) in [("<<<<<<< ours\n", true), (good.as_str(), false)] {

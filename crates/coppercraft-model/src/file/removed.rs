@@ -41,6 +41,11 @@ impl Left {
         self.docs.insert(id, (rel.into(), holds));
     }
 
+    /// Document `id` is a copy of a file, not that file itself.
+    pub fn forget(&mut self, id: Id) {
+        self.docs.remove(&id);
+    }
+
     /// The path of document `id` from the project folder `dir`, when its file still holds what it
     /// did, or is gone.
     pub fn path(&self, dir: &Path, id: Id) -> Option<&str> {
@@ -121,13 +126,15 @@ fn listed_in(header: &Path) -> Previous {
 pub fn doc_file(project: &Project, saved: &Path, id: Id) -> Option<DocFile> {
     let header = locate(saved).ok()?;
     let dir = dir_of(&header);
-    let mut prev = listed_in(&header);
-    prev.recall(project, &dir);
-    let path = |rel: &str| Some(place(&dir.join(relative(rel).ok()?)));
-    let file = path(prev.docs().find(|d| d.0 == id)?.1)?;
+    let prev = listed_in(&header);
+    // Not `recall`: a file that two documents have must be found for both.
+    let path = |id: Id| {
+        let rel = prev.docs().find(|d| d.0 == id).map(|d| d.1.as_str()).or_else(|| project.left.path(&dir, id))?;
+        Some(place(&dir.join(relative(rel).ok()?)))
+    };
+    let file = path(id)?;
     let names = project.sheets.iter().map(|s| (s.id, format!("sheet {}", s.name))).chain(project.boards.iter().map(|b| (b.id, format!("board {}", b.name))));
-    let same = |rel: &str| path(rel).is_some_and(|p| real(&p) == real(&file));
-    let twin = names.filter(|n| n.0 != id).find(|n| prev.docs().any(|d| d.0 == n.0 && same(d.1))).map(|n| n.1);
+    let twin = names.filter(|n| n.0 != id).find(|n| path(n.0).is_some_and(|p| real(&p) == real(&file))).map(|n| n.1);
     Some(DocFile { outside: !file.starts_with(real(&dir)), shared: twin.or_else(|| other_project(&header, &file)), path: file })
 }
 

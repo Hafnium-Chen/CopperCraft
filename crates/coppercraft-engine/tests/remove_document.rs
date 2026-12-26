@@ -91,17 +91,17 @@ fn reopened(at: &Scratch) -> Session {
 #[test]
 fn a_removed_sheet_keeps_its_file_and_can_be_added_back() {
     let (at, mut s) = saved("keep");
-    let (was, before) = (std::fs::read(at.file("Power.ccsch")).unwrap(), s.project.clone());
+    let was = std::fs::read(at.file("Power.ccsch")).unwrap();
     let v = run(&mut s, "sch.sheet.remove", json!({"sheet": "Power"}));
     assert_eq!((v["file"].as_str(), &v["at_next_save"]), (at.file("Power.ccsch").to_str(), &json!("stays on disk")));
     assert!(save(&mut s).is_empty());
     assert_eq!(std::fs::read(at.file("Power.ccsch")).unwrap(), was);
     assert!(!at.listed().contains("Power") && at.trashed().is_empty());
-    // Added back in the same session it is the sheet it was, in the file it had.
+    // Added back it is saved to the file it had.
     run(&mut s, "project.add_existing_to_project", json!({"path": "Power.ccsch"}));
-    assert_eq!(s.project.sheets, before.sheets);
+    assert_eq!(sheets(&s), ["Main", "Power"]);
     save(&mut s);
-    assert_eq!((at.docs().len(), std::fs::read(at.file("Power.ccsch")).unwrap()), (3, was));
+    assert_eq!(at.docs(), ["Board.ccpcb", "Main.ccsch", "Power.ccsch"]);
     // And after opening the project again.
     run(&mut s, "sch.sheet.remove", json!({"sheet": "Power"}));
     save(&mut s);
@@ -302,7 +302,7 @@ fn a_kept_sheet_keeps_its_pictures() {
     let (at, mut s) = saved("picture");
     let logo = at.0.join("dot.png");
     std::fs::write(&logo, DOT).unwrap();
-    run(&mut s, "sch.place.drawing_tools.graphic", json!({"sheet": 1, "path": logo, "at": [0, 0]}));
+    run(&mut s, "sch.place.drawing_tools.graphic", json!({"sheet": 1, "path": logo, "a": [0, 0], "width": "10mm"}));
     save(&mut s);
     let pictures = names(&at.file("images"));
     assert_eq!(pictures.len(), 1);
@@ -318,6 +318,20 @@ fn a_kept_sheet_keeps_its_pictures() {
     run(&mut s, "sch.sheet.remove", json!({"sheet": "Power", "delete_file": true}));
     save(&mut s);
     assert!(names(&at.file("images")).is_empty());
+}
+
+/// A device sheet is a copy of its file, which other projects follow: a save never writes to it,
+/// though it is in the project's folder and no project lists it.
+#[test]
+fn a_device_sheets_file_is_not_saved_over() {
+    let (at, mut s) = saved("device");
+    let (file, was) = (at.file("Filter.ccsch"), std::fs::read(at.file("Power.ccsch")).unwrap());
+    std::fs::write(&file, &was).unwrap();
+    run(&mut s, "sch.place.device_sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Filter", "folder": file.parent()}));
+    save(&mut s);
+    run(&mut s, "project.add_existing_to_project", json!({"path": "Filter.ccsch"}));
+    save(&mut s);
+    assert_eq!(std::fs::read(&file).unwrap(), was);
 }
 
 /// One grey pixel.

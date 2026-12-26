@@ -13,7 +13,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// The sheet parameter that records the device sheet file a sheet came from.
-const DEVICE: &str = "DeviceSheet";
+pub(super) const DEVICE: &str = "DeviceSheet";
 
 /// The folder of the open project's file, if it was saved.
 fn project_dir(s: &Session) -> Option<PathBuf> {
@@ -26,6 +26,9 @@ fn place_from(s: &mut Session, sheet: usize, at: Value, path: &Path) -> Result<(
     let Some(child) = r["sheets"].get(0).and_then(Value::as_u64).map(|i| i as usize) else {
         return Err(Error::Refused(format!("{} has no schematic sheet; pick a .ccsch file", path.display())));
     };
+    // A copy, never saved over the file it came from.
+    let id = s.project.sheets[child].id;
+    s.project.left.forget(id);
     let sym = s.run_within("sch.place.sheet_symbol", json!({"sheet": sheet, "at": at, "child_sheet": child}))?;
     Ok((sym, child, r["warnings"].clone()))
 }

@@ -144,33 +144,18 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     renumbered
 }
 
-/// The project's folder and the path from it of `file`, when that is a sheet or board there which
-/// no project lists: one that was taken out of the project, or put beside it.
+/// The project's folder and the name in it of `file`, when that is a sheet or board right there
+/// which no project lists and no device sheet follows: one that was taken out of the project, or
+/// put beside it.
 fn own_folder(s: &crate::Session, file: &Path) -> Option<(PathBuf, String)> {
     use coppercraft_model::file::{BOARD_EXT, SHEET_EXT, locate, other_project, own_files, place};
     let header = s.path.as_deref().and_then(|p| locate(p).ok()).filter(|h| h.extension().is_some_and(|e| e.eq_ignore_ascii_case("ccprj")))?;
     let (dir, file) = (header.parent()?.canonicalize().ok()?, place(file));
-    let rel = file.strip_prefix(&dir).ok()?.to_str()?.replace('\\', "/");
+    let name = (file.parent() == Some(&dir)).then(|| file.file_name()?.to_str().map(String::from)).flatten()?;
+    let followed = s.project.sheets.iter().filter_map(|x| coppercraft_model::param(&x.params, super::sheetfiles::DEVICE)).any(|f| place(Path::new(f)) == file);
     let lone = file.extension().is_some_and(|e| [SHEET_EXT, BOARD_EXT].iter().any(|x| e.eq_ignore_ascii_case(x)));
     let listed = own_files(&header).iter().any(|f| place(f) == file) || other_project(&header, &file).is_some();
-    (lone && !listed).then_some((dir, rel))
-}
-
-/// Whether `inc` is the document taken out of this project, as it was then: the project gave out
-/// its ids, so it can come back with them, and what refers to them by id still finds it.
-fn is_back(p: &Project, inc: &mut Project, own: &(PathBuf, String)) -> bool {
-    let Some(id) = inc.sheets.first().map(|d| d.id).or_else(|| inc.boards.first().map(|d| d.id)) else { return false };
-    if p.left.path(&own.0, id) != Some(own.1.as_str()) {
-        return false;
-    }
-    let mut used = HashSet::new();
-    each_id(&mut p.clone(), &mut |i| drop(used.insert(*i)));
-    let lower = |names: [&String; 2]| names.map(|n| n.to_lowercase());
-    let taken = |new: [&String; 2], old: [&String; 2]| lower(new).iter().any(|n| !n.is_empty() && lower(old).contains(n));
-    let mut free = !inc.sheets.iter().any(|n| p.sheets.iter().any(|o| taken([&n.name, &n.file], [&o.name, &o.file])))
-        && !inc.boards.iter().any(|n| p.boards.iter().any(|o| taken([&n.name, &n.file], [&o.name, &o.file])));
-    each_id(inc, &mut |i| free &= !used.contains(i));
-    free
+    (lone && !listed && !followed).then_some((dir, name))
 }
 
 /// What `inc` has that `merge` does not bring into `p`, one line each: what it is, by name, and
@@ -196,7 +181,7 @@ fn left_out(p: &Project, inc: &Project) -> Vec<String> {
     .collect()
 }
 
-cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another CopperCraft file (`path`: a .ccsch, .ccpcb, .ccprj or .cclib) to this project. They are copied in and saved with this project; the file itself is left alone, but a .ccsch or .ccpcb in this project's own folder that no project lists, such as one removed from it before, is taken in as it is and saved to again. A .cclib is a parts library: it is listed in the project (as library.add does) and read where it is, not copied. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2). Another project's variants, parameters, company logo, libraries and sheet templates do not come along: `warnings` in the result names what was left out and how to have it here.", edits: true,
+cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another CopperCraft file (`path`: a .ccsch, .ccpcb, .ccprj or .cclib) to this project. They are copied in and saved with this project; the file itself is left alone, but a .ccsch or .ccpcb in this project's own folder that no project lists, such as one removed from it before, is saved to again. A .cclib is a parts library: it is listed in the project (as library.add does) and read where it is, not copied. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2). Another project's variants, parameters, company logo, libraries and sheet templates do not come along: `warnings` in the result names what was left out and how to have it here.", edits: true,
     example: json!({"path": "/path/to/other/Power.ccsch"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -224,16 +209,8 @@ cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to P
         if own.is_some() {
             coppercraft_model::file::load_pictures(&mut inc, file.parent().unwrap_or(&file));
         }
-        let back = own.as_ref().is_some_and(|own| is_back(&s.project, &mut inc, own));
-        let warnings = if back { vec![] } else { left_out(&s.project, &inc) };
-        let renumbered = if back {
-            s.project.sheets.append(&mut inc.sheets);
-            s.project.boards.append(&mut inc.boards);
-            s.project.images.extend(inc.images.into_inner());
-            0
-        } else {
-            merge(&mut s.project, inc)
-        };
+        let warnings = left_out(&s.project, &inc);
+        let renumbered = merge(&mut s.project, inc);
         if let Some((dir, rel)) = own {
             let id = s.project.sheets.get(s0).map(|d| d.id).or_else(|| s.project.boards.get(b0).map(|d| d.id));
             id.into_iter().for_each(|id| s.project.left.note(&dir, id, &rel));
