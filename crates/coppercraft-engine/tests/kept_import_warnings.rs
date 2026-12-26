@@ -105,6 +105,18 @@ fn a_board_the_import_holds_whole_says_nothing_and_a_new_import_takes_the_words_
     assert!(board_file(dir) == file, "saving again changed the file");
 }
 
+#[test]
+fn the_kicad_export_says_it_once_and_nothing_on_a_board_held_whole() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for square in [true, false] {
+        let mut s = reopened(&altium(&dir.join("altium"), square), dir);
+        let r = s.run("export.kicad", json!({"dir": dir.join("kicad")})).unwrap();
+        let held = |w: &&Value| w.as_str().unwrap().contains(SAYS);
+        assert_eq!(r["warnings"].as_array().unwrap().iter().filter(held).count(), usize::from(square), "{r}");
+    }
+}
+
 /// A design saved before the words were kept has none, which is not a change made here: a reload that
 /// keeps the changes made here gives it those of the new files.
 #[test]

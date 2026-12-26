@@ -33,7 +33,7 @@ impl<'a> Book<'a> {
     }
 
     /// The object a piece of copper came from, and its part.
-    fn source(&self, c: &Cu) -> Option<(&'a Item, Option<&'a Component>)> {
+    pub fn source(&self, c: &Cu) -> Option<(&'a Item, Option<&'a Component>)> {
         match (c.footprint_item, c.item) {
             (Some((part, item)), _) => {
                 let part = &*self.board.components[part];
