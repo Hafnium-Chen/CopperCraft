@@ -60,7 +60,7 @@ fn pins(n: &Node, unit: u32, def: &Node, tilde: bool, other: &dyn Fn(&str) -> Op
     let mut name = n.find("name").and_then(|c| c.arg(0)).unwrap_or("").to_string();
     if let Some(alternate) = other(&pin.number) && let Some(a) = n.find_all("alternate").find(|a| a.arg(0) == Some(&alternate)) {
         pin.electrical = pin_type(a.arg(1).unwrap_or(""));
-        pin.own_name = Some(name).map(called);
+        pin.own_name = Some(called(name));
         name = alternate;
     }
     pin.name = called(name);

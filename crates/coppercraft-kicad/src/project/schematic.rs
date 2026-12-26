@@ -531,10 +531,17 @@ fn name_channels(tree: &Tree, placed: &[Vec<Placed>], ids: &HashMap<(usize, Stri
     }
 }
 
+/// A KiCad variant: which parts it fits or leaves out, and the values it changes.
+#[derive(Default)]
+struct Changes {
+    fitted: BTreeMap<String, bool>,
+    values: Vec<(PartRef, Param)>,
+}
+
 /// What KiCad does not fit, and its own variants.
 fn variants(tree: &Tree, placed: &[Vec<Placed>], settings: &Value, out: &mut Imported) {
     let mut off: BTreeSet<String> = BTreeSet::new();
-    let mut named: BTreeMap<String, (BTreeMap<String, bool>, Vec<(PartRef, Param)>)> = BTreeMap::new();
+    let mut named: BTreeMap<String, Changes> = BTreeMap::new();
     for v in settings["schematic"]["variants"].as_array().into_iter().flatten().filter_map(|v| v["name"].as_str().or(v.as_str())) {
         named.entry(v.into()).or_default();
     }
@@ -547,7 +554,7 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], settings: &Value, out: &mut Imp
                     off.insert(unit.designator.clone());
                 }
                 for v in &unit.variants {
-                    let (fitted, values) = named.entry(child_text(v, "name").unwrap_or("").into()).or_default();
+                    let Changes { fitted, values } = named.entry(child_text(v, "name").unwrap_or("").into()).or_default();
                     if let Some(dnp) = child_text(v, "dnp") {
                         fitted.insert(unit.designator.clone(), dnp != "yes");
                     }
@@ -579,7 +586,7 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], settings: &Value, out: &mut Imp
             }
         }
     }
-    for (name, (fitted, overrides)) in named {
+    for (name, Changes { fitted, values: overrides }) in named {
         let mut gone = off.clone();
         for (d, yes) in fitted {
             if yes { gone.remove(&d) } else { gone.insert(d) };

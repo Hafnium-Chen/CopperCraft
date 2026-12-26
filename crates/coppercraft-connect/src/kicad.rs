@@ -489,7 +489,7 @@ pub(crate) fn netlist_of(design: &channels::Design) -> Netlist {
     let mut nets = vec![];
     for (root, g) in &groups {
         let best = strongest(&g.names, |n| (deep(n), full(n)));
-        let mut name = best.map_or_else(|| from_pins(g), |n| full(n));
+        let mut name = best.map_or_else(|| from_pins(g), &full);
         // Net names here are one whatever their capitals.
         let times = taken.entry(name.to_lowercase()).or_default();
         *times += 1;
