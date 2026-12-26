@@ -100,7 +100,7 @@ fn touching(cx: &Ctx, mut uf: Uf) -> Uf {
         let mut idx: Vec<usize> = (0..objs.len()).filter(|&i| objs[i].layer == layer && objs[i].net.is_some()).collect();
         idx.sort_by_key(|&i| objs[i].geo.bbox.min.x);
         for (k, &i) in idx.iter().enumerate() {
-            let bi = objs[i].geo.bbox;
+            let bi = objs[i].geo.bbox.inflate(TOUCH as Coord);
             for &j in &idx[k + 1..] {
                 let bj = objs[j].geo.bbox;
                 if bj.min.x > bi.max.x {
