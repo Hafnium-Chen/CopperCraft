@@ -69,6 +69,32 @@ fn thin_via_ring_and_small_hole() {
     assert_eq!(v[0].items, vec![ItemRef::Item(Id(1))]);
 }
 
+/// The sizes stored in a rule that goes by via templates are not in use, and the rule still takes
+/// its vias from the next one.
+#[test]
+fn a_via_rule_that_uses_templates_does_not_check_its_stored_sizes() {
+    let rule = |name: &str, priority, scope: &str, size: f64| {
+        let mut r = Rule::new(RuleKind::RoutingVias, name, priority);
+        r.set_scope1(scope);
+        for (key, mm) in [("MINWIDTH", size), ("MAXWIDTH", size), ("MINHOLEWIDTH", size / 2.0), ("MAXHOLEWIDTH", size / 2.0)] {
+            r.set(key, format!("{mm}mm"));
+        }
+        r
+    };
+    let mut b = board();
+    b.rules = vec![rule("Pairs", 1, "InNet('A')", 1.27), rule("Others", 2, "All", 0.8)];
+    let via = |id, net| Item { id: Id(id), origin: None, net: n(net), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) };
+    b.items = vec![via(1, 0).into(), via(2, 1).into()];
+    let sizes = |b: &Board| check(b).into_iter().filter(|v| v.kind == Kind::ViaSize).map(|v| v.items[0].clone()).collect::<Vec<_>>();
+    let (one, two) = (ItemRef::Item(Id(1)), ItemRef::Item(Id(2)));
+    b.rules[0].set("USEVIATEMPLATES", "FALSE");
+    assert_eq!(sizes(&b), [one.clone(), one, two.clone(), two.clone()]);
+    b.rules[0].set("USEVIATEMPLATES", "TRUE");
+    assert_eq!(sizes(&b), [two.clone(), two]);
+    let named: Vec<String> = evaluated_rules(&b).into_iter().filter(|(k, _)| *k == RuleKind::RoutingVias).map(|(_, name)| name).collect();
+    assert_eq!(named, ["Others"]);
+}
+
 /// A size a nanometre or two short from the conversion between mil and mm still meets its limit.
 #[test]
 fn sizes_short_only_by_unit_rounding_pass() {
