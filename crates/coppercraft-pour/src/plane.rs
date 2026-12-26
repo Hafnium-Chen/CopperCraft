@@ -7,11 +7,12 @@
 use super::*;
 use book::Gaps;
 use coppercraft_model::geom::{Rect, pt};
-use coppercraft_model::pcb::{NetId, Pour};
+use coppercraft_model::pcb::{NetId, PadShape, Pour};
 use coppercraft_model::rules::values::{Joins, PlaneConnect};
-use coppercraft_shapes::Info;
+use coppercraft_shapes::{Info, Place};
 use flat::Geo;
 use geo::Shape;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Join {
@@ -166,6 +167,45 @@ impl<'a> Rules<'a> {
         let (how, wide) = self.hole(c, on, s, o);
         (how != wide).then_some(how)
     }
+}
+
+/// The internal planes each plated hole can have no pad on, by the id of its via, free pad or part,
+/// and its place on the board or in the part. A plane clears the hole, not the pad round it, so the
+/// pad could touch it: where the hole does not join the plane (it is of another net there, or a rule
+/// keeps them apart), and where the pad of one that does reaches over the edge of its split.
+pub fn unpadded(board: &Board) -> HashMap<(Id, Point), Vec<Layer>> {
+    let layers = Copper::of(board);
+    let mut out: HashMap<(Id, Point), Vec<Layer>> = HashMap::new();
+    if !layers.0.iter().any(|l| matches!(l, Layer::Plane(_))) {
+        return out;
+    }
+    let (s, book) = (Settings::from_board(board), Book::of(board));
+    let rules = Rules::of(&book);
+    let planes: Vec<Vec<Split>> = (0..layers.0.len()).map(|pos| if matches!(layers.0[pos], Layer::Plane(_)) { splits(board, &layers, pos) } else { vec![] }).collect();
+    for c in flat::flatten(board, s.tolerance.max(100)).iter().filter(|c| c.role == Role::Hole(true) && matches!(layers.0[c.layer], Layer::Plane(_))) {
+        let Some((item, part)) = book.source(c) else { continue };
+        let (at, across) = match &item.kind {
+            Kind::Via(v) if layers.via(v, Place::FREE).is_some_and(|(a, b)| (a..=b).contains(&c.layer)) => (v.at, v.diameter as f64),
+            Kind::Pad(p) => (p.at, layers.pad(p, Place::FREE).map(|on| if on.shape == PadShape::Round { on.size.x.max(on.size.y) as f64 } else { on.size.length() }).fold(0.0, f64::max)),
+            _ => continue,
+        };
+        let splits = &planes[c.layer];
+        let joins = |split: &Split| {
+            let Kind::Pour(p) = &board.items[split.3].kind else { return false };
+            let on = On { net: split.2, splits, idx: split.3 };
+            !matches!(rules.hole(c, &on, &s.with_pour(&p.settings), &p.settings).0, Join::Clear(_))
+        };
+        let meets = |ring: &[Point]| coppercraft_model::outline::at_edge(ring, c.at, (across / 2.0) as Coord);
+        let touches = |split: &Split| match &board.items[split.3].kind {
+            Kind::Pour(p) if split.2 != c.net => p.fill.iter().any(|f| meets(&f.outline) || f.holes.iter().any(|h| meets(h))),
+            _ => false,
+        };
+        let joined = splits.iter().any(|split| split.2.is_some() && split.2 == c.net && joins(split));
+        if !joined || splits.iter().any(|split| meets(&split.1.outline)) && splits.iter().any(touches) {
+            out.entry((part.map_or(item.id, |p| p.id), at)).or_default().push(layers.0[c.layer]);
+        }
+    }
+    out
 }
 
 pub(crate) fn fill(clear: &Gaps, cu: &[&Cu], on: &On, s: &Settings, o: &PourSettings, allowed: &Shapes, tol: f64) -> Shapes {
