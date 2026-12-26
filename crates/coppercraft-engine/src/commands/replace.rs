@@ -251,7 +251,7 @@ enum Names {
     Many(Vec<String>),
 }
 
-fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>, pins: Keep, lost: &mut Vec<(String, String, String)>) -> Result<(Value, Vec<String>)> {
+fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<&str>, pins: Keep, lost: &mut Vec<(String, String, String)>) -> Result<(Value, Vec<String>)> {
     let d = t.designator.clone();
     let units = part.unit_count();
     let over: Vec<String> = t.units.iter().filter(|u| u.2 > units).map(|u| format!("{d}{}", (b'A' + (u.2.clamp(1, 26) - 1) as u8) as char)).collect();
@@ -274,7 +274,7 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>, pins
         next.description = part.description.clone();
         next.footprints = Some(part.footprint.name.clone()).filter(|f| !f.is_empty()).into_iter().collect();
         next.part_count = units;
-        let (params, own_params) = new_params(c, old, part, value.clone());
+        let (params, own_params) = new_params(c, old, part, value.map(str::to_string));
         next.params = params;
         let was_fp = c.footprints.first().cloned().unwrap_or_default();
         let fp_changed = was_fp != part.footprint.name || old.is_none_or(|o| o.footprint != part.footprint);
@@ -442,7 +442,7 @@ cmd!(REPLACE, "sch.component.replace", "Replace Component", "Swap placed compone
         let before = keeps.then(|| coppercraft_connect::netlist(&s.project));
         let (mut replaced, mut warnings, mut lost) = (vec![], vec![], vec![]);
         for t in &all {
-            let (r, w) = replace(s, t, &part, a.value.clone(), keeps.then_some(&map), &mut lost)?;
+            let (r, w) = replace(s, t, &part, a.value.as_deref(), keeps.then_some(&map), &mut lost)?;
             replaced.push(r);
             warnings.extend(w);
         }

@@ -770,7 +770,8 @@ impl<'a> Ctx<'a> {
     /// Clearance, shorts and connectivity, from one sweep over each layer.
     fn pairs(&mut self, board: &Board) {
         let clearances = Clearances::of(self.rules);
-        let margin = clearances.reach();
+        // At least TOUCH, so copper that near is joined on a board without a clearance too.
+        let margin = clearances.reach().max(TOUCH as Coord);
         let mut uf = self.copper_islands();
         let tie_nets = self.tie_nets();
         let tie_joins = |copper: usize, net: Option<NetId>| net.is_some_and(|n| tie_nets.get(&copper).is_some_and(|nets| nets.contains(&n)));
@@ -802,7 +803,7 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     // Nothing at `margin` or beyond can short or break a clearance.
-                    let Some((d, at)) = distance_within(&oi.geo, &oj.geo, (margin as f64).max(TOUCH) + 1.0) else { continue };
+                    let Some((d, at)) = distance_within(&oi.geo, &oj.geo, margin as f64 + 1.0) else { continue };
                     if same {
                         if d <= TOUCH {
                             uf.union(i, j);

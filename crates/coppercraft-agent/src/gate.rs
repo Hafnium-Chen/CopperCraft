@@ -103,9 +103,9 @@ fn touches_verified(v: &Value) -> bool {
     }
 }
 
-/// Whether an editing command is given a file, folder or address to work with.
+/// Whether an editing command is given a file, folder or address to work with, or a file to delete.
 fn names_a_file(params: &Value) -> bool {
-    ["path", "file", "folder", "url", "out"].iter().any(|k| params[k].is_string()) || params["from"].as_str().is_some_and(|f| f.to_ascii_lowercase().ends_with(".kicad_mod"))
+    !matches!(params["delete_file"], Value::Null | Value::Bool(false)) || ["path", "file", "folder", "url", "out"].iter().any(|k| params[k].is_string()) || params["from"].as_str().is_some_and(|f| f.to_ascii_lowercase().ends_with(".kicad_mod"))
 }
 
 /// How far command `id` with these params reaches. `edits`: the command's own flag.
@@ -179,6 +179,9 @@ mod tests {
         assert_eq!(reach("part.open", true, &json!({"part": "X", "path": "/tmp/x.cclib"})), Reach::Outside);
         assert_eq!(reach("part.footprint.use", true, &json!({"from": "RES-0805"})), Reach::Design);
         assert_eq!(reach("part.footprint.use", true, &json!({"from": "/x/a.kicad_mod"})), Reach::Outside);
+        for (delete, want) in [(json!(false), Reach::Design), (json!(true), Reach::Outside), (json!("/x/A.ccsch"), Reach::Outside)] {
+            assert_eq!(reach("sch.sheet.remove", true, &json!({"sheet": 0, "delete_file": delete})), want);
+        }
     }
 
     #[test]

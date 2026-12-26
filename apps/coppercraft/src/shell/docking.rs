@@ -1497,7 +1497,7 @@ mod tests {
         let mut service = LayoutService::new(all.clone(), default_layout(&all).unwrap(), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 }).unwrap();
         let (kind, id) = (PanelKind::new("view.panel.snippets").unwrap(), InstanceId::new("view.panel.snippets").unwrap());
         let mutations = vec![
-            Mutation::Open { kind, instance: id.clone(), destination: Some(Destination::JoinTab { section: section("left"), index: 0 }) },
+            Mutation::Open { kind, instance: id, destination: Some(Destination::JoinTab { section: section("left"), index: 0 }) },
             Mutation::Close { instance: InstanceId::new("view.panel.messages").unwrap() },
         ];
         service.dispatch(LayoutAction::Apply { expected_revision: None, mutations }).unwrap();
