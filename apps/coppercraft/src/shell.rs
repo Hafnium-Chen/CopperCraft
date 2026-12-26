@@ -27,6 +27,7 @@ mod doc_tabs;
 mod doc_windows;
 mod docking;
 mod icons;
+mod kit_text;
 mod key_toast;
 mod lining;
 mod poly_grips;
@@ -451,6 +452,7 @@ impl Shell {
         solidcraft_theme::set_dark(prefs::get().dark);
         prefs::apply_theme(ctx);
         icons::install();
+        kit_text::install();
         let mut ui = outline::Ui::load();
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
