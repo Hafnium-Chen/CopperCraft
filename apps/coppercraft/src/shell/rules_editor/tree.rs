@@ -99,7 +99,7 @@ impl RulesEditor {
         let id = Id::unique("rules_ed_find");
         let focused = ui.memory(|m| m.has_focus(id));
         let size = vec2(ui.available_width(), 34.0);
-        ui.add_sized(size, prop_rows::text_box(&mut self.find, "Search rules", focused, false).id(id).min_size(size).desired_width(size.x - 20.0));
+        ui.add_sized(size, prop_rows::text_box(ui, &mut self.find, "Search rules", focused, false).id(id).min_size(size).desired_width(size.x - 20.0));
         ui.add_space(10.0);
         let lines = self.lines(mm);
         egui::ScrollArea::vertical().id_salt("rules_ed_tree").auto_shrink(false).show(ui, |ui| {

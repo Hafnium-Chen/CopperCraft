@@ -5,7 +5,7 @@ use super::{Ui, len_number, view};
 use crate::shell::Shell;
 use crate::shell::dialog::Kept;
 use crate::shell::panel_parts::{CONTROL, Col, Editing, Table, button, empty, height_left, soon_room};
-use crate::shell::panel_rows::TEXT;
+use crate::shell::panel_rows::NOTE;
 use crate::shell::prop_rows;
 use crate::shell::props::{kind_words, plural};
 use coppercraft_engine::Sel;
@@ -334,7 +334,7 @@ impl List {
                 }
             });
             prop_rows::entry(ui, vec2(190.0, CONTROL), &mut self.search, "Search this list", false);
-            let label = RichText::new(count).size(TEXT).color(solidcraft_theme::Tokens::get().form_dim);
+            let label = RichText::new(count).size(NOTE).color(solidcraft_theme::Tokens::get().form_dim);
             let mut end = |ui: &mut Ui| copy = button(ui, "Copy as table", "Copy these rows with their headings, to paste into a spreadsheet").clicked();
             if ui.available_width() > 280.0 {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {

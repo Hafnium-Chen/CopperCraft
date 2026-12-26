@@ -3,7 +3,7 @@
 
 use super::eco::view::bold;
 use super::panel_parts;
-use super::panel_rows::{line_text, lit};
+use super::panel_rows::{NOTE, TEXT, line_text, lit};
 use egui::{Align, Color32, FontId, Id, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
@@ -85,10 +85,10 @@ impl PartRow<'_> {
         }
         let (left, right) = (r.left() + 48.0, r.right() - 10.0);
         let band = |top: f32, high: f32, right: f32| Rect::from_min_max(pos2(left, r.top() + top), pos2(right, r.top() + top + high));
-        let said = line_text(ui, band(0.0, HIGH, right), Align::Max, self.right.0, FontId::proportional(13.0), self.right.1);
+        let said = line_text(ui, band(0.0, HIGH, right), Align::Max, self.right.0, FontId::proportional(NOTE), self.right.1);
         let end = right - if said > 0.0 { said + 8.0 } else { 0.0 };
-        line_text(ui, band(8.0, 19.0, end), Align::Min, self.name, FontId::proportional(14.0), t.text);
-        line_text(ui, band(26.0, 17.0, end), Align::Min, self.under, FontId::proportional(13.0), ink);
+        line_text(ui, band(8.0, 19.0, end), Align::Min, self.name, FontId::proportional(TEXT), t.text);
+        line_text(ui, band(26.0, 17.0, end), Align::Min, self.under, FontId::proportional(NOTE), ink);
         resp
     }
 }
@@ -111,8 +111,8 @@ pub fn head(ui: &mut Ui, count: &str, about: &str) -> Response {
     let t = Tokens::get();
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
     let from = |x: f32| Rect::from_min_max(pos2(x, r.top()), pos2(r.right(), r.bottom()));
-    let end = r.left() + 8.0 + line_text(ui, from(r.left() + 8.0), Align::Min, count, bold(ui, 14.0), t.text_dim);
-    line_text(ui, from(end + 10.0), Align::Max, about, FontId::proportional(13.0), t.text_dim);
+    let end = r.left() + 8.0 + line_text(ui, from(r.left() + 8.0), Align::Min, count, bold(ui, TEXT), t.text_dim);
+    line_text(ui, from(end + 10.0), Align::Max, about, FontId::proportional(NOTE), t.text_dim);
     resp
 }
 

@@ -116,7 +116,7 @@ fn head(ui: &mut Ui, title: &str, about: &str, buttons: &mut dyn FnMut(&mut Ui))
     let t = Tokens::get();
     let text = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
-        let font = bold(ui, 14.0);
+        let font = bold(ui, TEXT);
         ui.add(Label::new(RichText::new(title).font(font).color(t.form_ink)).wrap());
         parts::dim(ui, about);
     };

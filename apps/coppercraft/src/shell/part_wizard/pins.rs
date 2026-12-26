@@ -305,6 +305,6 @@ fn typed_cell(ui: &mut Ui, cell: Rect, id: Id, text: &mut String, name: bool) ->
     if typing || ui.rect_contains_pointer(rect) {
         ui.painter().rect(rect, 5.0, t.control_fill, Stroke::new(1.0, if typing { t.accent } else { t.control_border }), StrokeKind::Inside);
     }
-    let edit = text_box(text, if name { "name" } else { "no." }, typing, false).frame(egui::Frame::NONE).font(FontId::proportional(13.0)).id(id);
+    let edit = text_box(ui, text, if name { "name" } else { "no." }, typing, false).frame(egui::Frame::NONE).font(FontId::proportional(13.0)).id(id);
     ui.put(cell, edit.min_size(cell.size()).desired_width(cell.width()))
 }

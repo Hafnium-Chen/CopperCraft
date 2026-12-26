@@ -10,7 +10,7 @@ mod tests;
 use super::Shell;
 use super::dialog::Kept;
 use super::panel_parts::{self as parts, CONTROL};
-use super::panel_rows::{ROW, TEXT, line_text, warn_ink};
+use super::panel_rows::{NOTE, ROW, TEXT, line_text, warn_ink};
 use super::prop_rows::entry;
 use coppercraft_model::Shared;
 use coppercraft_model::change_order::ChangeOrder;
@@ -73,7 +73,7 @@ fn pill_ink(kind: Kind) -> (&'static str, Color32, Color32) {
 fn pill(ui: &Ui, left: f32, y: f32, kind: Kind, faded: bool) {
     let (name, ink, behind) = pill_ink(kind);
     let fade = if faded { 0.5 } else { 1.0 };
-    let text = ui.painter().layout_no_wrap(name.into(), FontId::proportional(TEXT - 1.0), ink.gamma_multiply(fade));
+    let text = ui.painter().layout_no_wrap(name.into(), FontId::proportional(NOTE), ink.gamma_multiply(fade));
     let r = Rect::from_min_size(pos2(left, y - 7.5), vec2(text.size().x + 12.0, 15.0));
     ui.painter().rect_filled(r, 7.5, behind.gamma_multiply(fade));
     ui.painter().galley(pos2(r.left() + 6.0, y - text.size().y / 2.0), text, ink);
@@ -160,7 +160,7 @@ impl Shell {
                     if self.store.history.get().is_some() {
                         self.store_buttons(ui, true);
                         let room = Rect::from_min_max(ui.max_rect().min, pos2(ui.cursor().right() - 4.0, ui.max_rect().bottom()));
-                        line_text(ui, room.with_min_x(ui.min_rect().left().min(room.left())), Align::Max, &self.store_status(), FontId::proportional(TEXT), Tokens::get().form_dim);
+                        line_text(ui, room.with_min_x(ui.min_rect().left().min(room.left())), Align::Max, &self.store_status(), FontId::proportional(NOTE), Tokens::get().form_dim);
                     }
                 });
             });
