@@ -13,7 +13,7 @@
 #                                          an app that updates itself, for the packaging job
 #
 # The menus, keymap and splash art are compiled into the binary, so the bundle
-# needs no data files at run time. Resources holds the icon and brand assets.
+# needs no data files at run time. Resources holds the app and document icons.
 #
 # Opening a document: the app opens the path given as its first argument, so
 # `open -a Coppercraft --args board.ccprj` works. Finder double-click sends an
@@ -94,7 +94,7 @@ app="${BUNDLE_OUTPUT_DIR:-$target}/$bundle_name.app"
 brand="$root/apps/coppercraft/assets/brand"
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/brand/png"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 executable="$app/Contents/MacOS/coppercraft"
 if [ "${UNIVERSAL:-0}" = 1 ]; then
   lipo -create "$target/release/coppercraft" "$other_binary" -output "$executable"
@@ -113,7 +113,7 @@ ln -s coppercraft "$app/Contents/MacOS/coppercraft-cli" # the app is the command
 stamped=""
 if [ -z "${RELEASE:-}" ] || [ -n "${BETA_DATE:-}" ]; then
   iconset="$(mktemp -d)/Coppercraft.iconset"
-  icon_args=("$brand/png" "${BETA_DATE:-$local_date}.$build_time" "$iconset")
+  icon_args=("$brand/Coppercraft.icns" "${BETA_DATE:-$local_date}.$build_time" "$iconset")
   if [ -n "${BETA_DATE:-}" ]; then
     icon_args+=(--beta)
   fi
@@ -131,10 +131,9 @@ if [ -z "${RELEASE:-}" ] || [ -n "${BETA_DATE:-}" ]; then
   fi
 fi
 [ -n "$stamped" ] || cp "$brand/Coppercraft.icns" "$app/Contents/Resources/"
-cp "$brand"/*.svg "$brand/splash_render.png" "$app/Contents/Resources/brand/"
-cp "$brand"/png/*.png "$app/Contents/Resources/brand/png/"
 # One Finder icon per document type, made by scripts/doctype_icons.py.
 cp "$root"/apps/coppercraft/assets/doctypes/icns/*.icns "$app/Contents/Resources/"
+"${PYTHON:-python3}" scripts/third_party.py "$app/Contents/Resources" aarch64-apple-darwin x86_64-apple-darwin
 
 doctype() { # ext name uti icon
   cat <<EOF
@@ -192,7 +191,7 @@ cat >"$app/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSHumanReadableCopyright</key><string>CopperCraft contributors, GPL-3.0-or-later</string>
+  <key>NSHumanReadableCopyright</key><string>CopperCraft contributors</string>
   <key>CFBundleDocumentTypes</key>
   <array>
 $docs  </array>
@@ -213,7 +212,8 @@ if [ -n "$channel" ]; then
   plutil -insert SUSignedFeedFailureExpirationInterval -integer 0 "$plist"
   plutil -insert SUScheduledCheckInterval -integer 3600 "$plist"
   plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
-  plutil -insert SUAutomaticallyUpdate -bool YES "$plist"
+  # CopperCraft starts the download itself, as Sparkle's own would not tell how far it is.
+  plutil -insert SUAllowsAutomaticUpdates -bool NO "$plist"
 fi
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 

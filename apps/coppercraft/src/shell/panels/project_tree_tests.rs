@@ -1,5 +1,5 @@
 use super::*;
-use crate::shell::{home, new_project};
+use crate::shell::{dialog, home, new_project};
 use egui::{Event, Pos2, Rect, pos2};
 
 /// A shell with a bundled example open.
@@ -21,7 +21,10 @@ fn rows(s: &mut Shell) -> Vec<String> {
     let row = |l: &Line| {
         let name = match l.at {
             At::Node(i) => format!("{}{}", s.pn.tree.nodes[i].label, if s.pn.tree.nodes[i].dirty { " *" } else { "" }),
+            At::Group(_, g, n) => format!("{} {n}", g.title()),
             At::Part(lib, i) => libs[lib].parts[i].id.clone(),
+            At::Inside(lib, i, kind) => if kind == DocKind::Schematic { "Symbol".into() } else { libs[lib].parts[i].footprint.clone() },
+            At::Footprint(lib, i) => libs[lib].footprints[i].name.clone(),
             At::More(n) => format!("{n} more"),
             At::Heading(t) => t.to_string(),
             At::Found(i) => s.pn.found.as_ref().unwrap().1[i].name.clone(),
@@ -95,14 +98,45 @@ fn imported_names_lose_their_file_ending_and_a_star_means_not_saved() {
     let dir = temp("star");
     let mut s = example("led-board");
     s.engine("sch.sheet.set", json!({"sheet": 0, "name": "Main.SchDoc"})).unwrap();
-    s.engine("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
+    s.engine_now("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
     assert_eq!(row(&mut s, "Main"), "Main");
     assert_eq!(rows(&mut s)[0], "led");
     s.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["9000mil", "9000mil"]})).unwrap();
     let now = rows(&mut s);
     assert!(now.contains(&"    Main *".to_string()), "{now:?}");
-    s.engine("project.save", json!({})).unwrap();
+    s.engine_now("project.save", json!({})).unwrap();
     assert!(rows(&mut s).contains(&"    Main".to_string()));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// #838: what the Explorer panel showed is in the tree, and its menu entry opens it.
+#[test]
+fn the_other_files_of_the_projects_folder_are_in_the_tree() {
+    let dir = temp("files");
+    let mut s = example("led-board");
+    assert!(!rows(&mut s).iter().any(|r| r.contains("Other Files")), "a project not saved has no folder");
+    s.engine_now("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
+    std::fs::create_dir_all(dir.join("docs/empty")).unwrap();
+    for f in ["docs/Datasheet.pdf", "notes.txt", ".hidden"] {
+        std::fs::write(dir.join(f), "x").unwrap();
+    }
+    let ctx = egui::Context::default();
+    s.pn.marks.git_changed();
+    while { frame(&ctx, &mut s, vec![]); s.pn.marks.reading_git() } {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(rows(&mut s).last().unwrap(), "  Other Files", "shut until asked for");
+    s.dispatch("view.panel.explorer");
+    let all = rows(&mut s);
+    let from = all.iter().position(|r| r == "  Other Files").unwrap();
+    assert_eq!(all[from + 1..], ["    docs", "    led.cceco", "    notes.txt"], "the design's own files have their rows above");
+    s.pn.find = "datasheet".into();
+    assert_eq!(rows(&mut s)[1..], ["  Other Files", "    docs", "      Datasheet.pdf"]);
+    // A click opens a fab file, and shows one this app has no tab for in its folder.
+    let texts = frame(&ctx, &mut s, vec![]);
+    dialog::take_log();
+    click(&ctx, &mut s, at(&texts, "Datasheet.pdf"), egui::PointerButton::Primary);
+    assert_eq!(dialog::take_log(), [format!("would show {}", dir.join("docs").join("Datasheet.pdf").display())]);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -127,7 +161,7 @@ fn marks_show_the_last_check_until_the_design_changes() {
     s.engine("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["1mm", "1mm"], ["2mm", "1mm"]], "width": "0.25mm"})).unwrap();
     assert_eq!(marks(&s), (checked.0, None));
     // ERC counts match what it says.
-    let erc = s.engine("sch.erc", json!({})).unwrap();
+    let erc = s.session.run("sch.erc", json!({})).unwrap();
     s.run_erc();
     let on_sheet = |kind: &str| erc["violations"].as_array().unwrap().iter().filter(|v| (v["severity"] == "warning") == (kind == "warning") && v["items"].as_array().is_some_and(|i| i.iter().any(|i| i["sheet"] == 0))).count();
     let c = s.pn.marks.checks(&s.session).doc(sheet);
@@ -143,6 +177,28 @@ fn an_agents_check_marks_the_panel_too() {
     let board = s.session.project.boards[0].id.0;
     s.control_request("command.run", &json!({"id": "pcb.drc", "params": {"board": 0}}), false).unwrap();
     assert!(s.pn.marks.checks(&s.session).doc(board).mark().is_some());
+}
+
+/// A sheet whose Altium file was changed outside says so, and so does the folded row it is in; a
+/// click on the word asks what changed.
+#[test]
+fn a_file_changed_in_altium_is_marked() {
+    let ctx = egui::Context::default();
+    let mut s = example("rp2040-hierarchy");
+    let file = "Changed Outside.SchDoc".to_string();
+    s.session.project.sheets[0].file = file.clone();
+    frame(&ctx, &mut s, vec![]);
+    let marks = |texts: &[(String, Rect)]| texts.iter().filter(|t| t.0 == "Changed").count();
+    assert_eq!(marks(&frame(&ctx, &mut s, vec![])), 0);
+    s.pn.marks.set_outside(vec![file]);
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert_eq!(marks(&texts), 1, "{texts:?}");
+    s.pn.tree.folds.insert("src".into(), false);
+    s.pn.tree.folded += 1;
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert_eq!(marks(&texts), 1, "{texts:?}");
+    s.pn.marks.set_outside(vec![]);
+    assert_eq!(marks(&frame(&ctx, &mut s, vec![])), 0);
 }
 
 #[test]
@@ -207,7 +263,7 @@ fn git_marks_new_and_changed_files_and_nothing_outside_a_repository() {
         rows(s)
     };
     let marked = |rows: &[String]| rows.iter().filter(|r| r.ends_with(" New") || r.ends_with(" Changed")).map(|r| r.trim().to_string()).collect::<Vec<_>>();
-    s.engine("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
+    s.engine_now("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
     let plain = settle(&mut s);
     // A temporary folder can itself be in a repository, where new files are marked.
     assert!(vcs::open(&dir).is_ok() || marked(&plain).is_empty(), "{plain:?}");
@@ -218,7 +274,7 @@ fn git_marks_new_and_changed_files_and_nothing_outside_a_repository() {
     let clean = settle(&mut s);
     assert!(marked(&clean).is_empty(), "{clean:?}");
     s.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["9000mil", "9000mil"]})).unwrap();
-    s.engine("project.save", json!({})).unwrap();
+    s.engine_now("project.save", json!({})).unwrap();
     let changed = settle(&mut s);
     let sheet = s.session.project.sheets[0].name.clone();
     assert!(marked(&changed).contains(&format!("{sheet} Changed")), "{changed:?}");
@@ -286,7 +342,7 @@ fn clicks_open_fold_and_ask_as_the_rows_say() {
 fn remove_variants_and_output_jobs_work_from_the_tree() {
     let dir = temp("actions");
     let mut s = example("rp2040-hierarchy");
-    s.engine("project.save_as", json!({"path": dir.join("p.ccprj")})).unwrap();
+    s.engine_now("project.save_as", json!({"path": dir.join("p.ccprj")})).unwrap();
     s.engine("project.variant.add", json!({"name": "EU"})).unwrap();
     s.engine("project.variant.set_active", json!({"variant": "EU"})).unwrap();
     std::fs::write(dir.join("fab.ccoutjob"), "{}").unwrap();
@@ -314,7 +370,7 @@ fn libraries_open_to_their_parts_and_new_parts_are_not_saved() {
     let mut s = example("led-board");
     s.engine("part.new", json!({"id": "MY-PART", "prefix": "U"})).unwrap();
     let all = rows(&mut s);
-    assert!(all.contains(&"      MY-PART".to_string()), "{all:?}");
+    assert!(all.contains(&"        MY-PART".to_string()), "{all:?}");
     assert!(all.contains(&"    Project library *".to_string()), "{all:?}");
     let libs = s.pn_libs();
     let part = libs[0].parts.iter().find(|p| p.id == "MY-PART").unwrap();

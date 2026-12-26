@@ -73,6 +73,7 @@ fn sample() -> Project {
             guides: if name == "Power" { vec![sch::Guide { vertical: false, at: mil(-50.0) }, sch::Guide { vertical: true, at: mil(300.0) }] } else { vec![] },
             // What a device sheet's file had, by the id here.
             device_items: if name == "Power" { [(crate::Id(3), sch::DeviceItem { id: crate::Id(9), params: vec![crate::Param { name: "Value".into(), value: "10k".into() }], footprints: vec!["R_0603".into()], description: "Resistor".into(), attrs: sch::PartAttrs { locked: true, ..Default::default() }, pins: vec!["1".into(), "2".into()] }), (crate::Id(4), sch::DeviceItem { id: crate::Id(4), ..Default::default() })].into() } else { Default::default() },
+            display_unit: (name == "Power").then_some(1),
         }.into());
     }
     let bid = p.new_id();
@@ -220,6 +221,33 @@ fn deleting_a_sheet_removes_only_its_file() {
     assert_eq!(open(&header).unwrap(), p);
 }
 
+/// A project opens without the file of a 3D model, and a save neither forgets the model nor
+/// removes its file once it is back (#851).
+#[test]
+fn a_missing_model_file_leaves_the_project_open_and_the_model_listed() {
+    let dir = scratch("missing-model");
+    let p = sample();
+    let header = save(&p, &dir).unwrap();
+    let file = dir.join(format!("models/{}.step", p.models[0].sha256()));
+    std::fs::remove_file(&file).unwrap();
+    let open_bare = || open(&header).unwrap();
+    let mut bare = open_bare();
+    assert!(bare.models[0].missing() && !p.models[0].missing());
+    assert_eq!((&bare.models[0].name, bare.models[0].sha256()), (&p.models[0].name, p.models[0].sha256()));
+    bare.sheets[0].name = "Renamed".into();
+    save(&bare, &header).unwrap();
+    assert!(!file.exists(), "an empty file would hide that it is missing");
+    let bare = open_bare();
+    assert_eq!(bare.models[0].sha256(), p.models[0].sha256());
+    std::fs::write(&file, &p.models[0].step).unwrap();
+    save(&bare, &header).unwrap();
+    assert_eq!(open_bare().models, p.models);
+    // Any other document it names is still needed.
+    let sheet = tree(&dir).into_keys().find(|f| f.ends_with(".ccsch")).unwrap();
+    std::fs::remove_file(dir.join(&sheet)).unwrap();
+    assert!(open(&header).unwrap_err().to_string().contains(&sheet));
+}
+
 #[test]
 fn a_hand_edited_project_cannot_make_save_delete_other_files() {
     let dir = scratch("guard");
@@ -229,6 +257,29 @@ fn a_hand_edited_project_cannot_make_save_delete_other_files() {
     assert!(dir.join("keep.txt").exists());
     std::fs::write(dir.join("y.ccprj"), "{\"format\":\"ccprj 1\",\"name\":\"y\",\"next_id\":1}\n{\"sheet\":{\"id\":1,\"path\":\"/etc/hosts\"}}\n").unwrap();
     assert!(open(&dir.join("y.ccprj")).is_err());
+}
+
+/// A project may use a sheet of another folder, but that sheet is not its own to delete.
+#[test]
+fn a_save_deletes_nothing_outside_the_project_folder() {
+    let root = scratch("outside");
+    let dir = root.join("mine");
+    std::fs::create_dir_all(root.join("theirs")).unwrap();
+    let sheet = sch::Sheet { id: Id(1), name: "Main".into(), ..Default::default() };
+    std::fs::write(root.join("theirs/Main.ccsch"), write_sheet(&sheet).unwrap()).unwrap();
+    std::fs::write(root.join("theirs/box.step"), "mine\n").unwrap();
+    let header = save(&Project::new("x"), &dir.join("x.ccprj")).unwrap();
+    let lines = "{\"sheet\":{\"id\":1,\"path\":\"../theirs/Main.ccsch\"}}\n{\"model\":{\"id\":2,\"name\":\"box\",\"path\":\"models/../../theirs/box.step\"}}\n";
+    std::fs::write(&header, std::fs::read_to_string(&header).unwrap() + lines).unwrap();
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    let mut p = open(&header).unwrap();
+    assert_eq!((p.sheets.len(), p.models.len()), (1, 1));
+    p.sheets.clear();
+    p.models.clear();
+    assert!(removed_by_save(&p, &header).is_empty(), "nor does it say so");
+    save(&p, &header).unwrap();
+    assert!(open(&header).unwrap().sheets.is_empty());
+    assert!(root.join("theirs/Main.ccsch").is_file() && root.join("theirs/box.step").is_file(), "{:?}", tree(&root).keys());
 }
 
 /// Two branches that each draw on a sheet of their own hand out the same item ids.
@@ -311,9 +362,56 @@ fn newer_files_are_refused_plainly() {
     std::fs::write(dir.join("x.ccprj"), "{\"format\":\"ccprj 9\",\"name\":\"x\",\"next_id\":1}\n").unwrap();
     let err = open(&dir.join("x.ccprj")).unwrap_err().to_string();
     assert!(err.contains("newer"), "{err}");
-    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 2\"}\n").unwrap();
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 3\"}\n").unwrap();
     let err = open(&dir.join("s.ccsch")).unwrap_err().to_string();
-    assert!(err.contains("newer"), "{err}");
+    assert!(err.contains("newer") && err.contains("update CopperCraft"), "{err}");
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 0\"}\n").unwrap();
+    assert!(open(&dir.join("s.ccsch")).is_err());
+}
+
+/// What 0.1.3 or an earlier version would drop without a word raises the number, so they refuse
+/// the file (#936). Anything else keeps the number they read.
+#[test]
+fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
+    let tag = |t: &str| t.split('"').nth(3).unwrap().to_string();
+    let p = sample();
+    let (sheet, board) = (&*p.sheets[0], &*p.boards[0]);
+    assert_eq!((tag(&sheet_text(sheet).unwrap()), tag(&board_text(board).unwrap())), ("ccsch 1".into(), "ccpcb 1".into()));
+
+    let via = |mask| pcb::Item { id: Id(900), origin: None, net: None, kind: pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask }) };
+    let body = |file: &str, scale| pcb::Body { model: None, layer: pcb::Layer::TopOverlay, outline: vec![], standoff: 0, height: 0, params: vec![], placement: Some(pcb::ModelPlacement { offset: pt(0, 0), angle: 0.0, rotation: [0.0; 3], dz: 0, scale }), file: file.into(), origin: None };
+    let sides = pcb::Sides { top: true, bottom: false };
+    let waiver = pcb::DrcWaiver { kind: "clearance".into(), items: vec![], message: "m".into(), reason: "r".into() };
+    type Edit<'a> = &'a dyn Fn(&mut pcb::Board);
+    let kept: [Edit; 2] = [&|b| b.items.push(via(Default::default()).into()), &|b| b.components[0].footprint.bodies.push(body("", [1.0; 3]))];
+    let lost: [Edit; 14] = [
+        &|b| b.items.push(via(pcb::ViaMask { open: sides, expansion: None }).into()),
+        &|b| b.shelved.push(via(pcb::ViaMask { open: sides, expansion: None }).into()),
+        &|b| if let pcb::Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind { p.expansion.tented = sides },
+        &|b| b.components[0].footprint.bodies.push(body("${LIB}/a.step", [1.0; 3])),
+        &|b| b.components[0].footprint.bodies.push(body("", [2.0; 3])),
+        &|b| b.stackup = Some(Default::default()),
+        &|b| b.stack.layers.push(pcb::StackLayer { layer: None, name: "L".into(), kind: pcb::StackKind::Signal, thickness: 1, material: String::new(), dielectric_constant: None, ply: None, altium: Some(1) }),
+        &|b| b.options.get_or_insert_default().hidden_layers.push(pcb::Layer::TopOverlay),
+        &|b| b.options.get_or_insert_default().waivers.push(waiver.clone()),
+        &|b| b.pad_classes.push(pcb::PadClass { name: "P".into(), pads: vec![] }),
+        &|b| b.polygon_classes.push(pcb::PolygonClass { name: "P".into(), polygons: vec![] }),
+        &|b| b.layer_pairs.push((57, 58)),
+        &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), kinds: vec![] }),
+        &|b| b.not_held.push("w".into()),
+    ];
+    for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).enumerate() {
+        let mut b = board.clone();
+        edit(&mut b);
+        let text = board_text(&b).unwrap();
+        assert_eq!(tag(&text), want, "board {k}");
+        assert_eq!(board_text(&parse_board(&text, "b").unwrap()).unwrap(), text, "board {k}");
+    }
+
+    let mut s = sheet.clone();
+    s.items.push(sch::Item { id: Id(901), origin: None, style: Default::default(), kind: sch::Kind::ParameterSet(sch::ParameterSet { at: pt(0, 0), angle: 0.0, name: String::new(), params: vec![], hidden: vec![], types: [("A".to_string(), sch::ParamType::Integer)].into() }) }.into());
+    let text = sheet_text(&s).unwrap();
+    assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 2".into(), text));
 }
 
 #[test]
@@ -378,7 +476,7 @@ fn seen_names_only_the_files_that_changed() {
 #[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();
-    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font });
+    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
     let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
     for font in [pcb::TextFont::Stroke, tt.clone()] {
         let id = p.new_id();
@@ -619,6 +717,51 @@ fn component_classes_follow_renamed_and_deleted_parts() {
     assert_eq!(after.component_classes_of("r1"), ["B"]);
 }
 
+/// Pad and polygon classes are a line each, and only when a board has some.
+#[test]
+fn pad_and_polygon_classes_are_one_stable_line_each() {
+    let mut board = pcb::Board::default();
+    let text = board_text(&board).unwrap();
+    assert!(!text.contains("pad_class") && !text.contains("polygon_class") && text.starts_with(r#"{"format":"ccpcb 1","#));
+    board.pad_classes = vec![pcb::PadClass { name: "Hot".into(), pads: vec!["U1-3".into()] }];
+    board.polygon_classes = vec![pcb::PolygonClass { name: "ToEdge".into(), polygons: vec!["edge_1".into()] }];
+    let text = board_text(&board).unwrap();
+    for line in [r#"{"pad_class":{"name":"Hot","pads":["U1-3"]}}"#, r#"{"polygon_class":{"name":"ToEdge","polygons":["edge_1"]}}"#] {
+        assert!(text.lines().any(|l| l == line), "{text}");
+    }
+    let back = parse_board(&text, "board.ccpcb").unwrap();
+    assert_eq!((&back.pad_classes, &back.polygon_classes), (&board.pad_classes, &board.polygon_classes));
+    assert_eq!(board_text(&back).unwrap(), text);
+
+    // 0.1.3 cannot read those lines, and the format tells it to say so. Either kind alone does.
+    let other = pcb::Board { polygon_classes: std::mem::take(&mut board.polygon_classes), ..Default::default() };
+    for b in [&back, &board, &other] {
+        assert!(board_text(b).unwrap().starts_with(r#"{"format":"ccpcb 2","#));
+    }
+    // A file written before the number changed still opens; one from a later version is refused.
+    let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
+    assert_eq!(board_text(&old).unwrap(), text);
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 3", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 3`") && e.contains("`ccpcb 2`"), "{e}");
+}
+
+/// The pads of a class follow their parts, also when one designator starts another (`U1`, `U1-3`).
+#[test]
+fn pad_classes_follow_renamed_and_deleted_parts() {
+    let before = pcb::Board {
+        components: vec![part(1, "U1"), part(2, "U2"), part(3, "U10"), part(4, "J1")],
+        pad_classes: vec![pcb::PadClass { name: "Hot".into(), pads: ["U1-3", "u2-A-1", "U10-3", "J1-1"].map(String::from).into() }],
+        ..Default::default()
+    };
+    assert_eq!((before.pad_classes_of("u1", "3"), before.pad_classes_of("U2", "a-1")), (vec!["Hot".to_string()], vec!["Hot".to_string()]));
+    assert!(before.pad_classes_of("U1", "4").is_empty() && before.pad_classes_of("U", "1-3").is_empty());
+    // U1 and U2 swap, and J1 is deleted.
+    let mut after = before.clone();
+    after.components = vec![part(1, "U2"), part(2, "U1"), part(3, "U10")];
+    after.follow_components(&before);
+    assert_eq!(after.pad_classes[0].pads, ["U2-3", "U1-A-1", "U10-3"]);
+}
+
 /// A class in the order Altium wrote it stays as it is when a part outside it is renamed, and
 /// keeps its order when one of its own is.
 #[test]
@@ -732,8 +875,10 @@ fn a_lone_document_that_would_lose_project_data_is_refused() {
         assert!(e.contains(what) && e.contains(".ccprj"), "{what}: {e}");
         assert_eq!(std::fs::read(&file).unwrap(), before, "{what}");
     }
-    // The project library the save itself writes beside the file is not a loss.
+    // The project library the save itself writes beside the file is not a loss, and the link to the
+    // Altium files is one that project.save tells of.
     let mut own = sheet.clone();
+    own.altium = Some(Default::default());
     own.libraries.push(crate::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: "s.cclib".into() });
     save(&own, &file).unwrap();
 }
@@ -756,4 +901,17 @@ fn replacing_another_project_takes_none_of_its_file_names() {
     names.sort();
     assert_eq!(names, ["Mine.ccsch", "demo.ccprj"]);
     assert_eq!(open(&file).unwrap().sheets[0].name, "Mine");
+}
+
+/// An item is read through its `type` tag, which cannot read a map whose keys are numbers.
+#[test]
+fn a_part_whose_display_modes_disagree_opens_again() {
+    let modes = sch::DisplayModes { shown: 0, others: [(1, vec!["1".to_string(), "2".into()]), (2, vec![])].into() };
+    let part = sch::Component {
+        designator: "U1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { modes: Some(modes), ..Default::default() }, lib_ref: "CLK".into(), description: String::new(), params: vec![], footprints: vec![],
+        unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
+    let mut sheet = sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() };
+    sheet.items.push(sch::Item { id: Id(10), origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
+    assert_eq!(parse_sheet(&sheet_text(&sheet).unwrap(), "").unwrap(), sheet);
 }

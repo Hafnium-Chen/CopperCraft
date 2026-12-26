@@ -131,18 +131,6 @@ pub(super) fn rename(c: &mut pcb::Component, new: String) {
     c.designator = new;
 }
 
-/// The layers an object's copper or drawing is on.
-fn layers_of(k: &mut pcb::Kind) -> Vec<&mut pcb::Layer> {
-    match k {
-        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => vec![layer],
-        pcb::Kind::Text(t) => vec![&mut t.layer],
-        pcb::Kind::Pour(p) => vec![&mut p.layer],
-        pcb::Kind::Dimension(d) => vec![&mut d.layer],
-        pcb::Kind::Pad(p) => vec![&mut p.layer],
-        pcb::Kind::Via(v) => vec![&mut v.from, &mut v.to],
-    }
-}
-
 /// Move a board clipboard's copper layers onto `b`'s stack: its bottom copper to `b`'s bottom
 /// copper, its inner layers to the same ones, refusing one `b` does not have. With `chosen`, the
 /// free objects that "paste on layer" moves are left for it. Does nothing to a clipboard that
@@ -153,7 +141,7 @@ pub(super) fn onto_stack(clip: &mut Clip, b: &pcb::Board, chosen: bool) -> Resul
     let has: Vec<pcb::Layer> = b.stack.layers.iter().filter(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).filter_map(|l| l.layer).collect();
     let free = clip.board_items.iter_mut().filter(|i| !chosen || matches!(i.kind, pcb::Kind::Via(_) | pcb::Kind::Pad(_)));
     for i in free.chain(clip.components.iter_mut().flat_map(|c| &mut c.footprint.items)) {
-        for l in layers_of(&mut i.kind) {
+        for l in i.kind.layers_mut() {
             let pcb::Layer::Copper(k) = *l else { continue };
             if k == from {
                 *l = pcb::Layer::Copper(to);
@@ -253,7 +241,7 @@ cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return
     example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),
     run: |s, v| {
         let items = targets(s, params("edit.copy", v)?)?;
-        let clip = collect(s, &items)?;
+        let clip = collect(s, &super::bare::with_openings(s, items.clone()))?;
         Ok(json!({"count": items.len(), "clipboard": clip}))
     });
 
@@ -280,7 +268,7 @@ cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the select
         struct A { #[serde(flatten)] t: Targets, offset: Option<P> }
         let a: A = params("edit.duplicate", v)?;
         let items = targets(s, a.t)?;
-        let clip = collect(s, &items)?;
+        let clip = collect(s, &super::bare::with_openings(s, items.clone()))?;
         let delta = a.offset.map(P::pt).unwrap_or(pt(25_400 * 100, -25_400 * 100));
         let (new, _) = insert(s, clip, delta, index_of(&items))?;
         s.selection = new.clone();
@@ -470,7 +458,7 @@ cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) abou
             None => super::turn_point(s, &items, super::turn::SHEET_GRID, true).unwrap_or_default(),
         };
         let f = move |p: Point| if horiz { pt(2 * c.x - p.x, p.y) } else { pt(p.x, 2 * c.y - p.y) };
-        for &sel in &items {
+        for sel in super::bare::with_openings(s, items.clone()) {
             reflect(s, sel, &f, horiz)?;
         }
         Ok(json!({"mirrored": items.len()}))

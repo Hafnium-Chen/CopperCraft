@@ -2,11 +2,131 @@
 //! [`flatten`] stamps each copy into one plain board so every output (Gerbers, drill, BOM, PnP,
 //! drawings) and check sees the whole panel. Copies keep their net names and get designators
 //! suffixed by copy number (`R1_1`, `R1_2`...), counted row by row from the bottom-left, and so
-//! do their nets (`GND_1`).
+//! do their nets (`GND_1`). Their board's classes, pairs and rule scopes still mean them.
 
-use crate::pcb::{Board, Edge, EmbeddedBoard, Item, Kind, NetId, Stripped};
-use crate::{Id, PartRef, Project};
+use crate::classes::pad_part;
+use crate::pairs::scoped_pairs;
+use crate::pcb::{Board, ComponentClass, DiffPair, Edge, EmbeddedBoard, Item, KeepOutKinds, Kind, NetClass, NetId, PadClass, PairClass, PolygonClass, Stripped};
+use crate::frame::Fields;
+use crate::{Id, Origin, PartRef, Project};
 use coppercraft_geom::{Arc, Placement, Point, Polygon, Rect, pt};
+use std::collections::HashMap;
+
+/// What `pcb.panel.auto` made carries this origin (with the preset's name), so running it again
+/// replaces exactly those objects and leaves what was added by hand.
+pub const AUTO: &str = "pcb.panel.auto";
+
+/// Whether `pcb.panel.auto` made this item.
+pub fn is_auto(i: &Item) -> bool {
+    i.origin.as_ref().is_some_and(|o| o.file == AUTO)
+}
+
+/// Where text on a panel strip is anchored along it: its values change length, and it keeps this
+/// point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Along {
+    Left,
+    #[default]
+    Centre,
+    Right,
+}
+
+impl Along {
+    /// How much of the text lies before its anchor.
+    pub fn before(self) -> f64 {
+        match self {
+            Along::Left => 0.0,
+            Along::Centre => 0.5,
+            Along::Right => 1.0,
+        }
+    }
+}
+
+/// The origin of the text on the top or bottom strip of a panel laid out by preset `preset`.
+pub fn strip_origin(preset: &str, top: bool, along: Along) -> Origin {
+    Origin { file: AUTO.into(), stream: preset.into(), index: 1 + along as u32 + if top { 3 } else { 0 } }
+}
+
+/// The strip a panel's strip text is on (true for the top one) and how it is anchored; none for
+/// anything else.
+pub fn strip_text(i: &Item) -> Option<(bool, Along)> {
+    let n = i.origin.as_ref().filter(|o| o.file == AUTO && matches!(i.kind, Kind::Text(_)))?.index.checked_sub(1)?;
+    Some((n >= 3, *[Along::Left, Along::Centre, Along::Right].get(n as usize % 3)?)).filter(|_| n < 6)
+}
+
+/// Whether this primitive is text that shows a value or keeps an anchor other than its start.
+/// Text of the board itself also shows parameters as Altium does (`dots`, `.Name`); a part's shows
+/// its part's ([`crate::part_text::special`]).
+fn has_values(i: &Item, dots: bool) -> bool {
+    matches!(&i.kind, Kind::Text(t) if t.text.contains('{') || dots && crate::part_text::dot_names(&t.text).next().is_some()) || strip_text(i).is_some()
+}
+
+/// Whether text on `b` shows a value (`{Rev}`), so what it says can change with the project.
+pub fn shows_values(b: &Board) -> bool {
+    shows(b, true)
+}
+
+fn shows(b: &Board, dots: bool) -> bool {
+    b.items.iter().any(|i| has_values(i, dots)) || b.components.iter().any(|c| c.footprint.items.iter().any(|i| has_values(i, false)))
+}
+
+/// Primitive `i` with its values filled in from `f`.
+fn fill_item(i: &mut Item, f: &Fields, dots: bool) {
+    let along = strip_text(i).map(|x| x.1);
+    if let Kind::Text(t) = &mut i.kind {
+        if dots {
+            t.text = f.fill_dots(&t.text, t.text_box.is_some());
+        }
+        *t = f.board_text(t, along.unwrap_or(Along::Left).before());
+    }
+    // It starts where it is drawn now.
+    if let Some(o) = i.origin.as_mut().filter(|_| along.is_some()) {
+        o.index = 0;
+    }
+}
+
+fn fill_values(b: &mut Board, f: &Fields, dots: bool) {
+    for i in b.items.iter_mut().filter(|i| has_values(i, dots)) {
+        fill_item(i, f, dots);
+    }
+    for c in b.components.iter_mut().filter(|c| c.footprint.items.iter().any(|i| has_values(i, false))) {
+        c.footprint.items.iter_mut().filter(|i| has_values(i, false)).for_each(|i| fill_item(i, f, false));
+    }
+}
+
+/// Board `bi` with the values in its own text filled in, its arrays left as they are; none when no
+/// text shows a value.
+pub fn own_text(project: &Project, bi: usize) -> Option<Board> {
+    own(project, bi, true)
+}
+
+fn own(project: &Project, bi: usize, dots: bool) -> Option<Board> {
+    let b = project.boards.get(bi).filter(|b| shows(b, dots))?;
+    let mut b = (**b).clone();
+    fill_values(&mut b, &Fields::of_board(project, bi), dots);
+    Some(b)
+}
+
+/// `item` of board `bi` with the values in its text filled in; none when it shows none.
+pub fn own_words(project: &Project, bi: usize, item: &Item) -> Option<Kind> {
+    let mut i = Some(item).filter(|i| has_values(i, true))?.clone();
+    fill_item(&mut i, &Fields::of_board(project, bi), true);
+    Some(i.kind)
+}
+
+/// The project with the values in every board's text filled in, for files that hold panels as they
+/// are (KiCad, Altium). Altium fills in its own `.Name`s, so for it they stay as typed (`dots` false).
+pub fn with_text(project: &Project, dots: bool) -> std::borrow::Cow<'_, Project> {
+    let filled: Vec<(usize, Board)> = (0..project.boards.len()).filter_map(|i| Some((i, own(project, i, dots)?))).collect();
+    if filled.is_empty() {
+        return std::borrow::Cow::Borrowed(project);
+    }
+    let mut p = project.clone();
+    for (i, b) in filled {
+        p.boards[i] = b.into();
+    }
+    std::borrow::Cow::Owned(p)
+}
 
 /// The board's outline extent (empty when it has none).
 pub fn outline_box(board: &Board) -> Rect {
@@ -137,6 +257,54 @@ fn edge(e: &Edge, xf: &Placement) -> Edge {
     }
 }
 
+/// The nets and parts of a flattened panel that are copies, each with its name on its own board
+/// (`GND_2` is `GND`), so a rule scoped to a net or part holds on its copies. Also the boards they
+/// come from.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Copied {
+    pub nets: HashMap<String, String>,
+    pub parts: HashMap<String, String>,
+    /// Each embedded board once: its name and [`Board::imported`].
+    pub boards: Vec<(String, u32)>,
+}
+
+/// Copy `n` of `child` in the panel's classes and pairs: a class of the board holds the copies of
+/// what it held, beside what the panel's class of that name has. A pair keeps its name, which
+/// scopes ask for.
+fn classes(out: &mut Board, child: &Board, n: u32) {
+    /// The class `is` finds in `list`, or a new one.
+    fn class<T>(list: &mut Vec<T>, is: impl Fn(&T) -> bool, new: T) -> &mut T {
+        let i = list.iter().position(is).unwrap_or(list.len());
+        if i == list.len() {
+            list.push(new);
+        }
+        &mut list[i]
+    }
+    let copy = |name: &String| format!("{name}_{n}");
+    for c in &child.classes {
+        class(&mut out.classes, |x| x.name == c.name, NetClass { name: c.name.clone(), nets: vec![] }).nets.extend(c.nets.iter().map(copy));
+    }
+    for c in &child.component_classes {
+        let to = class(&mut out.component_classes, |x| x.name == c.name, ComponentClass { name: c.name.clone(), components: vec![] });
+        to.components.extend(c.components.iter().map(copy));
+    }
+    for c in &child.pad_classes {
+        let pads = c.pads.iter().filter_map(|m| child.components.iter().find_map(|p| Some(format!("{}_{n}-{}", p.designator, pad_part(m, &p.designator)?))));
+        class(&mut out.pad_classes, |x| x.name == c.name, PadClass { name: c.name.clone(), pads: vec![] }).pads.extend(pads);
+    }
+    // Pours and pairs keep their names, so one entry stands for every copy.
+    for c in &child.polygon_classes {
+        let to = class(&mut out.polygon_classes, |x| x.name == c.name, PolygonClass { name: c.name.clone(), polygons: vec![] });
+        to.polygons.extend(c.polygons.iter().filter(|m| !to.polygons.contains(m)).cloned().collect::<Vec<_>>());
+    }
+    for c in &child.pair_classes {
+        let to = class(&mut out.pair_classes, |x| x.name == c.name, PairClass { name: c.name.clone(), pairs: vec![] });
+        to.pairs.extend(c.pairs.iter().filter(|m| !to.pairs.contains(m)).cloned().collect::<Vec<_>>());
+    }
+    let net = |i: NetId| child.net_name(i).map(|name| format!("{name}_{n}"));
+    out.pairs.extend(scoped_pairs(child).into_iter().filter_map(|p| Some(DiffPair { positive: net(p.pos)?, negative: net(p.neg)?, name: p.name })));
+}
+
 /// A board primitive moved and turned by `xf` (no mirror), its nets renamed through `net`.
 fn kind(k: &Kind, xf: &Placement, net: &impl Fn(NetId) -> NetId) -> Kind {
     let mut k = k.clone();
@@ -182,8 +350,8 @@ fn renet(k: &Kind, net: &impl Fn(NetId) -> NetId) -> Kind {
 }
 
 /// Board `bi` with its embedded board arrays stamped in: the copies' components, primitives and
-/// cutouts join the panel's own (rails, fiducials, tooling holes, breakaway features). A board
-/// with no arrays comes back unchanged. The panel's rules stay its own, so each copied pad carries
+/// cutouts join the panel's own (rails, fiducials, tooling holes, breakaway features), and every
+/// text with its values (`{Rev}`) filled in. A board with neither comes back unchanged. The panel's rules stay its own, so each copied pad carries
 /// the mask and paste expansion its board's rules give it ([`crate::expansion::applied`]). A panel whose layer count is not its boards' is refused
 /// ([`check_layers`]).
 pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
@@ -208,6 +376,15 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
             return Err(format!("embedded board `{}` is mirrored, and bottom-side copies are not built yet: set mirror false", a.child));
         }
         check_layers(panel, child)?;
+        for w in &child.not_held {
+            if !out.not_held.contains(w) {
+                out.not_held.push(w.clone());
+            }
+        }
+        let from = (child.name.clone(), child.imported);
+        if !out.copied.boards.contains(&from) {
+            out.copied.boards.push(from);
+        }
         let child = &crate::expansion::applied(child);
         for xf in copies(a) {
             n += 1;
@@ -218,6 +395,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 .iter()
                 .map(|nt| {
                     let name = format!("{}_{n}", nt.name);
+                    out.copied.nets.insert(name.clone(), nt.name.clone());
                     out.net(&name).unwrap_or_else(|| {
                         out.nets.push(crate::pcb::Net { name });
                         NetId(out.nets.len() as u32 - 1)
@@ -225,6 +403,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 })
                 .collect();
             let net = |i: NetId| map.get(i.0 as usize).copied().unwrap_or(i);
+            classes(&mut out, child, n);
             for c in &child.cutouts {
                 out.cutouts.push(c.iter().map(|e| edge(e, &xf)).collect());
             }
@@ -233,12 +412,14 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 let mut c = c.clone();
                 let old = std::mem::replace(&mut c.id, id());
                 ids.insert(old, c.id);
-                c.designator = format!("{}_{n}", c.designator);
+                let was = std::mem::take(&mut c.designator);
+                c.designator = format!("{was}_{n}");
+                out.copied.parts.insert(c.designator.clone(), was);
                 c.placement.at = xf.apply(c.placement.at);
                 c.placement.rotation = (c.placement.rotation + xf.rotation).rem_euclid(360.0);
                 for it in &mut c.footprint.items {
-                    // A via with removed pads inside a part: its record follows it to the copy.
-                    if child.stripped.iter().any(|s| s.id == it.id && s.pad.is_none()) {
+                    // A via with removed pads inside a part, or a keepout for some kinds: its record follows it to the copy.
+                    if child.stripped.iter().any(|s| s.id == it.id && s.pad.is_none()) || child.keepout_kinds.iter().any(|k| k.id == it.id) {
                         let new = id();
                         ids.insert(it.id, new);
                         it.id = new;
@@ -255,10 +436,22 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 out.items.push(Item { id: new, origin: it.origin.clone(), net: it.net.map(net), kind }.into());
             }
             // Inner pads removed on the board stay removed on its copies.
+            out.keepout_kinds.extend(child.keepout_kinds.iter().filter_map(|k| Some(KeepOutKinds { id: *ids.get(&k.id)?, ..k.clone() })));
             out.stripped.extend(child.stripped.iter().filter_map(|s| Some(Stripped { id: *ids.get(&s.id)?, ..s.clone() })));
         }
     }
+    if shows_values(&out) {
+        fill_values(&mut out, &Fields::of_board(project, bi), true);
+    }
     Ok(out)
+}
+
+/// Board `bi` as it is drawn and made: [`flatten`], without a copy of a board that is already so.
+pub fn shown(project: &Project, bi: usize) -> Result<std::borrow::Cow<'_, Board>, String> {
+    match project.boards.get(bi) {
+        Some(b) if b.arrays.is_empty() && !shows_values(b) => Ok(std::borrow::Cow::Borrowed(b)),
+        _ => flatten(project, bi).map(std::borrow::Cow::Owned),
+    }
 }
 
 fn max_id(project: &Project) -> u64 {
@@ -266,12 +459,12 @@ fn max_id(project: &Project) -> u64 {
     b.max().unwrap_or(0)
 }
 
-/// The project with board `bi` flattened, so outputs that take a project work on a panel. A copy
+/// The project with board `bi` flattened and its text filled in, so outputs that take a project work on a panel. A copy
 /// keeps its board part's key, so variants apply to it; entries for parts only on a board are
 /// copied to their copies.
 pub fn flatten_project(project: &Project, bi: usize) -> Result<Project, String> {
     let mut p = project.clone();
-    if project.boards.get(bi).is_none_or(|b| b.arrays.is_empty()) {
+    if project.boards.get(bi).is_none_or(|b| b.arrays.is_empty() && !shows_values(b)) {
         return Ok(p);
     }
     let flat = flatten(project, bi)?;
@@ -306,13 +499,15 @@ mod tests {
     #[test]
     fn a_2x3_array_flattens_to_six_copies() {
         let mut p = Project::new("P");
-        p.boards.push(child().into());
+        p.boards.push(Board { not_held: vec!["U1.1".into()], imported: 9, ..child() }.into());
         let arr = EmbeddedBoard { id: Id(10), child: "child".into(), at: pt(mm(5.0), mm(5.0)), rows: 2, cols: 3, spacing: pt(mm(12.0), mm(7.0)), rotation: 0.0, mirror: false };
         p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), nets: vec![Net { name: "X".into() }], arrays: vec![arr], ..Default::default() }.into());
         p.next_id = 11;
         let f = flatten(&p, 1).unwrap();
         assert_eq!(f.components.len(), 6);
         assert!(f.arrays.is_empty());
+        assert_eq!(f.not_held, ["U1.1"], "said once for all copies");
+        assert_eq!((f.imported, &f.copied.boards), (0, &vec![("Child".into(), 9)]), "the panel itself is not imported");
         let last = f.components.iter().find(|c| c.designator == "R1_6").unwrap();
         assert_eq!(last.placement.at, pt(mm(2.0 + 5.0 + 24.0), mm(1.0 + 5.0 + 7.0)));
         assert_eq!(last.placement.rotation, 90.0);

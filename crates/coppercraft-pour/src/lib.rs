@@ -5,22 +5,31 @@
 //! narrower than the minimum width are opened away and islands with no same-net copper dropped.
 //! Units are integer nanometres, Y up.
 
+mod apart;
 mod book;
 mod flat;
 mod geo;
+mod kept;
+mod order;
 mod plane;
-pub use plane::plane_relief;
+mod rings;
+pub use geo::added;
+pub use kept::kept_off;
+pub use order::{Blocked, arrange, blocked, place, place_at, set_orders, smallest_first, touched, unblock};
+pub use plane::{claim_order, plane_relief, resplit};
+pub use rings::{Holed, Rings, rings_on_planes};
 
-use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
+use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
 use coppercraft_model::{Id, Project};
 use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_shapes::Copper;
-use coppercraft_model::rules::{ObjectKind, board_wide, of_kind, values::{ConnectStyle, RuleValues}};
+use coppercraft_model::rules::{ObjectKind, board_wide, of_kind, values::{ConnectStyle, Joins, PolygonConnect, RuleValues}};
+use apart::Before;
 use book::Book;
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 /// How a same-net pad or via joins the pour.
@@ -93,16 +102,17 @@ impl Settings {
             s.clearance = gap.0;
         }
         if let Some(rule) = board_wide(&board.rules, &RuleKind::PolygonConnect).filter(|rule| rule.queries().0.is_all()) {
-            s.pads = Connect::from_rule(rule, s.clearance).unwrap_or(s.pads);
+            s.pads = Connect::from_rule(rule, Joins::Pad, s.clearance);
         }
         s
     }
 }
 
 impl Connect {
-    fn from_rule(rule: &Rule, clearance: Coord) -> Option<Connect> {
-        let RuleValues::PolygonConnect(p) = rule.values() else { return None };
-        Some(match p.style {
+    /// How the polygon connect `rule` joins `what`.
+    fn from_rule(rule: &Rule, what: Joins, clearance: Coord) -> Connect {
+        let p = PolygonConnect::of(rule, what);
+        match p.style {
             Some(ConnectStyle::Direct) => Connect::Direct,
             Some(ConnectStyle::NoConnect) => Connect::None,
             _ => Connect::Relief {
@@ -111,7 +121,7 @@ impl Connect {
                 conductor_width: p.conductor_width.map_or(clearance, |l| l.0),
                 air_gap: p.air_gap.map_or(clearance, |l| l.0),
             },
-        })
+        }
     }
 
     fn from_model(c: PourConnect) -> Connect {
@@ -172,25 +182,29 @@ pub fn grown(p: &Polygon, by: Coord) -> Vec<Polygon> {
 }
 
 /// Connection style for a target with the effective pour settings already applied.
-pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Connect {
+pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, what: Joins) -> Connect {
+    let via = what == Joins::Via;
     let (explicit, fallback) = if via { (overrides.vias, settings.vias) } else { (overrides.pads, settings.pads) };
     if explicit.is_some() {
         return fallback;
     }
-    // Keep the default direct via connection unless a rule explicitly scopes a via.
-    rule.filter(|rule| !via || !rule.queries().0.is_all())
-        .and_then(|rule| Connect::from_rule(rule, settings.clearance))
-        .unwrap_or(fallback)
+    // Keep the default direct via connection unless a rule explicitly scopes a via or has a style for vias.
+    rule.filter(|rule| !via || !rule.queries().0.is_all() || rule.get("VIA.CONNECTSTYLE").is_some())
+        .map_or(fallback, |rule| Connect::from_rule(rule, what, settings.clearance))
 }
 
 fn connection_for(book: &Book, c: &Cu, settings: &Settings, overrides: &PourSettings) -> Connect {
-    let via = match c.role {
-        Role::Pad => false,
-        Role::Via => true,
-        _ => return Connect::Direct,
+    if !matches!(c.role, Role::Pad | Role::Via) {
+        return Connect::Direct;
+    }
+    let info = if book.connect.is_empty() { None } else { book.info(c) };
+    let selected = info.as_ref().and_then(|info| book.connect.iter().copied().find(|rule| rule.applies(info, None)));
+    let what = match c.role {
+        Role::Via => Joins::Via,
+        _ if info.is_some_and(|i| i.hole.is_none()) => Joins::SmdPad,
+        _ => Joins::Pad,
     };
-    let selected = if book.connect.is_empty() { None } else { book.info(c).and_then(|info| book.connect.iter().copied().find(|rule| rule.applies(&info, None))) };
-    polygon_connection(settings, overrides, selected, via)
+    polygon_connection(settings, overrides, selected, what)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +272,10 @@ pub fn repour_changed(board: &mut Board, ids: &[Id], s: &Settings) -> Result<Vec
     repour_on(board, ids, s, true, threads())
 }
 
+/// How many points of obstacles to cut at a time. On the two AFC boards (134 and 146 pours, 10
+/// threads) this takes a repour from about 6.8 GB to 3.2 GB, in about the same time.
+const BATCH: usize = 100_000;
+
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
@@ -295,8 +313,10 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
     let jobs = std::sync::Mutex::new(jobs.into_iter());
     let next = || jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next();
     let book = Book::of(board);
+    let was = changed.then(|| apart::before(board)).flatten();
+    let was = was.as_ref().map(Before::of);
     let work = || -> Vec<Poured> {
-        std::iter::from_fn(next).flat_map(|(layer, pours, cu)| repour_layer(&book, layer, &pours, cu, s, changed, &watch)).collect()
+        std::iter::from_fn(next).flat_map(|job| repour_layer(&book, was.as_ref(), job, s, changed, &watch)).collect()
     };
     let mut done: Vec<Poured> = if threads == 1 {
         work()
@@ -353,11 +373,11 @@ impl Watch {
 /// Pour the pours `pours` (order and item index, sorted) of one layer. `cu` is the copper on that
 /// layer; each new fill replaces the old one in it, where [`flat::flatten`] would put it. With
 /// `changed`, pours whose hash still matches are left out.
-fn repour_layer(book: &Book, layer: usize, pours: &[(u32, usize)], mut cu: Vec<Cu>, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
+fn repour_layer(book: &Book, was: Option<&Before>, (layer, pours, mut cu): Job, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
     let board = book.board;
     pours.iter().take_while(|p| watch.begin(board, p.1)).filter_map(|&(_, idx)| {
         watch.done.fetch_add(1, Relaxed);
-        if changed && matches!(&board.items[idx].kind, Kind::Pour(p) if stamp(book, idx, &p.fill, s, &cu) == Some(p.poured)) {
+        if changed && matches!(&board.items[idx].kind, Kind::Pour(p) if stamp(book, idx, &p.fill, s, &cu) == Some(p.poured) || was.is_some_and(|w| w.holds(book, idx, p.order, s, &cu))) {
             return None;
         }
         let fill = fill_of(book, idx, layer, s, &cu);
@@ -383,17 +403,45 @@ fn find(board: &Board, id: Id) -> Result<(usize, u32, usize), Error> {
 /// Board pours that are out of date: what they were poured from (their outline and rules, the
 /// board edge, the copper near them) or their fill changed since coppercraft-pour last poured them, or
 /// coppercraft-pour never did. Compares the hash stored on each pour with a fresh one, without pouring.
+/// An empty pour whose outline encloses nothing is never out of date: no repour can fill it.
 pub fn stale(board: &Board) -> Vec<Id> {
     if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_))) {
         return vec![];
     }
     let s = Settings::from_board(board);
-    let cu = flat::flatten(board, s.tolerance.max(100));
+    stale_among(board, &s, &flat::flatten(board, s.tolerance.max(100)))
+}
+
+/// [`stale`], with the board's copper `cu` flattened already.
+fn stale_among(board: &Board, s: &Settings, cu: &[Cu]) -> Vec<Id> {
     let book = Book::of(board);
-    board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(p) if stamp(&book, i, &p.fill, &s, &cu).is_some_and(|h| h != p.poured) => Some(it.id),
+    let pours: Vec<usize> = (0..board.items.len()).filter(|i| matches!(&board.items[*i].kind, Kind::Pour(p) if !(p.fill.is_empty() && on_one_line(&p.outline)))).collect();
+    let mut old: Vec<usize> = stamps(&book, &pours, s, cu).into_iter().filter(|(i, h)| matches!(&board.items[*i].kind, Kind::Pour(p) if p.poured != *h)).map(|(i, _)| i).collect();
+    if !old.is_empty() && let Some(was) = apart::before(board) {
+        let was = Before::of(&was);
+        old.retain(|i| !matches!(&board.items[*i].kind, Kind::Pour(p) if was.holds(&book, *i, p.order, s, cu)));
+    }
+    old.into_iter().map(|i| board.items[i].id).collect()
+}
+
+/// The [`stamp`] of each pour at the item indexes `pours` with its fill as it is, in item order.
+/// Each plane pour hashes all its layer's copper, seconds on a large board, so threads share them.
+pub(crate) fn stamps(book: &Book, pours: &[usize], s: &Settings, cu: &[Cu]) -> Vec<(usize, u64)> {
+    let one = |i: usize| match &book.board.items[i].kind {
+        Kind::Pour(p) => Some((i, stamp(book, i, &p.fill, s, cu)?)),
         _ => None,
-    }).collect()
+    };
+    let n = if cu.len() < 10_000 { 1 } else { threads().clamp(1, pours.len().max(1)) };
+    let mut all: Vec<(usize, u64)> = if n == 1 {
+        pours.iter().copied().filter_map(one).collect()
+    } else {
+        std::thread::scope(|scope| {
+            let running: Vec<_> = (0..n).map(|k| scope.spawn(move || pours.iter().copied().skip(k).step_by(n).filter_map(one).collect::<Vec<_>>())).collect();
+            running.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+        })
+    };
+    all.sort_unstable();
+    all
 }
 
 /// Why fab files of board `bi` would have the wrong copper, with the fix: a pour of the board, or
@@ -422,7 +470,7 @@ pub fn out_of_date(project: &Project, bi: usize) -> Option<String> {
             fix.push(format!("pcb.pour.repour {{\"board\": {i}, \"ids\": [{}]}}", ids.join(", ")));
         }
     }
-    (!found.is_empty()).then(|| format!("out-of-date pour {}, so the files would have the wrong copper: repour those with {} (or Tools > Polygon Pours > Repour All)", found.join("; pour "), fix.join(" and ")))
+    (!found.is_empty()).then(|| format!("out-of-date pour {}, so the files would have the wrong copper: repour those with {} (or Tools > Polygon Pours > Repour Modified)", found.join("; pour "), fix.join(" and ")))
 }
 
 /// Recompute one pour and store its fill, with the hash [`stale`] checks it against.
@@ -437,10 +485,8 @@ pub fn restamp(board: &mut Board, ids: &[Id]) {
     let s = Settings::from_board(board);
     let cu = flat::flatten(board, s.tolerance.max(100));
     let book = Book::of(board);
-    let hs: Vec<(usize, u64)> = board.items.iter().enumerate().filter(|(_, it)| ids.contains(&it.id)).filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(p) => Some((i, stamp(&book, i, &p.fill, &s, &cu)?)),
-        _ => None,
-    }).collect();
+    let pours: Vec<usize> = (0..board.items.len()).filter(|i| ids.contains(&board.items[*i].id)).collect();
+    let hs = stamps(&book, &pours, &s, &cu);
     for (i, h) in hs {
         if let Kind::Pour(p) = &mut board.items[i].kind {
             p.poured = h;
@@ -488,7 +534,7 @@ impl Near {
             Connect::Relief { conductor_width, air_gap, .. } => conductor_width + air_gap,
             _ => 0,
         };
-        let reach = rules.iter().filter_map(|rule| Connect::from_rule(rule, s.clearance)).map(relief)
+        let reach = rules.iter().flat_map(|rule| [Joins::Pad, Joins::SmdPad, Joins::Via].map(|what| relief(Connect::from_rule(rule, what, s.clearance))))
             .fold(gap.max(s.clearance).max(relief(s.pads)).max(relief(s.vias)), Coord::max)
             .saturating_add(2 * s.tolerance.max(100) + 1000);
         let (mut lo, mut hi) = (Point { x: Coord::MAX, y: Coord::MAX }, Point { x: Coord::MIN, y: Coord::MIN });
@@ -504,12 +550,52 @@ impl Near {
     }
 }
 
+/// The part of a pour's `fill` outside the box of its `outline`: copper from before the outline
+/// was changed elsewhere, such as a polygon reshaped in Altium and not repoured.
+struct Stray {
+    fill: geo::Pieces,
+    bounds: geo::Bounds,
+}
+
+impl Stray {
+    /// None for a fill inside the box, as every fill poured here is.
+    fn of(outline: &[Point], fill: &[Polygon]) -> Option<Stray> {
+        let around = |pts: &mut dyn Iterator<Item = &Point>| geo::bounds(&pts.map(|p| geo::ip(*p)).collect::<Vec<_>>());
+        let own = around(&mut outline.iter());
+        let bounds = around(&mut fill.iter().flat_map(|f| &f.outline));
+        if fill.is_empty() || own.has(bounds.lo) && own.has(bounds.hi) {
+            return None;
+        }
+        let rings = |f: &Polygon| geo::polygon(&std::iter::once(f.outline.clone()).chain(f.holes.iter().cloned()).collect::<Vec<_>>());
+        Some(Stray { fill: geo::Pieces::new(fill.iter().flat_map(rings).collect()), bounds })
+    }
+
+    /// Whether `c`, which must keep `gap` from the fill, comes nearer. Copper at the gap itself
+    /// does not, give or take the tolerance, so a pour that suits its board stays current.
+    fn meets(&self, c: &Cu, gap: Coord, tol: Coord) -> bool {
+        let (lo, hi) = c.geo.bounds();
+        if !self.bounds.grow(gap).meets(&geo::bounds(&[geo::ip(lo), geo::ip(hi)])) {
+            return false;
+        }
+        let mut grown = vec![];
+        c.geo.grown((gap - 2 * tol - 1000).max(0) as f64, tol as f64, &mut grown);
+        geo::union(&grown).iter().any(|sh| self.fill.overlap(sh))
+    }
+}
+
 /// The hash of everything the fill of the pour at item index `idx` is poured from, and of its
 /// `fill`: the pour itself, its settings over `s`, the board edge and cutouts, and the
-/// copper on its layer (earlier pours' fills included) that reaches near its outline, and on a
+/// copper on its layer (earlier pours' fills included) that reaches near its outline, or runs into
+/// a fill left outside that ([`Stray`]), and on a
 /// plane its rules and the outlines and nets of the pours that split it. `cu` is
 /// the flattened board. None for a pour not on a copper layer. Never 0.
 fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
+    let Kind::Pour(p) = &book.board.items[idx].kind else { return None };
+    stamp_as(book, idx, p.order, fill, s, cu)
+}
+
+/// [`stamp`] as if the pour's order number were `order`, with the same pours above it.
+fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let (board, layers) = (book.board, &book.copper);
     let item = &board.items[idx];
@@ -522,7 +608,7 @@ fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> 
     };
     let tol = s.tolerance.max(100);
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    format!("{:?}|{:?}|{}|{:?}|{}|{:?}", p.layer, p.net.or(item.net), p.order, p.outline, p.remove_islands, s).hash(&mut h);
+    format!("{:?}|{:?}|{}|{:?}|{}|{:?}", p.layer, p.net.or(item.net), order, p.outline, p.remove_islands, s).hash(&mut h);
     for f in fill {
         f.outline.hash(&mut h);
         f.holes.hash(&mut h);
@@ -538,6 +624,10 @@ fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> 
     if plane {
         for kind in [RuleKind::PlaneClearance, RuleKind::PlaneConnect] {
             format!("{:?}", of_kind(&board.rules, &kind)).hash(&mut h);
+        }
+        // A plane saved before the values for pads and vias apart were read has the wrong joins.
+        if of_kind(&board.rules, &RuleKind::PlaneConnect).into_iter().any(plane::misread) {
+            "pads and vias apart".hash(&mut h);
         }
         for it in &board.items {
             if let Kind::Pour(q) = &it.kind && layers.pos(q.layer) == Some(layer) {
@@ -562,15 +652,16 @@ fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> 
         }
     }
     let near = Near::new(&p.outline, &s, gaps.reach(), &book.connect);
+    let stray = Stray::of(&p.outline, fill).filter(|_| !plane);
     let key = (p.order, idx);
     let later = |i: usize| matches!(&board.items[i].kind, Kind::Pour(q) if (q.order, i) >= key);
     for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))) {
         // A plane's antipads and reliefs come from its own rules, so all its layer's copper counts.
-        if !plane && !near.holds(&c.geo) {
+        let same = c.net.is_some() && c.net == p.net.or(item.net);
+        if !plane && !near.holds(&c.geo) && (same || !stray.as_ref().is_some_and(|x| x.meets(c, gaps.to(c), tol))) {
             continue;
         }
         c.hash_into(&mut h);
-        let same = c.net.is_some() && c.net == p.net.or(item.net);
         let mut apart = !same;
         if same && matches!(c.role, Role::Pad | Role::Via) {
             let connection = connection_for(book, c, &s, &p.settings);
@@ -633,17 +724,20 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let near = Near::new(&p.outline, s, gaps.reach(), &book.connect);
     let same = |c: &Cu| net.is_some() && c.net == net;
     let clear = |c: &Cu| gaps.to(c) as f64;
-    let mut obstacles: Vec<Contour> = vec![];
+    let mut obstacles = geo::Cutter::new(allowed, BATCH);
     let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     let mut own: Vec<Contour> = vec![];
-    for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)) {
+    let mut here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && !c.drilled && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)).collect();
+    // Left to right, so that what overlaps is mostly cut in the same batch.
+    here.sort_by_cached_key(|c| c.geo.bounds().0.x);
+    for c in here {
         let connect = if same(c) { connection_for(book, c, s, &p.settings) } else { Connect::Direct };
         match c.role {
-            Role::Cutout => c.geo.grown(0.0, tolf, &mut obstacles),
-            Role::KeepOut => c.geo.grown(clear(c), tolf, &mut obstacles),
-            Role::Hole(plated) if !(plated && same(c)) => c.geo.grown(clear(c), tolf, &mut obstacles),
+            Role::Cutout => obstacles.cut(|out| c.geo.grown(0.0, tolf, out)),
+            Role::KeepOut => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
+            Role::Hole(plated) if !(plated && same(c)) => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
             Role::Hole(_) => {}
-            _ if !same(c) || connect == Connect::None => c.geo.grown(clear(c), tolf, &mut obstacles),
+            _ if !same(c) || connect == Connect::None => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
             _ => {
                 c.geo.grown(0.0, tolf, &mut own);
                 if let Connect::Relief { .. } = connect {
@@ -652,7 +746,7 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
             }
         }
     }
-    let allowed = geo::op(&allowed, &geo::union(&obstacles), OverlayRule::Difference);
+    let allowed = obstacles.finish();
 
     let mut gaps = vec![];
     for (c, k) in &reliefs {

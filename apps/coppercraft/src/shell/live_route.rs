@@ -6,7 +6,7 @@ use super::Shell;
 use super::tools::{Tool, len};
 use crate::view;
 use coppercraft_model::geom::{Coord, Point};
-use coppercraft_model::pcb;
+use coppercraft_model::{copper, pcb};
 use coppercraft_route::{Corner, InteractiveRoute, Mode, Moved, Options, Proposal, Start};
 use egui::{Color32, Stroke};
 use serde_json::{Value, json};
@@ -47,6 +47,15 @@ fn is_size(s: &Value) -> bool {
 impl Live {
     pub(super) fn route(&self) -> &InteractiveRoute {
         &self.r
+    }
+
+    pub(super) fn board(&self) -> usize {
+        self.board
+    }
+
+    /// Nothing is kept of it yet: it is only a start.
+    pub(super) fn unmoved(&self) -> bool {
+        self.stops.is_empty()
     }
 
     /// Where the head ends.
@@ -103,19 +112,21 @@ impl Shell {
     /// which becomes the current layer, and a message says so.
     fn route_start_layer(&mut self, board: usize) -> u8 {
         let now = &self.layers[self.active_layer];
-        let plane = match now.id {
-            pcb::Layer::Copper(n) => return n,
-            l @ pcb::Layer::Plane(_) => l,
+        let b = &self.session.project.boards[board];
+        match now.id {
+            pcb::Layer::Copper(n) if copper::plane(b, now.id).is_none() => return n,
+            pcb::Layer::Copper(_) | pcb::Layer::Plane(_) => {}
             _ => return 0,
-        };
-        let copper = coppercraft_model::copper::layers(&self.session.project.boards[board]);
-        let here = copper.iter().position(|l| *l == plane).unwrap_or(0);
-        let near = copper.iter().enumerate().filter_map(|(i, l)| if let pcb::Layer::Copper(n) = l { Some((i.abs_diff(here), *n)) } else { None });
+        }
+        let layers = copper::layers(b);
+        let here = copper::position(&layers, now.id).unwrap_or(0);
+        let near = layers.iter().enumerate().filter_map(|(i, l)| if let pcb::Layer::Copper(n) = l && copper::plane(b, *l).is_none() { Some((i.abs_diff(here), *n)) } else { None });
         let n = near.min_by_key(|(far, _)| *far).map_or(0, |(_, n)| n);
-        let from = now.name;
+        let (from, plane) = (now.name, now.id);
         if let Some(i) = self.layers.iter().position(|l| l.id == pcb::Layer::Copper(n)) {
             self.active_layer = i;
             self.messages.push(format!("{from} is an internal plane, which cannot be routed on: routing on {}, the nearest signal layer", self.layers[i].name));
+            self.plane_noted(board, plane, Some(self.layers[i].name));
         }
         n
     }
@@ -166,8 +177,9 @@ impl Shell {
 
     /// Commit what was kept as one engine command and wait for the next start.
     pub(super) fn live_finish(&mut self) {
+        self.plane_note = None;
         if let Some(l) = self.live.take() && l.stops.iter().any(|s| s != "flip" && !is_size(s)) {
-            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true});
+            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true, "remove_loops": super::prefs::get().remove_loops});
             if l.flip0 {
                 p["to_points"].as_array_mut().expect("stops").insert(0, json!("flip"));
             }
@@ -185,10 +197,11 @@ impl Shell {
         self.tool = Tool::Route { points: vec![], net: None, layer: 0 };
     }
 
-    /// `*` or Ctrl+Shift+wheel: keep the track to the cursor, drop a via and carry on one layer down.
+    /// `*` or Ctrl+Shift+wheel: keep the track to the cursor, drop a via and carry on on the next signal layer.
     pub(super) fn route_layer_switch(&mut self) {
-        let n = self.copper_count() as u8;
-        self.route_layer_to(|now| (now + 1) % n);
+        if let Some(pcb::Layer::Copper(n)) = self.live.as_ref().map(|l| l.r.next_layer()) {
+            self.route_layer_to(|_| n);
+        }
     }
 
     /// L while routing: as `*`, but straight to the other side (top to bottom, any inner layer to top).
@@ -210,7 +223,9 @@ impl Shell {
         match l.r.switch_to(pcb::Layer::Copper(next)) {
             Ok(_) => l.stops.push(json!(format!("via:{next}"))),
             Err(e) => {
+                let board = l.board;
                 self.messages.push(e);
+                self.plane_noted(board, pcb::Layer::Copper(next), None);
                 return;
             }
         }
@@ -218,6 +233,25 @@ impl Shell {
         l.cursor = None;
         if let Some(i) = self.layers.iter().position(|x| x.id == pcb::Layer::Copper(next)) {
             self.active_layer = i;
+        }
+    }
+
+    /// Start the route again on copper layer `n`, from the same place.
+    pub(super) fn live_restart(&mut self, n: u8) {
+        let Some(old) = self.live.take() else { return };
+        self.live = self.live_begin(old.board, old.from, n, old.width0, old.via0);
+        if self.live.is_some() {
+            self.tool = Tool::Route { points: vec![old.from], net: None, layer: n };
+            self.active_layer = self.layers.iter().position(|l| l.id == pcb::Layer::Copper(n)).unwrap_or(self.active_layer);
+        }
+    }
+
+    /// Carry on from the last kept click on the board as it is now.
+    pub(super) fn live_again(&mut self) {
+        if let Some(l) = &mut self.live {
+            l.cursor = None;
+            let stops = l.stops.clone();
+            self.live_replay(stops);
         }
     }
 
@@ -496,7 +530,7 @@ mod tests {
     #[test]
     fn a_route_started_on_an_internal_plane_goes_to_the_nearest_signal_layer() {
         use pcb::{Layer, LayerStack, StackKind, StackLayer};
-        let sl = |layer| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if matches!(layer, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |layer| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if matches!(layer, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let copper = [Layer::Copper(0), Layer::Plane(0), Layer::Plane(1), Layer::Copper(3), Layer::Plane(2), Layer::Copper(5)];
         // Plane 3 has a signal layer on each side: the upper one, as from the top down.
         for (plane, to) in [(0, 0), (1, 3), (2, 3)] {
@@ -514,6 +548,33 @@ mod tests {
             s.live_click(p(30.0, 20.0), None);
             s.live_finish();
             assert!(items(&s).iter().any(|k| matches!(k, pcb::Kind::Track { layer, .. } if *layer == Layer::Copper(to))), "from plane {plane}: {:?}", items(&s));
+        }
+    }
+
+    /// A board made here numbers its planes with the rest of its copper. They cannot be routed on
+    /// either, `*` steps over the planes of both kinds of board, and Properties offers none (#839).
+    #[test]
+    fn a_route_steps_over_internal_planes() {
+        use pcb::{Layer, LayerStack, StackKind, StackLayer};
+        for made_here in [true, false] {
+            let row = |i: u8| {
+                let plane = matches!(i, 1 | 2);
+                let layer = if plane && !made_here { Layer::Plane(i - 1) } else { Layer::Copper(i) };
+                StackLayer { layer: Some(layer), name: format!("L{}", i + 1), kind: if plane { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None }
+            };
+            let mut s = shell();
+            s.session.project.boards[0].stack = LayerStack { layers: (0..4).map(row).collect() };
+            let tabs = crate::view::board_layers(&s.session.project.boards[0], &[]);
+            super::super::sync_layers(&mut s.layers, &mut s.active_layer, tabs, 4);
+            assert_eq!(s.route_layers().1.iter().map(|l| l.0).collect::<Vec<_>>(), [0, 3], "made here {made_here}");
+            s.active_layer = 1;
+            s.live_click(p(20.0, 20.0), None);
+            assert_eq!(s.live.as_ref().map(|l| l.r.layer()), Some(Layer::Copper(0)), "made here {made_here}");
+            for (x, to) in [(30.0, 3), (40.0, 0)] {
+                s.live_move(p(x, 20.0));
+                assert!(s.tool_key("pcb.layer.next_signal"));
+                assert_eq!(s.live.as_ref().map(|l| l.r.layer()), Some(Layer::Copper(to)), "made here {made_here}: {:?}", s.messages.last());
+            }
         }
     }
 }

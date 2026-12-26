@@ -4,15 +4,19 @@ use crate::Options;
 use crate::gbr::{Ap, Attr, Prim};
 use coppercraft_geom::{Coord, Point, Polygon, pt};
 use coppercraft_model::expansion::Expansions;
+use coppercraft_model::flip::Flip;
 use coppercraft_model::outline::oriented_box;
 use coppercraft_model::pcb::*;
-use coppercraft_shapes::{Copper, Corners, Drill, Place, Removed, Shape, corner_radius, covers, font, octagon, rounded_rect, slot_length, span_name};
+use coppercraft_shapes::{Copper, Corners, Drill, Place, Removed, Shape, corner_radius, font, octagon, rounded_rect, slot_length, span_name};
 
 pub struct Collected {
     /// Copper primitives with their X2 attributes (aperture function, net, pad, component).
     pub copper: Vec<Vec<(Prim, Attr)>>,
     pub silk: [Vec<Prim>; 2],
     pub mask: [Vec<Prim>; 2],
+    /// What drew each primitive of `silk` and of `mask`.
+    pub silk_by: [Vec<By>; 2],
+    pub mask_by: [Vec<By>; 2],
     pub paste: [Vec<Prim>; 2],
     pub edge: Vec<Prim>,
     /// Mechanical layers by number (Mechanical 10, the outline marks, goes in `edge` instead).
@@ -22,7 +26,37 @@ pub struct Collected {
     pub drills: Vec<Drill>,
 }
 
+/// The object a primitive was drawn by: its item, and the index of its part.
+#[derive(Clone, Copy)]
+pub struct By {
+    pub part: Option<usize>,
+    pub item: coppercraft_model::Id,
+    pub kind: Opener,
+}
+
+/// The kinds of object that open the solder mask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Opener {
+    Pad,
+    Via,
+    /// Drawn on the solder mask layer.
+    Drawn,
+}
+
 impl Collected {
+    /// The primitives added since the last call were drawn by `item`.
+    fn drawn_by(&mut self, item: &Item, part: Option<usize>) {
+        let kind = match &item.kind {
+            Kind::Pad(p) if matches!(p.layer, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer) => Opener::Pad,
+            Kind::Via(_) => Opener::Via,
+            _ => Opener::Drawn,
+        };
+        let by = By { part, item: item.id, kind };
+        for (prims, bys) in [(&self.silk, &mut self.silk_by), (&self.mask, &mut self.mask_by)] {
+            prims.iter().zip(bys).for_each(|(p, b)| b.resize(p.len(), by));
+        }
+    }
+
     /// Move everything by `d` (to write coordinates from the user origin).
     pub fn shift(&mut self, d: Point) {
         let mv = |p: &mut Point| *p = pt(p.x + d.x, p.y + d.y);
@@ -62,6 +96,7 @@ enum Target {
 
 struct Ctx<'a> {
     copper: Copper,
+    flip: Flip,
     /// The mask and paste growth of the pad or via being collected: its own, else its rule's, else the
     /// options'.
     mask_exp: Coord,
@@ -151,12 +186,100 @@ pub fn blind_warning(board: &Board) -> Option<String> {
     Some(format!("blind or buried vias: {n} ({pairs}){held}. They are drilled from their own files: check they are meant to be blind and that the fab offers them{old}"))
 }
 
-/// What to know before sending `board`'s files to a fab: its blind and buried vias, and what an
-/// older import read wrongly: keepouts as copper, and bare vias and copper as covered by mask.
+/// What is drawn as copper on each internal plane from Altium, which images a plane in negative and
+/// so cuts it away there: the import makes free lines, fills and regions voids, but not text, what
+/// footprints hold, or anything added since.
+fn plane_warnings(board: &Board) -> Vec<String> {
+    let copper = Copper::of(board);
+    // The position of the plane an object lands on.
+    let on = |it: &Item, place: Place| {
+        let layer = match &it.kind {
+            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, kind: RegionKind::Copper | RegionKind::Teardrop, .. } => *layer,
+            Kind::Text(t) => t.layer,
+            Kind::Dimension(d) => d.layer,
+            _ => return None,
+        };
+        let p = copper.flip(copper.pos(layer)?, place.mirror());
+        matches!(copper.0[p], Layer::Plane(_)).then_some(p)
+    };
+    let mut planes = std::collections::BTreeMap::<usize, (usize, Vec<String>)>::new();
+    for it in &board.items {
+        let Some(p) = on(it, Place::FREE) else { continue };
+        let (what, at) = match &it.kind {
+            Kind::Text(t) => (format!("text \"{}\"", t.text), t.at),
+            Kind::Track { a, .. } => ("a track".into(), *a),
+            Kind::Arc { arc, .. } => ("an arc".into(), arc.centre),
+            Kind::Fill { a, .. } => ("a fill".into(), *a),
+            Kind::Region { polygon, .. } => ("a region".into(), polygon.bbox().centre()),
+            Kind::Dimension(d) => ("a dimension".into(), d.bbox().centre()),
+            _ => continue,
+        };
+        let e = planes.entry(p).or_default();
+        e.0 += 1;
+        e.1.push(format!("{what} at ({:.3}, {:.3}) mm", at.x as f64 / 1e6, at.y as f64 / 1e6));
+    }
+    for c in &board.components {
+        let mut held = std::collections::BTreeMap::<usize, usize>::new();
+        c.footprint.items.iter().filter_map(|it| on(it, Place::of(c))).for_each(|p| *held.entry(p).or_default() += 1);
+        for (p, n) in held {
+            let e = planes.entry(p).or_default();
+            e.0 += n;
+            e.1.push(format!("{n} in {}'s footprint", c.designator));
+        }
+    }
+    let said = |(p, (n, mut what)): (usize, (usize, Vec<String>))| {
+        let name = board.stack.layers.iter().find(|l| l.layer == Some(copper.0[p])).map_or("?", |l| l.name.as_str());
+        let more = if what.len() > 5 { format!("; and {} more", what.len() - 5) } else { String::new() };
+        what.truncate(5);
+        format!("internal plane {name} has {n} object(s) drawn on it: {}{more}. These files have them as copper, but Altium cuts them out of the plane. Move them to another layer, or, where the plane should be cut, draw a pour cutout there instead (pcb.place.region with \"kind\": \"pour_cutout\") and delete them", what.join("; "))
+    };
+    planes.into_iter().map(said).collect()
+}
+
+/// Text of the board itself that these files show as typed, though it names a value as Altium does
+/// (`.Name`): the project has none, or it changes with the day or the layer. `board` is as it is made
+/// ([`coppercraft_model::panel::flatten`]), so the names that have a value are filled in.
+fn unfilled_text(board: &Board) -> std::collections::BTreeSet<String> {
+    let texts = board.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None });
+    texts.flat_map(|t| coppercraft_model::part_text::dot_names(&t.text).map(move |name| {
+        let on = match t.layer {
+            Layer::TopOverlay => "the top silkscreen".into(),
+            Layer::BottomOverlay => "the bottom silkscreen".into(),
+            Layer::Mechanical(n) => format!("mechanical layer {n}"),
+            l => format!("layer {l:?}"),
+        };
+        let fix = if coppercraft_model::part_text::per_plot(name) {
+            format!("`.{name}` depends on the day or the layer plotted, and is not filled in here: write the words themselves (pcb.set_text)")
+        } else if t.text_box.is_none() && t.text.split_whitespace().count() > 1 {
+            format!("as in Altium, `.{name}` is filled in among other words only in a text with a box: place it as a text of its own, or write the words themselves (pcb.set_text)")
+        } else {
+            format!("the project has no value for `.{name}`: add a project parameter `{name}` (sch.sheet.template.apply `params`), or write the words themselves (pcb.set_text)")
+        };
+        format!("the text {:?} on {on} is made as it is typed: {fix}", t.text)
+    })).collect()
+}
+
+/// What an older import read wrongly, for `board` and each board on the flattened panel it is:
+/// keepouts as copper, bare vias and copper as covered by mask, and inner copper.
+pub fn import_warnings(board: &Board) -> Vec<String> {
+    let said = |who: &str, rev: u32| {
+        let read = [
+            ((1..KEEPOUT_REV).contains(&rev), "read keepouts on copper layers as copper, so the fab files may have copper where the design keeps it out"),
+            ((1..MASK_REV).contains(&rev), "did not read where Altium leaves vias and copper bare of solder mask, so the solder mask files cover them"),
+            // Older boards are told to import again by the two above.
+            ((MASK_REV..PADS_REV).contains(&rev), "could read the copper of pads, internal planes and polygons wrongly, mostly on inner layers"),
+        ];
+        read.into_iter().filter(|r| r.0).map(|(_, what)| format!("{who} was imported from Altium by an older CopperCraft, which {what}: import it again before making fab files")).collect::<Vec<_>>()
+    };
+    let on_panel = board.copied.boards.iter().flat_map(|(name, rev)| said(&format!("board `{name}`"), *rev));
+    said("this board", board.imported).into_iter().chain(on_panel).collect()
+}
+
+/// What to know before sending `board`'s files to a fab: its blind and buried vias, copper drawn on
+/// internal planes, what an older import read wrongly ([`import_warnings`]), text with no value, and
+/// what the import could not hold.
 pub fn fab_warnings(board: &Board) -> Vec<String> {
-    let keepouts = (1..KEEPOUT_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which read keepouts on copper layers as copper, so these files may have copper where the design keeps it out: import it again before making fab files".to_string());
-    let mask = (1..MASK_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which did not read where Altium leaves vias and copper bare of solder mask, so the solder mask files cover them: import it again before making fab files".to_string());
-    blind_warning(board).into_iter().chain(keepouts).chain(mask).collect()
+    blind_warning(board).into_iter().chain(plane_warnings(board)).chain(import_warnings(board)).chain(unfilled_text(board)).chain(board.not_held.iter().cloned()).collect()
 }
 
 pub fn collect(board: &Board, opts: &Options) -> Collected {
@@ -166,10 +289,11 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
     let removed = Removed::of(board);
     let mut cx = Ctx {
         copper,
+        flip: board.flip(),
         mask_exp: opts.mask_expansion,
         paste_exp: opts.paste_expansion,
         tented: Sides::default(),
-        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), free_mech: Default::default(), drills: coppercraft_shapes::drills(board) },
+        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), silk_by: Default::default(), mask_by: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), free_mech: Default::default(), drills: coppercraft_shapes::drills(board) },
         net: None,
         comp: None,
         bare: &[],
@@ -187,8 +311,9 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
         cx.bare = removed.item(item.id);
         cx.expand(opts, expansions.of_item(item, None));
         cx.item(item, Place::FREE);
+        cx.out.drawn_by(item, None);
     }
-    for comp in &board.components {
+    for (k, comp) in board.components.iter().enumerate() {
         cx.comp = Some(comp.designator.clone());
         for item in &comp.footprint.items {
             cx.net = net_name(item);
@@ -199,13 +324,16 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
             };
             cx.expand(opts, expansions.of_item(item, Some(comp)));
             cx.item(item, Place::of(comp));
+            cx.out.drawn_by(item, Some(k));
         }
     }
     // Fab drawing tables, counting the same drills.
     (cx.net, cx.comp, cx.bare) = (None, None, &[]);
     cx.expand(opts, Expansion::default());
     for kind in coppercraft_shapes::table::board_kinds(board) {
-        cx.item(&Item { id: Default::default(), origin: None, net: None, kind }, Place::FREE);
+        let item = Item { id: Default::default(), origin: None, net: None, kind };
+        cx.item(&item, Place::FREE);
+        cx.out.drawn_by(&item, None);
     }
     let w = opts.profile_width;
     for e in board.outline.iter().chain(board.cutouts.iter().flatten()) {
@@ -276,7 +404,7 @@ impl Ctx<'_> {
             Layer::BottomPaste => vec![Target::Paste(flip(1))],
             l if l == Layer::OUTLINE_MARKS => vec![Target::Edge],
             // A bottom-side part's courtyard is on the paired layer.
-            l => match if mirror { l.paired_mechanical() } else { l } {
+            l => match if mirror { self.flip.paired(l) } else { l } {
                 Layer::Mechanical(n) => vec![Target::Mech(n)],
                 _ => vec![],
             },
@@ -389,7 +517,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// The current via or pad has no shape on this inner layer. An internal plane has no pads at
+    /// The current via has no shape on this inner layer. An internal plane has no pads at
     /// all: its fill reaches the hole or keeps clear of it.
     fn unused(&self, pos: usize) -> bool {
         self.copper.side(pos).is_none() && self.bare.contains(&self.copper.0[pos]) || matches!(self.copper.0[pos], Layer::Plane(_))
@@ -405,8 +533,6 @@ impl Ctx<'_> {
             }
             return;
         }
-        // A non-plated hole with no pad bigger than the hole has no copper, only a mask opening.
-        let bare = pad.hole.as_ref().filter(|h| !h.plated && covers(h, pad.size));
         let func = match (&pad.hole, &self.comp) {
             // A panel's fiducial (a free pad called Fiducial).
             (None, None) if pad.name == "Fiducial" => "FiducialPad,Global",
@@ -417,12 +543,13 @@ impl Ctx<'_> {
         };
         let attr = self.attr(func, Some(&pad.name));
         for on in self.copper.pad(pad, xf).filter(|on| on.here) {
-            if bare.is_none() && !self.unused(on.at) {
+            let copper = self.copper.has_pad(pad, &on, self.bare);
+            if copper {
                 self.out.copper[on.at].extend(pad_prims(at, angle, on.shape, on.size, 0).into_iter().map(|q| (q, attr.clone())));
             }
             if let Some(side) = self.copper.side(on.at) {
-                // The opening of a bare slot covers the whole slot.
-                let open = bare.map_or(on.size, |h| pt(on.size.x.max(slot_length(h)), on.size.y.max(h.diameter)));
+                // A hole with no pad has only a mask opening, and a bare slot's covers the whole slot.
+                let open = pad.hole.as_ref().filter(|_| !copper).map_or(on.size, |h| pt(on.size.x.max(slot_length(h)), on.size.y.max(h.diameter)));
                 if !self.tented.on(side, xf.mirror()) {
                     self.out.mask[side].extend(pad_prims(at, angle, on.shape, open, self.mask_exp));
                 }

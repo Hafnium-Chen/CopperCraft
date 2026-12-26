@@ -4,6 +4,7 @@
 use super::board::{LayerArg, default_stroke, font_arg, layer, move_text};
 use super::{Len, Targets, board_mut, convert, targets};
 use crate::{Command, Error, Sel, Session, params};
+use coppercraft_model::flip::Flip;
 use coppercraft_model::part_text::{set_by_hand, silk_text};
 use coppercraft_model::{Id, pcb};
 use coppercraft_model::geom::{Placement, pt};
@@ -25,8 +26,7 @@ pub(crate) fn part_item(s: &Session, board: usize, id: u64, item: u64) -> crate:
 /// The same primitive as it lies on the board.
 pub(crate) fn part_kind(s: &Session, board: usize, id: u64, item: u64) -> crate::Result<pcb::Kind> {
     let (c, i) = part_item(s, board, id, item)?;
-    let last = (s.project.boards[board].stack.copper_count().max(2) - 1) as u8;
-    Ok(convert::placed(&i.kind, &c.placement.xf(), last, &c.designator))
+    Ok(convert::placed(&i.kind, &c.placement.xf(), s.project.boards[board].flip(), &c.designator))
 }
 
 /// Why something inside a part cannot be changed on its own.
@@ -92,8 +92,8 @@ impl Change {
     }
 
     /// Apply it to `t`, which lies on the board through `pl` (the identity for a free string).
-    /// `last` is the bottom copper layer.
-    fn apply(&self, t: &mut pcb::Text, pl: &Placement, last: u8) -> crate::Result<()> {
+    /// `flip` is the board from its other side.
+    fn apply(&self, t: &mut pcb::Text, pl: &Placement, flip: Flip) -> crate::Result<()> {
         if let Some(h) = self.height {
             (t.height, t.stroke) = (h.0, default_stroke(h.0));
         }
@@ -105,8 +105,9 @@ impl Change {
             t.font = font_arg(&t.font, self.font.as_deref(), self.bold, self.italic)?;
         }
         if let Some(l) = self.layer {
-            let l = if pl.mirror { convert::other_side(l, last) } else { l };
-            move_text(t, l, pcb::Layer::Copper(last), pcb::Layer::Copper(last), true);
+            let l = if pl.mirror { l.other_side(flip) } else { l };
+            let last = pcb::Layer::Copper(0).other_side(flip);
+            move_text(t, l, last, last, true);
         }
         if self.x.is_some() || self.y.is_some() {
             let at = pl.apply(t.at);
@@ -135,9 +136,9 @@ cmd!(PCB_TEXT_SET, "pcb.text.set", "Edit Strings", "Change the properties of `it
             let board = sel.board().ok_or_else(|| Error::Refused("pcb.text.set changes text on a board: use sch.label.set for a schematic part's text".into()))?;
             let b = board_mut(s, board)?;
             c.layer = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
-            let last = b.stack.copper_count().max(2) as u8 - 1;
+            let flip = b.flip();
             if let Sel::Part { id, item, .. } = *sel {
-                edit(s, board, id, item, |t, pl| c.apply(t, pl, last).map(|()| c.places() || a.autoposition == Some(false)))?;
+                edit(s, board, id, item, |t, pl| c.apply(t, pl, flip).map(|()| c.places() || a.autoposition == Some(false)))?;
                 let (part, i) = part_item(s, board, id, item)?;
                 if let (Some(on), pcb::Kind::Text(t)) = (a.autoposition, &i.kind) {
                     let comment = silk_text(part, t)
@@ -154,7 +155,7 @@ cmd!(PCB_TEXT_SET, "pcb.text.set", "Edit Strings", "Change the properties of `it
                 return Err(Error::Refused(format!("item {} belongs to no part, so it has no Autoposition: select only designators and comments", i.id.0)));
             }
             let pcb::Kind::Text(t) = &mut i.kind else { return Err(Error::Refused(format!("item {} is not text", i.id.0))) };
-            c.apply(t, &Placement::default(), last)?;
+            c.apply(t, &Placement::default(), flip)?;
         }
         Ok(json!({"changed": items.len()}))
     });

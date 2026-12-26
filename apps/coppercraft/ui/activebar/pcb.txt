@@ -1,38 +1,37 @@
-# Altium Designer (AD24/AD25) PCB Editor Active Bar groups, per public Altium documentation and product knowledge.
 Filter and Selection
-  Filter and Selection                          pcb.select.filter icon=select-filter
-  Lasso Select                                  pcb.select.lasso icon=select-lasso
-  Rectangle Select                              pcb.select.rectangle icon=select-rectangle
-  Select Connected Copper                       pcb.select.connected_copper icon=select-copper
-  Select Net                                    pcb.select.net icon=select-net
-  Select All                                    pcb.select.all icon=select-all
+  Filter and Selection                          view.panel.pcb_filter icon=select-filter
+  Lasso Select                                  edit.select.lasso_select icon=select-lasso
+  Rectangle Select                              edit.select.inside_area icon=select-rectangle
+  Select Connected Copper                       edit.select.connected_copper icon=select-copper
+  Select Net                                    edit.select.net icon=select-net
+  Select All                                    edit.select.all icon=select-all
 Move
-  Move                                          pcb.move.move icon=move
-  Drag                                          pcb.move.drag icon=drag
-  Move Selection                                pcb.move.selection icon=move-selection
+  Move                                          edit.move.move icon=move
+  Drag                                          edit.move.drag icon=drag
+  Move Selection                                edit.move.move_selection icon=move-selection
   Rotate Selection                              edit.rotate icon=rotate
-  Flip Selection                                pcb.move.flip_selection icon=flip-side
+  Flip Selection                                edit.move.flip_selection icon=flip-side
   Mirror X                                      edit.mirror_x icon=mirror-x
   Mirror Y                                      edit.mirror_y icon=mirror-y
 Align
-  Align Left                                    pcb.align.left icon=align-left
-  Align Right                                   pcb.align.right icon=align-right
-  Align Horizontal Centers                      pcb.align.horizontal_centers icon=align-centre-x
-  Distribute Horizontally                       pcb.align.distribute_horizontally icon=distribute-x
-  Align Top                                     pcb.align.top icon=align-top
-  Align Bottom                                  pcb.align.bottom icon=align-bottom
-  Align Vertical Centers                        pcb.align.vertical_centers icon=align-centre-y
-  Distribute Vertically                         pcb.align.distribute_vertically icon=distribute-y
-  Align To Grid                                 pcb.align.to_grid icon=align-grid
+  Align Left                                    edit.align.align_left icon=align-left
+  Align Right                                   edit.align.align_right icon=align-right
+  Align Horizontal Centers                      edit.align.align_horizontal_centers icon=align-centre-x
+  Distribute Horizontally                       edit.align.distribute_horizontally icon=distribute-x
+  Align Top                                     edit.align.align_top icon=align-top
+  Align Bottom                                  edit.align.align_bottom icon=align-bottom
+  Align Vertical Centers                        edit.align.align_vertical_centers icon=align-centre-y
+  Distribute Vertically                         edit.align.distribute_vertically icon=distribute-y
+  Align To Grid                                 edit.align.align_to_grid icon=align-grid
 Route
   Interactive Routing                           pcb.route.interactive icon=route
   Interactive Differential Pair Routing         pcb.route.differential_pair icon=route-pair
-  Interactive Multi-Routing                     pcb.route.multi icon=route-multi
+  Interactive Multi-Routing                     pcb.route.interactive_multi_routing icon=route-multi
   Interactive Length Tuning                     pcb.route.length_tuning icon=tune-length
   Interactive Diff Pair Length Tuning           pcb.route.diff_pair_length_tuning icon=tune-pair
-  Interactive Skew Tuning                       pcb.route.skew_tuning icon=tune-skew
+  Interactive Skew Tuning                       pcb.route.interactive_skew_tuning icon=tune-skew
   Fan Out Component                             pcb.route.fanout.component icon=fan-out
-  Auto Route All...                             pcb.route.auto.all icon=auto-route
+  Auto Route All...                             pcb.route.auto_route.all icon=auto-route
 Via and Pad
   Via                                           pcb.place.via icon=via
   Pad                                           pcb.place.pad icon=pad
@@ -45,14 +44,14 @@ Polygon and Fill
   Polygon Pour...                               pcb.place.polygon_pour icon=polygon
   Polygon Pour Cutout                           pcb.place.polygon_pour_cutout icon=polygon-cutout
   Solid Region                                  pcb.place.solid_region icon=region
-  Solid Region (Board Cutout)                   pcb.place.board_cutout icon=board-cutout
+  Solid Region (Board Cutout)                   pcb.place.solid_region_board_cutout icon=board-cutout
   Fill                                          pcb.place.fill icon=fill
 Draw
   Line                                          pcb.place.line icon=line
   Arc (Center)                                  pcb.place.arc icon=arc-centre
-  Arc (Edge)                                    pcb.place.arc_edge icon=arc-edge
-  Arc (Any Angle)                               pcb.place.arc_any_angle icon=arc-any
-  Full Circle                                   pcb.place.full_circle icon=circle
+  Arc (Edge)                                    pcb.place.arc.arc_edge icon=arc-edge
+  Arc (Any Angle)                               pcb.place.arc.arc_any_angle icon=arc-any
+  Full Circle                                   pcb.place.arc.full_circle icon=circle
   Keepout Track                                 pcb.place.keepout.track icon=keepout-track
   Keepout Fill                                  pcb.place.keepout.fill icon=keepout-fill
   Keepout Region                                pcb.place.keepout.region icon=keepout-region
@@ -75,9 +74,9 @@ Snapping
   Snap To Grids                                 view.grids.toggle_snap_grid icon=snap-grid
 Measure
   Measure Distance                              pcb.reports.measure_distance icon=measure
-  Measure Primitives                            pcb.reports.measure_primitives icon=measure-objects
-  Measure Selected Objects                      pcb.reports.measure_selected icon=measure-selected
+  Measure Primitives                            reports.measure_primitives icon=measure-objects
+  Measure Selected Objects                      reports.measure_selected_objects icon=measure-selected
 Board
-  Redefine Board Shape                          pcb.design.board_shape.redefine icon=board-redefine
-  Edit Board Shape                              pcb.design.board_shape.edit icon=board-edit
+  Redefine Board Shape                          pcb.design.board_shape.redefine_board_shape icon=board-redefine
+  Edit Board Shape                              pcb.design.board_shape.edit_board_shape icon=board-edit
   Define from Selected Objects                  pcb.design.board_shape.from_selected icon=board-from-selected

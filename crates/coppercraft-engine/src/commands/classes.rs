@@ -119,17 +119,26 @@ fn describe_parts(b: &pcb::Board) -> Value {
     json!({"classes": b.component_classes.iter().map(|c| json!({"name": c.name, "components": c.components})).collect::<Vec<_>>()})
 }
 
-/// After an edit, keep each board's component classes on their parts: a renamed part stays in
-/// its classes and a deleted one leaves them. Then the variants' own upkeep.
+/// After an edit, keep each board's component and pad classes on their parts, and its polygon
+/// classes on their pours: a renamed one stays in its classes and a deleted one leaves them. Then
+/// the impedance rules', the variants' and the split planes' own upkeep.
 pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
     let names = |b: &pcb::Board| b.components.iter().map(|c| (c.id, c.designator.clone())).collect::<Vec<_>>();
     for b in &mut after.boards {
         let Some(old) = before.boards.iter().find(|o| o.id == b.id) else { continue };
-        if !b.component_classes.is_empty() && !Shared::same(b, old) && names(b) != names(old) {
+        if Shared::same(b, old) {
+            continue;
+        }
+        if !(b.component_classes.is_empty() && b.pad_classes.is_empty()) && names(b) != names(old) {
             b.follow_components(old);
         }
+        if !b.polygon_classes.is_empty() && b.polygon_names() != old.polygon_names() {
+            b.follow_polygons(old);
+        }
     }
+    super::impedance::after_edit(before, after, result);
     super::variants::after_edit(before, after, result);
+    super::pour::after_edit(before, after, result);
 }
 
 /// The designators of the board parts selected in `free` and `locked`, sorted.
@@ -228,28 +237,51 @@ cmd!(PCB_COMPONENT_CLASS_DELETE, "pcb.component_class.delete", "Delete Component
         Ok(describe_parts(b))
     });
 
-cmd!(PCB_SELECT_QUERY, "pcb.select.query", "PCB Filter", "Select the board objects a rule query matches, such as InNet('GND') and IsVia, or IsComponent and OnLayer('Bottom Layer'). Free tracks, vias, pours and components become the selection; matching component pads are listed in `pads` (\"U1.3\"). The query language is the one design rules use for their scope.", edits: false, effect: Selects,
+cmd!(PCB_SELECT_QUERY, "pcb.select.query", "PCB Filter", "Select the board objects a rule query matches, such as InNet('GND') and IsVia, or IsComponent and OnLayer('Bottom Layer'). Free tracks, vias, pours and components become the selection; matching component pads are listed in `pads` (\"U1.3\"). `select: false` selects nothing and returns every match in `items`, a component's pad as `{in: part, board, id, item}`; `add: true` keeps the current selection. The query language is the one design rules use for their scope.", edits: false, effect: Selects,
     example: json!({"board": 0, "query": "InNet('GND') and IsVia"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, query: String }
+        struct A { #[serde(default)] board: usize, query: String, #[serde(default = "yes")] select: bool, #[serde(default)] add: bool }
+        fn yes() -> bool { true }
         let a: A = params("pcb.select.query", v)?;
         let q = Query::parse(&a.query).map_err(|e| Error::Refused(format!("{e}. Write queries like InNet('GND') and IsVia, InNetClass('Power'), OnLayer('Top Layer'), IsComponent")))?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let found = coppercraft_drc::query(b, &q);
         let (mut items, mut pads, mut parts) = (vec![], vec![], 0);
+        // The first of a name, should two parts share it.
+        let by_name: std::collections::HashMap<&str, &pcb::Component> = b.components.iter().rev().map(|c| (c.designator.as_str(), &**c)).collect();
         for r in &found {
             match r {
                 ItemRef::Item(id) => items.push(Sel::Board { board: a.board, id: id.0 }),
-                ItemRef::Pad { designator, pad } => pads.push(format!("{designator}.{pad}")),
-                ItemRef::Part { designator, id } => match b.components.iter().find(|c| c.designator == *designator) {
+                ItemRef::Pad { designator, pad } => {
+                    pads.push(format!("{designator}.{pad}"));
+                    if !a.select && let Some(c) = by_name.get(designator.as_str()) {
+                        let same = c.footprint.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == *pad));
+                        items.extend(same.map(|i| Sel::Part { board: a.board, id: c.id.0, item: i.id.0 }));
+                    }
+                }
+                ItemRef::Part { designator, id } => match by_name.get(designator.as_str()) {
                     Some(c) if c.id == *id => items.push(Sel::Board { board: a.board, id: id.0 }),
                     _ => parts += 1,
                 },
             }
         }
-        s.selection = items;
-        Ok(json!({"selected": s.selection.len(), "pads": pads, "footprint_primitives": parts, "warnings": q.warnings}))
+        // Pads of one part with the same name were each found under that name.
+        let mut seen = std::collections::HashSet::new();
+        items.retain(|i| seen.insert(*i));
+        let mut out = json!({"count": found.len() - parts, "pads": pads, "footprint_primitives": parts, "warnings": q.warnings});
+        if a.select {
+            if a.add {
+                let had: std::collections::HashSet<Sel> = s.selection.iter().copied().collect();
+                s.selection.extend(items.into_iter().filter(|i| !had.contains(i)));
+            } else {
+                s.selection = items;
+            }
+            out["selected"] = json!(s.selection.len());
+        } else {
+            (out["selected"], out["items"]) = (json!(0), json!(items));
+        }
+        Ok(out)
     });
 
 #[cfg(test)]
@@ -269,6 +301,13 @@ mod tests {
         let r = s.run("pcb.select.query", json!({"board": 0, "query": "InNetClass('Power') and IsVia"})).unwrap();
         assert_eq!(r["selected"], 1);
         assert_eq!(s.selection.len(), 1);
+        // Without select, every match comes back and the selection stays; add keeps what is selected.
+        s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["9mm", "9mm"], "designator": "R1"})).unwrap();
+        let had = s.selection.clone();
+        let r = s.run("pcb.select.query", json!({"board": 0, "query": "IsPad", "select": false})).unwrap();
+        assert_eq!((&r["count"], r["items"].as_array().unwrap().len(), &r["items"][0]["in"]), (&json!(2), 2, &json!("part")), "{r}");
+        assert_eq!(s.selection, had);
+        assert_eq!(s.run("pcb.select.query", json!({"board": 0, "query": "IsVia", "add": true})).unwrap()["selected"], 2);
         s.run("pcb.class.set", json!({"board": 0, "name": "power", "rename": "Supplies"})).unwrap();
         assert_eq!(s.project.boards[0].classes[0].name, "Supplies");
         assert!(s.run("pcb.select.query", json!({"board": 0, "query": "InNet('GND' and"})).unwrap_err().to_string().contains("InNet('GND')"));

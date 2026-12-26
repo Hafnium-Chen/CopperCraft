@@ -270,24 +270,11 @@ cmd!(EDIT_NETS, "pcb.design.netlist.edit_nets", "Edit Nets", "Change the board's
             };
             set_pad_net(b, pin, id)?;
         }
-        let mut gone = BTreeSet::new();
-        for n in &a.delete {
-            gone.insert(b.net(n).ok_or_else(|| Error::Refused(format!("the board has no net {n} to delete")))?);
+        if let Some(n) = a.delete.iter().find(|n| b.net(n).is_none()) {
+            return Err(Error::Refused(format!("the board has no net {n} to delete")));
         }
-        if !gone.is_empty() {
-            let mut k = 0;
-            let map: Vec<Option<NetId>> = (0..b.nets.len() as u32).map(|i| if gone.contains(&NetId(i)) { None } else { k += 1; Some(NetId(k - 1)) }).collect();
-            b.each_net(|n| *n = n.and_then(|x| map.get(x.0 as usize).copied().flatten()));
-            let names: BTreeSet<String> = gone.iter().map(|g| b.nets[g.0 as usize].name.clone()).collect();
-            b.nets.retain(|n| !names.contains(&n.name));
-            for c in b.classes.iter_mut().chain(b.schematic_constraints.members.iter_mut()) {
-                c.nets.retain(|n| !names.contains(n));
-            }
-            b.schematic_constraints.members.retain(|c| !c.nets.is_empty());
-            let keep = |p: &pcb::DiffPair| !names.contains(&p.positive) && !names.contains(&p.negative);
-            b.pairs.retain(keep);
-            b.schematic_constraints.pairs.retain(keep);
-        }
+        let gone: BTreeSet<String> = a.delete.iter().cloned().collect();
+        if !gone.is_empty() { b.remove_nets(&gone) }
         Ok(json!({"nets": b.nets.len(), "added": a.add.len(), "renamed": a.rename.len(), "pads": a.pads.len(), "deleted": gone.len()}))
     });
 

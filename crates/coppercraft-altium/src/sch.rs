@@ -120,6 +120,12 @@ impl Record {
         self.get_str(key)?.trim().parse().ok()
     }
 
+    /// Field `key` as the count of numbered fields such as `X1`, `X2`. The file is not trusted: the
+    /// count is never more than the record has fields.
+    pub fn count(&self, key: &str) -> i64 {
+        self.get_i64(key).unwrap_or(0).clamp(0, self.fields.len() as i64)
+    }
+
     /// Floating point value of a field.
     pub fn get_f64(&self, key: &str) -> Option<f64> {
         self.get_str(key)?.trim().parse().ok()
@@ -149,6 +155,18 @@ impl Record {
             self.trailing_pipe = true;
         }
         self.rebuild();
+    }
+
+    /// Set a text as Altium stores it: Windows-1252, after a `%UTF8%` copy when it is not all ASCII.
+    pub fn set_text(&mut self, key: &str, text: &str) {
+        let utf8_key = format!("%UTF8%{key}");
+        self.fields.retain(|(k, _)| !k.eq_ignore_ascii_case(&utf8_key));
+        self.set(key, encode_cp1252(text).0);
+        if !text.is_ascii() {
+            let at = self.fields.iter().position(|(k, _)| k.eq_ignore_ascii_case(key)).unwrap_or(0);
+            self.fields.insert(at, (utf8_key, text.as_bytes().to_vec()));
+            self.rebuild();
+        }
     }
 
     /// Remove a field (and its `%UTF8%` duplicate) and re-encode this record only.
@@ -202,7 +220,7 @@ impl Record {
     /// Vertices of wires, polylines, polygons and buses: `LOCATIONCOUNT` points `X1,Y1`...
     /// in 1/100000 mil. Points missing a coordinate are skipped.
     pub fn vertices(&self) -> Vec<(i64, i64)> {
-        let n = self.get_i64("LOCATIONCOUNT").unwrap_or(0).max(0);
+        let n = self.count("LOCATIONCOUNT");
         (1..=n).filter_map(|i| Some((self.coord(&format!("X{i}"))?, self.coord(&format!("Y{i}"))?))).collect()
     }
 }
@@ -212,7 +230,7 @@ pub fn mil_e5_to_nm(v: i64) -> i64 {
     (v as i128 * 254 + if v >= 0 { 500 } else { -500 }) as i64 / 1000
 }
 
-fn decode_cp1252(bytes: &[u8]) -> String {
+pub(crate) fn decode_cp1252(bytes: &[u8]) -> String {
     const HIGH: [char; 32] = [
         '\u{20AC}', '\u{81}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}',
         '\u{8D}', '\u{017D}', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}',
@@ -225,6 +243,20 @@ fn decode_cp1252(bytes: &[u8]) -> String {
             _ => b as char,
         })
         .collect()
+}
+
+/// `text` as Altium's plain values hold it, one Windows-1252 byte a letter. A letter with no byte
+/// becomes `?`, and `false` says so: the value then needs its `%UTF8%` twin.
+pub fn encode_cp1252(text: &str) -> (Vec<u8>, bool) {
+    let mut fits = true;
+    let byte = |c: char| match u8::try_from(c) {
+        Ok(b) => b,
+        Err(_) => (0x80..=0x9F).find(|&b| decode_cp1252(&[b]).starts_with(c)).unwrap_or_else(|| {
+            fits = false;
+            b'?'
+        }),
+    };
+    (text.chars().map(byte).collect(), fits)
 }
 
 /// A record stream: records in order plus any undecodable bytes at the end.
@@ -542,6 +574,15 @@ impl SchLib {
 mod tests {
     use super::*;
     use crate::ole::Stream;
+
+    /// A count in a record is only as good as the fields that follow it.
+    #[test]
+    fn a_count_is_never_more_than_the_fields_of_the_record() {
+        let r = Record::from_payload(0, b"|RECORD=6|LOCATIONCOUNT=30000000|X1=1|Y1=2|X2=3|Y2=4\0".to_vec());
+        let start = std::time::Instant::now();
+        assert_eq!(r.vertices().len(), 2);
+        assert!(start.elapsed().as_secs() < 2, "looked for points that are not there");
+    }
 
     fn text(s: &str) -> Vec<u8> {
         let mut p = s.as_bytes().to_vec();

@@ -31,6 +31,8 @@ pub(super) struct Report {
     totals: Vec<(String, usize)>,
     /// Map an ERC row's sheet index at report time to its stable ID.
     sheet_ids: Vec<Id>,
+    /// What the check could judge only roughly; empty when nothing.
+    note: String,
 }
 
 impl Report {
@@ -107,6 +109,7 @@ impl Shell {
             evaluated: evaluated(drc).unwrap_or_default(),
             totals: if drc["capped"] == true { totals(drc) } else { vec![] },
             sheet_ids: vec![],
+            note: drc["judged_by_box"]["message"].as_str().unwrap_or_default().into(),
         };
         self.add_check_report(report);
     }
@@ -123,6 +126,7 @@ impl Shell {
             evaluated: vec![],
             totals: vec![],
             sheet_ids: self.session.project.sheets.iter().map(|s| s.id).collect(),
+            note: String::new(),
         };
         self.add_check_report(report);
     }
@@ -239,6 +243,9 @@ impl Shell {
                 if listed < total {
                     ui.label(RichText::new(format!("Stopped listing early: showing {listed} of {total}. Board Options sets the limit; Reports > Design Rule Check writes them all.")).color(warn));
                 }
+                if !report.note.is_empty() {
+                    ui.label(RichText::new(&report.note).color(warn));
+                }
             });
             ui.add_space(t.space_8);
             ui.label(RichText::new("Summary").strong().color(t.text));
@@ -337,12 +344,12 @@ mod tests {
         s.rebuild_docs();
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).expect("the sheet has a tab");
         s.dispatch("sch.tools.erc");
-        let row = s.messages.items.iter().find(|m| m.rule == "Net label on nothing").expect("the waived row is kept");
+        let row = s.messages.items.iter().find(|m| m.rule == "Floating net labels").expect("the waived row is kept");
         assert!(row.suppressed && row.waive.is_none());
         assert!(!s.msg_view.shows(row), "hidden by default");
         s.msg_view.show_suppressed = true;
         assert!(s.msg_view.shows(row));
-        assert!(!s.check_reports[0].rows.iter().any(|r| r.rule == "Net label on nothing"), "the report tab lists live violations only");
+        assert!(!s.check_reports[0].rows.iter().any(|r| r.rule == "Floating net labels"), "the report tab lists live violations only");
     }
 
     #[test]

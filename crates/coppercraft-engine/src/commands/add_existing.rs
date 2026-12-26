@@ -16,7 +16,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// Every object id of a project: documents, their objects, footprint primitives, unions and models.
-fn each_id(p: &mut Project, f: &mut impl FnMut(&mut Id)) {
+pub(crate) fn each_id(p: &mut Project, f: &mut impl FnMut(&mut Id)) {
     for s in &mut p.sheets {
         f(&mut s.id);
         s.items.iter_mut().for_each(|i| f(&mut i.id));
@@ -34,6 +34,30 @@ fn each_id(p: &mut Project, f: &mut impl FnMut(&mut Id)) {
         b.unions.iter_mut().for_each(|u| f(&mut u.id));
     }
     p.models.iter_mut().for_each(|m| f(&mut m.id));
+}
+
+/// Every place a project names an object by its id, but its variants. Bodies with a model that is
+/// not there (a lone board file carries none) lose the link to it.
+pub(crate) fn each_reference(p: &mut Project, follow: &mut impl FnMut(u64) -> Id) {
+    // A device sheet knows by id which of its file's objects each of its own is.
+    for s in p.sheets.iter_mut().filter(|s| !s.device_items.is_empty()) {
+        s.device_items = std::mem::take(&mut s.device_items).into_iter().map(|(id, d)| (follow(id.0), d)).collect();
+    }
+    let models: HashSet<Id> = p.models.iter().map(|m| m.id).collect();
+    for b in &mut p.boards {
+        for c in &mut b.components {
+            c.part = map_key(&c.part, &mut *follow);
+            if let Some(link) = c.unique_id.strip_prefix(LINK) {
+                c.unique_id = format!("{LINK}{}", map_key(link, &mut *follow));
+            }
+            for body in &mut c.footprint.bodies {
+                body.model = body.model.map(|m| follow(m.0)).filter(|m| models.contains(m));
+            }
+        }
+        b.stripped.iter_mut().for_each(|x| x.id = follow(x.id.0));
+        b.keepout_kinds.iter_mut().for_each(|x| x.id = follow(x.id.0));
+        b.unions.iter_mut().flat_map(|u| &mut u.members).for_each(|m| *m = follow(m.0));
+    }
 }
 
 /// A new name and file for a document whose name or file is in `taken` (lower case): `name 2`,
@@ -76,32 +100,14 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     let renumbered = map.len();
     // References follow. One to an object `inc` no longer has gets an id nothing else will have.
     let mut follow = |id: u64| if !clash && own.contains(&id) { Id(id) } else { *map.entry(id).or_insert_with(|| p.new_id()) };
-    // A device sheet knows by id which of its file's objects each of its own is.
-    for s in &mut inc.sheets {
-        s.device_items = std::mem::take(&mut s.device_items).into_iter().map(|(id, d)| (follow(id.0), d)).collect();
-    }
-    // Bodies point at models by id: drop links to models that did not come along (a lone board
-    // file carries none).
-    let models: HashSet<Id> = inc.models.iter().map(|m| m.id).collect();
-    for b in &mut inc.boards {
-        for c in &mut b.components {
-            c.part = map_key(&c.part, &mut follow);
-            if let Some(link) = c.unique_id.strip_prefix(LINK) {
-                c.unique_id = format!("{LINK}{}", map_key(link, &mut follow));
-            }
-            for body in &mut c.footprint.bodies {
-                body.model = body.model.map(|m| follow(m.0)).filter(|m| models.contains(m));
-            }
-        }
-        b.stripped.iter_mut().for_each(|x| x.id = follow(x.id.0));
-        b.unions.iter_mut().flat_map(|u| &mut u.members).for_each(|m| *m = follow(m.0));
-    }
+    each_reference(&mut inc, &mut follow);
     // Sheet symbols and panels find their sheet or board by name: look before any is renamed.
     let children: Vec<Option<usize>> = inc.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let Kind::SheetSymbol(s) = &i.kind { Some(child_sheet(&inc, s)) } else { None }).collect();
     let panels: Vec<Option<usize>> = inc.boards.iter().flat_map(|b| &b.arrays).map(|a| panel::child(&inc, a).ok().map(|c| c.0)).collect();
     let mut taken: HashSet<String> = p.sheets.iter().flat_map(|s| [s.name.to_lowercase(), s.file.to_lowercase()]).collect();
+    let ending = super::sheets::file_ending(p);
     for s in &mut inc.sheets {
-        if let Some(new) = rename(&s.name, &s.file, "SchDoc", &taken) {
+        if let Some(new) = rename(&s.name, &s.file, ending, &taken) {
             (s.name, s.file) = new;
         }
         taken.extend([s.name.to_lowercase(), s.file.to_lowercase()]);

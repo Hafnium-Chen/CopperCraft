@@ -5,7 +5,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use quick_xml::events::{BytesStart, Event};
 
 /// Where every package is, so that not even a signed feed can point elsewhere.
-const PACKAGES: &str = "https://git.example.com/public/coppercraft-downloads/releases/download/";
+const PACKAGES: &str = downloads!("releases/download/");
 const SIGNATURES: &str = "<!-- sparkle-signatures:\n";
 
 /// A package a feed offers.
@@ -22,6 +22,11 @@ pub struct Package {
 impl Package {
     pub fn is_genuine(&self, data: &[u8], key: &str) -> bool {
         data.len() == self.length && signed(data, &self.signature, key)
+    }
+
+    /// Its version alone: "CopperCraft Beta 2026.12.24.3410" is 2026.12.24.3410.
+    pub fn version(&self) -> &str {
+        self.title.rsplit(' ').next().unwrap_or(&self.title)
     }
 
     pub fn number(&self) -> String {
@@ -118,13 +123,15 @@ mod tests {
 
     /// Written by `scripts/sparkle-appcast.py` and signed by Sparkle's own tool, with a key that is only in this test.
     const FEED: &str = include_str!("../tests/feed.xml");
-    const KEY: &str = "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=";
+    const KEY: &str = "n0UFAezl7/YMNGvGCczgSxGoBO3LfFvligAzv0KmyGQ=";
     const OTHER: &str = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
 
     #[test]
     fn a_newer_build_is_offered_and_only_its_own_file_is_genuine() {
         let p = newer(FEED.as_bytes(), KEY, "windows", "1.33.70").unwrap().unwrap();
         assert_eq!((p.number().as_str(), p.title.as_str(), p.length), ("1.34.10", "CopperCraft 0.1.2", 13));
+        assert_eq!(p.version(), "0.1.2");
+        assert_eq!(Package { title: "CopperCraft Beta 2026.12.24.3410".into(), ..p.clone() }.version(), "2026.12.24.3410");
         assert_eq!(p.url, format!("{PACKAGES}v0.1.2/CopperCraft-0.1.2-windows-x64-Setup.exe"));
         assert!(p.is_genuine(b"an installer\n", KEY));
         for (data, key) in [("an_installer\n", KEY), ("an installer", KEY), ("an installer\n\n", KEY), ("an installer\n", OTHER)] {
@@ -148,7 +155,7 @@ mod tests {
         for changed in [
             FEED.replace("1.34.10", "1.99.10"),
             FEED.replace("v0.1.2/", "v0.1.1/"),
-            FEED.replace("length: 2284", "length: 2283"),
+            FEED.replace("length: 2223", "length: 2222"),
             FEED.replacen("<item>", "<item> ", 1),
             body.to_string(),
             format!("{body}<!-- more -->{note}"),
@@ -167,8 +174,9 @@ mod tests {
 
     #[test]
     fn a_package_from_elsewhere_is_refused_even_in_a_signed_feed() {
-        for url in ["http://git.example.com/public/coppercraft-downloads/releases/download/a.exe", "https://example.com/a.exe",
-            &format!("{PACKAGES}../../../../other/a.exe"), &format!("{PACKAGES}a.exe?x=1")] {
+        // Copies from before 0.2 took packages from the repository's own address, in this form.
+        for url in ["https://git.example.com/public/coppercraft-downloads/releases/download/a.exe", "https://example.com/a.exe",
+            &PACKAGES.replace("https:", "http:"), &format!("{PACKAGES}../../../../other/a.exe"), &format!("{PACKAGES}a.exe?x=1")] {
             let feed = format!(r#"<item><sparkle:version>1.2.3</sparkle:version><enclosure sparkle:os="windows" url="{url}" length="1" sparkle:edSignature="a"/></item>"#);
             assert_eq!(packages(&feed, "windows"), None, "{url}");
         }

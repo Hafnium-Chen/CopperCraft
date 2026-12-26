@@ -1,8 +1,9 @@
 //! Boards. Coordinates are nanometres in board space, Y up.
 
+use crate::flip::Flip;
 use crate::{Id, Origin, Param};
 use coppercraft_geom::{Arc, BoardPlacement, Coord, Point, Polygon};
-use coppercraft_rules::query::rename_nets;
+use coppercraft_rules::query::{names_net, rename_nets};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,7 +32,7 @@ pub enum Layer {
 impl Layer {
     /// Footprint courtyards (the area a part needs, body or pads plus 0.25 mm) live on Mechanical 15,
     /// as in Altium's IPC footprint wizard. It pairs with Mechanical 16: a part on the bottom
-    /// shows its courtyard there ([`Layer::paired_mechanical`]).
+    /// shows its courtyard there, unless the board has pairs of its own ([`Board::layer_pairs`]).
     pub const COURTYARD: Layer = Layer::Mechanical(15);
     /// The courtyard layer of bottom-side parts.
     pub const BOTTOM_COURTYARD: Layer = Layer::Mechanical(16);
@@ -45,13 +46,21 @@ impl Layer {
     /// the V-score lines and "V-CUT" text JLCPCB asks for there; Mechanical 10.
     pub const OUTLINE_MARKS: Layer = Layer::Mechanical(10);
 
-    /// Altium's component layer pairs for mechanical layers: the courtyards. Any other layer is
-    /// returned as is. Every place that flips a part to the other side applies this.
-    pub fn paired_mechanical(self) -> Layer {
+    /// The same layer seen from the other side of the board ([`Board::flip`], or its number of
+    /// copper layers where only copper matters). Whatever flips with a part goes through this:
+    /// both outer copper layers swap, the inner ones, and the paired mechanical layers.
+    pub fn other_side(self, flip: impl Into<Flip>) -> Layer {
+        let flip = flip.into();
+        let last = flip.copper().max(2) as u8 - 1;
         match self {
-            Layer::COURTYARD => Layer::BOTTOM_COURTYARD,
-            Layer::BOTTOM_COURTYARD => Layer::COURTYARD,
-            l => l,
+            Layer::Copper(n) => Layer::Copper(last - n.min(last)),
+            Layer::TopOverlay => Layer::BottomOverlay,
+            Layer::BottomOverlay => Layer::TopOverlay,
+            Layer::TopPaste => Layer::BottomPaste,
+            Layer::BottomPaste => Layer::TopPaste,
+            Layer::TopSolder => Layer::BottomSolder,
+            Layer::BottomSolder => Layer::TopSolder,
+            l => flip.paired(l),
         }
     }
 
@@ -91,6 +100,11 @@ pub struct StackLayer {
     /// Core or prepreg, for a dielectric that says which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ply: Option<Ply>,
+    /// Altium's own number for a copper layer of an imported board (1 top, 2 to 31 the signal
+    /// layers inside, 32 bottom, 39 on the planes). Its rules name layers by it, and it need not
+    /// follow the order of the stack: see [`crate::copper::rule_layers`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altium: Option<u8>,
 }
 
 /// What a dielectric is made as: a cured core, or prepreg that bonds the layers in the press.
@@ -115,9 +129,61 @@ pub struct LayerStack {
     pub layers: Vec<StackLayer>,
 }
 
+/// The solder mask on each side of a board whose stack lists no mask layers.
+pub const DEFAULT_MASK: Coord = 10_000;
+
 impl LayerStack {
+    pub fn has_masks(&self) -> bool {
+        self.layers.iter().any(|l| l.kind == StackKind::SolderMask)
+    }
+
+    /// Finished thickness: every layer, plus [`DEFAULT_MASK`] a side when none is solder mask.
+    pub fn thickness(&self) -> Coord {
+        self.layers.iter().map(|l| l.thickness).sum::<Coord>() + if self.has_masks() || self.layers.is_empty() { 0 } else { 2 * DEFAULT_MASK }
+    }
+
+    /// Take Altium's layer numbers over from `old`, the stack this one replaces: the outer layers
+    /// keep theirs, and so does an inner one that is still in its place.
+    pub fn keep_altium(&mut self, old: &LayerStack) {
+        let copper = |l: &&StackLayer| matches!(l.kind, StackKind::Signal | StackKind::Plane);
+        let was: Vec<Option<u8>> = old.layers.iter().filter(copper).map(|l| l.altium).collect();
+        let last = self.copper_count().saturating_sub(1);
+        for (i, l) in self.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate() {
+            l.altium = if i == last { was.last() } else { was.get(i).filter(|_| i + 1 < was.len()) }.copied().flatten();
+        }
+    }
+
     pub fn copper_count(&self) -> usize {
         self.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).count()
+    }
+}
+
+/// The published stackup a board's stack was set from, so that it can say so later.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ChosenStackup {
+    pub id: String,
+    pub name: String,
+    /// Empty for a portable stackup, which is no particular fab's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fab: String,
+    /// The page it was read from, and the day.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub read: String,
+    /// The dielectrics, counted from the top, whose Dk nobody publishes: an assumed value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumed: Vec<usize>,
+    /// Edited since: no longer what the page gives.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+}
+
+impl ChosenStackup {
+    /// Whether the dielectric in row `i` of `stack` has an assumed Dk.
+    pub fn assumes(&self, stack: &LayerStack, i: usize) -> bool {
+        let dielectric = |l: &StackLayer| l.kind == StackKind::Dielectric;
+        stack.layers.get(i).is_some_and(dielectric) && self.assumed.contains(&stack.layers[..i].iter().filter(|l| dielectric(l)).count())
     }
 }
 
@@ -168,6 +234,22 @@ pub struct PairClass {
     pub pairs: Vec<String>,
 }
 
+/// A pad class: pads of parts by full name (`U1-3`), for rule scopes such as
+/// `InPadClass('Thermal')`. Read from an Altium board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PadClass {
+    pub name: String,
+    pub pads: Vec<String>,
+}
+
+/// A polygon class: pours by name, for rule scopes such as `InPolygonClass('ToEdge')`. Read from
+/// an Altium board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolygonClass {
+    pub name: String,
+    pub polygons: Vec<String>,
+}
+
 /// PCB constraints added by the previous schematic update. Existing PCB entries stay
 /// PCB-owned even when a schematic directive also requests them.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -210,6 +292,25 @@ pub struct BoardOptions {
     /// [`DEFAULT_MAX_VIOLATIONS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_violations: Option<usize>,
+    /// Layers not shown when the board is opened (an Altium board brings its own list).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_layers: Vec<Layer>,
+    /// Design rule violations accepted with a reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waivers: Vec<DrcWaiver>,
+}
+
+/// One accepted design rule violation, exactly as DRC reported it: a change in its objects or its
+/// measured value no longer matches.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrcWaiver {
+    /// The kind of violation, such as `clearance`.
+    pub kind: String,
+    /// Its objects in words, sorted: `R1.2`, `item 17`.
+    #[serde(default)]
+    pub items: Vec<String>,
+    pub message: String,
+    pub reason: String,
 }
 
 pub const DEFAULT_MAX_VIOLATIONS: usize = 500;
@@ -390,6 +491,20 @@ pub struct Text {
     /// Stroke (the default, as Altium) or a TrueType font drawn as filled outlines.
     #[serde(default, skip_serializing_if = "TextFont::is_default")]
     pub font: TextFont,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_box: Option<TextBox>,
+}
+
+/// The box of a text that has one in Altium, from its `at` along and up from the text's angle.
+/// Altium wraps the text in it, and only there shows several lines, or special strings among other
+/// words. Kept for an export back: the text is drawn here as without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextBox {
+    pub width: Coord,
+    pub height: Coord,
+    /// Altium's place of the text in the box: 1 to 3 at the left, 4 to 6 in the middle and 7 to 9 at
+    /// the right, each from the top down.
+    pub justify: u8,
 }
 
 /// How a board text is drawn, as Altium's Text Properties: the single-line Stroke font, whose
@@ -401,7 +516,7 @@ pub struct Text {
 pub enum TextFont {
     #[default]
     Stroke,
-    /// The Stroke font with Altium's spacing, one text height a character, so that text
+    /// The Stroke font with Altium's spacing, about one text height a character, so that text
     /// imported from Altium covers what it did there.
     StrokeAltium,
     TrueType {
@@ -491,19 +606,63 @@ pub struct Body {
     /// Where the model sits on the footprint, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<ModelPlacement>,
+    /// The STEP file of a model that is not embedded: in a library, each model after the part's
+    /// own (a path as the part's), and on a board a `${VAR}` path, which is never embedded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
 }
 
-/// A 3D model's place in its footprint's frame: `offset` of the model origin, `angle` about Z on
-/// the board (degrees, counter-clockwise), then the model's own `rotation` about X, Y and Z and
-/// its height `dz` above the body's layer.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+impl Body {
+    /// A body on Mechanical 13 with no height of its own, for a model to stand on.
+    pub fn for_model(outline: Vec<Point>, placement: Option<ModelPlacement>) -> Body {
+        Body { model: None, layer: Layer::Mechanical(13), outline, standoff: 0, height: 0, params: vec![], placement, file: String::new(), origin: None }
+    }
+
+    /// Does it hold a 3D model, embedded or by its file?
+    pub fn has_model(&self) -> bool {
+        self.model.is_some() || !self.file.is_empty()
+    }
+
+    /// Where its model sits: with no placement of its own, on the footprint's origin at the
+    /// body's standoff.
+    pub fn model_place(&self) -> ModelPlacement {
+        self.placement.unwrap_or(ModelPlacement { dz: self.standoff, ..Default::default() })
+    }
+}
+
+/// A 3D model's place in its footprint's frame: the model is sized by `scale` along its own axes,
+/// turned by `rotation` about X, then Y, then Z, turned by `angle` about Z on the board (degrees,
+/// counter-clockwise), and its origin put at `offset`, `dz` above the body's layer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ModelPlacement {
     pub offset: Point,
     pub angle: f64,
     pub rotation: [f64; 3],
     pub dz: Coord,
+    #[serde(default = "actual_size", skip_serializing_if = "ModelPlacement::is_actual_size")]
+    pub scale: [f64; 3],
+}
+
+fn actual_size() -> [f64; 3] {
+    [1.0; 3]
+}
+
+impl ModelPlacement {
+    fn is_actual_size(scale: &[f64; 3]) -> bool {
+        *scale == actual_size()
+    }
+
+    pub fn scaled(&self) -> bool {
+        !Self::is_actual_size(&self.scale)
+    }
+}
+
+impl Default for ModelPlacement {
+    fn default() -> Self {
+        ModelPlacement { offset: Point::default(), angle: 0.0, rotation: [0.0; 3], dz: 0, scale: actual_size() }
+    }
 }
 
 /// A copper pour: its outline and rules, and the fill last computed for it.
@@ -579,6 +738,32 @@ pub enum Kind {
     Dimension(crate::dimension::Dimension),
 }
 
+impl Kind {
+    /// Every layer it is drawn on: a via has two.
+    pub fn layers(&self) -> [Option<Layer>; 2] {
+        match self {
+            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => [Some(*layer), None],
+            Kind::Via(v) => [Some(v.from), Some(v.to)],
+            Kind::Pad(p) => [Some(p.layer), None],
+            Kind::Text(t) => [Some(t.layer), None],
+            Kind::Pour(p) => [Some(p.layer), None],
+            Kind::Dimension(d) => [Some(d.layer), None],
+        }
+    }
+
+    /// The same layers, to change.
+    pub fn layers_mut(&mut self) -> Vec<&mut Layer> {
+        match self {
+            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => vec![layer],
+            Kind::Via(v) => vec![&mut v.from, &mut v.to],
+            Kind::Pad(p) => vec![&mut p.layer],
+            Kind::Text(t) => vec![&mut t.layer],
+            Kind::Pour(p) => vec![&mut p.layer],
+            Kind::Dimension(d) => vec![&mut d.layer],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: Id,
@@ -596,6 +781,61 @@ pub struct Footprint {
     pub items: Vec<Item>,
     #[serde(default)]
     pub bodies: Vec<Body>,
+}
+
+impl Footprint {
+    /// The names of its pads. Unnamed pads are mechanical and are left out.
+    pub fn pad_names(&self) -> BTreeSet<&str> {
+        self.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some(p.name.as_str()) } else { None }).filter(|n| !n.is_empty()).collect()
+    }
+
+    /// The pin each pad is for, by pad name, where `pins` are all the pin numbers of the part. The
+    /// same name first; a pin and a pad that are left over and differ only in capitals (a5 and A5)
+    /// go together when no other pin or pad left over could be meant.
+    pub fn pins_of_pads<'a>(&'a self, pins: impl IntoIterator<Item = &'a str>) -> BTreeMap<&'a str, &'a str> {
+        let (pins, pads): (BTreeSet<&str>, _) = (pins.into_iter().collect(), self.pad_names());
+        let mut out: BTreeMap<&str, &str> = pads.intersection(&pins).map(|n| (*n, *n)).collect();
+        let mut left: BTreeMap<String, (Vec<&str>, Vec<&str>)> = BTreeMap::new();
+        for pad in pads.difference(&pins) { left.entry(pad.to_lowercase()).or_default().0.push(pad) }
+        for pin in pins.difference(&pads) { left.entry(pin.to_lowercase()).or_default().1.push(pin) }
+        out.extend(left.values().filter_map(|(pads, pins)| match (&pads[..], &pins[..]) { ([pad], [pin]) => Some((*pad, *pin)), _ => None }));
+        out
+    }
+
+    /// Whether every pin has a pad and every named pad a pin.
+    pub fn fits(&self, pins: &BTreeSet<&str>) -> bool {
+        let pads = self.pad_names();
+        pads == *pins || pads.len() == pins.len() && self.pins_of_pads(pins.iter().copied()).len() == pads.len()
+    }
+
+    /// The pins of a library part that have no pad. An unnamed pad does for a pin with no number.
+    pub fn pins_without_pad<'a>(&'a self, pins: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+        let mut missing = self.unpaired(pins).0;
+        if self.items.iter().any(|i| matches!(&i.kind, Kind::Pad(p) if p.name.is_empty())) {
+            missing.retain(|n| !n.is_empty());
+        }
+        missing
+    }
+
+    /// Pin numbers with no pad, and named pads with no pin, by [`Footprint::pins_of_pads`].
+    pub fn unpaired<'a>(&'a self, pins: impl IntoIterator<Item = &'a str>) -> (Vec<&'a str>, Vec<&'a str>) {
+        let pins: BTreeSet<&str> = pins.into_iter().collect();
+        let of = self.pins_of_pads(pins.iter().copied());
+        let paired: BTreeSet<&str> = of.values().copied().collect();
+        (pins.difference(&paired).copied().collect(), self.pad_names().into_iter().filter(|p| !of.contains_key(p)).collect())
+    }
+
+    /// The body that carries the part's own model: the one with a model placement (an imported
+    /// body keeps it without the model), else the first, else one added with `outline`. A body
+    /// that names a file has a further model.
+    pub fn carrier(&mut self, outline: impl FnOnce(&Footprint) -> Vec<Point>) -> usize {
+        let free = |b: &Body| b.file.is_empty();
+        self.bodies.iter().position(|b| free(b) && b.placement.is_some()).or_else(|| self.bodies.iter().position(free)).unwrap_or_else(|| {
+            let outline = outline(self);
+            self.bodies.push(Body::for_model(outline, None));
+            self.bodies.len() - 1
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -621,9 +861,19 @@ pub struct Component {
 /// (`Net Tie`, `Jumper`, ...). Update PCB writes it.
 pub const COMPONENT_KIND: &str = "ComponentKind";
 
+/// The board-part parameter that holds the part's Height in Altium, in mil as its file has it
+/// (`0mil` when it gives none). Component Clearance uses it for a part with no 3D body. Not
+/// `ComponentHeight`: libraries use that name for a parameter of their own.
+pub const COMPONENT_HEIGHT: &str = "AltiumHeight";
+
 impl Component {
     pub fn bottom(&self) -> bool {
         self.placement.mirror
+    }
+
+    /// The board layer that `layer` of this part's footprint is on ([`Layer::other_side`]).
+    pub fn board_layer(&self, layer: Layer, flip: impl Into<Flip>) -> Layer {
+        if self.bottom() { layer.other_side(flip) } else { layer }
     }
 
     /// A net tie joins the nets on its pads on purpose, so copper inside it may touch across them.
@@ -643,6 +893,13 @@ pub struct Board {
     pub name: String,
     pub file: String,
     pub stack: LayerStack,
+    /// Where the stack came from, when it was picked from the published ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stackup: Option<ChosenStackup>,
+    /// The mechanical layers a flipped part swaps, as the Altium file of an imported board pairs
+    /// them. None is the usual pair, the courtyards ([`Layer::COURTYARD`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layer_pairs: Vec<(u8, u8)>,
     pub outline: Vec<Edge>,
     #[serde(default)]
     pub cutouts: Vec<Vec<Edge>>,
@@ -656,6 +913,10 @@ pub struct Board {
     pub pairs: Vec<DiffPair>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pair_classes: Vec<PairClass>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pad_classes: Vec<PadClass>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub polygon_classes: Vec<PolygonClass>,
     #[serde(default, skip_serializing_if = "SchematicConstraints::is_empty")]
     pub schematic_constraints: SchematicConstraints,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -671,12 +932,18 @@ pub struct Board {
     /// Embedded board arrays: this board is a panel of copies of other boards ([`crate::panel`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrays: Vec<EmbeddedBoard>,
+    /// On a flattened panel, which nets and parts are copies. Never saved.
+    #[serde(skip)]
+    pub copied: crate::panel::Copied,
     /// Unions (Tools > Convert > Create Union): objects that are selected and moved together.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unions: Vec<Union>,
     /// Tools > Remove Unused Pad Shapes: inner layers where vias and through-hole pads have no pad.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stripped: Vec<Stripped>,
+    /// Keepouts that keep out only some kinds of object. One not named here keeps out everything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keepout_kinds: Vec<KeepOutKinds>,
     /// Polygon pours put aside by Tools > Polygon Pours > Shelve: not drawn, plotted or checked
     /// until restored. They keep their outline, net and settings but no fill.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -693,6 +960,10 @@ pub struct Board {
     /// before it was recorded). Write-back refuses an old one.
     #[serde(default, skip_serializing_if = "crate::file::is_zero")]
     pub imported: u32,
+    /// What the pads and vias of its Altium file have that this model has no place for, in the
+    /// importer's words. Files for a fab can be wrong there, so DRC and every such file say so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_held: Vec<String>,
 }
 
 /// The [`Board::imported`] revision from which a via in a bottom-side part has its footprint's
@@ -706,6 +977,10 @@ pub const KEEPOUT_REV: u32 = 8;
 /// The [`Board::imported`] revision from which solder mask openings are read as Altium has them:
 /// tented vias and pads. Before, every via was covered and every pad open.
 pub const MASK_REV: u32 = 9;
+
+/// The [`Board::imported`] from which through-hole pads have the inner copper the Altium file gives
+/// them, and pads their copper where it is there.
+pub const PADS_REV: u32 = 13;
 
 /// A table on a fab drawing layer that fills itself from the board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -743,6 +1018,26 @@ pub struct Stripped {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad: Option<String>,
     pub layers: Vec<Layer>,
+}
+
+/// A keepout (`id`) that keeps out only `kinds` of object, as Altium's Keepout Restrictions say. It
+/// is kept for Altium: checks and pours here take every keepout as one for everything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeepOutKinds {
+    pub id: Id,
+    pub kinds: Vec<KeptOut>,
+}
+
+/// A kind of object a keepout can keep out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptOut {
+    Via,
+    Track,
+    Copper,
+    SmdPad,
+    /// A pad with a hole.
+    ThroughPad,
 }
 
 /// Altium's Embedded Board Array: copies of another board of the project in a grid on a panel.
@@ -815,6 +1110,33 @@ impl Board {
         items.for_each(|i| i.each_net(&mut f));
     }
 
+    /// The nets nothing on the board uses: no item, class or differential pair is on them, and no
+    /// rule names them.
+    pub fn idle_nets(&self) -> Vec<&str> {
+        let items = self.items.iter().chain(&self.shelved).map(|i| &**i).chain(self.components.iter().flat_map(|c| &c.footprint.items));
+        let used: BTreeSet<NetId> = items.flat_map(|i| [i.net, match &i.kind { Kind::Pad(p) => p.net, Kind::Pour(p) => p.net, _ => None }]).flatten().collect();
+        let own = &self.schematic_constraints;
+        let mut named: BTreeSet<&String> = self.classes.iter().chain(&own.members).flat_map(|c| &c.nets).collect();
+        named.extend(self.pairs.iter().chain(&own.pairs).flat_map(|p| [&p.positive, &p.negative]));
+        (0..).zip(&self.nets).filter(|(i, n)| !used.contains(&NetId(*i)) && !named.contains(&n.name) && !self.rules.iter().any(|r| names_net(r.scope1(), &n.name) || names_net(r.scope2(), &n.name))).map(|(_, n)| n.name.as_str()).collect()
+    }
+
+    /// Take nets off the board, and out of classes and differential pairs. What was on them is on
+    /// no net after; the other nets get new numbers.
+    pub fn remove_nets(&mut self, names: &BTreeSet<String>) {
+        let mut k = 0;
+        let map: Vec<Option<NetId>> = self.nets.iter().map(|n| (!names.contains(&n.name)).then(|| { k += 1; NetId(k - 1) })).collect();
+        self.each_net(|n| *n = n.and_then(|x| map.get(x.0 as usize).copied().flatten()));
+        self.nets.retain(|n| !names.contains(&n.name));
+        for c in self.classes.iter_mut().chain(self.schematic_constraints.members.iter_mut()) {
+            c.nets.retain(|n| !names.contains(n));
+        }
+        self.schematic_constraints.members.retain(|c| !c.nets.is_empty());
+        let keep = |p: &DiffPair| !names.contains(&p.positive) && !names.contains(&p.negative);
+        self.pairs.retain(keep);
+        self.schematic_constraints.pairs.retain(keep);
+    }
+
     /// Give nets their new names (old to new) in classes, differential pairs and rule scopes. All
     /// change at once, so two may swap.
     pub fn rename_constraints(&mut self, to: &BTreeMap<String, String>) {
@@ -831,47 +1153,6 @@ impl Board {
             if let Some(q) = rename_nets(r.scope1(), new) { r.set_scope1(&q) }
             if let Some(q) = rename_nets(r.scope2(), new) { r.set_scope2(&q) }
         }
-    }
-
-    /// The component classes that hold the part `designator`. Names compare without case, as
-    /// rule scopes do.
-    pub fn component_classes_of(&self, designator: &str) -> Vec<String> {
-        self.component_classes.iter().filter(|c| c.components.iter().any(|m| m.eq_ignore_ascii_case(designator))).map(|c| c.name.clone()).collect()
-    }
-
-    /// Keep the component classes on their parts across an edit: `before` is this board as it
-    /// was. A part given a new designator keeps its classes (all renames at once, so two parts
-    /// may swap), and a part that is gone leaves them unless another part now has its designator.
-    /// When two parts shared a designator (a copy pasted with its designators kept) and one is
-    /// renamed, the member stays with the one that still has it. Only classes that held such a
-    /// part change, and their members keep their order.
-    pub fn follow_components(&mut self, before: &Board) {
-        if self.component_classes.is_empty() {
-            return;
-        }
-        let now: std::collections::HashMap<Id, &str> = self.components.iter().map(|c| (c.id, c.designator.as_str())).collect();
-        let stayed: std::collections::HashSet<String> = before.components.iter().filter(|c| now.get(&c.id) == Some(&c.designator.as_str())).map(|c| c.designator.to_lowercase()).collect();
-        let mut renamed: std::collections::HashMap<String, Option<String>> = Default::default();
-        for c in before.components.iter().filter(|c| !stayed.contains(&c.designator.to_lowercase())) {
-            match now.get(&c.id) {
-                Some(d) => drop(renamed.insert(c.designator.to_lowercase(), Some((*d).to_string()))),
-                None if !now.values().any(|d| d.eq_ignore_ascii_case(&c.designator)) => drop(renamed.insert(c.designator.to_lowercase(), None)),
-                None => {}
-            }
-        }
-        let mut classes = std::mem::take(&mut self.component_classes);
-        for class in classes.iter_mut().filter(|c| c.components.iter().any(|m| renamed.contains_key(&m.to_lowercase()))) {
-            let mut kept: Vec<String> = vec![];
-            for m in class.components.drain(..) {
-                let m = match renamed.get(&m.to_lowercase()) {
-                    Some(to) => to.clone(),
-                    None => Some(m),
-                };
-                kept.extend(m.filter(|m| !kept.contains(m)));
-            }
-            class.components = kept;
-        }
-        self.component_classes = classes;
     }
 
     pub fn net(&self, name: &str) -> Option<NetId> {
@@ -892,10 +1173,8 @@ impl Board {
     pub fn net_name(&self, id: NetId) -> Option<&str> {
         self.nets.get(id.0 as usize).map(|n| n.name.as_str())
     }
-    /// Finished thickness: every stack layer, plus 10 um of solder mask a side when the stack
-    /// lists no mask layers.
+    /// The stack's finished thickness ([`LayerStack::thickness`]).
     pub fn thickness(&self) -> Coord {
-        let masks = self.stack.layers.iter().any(|l| l.kind == StackKind::SolderMask);
-        self.stack.layers.iter().map(|l| l.thickness).sum::<Coord>() + if masks || self.stack.layers.is_empty() { 0 } else { 20_000 }
+        self.stack.thickness()
     }
 }

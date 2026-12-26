@@ -60,7 +60,7 @@ impl Shell {
         let rows = self.session.run("sch.tools.component_management", json!({})).unwrap_or_default();
         let row = rows["rows"].as_array().into_iter().flatten().find(|r| r["designator"] == designator.as_str()).cloned().unwrap_or_default();
         let query = ["supplier", "mpn", "value", "part"].iter().filter_map(|k| row[*k].as_str()).find(|t| !t.is_empty()).unwrap_or("").to_string();
-        self.messages.push(format!("Supplier Links: press Search to look {query} up, pick a result, then Use for selected part puts its numbers on {designator}"));
+        self.messages.push(format!("Supplier Links: press Search to look {query} up, pick a result, then Use for {designator} puts its numbers on it"));
         self.pn.sup_query = query;
         self.show_panel("view.panel.manufacturer_part_search");
     }
@@ -92,7 +92,7 @@ impl Shell {
     pub(super) fn import_altium(&mut self, files: &[PathBuf]) {
         self.engine_job("library.import.altium", json!({"files": files}), |shell, v| if let Some(v) = v {
             let n = |k: &str| v[k].as_u64().unwrap_or(0);
-            shell.messages.push(format!("imported {} Altium parts as Unverified ({} skipped); find them in the Components panel", n("imported"), n("skipped_count")));
+            shell.messages.push(format!("imported {} Altium parts as Not verified ({} skipped); find them in the Components panel", n("imported"), n("skipped_count")));
         });
     }
 
@@ -101,7 +101,7 @@ impl Shell {
         let t = std::time::Instant::now();
         self.engine_job("library.import.kicad", json!({"symbols": symbols, "footprints": folders}), move |shell, v| if let Some(v) = v {
             let n = |k: &str| v[k].as_u64().unwrap_or(0);
-            shell.messages.push(format!("imported {} KiCad parts from {} libraries as Unverified ({} skipped) in {:.1} s; find them in the Components panel", n("imported"), n("libraries"), n("skipped_count"), t.elapsed().as_secs_f32()));
+            shell.messages.push(format!("imported {} KiCad parts from {} libraries as Not verified ({} skipped) in {:.1} s; find them in the Components panel", n("imported"), n("libraries"), n("skipped_count"), t.elapsed().as_secs_f32()));
         });
     }
 

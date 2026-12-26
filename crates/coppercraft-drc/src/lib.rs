@@ -5,12 +5,16 @@
 
 mod bodies;
 mod connect;
+mod drills;
 mod fab;
 mod geom;
 mod hispeed;
+mod holes;
+mod length;
 mod material;
 mod mfg;
 pub mod names;
+mod cut_off;
 mod rats;
 mod scopes;
 mod parallel;
@@ -21,11 +25,13 @@ mod vias;
 mod select;
 pub mod world;
 
-pub use bodies::{BodyShape, body_clearance};
+pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
-pub use hispeed::{LengthGroup, length_groups, within_pair};
+pub use hispeed::{GroupNet, LengthGroup, length_groups, within_pair};
+pub use length::{Delay, net_delays, net_length};
 pub use routing::acute_angles;
-pub use rats::{Rat, ratsnest};
+pub use cut_off::{CutOff, cut_off};
+pub use rats::{Rat, open_nets, ratsnest, ratsnest_in_drag};
 pub use select::query;
 pub use world::Info;
 
@@ -34,8 +40,8 @@ use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, *};
 use coppercraft_model::rules::values::RuleValues;
 use coppercraft_model::rules::{self as coppercraft_rules, Clearances, ObjectInfo, ObjectKind, applicable, of_kind};
-use coppercraft_shapes::{self as shapes, Copper, Corners, Nets, PadOutline, Place, Removed, covers, font, hole_ends, slot_length};
-use geom::{Geo, distance, distance_within};
+use coppercraft_shapes::{self as shapes, Copper, Nets, Place, Removed, covers, font, slot_length};
+use geom::{Geo, distance, distance_within, hole_geo, pad_geo};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -46,7 +52,7 @@ const TOUCH: f64 = 1.0;
 /// in). Imported coordinates are rounded to whole nanometres (Altium's unit is 2.54 nm) and arcs
 /// and rounded corners are flattened, so a gap drawn exactly at the rule can measure a hair
 /// short. Nothing a fab could see.
-const SLACK: f64 = 1000.0;
+pub const SLACK: f64 = 1000.0;
 /// How far a size may be past its limit from converting between mil and mm alone: 0.4 mm of via
 /// is 399999 nm in an Altium file.
 const ROUNDING: Coord = 10;
@@ -283,14 +289,20 @@ pub enum Kind {
     /// no such rule, and edge connectors often overhang on purpose.
     ComponentOffBoard,
     /// A rule whose scope names a component class the board does not have, so it checks no part. A warning.
-    /// Also a rule whose scope uses a function or property that cannot be evaluated.
+    /// Also a rule whose scope uses a function or property that cannot be evaluated, and one in delay
+    /// units on a stack that does not say how fast signals travel.
     UncheckedScope,
+    /// Parts under a rule that tests 3D bodies that hold nothing to test. A warning, one for the board.
+    UncheckedPart,
+    /// Pads or vias of the board's Altium file that the model cannot hold, so files for a fab can be
+    /// wrong ([`Board::not_held`]). One for each sentence of the import.
+    ImportLoss,
 }
 
 impl Kind {
     /// "error", or "warning" for findings that do not stop a board being made.
     pub fn severity(self) -> &'static str {
-        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope) { "warning" } else { "error" }
+        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope | Kind::UncheckedPart) { "warning" } else { "error" }
     }
 }
 
@@ -358,8 +370,11 @@ impl Near {
 struct Ctx<'a> {
     board: &'a Board,
     rules: &'a [Rule],
-    /// The width each Width rule's impedance profile solves to, by the rule's place in `rules`.
-    profile_widths: HashMap<(usize, Layer), Option<Coord>>,
+    /// The smallest and largest width each Width rule allows, by the rule's place in `rules` and
+    /// the copper position.
+    widths: HashMap<(usize, usize), (Option<Coord>, Option<Coord>)>,
+    /// What the rules' per-layer values call each copper position.
+    rule_layers: Vec<Option<String>>,
     infos: Vec<Info>,
     nets: Nets,
     copper: Copper,
@@ -370,6 +385,8 @@ struct Ctx<'a> {
     pad_frames: HashMap<usize, (Point, f64)>,
     /// Owners of pads whose hole is not plated: their layers are not joined.
     unplated: HashSet<usize>,
+    /// Owners that are pads no bigger than their hole on any layer: they have no copper around it.
+    ringless: HashSet<usize>,
     /// Owners that are copper of a net tie part, with that part: inside one net tie, copper of
     /// different nets may touch.
     ties: HashMap<usize, Id>,
@@ -384,7 +401,11 @@ pub fn check(board: &Board) -> Vec<Violation> {
     for r in rules.iter_mut().filter(|r| r.get("DRCCHECK") == Some("FALSE")) {
         r.set_enabled(false);
     }
-    check_rules(board, &rules)
+    let mut out = check_rules(board, &rules);
+    let at = coppercraft_model::panel::outline_box(board);
+    let at = if at.is_empty() { Point::ZERO } else { at.centre() };
+    out.extend(board.not_held.iter().map(|w| Violation { kind: Kind::ImportLoss, message: w.clone(), at, items: vec![] }));
+    out
 }
 
 /// Run every check with exactly `rules` (no fallbacks).
@@ -393,6 +414,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     step(0, "Checking sizes");
     let mut cx = Ctx::flatten(board, rules);
     cx.unsupported_scopes();
+    cx.unknown_layers();
     step(1, "Checking clearances");
     cx.pairs(board);
     step(2, "Checking the board edge");
@@ -412,20 +434,6 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);
     cx.out
-}
-
-/// A pad's shape, drawn from inside: see [`Corners`].
-fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
-    Some(match shapes::pad_outline(at, angle, shape, size, Corners::Inside(6))? {
-        PadOutline::Line(a, b, width) => Geo::capsule(a, b, width),
-        PadOutline::Ring(ring) => Geo::polygon(vec![ring]),
-    })
-}
-
-/// The plated barrel of a hole or slot: what is left of a pad on a layer it has no pad on.
-fn hole_geo(at: Point, angle: f64, h: &Hole) -> Geo {
-    let (a, b) = hole_ends(at, angle, h);
-    Geo::capsule(a, b, h.diameter)
 }
 
 /// A shape as DRC measures it, arcs as chords within `tol`.
@@ -449,7 +457,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
+        Ctx { board, rules, widths: HashMap::new(), rule_layers: coppercraft_model::copper::rule_layers(board), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ringless: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -557,18 +565,16 @@ impl<'a> Ctx<'a> {
 
     fn width(&mut self, owner: usize, (layer, mirror): (Layer, bool), width: Coord, key: &ItemRef, at: Point) {
         let Some(r) = applicable(self.rules, &RuleKind::Width, &self.infos[owner], None) else { return };
-        let RuleValues::Width(w) = r.values() else { return };
-        let profile = r.get("IMPEDANCEPROFILE").and_then(|_| {
-            let rule = self.rules.iter().position(|x| std::ptr::eq(x, r))?;
-            let position = *self.copper.targets(layer, mirror).first()?;
-            let layer = self.copper.0[position];
-            *self.profile_widths.entry((rule, layer))
-                .or_insert_with(|| world::profile_width(r, &self.board.stack, &self.board.impedance, layer))
+        let Some(&position) = self.copper.targets(layer, mirror).first() else { return };
+        let Some(rule) = self.rules.iter().position(|x| std::ptr::eq(x, r)) else { return };
+        let (min, max) = *self.widths.entry((rule, position)).or_insert_with(|| {
+            if let Some(width) = world::profile_width(r, &self.board.stack, &self.board.impedance, self.copper.0[position]) {
+                return (Some(width - SLACK as Coord), Some(width + SLACK as Coord));
+            }
+            let RuleValues::Width(w) = r.values() else { return (None, None) };
+            let w = routing::width_there(&w, self.rule_layers[position].as_ref());
+            (w.min.map(|l| l.0), w.max.map(|l| l.0))
         });
-        let (min, max) = profile.map_or_else(
-            || (w.limits.min.map(|l| l.0), w.limits.max.map(|l| l.0)),
-            |width| (Some(width - SLACK as Coord), Some(width + SLACK as Coord)),
-        );
         let range = match (min, max) {
             (Some(a), Some(b)) => format!("{}..{}", mm_str(a), mm_str(b)),
             (Some(a), None) => format!("min {}", mm_str(a)),
@@ -658,31 +664,28 @@ impl<'a> Ctx<'a> {
         if pad.hole.as_ref().is_some_and(|h| !h.plated) {
             self.unplated.insert(owner);
         }
+        if pad.hole.as_ref().is_some_and(|h| self.copper.pad(pad, xf).filter(|on| on.here).all(|on| covers(h, on.size))) {
+            self.ringless.insert(owner);
+        }
         let removed = self.removed.pad(item.id, comp, &pad.name);
         // The narrowest the pad gets on the layers it has copper on.
         let across = pad.size.x.min(pad.size.y);
         let mut narrow: Option<(Coord, Layer)> = None;
         // A drill goes through every layer, whether or not the pad has copper there.
         for on in self.copper.pad(pad, xf).filter(|on| on.here || pad.hole.is_some()) {
-            // Planes have no pads: a hole there is only its barrel, connecting to the plane or not.
-            let plane = matches!(self.copper.0[on.at], Layer::Plane(_));
-            if let Some(h) = pad.hole.as_ref().filter(|h| h.plated && (plane || removed.contains(&self.copper.0[on.at]))) {
-                self.add(on.at, net, hole_geo(at, angle, h), owner, key, true);
-                continue;
-            }
+            // Without a pad, as on a plane, a hole is only its barrel, connecting to the plane or not.
+            let bare = !self.copper.has_pad(pad, &on, removed);
             let width = on.size.x.min(on.size.y);
-            if on.here && !plane && width > 0 && narrow.is_none_or(|n| width < n.0) {
+            if !bare && width > 0 && narrow.is_none_or(|n| width < n.0) {
                 narrow = Some((width, self.copper.0[on.at]));
             }
-            // As the Gerber has it: a non-plated pad no bigger than its hole has no copper.
-            let bare = pad.hole.as_ref().is_some_and(|h| !h.plated && covers(h, on.size));
-            if on.here && !bare && !plane && let Some(g) = pad_geo(at, angle, on.shape, on.size) {
+            if !bare && let Some(g) = pad_geo(at, angle, on.shape, on.size) {
                 self.add(on.at, net, g, owner, key, true);
             }
             // Where the pad does not cover the drill, the hole itself is in the way: a plated
             // one is copper of the pad's net, any other keeps all copper out.
             if let Some(h) = &pad.hole
-                && (bare || plane || !on.here || on.size.x < slot_length(h) || on.size.y < h.diameter)
+                && (bare || on.size.x < slot_length(h) || on.size.y < h.diameter)
             {
                 self.add(on.at, net.filter(|_| h.plated), hole_geo(at, angle, h), owner, key, true);
             }
@@ -715,22 +718,44 @@ impl<'a> Ctx<'a> {
     /// side on each layer: the sides with nothing joined to them are left out when another has,
     /// and count as one when none has.
     fn pad_islands(&self, uf: &mut Uf) -> Vec<(usize, usize)> {
-        let mut size: HashMap<usize, usize> = HashMap::new();
-        for i in 0..self.objs.len() {
-            *size.entry(uf.find(i)).or_default() += 1;
-        }
-        let pads: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].is_pad && self.objs[i].net.is_some()).collect();
-        let mut out = vec![];
-        for sides in pads.chunk_by(|&a, &b| self.objs[a].owner == self.objs[b].owner) {
-            let mut roots: Vec<(usize, usize)> = sides.iter().map(|&i| (uf.find(i), i)).collect();
-            if self.unplated.contains(&self.objs[sides[0]].owner) && roots.iter().any(|(r, _)| size[r] > 1) {
-                roots.retain(|(r, _)| size[r] > 1);
-            } else {
-                roots.truncate(1);
+        let pads: Vec<_> = self.objs.iter().enumerate().filter(|(_, o)| o.is_pad && o.net.is_some()).map(|(i, o)| (o.owner, i)).collect();
+        pad_islands(&pads, &self.unplated, uf)
+    }
+
+    /// The nets that each piece of net tie copper on no net joins: those of the tie's pads that it
+    /// touches, itself or through other copper of the tie. A pad is no such piece.
+    fn tie_nets(&self) -> HashMap<usize, HashSet<NetId>> {
+        let mut parts: HashMap<(Id, usize), Vec<usize>> = HashMap::new();
+        for (i, o) in self.objs.iter().enumerate() {
+            if let Some(&tie) = self.ties.get(&o.owner) {
+                parts.entry((tie, o.layer)).or_default().push(i);
             }
-            out.extend(roots);
         }
-        out
+        if parts.is_empty() {
+            return HashMap::new();
+        }
+        let (mut uf, mut at_pads) = (self.copper_islands(), vec![]);
+        for part in parts.values() {
+            for (n, &i) in part.iter().enumerate() {
+                for &j in &part[n + 1..] {
+                    let (a, b) = (&self.objs[i], &self.objs[j]);
+                    if a.is_pad && b.is_pad || distance_within(&a.geo, &b.geo, TOUCH + 1.0).is_none_or(|(d, _)| d > TOUCH) {
+                        continue;
+                    }
+                    match (a.is_pad, b.is_pad) {
+                        (true, _) => at_pads.push((j, a.net)),
+                        (_, true) => at_pads.push((i, b.net)),
+                        _ => uf.union(i, j),
+                    }
+                }
+            }
+        }
+        let mut nets: HashMap<usize, HashSet<NetId>> = HashMap::new();
+        for (i, net) in at_pads {
+            nets.entry(uf.find(i)).or_default().extend(net);
+        }
+        let bare = parts.into_values().flatten().filter(|&i| !self.objs[i].is_pad && self.objs[i].net.is_none());
+        bare.filter_map(|i| Some((i, nets.get(&uf.find(i))?.clone()))).collect()
     }
 
     /// Clearance, shorts and connectivity, from one sweep over each layer.
@@ -738,12 +763,15 @@ impl<'a> Ctx<'a> {
         let clearances = Clearances::of(self.rules);
         let margin = clearances.reach();
         let mut uf = self.copper_islands();
+        let tie_nets = self.tie_nets();
+        let tie_joins = |copper: usize, net: Option<NetId>| net.is_some_and(|n| tie_nets.get(&copper).is_some_and(|nets| nets.contains(&n)));
         // One violation per pair of items, at their closest pieces (a pour is many pieces).
         let mut seen: HashMap<(Kind, ItemRef, ItemRef), (usize, f64)> = HashMap::new();
         let mut found = vec![];
         for layer in 0..self.copper.count() {
             let mut idx: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].layer == layer).collect();
             idx.sort_by_key(|&i| self.objs[i].geo.bbox.min.x);
+            let opened = self.opened(&idx);
             for (a, &i) in idx.iter().enumerate() {
                 let bi = self.objs[i].geo.bbox;
                 for &j in &idx[a + 1..] {
@@ -761,7 +789,7 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     // A net tie joins its nets on purpose.
-                    if !same && self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) {
+                    if !same && (self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) || tie_joins(i, oj.net) || tie_joins(j, oi.net)) {
                         continue;
                     }
                     // Nothing at `margin` or beyond can short or break a clearance.
@@ -781,8 +809,9 @@ impl<'a> Ctx<'a> {
                         }
                         (Kind::Short, format!("{}: {{a}} and {{b}} on different nets touch", label(r, "")))
                     } else {
-                        // No clearance rule asks for more than `margin`.
-                        if d + SLACK >= margin as f64 {
+                        // No clearance rule asks for more than `margin`. Copper may come up to a bare hole
+                        // of its own net, and an area run over it, where the drill does not open the net.
+                        if d + SLACK >= margin as f64 || ia.net.is_some() && ia.net == ib.net && !opened.contains(&(i.min(j), i.max(j))) {
                             continue;
                         }
                         let Some((r, gap)) = clearances.between(ia, ib) else { continue };
@@ -906,6 +935,25 @@ impl Ord for ItemRef {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.to_string().cmp(&other.to_string())
     }
+}
+
+/// The islands of `pads`, given as owner and object, one owner's together: see [`Ctx::pad_islands`].
+fn pad_islands(pads: &[(usize, usize)], unplated: &HashSet<usize>, uf: &mut Uf) -> Vec<(usize, usize)> {
+    let mut size: HashMap<usize, usize> = HashMap::new();
+    for i in 0..uf.0.len() {
+        *size.entry(uf.find(i)).or_default() += 1;
+    }
+    let mut out = vec![];
+    for sides in pads.chunk_by(|a, b| a.0 == b.0) {
+        let mut roots: Vec<(usize, usize)> = sides.iter().map(|&(_, i)| (uf.find(i), i)).collect();
+        if unplated.contains(&sides[0].0) && roots.iter().any(|(r, _)| size[r] > 1) {
+            roots.retain(|(r, _)| size[r] > 1);
+        } else {
+            roots.truncate(1);
+        }
+        out.extend(roots);
+    }
+    out
 }
 
 struct Uf(Vec<usize>);

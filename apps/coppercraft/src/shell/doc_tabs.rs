@@ -3,12 +3,13 @@
 //! tabs no longer fit, the ones of each document type fold into one tab with a count and a list,
 //! and only the active document keeps a tab of its own.
 
+use super::footprint_tools::save::Then;
 use super::{Doc, DocKey, DocKind, Shell, doc_windows, icons, panels::PART_DOC, popout, tools};
 use egui::{Color32, Response, Sense, Ui, Vec2};
 use serde_json::json;
 
 /// The document types, by icon name (see [`icons::doc`]), with their grouped tab label.
-const TYPES: [(&str, &str); 8] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("outjob", "Output Job"), ("gerber", "Gerber"), ("drc", "DRC Report")];
+const TYPES: [(&str, &str); 9] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("bom", "Bill of Materials"), ("outjob", "Output Job"), ("gerber", "Gerber"), ("drc", "DRC Report")];
 
 /// What a click on the tabs asked for, done after they are drawn.
 enum Act {
@@ -136,6 +137,7 @@ fn icon_of(ty: &str) -> &str {
     match ty {
         "symbol" | "footprint" => "library",
         "drc" => "rules",
+        "bom" => "outjob",
         _ => ty,
     }
 }
@@ -154,6 +156,9 @@ impl Shell {
         }
         if index >= super::stack_doc::STACK_DOC {
             return self.pn.stacks.get(index - super::stack_doc::STACK_DOC).map(|&id| DocKey::Stack(id));
+        }
+        if index >= super::bom_doc::BOM_DOC {
+            return Some(DocKey::Bom);
         }
         if index >= PART_DOC {
             return self.session.editing.get(index - PART_DOC).map(|p| DocKey::Part(kind, p.id.clone()));
@@ -176,6 +181,9 @@ impl Shell {
         if self.st_is(i) {
             return "pcb";
         }
+        if self.bom_is(i) {
+            return "bom";
+        }
         match (d.kind, d.index >= PART_DOC) {
             (DocKind::Schematic, true) => "symbol",
             (DocKind::Pcb, true) => "footprint",
@@ -195,6 +203,7 @@ impl Shell {
         if self.document_change_revision != Some(revision) {
             self.document_changes = self.session.document_changes();
             self.document_change_revision = Some(revision);
+            self.fp_forget_closed();
         }
     }
 
@@ -223,7 +232,7 @@ impl Shell {
     /// The colour of the active document's editor, which its tab takes.
     fn dt_fill(&self) -> Color32 {
         let i = self.main_doc().unwrap_or(self.active);
-        match (self.docs.get(i).map(|d| d.kind), self.oj_is(i) || self.gv_is(i) || self.dr_is(i) || self.st_is(i)) {
+        match (self.docs.get(i).map(|d| d.kind), self.oj_is(i) || self.gv_is(i) || self.dr_is(i) || self.st_is(i) || self.bom_is(i)) {
             (Some(DocKind::Schematic), false) => Color32::from_gray(0xD8),
             (Some(DocKind::Pcb), false) => Color32::from_gray(0x1C),
             _ => solidcraft_theme::Tokens::get().file_background,
@@ -395,7 +404,8 @@ impl Shell {
         self.docs.iter().any(|doc| keys.contains(&doc.key) && self.dt_is_dirty(doc))
     }
 
-    pub(super) fn dt_save_before_close(&mut self, keys: &[DocKey]) {
+    /// Save what the tabs `keys` show, then `then`: what could not be saved is still changed.
+    pub(super) fn dt_save_before_close(&mut self, keys: &[DocKey], then: impl FnOnce(&mut Shell) + 'static) {
         self.update_document_changes();
         let mut save_project = false;
         let mut parts = std::collections::BTreeSet::new();
@@ -406,18 +416,22 @@ impl Shell {
                 _ => {}
             }
         }
+        if self.fp_ask_first(&parts, Then::Close) {
+            return then(self);
+        }
         // A new part's library is beside the project file, so an unsaved project is saved first.
         save_project |= self.session.path.is_none() && parts.iter().any(|p| !self.session.part_files.contains_key(p));
-        if save_project {
-            self.dispatch("app.save_project");
-            self.update_document_changes();
-            if self.docs.iter().any(|doc| matches!(doc.key, DocKey::Design(..)) && keys.contains(&doc.key) && self.dt_is_dirty(doc)) {
-                return;
+        let save_parts = move |shell: &mut Shell| {
+            if let Err(e) = coppercraft_engine::commands::part::save_for_tab_close(&mut shell.session, &parts) {
+                shell.messages.push(e.to_string());
+                shell.not_saved();
             }
+            then(shell);
+        };
+        if !save_project {
+            return save_parts(self);
         }
-        if let Err(e) = coppercraft_engine::commands::part::save_for_tab_close(&mut self.session, &parts) {
-            self.messages.push(e.to_string());
-        }
+        self.save_design(false, |shell, saved| if saved { save_parts(shell) });
     }
 
     pub(super) fn dt_finish_close(&mut self, keys: Vec<DocKey>) {
@@ -440,6 +454,8 @@ impl Shell {
             self.dr_close(i);
         } else if self.st_is(i) {
             self.st_close(i);
+        } else if self.bom_is(i) {
+            self.bom_close();
         } else if index >= PART_DOC {
             if let Some(part) = self.session.editing.get(index - PART_DOC) {
                 let id = part.id.clone();

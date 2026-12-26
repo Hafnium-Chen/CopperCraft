@@ -215,6 +215,9 @@ fn bad_repeats_and_loops_are_refused_with_the_fix() {
     // Two Repeats that both make channel 2.
     let mut s = bad("Repeat(A, 1, 2)");
     s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "name": "Repeat(B, 2, 3)", "file": "Channel", "entries": []})).unwrap();
+    let erc = s.run("sch.erc", json!({})).unwrap();
+    let v: Vec<&Value> = erc["violations"].as_array().unwrap().iter().filter(|v| ["repeated_sheet", "duplicate_sheet_index"].contains(&v["kind"].as_str().unwrap())).collect();
+    assert!(v.len() == 1 && v[0]["kind"] == "duplicate_sheet_index" && v[0]["severity"] == "error" && v[0]["message"].as_str().unwrap().contains("both make channel 2"), "{erc:#}");
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     assert!(refusal(&mut s, "pcb.update_from_schematic", json!({})).contains("both make channel 2"));
     // Channel opens Main, which opens Channel.
@@ -362,6 +365,7 @@ fn lists_and_netlists_have_every_channel() {
     assert_eq!(r["rows"].as_array().unwrap().len(), 6, "{r}");
     // Drawing faults are said once, electrical ones for each channel.
     res(&mut s, 1, "R3", 2000, 1000);
+    s.run("sch.erc.set_level", json!({"kind": "unconnected_pin", "level": "Error"})).unwrap();
     let erc = s.run("sch.erc", json!({})).unwrap();
     let pins: Vec<&str> = erc["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unconnected_pin").map(|v| v["items"][0]["pin"].as_str().unwrap()).collect();
     assert_eq!(pins, ["R3.1.1", "R3.1.2", "R3.2.1", "R3.2.2"], "{erc:#}");
@@ -404,6 +408,39 @@ fn links_and_rooms_go_by_channel() {
     let mut rooms: Vec<String> = coppercraft_model::rooms::rooms(&s.project.boards[0]).into_iter().map(|r| r.0).collect();
     rooms.sort();
     assert_eq!(rooms, ["Channel.1", "Channel.2", "Main"]);
+}
+
+/// The file for the assembler has each channel's own part, by its name on the board and at its own
+/// place, and leaves out only the channel's part that is not fitted.
+#[test]
+fn the_pick_and_place_file_has_every_channels_part_at_its_own_place() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    let places = [("R1.1", 10, 5, 0, false), ("R1.2", 20, 6, 90, false), ("R10", 5, 30, 0, false), ("R11", 8, 30, 0, false), ("R2.1", 30, 7, 180, false), ("R2.2", 40, 8, 0, true)];
+    for (d, x, y, rotation, bottom) in places {
+        s.run("pcb.component.place", json!({"board": 0, "designator": d, "at": [format!("{x}mm"), format!("{y}mm")], "rotation": rotation, "bottom": bottom})).unwrap();
+    }
+    let dir = std::env::temp_dir().join(format!("cc-channel-pnp-{}", std::process::id()));
+    let file = |s: &mut Session| {
+        _ = std::fs::remove_dir_all(&dir);
+        let r = s.run("export.pick_and_place", json!({"board": 0, "dir": dir})).unwrap();
+        let text = std::fs::read_to_string(r["files"][0].as_str().unwrap()).unwrap();
+        _ = std::fs::remove_dir_all(&dir);
+        let mut rows: Vec<Vec<String>> = text.lines().map(|l| l.split(',').map(|c| c.trim_matches('"').to_string()).collect()).collect();
+        let head = rows.iter().position(|r| r[0] == "Designator").unwrap_or_else(|| panic!("{text}"));
+        let at = ["Designator", "Layer", "Center-X(mm)", "Center-Y(mm)", "Rotation"].map(|n| rows[head].iter().position(|c| c == n).unwrap_or_else(|| panic!("no {n}: {text}")));
+        let mut parts: Vec<_> = rows.split_off(head + 1).iter().map(|r| {
+            let mm = |i: usize| r[at[i]].trim_end_matches("mm").parse::<f64>().unwrap().round() as i64;
+            (r[at[0]].clone(), mm(2), mm(3), mm(4), r[at[1]].starts_with("Bottom"))
+        }).collect();
+        parts.sort();
+        parts
+    };
+    let want = |but: &str| places.iter().filter(|p| p.0 != but).map(|p| (p.0.to_string(), p.1, p.2, p.3, p.4)).collect::<Vec<_>>();
+    assert_eq!(file(&mut s), want(""));
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"designators": ["R1.2"], "fitted": false})).unwrap();
+    assert_eq!(file(&mut s), want("R1.2"));
 }
 
 /// Three uses of Channel on two boards, and an active variant.
@@ -692,6 +729,31 @@ fn an_update_that_would_replace_altium_channel_parts_is_refused() {
     assert_eq!((on_board(&s), at(&s, "R1.1")), (["R1.1", "R1.2", "R10", "R11", "R2.1", "R2.2"].map(String::from).to_vec(), was));
 }
 
+/// With the Altium project's own format for channel names, Update PCB knows R1A and R1B: it
+/// renames, adds and removes nothing, and later changes keep to the format.
+#[test]
+fn an_altium_format_keeps_the_names_of_channel_parts() {
+    let mut s = altium_names();
+    s.project.params.push(coppercraft_model::Param { name: "ChannelDesignatorFormatString".into(), value: "$Component$ChannelAlpha".into() });
+    let names = ["R10", "R11", "R1A", "R1B", "R2A", "R2B"].map(String::from).to_vec();
+    let r = update(&mut s);
+    assert_eq!([&r["added"], &r["removed"], &r["renamed"]], [&json!([]), &json!([]), &Value::Null], "{r}");
+    assert_eq!(on_board(&s), names);
+    assert_eq!(pad_net(&s, "R1B", "2"), "MID.2");
+    // A pin of the drawn part says which parts to name.
+    let e = refusal(&mut s, "pcb.swap_pins", json!({"pins": ["R1.1", "R1.2"]}));
+    assert!(e.contains("R1A") && e.contains("R1B"), "{e}");
+    // A name of another channel is the board's to bring in line, not a new name for the sheet.
+    s.project.boards[0].components.iter_mut().find(|c| c.designator == "R1B").unwrap().designator = "R1C".into();
+    s.run("sch.update_from_pcb", json!({})).unwrap();
+    assert!(s.project.sch_components().any(|(_, c)| c.designator == "R1"));
+    let r = update(&mut s);
+    assert_eq!((&r["added"], &r["removed"], on_board(&s)), (&json!([]), &json!([]), names), "{r}");
+    use_channel(&mut s, "R12", 1000);
+    let r = update(&mut s);
+    assert_eq!((&r["added"], &r["removed"]), (&json!(["R12", "R1C", "R2C"]), &json!([])), "{r}");
+}
+
 #[test]
 fn a_replaced_part_with_another_footprint_is_named() {
     let (mut s, _) = two_nets();
@@ -765,6 +827,8 @@ fn classes_pairs_and_rules_follow_a_renamed_net() {
     copper(&mut s, "3V3", 10);
     s.run("pcb.class.set", json!({"name": "Power", "nets": ["3V3", "B"]})).unwrap();
     s.run("pcb.diff_pair.set", json!({"name": "PAIR", "positive": "3V3", "negative": "B"})).unwrap();
+    // A pair's widths are its pair rule's to check; without one, the Width rule has them.
+    s.run("rules.set", json!({"name": "DiffPairsRouting", "enabled": false})).unwrap();
     width_rule(&mut s, "Supply", "InNet('3V3')");
     width_rule(&mut s, "Loose", "not (innet( \"3v3\" ) or InNet('B')) and InNetClass('3V3')");
     let was = broken(&mut s, "Supply");
@@ -1058,14 +1122,14 @@ fn shown(s: &mut Session, d: &str) -> [String; 2] {
 
 #[test]
 fn an_override_set_on_the_new_name_before_the_update_wins() {
-    // What moves from R1.2, what is set on R5.2, what R5.2 has after the update, and the value shown.
+    // What moves from R1.2, what is set on R5.2, what R5.2 has after the update, and the Comment shown.
     type Case = (&'static [(&'static str, &'static str)], (&'static str, &'static str), &'static [&'static str], &'static str);
     const CASES: [Case; 5] = [
         (&[("Value", "4k7")], ("Value", "1k"), &["Value=1k"], "1k"),
         (&[("Value", "4k7")], ("value", "1k"), &["value=1k"], "1k"),
         (&[("Value", "4k7")], ("MPN", "NEW-1"), &["MPN=NEW-1", "Value=4k7"], "4k7"),
-        (&[("Value", "4k7"), ("MPN", "OLD-1")], ("Comment", "1k"), &["Comment=1k", "MPN=OLD-1", "Value=4k7"], "4k7"),
-        (&[("Comment", "4k7")], ("Value", "1k"), &["Comment=4k7", "Value=1k"], "1k"),
+        (&[("Value", "4k7"), ("MPN", "OLD-1")], ("Comment", "1k"), &["Comment=1k", "MPN=OLD-1", "Value=4k7"], "1k"),
+        (&[("Comment", "4k7")], ("Value", "1k"), &["Comment=4k7", "Value=1k"], "4k7"),
     ];
     for (old, new, want, value) in CASES {
         let old: Vec<_> = old.iter().map(|(n, v)| ("R1.2", *n, *v)).collect();
@@ -1122,4 +1186,129 @@ fn overrides_of_renumbered_channels_follow_their_parts() {
         assert_eq!(variant(&s).1, ["R1.1=1k", "R1.2=4k7"], "board {b}");
         assert_eq!((shown(&mut s, "R1.1"), shown(&mut s, "R1.2")), (["1k", "1k"].map(String::from), ["4k7", "4k7"].map(String::from)), "board {b}");
     }
+}
+
+/// An alternate for every channel and another for one of them, as earlier versions stored it: that
+/// channel has nothing of the first (#596).
+#[test]
+fn one_channels_alternate_shows_nothing_of_the_one_for_all() {
+    use coppercraft_model::{Param, PartRef};
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    let one = s.project.boards[0].components.iter().find(|c| c.designator == "R1.2").unwrap().part.clone();
+    let every = one.rsplit('/').next().unwrap().to_string();
+    assert_ne!(one, every);
+    let of = |part: &str, name: &str, value: &str| (PartRef::Part { part: part.into(), was: "R1".into() }, Param { name: name.into(), value: value.into() });
+    s.project.variants[0].overrides = vec![
+        of(&every, "LibReference", "RES-0805"), of(&every, "Value", "47k"), of(&every, "MPN", "FIRST-1"), of(&every, "Digikey PN", "FIRST-2"), of(&every, "Tolerance", "1%"),
+        of(&one, "LibReference", "CAP-0603"),
+    ];
+    let bom = |s: &mut Session| {
+        let r = s.run("reports.bill_of_materials", json!({"group": false, "columns": ["Designator", "Value", "MPN", "Digikey PN", "Tolerance"]})).unwrap();
+        r["rows"].as_array().unwrap().iter().filter(|r| r[0].as_str().unwrap().starts_with("R1.")).cloned().collect::<Vec<_>>()
+    };
+    let rows = bom(&mut s);
+    assert_eq!(rows[0], json!(["R1.1", "47k", "FIRST-1", "FIRST-2", "1%"]));
+    assert!(!rows[1].to_string().contains("FIRST") && rows[1][1] != "47k", "{rows:?}");
+    assert_eq!(rows[1][4], "1%", "what is not about ordering still applies to every channel");
+    // Chosen again, it says everything itself.
+    s.run("project.variant.alternate", json!({"designator": "R1.2", "part": "CAP-0603"})).unwrap();
+    assert_eq!(bom(&mut s), [json!(["R1.1", "47k", "FIRST-1", "FIRST-2", "1%"]), json!(["R1.2", "100n", "", "", "1%"])]);
+}
+
+/// A directive on a net of a repeated sheet is on that net in every channel, and the answer says so.
+#[test]
+fn a_net_parameter_says_every_net_it_is_on() {
+    let (mut s, _) = two_copies();
+    let label = s.project.sheets[1].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::NetLabel(l) if l.text == "MID")).unwrap().id.0;
+    for (value, when) in [("Fast", "placed"), ("Faster", "changed"), ("", "removed")] {
+        let r = s.run("sch.tools.set_net_parameter", json!({"sheet": 1, "item": label, "name": "ClassName", "value": value})).unwrap();
+        assert_eq!(r["nets"].as_array().map(Vec::len), Some(2), "{when}: {r}");
+        assert!(r["nets"].as_array().unwrap().contains(&r["net"]), "{when}: {r}");
+    }
+}
+
+/// R1, not fitted, and R2 on a board, then their sheet used a second time and the board not updated.
+fn left_off_then_repeated(letters: bool) -> Session {
+    let mut s = channel();
+    if letters {
+        s.project.params.push(coppercraft_model::Param { name: "ChannelDesignatorFormatString".into(), value: "$Component$ChannelAlpha".into() });
+    }
+    use_channel(&mut s, "R10", 5000);
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"designators": ["R1"], "fitted": false})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    s
+}
+
+/// The parts in the bill, those in the pick and place, and the bill's warnings.
+fn built(s: &mut Session) -> (Vec<String>, Vec<String>, String) {
+    let names = |r: &Value| r["rows"].as_array().unwrap().iter().map(|r| r[0].as_str().unwrap().to_string()).collect();
+    let bom = s.run("reports.bill_of_materials", json!({"columns": ["Designator"], "group": false})).unwrap();
+    let pnp = s.run("reports.pick_place", json!({"board": 0})).unwrap();
+    (names(&bom), names(&pnp), bom["warnings"].to_string())
+}
+
+#[test]
+fn a_file_without_part_keys_leaves_a_part_off_before_the_board_has_its_channels() {
+    for letters in [false, true] {
+        let mut s = left_off_then_repeated(letters);
+        // As files were written before board parts had keys: the variant and the board go by name.
+        s.project.variants[0].not_fitted = vec![coppercraft_model::PartRef::Legacy("R1".into())];
+        s.project.boards[0].components.iter_mut().for_each(|c| c.part.clear());
+        assert_eq!(coppercraft_connect::variants::load(&mut s.project), vec![]);
+        let on_board = coppercraft_connect::variants::view(&s.project, None, Some(&s.project.boards[0])).unwrap();
+        assert_eq!(on_board.not_fitted, ["R1"], "letters {letters}");
+        let (bom, pnp, _) = built(&mut s);
+        assert_eq!((bom, pnp), (vec!["R2".to_string(), "R10".into()], vec!["R2".to_string(), "R10".into()]), "letters {letters}");
+        // It is the channel Update PCB makes it.
+        let keys: Vec<String> = s.project.boards[0].components.iter().map(|c| c.part.clone()).collect();
+        update(&mut s);
+        let after: Vec<String> = s.project.boards[0].components.iter().take(keys.len()).map(|c| c.part.clone()).collect();
+        assert_eq!(keys, after);
+        assert_eq!(variant(&s).0, if letters { ["R1A", "R1B"] } else { ["R1.1", "R1.2"] });
+    }
+}
+
+#[test]
+fn an_imported_part_whose_channel_is_not_known_is_said_not_to_follow_the_variant() {
+    let mut s = left_off_then_repeated(false);
+    for c in s.project.boards[0].components.iter_mut().filter(|c| c.designator == "R1") {
+        (c.part, c.unique_id) = (String::new(), "\\SYMBOL\\OTHER".into());
+    }
+    coppercraft_connect::variants::load(&mut s.project);
+    let (bom, _, warnings) = built(&mut s);
+    assert_eq!(bom, ["R1", "R2", "R10"]);
+    assert!(warnings.contains("variant Lite applies to none of R1"), "{warnings}");
+}
+
+#[test]
+fn a_channel_left_off_is_not_said_to_be_missing_from_the_bill() {
+    let mut s = left_off_then_repeated(false);
+    let (bom, pnp, warnings) = built(&mut s);
+    assert_eq!((bom, pnp), (vec!["R2".to_string(), "R10".into()], vec!["R2".to_string(), "R10".into()]));
+    assert!(warnings.contains("not on the board: R2.2, R11."), "{warnings}");
+}
+
+#[test]
+fn the_altium_project_leaves_every_channel_off_before_the_board_has_them() {
+    let mut s = left_off_then_repeated(false);
+    s.project.variants[0].not_fitted = vec![coppercraft_model::PartRef::Legacy("R1".into())];
+    s.project.boards[0].components.iter_mut().for_each(|c| c.part.clear());
+    coppercraft_connect::variants::load(&mut s.project);
+    let off = |s: &mut Session, name: &str| -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("cc-channels-{}-{name}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        s.run("export.altium", json!({"dir": dir, "new_files": true})).unwrap();
+        let prj = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "PrjPcb")).unwrap();
+        let text = std::fs::read_to_string(prj).unwrap();
+        _ = std::fs::remove_dir_all(&dir);
+        text.lines().filter(|l| l.contains("|Kind=1|")).map(|l| l.split(['=', '|']).nth(2).unwrap().to_string()).collect()
+    };
+    // The board in the export has R1 still.
+    assert_eq!(off(&mut s, "before"), ["R1", "R1.2"]);
+    update(&mut s);
+    assert_eq!(off(&mut s, "after"), ["R1.1", "R1.2"]);
 }

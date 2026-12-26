@@ -1,12 +1,14 @@
 //! Tools > Polygon Pours > Polygon Manager (T,G,M), as in Altium: every pour on the board in pour
 //! order, with its net, layer and state (poured, out of date, empty or shelved). Tick rows to
 //! repour, shelve, unshelve or select them; drag a row by its handle (or Move Up / Move Down) to
-//! change the pour order, which repours the board in one undo step.
+//! change the pour order, or press Smallest First. A new order repours nothing: the pours it reaches
+//! go out of date.
 
 use super::dialog::{Part, Popup, Size, button};
 use super::Shell;
 use crate::view;
-use coppercraft_model::pcb;
+use coppercraft_engine::commands::pour_manage::{labels, listing};
+use coppercraft_model::{Id, pcb};
 use egui::{Color32, Sense, Stroke, vec2};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -19,6 +21,8 @@ pub struct Row {
     pub net: Option<String>,
     pub layer: String,
     pub state: String,
+    /// The pours above it that cover all of it, in words.
+    blocked: Option<String>,
     islands: u64,
     area: f64,
 }
@@ -56,7 +60,7 @@ impl Shell {
             Value::Number(n) => view::layer_name(pcb::Layer::Copper(n.as_u64().unwrap_or(0) as u8), copper),
             v => v.as_str().unwrap_or_default().to_string(),
         };
-        let rows: Vec<Row> = coppercraft_engine::commands::pour_manage::listing(b)
+        let rows: Vec<Row> = listing(b)
             .iter()
             .map(|v| Row {
                 id: v["id"].as_u64().unwrap_or(0),
@@ -64,6 +68,7 @@ impl Shell {
                 net: v["net"].as_str().map(str::to_string),
                 layer: layer(&v["layer"]),
                 state: v["state"].as_str().unwrap_or("").to_string(),
+                blocked: v["blocked_by"].as_array().map(|by| labels(b, &by.iter().filter_map(|i| i.as_u64().map(Id)).collect::<Vec<_>>())),
                 islands: v["islands"].as_u64().unwrap_or(0),
                 area: v["area_mm2"].as_f64().unwrap_or(0.0),
             })
@@ -72,7 +77,7 @@ impl Shell {
         rows
     }
 
-    /// Move the pour in row `from` to row `to` of the pour order, and repour in the new order.
+    /// Move the pour in row `from` to row `to` of the pour order, in one undo step.
     pub(super) fn pour_move(&mut self, board: usize, from: usize, to: usize) {
         let mut ids: Vec<u64> = self.pour_rows(board).iter().filter(|r| r.state != "shelved").map(|r| r.id).collect();
         if from == to || from >= ids.len() || to >= ids.len() {
@@ -91,7 +96,7 @@ impl Shell {
     }
 
     /// A manager button on the ticked rows: "repour", "repour_all", "shelve", "restore", "select",
-    /// "up" or "down".
+    /// "smallest", "up" or "down".
     pub(super) fn pour_act(&mut self, board: usize, what: &str) {
         let rows = self.pour_rows(board);
         let ticked = |shelved: bool| -> Vec<u64> { rows.iter().filter(|r| self.align.pours.checked.contains(&r.id) && (r.state == "shelved") == shelved).map(|r| r.id).collect() };
@@ -102,6 +107,9 @@ impl Shell {
             }
             "repour_all" => {
                 self.engine_start("pcb.pour.repour", json!({"board": board}));
+            }
+            "smallest" => {
+                self.engine_start("pcb.pour.smallest_first", json!({"board": board}));
             }
             "shelve" if !on.is_empty() => {
                 self.engine_start("pcb.tools.polygon_pours.shelve_selected", json!({"board": board, "ids": on}));
@@ -141,7 +149,7 @@ impl Shell {
                     ui.label("No polygon pours on this board. Place one with Place > Polygon Pour.");
                     return;
                 }
-                ui.weak("Pours fill from the top of the list down: where two overlap, the higher one takes the copper. Drag a row by its handle to change the order.");
+                ui.weak("Pours fill from the top of the list down: where two overlap, the higher one takes the copper. Drag a row by its handle to change the order, then repour.");
                 ui.add_space(4.0);
                 let mut handles: Vec<egui::Rect> = vec![];
                 let grid = egui::Grid::new("pour_grid").striped(true).num_columns(9).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
@@ -192,7 +200,10 @@ impl Shell {
                             "shelved" => ui.visuals().weak_text_color(),
                             _ => ui.visuals().text_color(),
                         };
-                        ui.colored_label(colour, &r.state);
+                        match &r.blocked {
+                            Some(by) => ui.colored_label(ui.visuals().warn_fg_color, format!("covered by {by}")).on_hover_text("It can never fill here: move it above the pours that cover it, or press Smallest First"),
+                            None => ui.colored_label(colour, &r.state),
+                        };
                         ui.label(r.islands.to_string());
                         ui.label(format!("{:.1} mm²", r.area));
                         ui.end_row();
@@ -248,6 +259,7 @@ fn pour_actions(ui: &mut egui::Ui, on: usize, off: usize, poured: usize) -> Opti
         for (label, what, enabled) in [
             ("Move Up", "up", on == 1 && off == 0),
             ("Move Down", "down", on == 1 && off == 0),
+            ("Smallest First", "smallest", poured > 1),
             ("Repour Selected", "repour", on > 0),
             ("Repour All", "repour_all", poured > 0),
             ("Shelve Selected", "shelve", on > 0),
@@ -287,24 +299,42 @@ mod tests {
             s.session.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "points": [[x0, "2mm"], [x1, "2mm"], [x1, "18mm"], [x0, "18mm"]], "settings": {"remove_islands": false}})).unwrap();
         }
         let p = |n: &str, st: &str| (n.to_string(), st.to_string());
-        assert_eq!(names(&mut s), [p("PA", "poured"), p("PB", "poured")]);
+        assert_eq!(names(&mut s), [p("PB", "poured"), p("PA", "out of date")]);
+        s.pour_act(0, "repour_all");
 
-        // Dragging PB above PA is one engine step, undone in one.
+        // Dragging PA above PB is one engine step that pours nothing, undone in one.
+        let fills = coppercraft_pour::fills_poured();
         s.pour_move(0, 1, 0);
-        assert_eq!(names(&mut s), [p("PB", "poured"), p("PA", "poured")]);
+        assert_eq!(names(&mut s), [p("PA", "out of date"), p("PB", "out of date")]);
+        assert_eq!(coppercraft_pour::fills_poured(), fills);
         s.session.undo().unwrap();
-        assert_eq!(names(&mut s), [p("PA", "poured"), p("PB", "poured")]);
-
-        // Tick PA: Move Down, then shelve it and bring it back.
-        let pa = s.pour_rows(0)[0].id;
-        s.pour_tick(pa, true);
-        s.pour_act(0, "down");
         assert_eq!(names(&mut s), [p("PB", "poured"), p("PA", "poured")]);
+
+        // Tick PB: Move Down, then shelve it and bring it back.
+        let pb = s.pour_rows(0)[0].id;
+        s.pour_tick(pb, true);
+        s.pour_act(0, "down");
+        s.pour_act(0, "repour_all");
+        assert_eq!(names(&mut s), [p("PA", "poured"), p("PB", "poured")]);
         s.pour_act(0, "shelve");
-        assert_eq!(names(&mut s), [p("PB", "poured"), p("PA", "shelved")]);
+        assert_eq!(names(&mut s), [p("PA", "poured"), p("PB", "shelved")]);
         s.pour_act(0, "restore");
         assert_eq!(names(&mut s).len(), 2);
         assert!(names(&mut s).iter().all(|(_, st)| st == "poured"));
+    }
+
+    #[test]
+    fn smallest_first_puts_a_covered_pour_on_top() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        for (net, a, b, order) in [("GND", "1mm", "19mm", 0), ("VCC", "5mm", "10mm", 1)] {
+            s.session.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "order": order, "points": [[a, a], [b, a], [b, b], [a, b]], "settings": {"remove_islands": false}})).unwrap();
+        }
+        assert_eq!(s.pour_rows(0)[1].blocked.as_deref(), Some("GND"));
+        s.pour_act(0, "smallest");
+        let rows = s.pour_rows(0);
+        assert_eq!((rows[0].net.as_deref(), rows[1].blocked.as_deref()), (Some("VCC"), None));
     }
 
     /// Shelve and unshelve the same pours over and over, from the menu or the manager, with an

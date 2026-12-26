@@ -76,7 +76,8 @@ fn usb_led_board_goes_to_altium_and_back() {
                 standoff: 101_600,
                 height: 899_160,
                 params: vec![],
-                placement: with_model.then_some(ModelPlacement { offset: pt(250_000, -125_000), angle: 30.0, rotation: [90.0, 0.0, 180.0], dz: 50_800 }),
+                placement: with_model.then_some(ModelPlacement { offset: pt(250_000, -125_000), angle: 30.0, rotation: [90.0, 0.0, 180.0], dz: 50_800, ..Default::default() }),
+                file: String::new(),
                 origin: None,
             }];
         }
@@ -131,18 +132,30 @@ fn usb_led_board_goes_to_altium_and_back() {
         let (p, q) = (bbox(x), bbox(y));
         assert!(p.iter().zip(&q).all(|(u, v)| (u - v).abs() < 20_000), "cutout {p:?} came back as {q:?}");
     }
-    // Net classes and every rule of a kind Altium numbers come across, in order; the reader adds
-    // disabled stand-ins for kinds the file has no rule of, so ours are a prefix of its list.
+    // Net classes and every rule of a kind Altium numbers come across with its priority, in the
+    // file's own order; the reader adds disabled stand-ins, last, for kinds the file has no rule of.
     // Kinds with no Altium number are named in a warning.
     assert_eq!(b.boards[0].classes, a.boards[0].classes);
     assert_eq!(b.boards[0].pairs, a.boards[0].pairs);
     assert!(r["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap_or("").contains("ifferential")), "{}", r["warnings"]);
     let written: Vec<&coppercraft_model::rules::Rule> = a.boards[0].rules.iter().filter(|r| r.kind().rules6_code().is_some()).collect();
     assert!(!written.is_empty());
+    // A rule made here for one object has no second scope, which Altium's files give as `All`.
+    assert!(written.iter().any(|r| r.scope2().is_empty()));
+    let written_as: Vec<_> = written.iter().map(|r| (*r).clone().with_scopes()).collect();
+    let mut written: Vec<_> = written_as.iter().collect();
     let key = |r: &coppercraft_model::rules::Rule| (r.kind().name().to_string(), r.name().to_string(), r.enabled(), r.priority(), r.scope1().to_string(), r.scope2().to_string());
-    let back: Vec<_> = b.boards[0].rules.iter().map(key).collect();
-    assert_eq!(back[..written.len()], written.iter().map(|r| key(r)).collect::<Vec<_>>()[..]);
-    for (x, y) in written.iter().zip(&b.boards[0].rules) {
+    let mut back: Vec<_> = b.boards[0].rules.iter().take(written.len()).collect();
+    for v in [&mut written, &mut back] {
+        v.sort_by_key(|r| (r.kind().name().to_string(), r.priority()));
+    }
+    assert_eq!(back.iter().map(|r| key(r)).collect::<Vec<_>>(), written.iter().map(|r| key(r)).collect::<Vec<_>>());
+    for (x, y) in written.iter().zip(back) {
+        // Altium has the table by object type in every clearance rule, empty when there is none.
+        let mut x = (*x).clone();
+        if x.kind() == coppercraft_model::rules::RuleKind::Clearance && x.get("OBJECTCLEARANCES").is_none() {
+            x.set("OBJECTCLEARANCES", "");
+        }
         assert_eq!(x.values(), y.values(), "rule {} values", x.name());
     }
     let left: Vec<String> = a.boards[0].rules.iter().filter(|r| r.kind().rules6_code().is_none()).map(|r| r.kind().name().to_string()).collect();
@@ -177,5 +190,32 @@ fn usb_led_board_goes_to_altium_and_back() {
     }).collect();
     for c in &b.boards[0].components {
         assert!(ids.contains(c.unique_id.trim_start_matches('\\')), "{} has no schematic part", c.designator);
+    }
+}
+
+/// Pads that no solder mask rule covers open in Altium as in our Gerbers: the file gets a rule.
+#[test]
+fn a_board_without_a_mask_rule_gets_one_in_altium() {
+    use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
+    use coppercraft_model::pcb::RuleKind;
+    for ruled in [true, false] {
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", json!({"name": "M"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
+        s.run("pcb.place.pad", json!({"board": 0, "at": ["5mm", "5mm"], "size": ["1mm", "1mm"]})).unwrap();
+        if !ruled {
+            s.project.boards[0].rules.retain(|r| r.kind() != RuleKind::SolderMaskExpansion);
+        }
+        let dir = temp("altium-mask-rule");
+        let r = s.run("export.altium", json!({"dir": dir})).unwrap();
+        assert_eq!(r["warnings"].to_string().contains("SolderMaskDefault"), !ruled, "{r}");
+        let prj = r["files"].as_array().unwrap().iter().filter_map(Value::as_str).find(|f| f.ends_with(".PrjPcb")).unwrap();
+        let mut back = coppercraft_engine::session();
+        back.run("project.import_altium", json!({"path": dir.join(prj)})).unwrap();
+        let b = &back.project.boards[0];
+        let pad = b.items.iter().find(|i| matches!(i.kind, Kind::Pad(_))).unwrap();
+        assert_eq!(Expansions::of(b).of_item(pad, None).mask, Some(MASK_GROWTH));
+        assert_eq!(b.rules.iter().filter(|r| r.kind() == RuleKind::SolderMaskExpansion && r.enabled()).count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

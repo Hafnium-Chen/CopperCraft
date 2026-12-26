@@ -323,6 +323,30 @@ fn usb_c_duplicates_go_through_vias_when_the_back_is_blocked() {
     assert_eq!(geometry(&mut s), Vec::<String>::new());
 }
 
+/// The vias of a tie keep clear of a hole of their own net beside the spot they would take.
+#[test]
+fn usb_c_tie_vias_keep_clear_of_a_hole_of_their_own_net() {
+    let mut s = usb_c_session();
+    let id = s.project.new_id();
+    s.project.boards[0].items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: p(13.75, 1.0), b: p(13.75, 5.8), width: mm(0.3) } }.into());
+    let start = s.project.clone();
+    let pair = json!({"from": "J1", "to": "U2"});
+    s.run("pcb.route.diff_pair", pair.clone()).unwrap();
+    let spots: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind { Some((i.net, v.clone())) } else { None }).collect();
+    assert!(!spots.is_empty());
+    for (net, mut via) in spots {
+        s.project = start.clone();
+        let was = via.at;
+        (via.at, via.diameter, via.hole) = (was + p(0.0, 0.3), mm(0.4), mm(0.2));
+        let id = s.project.new_id();
+        s.project.boards[0].items.push(Item { id, origin: None, net, kind: Kind::Via(via) }.into());
+        let r = s.run("pcb.route.diff_pair", pair.clone()).unwrap();
+        assert!(r["ties"].as_array().unwrap().iter().any(|t| t["vias"] == 2), "{r}");
+        let holes: Vec<String> = coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::HoleToHole).map(|v| v.message).collect();
+        assert!(holes.is_empty(), "a hole beside {was:?}: {holes:#?}");
+    }
+}
+
 /// Parts so close that the two tracks cannot both leave their pads: the refusal says to move a part.
 #[test]
 fn parts_too_close_for_both_escapes_say_move_a_part() {
@@ -365,4 +389,45 @@ fn diff_pairs_all_routes_each_pair_and_names_the_one_that_cannot_fit() {
     assert_eq!(s.project, before);
     let e = s.run("pcb.route.diff_pairs_all", json!({"routes": []})).unwrap_err().to_string();
     assert!(e.contains("routes"), "{e}");
+}
+
+/// Every part turned over with its SMD pads on its own bottom copper, and no silk: the pads stay where they
+/// were, on top of the board.
+fn turn_over(s: &mut Session) {
+    for k in 0..s.project.boards[0].components.len() {
+        let mut c = (*s.project.boards[0].components[k]).clone();
+        c.placement.mirror = true;
+        c.footprint.items.retain(|i| matches!(i.kind, Kind::Pad(_)));
+        for i in &mut c.footprint.items {
+            if let Kind::Pad(p) = &mut i.kind {
+                p.at.y = -p.at.y;
+                if p.layer == Layer::Copper(0) { p.layer = Layer::Copper(1) }
+            }
+        }
+        s.project.boards[0].components[k] = c.into();
+    }
+}
+
+#[test]
+fn a_bottom_parts_own_bottom_pads_are_routed_on_top() {
+    let on_top = |s: &Session| s.project.boards[0].items.iter().all(|i| !matches!(&i.kind, Kind::Track { layer, .. } if *layer != Layer::Copper(0)));
+    let mut s = session();
+    turn_over(&mut s);
+    let r = s.run("pcb.route", json!({"from": "J1.4", "to": "U1.4"})).unwrap();
+    assert!(on_top(&s) && !track_widths(&s).is_empty(), "{r}");
+    assert_clean(&s);
+
+    let mut s = session();
+    turn_over(&mut s);
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1"})).unwrap();
+    assert!(on_top(&s) && routed(&s, "D+") && routed(&s, "D-"), "{r}");
+    assert_clean(&s);
+
+    // The connector's second D+ and D- pads are found on that side too.
+    let mut s = usb_c_session();
+    turn_over(&mut s);
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U2"})).unwrap();
+    assert_eq!(r["ties"].as_array().map(Vec::len), Some(2), "{r}");
+    assert!(routed(&s, "D+") && routed(&s, "D-"), "{r}");
+    assert_clean(&s);
 }

@@ -130,6 +130,8 @@ pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.c
 pub struct Session {
     pub project: Project,
     document_baseline: Option<document_changes::Baseline>,
+    /// Each open part as it was opened or last saved, by id.
+    saved_parts: std::collections::HashMap<String, coppercraft_parts::Part>,
     project_generation: u64,
     project_replacement: u64,
     pub path: Option<std::path::PathBuf>,
@@ -143,6 +145,8 @@ pub struct Session {
     pub dirty: bool,
     /// Counts every change to the project (commands, undo, redo), for autosave.
     pub edits: u64,
+    /// An editing command is running: one it runs in turn is part of its undo step.
+    editing_now: bool,
     registry: Vec<&'static Command>,
     hooks: Hooks,
     /// Parts to place from: the built-ins plus loaded libraries.
@@ -173,9 +177,6 @@ pub struct Session {
     pub supplier_cache: std::path::PathBuf,
     /// A recorded supplier response read instead of the network (tests); a missing file means offline.
     pub supplier_fixture: Option<std::path::PathBuf>,
-    /// The Altium file the open project was imported from (`project.import_altium`), the default
-    /// source for `export.altium`.
-    pub altium_source: Option<std::path::PathBuf>,
     /// Commands that add copper across a pour (a via, a route, teardrops, stitching) or change what
     /// it was poured from (its properties, a fab's rules) also refill it, so that a script ends with
     /// a board it can export. The app turns this off: there a fill changes only when the user
@@ -187,6 +188,25 @@ pub struct Session {
     /// Where this session's autosave goes while its project has never been saved: a folder of
     /// its own under `<app data>/autosave/unsaved` (tests point it elsewhere).
     pub unsaved_autosave: std::path::PathBuf,
+    /// Where copies of the Altium files behind imported projects are kept, to tell later what
+    /// changed in them. None (the default) keeps none.
+    pub altium_originals: Option<std::path::PathBuf>,
+    /// The autosave project.open told of, while it is neither recovered nor discarded.
+    pub waiting: Option<Waiting>,
+}
+
+/// An autosave left by an earlier session, which a save must not remove.
+#[derive(Debug, Clone)]
+pub struct Waiting {
+    /// The project it is of, which a Save As leaves.
+    pub path: std::path::PathBuf,
+    pub dir: std::path::PathBuf,
+    /// Its place among the project's autosaves, from 1, the oldest.
+    pub number: usize,
+    /// When it was written: a later one in the same folder is this session's own.
+    pub written: std::time::SystemTime,
+    /// It holds the project, not only parts.
+    pub project: bool,
 }
 
 /// Where Coppercraft keeps its own files: `~/Library/Application Support/Coppercraft` on macOS,
@@ -201,6 +221,11 @@ pub fn app_data() -> std::path::PathBuf {
     } else {
         env("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("coppercraft")
     }
+}
+
+/// Where the app, the command line and the MCP server keep [`Session::altium_originals`].
+pub fn altium_originals() -> std::path::PathBuf {
+    app_data().join("altium-originals")
 }
 
 /// A folder name no other session has: this process, the time, and a count within the process.
@@ -224,7 +249,7 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()) };
+        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None };
         s.refresh_stamp();
         s
     }
@@ -237,6 +262,13 @@ impl Session {
     /// The names of the project's files that something else changed since: a save would undo that.
     pub fn changed_on_disk(&self) -> Vec<String> {
         self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
+    }
+
+    /// The names of the sheets and boards that a save would remove: the project on disk has them
+    /// and the design open here does not.
+    pub fn removed_by_save(&self) -> Vec<String> {
+        let gone = self.path.as_deref().map(|p| coppercraft_model::file::removed_by_save(&self.project, p)).unwrap_or_default();
+        gone.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
     /// Fill in what title blocks show by themselves: the revision from version control and the
@@ -255,7 +287,7 @@ impl Session {
         self.project_generation = self.project_generation.wrapping_add(1);
         self.path = path;
         self.see_disk();
-        self.altium_source = None;
+        self.waiting = None;
         // The old project's parts must not be carried into this one.
         self.project_parts.clear();
         self.copied_from.clear();
@@ -271,6 +303,15 @@ impl Session {
         self.reset_history();
         self.refresh_stamp();
         self.record_saved_documents();
+    }
+
+    /// Put another state of the same project in its place, as one step that can be undone. For
+    /// commands: what is open and selected is looked up again.
+    pub fn swap_project(&mut self, mut project: Project) {
+        coppercraft_connect::variants::load(&mut project);
+        self.project = project;
+        self.project_generation = self.project_generation.wrapping_add(1);
+        self.selection.clear();
     }
 
     /// Changes when replacing or restoring a project snapshot that can reuse document and item IDs.
@@ -356,7 +397,9 @@ impl Session {
         self.pinned.clear();
         for pin in self.project.libraries.clone().iter().filter(|l| !l.path.is_empty()) {
             let at = match &dir {
-                _ if !pin.url.is_empty() => self.cache.join(&pin.name).join(&pin.path),
+                _ if !pin.url.is_empty() && footprints::usable_name(&pin.name) && footprints::usable_path(&pin.path) => self.cache.join(&pin.name).join(&pin.path),
+                // The project may be somebody else's: its libraries are read from their checkouts only.
+                _ if !pin.url.is_empty() => continue,
                 Some(dir) => dir.join(&pin.path),
                 None if std::path::Path::new(&pin.path).is_absolute() => pin.path.clone().into(),
                 None => continue,
@@ -369,9 +412,12 @@ impl Session {
                 }
                 if let Ok(found) = coppercraft_parts::cclib::read(&at) {
                     self.footprints.extend(found.footprints.into_iter().map(|f| Alone::new(&pin.name, Some(at.clone()), f)));
-                    for p in found.parts.into_iter().filter(|p| !builtin.contains(p)) {
+                    for p in found.parts {
                         self.pinned.insert(p.id.clone(), (pin.name.clone(), at.clone()));
-                        self.library.parts.push(p);
+                        // The program holds a built-in already: a second copy would be found twice.
+                        if !builtin.contains(&p) || self.library.get(&p.id) != Some(&p) {
+                            self.library.parts.push(p);
+                        }
                     }
                 }
             }
@@ -501,12 +547,15 @@ impl Session {
     /// own (the caller's undo step and snapshot cover it).
     pub fn run_within(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        by_name(cmd, &params)?;
         (cmd.run)(self, params)
     }
 
-    /// Run one command. On error the project is left as it was.
+    /// Run one command. On error the project is left as it was. An editing command that another
+    /// one runs is part of that one's undo step.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        by_name(cmd, &params)?;
         // Each result gets a `message` sentence for the Messages panel (messages.rs).
         let said = if messages::wants_params(id) { params.clone() } else { Value::Null };
         let picked = params.get("items").and_then(Value::as_array).map_or(self.selection.len(), Vec::len);
@@ -519,7 +568,10 @@ impl Session {
             return result.map(said);
         }
         let (before, parts, generation, replacement) = (self.project.clone(), self.editing.clone(), self.project_generation, self.project_replacement);
-        match (cmd.run)(self, params) {
+        let within = std::mem::replace(&mut self.editing_now, true);
+        let ran = (cmd.run)(self, params);
+        self.editing_now = within;
+        match ran {
             Ok(mut v) => {
                 if self.project_replacement == replacement {
                     // A via or pad that copper has come to join gets its pad back, however the copper came.
@@ -527,10 +579,12 @@ impl Session {
                     (self.hooks.after_edit)(&before, &mut self.project, &mut v);
                 }
                 if self.project != before || self.editing != parts {
-                    self.push_undo((cmd.title.to_string(), before, parts, self.turn.running));
-                    self.redo.clear();
-                    self.dirty = true;
-                    self.edits += 1;
+                    self.dirty |= self.project != before || self.part_edited_since(&parts);
+                    if !within {
+                        self.push_undo((cmd.title.to_string(), before, parts, self.turn.running));
+                        self.redo.clear();
+                        self.edits += 1;
+                    }
                 }
                 Ok(said(v))
             }
@@ -550,6 +604,7 @@ impl Session {
     /// but the project, so putting it back leaves no trace (no file written, no history moved).
     pub fn preview(&mut self, id: &str, params: Value) -> Result<Project> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        by_name(cmd, &params)?;
         if !cmd.edits || !PREVIEWS.contains(&id) {
             return Err(Error::Refused(format!("{id} cannot be previewed (only {} can); run it instead", PREVIEWS.join(", "))));
         }
@@ -581,30 +636,41 @@ impl Session {
         Ok(out)
     }
 
+    /// What undo and redo leave as it is: the stamp and templates, and where the Altium originals
+    /// are now. What the originals held goes with the design that was made from them.
+    /// The change orders stay in the history, marked undone or not.
+    fn carry_over(&self, to: &mut Project) {
+        (to.stamp, to.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        if let (Some(link), Some(now)) = (&mut to.altium, &self.project.altium) {
+            link.path.clone_from(&now.path);
+        }
+        coppercraft_model::change_order::carry(&self.project.change_orders, &mut to.change_orders);
+    }
+
     pub fn undo(&mut self) -> Option<String> {
         let (title, mut before, parts, own) = self.undo.pop_back()?;
-        (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        self.carry_over(&mut before);
         let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {
             self.load_project_parts();
         }
+        self.dirty |= self.project != now.0 || self.part_edited_since(&now.1);
         self.redo.push((title.clone(), now.0, now.1, own));
-        self.dirty = true;
         self.edits += 1;
         Some(title)
     }
 
     pub fn redo(&mut self) -> Option<String> {
         let (title, mut after, parts, own) = self.redo.pop()?;
-        (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        self.carry_over(&mut after);
         let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {
             self.load_project_parts();
         }
+        self.dirty |= self.project != now.0 || self.part_edited_since(&now.1);
         self.undo.push_back((title.clone(), now.0, now.1, own));
-        self.dirty = true;
         self.edits += 1;
         Some(title)
     }
@@ -622,6 +688,36 @@ impl Session {
         (self.undo.iter().map(|u| u.0.as_str()).collect(), self.redo.iter().rev().map(|r| r.0.as_str()).collect())
     }
 
+    /// After Save As: the steps to undo and redo list the project's own library where it is now.
+    pub fn move_history(&mut self) {
+        let own = |l: &coppercraft_model::LibraryPin| l.name == "project" && l.url.is_empty();
+        let now = self.project.libraries.iter().find(|l| own(l)).cloned();
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            step.1.libraries.retain_mut(|l| {
+                if let (true, Some(now)) = (own(l), &now) {
+                    l.clone_from(now);
+                }
+                !own(l) || now.is_some()
+            });
+        }
+    }
+
+    /// `saved`, a copy of this session, wrote the project's files while a change was made here: this
+    /// one keeps its change, and knows the files as they are now.
+    pub fn take_save(&mut self, saved: Session) {
+        for pin in saved.project.libraries.iter().filter(|l| l.name == "project" && l.url.is_empty()) {
+            self.project.libraries.retain(|l| l.name != pin.name || !l.url.is_empty());
+            self.project.libraries.push(pin.clone());
+        }
+        self.project.name.clone_from(&saved.project.name);
+        (self.path, self.on_disk, self.document_baseline, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.waiting);
+        (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
+        self.load_project_parts();
+        self.move_history();
+        self.dirty = true;
+        self.refresh_stamp();
+    }
+
     /// Start a new history, as after opening a file.
     pub fn reset_history(&mut self) {
         self.undo.clear();
@@ -630,20 +726,28 @@ impl Session {
     }
 }
 
+/// Refuse params that are not given by name. A list in the order of the fields would be read as
+/// well, but what asks a person before a command runs looks a parameter up by its name.
+fn by_name(cmd: &Command, params: &Value) -> Result<()> {
+    if params.is_object() || params.is_null() { return Ok(()) }
+    Err(Error::Params { command: cmd.id.into(), msg: format!("give each parameter by name in an object, such as {}, not as a list or a single value. Nothing was run", (cmd.example)()) })
+}
+
 /// Parse a command's params into its own type, with a message that names the command.
 pub fn params<T: DeserializeOwned>(command: &str, v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| Error::Params { command: command.into(), msg: e.to_string() })
 }
 
-/// Every .cclib file under `dir` (not inside `.git`), in path order.
+/// Every .cclib file under `dir` (not inside `.git`), in path order. A link to a folder is not
+/// followed: in a library from someone else it could lead out of the library, or round in a loop.
 pub fn cclib_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = vec![];
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let p = e.path();
-            if p.is_dir() && e.file_name() != ".git" {
-                stack.push(p);
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if e.file_name() != ".git" { stack.push(p) }
             } else if p.extension().is_some_and(|x| x == coppercraft_parts::cclib::EXT) {
                 out.push(p);
             }
@@ -651,4 +755,23 @@ pub fn cclib_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     out.sort();
     out
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn a_link_to_a_folder_in_a_library_is_not_followed() {
+        let d = std::env::temp_dir().join(format!("coppercraft-lib-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (lib, other) = (d.join("lib"), d.join("other"));
+        std::fs::create_dir_all(lib.join("passives")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        for f in [lib.join("passives/r.cclib"), other.join("private.cclib")] {
+            std::fs::write(f, "").unwrap();
+        }
+        std::os::unix::fs::symlink(&lib, lib.join("passives/round")).unwrap();
+        std::os::unix::fs::symlink(&other, lib.join("out")).unwrap();
+        assert_eq!(super::cclib_files(&lib), [lib.join("passives/r.cclib")]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

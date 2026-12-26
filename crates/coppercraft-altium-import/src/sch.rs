@@ -8,6 +8,7 @@ use coppercraft_model::sch::*;
 use crate::pictures;
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::{Param, Project};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn c(r: &Record, k: &str) -> i64 {
     r.coord(k).map(mil_e5_to_nm).unwrap_or(0)
@@ -104,9 +105,9 @@ pub(crate) struct Fonts {
 pub(crate) fn fonts(head: Option<&Record>) -> Fonts {
     Fonts {
         system: head.map_or(1, |h| int(h, "SYSTEMFONT").max(1)),
-        underlined: head.map(|h| (1..=int(h, "FONTIDCOUNT")).map(|i| h.get_bool(&format!("UNDERLINE{i}")).unwrap_or(false)).collect()).unwrap_or_default(),
+        underlined: head.map(|h| (1..=h.count("FONTIDCOUNT")).map(|i| h.get_bool(&format!("UNDERLINE{i}")).unwrap_or(false)).collect()).unwrap_or_default(),
         table: head.map(|h| {
-            (1..=int(h, "FONTIDCOUNT"))
+            (1..=h.count("FONTIDCOUNT"))
                 .map(|i| {
                     let name = h.get_str(&format!("FONTNAME{i}")).unwrap_or_else(|| "Times New Roman".into());
                     let style = |k: &str| h.get_bool(&format!("{k}{i}")).unwrap_or(false);
@@ -139,7 +140,7 @@ impl Fonts {
 
     /// Font `n` of the table (1-based) with its height, as the model stores it on ports, power
     /// ports, sheet symbols and the sheet's system font.
-    fn nth(&self, n: i64) -> coppercraft_model::sch::Font {
+    pub(crate) fn nth(&self, n: i64) -> coppercraft_model::sch::Font {
         let n = if n > 0 { n } else { self.system };
         self.table.get((n - 1) as usize).map(|e| coppercraft_model::sch::Font { size: mil(e.0 as f64 * 10.0), face: e.1.clone() }).unwrap_or_default()
     }
@@ -263,22 +264,52 @@ fn sheet_size(head: Option<&Record>) -> Point {
     pt(mil(w as f64 * 10.0), mil(ht as f64 * 10.0))
 }
 
+/// The `SHEETSTYLE` whose paper is exactly `size`, and whether it is turned to portrait.
+pub(crate) fn sheet_style(size: Point) -> Option<(i64, bool)> {
+    let is = |w: i64, h: i64| size == pt(mil(w as f64 * 10.0), mil(h as f64 * 10.0));
+    SHEETS.iter().enumerate().find_map(|(k, &(w, h))| if is(w, h) { Some((k as i64, false)) } else if is(h, w) { Some((k as i64, true)) } else { None })
+}
+
+/// Whether `r` is a parameter of the sheet itself: owned by the sheet's record, or by none.
+fn is_sheet_param(objs: &[Record], r: &Record) -> bool {
+    r.kind() == Some(T::Parameter) && r.owner_index().is_none_or(|o| objs.get(o).and_then(Record::kind) == Some(T::Sheet))
+}
+
+/// The objects [`sheet`] reads a sheet's `params` from, in the same order.
+pub(crate) fn sheet_params(objs: &[Record]) -> Vec<usize> {
+    objs.iter().enumerate().filter(|(_, r)| is_sheet_param(objs, r)).map(|(i, _)| i).collect()
+}
+
 /// A custom sheet's zone counts and margin width (Altium's X and Y Region Count and Margin
-/// Width, the latter in 10 mil units); a standard sheet keeps its template's.
+/// Width, the latter in 10 mil units); a standard sheet keeps its template's. The paper's colour,
+/// and a title block without a border, are any sheet's.
 fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
-    let Some(h) = head.filter(|h| flag(h, "USECUSTOMSHEET")) else { return Default::default() };
+    let Some(h) = head else { return Default::default() };
+    let on = |k| h.get_bool(k) == Some(true);
+    let any = coppercraft_model::sch::SheetFrame { sheet_color: own_colour(h, "AREACOLOR", PAPER_COLOR), hide_border: on("TITLEBLOCKON") && !on("BORDERON"), ..Default::default() };
+    if !flag(h, "USECUSTOMSHEET") {
+        return any;
+    }
     coppercraft_model::sch::SheetFrame {
         x_zones: int(h, "CUSTOMXZONES").clamp(0, 99) as u32,
         y_zones: int(h, "CUSTOMYZONES").clamp(0, 99) as u32,
         margin: mil(int(h, "CUSTOMMARGINWIDTH").max(0) as f64 * 10.0),
-        ..Default::default()
+        ..any
     }
 }
 
+/// Altium's usual paper, the cream [`coppercraft_model::frame::PAPER`].
+pub(crate) const PAPER_COLOR: i64 = 16_317_695;
+
 /// Bumped when the importer starts keeping something write-back would otherwise remove or move
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
-/// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]).
-pub(crate) const IMPORT_REV: u32 = 2;
+/// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]; 3: see [`NAMES_REV`];
+/// 4: see [`PAPER_REV`]).
+pub(crate) const IMPORT_REV: u32 = PAPER_REV;
+/// The [`IMPORT_REV`] from which the paper's colour, and a title block without a border, are read.
+pub(crate) const PAPER_REV: u32 = NAMES_REV + 1;
+/// The [`IMPORT_REV`] from which a second document of the same name keeps its folder in `file`.
+pub(crate) const NAMES_REV: u32 = 3;
 /// The [`IMPORT_REV`] from which a net label's justification, a port's fill and name colour, a
 /// text frame's underline, and whether a note is collapsed are read, and a note's box colours are
 /// in its frame style. An older sheet still writes back: see `writeback::older`.
@@ -340,9 +371,9 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let head = objs.iter().find(|r| r.kind() == Some(T::Sheet));
     let fonts = fonts(head);
     let size = sheet_size(head);
-    let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
+    let name = crate::base_name(file).trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
     let system_font = fonts.nth(0);
-    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false, imported: IMPORT_REV, guides: vec![], device_items: Default::default() };
+    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false, imported: IMPORT_REV, guides: vec![], device_items: Default::default(), display_unit: head.and_then(|h| h.get_i64("DISPLAY_UNIT")).and_then(|u| u.try_into().ok()) };
     let mut skipped = 0;
     let mut masks_off = 0;
     let mut linked = 0;
@@ -351,7 +382,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     for (i, r) in objs.iter().enumerate() {
         // Children are read with their parents.
         if r.owner_index().is_some() {
-            if r.kind() == Some(T::Parameter) && objs.get(r.owner_index().unwrap_or(0)).and_then(Record::kind) == Some(T::Sheet) {
+            if is_sheet_param(objs, r) {
                 sh.params.push(Param { name: text(r, "NAME"), value: text(r, "TEXT") });
             }
             continue;
@@ -426,6 +457,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 name: text(r, "NAME"),
                 params: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter)).map(|k| Param { name: text(k, "NAME"), value: text(k, "TEXT") }).collect(),
                 hidden: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter) && flag(k, "ISHIDDEN")).map(|k| text(k, "NAME")).collect(),
+                ..Default::default()
             }),
             // A collapsed mask is switched off in Altium, so it hides nothing.
             Some(T::CompileMask) if flag(r, "COLLAPSED") => {
@@ -540,7 +572,8 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             {
                 project.harness_types.push(HarnessType { name, signals });
             }
-            sh.items.push(Item { id: id(project), origin: origin(file, if n == 0 { "FileHeader" } else { "Additional" }, i), style: Default::default(), kind }.into());
+            let color = matches!(kind, Kind::SignalHarness { .. }).then(|| own_colour(&recs[i], "COLOR", crate::writeback::HARNESS_LINE)).flatten();
+            sh.items.push(Item { id: id(project), origin: origin(file, if n == 0 { "FileHeader" } else { "Additional" }, i), style: Style { color, ..Default::default() }, kind }.into());
         }
     }
     if skipped > 0 {
@@ -578,6 +611,12 @@ pub(crate) fn special_types(d: &SchDoc, sh: &Sheet) -> Vec<String> {
         let r = objs.get(it.origin.as_ref()?.index as usize)?;
         crate::part_type::read(|k| r.get_i64(k)).is_err().then(|| c.designator.clone())
     }).collect()
+}
+
+/// The Altium unique id of each sheet symbol on `sh`, which starts the ids of the board parts under it.
+pub(crate) fn symbol_ids(d: &SchDoc, sh: &Sheet) -> Vec<(coppercraft_model::Id, String)> {
+    let objs = d.objects();
+    sh.items.iter().filter(|it| matches!(it.kind, Kind::SheetSymbol(_))).filter_map(|it| Some((it.id, text(objs.get(it.origin.as_ref()?.index as usize)?, "UNIQUEID")))).collect()
 }
 
 /// Altium gives a blanket its parameters through a Parameter Set directive touching its edge:
@@ -651,6 +690,12 @@ mod tests {
 
     fn rec(s: &str) -> Record {
         Record::from_payload(0, format!("{s}\0").into_bytes())
+    }
+
+    #[test]
+    fn a_font_table_is_as_long_as_its_record_not_as_its_count() {
+        let f = fonts(Some(&rec("|RECORD=31|FONTIDCOUNT=300000|SIZE1=10|FONTNAME1=Arial")));
+        assert!((1..10).contains(&f.table.len()) && f.underlined.len() < 10, "{}", f.table.len());
     }
 
     #[test]
@@ -905,6 +950,26 @@ mod tests {
         assert_eq!((c.symbol.style(1).fill, c.symbol.style(1).color), (Some(0xFF0000), Some(0x800000)));
     }
 
+    /// The pins of the modes a part is not shown in are kept only when they differ from its own.
+    #[test]
+    fn display_modes_with_other_pins_are_kept() {
+        let read = |shown: u32, count: u32, alternate: &[&str]| {
+            let mut objs = vec![rec("|RECORD=31|"), rec(&format!("|RECORD=1|CURRENTPARTID=1|DISPLAYMODE={shown}|DISPLAYMODECOUNT={count}|"))];
+            let pin = |mode: u32, part: u32, n: &str| rec(&format!("|RECORD=2|OWNERINDEX=1|OWNERPARTID={part}|OWNERPARTDISPLAYMODE={mode}|DESIGNATOR={n}|"));
+            objs.extend([pin(0, 1, "1"), pin(0, 1, "2"), pin(0, 2, "7"), rec("|RECORD=14|OWNERINDEX=1|OWNERPARTID=1|OWNERPARTDISPLAYMODE=1|")]);
+            objs.extend(alternate.iter().map(|n| pin(1, 1, n)));
+            let children = vec![vec![], (2..objs.len()).collect(), vec![]];
+            let children: Vec<Vec<usize>> = (0..objs.len()).map(|i| children.get(i).cloned().unwrap_or_default()).collect();
+            component(&objs, &children, 1, &fonts(Some(&objs[0])), None).symbol.modes
+        };
+        assert_eq!(read(0, 2, &["2", "1"]), None, "the same pins in another order, and pin 7 is another unit's");
+        let other = |shown, m: u32, pins: &[&str]| Some(DisplayModes { shown, others: [(m, pins.iter().map(|p| p.to_string()).collect())].into() });
+        assert_eq!(read(0, 2, &["1", "3"]), other(0, 1, &["1", "3"]));
+        assert_eq!(read(1, 2, &["1", "3"]), other(1, 0, &["1", "2"]));
+        assert_eq!(read(0, 2, &[]), other(0, 1, &[]), "drawn without pins");
+        assert_eq!(read(0, 1, &["1", "3"]), None, "a mode the part no longer has");
+    }
+
     /// The date and time are filled in when printing, so they stay special strings.
     #[test]
     fn current_date_and_time_stay_special_strings() {
@@ -946,6 +1011,7 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
     let r = &objs[i];
     let part = part.or_else(|| r.get_i64("CURRENTPARTID")).unwrap_or(1).max(1);
     let mode = int(r, "DISPLAYMODE");
+    let mode_count = r.get_i64("DISPLAYMODECOUNT").unwrap_or(i64::MAX);
     let pl = Placement { at: at(r), rotation: int(r, "ORIENTATION") as f64 * 90.0, mirror: flag(r, "ISMIRRORED") };
     let f = Frame(pl);
     let mut symbol = Symbol::default();
@@ -953,6 +1019,7 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
     let mut footprints: Vec<(bool, String)> = vec![];
     let mut designator = String::new();
     let mut shown = vec![];
+    let mut modes: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
     let show = |o: &Record, name: String| coppercraft_model::params::ParamText {
         name,
         at: f.p(at(o)),
@@ -964,7 +1031,16 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
     for &k in &children[i] {
         let o = &objs[k];
         let owner_part = int(o, "OWNERPARTID");
-        let mine = (owner_part <= 0 || owner_part == part) && int(o, "OWNERPARTDISPLAYMODE") == mode;
+        let of = int(o, "OWNERPARTDISPLAYMODE");
+        let ours = owner_part <= 0 || owner_part == part;
+        let mine = ours && of == mode;
+        // A mode something is drawn in counts even without a pin; one past the count is a leftover.
+        if ours && of < mode_count && !matches!(o.kind(), Some(T::Designator | T::Parameter | T::ImplementationList)) {
+            let pins = modes.entry(of.max(0) as u32).or_default();
+            if o.kind() == Some(T::Pin) {
+                pins.insert(text(o, "DESIGNATOR"));
+            }
+        }
         match o.kind() {
             Some(T::Pin) if mine => {
                 let conglom = int(o, "PINCONGLOMERATE");
@@ -1024,6 +1100,11 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         }
     }
     footprints.sort_by_key(|(current, _)| !current);
+    let mode = mode.max(0) as u32;
+    if modes.values().any(|pins| Some(pins) != modes.get(&mode)) {
+        modes.remove(&mode);
+        symbol.modes = Some(DisplayModes { shown: mode, others: modes.into_iter().map(|(m, pins)| (m, pins.into_iter().collect())).collect() });
+    }
     Component {
         designator,
         part: part as u32,

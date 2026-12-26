@@ -9,7 +9,7 @@ use coppercraft_drc::Rat;
 use coppercraft_model::pcb;
 
 /// The ratsnest kept by the shell: the board it is of, and its lines.
-pub(super) type Rats = Option<(pcb::Board, Vec<Rat>)>;
+pub(super) type Rats = Option<(pcb::Board, Vec<Rat>, bool)>;
 
 /// What the thread sends back: the cache, and the ratsnest when it is shown.
 type Built = (BoardCache, Rats);
@@ -23,11 +23,13 @@ pub(super) struct BoardOpen {
     job: Option<(u64, Job<Built>)>,
     /// The board drawn last, by id, and the frame that drew it.
     drawn: Option<(u64, u64)>,
+    /// The frame a canvas last asked for the board being opened.
+    asked: u64,
 }
 
 impl Default for BoardOpen {
     fn default() -> Self {
-        Self { heavy: HEAVY, job: None, drawn: None }
+        Self { heavy: HEAVY, job: None, drawn: None, asked: 0 }
     }
 }
 
@@ -47,9 +49,10 @@ fn frame(ctx: &egui::Context) -> u64 {
 }
 
 impl BoardOpen {
-    /// Whether a board is being opened in the background (timing and screenshot runs wait for it).
-    pub(super) fn busy(&self) -> bool {
-        self.job.is_some()
+    /// Whether a canvas waits for a board being opened in the background (timing and screenshot
+    /// runs wait too). In 3D, or on another document, no canvas asks for it, so it is not waited for.
+    pub(super) fn busy(&self, ctx: &egui::Context) -> bool {
+        self.job.is_some() && self.asked + 1 >= frame(ctx)
     }
 
     /// The board drawn last, by id.
@@ -61,6 +64,7 @@ impl BoardOpen {
     /// still being opened (draw [`notice`] instead of the board). `shown` is `board` as the canvas
     /// draws it, and `rats` the ratsnest to fill in with it when the ratsnest is shown.
     pub(super) fn ready(&mut self, cache: &mut BoardCache, rats: Option<&mut Rats>, ctx: &egui::Context, key: u64, board: &pcb::Board, shown: &pcb::Board) -> Option<bool> {
+        self.asked = frame(ctx);
         let ready = self.prepare(cache, rats, ctx, key, board, shown);
         if ready.is_some() {
             self.job = None;
@@ -98,7 +102,7 @@ impl BoardOpen {
                 let lines = scope.spawn(|| whole.as_ref().map(coppercraft_drc::ratsnest));
                 (BoardCache::build(key, &drawn), lines.join().ok().flatten())
             });
-            (built, whole.zip(lines))
+            (built, whole.zip(lines).map(|(b, l)| (b, l, false)))
         };
         self.job = Some((key, Job::start(&format!("Opening {}", board.name), ctx, work)));
         None
@@ -153,12 +157,12 @@ mod tests {
         // A light board is ready in the same frame.
         let mut open = BoardOpen::default();
         assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), Some(true));
-        assert!(!open.busy() && rats.is_none(), "the canvas works a light board's ratsnest out itself");
+        assert!(!open.busy(&ctx) && rats.is_none(), "the canvas works a light board's ratsnest out itself");
         // Made heavy, it is not ready at once, and the window keeps running until it is.
         let (mut cache, mut open) = (BoardCache::default(), BoardOpen { heavy: 0, ..Default::default() });
         assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), None);
-        assert!(open.busy());
-        assert!(wait(&mut open, &mut cache, &mut rats, &ctx, 1, &b) && !open.busy());
+        assert!(open.busy(&ctx));
+        assert!(wait(&mut open, &mut cache, &mut rats, &ctx, 1, &b) && !open.busy(&ctx));
         assert_eq!(rats.as_ref().map(|r| (r.0 == b, r.1.len())), Some((true, coppercraft_drc::ratsnest(&b).len())));
         // An edit to the board on screen is drawn in its own frame.
         let mut edited = b.clone();
@@ -169,6 +173,19 @@ mod tests {
         assert_eq!(open.ready(&mut cache, None, &ctx, 3, &b, &b), None);
         assert_eq!(open.ready(&mut cache, None, &ctx, 4, &b, &b), None);
         assert_eq!(open.job.as_ref().map(|j| j.0), Some(4));
+    }
+
+    #[test]
+    fn a_board_left_while_it_opens_is_not_waited_for() {
+        let (b, ctx) = (board(), egui::Context::default());
+        let (mut cache, mut rats, mut open): (BoardCache, Rats, _) = (Default::default(), None, BoardOpen { heavy: 0, ..Default::default() });
+        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), None);
+        // Some frames in 3D: the 2D canvas is not drawn, so nothing takes the result.
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        }
+        assert!(!open.busy(&ctx), "a timed 3D run would wait for ever");
+        assert!(wait(&mut open, &mut cache, &mut rats, &ctx, 1, &b), "back in 2D it opens as before");
     }
 
     #[test]

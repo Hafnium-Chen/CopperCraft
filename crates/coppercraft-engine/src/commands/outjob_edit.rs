@@ -223,7 +223,7 @@ cmd!(OUTJOB_ENABLE, "outjob.output.enable", "Enable Output", "Turn one output of
         Ok(json!({"job": path, "output": full, "enabled": a.enabled, "message": message}))
     });
 
-cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's settings in an Output Job file, as its Configure dialog or the Properties panel in the Output Job editor: Gerber layers and expansions, BOM columns and grouping, pick and place units and columns, file names. `settings` holds only the values to change; the rest stay. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name only one container has. A wrong setting name is refused with the names that output has.", edits: false, effect: Files,
+cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's settings in an Output Job file, as its Configure dialog or the Properties panel in the Output Job editor: Gerber layers and expansions, BOM columns and grouping, pick and place units and columns, file names. `settings` holds only the values to change; the rest stay. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name only one container has. A wrong setting name is refused with the names that output has, and so is a Gerber layer (`layers`, `exclude`) that no Gerber has.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -246,6 +246,9 @@ cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's
         let empty = |x: &Value| x.is_null() || *x == json!([]) || *x == json!(false);
         if let Some(k) = a.settings.iter().find(|(k, x)| back["settings"].get(k.as_str()).is_none() && !empty(x)).map(|(k, _)| k) {
             return Err(Error::Refused(format!("{} has no setting {k}: use one of {}", o.name, known.join(", "))));
+        }
+        if let Kind::Gerber(g) = &kind {
+            g.check_layers().map_err(|e| Error::Refused(format!("{}: {e}", o.name)))?;
         }
         o.kind = kind;
         let full = full_name(&job, ci, oi);
@@ -473,14 +476,17 @@ fn detail(v: &Value) -> String {
 
 /// The files of the job's check reports (drc_report, erc_report, design_check) that `outjob.run`
 /// will write for board `board`, by kind id: only those enabled and chosen by `only`.
+/// They go by kind and, for the design check, by the variant it looked at.
 /// The second part is what failed, in words: design rules errors, electrical rules errors and the
 /// blocking design checks that do not pass.
-pub(super) type Reports = (std::collections::HashMap<&'static str, Vec<(String, Vec<u8>)>>, Vec<String>);
+pub(super) type Reports = (std::collections::HashMap<(&'static str, Option<String>), Vec<(String, Vec<u8>)>>, Vec<String>);
 
 pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, only: Option<&str>) -> Result<Reports, Error> {
-    let wanted: Vec<&'static str> = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o)))
+    let active = s.project.active_variant().map(|v| v.name.as_str());
+    let wanted: Vec<(&'static str, Option<String>)> = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o)))
         .filter(|(c, o)| o.enabled && only.is_none_or(|w| c.name.eq_ignore_ascii_case(w) || o.name.eq_ignore_ascii_case(w)))
-        .filter_map(|(_, o)| matches!(o.kind, Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck).then(|| o.kind.id())).collect();
+        .filter(|(_, o)| matches!(o.kind, Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck))
+        .map(|(_, o)| (o.kind.id(), job.builds(Some(o), active).filter(|_| o.kind.follows_variant()).map(str::to_string))).collect();
     let mut out = std::collections::HashMap::new();
     let mut failed: Vec<String> = vec![];
     if wanted.is_empty() {
@@ -495,8 +501,8 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
         None => return Err(Error::Refused(format!("the project has no board {board} (it has {})", s.project.boards.len()))),
     };
     let date = coppercraft_outjob::today();
-    for id in wanted {
-        if (boardless && id != "erc_report") || out.contains_key(id) {
+    for (id, variant) in wanted {
+        if (boardless && id != "erc_report") || out.contains_key(&(id, variant.clone())) {
             continue;
         }
         let file = match id {
@@ -525,11 +531,11 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
                 (format!("{name}-ERC.html"), page("Electrical Rules Check Report", [&name, &board_name, &date], errors == 0, &verdict, &["No.", "Severity", "Message", "How to fix"], &rows))
             }
             _ => {
-                let check = s.run("design.check", json!({"board": board}))?;
+                let check = s.run("design.check", json!({"board": board, "variant": variant.as_deref().unwrap_or(""), "limit": 0}))?;
                 let ready = check["ready"].as_bool().unwrap_or(false);
                 if !ready {
                     let names: Vec<&str> = check["failing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                    failed.push(format!("design check: {}", names.join(", ")));
+                    failed.push(format!("design check{}: {}", variant.as_ref().map_or(String::new(), |v| format!(" of variant {v}")), names.join(", ")));
                 }
                 let rows: Vec<(bool, Vec<String>)> = check["checks"].as_array().into_iter().flatten().map(|c| {
                     let ok = c["ok"].as_bool().unwrap_or(false);
@@ -538,10 +544,10 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
                     (ok || !c["blocking"].as_bool().unwrap_or(true), vec![c["name"].as_str().unwrap_or("").to_string(), what, details.join("; "), if ok { String::new() } else { c["fix"].as_str().unwrap_or("").to_string() }])
                 }).collect();
                 let verdict = if ready { "Ready to order: every blocking check passes".to_string() } else { format!("Not ready to order: {} blocking check(s) fail", check["failing"].as_array().map_or(0, Vec::len)) };
-                (format!("{name}-Design-Check.html"), page("Design Check Report", [&name, &board_name, &date], ready, &verdict, &["Check", "Result", "Details", "How to fix"], &rows))
+                (format!("{name}-Design-Check.html"), page("Design Check Report", [&name, &variant.as_ref().map_or(board_name.clone(), |v| format!("{board_name}, variant {v}")), &date], ready, &verdict, &["Check", "Result", "Details", "How to fix"], &rows))
             }
         };
-        out.insert(id, vec![file]);
+        out.insert((id, variant), vec![file]);
     }
     Ok((out, failed))
 }
@@ -616,6 +622,11 @@ mod tests {
         assert!(err.contains("no setting unitz") && err.contains("units"), "{err}");
         let err = s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": name, "settings": {"units": "inch"}})).unwrap_err().to_string();
         assert!(err.contains("units"), "{err}");
+        let gerber = s.run("outjob.setup", json!({"kind": "gerber"})).unwrap();
+        let mut set = |settings: serde_json::Value| s.run("outjob.output.set", json!({"job": gerber["job"], "output": gerber["output"], "settings": settings}));
+        let err = set(json!({"layers": ["F_Cu", "Top Solder"]})).unwrap_err().to_string();
+        assert!(err.contains("Top Solder") && err.contains("F_Mask"), "{err}");
+        assert_eq!(set(json!({"exclude": ["Mechanical_1", "in2_cu"]})).unwrap()["settings"]["exclude"], json!(["Mechanical_1", "in2_cu"]));
         std::fs::remove_dir_all(&dir).ok();
     }
 

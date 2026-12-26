@@ -111,6 +111,9 @@ impl Shell {
     /// save that did not happen stops here.
     fn pe_mark_verified(&mut self, id: &str, check: &Check) -> Result<(), String> {
         self.pe_command("part.save");
+        if self.pn.fp_save.is_some() {
+            return Err("Answer the question about the footprint first, then mark it again.".into());
+        }
         let open = self.session.editing.iter().find(|p| p.id == id);
         let saved = self.session.library.get(id);
         if !open.zip(saved).is_some_and(|(a, b)| a.symbol == b.symbol && a.units == b.units && a.footprint == b.footprint) {
@@ -130,7 +133,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pe-check-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.engine("project.save", json!({"path": dir.join("check.ccprj")})).expect("saved");
+        s.engine_now("project.save", json!({"path": dir.join("check.ccprj")})).expect("saved");
         s.dispatch("app.new.library.schematic_library");
         s.dispatch("part.pin_editor.add");
         let now = |s: &Shell| s.pe_active().unwrap().0;

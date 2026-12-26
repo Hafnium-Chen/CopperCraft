@@ -5,7 +5,7 @@ use super::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Placement, Point, pt};
-use coppercraft_model::{Id, pcb, sch};
+use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Shape, Stroke};
 use serde_json::{Value, json};
 
@@ -62,6 +62,8 @@ pub enum Tool {
     Track { op: super::trackedit::Op, from: Option<(Point, u64)> },
     /// Lasso Select: the corners clicked so far (shell/selmore.rs).
     Lasso { points: Vec<Point> },
+    /// Inside Area, Outside Area and Toggle Selection on a board: which of `AREAS`, and the first corner (shell/selmore.rs).
+    Pick { area: usize, corner: Option<Point> },
     /// Interactive (Diff Pair) Length Tuning (shell/tune_tool.rs).
     Tune(Box<super::tune_tool::Tune>),
     /// Board Planning Mode's split line and move board shape tools (shell/planning.rs).
@@ -227,6 +229,7 @@ impl Tool {
             Tool::Dimension { .. } => "Dimension",
             Tool::Track { op, .. } => op.name(),
             Tool::Lasso { .. } => "Lasso Select",
+            Tool::Pick { area, .. } => super::selmore::AREAS[*area].1,
             Tool::Tune(t) => t.name(),
             Tool::Plan(t) => t.name(),
         }
@@ -315,6 +318,9 @@ impl Shell {
     /// track or wire chain, a shape's corners, a half-drawn arc or dimension) and keeps the tool;
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
+        if self.poly_drop() {
+            return;
+        }
         self.st.selected_entry = None;
         self.st.part_text = None;
         use super::board_edit::Edit;
@@ -337,6 +343,7 @@ impl Shell {
             Tool::StitchArea { first: Some(_) } => self.tool = Tool::StitchArea { first: None },
             Tool::Track { op, from: Some(_) } => self.tool = Tool::Track { op, from: None },
             Tool::Lasso { points } if !points.is_empty() => self.lasso_finish(),
+            Tool::Pick { area, corner: Some(_) } => self.tool = Tool::Pick { area, corner: None },
             Tool::Dimension { points } if !points.is_empty() => {
                 self.dim_click(points[0], Click::Right);
             }
@@ -374,16 +381,13 @@ impl Shell {
     /// A snapped board point and, when it lands on a pad, via or track end, that object's net
     /// (None for no net).
     pub(super) fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
-        let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, super::board_props::step()), None) };
-        board_snap(b, raw, tol, super::prefs::board_grid(), &|l| self.can_pick(l))
+        let (at, copper, _) = self.board_line(raw, tol);
+        (at, copper)
     }
 
     /// Where the active tool would put something for a raw cursor point.
     pub(super) fn tool_point(&self, raw: Point, tol: Coord) -> Point {
-        match self.kind() {
-            DocKind::Schematic => self.sch_point(raw),
-            DocKind::Pcb => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
-        }
+        self.tool_line(raw, tol).0
     }
 
     /// One click on the canvas at a raw document point.
@@ -425,6 +429,7 @@ impl Shell {
             || self.dim_click(at, click)
             || self.track_click(raw, at, click, tol)
             || self.lasso_click(raw, click)
+            || self.area_pick_click(raw, at, click, tol)
         {
             return;
         }
@@ -449,10 +454,13 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Pick { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
                 if self.opts.shift {
-                    let all = self.picks_at(raw, tol);
+                    if self.toggle_part_text(raw, tol) {
+                        return;
+                    }
+                    let all = self.choices_at(raw, tol);
                     if let Some(&hit) = all.first() {
                         self.st.selected_entry = None;
                         let before = self.session.selection.clone();
@@ -594,6 +602,7 @@ impl Shell {
     /// Canvas input and the tool overlay, after the document is drawn.
     pub(super) fn tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) {
         self.plan_guard();
+        self.lining_zoom(&xf);
         let tol = (PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         let raw = self.pointer(resp, &xf);
         // Read before the click: the right click that ends a tool must not also open the menu.
@@ -622,6 +631,9 @@ impl Shell {
         self.hover_net = raw.filter(|_| !self.plan_on()).and_then(|q| Some(self.copper_net(q, tol)?.unwrap_or_else(|| "No Net".into())));
         if let (Some(_), Some(now)) = (self.drag, raw) {
             self.drag_preview(now);
+            if let Some(start) = self.drag.filter(|_| self.drag_view.is_some()) {
+                self.draw_lines_up(p, &xf, &self.drag_line(start, now).1);
+            }
         }
         if let Some(cur) = raw.filter(|_| self.opts.boxsel.is_some()) {
             self.box_frame(p, &xf, cur);
@@ -631,6 +643,7 @@ impl Shell {
         let hover = raw.filter(|_| self.tool == Tool::Select && self.drag.is_none() && self.opts.boxsel.is_none() && self.opts.carry == 0 && (resp.hovered() || self.dev.cursor.is_some()));
         self.pick_list_frame(&resp.ctx, p.clip_rect(), &xf, tol);
         self.draw_selection(p, &xf, hover, tol);
+        self.poly_draw(p, &xf, hover, tol);
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.pair_offer_popup(&resp.ctx, p, &xf);
@@ -642,10 +655,15 @@ impl Shell {
         self.board_ghost_sync();
         if let Some(raw) = raw {
             if self.tool != Tool::Select {
-                self.draw_tool(p, &xf, self.tool_point(raw, tol));
+                let (at, guides) = self.tool_line(raw, tol);
+                self.draw_tool(p, &xf, at);
+                self.draw_lines_up(p, &xf, &guides);
+                self.draw_edge_size(p, &xf, at);
             }
             if self.kind() == DocKind::Schematic {
                 self.snap_marker(p, &xf, raw);
+            } else if let Some(at) = self.route_target(raw, tol) {
+                super::sch_snap::draw_marker(p, xf.p(at), 7.0);
             }
         }
     }
@@ -680,7 +698,7 @@ impl Shell {
     }
 
     /// Toggle the picked object, respecting PCB unions just as ordinary selection does.
-    fn toggle_clicked_selection(&mut self, picked: Sel) {
+    pub(super) fn toggle_clicked_selection(&mut self, picked: Sel) {
         let mut items = self.session.selection.clone();
         if items.contains(&picked) {
             let union = match picked {
@@ -734,10 +752,31 @@ impl Shell {
         self.opts.last_pick.filter(|(at, s)| at.distance(raw) <= (tol / 2) as f64 && self.session.selection.contains(s)).map(|p| p.1)
     }
 
+    /// What clicks at `raw` go through: [`Shell::picks_at`] without the pours and copper regions that
+    /// lie hidden there behind something else. Such an area is still picked by its edge, where
+    /// nothing covers it, or with its own layer active. Of areas alone, those on the layer of the first stay.
+    pub(super) fn choices_at(&self, raw: Point, tol: Coord) -> Vec<Sel> {
+        let mut all = self.picks_at(raw, tol);
+        let Some(&first) = all.first() else { return all };
+        let top = self.copper_area(first);
+        all.retain(|s| *s == first || !self.in_area(*s, raw, tol) || self.copper_area(*s).is_none_or(|l| Some(l) == top));
+        all
+    }
+
+    /// The layer of a pour or copper region of the board.
+    fn copper_area(&self, sel: Sel) -> Option<pcb::Layer> {
+        let Sel::Board { board, id } = sel else { return None };
+        match &self.board_item(board, id)?.kind {
+            pcb::Kind::Pour(p) => Some(p.layer),
+            pcb::Kind::Region { layer, kind: pcb::RegionKind::Copper, .. } => Some(*layer),
+            _ => None,
+        }
+    }
+
     /// What is under `raw`, and which of it a click there selects: the first thing, and on a second
     /// click in the same spot the one after what is selected.
     fn next_picks(&self, raw: Point, tol: Coord) -> (Vec<Sel>, usize) {
-        let all = self.picks_at(raw, tol);
+        let all = self.choices_at(raw, tol);
         let held = self.held_pick(raw, tol).and_then(|h| all.iter().position(|s| *s == h));
         let next = held.map_or(0, |i| (i + 1) % all.len());
         (all, next)
@@ -745,7 +784,7 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
-        if self.pe_drag_begin(start, tol) || self.two_begin(start, tol) || self.plan_on() {
+        if self.pe_drag_begin(start, tol) || self.two_begin(start, tol) || self.plan_on() || self.poly_begin(start, tol) {
             return;
         }
         self.st.selected_entry = None;
@@ -756,7 +795,11 @@ impl Shell {
         if self.opts.drag_text.is_none() && let Some(sh) = self.sheet_index().and_then(|i| self.session.project.sheets.get(i)) {
             self.opts.drag_text = view::sch_label_at(sh, start, tol);
         }
-        if self.opts.drag_text.is_some() {
+        if let Some(label) = &self.opts.drag_text {
+            // A part text that is not selected is selected alone; one that is takes the others along.
+            if label.starts_with("D:") || label.starts_with("C:") {
+                self.pick_texts(self.held_labels(label));
+            }
             (self.drag, self.drag_view) = (Some(start), None);
             return;
         }
@@ -798,10 +841,7 @@ impl Shell {
                 let (id, name) = l[2..].split_once('|').unwrap_or_default();
                 ("sch.component.set_param", json!({"sheet": self.sheet_index().unwrap_or(0), "id": id.parse::<u64>().unwrap_or(0), "name": name, "by": [d.x, d.y]}))
             },
-            Some(l) => {
-                let (des, unit) = l[2..].split_once('#').map_or((&l[2..], None), |(a, b)| (a, b.parse::<u32>().ok()));
-                ("sch.label.move", json!({"designator": des, "unit": unit, "which": if l.starts_with('C') { "comment" } else { "designator" }, "dx": d.x, "dy": d.y}))
-            },
+            Some(l) => self.move_texts(l, d),
             // A plain move leaves the wires behind; Ctrl+drag and Move > Drag keep them on.
             None if self.kind() == DocKind::Schematic && !self.ssnap.keep => ("edit.move", json!({"dx": d.x, "dy": d.y})),
             None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y})),
@@ -815,10 +855,15 @@ impl Shell {
     /// or track end lands on that (pointer size does not count, so preview and drop agree); a dragged designator moves by whole grid steps.
     /// With Ctrl held it goes exactly as far as the pointer (`drag_unsnapped`).
     fn drag_delta(&self, start: Point, now: Point) -> Point {
+        self.drag_line(start, now).0
+    }
+
+    /// [`Shell::drag_delta`], with what the drag lined up with.
+    fn drag_line(&self, start: Point, now: Point) -> super::lining::Lined {
         use coppercraft_engine::pcb_snap::{drag_offset, hot_spot};
-        let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| Some((i, self.session.project.boards.get(i)?))) {
-            Some((i, b)) => {
-                let ids: Vec<Id> = self.session.selection.iter().filter_map(|s| if let Sel::Board { board, id } = *s { (board == i).then_some(Id(id)) } else { None }).collect();
+        let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| self.session.project.boards.get(i)) {
+            Some(b) => {
+                let ids = self.board_ids();
                 let under = |p| super::board_props::snap().object_but(b, p, 0, &ids, &|l| self.can_pick(l)).map(|o| o.0);
                 let spot = hot_spot(b, &ids, start);
                 // What was under the press already does not pull, unless the held point was on it and
@@ -826,12 +871,15 @@ impl Shell {
                 let home = start.distance(now) < self.grid() as f64;
                 let onto = under(now).filter(|to| (home && spot == Some(*to)) || under(start) != Some(*to));
                 let held = onto.and_then(|to| Some(to - spot?));
-                held.unwrap_or_else(|| drag_offset(b, &ids, start, now, self.grid()))
+                match held {
+                    Some(d) => (d, vec![]),
+                    None => self.board_drag_line(&ids, start, now, drag_offset(b, &ids, start, now, self.grid())),
+                }
             }
-            None => snap(now - start, self.grid()),
+            None => (snap(now - start, self.grid()), vec![]),
         };
         // A press and release without a move is a click, which moves nothing.
-        if start == now { Point::ZERO } else if self.drag_unsnapped() { now - start } else { self.sch_drag_delta(start, now).unwrap_or_else(free) }
+        if start == now { (Point::ZERO, vec![]) } else if self.drag_unsnapped() { (now - start, vec![]) } else { self.sch_drag_delta(start, now).unwrap_or_else(free) }
     }
 
     /// Whether Ctrl is held in a drag that may leave the grid: anything on a board, and text on a
@@ -843,7 +891,7 @@ impl Shell {
 
     /// Release: one undoable drag that keeps wires and tracks connected.
     pub(super) fn drag_end(&mut self, end: Point) {
-        if self.pe_drag_end(end) || self.two_end(end) {
+        if self.pe_drag_end(end) || self.two_end(end) || self.poly_end(end) {
             return;
         }
         let view = self.drag_view.take();
@@ -871,6 +919,9 @@ impl Shell {
 
     /// While dragging, the document as it would be after the drag, drawn instead of the real one.
     pub(super) fn drag_preview(&mut self, now: Point) {
+        if self.poly_move(now) {
+            return;
+        }
         let Some(start) = self.drag else { return };
         let d = self.drag_delta(start, now);
         let plain = !self.ssnap.keep;
@@ -901,6 +952,9 @@ impl Shell {
     }
 
     fn draw_selection(&mut self, p: &egui::Painter, xf: &view::Xf, hover: Option<Point>, tol: Coord) {
+        if !self.session.selection.is_empty() {
+            self.st.part_text = None;
+        }
         let (sheet, board) = (self.sheet_index(), self.board_index());
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         if let Some((index, sheet)) = sheet.and_then(|index| project.sheets.get(index).map(|sheet| (index, sheet))) {
@@ -909,7 +963,7 @@ impl Shell {
             let committed = self.cross.netlist.as_ref()
                 .filter(|(edits, _)| *edits == self.session.edits && self.drag_view.is_none())
                 .map(|(_, nets)| nets);
-            self.sheet_cache.update(key, project, index, committed);
+            self.sheet_cache.update(key, project, index, committed, self.rep.marks.built());
         }
         let selection = self.box_live().unwrap_or(&self.session.selection);
         // Sheet objects light up along their own lines, text and bodies; wires show a grip at
@@ -921,10 +975,13 @@ impl Shell {
                 _ => None,
             }).collect();
             let entry_hover = hover.and_then(|q| view::pick_sheet_entry(sh, q, tol));
-            if entry_hover.is_none()
+            let faint = Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 60);
+            if let Some(r) = hover.and_then(|q| view::hovered_label(&self.sheet_cache, sh, q, tol)) {
+                view::text_mark(p, xf, r, faint);
+            } else if entry_hover.is_none()
                 && let Some(h) = hover.and_then(|q| view::pick_sheet(sh, q, tol)).filter(|h| !ids.contains(h))
             {
-                view::sheet_glow(p, xf, &self.sheet_cache, sh, &[h], Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 60), 2.0);
+                view::sheet_glow(p, xf, &self.sheet_cache, sh, &[h], faint, 2.0);
             }
             if let Some((symbol, entry)) = entry_hover.and_then(|(id, index)| view::sheet_entry_ref(sh, id, index)) {
                 view::sheet_entry(p, xf, symbol, entry, true);
@@ -934,11 +991,8 @@ impl Shell {
             {
                 view::sheet_entry(p, xf, symbol, entry, true);
             }
-            if self.tool == Tool::Select
-                && let Some(r) = self.picked_text_rect()
-            {
-                let r = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)).expand(2.0);
-                p.rect_stroke(r, 0.0, egui::Stroke::new(1.5, Color32::from_rgb(0x00, 0xB4, 0xFF)), egui::StrokeKind::Outside);
+            for r in if self.tool == Tool::Select { self.text_marks(sh) } else { vec![] } {
+                view::text_mark(p, xf, r, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130));
             }
             view::sheet_glow(p, xf, &self.sheet_cache, sh, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
             for q in view::label_marks(sh, s, self.cross.netlist.as_ref().map(|(_, n)| n), &ids) {
@@ -951,11 +1005,13 @@ impl Shell {
         }
         if let Some(index) = board {
             let stroke = Stroke::new(1.5, view::SELECTED);
-            for sel in selection {
-                view::board_selected(p, xf, index, project, sel, stroke, 40);
+            let grips = self.poly_shown();
+            view::board_selected(p, xf, index, project, selection.iter().filter(|s| Some(**s) != grips), stroke, 40);
+            if let Some(b) = project.boards.get(index).filter(|_| !selection.is_empty()) {
+                self.blocked.say_again(p, xf, b, &self.layers);
             }
             if let Some((sel, stroke)) = self.hot_pick(hover, tol, stroke.color).filter(|(s, _)| !selection.contains(s)) {
-                view::board_selected(p, xf, index, project, &sel, stroke, 15);
+                view::board_selected(p, xf, index, project, [&sel], stroke, 15);
             }
         }
     }
@@ -1002,6 +1058,11 @@ impl Shell {
             }
             Tool::Track { .. } => self.track_draw(p, xf, at),
             Tool::Lasso { .. } => self.lasso_draw(p, xf, at),
+            Tool::Pick { corner, .. } => {
+                if let Some(a) = *corner {
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), xf.p(at)), 0.0, Stroke::new(1.0, super::selmore::LINE), egui::StrokeKind::Middle);
+                }
+            }
             Tool::Tune(_) => {
                 self.tune_draw(p, xf, at);
             }
@@ -1135,7 +1196,7 @@ impl Shell {
                         ui.end_row();
                         ui.label("");
                         ui.vertical(|ui| {
-                            if let Some(f) = super::font_pick::picker_as(ui, "label_font", &self.opts.label_font, "Default", "The schematic's own font on screen, stroke letters in PDF") {
+                            if let Some(f) = super::font_pick::picker_as(ui, "label_font", &self.opts.label_font, "Default") {
                                 self.opts.label_font = f;
                             }
                         });
@@ -1197,6 +1258,13 @@ impl Shell {
                     Tool::Lasso { points } => {
                         ui.weak(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
                     }
+                    Tool::Pick { area, corner } => {
+                        ui.weak(match (super::selmore::AREAS[*area].2, corner.is_some()) {
+                            (false, _) => "Click an object to select it or take it out of the selection",
+                            (true, false) => "Click two opposite corners, or drag from one to the other",
+                            (true, true) => "Click the opposite corner",
+                        });
+                    }
                     Tool::Wire { .. } => {
                         ui.label("Width");
                         egui::ComboBox::from_id_salt("wire_width").selected_text(self.opts.wire_width.clone()).show_ui(ui, |ui| {
@@ -1226,87 +1294,6 @@ impl Shell {
             if let Some((now, _)) = via {
                 self.route_via_picked(now);
             }
-            return;
-        }
-        if self.part_item_props(ui) {
-            return;
-        }
-        if let [Sel::Board { board, id }] = self.session.selection.as_slice() {
-            let (board, id) = (*board, *id);
-            if !self.array_properties(ui, board, id) {
-                self.board_properties(ui, board, id);
-            }
-            return;
-        }
-        let selection = self.session.selection.clone();
-        if selection.iter().any(|item| !matches!(item, Sel::Sheet { .. })) {
-            ui.weak(format!("{} selected", selection.len()));
-            return;
-        }
-        self.pn_sch_props(ui, &selection);
-    }
-
-    /// Properties of one board object: the net (editable for tracks, vias and free pads) and its
-    /// sizes; for a footprint, each pad and its net.
-    pub(super) fn board_properties(&mut self, ui: &mut egui::Ui, board: usize, id: u64) {
-        let Some(b) = self.session.project.boards.get(board) else { return };
-        let mm = |v: Coord| super::panels::len_text(v, self.units_mm);
-        let layer = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
-        let net_of = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();
-        if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
-            ui.strong(format!("Component {}", c.designator));
-            ui.weak(&c.footprint.name);
-            egui::Grid::new("fp_pads").num_columns(2).striped(true).show(ui, |ui| {
-                ui.strong("Pad");
-                ui.strong("Net");
-                ui.end_row();
-                for i in &c.footprint.items {
-                    if let pcb::Kind::Pad(p) = &i.kind {
-                        ui.label(&p.name);
-                        ui.label(net_of(p.net.or(i.net)));
-                        ui.end_row();
-                    }
-                }
-            });
-            return;
-        }
-        let Some(item) = b.items.iter().find(|i| i.id.0 == id) else { return };
-        let net = match &item.kind {
-            pcb::Kind::Pad(p) => p.net.or(item.net),
-            _ => item.net,
-        };
-        let (title, rows) = match &item.kind {
-            pcb::Kind::Track { layer: l, a, b: e, width } => ("Track", vec![("Layer", layer(*l)), ("Width", mm(*width)), ("Length", mm(a.distance(*e) as Coord))]),
-            pcb::Kind::Arc { layer: l, width, .. } => ("Arc", vec![("Layer", layer(*l)), ("Width", mm(*width))]),
-            pcb::Kind::Via(v) => ("Via", vec![("Diameter", mm(v.diameter)), ("Hole", mm(v.hole)), ("Layers", format!("{} to {}", layer(v.from), layer(v.to)))]),
-            pcb::Kind::Pour(p) => ("Polygon Pour", vec![("Name", p.name.clone()), ("Layer", layer(p.layer)), ("Remove Islands", if p.remove_islands { "Yes" } else { "No" }.into()), ("Filled", format!("{} piece(s)", p.fill.len()))]),
-            pcb::Kind::Pad(p) => ("Pad", vec![("Designator", p.name.clone()), ("Layer", layer(p.layer)), ("Size", format!("{} x {}", mm(p.size.x), mm(p.size.y))), ("Hole", p.hole.as_ref().map_or("None".into(), |h| mm(h.diameter)))]),
-            _ => {
-                ui.weak("1 selected");
-                return;
-            }
-        };
-        let now = net.and_then(|n| b.net_name(n)).map(str::to_string);
-        let names: Vec<String> = b.nets.iter().map(|n| n.name.clone()).collect();
-        let mut pick: Option<Option<String>> = None;
-        ui.strong(title);
-        egui::Grid::new("board_props").num_columns(2).show(ui, |ui| {
-            ui.label("Net");
-            pick = super::net_pick::combo(ui, "board_prop_net", now.as_deref(), &names, Some("No Net"));
-            ui.end_row();
-            for (name, v) in rows {
-                ui.label(name);
-                ui.label(v);
-                ui.end_row();
-            }
-        });
-        let pour = title == "Polygon Pour";
-        if let Some(net) = pick.filter(|n| *n != now) {
-            if pour {
-                self.engine_start("pcb.pour.set", json!({"board": board, "id": id, "net": net}));
-                return;
-            }
-            self.engine_start("pcb.set_net", json!({"items": [{"in": "board", "board": board, "id": id}], "net": net}));
         }
     }
 }
@@ -1318,7 +1305,7 @@ fn board_snap(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn Fn
     let o = super::board_props::snap();
     match o.object(b, raw, tol, seen) {
         Some((c, net)) => (c, Some(net.and_then(|n| b.net_name(n)).map(str::to_string))),
-        None => (o.free(Some(b), raw, grid, seen), None),
+        None => (o.free(raw, grid), None),
     }
 }
 
@@ -1326,9 +1313,9 @@ fn board_snap(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn Fn
 /// or arc under it (its centre line, on its layer, which comes back too), else on the nearest
 /// pad, via or track end within three grid steps; with none, a free track on no net starts at the
 /// grid point.
-fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> (Point, Option<Option<String>>, Option<pcb::Layer>) {
+pub(super) fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> (Point, Option<Option<String>>, Option<pcb::Layer>) {
     match board_snap(b, raw, tol, grid, seen) {
-        (_, None) => match track_under(b, raw, tol, seen) {
+        (_, None) => match track_under(b, raw, tol, &|l, _| seen(l)) {
             Some((at, layer, net)) => (at, Some(net), Some(layer)),
             None => {
                 let (at, copper) = board_snap(b, raw, tol.max(3 * grid), grid, seen);
@@ -1339,9 +1326,9 @@ fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord, seen: &dyn F
     }
 }
 
-/// The free track or arc under `q` (nearest first): the closest point on its centre line, its
-/// layer and its net.
-fn track_under(b: &pcb::Board, q: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(Point, pcb::Layer, Option<String>)> {
+/// The free track or arc under `q` (nearest first) of those `of` lets through by layer and net: the
+/// closest point on its centre line, its layer and its net.
+pub(super) fn track_under(b: &pcb::Board, q: Point, tol: Coord, of: &dyn Fn(pcb::Layer, Option<pcb::NetId>) -> bool) -> Option<(Point, pcb::Layer, Option<String>)> {
     let foot = |a: Point, c: Point| {
         let (dx, dy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
         let l2 = dx * dx + dy * dy;
@@ -1351,14 +1338,15 @@ fn track_under(b: &pcb::Board, q: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -
     };
     let mut best: Option<(f64, Point, pcb::Layer, Option<pcb::NetId>)> = None;
     for it in &b.items {
-        let (layer, width, pts) = match &it.kind {
-            pcb::Kind::Track { layer, a, b, width } => (*layer, *width, vec![*a, *b]),
-            pcb::Kind::Arc { layer, arc, width } => (*layer, *width, arc.flatten(1_000)),
-            _ => continue,
-        };
-        if !matches!(layer, pcb::Layer::Copper(_)) || !seen(layer) {
+        let layer = view::layer_of(&it.kind);
+        if !matches!(layer, pcb::Layer::Copper(_)) || !of(layer, it.net) {
             continue;
         }
+        let (width, pts) = match &it.kind {
+            pcb::Kind::Track { a, b, width, .. } => (*width, vec![*a, *b]),
+            pcb::Kind::Arc { arc, width, .. } => (*width, arc.flatten(1_000)),
+            _ => continue,
+        };
         for w in pts.windows(2) {
             let (p, d) = foot(w[0], w[1]);
             if d <= (width / 2 + tol) as f64 && best.as_ref().is_none_or(|x| d < x.0) {
@@ -1615,6 +1603,70 @@ mod tests {
         // The track stays level, and a short piece joins it to the via's new centre.
         assert!(b.items.iter().any(|i| i.id.0 == track && matches!(i.kind, pcb::Kind::Track { a, b, .. } if a.y == start.y && b.y == start.y)));
         assert!(b.items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == start + delta || b == start + delta)));
+    }
+
+    /// Push Obstacles: a via pushed on the way is back in its place when the pointer goes back, and
+    /// the drop is the same whichever way the pointer came.
+    #[test]
+    fn a_pushed_via_comes_back_when_the_pointer_does() {
+        let mm = |x: i64, y: i64| pt(x * 1_000_000, y * 1_000_000);
+        let drop_by = |way: &[Point]| {
+            let mut s = Shell::new(&egui::Context::default(), None);
+            s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+            s.opts.route_mode = 1;
+            let board = s.board_index().unwrap();
+            for (at, net) in [(mm(10, 10), "A"), (mm(12, 10), "B")] {
+                s.session.run("pcb.place.via", json!({"board": board, "at": [at.x, at.y], "diameter": "0.6mm", "hole": "0.3mm", "net": net})).unwrap();
+            }
+            let vias = |p: &coppercraft_model::Project| p.boards[board].items.iter().filter_map(|i| if let pcb::Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect::<Vec<_>>();
+            s.drag_begin(mm(10, 10), 150_000);
+            let seen: Vec<_> = way.iter().map(|&q| {
+                s.drag_preview(q);
+                vias(s.drag_view.as_ref().map_or(&s.session.project, |v| &v.1))
+            }).collect();
+            s.drag_end(way[way.len() - 1]);
+            (seen, vias(&s.session.project))
+        };
+        let (seen, end) = drop_by(&[mm(12, 10), mm(10, 10), mm(10, 12)]);
+        assert_ne!(seen[0][1], mm(12, 10), "pushed out of the way");
+        assert_eq!(seen[1], [mm(10, 10), mm(12, 10)], "back at the start");
+        assert_eq!(end, [mm(10, 12), mm(12, 10)], "dropped clear of it");
+        assert_eq!(end, drop_by(&[mm(10, 12)]).1);
+        // Right past it: it was never in the way of where the drag ended.
+        assert_eq!(drop_by(&[mm(12, 10), mm(14, 10)]).1, [mm(14, 10), mm(12, 10)]);
+    }
+
+    /// Two vias dragged together, one with a track that crosses the other on the way: the picture
+    /// waits at the last good place, goes on past the bad one, and a drop there lands where it waits.
+    #[test]
+    fn a_group_drag_passes_a_place_where_it_would_short_itself() {
+        let mm = |x: i64, y: i64| pt(x * 1_000_000, y * 1_000_000);
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        s.opts.route_mode = 1;
+        let board = s.board_index().unwrap();
+        let mut ids = vec![];
+        for (at, net) in [(mm(10, 20), "A"), (mm(14, 20), "B"), (mm(12, 16), "B")] {
+            s.session.run("pcb.place.via", json!({"board": board, "at": [at.x, at.y], "diameter": "0.6mm", "hole": "0.3mm", "net": net})).unwrap();
+            ids.push(s.session.project.boards[board].items.last().unwrap().id);
+        }
+        s.session.run("pcb.place.line", json!({"board": board, "layer": 0, "points": [["14mm", "20mm"], ["12mm", "16mm"]], "width": "0.25mm", "net": "B"})).unwrap();
+        let start = s.session.project.clone();
+        s.session.run("edit.select", json!({"items": ids[..2].iter().map(|&id| Sel::Board { board, id: id.0 }).collect::<Vec<_>>()})).unwrap();
+        s.drag_begin(mm(10, 20), 150_000);
+        let mut shown = |q: Point| {
+            s.drag_preview(q);
+            (s.drag_view.as_ref().map(|v| v.0), s.opts.drag_refused)
+        };
+        assert_eq!(shown(mm(10, 19)), (Some(mm(0, -1)), None));
+        assert_eq!(shown(mm(13, 16)), (Some(mm(0, -1)), Some(mm(3, -4))), "B's track would cross A");
+        assert_eq!(shown(mm(13, 14)), (Some(mm(3, -6)), None), "past it");
+        assert_eq!(shown(mm(13, 16)), (Some(mm(3, -6)), Some(mm(3, -4))));
+        s.drag_end(mm(13, 16));
+        let at = |p: &coppercraft_model::Project, id| p.boards[board].items.iter().find_map(|i| if let pcb::Kind::Via(v) = &i.kind && i.id == id { Some(v.at) } else { None });
+        assert_eq!(at(&s.session.project, ids[0]), Some(mm(13, 14)), "dropped where it was shown");
+        s.session.undo();
+        assert!(s.session.project.boards[board] == start.boards[board], "undo is exact");
     }
 
     #[test]

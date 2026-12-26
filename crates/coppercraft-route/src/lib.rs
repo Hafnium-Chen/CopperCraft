@@ -8,6 +8,7 @@
 //! [`InteractiveRoute::commit`] glosses the result and returns the [`Changes`] to apply.
 //! Units are integer nanometres, Y up.
 
+mod holes;
 mod index;
 mod join;
 mod pair;
@@ -23,8 +24,8 @@ mod tests;
 pub use coppercraft_drc::ItemRef;
 pub use join::{Tie, Ties, join_duplicates};
 pub use pairck::pair_geometry;
-pub use push::push_aside;
-pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, net_length, pair_end, pair_rules, pairs, route_pair};
+pub use push::{Dragged, ends, new_clash, push_aside};
+pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, Skew, pair_end, pair_rules, pairs, route_pair, skew};
 pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops};
 pub use tune::{Along, Style, TuneOptions, Tuned, tune_length, tune_pair};
 
@@ -282,6 +283,11 @@ pub struct InteractiveRoute {
     push_dir: Option<Point>,
 }
 
+/// Refuse an internal plane, which cannot be routed on.
+pub fn signal(board: &Board, l: Layer) -> Result<(), String> {
+    coppercraft_model::copper::plane(board, l).map_or(Ok(()), |name| Err(format!("{name} is an internal plane, which cannot be routed on: pick a signal layer, or make {name} one in the layer stack")))
+}
+
 impl InteractiveRoute {
     /// Start routing from a pad, item or point. `layer` defaults to the pad's or the top layer.
     pub fn start(board: &Board, from: Start, layer: Option<Layer>, opts: Options) -> Result<InteractiveRoute, String> {
@@ -294,12 +300,7 @@ impl InteractiveRoute {
                     pcb::Kind::Pad(p) if p.name == num => Some((i, p)),
                     _ => None,
                 }).ok_or_else(|| format!("{des} has no pad {num}"))?;
-                let l = match pad.layer {
-                    // A part on the bottom swaps sides, both ways.
-                    Layer::Copper(n) if c.bottom() => ix.world.layers.iter().rev().nth(n.into()).or(ix.world.layers.first()).copied(),
-                    Layer::MultiLayer => None,
-                    l => Some(l),
-                };
+                let l = Some(c.board_layer(pad.layer, ix.world.layers.len())).filter(|l| *l != Layer::MultiLayer);
                 (c.placement.apply(pad.at), l, pad.net.or(item.net))
             }
             Start::Item(id) => {
@@ -326,6 +327,10 @@ impl InteractiveRoute {
         };
         let want = layer.or(own_layer).unwrap_or(ix.world.layers[0]);
         let layer = ix.world.layer_pos(want).ok_or_else(|| format!("{want:?} is not a copper layer of this board"))?;
+        // A track that is on a plane already can still be moved.
+        if !matches!(from, Start::Item(_)) {
+            signal(board, want)?;
+        }
         if let (Some(l), Some(own)) = (own_layer.and_then(|l| ix.world.layer_pos(l)), &own_layer)
             && l != layer
             && !matches!(from, Start::Point(_))
@@ -434,14 +439,26 @@ impl InteractiveRoute {
         self.head = Head { end: head.end, reached: true, ..Default::default() };
     }
 
-    /// Fix the head, drop a through via at its end and continue on the next copper layer.
+    /// The next copper layer down that takes tracks, from the bottom back to the top.
+    pub fn next_layer(&self) -> Layer {
+        let w = &self.ix.world.layers;
+        w.iter().cycle().skip(self.layer + 1).take(w.len()).copied().find(|l| signal(&self.board, *l).is_ok()).unwrap_or(w[self.layer])
+    }
+
+    /// Fix the head, drop a through via at its end and continue on [`InteractiveRoute::next_layer`].
     pub fn switch_layer(&mut self) -> Result<NewVia, String> {
-        let n = self.ix.world.layers.len();
-        self.switch_to(self.ix.world.layers[(self.layer + 1) % n])
+        self.switch_to(self.next_layer())
     }
 
     /// As [`InteractiveRoute::switch_layer`], to a given copper layer.
     pub fn switch_to(&mut self, to: Layer) -> Result<NewVia, String> {
+        signal(&self.board, to)?;
+        self.end_in_via(to)
+    }
+
+    /// Fix the head and drop a through via at its end that leads to `to`, which may be an internal
+    /// plane. A plated hole of the net already there leads to it as it is: no second via is added.
+    pub fn end_in_via(&mut self, to: Layer) -> Result<NewVia, String> {
         let next = self.ix.world.layer_pos(to).ok_or_else(|| format!("{to:?} is not a copper layer of this board"))?;
         if next == self.layer {
             return Err("the route is already on that layer".into());
@@ -449,18 +466,25 @@ impl InteractiveRoute {
         let at = self.head.end;
         let mut moved = self.moved.clone();
         moved.extend(self.head.moved.clone());
+        let there = self.joined_at(at, next, &moved);
         let walls = self.walls_of(&moved);
         let skip = |o: &Ob| o.src.is_some_and(|s| moved.items.contains(&s));
-        for l in 0..self.ix.world.layers.len() {
+        for l in 0..if there { 0 } else { self.ix.world.layers.len() } {
             let f = Field::new(&self.ix, l, self.via.0, &self.via_info, self.net, &skip, &walls);
             if let Some(k) = f.hits(at, at).first() {
                 return Err(format!("no room for a via here: too close to {}", self.describe(*k, &walls)));
             }
         }
+        let hole = self.ix.world.via_hole(at, self.via.1, &self.via_info, self.net);
+        if !there && let Some(c) = self.hole_clash(&hole, &moved) {
+            return Err(format!("no room for a via here: {}", self.describe_clash(&c)));
+        }
         self.fix();
         let w = &self.ix.world.layers;
         let via = NewVia { at, diameter: self.via.0, hole: self.via.1, from: w[0], to: w[w.len() - 1] };
-        self.vias.push(via.clone());
+        if !there {
+            self.vias.push(via.clone());
+        }
         self.layer = next;
         if self.opts.width.is_none()
             && let Some(wd) = self.ix.world.width_on(&self.infos[next], next)

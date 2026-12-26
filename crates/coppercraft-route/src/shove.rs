@@ -7,7 +7,7 @@
 use crate::index::{Field, Key, Mov, Ob, Wall};
 use crate::search;
 use crate::{Corner, Head, InteractiveRoute, Moved, Pushed};
-use coppercraft_drc::world::{Shape, distance};
+use coppercraft_drc::world::{Drill, Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect, pt};
 use coppercraft_model::pcb;
 use std::collections::HashSet;
@@ -341,12 +341,19 @@ impl InteractiveRoute {
             s(*p).total_cmp(&s(*q))
         });
         let step = (v.diameter / 4).max(10_000);
+        let hole = self.board_hole(self.board.items[it].id);
+        let mut pushed = self.moved.clone();
+        pushed.extend(done.clone());
         let gone: HashSet<usize> = done.items.iter().copied().chain(self.moved.items.iter().copied()).chain(conns.iter().flat_map(|c| c.0.iter().copied())).chain([it]).collect();
         let skip = |o: &Ob| o.src.is_some_and(|s| gone.contains(&s));
         for d in dirs.into_iter().take(3) {
             'step: for k in 1..=24 {
                 let at = v.at + d * (k * step);
                 if !span.clone().all(|l| Field::new(&self.ix, l, v.diameter, &info, net, &skip, walls).clear(at, at)) {
+                    continue;
+                }
+                let moved_hole = hole.map(|h| Drill { geo: Shape::capsule(at, at, v.hole), ..h.clone() });
+                if moved_hole.is_some_and(|h| self.hole_clash(&h, &pushed).is_some()) {
                     continue;
                 }
                 let mut moves = vec![];

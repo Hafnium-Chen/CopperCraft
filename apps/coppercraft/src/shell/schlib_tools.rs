@@ -106,12 +106,18 @@ impl Shell {
         self.update_document_changes();
         let index = self.docs.get(self.active).map_or(0, |d| d.index);
         if self.session.library.get(id).is_none() || [DocKind::Schematic, DocKind::Pcb].iter().any(|k| self.document_changed(*k, index)) {
-            self.dispatch("app.save");
-            self.update_document_changes();
-            if self.document_changed(DocKind::Schematic, index) {
-                return; // Save said why.
-            }
+            let part = id.to_string();
+            return self.lib_save(id, move |shell| {
+                shell.update_document_changes();
+                if !shell.document_changed(DocKind::Schematic, index) {
+                    shell.schlib_list_updates(&part);
+                } // Else Save said why.
+            });
         }
+        self.schlib_list_updates(id);
+    }
+
+    fn schlib_list_updates(&mut self, id: &str) {
         if !self.session.uses_part(id) {
             self.messages.push(format!("No component on the schematic is placed from {id}; place it from the Components panel"));
         } else {

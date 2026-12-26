@@ -34,6 +34,8 @@ pub struct Prefs {
     pub board_grid: Coord,
     /// Whether schematic sheets draw their grid lines (snapping works either way). Off for new users.
     pub sheet_grid_visible: bool,
+    /// The layer tabs under a board say `TL`, not `Top Layer`.
+    pub short_layer_names: bool,
     /// The electrical grid: schematic tools jump to a pin end, wire or port within `elec_range`.
     pub elec_grid: bool,
     pub elec_range: Coord,
@@ -60,6 +62,8 @@ pub struct Prefs {
     /// Interactive Routing started on a differential pair asks once per session (Route as pair or
     /// Single track) and keeps the answer; off asks every time.
     pub pair_remember: bool,
+    /// A finished route takes the place of the older routing it makes redundant. Off by default.
+    pub remove_loops: bool,
     /// Auto-Increment During Placement: Primary steps net labels, ports and sheet entries, Secondary steps pin numbers in the part editor. Negative counts down.
     pub auto_primary: i64,
     pub auto_secondary: i64,
@@ -68,6 +72,8 @@ pub struct Prefs {
     /// Folders Device Sheet Symbol looks in (Data Management > Device Sheets), besides the
     /// `Device Sheets` folder beside the project.
     pub device_sheets: Vec<String>,
+    /// The saved queries of the PCB Filter and the SCH Filter.
+    pub favorites: [Vec<String>; 2],
     /// What the Agents panel's agent may do without asking (a `coppercraft_agent::gate::Setting` id).
     pub agent_setting: String,
     /// The builds this copy updates to; None follows the channel it was built for.
@@ -83,6 +89,7 @@ impl Default for Prefs {
             sheet_grid: 635_000,
             board_grid: 100_000,
             sheet_grid_visible: false,
+            short_layer_names: false,
             elec_grid: true,
             elec_range: 40 * 25_400,
             hot_spot: true,
@@ -98,10 +105,12 @@ impl Default for Prefs {
             cross_net: true,
             key_feedback: true,
             pair_remember: true,
+            remove_loops: false,
             auto_primary: 1,
             auto_secondary: 1,
             page: Default::default(),
             device_sheets: vec![],
+            favorites: Default::default(),
             agent_setting: "ask".into(),
             update_channel: None,
             sch: Default::default(),
@@ -136,6 +145,13 @@ static PREFS: RwLock<Option<Prefs>> = RwLock::new(None);
 // user's preferences file, nor a grid another test running at the same time has just cycled.
 #[cfg(test)]
 thread_local!(static TEST_PREFS: std::cell::RefCell<Option<Prefs>> = const { std::cell::RefCell::new(None) });
+
+/// Put the theme's colours on the app. The theme shades every other row of a table in the colour of
+/// a button, which hides the buttons and unticked boxes on those rows, so rows get a lighter shade.
+pub fn apply_theme(ctx: &egui::Context) {
+    solidcraft_theme::apply(ctx);
+    ctx.all_styles_mut(|s| s.visuals.faint_bg_color = s.visuals.panel_fill.lerp_to_gamma(s.visuals.faint_bg_color, 0.4));
+}
 
 /// The preferences in use (loaded from app data on first use).
 pub fn get() -> Prefs {
@@ -239,6 +255,18 @@ pub fn set_sheet_grid_visible(on: bool) -> Result<(), String> {
     store(&p)
 }
 
+/// Whether the layer tabs under a board have short names.
+pub fn short_layer_names() -> bool {
+    get().short_layer_names
+}
+
+/// Give the layer tabs short or long names, and remember it.
+pub fn set_short_layer_names(on: bool) -> Result<(), String> {
+    let mut p = get();
+    p.short_layer_names = on;
+    store(&p)
+}
+
 pub fn board_grid() -> Coord {
     super::board_edit::grid().unwrap_or_else(|| get().board_grid)
 }
@@ -276,6 +304,13 @@ pub fn set_grid(sheet: bool, nm: Coord) -> Result<(), String> {
     } else {
         p.board_grid = nm;
     }
+    store(&p)
+}
+
+/// Keep `queries` as the favorites of the PCB Filter (`side` 0) or the SCH Filter (1).
+pub fn set_favorites(side: usize, queries: Vec<String>) -> Result<(), String> {
+    let mut p = get();
+    p.favorites[side] = queries;
     store(&p)
 }
 
@@ -317,6 +352,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         sheet_grid: step("sheet_grid_nm", d.sheet_grid),
         board_grid: pick("board_grid_nm", &BOARD_GRIDS.map(|g| g.0), d.board_grid),
         sheet_grid_visible: flag("sheet_grid_visible", d.sheet_grid_visible),
+        short_layer_names: flag("short_layer_names", d.short_layer_names),
         elec_grid: flag("electrical_grid", d.elec_grid),
         elec_range: step("electrical_grid_range_nm", d.elec_range),
         hot_spot: flag("electrical_hot_spot", d.hot_spot),
@@ -333,9 +369,12 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         cross_net: flag("cross_highlight_nets", d.cross_net),
         key_feedback: flag("shortcut_feedback", d.key_feedback),
         pair_remember: flag("remember_pair_route_choice", d.pair_remember),
+        // Not the old key `remove_loops`: that saved `true` for everyone while it was the default.
+        remove_loops: flag("auto_remove_loops", d.remove_loops),
         auto_primary: v["auto_increment_primary"].as_i64().unwrap_or(d.auto_primary),
         auto_secondary: v["auto_increment_secondary"].as_i64().unwrap_or(d.auto_secondary),
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
+        favorites: ["pcb_favorite_queries", "sch_favorite_queries"].map(|k| v[k].as_array().map(|a| a.iter().filter_map(|q| q.as_str()).map(str::to_string).collect()).unwrap_or_default()),
         device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         agent_setting: text("agent_setting", d.agent_setting),
         update_channel: v["update_channel"].as_str().and_then(coppercraft_update::Channel::from_id),
@@ -352,6 +391,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
         "sheet_grid_visible": p.sheet_grid_visible,
+        "short_layer_names": p.short_layer_names,
         "electrical_grid": p.elec_grid,
         "electrical_grid_range_nm": p.elec_range,
         "electrical_hot_spot": p.hot_spot,
@@ -364,6 +404,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "output_dir": p.output_dir,
         "layer_colors": colors,
         "cross_select": p.cross_select,
+        "auto_remove_loops": p.remove_loops,
         "cross_highlight_nets": p.cross_net,
         "shortcut_feedback": p.key_feedback,
         "remember_pair_route_choice": p.pair_remember,
@@ -371,6 +412,8 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "auto_increment_secondary": p.auto_secondary,
         "page_setup": p.page,
         "device_sheet_folders": p.device_sheets,
+        "pcb_favorite_queries": p.favorites[0],
+        "sch_favorite_queries": p.favorites[1],
     });
     schematic::write(&p.sch, &mut out);
     out
@@ -613,7 +656,7 @@ impl Shell {
         cancel |= shown.close;
         if ok || apply {
             self.prefs_apply(&p);
-            solidcraft_theme::apply(ctx);
+            apply_theme(ctx);
         }
         if !(cancel || (ok && self.prefs_ui.error.is_none())) {
             self.prefs_ui.draft = Some(p);
@@ -726,6 +769,9 @@ impl Shell {
                     choose(ui, "prefs-board-grid", &mut p.board_grid, &BOARD_GRIDS);
                     ui.end_row();
                 });
+                ui.add_space(12.0);
+                title(ui, "Interactive Routing", "What finishing a route does to the net's older tracks.");
+                ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("Off by default. A new route between two places an older one already joined replaces it. Rings, meshes and stubs that hang off the net at one place stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
                 ui.add_space(12.0);
                 title(ui, "Differential Pairs", "Interactive Routing (P,T) started on a net of a pair offers Route as pair (P,I) or Single track.");
                 ui.checkbox(&mut p.pair_remember, "Remember the choice until CopperCraft closes");
@@ -1028,6 +1074,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn buttons_and_boxes_show_on_shaded_rows() {
+        for dark in [false, true] {
+            solidcraft_theme::set_dark(dark);
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            let v = ctx.global_style().visuals.clone();
+            let row = v.faint_bg_color;
+            assert!(row != v.widgets.inactive.bg_fill && row != v.widgets.inactive.weak_bg_fill && row != v.panel_fill, "dark {dark}: {row:?}");
+        }
+    }
+
+    #[test]
     fn defaults_match_the_editor_grids() {
         let d = Prefs::default();
         assert_eq!((grid_label(d.sheet_grid), grid_label(d.board_grid)), ("25mil".to_string(), "0.1mm".to_string()));
@@ -1067,6 +1125,7 @@ mod tests {
             sheet_grid: 1_270_000,
             board_grid: 127_000,
             sheet_grid_visible: true,
+            short_layer_names: true,
             elec_grid: false,
             elec_range: 1_524_000,
             hot_spot: false,
@@ -1081,11 +1140,13 @@ mod tests {
             cross_select: false,
             cross_net: false,
             key_feedback: false,
+            remove_loops: true,
             pair_remember: false,
             auto_primary: -2,
             auto_secondary: 5,
             page: coppercraft_outjob::SchematicPdfSettings { paper: coppercraft_outjob::Paper::A3, margin_mm: 12.5, ..Default::default() },
             device_sheets: vec!["/tmp/Device Sheets".into()],
+            favorites: [vec!["IsVia".into()], vec!["IsWire".into(), "IsPort".into()]],
             sch: schematic::SchEdit { reset_designators: true, break_length: Cut::Fixed, break_multiple: 7, break_fixed: 25, break_box: Show::Always, break_ends: Show::Never },
         };
         save_to(&f, &p).unwrap();
@@ -1110,6 +1171,13 @@ mod tests {
         assert_eq!(from_json(&json!({"update_channel": "https://example.com/feed.xml"})).update_channel, None, "only the two channels");
         assert!(!from_json(&json!({})).sheet_grid_visible);
         assert!(from_json(&json!({"sheet_grid_visible": true})).sheet_grid_visible, "turning it on is remembered");
+    }
+
+    #[test]
+    fn loop_removal_is_off_until_turned_on() {
+        assert!(!Prefs::default().remove_loops);
+        assert!(!from_json(&json!({"remove_loops": true})).remove_loops, "saved while on was the default, not chosen");
+        assert!(from_json(&json!({"auto_remove_loops": true})).remove_loops, "turning it on is remembered");
     }
 
     #[test]

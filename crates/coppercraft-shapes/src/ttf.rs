@@ -357,6 +357,19 @@ pub fn em_metrics(f: &Face) -> EmMetrics {
     EmMetrics { ascender: m.ascender / upm, descender: m.descender / upm, cap: m.cap / upm }
 }
 
+/// How far below its baseline a line of sheet text `height` high reaches in `font`.
+pub fn descent(font: &coppercraft_model::pcb::TextFont, height: Coord) -> Coord {
+    use coppercraft_model::sch;
+    let part = match font {
+        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
+            let m = metrics(&face(family, *bold, *italic));
+            -m.descender / (m.ascender - m.descender).max(1.0)
+        }
+        _ => sch::EM * sch::DESCENT,
+    };
+    (height as f64 * part).round() as Coord
+}
+
 fn glyph(f: &Face, c: char) -> Rc<Glyph> {
     let key = (f.ps_name, c);
     GLYPHS.with(|g| {

@@ -83,15 +83,8 @@ fn files(dir: &Path) -> Result<Vec<File>, String> {
             if p.is_dir() {
                 walk(&p, root, out)?;
             } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
-                let mut z = zip::ZipArchive::new(std::fs::File::open(&p).map_err(|_| "cannot open ZIP archive")?).map_err(|_| "cannot read ZIP archive")?;
-                for i in 0..z.len() {
-                    let mut e = z.by_index(i).map_err(|_| "cannot read ZIP entry")?;
-                    if e.is_file() {
-                        let mut bytes = vec![];
-                        std::io::Read::read_to_end(&mut e, &mut bytes).map_err(|_| "cannot read ZIP entry contents")?;
-                        out.push(File { rel: format!("{rel}/{}", e.name().unwrap_or_default()), bytes });
-                    }
-                }
+                let unzipped = coppercraft_gerber::read::unzip(&p, |_| true).map_err(|e| format!("cannot read a ZIP archive: {e}"))?;
+                out.extend(unzipped.into_iter().map(|(name, bytes)| File { rel: format!("{rel}/{name}"), bytes }));
             } else {
                 out.push(File { rel, bytes: std::fs::read(&p).map_err(|_| "cannot read file")? });
             }
@@ -757,6 +750,11 @@ mod tests {
         assert!(!rep.outputs.is_empty());
     }
 
+    /// Whether this computer can compare PDFs.
+    fn poppler() -> bool {
+        ["pdfinfo", "pdftoppm"].iter().all(|program| std::process::Command::new(program).arg("-v").output().is_ok())
+    }
+
     fn copy(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
         for e in std::fs::read_dir(from).unwrap().flatten() {
@@ -772,7 +770,7 @@ mod tests {
         make(&p, &a);
         copy(&a, &b);
         let rep = compare(&a, &b, Tolerance::default()).unwrap();
-        assert!(rep.passed(), "{}", rep.text());
+        assert!(rep.checks.iter().all(|c| c.ok || (c.kind == "pdf" && !poppler())), "{}", rep.text());
         assert!(rep.checks.iter().any(|c| c.kind == "gerber") && rep.checks.iter().any(|c| c.kind == "drill") && rep.checks.iter().any(|c| c.kind == "csv"), "{}", rep.text());
         assert!(rep.checks.iter().all(|c| !c.item.contains("LED")), "labels never carry the design name");
         // Materialize the zipped fabrication outputs as files and move each top copper flash 0.1 mm.
@@ -1002,7 +1000,8 @@ mod tests {
 
     #[test]
     fn pdf_pixels_compare_when_poppler_is_installed() {
-        if std::process::Command::new("pdftoppm").arg("-v").output().is_err() {
+        if !poppler() {
+            eprintln!("poppler not found, skipping");
             return;
         }
         let page = |x: f64| {

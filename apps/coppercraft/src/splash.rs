@@ -1,5 +1,5 @@
 //! Startup splash and Help > About. The app starts as a small borderless window showing a
-//! raytraced board render with the logo, version and a status line; the shell loads behind it.
+//! card with a rendered board, the logo, the name, the version and a status line; the shell loads behind it.
 //! After at least three seconds the window gets its frame back, is maximised for the editor and
 //! the splash card fades out over the shell. The shell runs behind the card from the moment it
 //! exists, so its expensive first frames (font atlas, icons, layout) are done at splash size,
@@ -8,26 +8,34 @@
 //! the load and frame times to stderr (and, unlike the other variables, keeps the splash). `COPPERCRAFT_NO_SPLASH=1` and the dev hooks (any other
 //! `COPPERCRAFT_*` variable, e.g. `COPPERCRAFT_SHOT`) skip it; `COPPERCRAFT_SHOT_SPLASH=out.png`
 //! saves a screenshot of the splash and exits. `COPPERCRAFT_ABOUT=1` opens About at start.
-//! Art: assets/brand (logo SVGs, PNG sizes, the render and the scripts that make them).
+//! Art: assets/brand (brand.py makes the logo and name, render/splash.py the board).
 
 use crate::shell::Shell;
-use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, FontId, Mesh, Pos2, Rect, Shape, TextureHandle, TextureOptions, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const RENDER: &[u8] = include_bytes!("../assets/brand/splash_render.png");
+/// The board, 1920 px wide: the card at 2x, down to its status bar.
+const BOARD: &[u8] = include_bytes!("../assets/brand/splash.jpg");
+/// The logo on the card, also at 2x.
+const TILE: &[u8] = include_bytes!("../assets/brand/png/logo-168.png");
+/// The name in white, so it takes any tint.
+const NAME: &[u8] = include_bytes!("../assets/brand/png/name.png");
 const LOGO: &[u8] = include_bytes!("../assets/brand/png/logo-128.png");
+#[cfg(not(target_os = "macos"))]
 const ICON: &[u8] = include_bytes!("../assets/brand/png/logo-256.png");
 
-/// The splash window, the same 16:9 as the render.
+/// The splash window, 16:9.
 const SPLASH: Vec2 = vec2(960.0, 540.0);
 /// The editor window size when the splash is skipped, and before maximising.
 const MAIN: Vec2 = vec2(1440.0, 900.0);
 const MIN_SHOW: Duration = Duration::from_secs(3);
 const FADE: f32 = 0.45;
-const GOLD: Color32 = Color32::from_rgb(0xD6, 0xAF, 0x5F); // "Craft": the brand mark's gold mid-tone
+/// The website's colours: copper, black and silk.
+const COPPER: Color32 = Color32::from_rgb(0xD9, 0x79, 0x3A);
+const BLACK: Color32 = Color32::from_rgb(0x14, 0x11, 0x0F);
+const SILK: Color32 = Color32::from_rgb(0xF4, 0xF1, 0xE8);
 
 static ABOUT: AtomicBool = AtomicBool::new(false);
 
@@ -55,17 +63,28 @@ pub fn enabled() -> bool {
 }
 
 /// The window icon, from the logo.
-pub fn icon() -> egui::IconData {
+#[cfg(not(target_os = "macos"))]
+fn icon() -> egui::IconData {
     let img = image::load_from_memory(ICON).expect("bundled logo").to_rgba8();
     let (width, height) = img.dimensions();
     egui::IconData { rgba: img.into_raw(), width, height }
 }
 
-/// The 128 px logo as a texture, for the Home page.
-pub fn logo_texture(ctx: &egui::Context) -> TextureHandle {
-    let img = image::load_from_memory(LOGO).expect("bundled logo").to_rgba8();
+/// Nothing: the Dock keeps the bundle's icon, which has Apple's margins and a beta's date stamp.
+#[cfg(target_os = "macos")]
+fn icon() -> egui::IconData {
+    egui::IconData::default()
+}
+
+fn texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
+    let img = image::load_from_memory(bytes).expect("bundled art").to_rgba8();
     let opts = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
-    ctx.load_texture("home-logo", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts)
+    ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts)
+}
+
+/// The 128 px logo and the white name, for the Home page.
+pub fn home_textures(ctx: &egui::Context) -> [TextureHandle; 2] {
+    [texture(ctx, "home-logo", LOGO), texture(ctx, "home-name", NAME)]
 }
 
 /// The window size of an automated run, the same on every machine so shots and `ui:x,y` clicks
@@ -96,6 +115,12 @@ fn headless_position(os: &str) -> [f32; 2] {
     if os == "linux" { [0.0, 0.0] } else { [-20_000.0, -20_000.0] }
 }
 
+/// Where eframe keeps the state of the automated run `pid`. Each run has its own: in one they
+/// shared, what an earlier run had folded open was open in every later run of the same build.
+fn headless_state(pid: u32) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("coppercraft-headless-{pid}")).join("state.ron")
+}
+
 /// Window options: a centred borderless splash, or the editor window straight away; an
 /// automated run gets an invisible, non-activating window ([`headless`]).
 pub fn native_options(splash: bool) -> eframe::NativeOptions {
@@ -116,8 +141,8 @@ pub fn native_options(splash: bool) -> eframe::NativeOptions {
         let event_loop_builder = None;
         // eframe restores window geometry from its storage even with `persist_window` off, and the
         // editor's storage holds the maximised window, which would put the run back on screen at
-        // full size (and make every shot a slow 6000 px PNG). A folder of its own never holds any.
-        let persistence_path = Some(std::env::temp_dir().join("coppercraft-headless").join("state.ron"));
+        // full size (and make every shot a slow 6000 px PNG). A file of its own never holds any.
+        let persistence_path = Some(headless_state(std::process::id()));
         return eframe::NativeOptions { viewport, centered: false, persist_window: false, persistence_path, event_loop_builder, ..Default::default() };
     }
     let viewport = egui::ViewportBuilder::default().with_title("CopperCraft").with_icon(icon());
@@ -135,19 +160,14 @@ pub fn native_options(splash: bool) -> eframe::NativeOptions {
 
 /// Textures for the splash card.
 struct Art {
-    render: TextureHandle,
+    board: TextureHandle,
     logo: TextureHandle,
+    name: TextureHandle,
 }
 
 impl Art {
     fn load(ctx: &egui::Context) -> Self {
-        let tex = |name: &str, bytes: &[u8]| {
-            let img = image::load_from_memory(bytes).expect("bundled art").to_rgba8();
-            let size = [img.width() as usize, img.height() as usize];
-            let opts = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
-            ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), opts)
-        };
-        Self { render: tex("splash-render", RENDER), logo: tex("splash-logo", LOGO) }
+        Self { board: texture(ctx, "splash-board", BOARD), logo: texture(ctx, "splash-logo", TILE), name: texture(ctx, "splash-name", NAME) }
     }
 }
 
@@ -157,70 +177,40 @@ struct Card<'a> {
     progress: Option<f32>,
 }
 
-/// A rectangle filled with a gradient from `a` to `b`, left to right or top to bottom.
-fn gradient(rect: Rect, a: Color32, b: Color32, horizontal: bool) -> Shape {
-    let mut m = Mesh::default();
-    let (tl, tr, br, bl) = if horizontal { (a, b, b, a) } else { (a, a, b, b) };
-    m.colored_vertex(rect.left_top(), tl);
-    m.colored_vertex(rect.right_top(), tr);
-    m.colored_vertex(rect.right_bottom(), br);
-    m.colored_vertex(rect.left_bottom(), bl);
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(0, 2, 3);
-    Shape::mesh(m)
-}
-
-/// Paint the splash card into `rect` (16:9) with `opacity`.
+/// Paint the splash card into `rect` (16:9) with `opacity`: light type over the dark side of the board, and a black status bar.
 fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, opacity: f32) {
     let mut p = painter.clone();
     p.multiply_opacity(opacity);
     let s = rect.width() / SPLASH.x;
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-    p.rect_filled(rect, 0.0, Color32::from_rgb(8, 10, 13));
-    p.image(art.render.id(), rect, uv, Color32::WHITE);
-    // Darken the left for the type and the bottom for the status line.
-    let shade = |a: u8| Color32::from_rgba_unmultiplied(6, 7, 10, a);
-    let left = Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * 0.62, rect.bottom()));
-    p.add(gradient(left, shade(235), shade(0), true));
-    let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + rect.height() * 0.4));
-    p.add(gradient(top, shade(150), shade(0), false));
-    let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - rect.height() * 0.28), rect.max);
-    p.add(gradient(bottom, shade(0), shade(210), false));
+    let font = |size: f32| FontId::proportional(size * s);
+    let quiet = SILK.gamma_multiply(0.75);
 
-    // Logo and wordmark.
+    // Black behind it all, so no light edge shows where the picture meets the status bar.
+    p.rect_filled(rect, 0.0, BLACK);
+    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 48.0 * s), rect.max);
+    p.image(art.board.id(), rect.with_max_y(bar.top()), uv, Color32::WHITE);
+
     let pad = 44.0 * s;
-    let logo = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(64.0 * s));
-    p.image(art.logo.id(), logo, uv, Color32::WHITE);
-    let font = FontId::proportional(40.0 * s);
-    let mut job = LayoutJob::default();
-    job.append("Copper", 0.0, TextFormat::simple(font.clone(), Color32::from_rgb(0xEE, 0xF0, 0xF4)));
-    job.append("Craft", 0.0, TextFormat::simple(font, GOLD));
-    let word = p.layout_job(job);
-    let word_at = pos2(logo.right() + 18.0 * s, logo.center().y - word.size().y / 2.0);
-    p.galley(word_at, word, Color32::WHITE);
-    let dim = Color32::from_rgb(0xA9, 0xB0, 0xBB);
-    let x = logo.left();
-    let mut y = logo.bottom() + 26.0 * s;
-    p.text(pos2(x, y), Align2::LEFT_TOP, "Schematic capture and PCB design", FontId::proportional(17.0 * s), dim);
-    y += 28.0 * s;
-    p.text(pos2(x, y), Align2::LEFT_TOP, format!("Version {}", crate::version_label()), FontId::proportional(13.0 * s), dim.gamma_multiply(0.8));
-
+    let (left, right) = (rect.left() + pad, rect.right() - pad);
+    p.image(art.logo.id(), Rect::from_min_size(pos2(left, rect.top() + pad), Vec2::splat(84.0 * s)), uv, Color32::WHITE);
+    let name = Rect::from_min_size(pos2(left, rect.top() + 150.0 * s), art.name.size_vec2() * (330.0 * s / art.name.size_vec2().x));
+    p.image(art.name.id(), name, uv, SILK);
+    let line = |y: f32, text: &str, size: f32, color: Color32| p.text(pos2(left, name.bottom() + y * s), Align2::LEFT_TOP, text, font(size), color);
+    line(17.0, "Schematic capture and PCB design", 18.0, SILK);
+    line(46.0, &format!("Version {}", crate::version_label()), 14.0, quiet);
     if let Some(built_at) = crate::build_time_label() {
-        y += 20.0 * s;
-        p.text(pos2(x, y), Align2::LEFT_TOP, built_at, FontId::proportional(13.0 * s), dim);
+        line(66.0, &built_at, 14.0, quiet);
     }
 
     // Status and copyright along the bottom.
-    let base = rect.bottom() - 30.0 * s;
-    p.text(pos2(x, base), Align2::LEFT_BOTTOM, card.status, FontId::proportional(13.0 * s), Color32::from_rgb(0xD6, 0xDA, 0xE1));
-    p.text(pos2(rect.right() - pad, base), Align2::RIGHT_BOTTOM, "\u{a9} CopperCraft contributors", FontId::proportional(11.5 * s), dim.gamma_multiply(0.75));
+    p.rect_filled(bar, 0.0, BLACK);
+    p.text(pos2(left, bar.center().y), Align2::LEFT_CENTER, card.status, font(14.0), SILK);
+    p.text(pos2(right, bar.center().y), Align2::RIGHT_CENTER, "\u{a9} CopperCraft contributors", font(12.0), quiet);
     if let Some(f) = card.progress {
-        let track = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0 * s), rect.max);
-        p.rect_filled(track, 0.0, Color32::from_white_alpha(14));
-        let done = Rect::from_min_max(track.min, pos2(track.left() + track.width() * f.clamp(0.0, 1.0), track.bottom()));
-        p.add(gradient(done, Color32::from_rgb(0xB8, 0x5A, 0x2A), Color32::from_rgb(0xFF, 0xBE, 0x88), true));
+        let track = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 4.0 * s), rect.max);
+        p.rect_filled(track.with_max_x(track.left() + track.width() * f.clamp(0.0, 1.0)), 0.0, COPPER);
     }
-    p.rect_stroke(rect, 0.0, (1.0, Color32::from_white_alpha(20)), egui::StrokeKind::Inside);
 }
 
 /// `COPPERCRAFT_TIMING=1`: print startup timings to stderr.
@@ -266,6 +256,14 @@ fn start(ctx: &egui::Context, open: Option<PathBuf>) -> Shell {
         shell.start_at_home();
     }
     shell
+}
+
+/// The licences of what CopperCraft is built with, where the installer put them (scripts/third_party.py):
+/// beside the program on Windows, and in the Mac app or the Linux package. A development build has none.
+fn notices() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let places = ["", "../Resources", "../share/doc/coppercraft"];
+    places.map(|p| program.with_file_name(p).join("THIRD-PARTY.txt")).into_iter().find(|p| p.is_file())
 }
 
 impl Boot {
@@ -444,7 +442,8 @@ impl Boot {
             return;
         }
         let art = self.art.get_or_insert_with(|| Art::load(ctx));
-        use crate::shell::dialog::{main_button, Part, Popup, Size};
+        use crate::shell::dialog::{Part, Popup, Size, button, launch, main_button};
+        let notices = notices();
         let mut ok = false;
         let shown = Popup { id: "about", title: "About CopperCraft", subtitle: "", size: Size::Medium }.show_modal(ctx, |ui, part| match part {
             Part::Body => {
@@ -454,7 +453,11 @@ impl Boot {
             }
             Part::Buttons => ok = main_button(ui, "Close", true).clicked(),
             Part::Status => {
-                ui.label("Free and open source, GPL-3.0-or-later.");
+                if let Some(path) = &notices
+                    && button(ui, "Third-Party Licences").on_hover_text("The software and fonts CopperCraft is built with").clicked()
+                {
+                    let _ = launch(path);
+                }
             }
         });
         if ok || shown.enter || shown.close {
@@ -464,6 +467,10 @@ impl Boot {
 }
 
 impl eframe::App for Boot {
+    fn persist_egui_memory(&self) -> bool {
+        !headless()
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.apple_events(ctx);
         if let Phase::Growing(since, _) = self.phase {
@@ -540,7 +547,12 @@ impl eframe::App for Boot {
 
 #[cfg(test)]
 mod position_tests {
-    use super::headless_position;
+    use super::{headless_position, headless_state};
+
+    #[test]
+    fn automated_runs_do_not_share_what_is_folded_open() {
+        assert_ne!(headless_state(1), headless_state(2));
+    }
 
     #[test]
     fn automated_runs_stay_off_screen_except_on_linux() {

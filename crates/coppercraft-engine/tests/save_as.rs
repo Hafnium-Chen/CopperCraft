@@ -108,7 +108,7 @@ fn save_as_copies_only_the_projects_files_and_lists_what_it_left() {
         let mut got = vec![];
         tree(&copy, &copy, &mut got);
         let sheets: Vec<String> = s.project.sheets.iter().map(|x| format!("{}.ccsch", x.name)).collect();
-        let mut want: Vec<String> = [".gitattributes", ".gitignore", "Blinky.cclib", "Blinky.ccprj", "JLCPCB 2-layer.ccrules", "JLCPCB.ccoutjob", "LED Board.ccpcb", "fab.OutJob", "libs/team.cclib", "spare.cclib", "templates/Ours.ccsheet"].iter().map(|x| x.to_string()).chain(sheets).collect();
+        let mut want: Vec<String> = [".gitattributes", ".gitignore", "Blinky.cceco", "Blinky.cclib", "Blinky.ccprj", "JLCPCB 2-layer.ccrules", "JLCPCB.ccoutjob", "LED Board.ccpcb", "fab.OutJob", "libs/team.cclib", "spare.cclib", "templates/Ours.ccsheet"].iter().map(|x| x.to_string()).chain(sheets).collect();
         want.sort();
         assert_eq!(got, want, "{command}: {out}");
         assert_eq!(out["left_behind"], json!(["Stale.ccsch", "libs/datasheet.pdf", "notes/", "tax return.pdf", "templates/readme.txt"]), "{command}: {out}");
@@ -255,4 +255,144 @@ fn a_save_never_undoes_what_something_else_saved_since() {
     a.run("project.save", json!({})).unwrap();
     b.run("project.open", json!({"path": file})).unwrap();
     b.run("project.save", json!({})).unwrap();
+}
+
+/// Saving over a project file that lists more sheets now removes them, so the refusal names them.
+#[test]
+fn a_save_over_added_sheets_says_which_it_removes() {
+    let dir = temp("save-over-added");
+    let file = dir.join("p.ccprj");
+    let mut a = led();
+    a.run("project.save", json!({"path": file})).unwrap();
+    let mut b = coppercraft_engine::session();
+    b.run("project.open", json!({"path": file})).unwrap();
+    b.run("sch.sheet.add", json!({"name": "Theirs"})).unwrap();
+    b.run("project.save", json!({})).unwrap();
+    assert!(dir.join("Theirs.ccsch").is_file());
+    a.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["200mm", "100mm"], "designator": "R72"})).unwrap();
+    assert_eq!((a.changed_on_disk(), a.removed_by_save()), (vec!["p.ccprj".to_string()], vec!["Theirs.ccsch".to_string()]));
+    let e = a.run("project.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("removes Theirs.ccsch"), "{e}");
+    a.run("project.save", json!({"overwrite": true})).unwrap();
+    assert!(!dir.join("Theirs.ccsch").exists());
+    assert_eq!(a.removed_by_save(), Vec::<String>::new());
+    // Without files to remove nothing is said of any.
+    let sheet = dir.join(format!("{}.ccsch", a.project.sheets[0].name));
+    std::fs::write(&sheet, std::fs::read_to_string(&sheet).unwrap() + "\n").unwrap();
+    let e = a.run("project.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("changed on disk") && !e.contains("removes"), "{e}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A save that wrote the design files and then could not write the library is not something else's
+/// change: once the library can be written, the next save goes through.
+#[cfg(unix)]
+#[test]
+fn a_save_that_stopped_at_the_library_is_no_change_by_something_else() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp("save-lib-fails");
+    let file = dir.join("p.ccprj");
+    let mut s = led();
+    s.run("project.save", json!({"path": file})).unwrap();
+    // The sheet in a folder of its own, so that it can be written where the library cannot.
+    let name = format!("{}.ccsch", s.project.sheets[0].name);
+    std::fs::create_dir(dir.join("sheets")).unwrap();
+    std::fs::rename(dir.join(&name), dir.join("sheets").join(&name)).unwrap();
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(&name, &format!("sheets/{name}"))).unwrap();
+    s.run("project.open", json!({"path": file})).unwrap();
+    // The project file edited above is written anew here. A value leaves it as it is, so the
+    // sheet and the missing library are all that the next save has to write.
+    s.run("project.save", json!({})).unwrap();
+    std::fs::remove_file(dir.join("p.cclib")).unwrap();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "4k7"})).unwrap();
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    // Permissions do not stop root.
+    let root = std::fs::write(dir.join("try"), "").is_ok();
+    let before = std::fs::read(dir.join("sheets").join(&name)).unwrap();
+    let failed = s.run("project.save", json!({}));
+    mode(0o755);
+    if !root {
+        let e = failed.unwrap_err().to_string();
+        assert!(e.contains("p.cclib"), "{e}");
+        assert_ne!(std::fs::read(dir.join("sheets").join(&name)).unwrap(), before, "the case under test: the sheet was written");
+        assert_eq!(s.changed_on_disk(), Vec::<String>::new());
+        s.run("project.save", json!({})).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// #583: a part or footprint open from a library that Save As copies saves into the copy, and
+/// one from a library outside the project folder still saves where it was. Save Copy As moves nothing.
+#[test]
+fn save_as_points_open_parts_at_the_copied_library() {
+    let (a, b, team) = (temp("save-as-open-a"), temp("save-as-open-b"), temp("save-as-open-team"));
+    let mut s = led();
+    s.run("project.save", json!({"path": a.join("p.ccprj")})).unwrap();
+    let part = |id: &str| {
+        let mut p = coppercraft_parts::starter().iter().find(|p| p.id == "RES-0603").unwrap().clone();
+        (p.id, p.mpn, p.footprint.name) = (id.into(), String::new(), format!("FP-{id}"));
+        p
+    };
+    std::fs::create_dir_all(a.join("libs")).unwrap();
+    let (inside, outside) = (a.join("libs/in.cclib"), team.join("out.cclib"));
+    coppercraft_parts::cclib::save(&inside, &[part("IN-1"), part("IN-2")]).unwrap();
+    coppercraft_parts::cclib::save(&outside, &[part("OUT-1")]).unwrap();
+    for (name, path) in [("in", &inside), ("out", &outside)] {
+        s.run("library.add", json!({"name": name, "path": path})).unwrap();
+    }
+    s.run("project.save", json!({})).unwrap();
+    s.run("part.open", json!({"part": "IN-1"})).unwrap();
+    s.run("part.open", json!({"part": "OUT-1"})).unwrap();
+    s.run("footprint.open", json!({"footprint": "FP-IN-2"})).unwrap();
+    s.run("part.pin.set", json!({"part": "IN-1", "pin": "1", "name": "IN"})).unwrap();
+    s.run("part.pin.set", json!({"part": "OUT-1", "pin": "1", "name": "OUT"})).unwrap();
+    s.run("part.pad.set", json!({"part": "footprint:FP-IN-2", "pad": "1", "at": ["-3mm", 0]})).unwrap();
+    let files = s.part_files.clone();
+    s.run("project.save_copy", json!({"path": b.join("copy/copy.ccprj")})).unwrap();
+    assert_eq!(s.part_files, files, "the original stays open");
+
+    let before = std::fs::read(&inside).unwrap();
+    s.run("project.save_as", json!({"path": b.join("q/q.ccprj")})).unwrap();
+    s.run("part.save", json!({"part": "IN-1"})).unwrap();
+    s.run("footprint.save", json!({"footprint": "FP-IN-2"})).unwrap();
+    s.run("part.save", json!({"part": "OUT-1"})).unwrap();
+    assert_eq!(std::fs::read(&inside).unwrap(), before, "the old folder is left alone");
+    let load = |f: &std::path::Path| coppercraft_parts::cclib::load(f).unwrap();
+    let copy = load(&b.join("q/libs/in.cclib"));
+    let get = |id: &str| copy.iter().find(|p| p.id == id).unwrap();
+    assert_eq!(get("IN-1").symbol.pins[0].name, "IN");
+    assert_eq!(get("IN-2").footprint, s.editing[2].footprint);
+    assert_eq!(load(&outside)[0].symbol.pins[0].name, "OUT");
+    assert_eq!(s.library.get("IN-1").unwrap().symbol.pins[0].name, "IN", "the open project reads the copy");
+    for dir in [a, b, team] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// #900: undo and redo after Save As keep the library of the project that is open now.
+#[test]
+fn undo_after_save_as_keeps_the_new_projects_library() {
+    let (a, b) = (temp("save-as-undo-a"), temp("save-as-undo-b"));
+    let mut s = led();
+    s.run("project.save", json!({"path": a.join("old.ccprj")})).unwrap();
+    for text in ["One", "Two"] {
+        s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": text})).unwrap();
+    }
+    s.undo().unwrap();
+    s.run("project.save_copy", json!({"path": b.join("copy/copy.ccprj")})).unwrap();
+    let own = |s: &Session| s.project.libraries.iter().map(|l| l.path.clone()).collect::<Vec<_>>();
+    s.undo().unwrap();
+    assert_eq!(own(&s), ["old.cclib"], "Save Copy As leaves the history alone");
+    s.redo().unwrap();
+
+    s.run("project.save_as", json!({"path": b.join("new/new.ccprj")})).unwrap();
+    s.undo().unwrap();
+    assert_eq!(own(&s), ["new.cclib"]);
+    s.redo().unwrap();
+    s.redo().unwrap();
+    assert_eq!(own(&s), ["new.cclib"]);
+    for dir in [a, b] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

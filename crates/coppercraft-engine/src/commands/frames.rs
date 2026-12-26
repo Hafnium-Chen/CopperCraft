@@ -121,7 +121,7 @@ pub(crate) fn stamp(path: Option<&Path>, unsaved: bool) -> Stamp {
 }
 
 cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template", "Give every sheet the same `template` (border and title block), and optionally the same `size` (A4 A3 A2 A1 A0, ANSI A B C D E) and `orientation` (landscape or portrait). Title block parameters given here (`title`, `subtitle`, `number`, `rev`, `drawn_by`, `checked_by`, `company`, `notes`: [\"text\", ...], `revisions`: [{rev, date, note, by}] oldest first, `params`) are set on the project, so every sheet shows them. A new list replaces the old one and [] clears it; a sheet with its own notes or revisions (sch.sheet.set) shows those instead.", edits: true,
-    example: json!({"template": "Column", "size": "A3", "orientation": "landscape", "company": "Acme Ltd", "notes": ["All resistors 1%, 0402 unless marked."], "revisions": [{"rev": "A", "date": "2026-12-02", "note": "First release", "by": "TH"}]}),
+    example: json!({"template": "Column", "size": "A3", "orientation": "landscape", "company": "Acme Ltd", "notes": ["All resistors 1%, 0402 unless marked."], "revisions": [{"rev": "A", "date": "2026-12-02", "note": "First release", "by": "AB"}]}),
     run: |s, v| {
         let f: SheetFields = params("sch.sheet.template.apply", v)?;
         if s.project.sheets.is_empty() {

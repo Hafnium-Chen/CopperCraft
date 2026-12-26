@@ -6,6 +6,7 @@
 //! out, and is starved when less than half its spokes are left, as Altium's planes are.
 
 use super::*;
+use coppercraft_model::rules::values::Joins;
 use coppercraft_pour::Connect;
 
 /// Samples per spoke width along the ring, enough to see a spoke without sampling forever.
@@ -140,7 +141,8 @@ impl Ctx<'_> {
                     relief
                 } else {
                     let Some(rule) = rule else { continue };
-                    (coppercraft_pour::polygon_connection(&s, &p.settings, Some(rule), via), 0)
+                    let what = if via { Joins::Via } else if info.hole.is_none() { Joins::SmdPad } else { Joins::Pad };
+                    (coppercraft_pour::polygon_connection(&s, &p.settings, Some(rule), what), 0)
                 };
                 let Connect::Relief { spokes, angle, conductor_width, air_gap } = connect else { continue };
                 let c = o.geo.core;
@@ -258,6 +260,23 @@ mod tests {
         assert!(coppercraft_pour::stale(&b).is_empty());
     }
 
+    /// A rule can ask for reliefs on through-hole pads and direct joins on SMD pads: each is
+    /// checked against its own.
+    #[test]
+    fn a_pad_is_checked_against_the_values_for_its_kind() {
+        for (th, smd, told) in [("Relief", "Direct", 0), ("Direct", "Relief", 1)] {
+            let mut b = board();
+            let mut r = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
+            r.set("CONNECTSTYLE", "Direct");
+            b.rules.push(r);
+            coppercraft_pour::repour_all(&mut b).unwrap();
+            b.rules[0].set("THPAD.CONNECTSTYLE", th);
+            b.rules[0].set("SMDPAD.CONNECTSTYLE", smd);
+            // The pad is an SMD one, joined directly.
+            assert_eq!(connects(&b).len(), told, "{smd}: {:?}", connects(&b));
+        }
+    }
+
     #[test]
     fn a_pad_with_all_its_spokes_passes_and_one_with_two_blocked_does_not() {
         let mut b = board();
@@ -336,7 +355,7 @@ mod tests {
     /// through hole of 1 mm.
     fn plane() -> Board {
         use coppercraft_model::pcb::{Hole, LayerStack, StackKind, StackLayer};
-        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let mut b = board();
         b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
         let pcb::Kind::Pour(p) = &mut b.items[0].kind else { unreachable!() };

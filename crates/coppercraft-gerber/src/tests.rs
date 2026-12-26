@@ -38,7 +38,7 @@ pub(crate) fn board() -> Board {
             item(Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(mm(20.0), mm(10.0)), radius: mm(3.0), start: 0.0, sweep: 90.0 }, width: mm(0.25) }),
             item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })),
             item(Kind::Region { layer: Layer::Copper(0), polygon: tri, kind: RegionKind::Copper }),
-            item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(mm(3.0), mm(18.0)), text: "R1 a-b".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
+            item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(mm(3.0), mm(18.0)), text: "R1 a-b".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })),
             pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })),
         ].into_iter().map(Into::into).collect::<Vec<_>>(),
         components: vec![
@@ -48,7 +48,7 @@ pub(crate) fn board() -> Board {
             ]),
             comp("B1", Placement { at: pt(mm(20.0), mm(5.0)), rotation: 0.0, mirror: true }, vec![
                 pad("1", pt(mm(1.0), 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None),
-                item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, mm(2.0)), text: "B".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default() })),
+                item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, mm(2.0)), text: "B".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default(), text_box: None })),
             ]),
         ].into_iter().map(Into::into).collect::<Vec<_>>(),
         ..Default::default()
@@ -157,7 +157,7 @@ fn file_list_and_headers() {
     let job = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
     // A dielectric with a Dk carries it into the job file, for the fab's impedance check.
     let mut b = board();
-    b.stack.layers.push(coppercraft_model::pcb::StackLayer { layer: None, name: "Core".into(), kind: coppercraft_model::pcb::StackKind::Dielectric, thickness: 1_500_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None });
+    b.stack.layers.push(coppercraft_model::pcb::StackLayer { layer: None, name: "Core".into(), kind: coppercraft_model::pcb::StackKind::Dielectric, thickness: 1_500_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None, altium: None });
     let f: HashMap<String, String> = render(&b, &Options::default()).into_iter().collect();
     let job2 = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
     let dk = |j: &serde_json::Value| j["MaterialStackup"].as_array().unwrap().iter().find_map(|l| l["DielectricConstant"].as_f64());
@@ -214,6 +214,19 @@ fn top_copper_geometry() {
     assert!(matches!(p.ev[0], Ev::Region { clear: false, .. }));
     // Nothing from the bottom component lands on top.
     assert!(!p.ev.iter().any(|e| matches!(e, Ev::Flash { x: 19_000_000, .. })));
+}
+
+/// An arc whose ends are the same point is a full circle in a Gerber file.
+#[test]
+fn an_arc_too_short_to_have_two_ends_is_a_dot() {
+    let mut b = board();
+    let arc = |sweep| Arc { centre: pt(mm(20.0), mm(10.0)), radius: mm(5.0), start: 0.0, sweep };
+    b.items = vec![item(Kind::Arc { layer: Layer::Copper(0), arc: arc(0.000_002), width: mm(0.25) }).into(), item(Kind::Arc { layer: Layer::Copper(0), arc: arc(360.0), width: mm(0.3) }).into()];
+    b.components = vec![];
+    let f: HashMap<String, String> = render(&b, &Options::default()).into_iter().collect();
+    let p = parse(&f["demo-F_Cu.gbr"]);
+    let at = (25_000_000, 10_000_000);
+    assert!(matches!(&p.ev[..], [Ev::Draw { from, to, .. }, Ev::Arc { to: round, .. }] if (*from, *to, *round) == (at, at, at)), "{:?}", p.ev);
 }
 
 #[test]
@@ -281,7 +294,7 @@ fn vias_left_bare_open_the_mask_and_tented_pads_close_it() {
     let sides = |top, bottom| Sides { top, bottom };
     let via = |x: f64, to: u8, open, expansion| item(Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(to), mask: ViaMask { open, expansion } }));
     let mut b = Board { name: "v".into(), ..Default::default() };
-    b.stack.layers = (0..4).map(|i| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None }).collect();
+    b.stack.layers = (0..4).map(|i| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None }).collect();
     b.items = [
         via(1.0, 3, sides(true, true), None),
         via(2.0, 3, sides(false, true), Some(mm(0.2))),
@@ -433,7 +446,7 @@ fn dump_demo_for_inspection() {
 #[test]
 fn upside_down_silk_text_is_turned_upright() {
     let silk = |angle: f64, placement: Option<Placement>| {
-        let t = item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle, mirror: false, font: Default::default() }));
+        let t = item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle, mirror: false, font: Default::default(), text_box: None }));
         let b = match placement {
             None => Board { items: vec![t].into_iter().map(Into::into).collect::<Vec<_>>(), ..Default::default() },
             Some(pl) => Board { components: vec![comp("R1", pl, vec![t])].into_iter().map(Into::into).collect::<Vec<_>>(), ..Default::default() },
@@ -500,8 +513,8 @@ fn non_plated_hole_has_no_copper_and_goes_in_the_npth_file() {
 fn free_text_reaches_silk_and_copper() {
     let mut b = board();
     b.items = vec![
-        item(Kind::Text(Text { layer: Layer::BottomOverlay, at: pt(mm(5.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: true, font: Default::default() })),
-        item(Kind::Text(Text { layer: Layer::Copper(0), at: pt(mm(5.0), mm(8.0)), text: "CU".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
+        item(Kind::Text(Text { layer: Layer::BottomOverlay, at: pt(mm(5.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: true, font: Default::default(), text_box: None })),
+        item(Kind::Text(Text { layer: Layer::Copper(0), at: pt(mm(5.0), mm(8.0)), text: "CU".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })),
     ].into_iter().map(Into::into).collect::<Vec<_>>();
     b.components.clear();
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
@@ -519,11 +532,30 @@ fn silk_over_a_pad_is_cleared_and_warned_about() {
     assert!(f["demo-F_Silkscreen.gbr"].contains("%LPC*%"));
     let w = silk_warnings(&b, &Options::default());
     assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].contains("top"), "{w:?}");
+    assert!(w[0].contains("1 top") && w[0].contains("(1 over pads)"), "{w:?}");
     // Silk well clear of the pad is left alone.
     b.components[0].footprint.items[1] = silk(2.0);
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     assert!(!f["demo-F_Silkscreen.gbr"].contains("%LPC*%") && silk_warnings(&b, &Options::default()).is_empty());
+}
+
+/// Vias are not called pads, a stroke over both counts for each, and every stroke is listed where
+/// it is cut, with what drew it.
+#[test]
+fn silk_cuts_say_what_opened_the_mask_and_where() {
+    let mut b = board();
+    let line = |id: u64, x0: f64, x1: f64, y: f64| Item { id: Id(id), ..item(Kind::Track { layer: Layer::TopOverlay, a: pt(mm(x0), mm(y)), b: pt(mm(x1), mm(y)), width: mm(0.1) }) };
+    let via = |x: f64, y: f64| item(Kind::Via(Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: ViaMask { open: Sides { top: true, bottom: true }, ..Default::default() } }));
+    let at = Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false };
+    b.components = vec![comp("R9", at, vec![pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None), line(71, -1.0, 1.0, 0.0)]).into()];
+    b.items = vec![via(14.0, 10.0), via(5.0, 5.0), line(72, 9.0, 15.0, 10.2), line(73, 4.0, 6.0, 5.0), line(74, 4.0, 6.0, 15.0)].into_iter().map(Into::into).collect();
+    let cuts = silk_cuts(&b, &Options::default());
+    let mut got: Vec<_> = cuts.iter().map(|c| (c.item.0, c.part, c.over.clone())).collect();
+    got.sort();
+    assert_eq!(got, [(71, Some(0), vec![Opener::Pad]), (72, None, vec![Opener::Pad, Opener::Via]), (73, None, vec![Opener::Via])]);
+    assert!(cuts.iter().any(|c| c.item.0 == 73 && c.at == pt(mm(5.0), mm(5.0))));
+    let w = silk_warnings(&b, &Options::default());
+    assert!(w.len() == 1 && w[0].contains("3 top") && w[0].contains("(2 over pads, 2 over vias)") && !w[0].contains("pcb.drc"), "{w:?}");
 }
 
 #[test]
@@ -548,7 +580,7 @@ fn mechanical_layers_in_use_are_plotted_unless_left_out() {
     let mut b = board();
     let track = |layer, y| item(Kind::Track { layer, a: pt(0, mm(y)), b: pt(mm(5.0), mm(y)), width: mm(0.1) });
     b.items.push(track(Layer::Mechanical(1), 1.0).into());
-    b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default() })).into());
+    b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
     b.items.push(track(Layer::VSCORE, 3.0).into());
     b.items.push(track(Layer::OUTLINE_MARKS, 4.0).into());
     b.items.push(track(Layer::COURTYARD, 5.0).into());
@@ -578,6 +610,11 @@ fn a_bottom_parts_courtyard_is_on_the_bottom_courtyard_layer_and_left_out_of_the
     assert!(!f.contains_key("demo-Mechanical_15.gbr") && !f.contains_key("demo-Mechanical_16.gbr"));
     let f: HashMap<_, _> = render(&b, &Options { mechanical: Some(vec![15, 16]), ..Options::default() }).into_iter().collect();
     assert!(!f.contains_key("demo-Mechanical_15.gbr") && f.contains_key("demo-Mechanical_16.gbr"));
+    // A board that pairs other layers flips the part to those.
+    let mut other = b.clone();
+    other.layer_pairs = vec![(2, 15)];
+    let f: HashMap<_, _> = render(&other, &Options::default()).into_iter().collect();
+    assert!(f.contains_key("demo-Mechanical_2.gbr") && !f.contains_key("demo-Mechanical_16.gbr"));
     // A board that draws fab notes of its own on Mechanical 16 keeps that layer in the plot.
     b.items.push(item(Kind::Track { layer: Layer::BOTTOM_COURTYARD, a: pt(0, 0), b: pt(mm(5.0), 0), width: mm(0.1) }).into());
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
@@ -609,7 +646,7 @@ fn a_region_hole_erases_nothing_drawn_before_it() {
 fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
     let mut b = board();
     let font = TextFont::TrueType { family: "Inter".into(), bold: false, italic: false };
-    let t = Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(5.0)), text: "Bg8".into(), height: mm(2.0), stroke: mm(0.15), angle: 0.0, mirror: false, font };
+    let t = Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(5.0)), text: "Bg8".into(), height: mm(2.0), stroke: mm(0.15), angle: 0.0, mirror: false, font, text_box: None };
     b.items = vec![item(Kind::Text(t.clone()))].into_iter().map(Into::into).collect::<Vec<_>>();
     b.components.clear();
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
@@ -631,7 +668,7 @@ fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
 #[test]
 fn blind_and_buried_vias_get_their_own_drill_files() {
     let mut b = board();
-    let cu = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let cu = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     b.stack.layers = [0, 2, 3, 1].into_iter().map(cu).collect();
     let via = |x: f64, from: u8, to: u8| Kind::Via(Via { at: pt(mm(x), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(from), to: Layer::Copper(to), mask: Default::default() });
     let drills = |b: &Board| -> HashMap<String, String> { render(b, &Options::default()).into_iter().filter(|(n, _)| n.ends_with(".drl") || n.ends_with(".gbrjob")).collect() };
@@ -654,7 +691,7 @@ fn blind_and_buried_vias_get_their_own_drill_files() {
 #[test]
 fn a_blind_via_in_a_bottom_part_is_drilled_from_the_bottom() {
     let mut b = board();
-    b.stack.layers = (0..4).map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None }).collect();
+    b.stack.layers = (0..4).map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None, altium: None }).collect();
     let via = item(Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }));
     b.items.clear();
     b.components = vec![comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: true }, vec![via]).into()];
@@ -671,6 +708,33 @@ fn a_blind_via_in_a_bottom_part_is_drilled_from_the_bottom() {
     assert!(keepouts(&b));
     b.imported = coppercraft_model::pcb::KEEPOUT_REV;
     assert!(!keepouts(&b));
+    // Inner copper could be read wrongly until later; the ones above are told to import again anyway.
+    let pads = |b: &Board| fab_warnings(b).iter().any(|w| w.contains("mostly on inner layers: import it again"));
+    for (rev, says) in [(0, false), (VIA_REV, false), (MASK_REV, true), (PADS_REV - 1, true), (PADS_REV, false)] {
+        b.imported = rev;
+        assert_eq!(pads(&b), says, "{rev}");
+        assert_eq!(fab_warnings(&b).iter().any(|w| w.contains("import it again")), (1..PADS_REV).contains(&rev), "{rev}");
+    }
+}
+
+/// A panel is not imported itself: it says which of its boards an older import may have read wrongly.
+#[test]
+fn a_panel_names_its_boards_from_an_older_import() {
+    use coppercraft_model::panel::flatten;
+    let says = |revs: &[(&str, u32)]| {
+        let mut p = coppercraft_model::Project::new("P");
+        let array = |name: &str| EmbeddedBoard { id: Id(900), child: name.into(), at: pt(0, 0), rows: 2, cols: 2, spacing: pt(mm(60.0), mm(40.0)), rotation: 0.0, mirror: false };
+        let arrays = revs.iter().map(|r| array(r.0)).collect();
+        p.boards = revs.iter().map(|&(name, imported)| Board { name: name.into(), imported, ..board() }.into()).collect();
+        p.boards.push(Board { name: "Panel".into(), stack: board().stack, arrays, ..Default::default() }.into());
+        fab_warnings(&flatten(&p, revs.len()).unwrap()).into_iter().filter(|w| w.contains("import it again")).collect::<Vec<_>>()
+    };
+    assert_eq!(says(&[("Old", 0), ("New", PADS_REV)]), Vec::<String>::new());
+    let one = says(&[("Old", PADS_REV - 1)]);
+    assert!(one.len() == 1 && one[0].starts_with("board `Old` was imported from Altium by an older CopperCraft"), "{one:?}");
+    assert_eq!(says(&[("New", PADS_REV), ("Old", PADS_REV - 1)]), one);
+    let both = says(&[("Older", VIA_REV), ("Old", PADS_REV - 1)]);
+    assert!(both.len() == 3 && both[..2].iter().all(|w| w.starts_with("board `Older` ")) && both[2] == one[0], "{both:?}");
 }
 
 /// A via on a layer the stack lacks is refused by name; a plane stack is read by position.
@@ -685,7 +749,7 @@ fn vias_outside_the_stack_are_refused() {
     let why = check_vias(&b).unwrap_err();
     assert!(why.contains("(8.000, 3.000) mm from copper layer 1 to copper layer 4") && why.contains("pcb.stackup"), "{why}");
 
-    let layer = |l: Layer| StackLayer { layer: Some(l), name: String::new(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let layer = |l: Layer| StackLayer { layer: Some(l), name: String::new(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     b.stack.layers = [Layer::Copper(0), Layer::Plane(0), Layer::Copper(2), Layer::Copper(3)].into_iter().map(layer).collect();
     b.items.truncate(b.items.len() - 2);
     b.items.push(item(via(Layer::Copper(0), Layer::Copper(1))).into());
@@ -695,7 +759,7 @@ fn vias_outside_the_stack_are_refused() {
 
 #[test]
 fn an_internal_plane_has_no_pad_or_via_flashes() {
-    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = board();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
     b.items = vec![
@@ -707,6 +771,34 @@ fn an_internal_plane_has_no_pad_or_via_flashes() {
     let flashes = |n: &str| f.iter().find(|(k, _)| k.contains(n)).map(|(_, t)| parse(t).ev.iter().filter(|e| matches!(e, Ev::Flash { .. })).count());
     assert_eq!(flashes("In1"), Some(0), "{:?}", f.iter().map(|x| &x.0).collect::<Vec<_>>());
     assert_eq!(flashes("F_Cu"), Some(2));
+}
+
+/// Altium cuts what is drawn on an internal plane out of it; here it is copper, so say so.
+#[test]
+fn copper_drawn_on_an_altium_plane_is_warned_about() {
+    let sl = |layer, kind, name: &str| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut b = board();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal, "Top"), sl(Layer::Plane(0), StackKind::Plane, "GND"), sl(Layer::Copper(2), StackKind::Signal, "Mid"), sl(Layer::Copper(3), StackKind::Signal, "Bottom")] };
+    let track = |layer| item(Kind::Track { layer, a: pt(0, 0), b: pt(mm(2.0), 0), width: mm(0.2) });
+    let text = Text { layer: Layer::Plane(0), at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let void = Kind::Region { layer: Layer::Plane(0), polygon: Polygon::new(vec![pt(0, 0), pt(mm(1.0), 0), pt(0, mm(1.0))]), kind: RegionKind::Cutout };
+    let place = |mirror| Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror };
+    b.components = vec![comp("U1", place(false), vec![track(Layer::Copper(2))]).into()];
+    b.items = vec![item(void).into(), track(Layer::Copper(0)).into(), pad("1", pt(0, 0), Layer::MultiLayer, PadShape::Round, pt(mm(1.0), mm(1.0)), None).into()];
+    assert_eq!(fab_warnings(&b), Vec::<String>::new());
+
+    b.items.push(item(Kind::Text(text)).into());
+    b.components[0].footprint.items.extend([track(Layer::Plane(0)), track(Layer::Plane(0))]);
+    // Seen from the bottom, the third layer is the plane.
+    b.components.push(comp("U2", place(true), vec![track(Layer::Copper(2))]).into());
+    let w = fab_warnings(&b);
+    assert_eq!(w.len(), 1, "{w:?}");
+    for part in ["internal plane GND has 4 object(s)", "text \"REV A\" at (", "2 in U1's footprint", "1 in U2's footprint", "pour_cutout"] {
+        assert!(w[0].contains(part), "{part}: {}", w[0]);
+    }
+    // They are indeed plotted as copper.
+    let f = render(&b, &Options::default());
+    assert!(f.iter().any(|(n, t)| n.contains("In1") && !parse(t).ev.is_empty()));
 }
 
 #[test]
@@ -781,4 +873,19 @@ fn a_scoped_paste_rule_counts_whatever_the_mask_rules_are() {
         let sizes: Vec<&str> = files["s-F_Paste.gbr"].lines().filter(|l| l.contains("%ADD")).collect();
         assert!(sizes.iter().any(|l| l.contains("0.800000X0.800000")), "{case}: {sizes:?}");
     }
+}
+
+/// `.Designator` typed in a footprint plots as the part's name (#849).
+#[test]
+fn special_strings_in_a_part_plot_as_its_values() {
+    let text = |words: &str| item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: words.into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None }));
+    let plot = |words: &str| {
+        let mut b = board();
+        b.components = vec![comp("R7", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false }, vec![text(words)]).into()];
+        let mut files: Vec<_> = render(&b, &Options::default()).into_iter().filter(|(n, _)| n.ends_with(".gbr")).map(|(n, t)| (n, format!("{:?}", parse(&t).ev))).collect();
+        files.sort();
+        files
+    };
+    assert_eq!(plot(".designator"), plot("R7"));
+    assert_ne!(plot(".designator"), plot("R8"), "the layer is plotted");
 }

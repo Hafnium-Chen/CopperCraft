@@ -2,6 +2,14 @@
 //! with [`fetch`] on Windows. On Linux the system's own updater installs the package, and [`apt`] reads
 //! what it knows.
 
+/// An address under the one place updates come from. `packaging/downloads` answers there, and
+/// `DOWNLOADS_ADDRESS` in `.ci/workflows/beta.yml` is the same place for the scripts that publish.
+macro_rules! downloads {
+    ($path:literal) => {
+        concat!("https://downloads.coppercraft.app/", $path)
+    };
+}
+
 #[cfg(any(windows, test))]
 mod feed;
 #[cfg(any(target_os = "linux", test))]
@@ -37,8 +45,8 @@ impl Channel {
     /// The only addresses an update is looked for at. `scripts/ci/beta_release.py` writes them.
     pub const fn feed(self) -> &'static str {
         match self {
-            Self::Staging => "https://git.example.com/public/coppercraft-downloads/raw/branch/main/staging.xml",
-            Self::Main => "https://git.example.com/public/coppercraft-downloads/raw/branch/main/main.xml",
+            Self::Staging => downloads!("staging.xml"),
+            Self::Main => downloads!("main.xml"),
         }
     }
 
@@ -56,6 +64,8 @@ pub enum State {
     Checking,
     /// Nothing newer is out.
     Current,
+    /// This version is on its way: the bytes so far, and of how many when the server says.
+    Downloading { version: String, received: u64, total: Option<u64> },
     /// This version is here, checked, and installs when the app quits.
     Ready(String),
     /// This version is out, but not here yet.
@@ -78,40 +88,48 @@ pub fn build() -> Option<&'static str> {
 mod mac {
     use super::State;
     use std::ffi::{CStr, CString, c_char, c_int};
+    use std::sync::OnceLock;
     use std::time::{Duration, SystemTime};
 
     unsafe extern "C" {
-        fn coppercraft_update_start(feed: *const c_char) -> bool;
-        fn coppercraft_update_check();
+        fn coppercraft_update_start(feed: *const c_char, changed: extern "C" fn()) -> bool;
         fn coppercraft_update_look();
-        fn coppercraft_update_state(checked: *mut f64, text: *mut c_char, size: usize) -> c_int;
+        fn coppercraft_update_state(checked: *mut f64, received: *mut u64, total: *mut u64, text: *mut c_char, size: usize) -> c_int;
         fn coppercraft_update_restart() -> bool;
+    }
+
+    static CHANGED: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+    extern "C" fn changed() {
+        if let Some(tell) = CHANGED.get() {
+            tell();
+        }
+    }
+
+    /// Call this whenever [`status`] has news. Say so before [`start`]; only the first one counts.
+    pub fn on_change(tell: impl Fn() + Send + Sync + 'static) {
+        let _ = CHANGED.set(Box::new(tell));
     }
 
     /// Follow `channel`: check now, then every hour. False when this app carries no updater.
     pub fn start(channel: super::Channel) -> bool {
         let Ok(feed) = CString::new(channel.feed()) else { return false };
         // The bridge copies the address, and checks the main thread before calling Sparkle.
-        unsafe { coppercraft_update_start(feed.as_ptr()) }
+        unsafe { coppercraft_update_start(feed.as_ptr(), changed) }
     }
 
-    pub fn check() {
-        // The bridge ignores calls off the main thread or before startup.
-        unsafe { coppercraft_update_check() }
-    }
-
-    /// Check now without a window; [`status`] tells what came of it.
+    /// Check now; [`status`] tells what came of it.
     pub fn look() {
-        // As for `check`.
+        // The bridge ignores calls off the main thread or before startup.
         unsafe { coppercraft_update_look() }
     }
 
     /// What Sparkle found, and when it last reached the feed.
     pub fn status() -> (State, Option<SystemTime>) {
-        let (mut checked, mut text) = (0.0, [0 as c_char; 512]);
+        let (mut checked, mut received, mut total, mut text) = (0.0, 0, 0, [0 as c_char; 512]);
         // The bridge writes at most the size given, and always the zero at the end.
         let (state, text) = unsafe {
-            let state = coppercraft_update_state(&raw mut checked, text.as_mut_ptr(), text.len());
+            let state = coppercraft_update_state(&raw mut checked, &raw mut received, &raw mut total, text.as_mut_ptr(), text.len());
             (state, CStr::from_ptr(text.as_ptr()).to_string_lossy().into_owned())
         };
         let state = match state {
@@ -120,6 +138,7 @@ mod mac {
             3 => State::Ready(text),
             4 => State::Offered(text),
             5 => State::Failed(text),
+            6 => State::Downloading { version: text, received, total: (total > 0).then_some(total) },
             _ => State::Unchecked,
         };
         (state, (checked > 0.0).then(|| SystemTime::UNIX_EPOCH + Duration::from_secs_f64(checked)))
@@ -128,12 +147,12 @@ mod mac {
     /// Quit, install the update that is ready and open the new version. The app is asked to quit in the
     /// usual way and may refuse, after which this can be called again. False when no update is ready.
     pub fn restart() -> bool {
-        // As for `check`.
+        // As for `look`.
         unsafe { coppercraft_update_restart() }
     }
 }
 #[cfg(target_os = "macos")]
-pub use mac::{check, look, restart, start, status};
+pub use mac::{look, on_change, restart, start, status};
 
 #[cfg(test)]
 mod tests {

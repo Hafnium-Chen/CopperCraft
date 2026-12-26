@@ -4,6 +4,7 @@
 
 use super::board::{LayerArg, layer, net_id};
 use super::{Len, P, board_mut};
+use crate::reshape::{Change, reshape};
 use crate::{Command, Error, Result, Sel, params};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Arc, Point};
@@ -107,31 +108,19 @@ cmd!(JUMP_COMPONENT, "pcb.jump.component", "Jump to Component", "Find a componen
         Ok(json!({"designator": des, "id": id.0, "at": [at.x, at.y], "rotation": rotation, "bottom": bottom}))
     });
 
-/// A footprint pad's layer once its part is on the bottom side.
-pub(super) fn side(l: pcb::Layer, bottom: bool, last: u8) -> pcb::Layer {
-    match l {
-        pcb::Layer::Copper(n) if bottom => pcb::Layer::Copper(last - n.min(last)),
-        l => l,
-    }
-}
-
 /// Where pads are on the board: (layer, centre, reach) with reach the larger half side.
 fn pad_spots(b: &pcb::Board) -> Vec<(pcb::Layer, Point, i64)> {
     let mut out = vec![];
-    let last = b.stack.copper_count().max(2) as u8 - 1;
-    let mut add = |p: &pcb::Pad, at: Point, mirror: bool| {
-        let l = side(p.layer, mirror, last);
-        out.push((l, at, p.size.x.max(p.size.y) / 2));
-    };
+    let mut add = |p: &pcb::Pad, at: Point, layer: pcb::Layer| out.push((layer, at, p.size.x.max(p.size.y) / 2));
     for i in &b.items {
         if let pcb::Kind::Pad(p) = &i.kind {
-            add(p, p.at, false);
+            add(p, p.at, p.layer);
         }
     }
     for c in &b.components {
         for i in &c.footprint.items {
             if let pcb::Kind::Pad(p) = &i.kind {
-                add(p, c.placement.apply(p.at), c.placement.mirror);
+                add(p, c.placement.apply(p.at), c.board_layer(p.layer, b.stack.copper_count()));
             }
         }
     }
@@ -186,9 +175,8 @@ cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and 
             }
         } else if let Some(d) = &a.component {
             let c = b.components.iter().find(|c| c.designator.eq_ignore_ascii_case(d)).ok_or_else(|| Error::Refused(format!("no component {d} on the board")))?;
-            let last = b.stack.copper_count().max(2) as u8 - 1;
             let spots: Vec<(pcb::Layer, Point, i64)> = c.footprint.items.iter().filter_map(|i| match &i.kind {
-                pcb::Kind::Pad(p) => Some((side(p.layer, c.placement.mirror, last), c.placement.apply(p.at), p.size.x.max(p.size.y) / 2)),
+                pcb::Kind::Pad(p) => Some((c.board_layer(p.layer, b.stack.copper_count()), c.placement.apply(p.at), p.size.x.max(p.size.y) / 2)),
                 _ => None,
             }).collect();
             let mut out = vec![];
@@ -294,21 +282,21 @@ cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radiu
         Ok(json!({"id": id.0, "from": [p.x, p.y], "to": [q.x, q.y]}))
     });
 
-fn options_json(o: &pcb::BoardOptions) -> Value {
+fn options_json(b: &pcb::Board, o: &pcb::BoardOptions) -> Value {
     let font = match &o.text_font {
         pcb::TextFont::Stroke => json!({"font": "stroke"}),
         pcb::TextFont::StrokeAltium => json!({"font": o.text_font.label("stroke")}),
         pcb::TextFont::TrueType { family, bold, italic } => json!({"font": family, "bold": bold, "italic": italic}),
     };
-    json!({"origin": [o.origin.x, o.origin.y], "grid": o.grid, "units": o.mm.map(|m| if m { "mm" } else { "mil" }), "text_font": font, "max_violations": o.max_violations.unwrap_or(pcb::DEFAULT_MAX_VIOLATIONS)})
+    json!({"origin": [o.origin.x, o.origin.y], "grid": o.grid, "units": o.mm.map(|m| if m { "mm" } else { "mil" }), "text_font": font, "max_violations": o.max_violations.unwrap_or(pcb::DEFAULT_MAX_VIOLATIONS), "hidden_layers": o.hidden_layers.iter().map(|l| super::pour_manage::layer_arg(b, *l)).collect::<Vec<_>>()})
 }
 
-cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, its display `units` (mm or mil), the `text_font` new text takes (`stroke` or a TrueType family such as `Inter`, with `text_bold` and `text_italic`), and `max_violations`, how many violations pcb.drc lists before it stops (default 500, 0 for all). Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
+cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, its display `units` (mm or mil), the `text_font` new text takes (`stroke` or a TrueType family such as `Inter`, with `text_bold` and `text_italic`), and `max_violations`, how many violations pcb.drc lists before it stops (default 500, 0 for all). `hidden_layers` lists the layers the board opens without, such as `[\"mechanical13\"]` (`[]` shows them all). Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
     example: json!({"board": 0, "origin": ["5mm", "5mm"], "grid": "0.5mm", "units": "mm"}),
     run: |s, v| {
         let reset = v.get("origin").is_some_and(Value::is_null);
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, origin: Option<P>, grid: Option<Len>, units: Option<String>, text_font: Option<String>, text_bold: Option<bool>, text_italic: Option<bool>, max_violations: Option<usize> }
+        struct A { #[serde(default)] board: usize, origin: Option<P>, grid: Option<Len>, units: Option<String>, text_font: Option<String>, text_bold: Option<bool>, text_italic: Option<bool>, max_violations: Option<usize>, hidden_layers: Option<Vec<LayerArg>> }
         let a: A = params("pcb.board.options", v)?;
         let mm = match a.units.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
@@ -322,7 +310,8 @@ cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user 
             return Err(Error::Refused("the grid must be between 0.001 mm and 10 mm, e.g. \"grid\": \"0.25mm\" or \"5mil\"".into()));
         }
         let b = board_mut(s, a.board)?;
-        let o = b.options.get_or_insert_with(Default::default);
+        let hidden = a.hidden_layers.map(|ls| ls.iter().map(|l| layer(b, l)).collect::<Result<Vec<_>>>()).transpose()?;
+        let mut o = b.options.take().unwrap_or_default();
         if reset {
             o.origin = Point::default();
             o.hidden = false;
@@ -342,10 +331,11 @@ cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user 
         if a.text_font.is_some() || a.text_bold.is_some() || a.text_italic.is_some() {
             o.text_font = super::board::font_arg(&o.text_font, a.text_font.as_deref(), a.text_bold, a.text_italic)?;
         }
-        let out = options_json(o);
-        if *o == pcb::BoardOptions::default() {
-            b.options = None;
+        if let Some(h) = hidden {
+            o.hidden_layers = h;
         }
+        let out = options_json(b, &o);
+        b.options = (o != pcb::BoardOptions::default()).then_some(o);
         Ok(out)
     });
 
@@ -378,39 +368,35 @@ cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner 
             }
             (None, None) => return Ok(json!({"corners": list(b)})),
         };
-        let prev = (i + n - 1) % n;
-        let line = |e: &pcb::Edge| matches!(e, pcb::Edge::Line { .. });
-        if a.split {
-            let to = a.to.ok_or_else(|| Error::Refused("split needs `to`: where the new corner goes".into()))?.pt();
-            let pcb::Edge::Line { a: p, b: q } = b.outline[i] else { return Err(Error::Refused(format!("edge {i} is an arc; only straight edges can be split"))) };
-            b.outline[i] = pcb::Edge::Line { a: p, b: to };
-            b.outline.insert(i + 1, pcb::Edge::Line { a: to, b: q });
-        } else {
-            if !line(&b.outline[i]) || !line(&b.outline[prev]) {
-                return Err(Error::Refused(format!("corner {i} joins an arc edge; only corners between straight edges can be edited (redraw the shape with Design > Board Shape)")));
-            }
-            let (pcb::Edge::Line { a: pa, .. }, pcb::Edge::Line { b: nb, .. }) = (b.outline[prev].clone(), b.outline[i].clone()) else { unreachable!() };
-            if a.delete {
-                if n <= 3 {
-                    return Err(Error::Refused("a board outline needs at least three corners".into()));
-                }
-                b.outline[prev] = pcb::Edge::Line { a: pa, b: nb };
-                b.outline.remove(i);
-            } else {
-                let to = a.to.ok_or_else(|| Error::Refused("give `to` (where the corner goes), `delete: true` or `split: true`".into()))?.pt();
-                b.outline[prev] = pcb::Edge::Line { a: pa, b: to };
-                b.outline[i] = pcb::Edge::Line { a: to, b: nb };
+        let line = |i: usize| matches!(b.outline[i], pcb::Edge::Line { .. });
+        let change = match a.to {
+            _ if !a.split && !(line(i) && line((i + n - 1) % n)) => return Err(Error::Refused(format!("corner {i} joins an arc edge; only corners between straight edges can be edited (redraw the shape with Design > Board Shape)"))),
+            _ if a.split && !line(i) => return Err(Error::Refused(format!("edge {i} is an arc; only straight edges can be split"))),
+            Some(to) if a.split => Change::Split { edge: i, to: to.pt() },
+            None if a.split => return Err(Error::Refused("split needs `to`: where the new corner goes".into())),
+            _ if a.delete => Change::Delete { corner: i },
+            Some(to) => Change::Move { corner: i, to: to.pt() },
+            None => return Err(Error::Refused("give `to` (where the corner goes), `delete: true` or `split: true`".into())),
+        };
+        // Arcs keep their place in the list: only straight edges come and go.
+        let mut edges = b.outline.clone();
+        match change {
+            Change::Split { .. } => edges.insert(i + 1, edges[i].clone()),
+            Change::Delete { .. } => { edges.remove(i); }
+            _ => {}
+        }
+        let starts: Vec<Point> = b.outline.iter().map(|e| match e { pcb::Edge::Line { a, .. } => *a, pcb::Edge::Arc { arc } => arc.start_point() }).collect();
+        let ring = reshape(&starts, change).and_then(|r| r.uncrossed(&|k| matches!(edges[k], pcb::Edge::Arc { .. }))).map_err(Error::Refused)?.ring;
+        for k in 0..ring.len() {
+            let next = (k + 1) % ring.len();
+            let to_arc = matches!(edges[next], pcb::Edge::Arc { .. });
+            if let pcb::Edge::Line { a, b } = &mut edges[k] {
+                *a = ring[k];
+                // An arc's end is where its line said, to the nanometre.
+                *b = if to_arc { *b } else { ring[next] };
             }
         }
-        let ring: Vec<Point> = corners(b).into_iter().flatten().collect();
-        if ring.len() == b.outline.len() {
-            if coppercraft_model::geom::ring_area(&ring).abs() < 1.0 {
-                return Err(Error::Refused("that leaves the board with no area; move the corner somewhere else".into()));
-            }
-            if let Some((x, y)) = super::board::self_intersection(&ring) {
-                return Err(Error::Refused(format!("that makes outline edges {x} and {y} cross; move the corner somewhere else")));
-            }
-        }
+        b.outline = edges;
         Ok(json!({"corners": list(b)}))
     });
 
@@ -527,6 +513,11 @@ mod tests {
         assert_eq!((o["grid"].as_i64(), o["units"].as_str()), (Some(127_000), Some("mil")));
         s.run("pcb.board.options", json!({"board": 0, "origin": null})).unwrap();
         assert_eq!(s.project.boards[0].options.as_ref().unwrap().origin, coppercraft_model::geom::Point::default());
+        let o = s.run("pcb.board.options", json!({"hidden_layers": ["mechanical13", "Bottom Overlay", 1]})).unwrap();
+        assert_eq!(o["hidden_layers"], json!(["mechanical13", "BottomOverlay", "bottom"]));
+        assert_eq!(s.run("pcb.board.options", json!({"hidden_layers": o["hidden_layers"]})).unwrap(), o, "what it gives can be given back");
+        assert!(s.run("pcb.board.options", json!({"hidden_layers": ["mech99"]})).is_err());
+        assert_eq!(s.run("pcb.board.options", json!({"hidden_layers": []})).unwrap()["hidden_layers"], json!([]));
         // Corners: move, split, delete; a crossing is refused.
         s.run("pcb.outline.vertex", json!({"board": 0, "at": ["49mm", "29mm"], "to": ["55mm", "35mm"]})).unwrap();
         assert_eq!(s.run("pcb.outline.vertex", json!({"board": 0, "index": 0, "split": true, "to": ["25mm", "-3mm"]})).unwrap()["corners"].as_array().unwrap().len(), 5);

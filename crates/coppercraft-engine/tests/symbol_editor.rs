@@ -68,7 +68,7 @@ fn a_symbol_built_by_commands_is_saved_reloaded_placed_wired_and_checked() {
     s.run("sch.place.part", json!({"sheet": 0, "part": "DUALBUF", "at": ["4000mil", "3000mil"], "designator": "U1", "unit": 2})).unwrap();
     let erc = s.run("sch.erc", json!({})).unwrap();
     let open = |erc: &serde_json::Value, pin: &str| erc["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "unconnected_pin" && v["message"].as_str().unwrap().starts_with(pin));
-    assert!(open(&erc, "U1.2 ") && open(&erc, "U1.3 "), "ERC sees the new symbol's pins: {erc}");
+    assert!(open(&erc, "U1.1 ") && open(&erc, "U1.3 "), "ERC sees the new symbol's pins: {erc}");
     s.run("sch.connect", json!({"from": "U1.2", "to": "U1.3"})).unwrap();
     s.run("sch.place.no_erc", json!({"pin": "U1.1"})).unwrap();
     s.run("sch.place.no_erc", json!({"pin": "U1.4"})).unwrap();

@@ -45,7 +45,8 @@ impl Protocol for Coppercraft {
             Some(id) => format!("`{method}` ({id})"),
             None => format!("`{method}`"),
         };
-        Summary { what, effect, command: None, steps: p["steps"].as_array().map(Vec::len), long: method == "command.script" }
+        let long = method == "command.script" || p["id"].as_str().is_some_and(contributes);
+        Summary { what, effect, command: None, steps: p["steps"].as_array().map(Vec::len), long }
     }
     fn document(&self) -> &'static str {
         "design"
@@ -71,6 +72,19 @@ impl Protocol for Coppercraft {
 pub(super) fn hub(ctx: &egui::Context) -> Arc<Hub> {
     let wake = ctx.clone();
     Arc::new(Hub::new(Coppercraft, move || wake.request_repaint(), 32 << 20))
+}
+
+/// Commands that wait for a library's server.
+pub(super) fn contributes(id: &str) -> bool {
+    matches!(id, "library.contribute" | "library.contribute.check")
+}
+
+/// The commands of a request, with their parameters.
+pub(super) fn steps(r: &ControlRequest) -> impl Iterator<Item = (&str, &Value)> {
+    let p = &r.params;
+    let one = (r.method == "command.run").then(|| (p["id"].as_str().unwrap_or(""), &p["params"]));
+    let all = p["steps"].as_array().filter(|_| r.method == "command.script");
+    one.into_iter().chain(all.into_iter().flatten().map(|s| (s["command"].as_str().unwrap_or(""), &s["params"])))
 }
 
 /// Send the result of a request back.
@@ -155,12 +169,39 @@ impl Shell {
             }
         }
         // While a task holds the design they wait their turn: what they changed would be lost.
-        let Some(rx) = self.fm.control.requests.as_ref().filter(|_| !self.job_running()) else { return };
-        let requests: Vec<ControlRequest> = rx.try_iter().collect();
-        for req in requests {
+        while !self.job_running() && let Some(req) = self.fm.control.requests.as_ref().and_then(|rx| rx.try_recv().ok()) {
             req.started.store(true, std::sync::atomic::Ordering::Relaxed);
-            answer(&req, self.control_request(&req.method, &req.params, false));
+            if steps(&req).any(|(id, _)| contributes(id)) {
+                self.control_contribute(req, |_, _| {});
+            } else {
+                answer(&req, self.control_request(&req.method, &req.params, false));
+            }
         }
+    }
+
+    /// Run a check of parts for a shared library, or their send, off the window's thread: the
+    /// library's server may not answer. `then` sees the result before the agent does.
+    pub(super) fn control_contribute(&mut self, req: ControlRequest, then: impl FnOnce(&mut Shell, &Result<Value, String>) + 'static) {
+        let id = req.params["id"].as_str().unwrap_or("").to_string();
+        if req.method != "command.run" {
+            return answer(&req, Err("library.contribute and library.contribute.check wait for the library's server, so they do not run in a script here, and nothing was run. Run each by itself".into()));
+        }
+        if self.job_running() {
+            return answer(&req, Err(format!("{id} did not start, because the window is busy with another task; try again when that is done")));
+        }
+        let params = if req.params["params"].is_null() { json!({}) } else { req.params["params"].clone() };
+        let (title, mut copy, run) = (self.session.command(&id).map_or("", |c| c.title), self.session.clone(), id.clone());
+        // It changes nothing in the project, so the design goes on as it is.
+        let work = move |_: &super::jobs::Worker<Result<Value, String>>| copy.run(&run, params).map_err(|e| e.to_string());
+        self.run_job_writing(title, true, work, move |shell, got| {
+            let got = got.and_then(|r| r);
+            shell.messages.push(match &got {
+                Ok(v) => format!("Agent: {title}: {}", super::short(v)),
+                Err(e) => format!("Agent: {id}: {e}"),
+            });
+            then(shell, &got);
+            answer(&req, got);
+        });
     }
 
     /// Carry out one request. `turn`: it is part of the Agents panel's current request.
@@ -300,6 +341,7 @@ mod tests {
             ("project.open", json!({"path": dir.join("Work.ccprj")})),
             ("project.import_altium", json!({"path": dir.join("Board.PrjPcb")})),
             ("project.recover", json!({})),
+            ("vcs.open", json!({"rev": "HEAD"})),
             ("vcs.discard", json!({})),
         ];
         for (id, params) in &swaps {
@@ -349,6 +391,28 @@ mod tests {
         assert!(opened["recovery"].is_null(), "{opened}");
         assert!(!shell.session.dirty && shell.session.project.sheets[0].items.is_empty());
         assert!(autosave::pending(&shell.session, Some(&file)).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A project an agent opens shows one tab, not one per document (#1109); another revision of
+    /// the project keeps the tabs that were open.
+    #[test]
+    fn a_project_an_agent_opens_has_one_tab() {
+        let (mut shell, dir) = window("tabs");
+        for name in ["Power", "Radio"] {
+            run(&mut shell, "sch.sheet.add", &json!({"name": name})).unwrap();
+        }
+        run(&mut shell, "pcb.board.add", &json!({"name": "Board"})).unwrap();
+        run(&mut shell, "project.save", &json!({})).unwrap();
+        let documents = shell.session.project.sheets.len() + shell.session.project.boards.len();
+        assert_eq!(shell.docs.len(), documents, "documents added by hand or by an agent do open");
+        let file = shell.session.path.clone().unwrap();
+        run(&mut shell, "project.open", &json!({"path": file})).unwrap();
+        assert_eq!(shell.docs.len(), documents, "the same project keeps its tabs");
+        run(&mut shell, "project.new", &json!({"name": "Other"})).unwrap();
+        run(&mut shell, "project.open", &json!({"path": file, "discard_unsaved": true})).unwrap();
+        assert_eq!(shell.docs.iter().map(|d| (d.kind, d.index)).collect::<Vec<_>>(), [(super::super::DocKind::Schematic, 0)]);
+        assert!(!shell.pn_none_open());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

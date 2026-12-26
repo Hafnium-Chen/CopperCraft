@@ -4,49 +4,56 @@
 
 pub(super) mod arrays;
 mod board;
-mod board_text;
-mod dimprops;
+pub(super) mod dimprops;
 pub(super) use board::layer_looks;
-mod files;
+mod found;
 mod fp_wizard;
+pub(super) use fp_wizard::{Wizard, draw_land};
 mod impedance;
+mod components;
 mod libfilter;
+mod libs_window;
 mod library;
 mod navigator;
 mod netprops;
-pub(super) use library::{PartDrag, footprint_preview};
+pub(super) use library::{PartDrag, footprint_preview, symbol_preview};
 mod objects;
 mod params;
+mod pcb_panel;
 pub(in crate::shell) mod part_text;
 mod query;
-mod schfilter;
+mod rules_panel;
 mod schprops;
-pub(super) use objects::shape_name;
-pub(super) use schprops::justify_pick;
-mod stack;
-mod stack_draw;
+pub(super) use params::eye;
+pub(super) use project::trust_badge;
+pub(super) use schprops::{fields as sch_fields, justify_pick, waived};
+pub(in crate::shell) mod stack;
+pub(in crate::shell) mod stack_draw;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool, footprint_source};
 mod project;
 mod project_find;
 mod project_libs;
-mod project_marks;
+pub(in crate::shell) mod project_marks;
 pub(super) use project_marks::Seen;
 mod project_nodes;
-mod project_rows;
 mod project_tree;
 mod supplier;
 pub(super) use supplier::SupplierJob;
 mod tables;
+#[cfg(test)]
+mod timing;
+mod view_config;
 
-use super::{DocKind, Shell, soon};
+use super::{DocKind, Shell, panel_parts, soon};
 use crate::view;
 use coppercraft_engine::Sel;
-use coppercraft_model::geom::{Coord, Point, Rect as GRect};
+use coppercraft_model::geom::{Coord, Rect as GRect};
 use coppercraft_model::pcb;
 use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// What View Configuration shows: object kinds (by [`view::OBJECT_KINDS`]), the ratsnest, and
 /// how layers other than the current one are drawn.
@@ -83,44 +90,60 @@ impl Default for Show {
     }
 }
 
+/// The single layer modes in the order Shift+S goes through them. The first is off.
+pub const SINGLE_MODES: [&str; 4] = ["Off", "Hide Other Layers", "Gray Scale Other Layers", "Monochrome Other Layers"];
+
+impl Show {
+    /// The current mode, as an index into `SINGLE_MODES`.
+    pub fn single_mode(&self) -> usize {
+        if self.single { 1 + self.single_style as usize } else { 0 }
+    }
+
+    pub fn set_single_mode(&mut self, mode: usize) {
+        self.single = mode > 0;
+        self.single_style = [SingleStyle::Hide, SingleStyle::Hide, SingleStyle::GrayScale, SingleStyle::Monochrome][mode];
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum PcbMode {
     #[default]
     Nets,
     Components,
-    NetClasses,
-}
-
-/// A DRC violation as the panel lists it.
-pub struct Found {
-    kind: String,
-    message: String,
-    at: Point,
 }
 
 #[derive(Default)]
 pub struct State {
+    /// What Properties shows of the selection, kept while nothing changes.
+    pub(super) props: Option<Box<super::props::view::View>>,
+    /// The same for a board with nothing selected.
+    pub(super) board_facts: Option<super::board_panel::Facts>,
     popup: bool,
     pcb_mode: PcbMode,
-    /// List panels show only the selection.
-    list_selected: bool,
+    pcb: pcb_panel::PcbPanel,
+    /// The PCB List and the SCH List.
+    lists: [tables::List; 2],
     /// Schematic Navigator: the documents view (index into `navigator::VIEWS`), Interactive Navigation and the Zooming highlight method.
     nav_view: usize,
     nav_interactive: bool,
-    nav_zoom: bool,
+    nav: navigator::Panel,
     /// Compiled once per edit: the Navigator's rows for (edit count, view), and Interactive Navigation's net for (edit count, sheet, item).
-    nav_cache: Option<((u64, usize), Result<serde_json::Value, String>)>,
-    net_cache: Option<((u64, usize, u64), Result<serde_json::Value, String>)>,
-    filter: String,
+    nav_cache: Option<((u64, usize), Result<Rc<navigator::Nav>, String>)>,
+    net_cache: Option<((u64, usize, u64), Result<Rc<navigator::Net>, String>)>,
+    /// What picking in the PCB panel or applying a filter does, on a board and on a sheet.
+    picks: query::Choices,
+    /// What the PCB panel or the PCB Filter lit up on a board, besides the highlighted net.
+    pub(in crate::shell) lit: Option<(usize, HashSet<view::Owner>)>,
     pub show: Show,
-    /// The last Run DRC here: the board and edit count it checked, and what it found.
-    drc: Option<((usize, u64), Vec<Found>, usize)>,
-    explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
-    git: Option<files::Git>,
+    /// What the last design rule check found, whoever ran it, and the panel that lists it.
+    pub(in crate::shell) checked: Option<Rc<found::Checked>>,
+    pub(in crate::shell) rules: rules_panel::RulesPanel,
     /// Text of the table cell being edited, by cell key.
-    cells: HashMap<String, String>,
+    pub(super) cells: HashMap<String, String>,
     /// Sheets and boards (by Id) whose tabs the user closed.
     closed: std::collections::HashSet<u64>,
+    /// The project file the tabs are of.
+    pub(super) path: Option<std::path::PathBuf>,
     /// The document being renamed in the Projects tree, and the name typed so far.
     renaming: Option<(DocKind, usize, String)>,
     /// The Projects panel: its tree, the libraries in it, the results of the last checks and of
@@ -132,20 +155,22 @@ pub struct State {
     find: String,
     found: Option<((u64, String), Vec<project_find::Hit>)>,
     sheet_tree: Option<(u64, Vec<(usize, usize)>)>,
+    /// The question about a footprint that is being asked.
+    pub(in crate::shell) fp_ask: Option<super::footprint_tools::Ask>,
+    /// Open footprints (by id) that were opened from a part, and which.
+    pub(in crate::shell) fp_from: HashMap<String, String>,
+    /// The question before a save that changes several parts, and what it was answered for since it was opened.
+    pub(in crate::shell) fp_save: Option<super::footprint_tools::save::Question>,
+    pub(in crate::shell) fp_asked: std::collections::HashSet<String>,
     /// File names, keyed by the save path and each document's id and name.
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
     similar: Option<objects::Similar>,
-    /// The Bill of Materials window shows pick and place; one line per part instead of grouped.
-    bom_pnp: bool,
-    /// The Bill of Materials window is open.
-    bom_open: bool,
-    bom_flat: bool,
-    /// The BOM columns shown, in order, and the columns that make two parts one line.
-    bom_cols: Vec<String>,
-    bom_group_by: Vec<String>,
-    /// The last table, keyed by the edit count, the project and the request that made it.
-    bom_table: Option<((u64, u64, String), Result<serde_json::Value, String>)>,
+    /// The Pick and Place window is open.
+    pnp_open: bool,
+    /// Its table, keyed by the edit count, the project and the request that made it.
+    pnp_table: Option<((u64, u64, String), Result<(std::rc::Rc<super::bom_table::Bill>, Vec<String>), String>)>,
+    pnp_drawn: super::bom_table::Table,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
     /// The panel at the front of the bottom dock last frame, to size the dock when it changes.
@@ -154,27 +179,21 @@ pub struct State {
     lib_pick: Option<String>,
     /// The library the Components list is scoped to (empty: all of them).
     lib_scope: String,
-    /// The Libraries section of the Components panel: the add form and the last result.
+    /// Add/Remove Library: the form for a git library and the last result.
     lib_form: [String; 3],
     lib_out: Option<Result<String, String>>,
-    lib_open: bool,
-    /// The Manufacturer Part Search panel: query, last answer, picked row and last action result.
+    /// The command that waits there for a yes to the library's address, its parameters and the address.
+    lib_asked: Option<(&'static str, serde_json::Value, String)>,
+    /// The Manufacturer Part Search panel: the text typed, the running background search (its
+    /// answer arrives here) and the rest of it.
     pub(super) sup_query: String,
-    /// The pin table pasted for the picked result.
-    sup_pins: String,
-    sup_result: Option<Result<serde_json::Value, String>>,
-    sup_pick: Option<usize>,
-    /// The running background search (its answer arrives here) and the query it was started for.
     pub(super) sup_job: Option<supplier::SupplierJob>,
-    sup_asked: String,
-    sup_out: Option<Result<String, String>>,
+    sup: supplier::Panel,
     /// Tools > Footprint Manager, while it is open.
     pub fpm: Option<super::fp_manager::FpManager>,
-    /// The last Components search: (query, library size, indices into `library.parts` in display order).
-    lib_hits: Option<(String, usize, Vec<usize>)>,
-    /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).
+    /// What the Components panel worked out, and which of its folds are open.
+    comps: components::Panel,
     lib_filter: coppercraft_parts::Filter,
-    lib_dups: Option<(usize, std::collections::HashSet<String>)>,
     /// The parameter names the library's parts have, for the parameter filter (with that size too).
     lib_params: Option<(usize, Vec<String>)>,
     /// Components panel: list parts under Source / Kind folders; `lib_closed` holds the folded ones.
@@ -186,17 +205,8 @@ pub struct State {
     place_des: String,
     /// The symbol and footprint editor.
     pub(in crate::shell) pe: partedit::PeState,
-    /// PCB Filter: the query and what the last Apply found (or why it failed).
-    query: String,
-    query_out: Option<Result<serde_json::Value, String>>,
-    /// Apply the query on the next frame (the `query:` dev hook).
-    query_go: bool,
-    /// SCH Filter: the query, its result, the Select/Zoom/Mask choices and the queries applied.
-    sch_query: String,
-    sch_query_out: Option<Result<serde_json::Value, String>>,
-    sch_query_go: bool,
-    sch_opts: Option<[bool; 4]>,
-    sch_history: Vec<String>,
+    /// The PCB Filter and the SCH Filter.
+    finds: [query::Find; 2],
     /// The SCH Filter's Mask: the sheet and the objects left clear (the rest fades).
     pub(in crate::shell) sch_mask: Option<(usize, Vec<u64>)>,
     /// Net Classes: the name typed for a new class.
@@ -228,15 +238,47 @@ type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_m
 impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
-        (self.nav_cache, self.net_cache, self.bom_table, self.drc) = (None, None, None, None);
+        (self.nav_cache, self.net_cache, self.pnp_table, self.checked, self.lit) = (None, None, None, None, None);
+        self.rules = Default::default();
+        self.nav.forget();
+        self.pcb = Default::default();
+        self.lists.iter_mut().for_each(tables::List::forget);
+        self.finds.iter_mut().for_each(|f| f.out = None);
         (self.found, self.sheet_tree) = (None, None);
         self.find.clear();
+        (self.libs, self.fp_ask) = Default::default();
+        self.fp_from.clear();
+        self.fp_save = None;
+        self.fp_asked.clear();
     }
 
     /// Drop the Projects panel's folds and marks: another project is open.
     pub(super) fn forget_tree(&mut self) {
         (self.tree, self.renaming) = (Default::default(), None);
         self.marks.forget();
+    }
+
+    /// What stands out on `board`: `net` and what a panel lit up there.
+    pub(in crate::shell) fn lit(&self, board: usize, net: Option<pcb::NetId>) -> view::Lit<'_> {
+        let ids = self.lit.as_ref().filter(|l| l.0 == board).map(|l| &l.1);
+        view::Lit { net, ids, rest: self.picks.0[query::BOARD].others.rest() }
+    }
+
+    /// The objects of `sheet` that stand out, and how opaque the veil over the others is.
+    pub(in crate::shell) fn sch_masked(&self, sheet: usize) -> Option<(&[u64], u8)> {
+        let veil = self.picks.0[query::SHEET].others.veil()?;
+        self.sch_mask.as_ref().filter(|m| m.0 == sheet).map(|m| (m.1.as_slice(), veil))
+    }
+
+    /// Show only `ids` of `sheet` clearly, whatever Others was set to.
+    fn mask_sheet(&mut self, sheet: usize, ids: Vec<u64>) {
+        self.picks.0[query::SHEET].stand_out();
+        self.sch_mask = Some((sheet, ids));
+    }
+
+    /// Show the others as before on both boards and sheets.
+    pub(in crate::shell) fn unmask(&mut self) {
+        (self.sch_mask, self.lit) = (None, None);
     }
 
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.
@@ -258,10 +300,8 @@ impl State {
 /// One line saying what a panel that is not built yet will do.
 fn about(id: &str) -> &'static str {
     match id {
-        "view.panel.differences" => "Compare two revisions of a document or the schematic against the board, and list what changed.",
         "view.panel.snippets" => "Save a selection as a reusable snippet and place it into any sheet or board.",
         "view.panel.todo" => "Notes and tasks pinned to the project, ticked off as the design moves along.",
-        "view.panel.sch_filter" => "Select schematic objects with a query, such as every part whose Value is 10k.",
         _ => "This panel is on the way.",
     }
 }
@@ -274,23 +314,13 @@ impl Shell {
             "view.panel.pcb" => self.pn_pcb(ui),
             "view.panel.pcb_list" => self.pn_pcb_list(ui),
             "view.panel.sch_list" => self.pn_sch_list(ui),
-            "view.panel.view_configuration" => self.pn_view_config(ui, true),
+            "view.panel.view_configuration" => self.pn_view_config(ui),
             "view.panel.pcb_filter" => self.pn_filter(ui),
             "view.panel.sch_filter" => self.pn_sch_filter(ui),
             "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),
-            "view.panel.explorer" => self.pn_explorer(ui),
-            "view.panel.storage_manager" => self.pn_storage(ui),
+            "view.panel.storage_manager" => self.store_panel(ui),
             "view.panel.differences" => self.compare_panel(ui),
-            _ => {
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.strong(label);
-                    let (r, _) = ui.allocate_exact_size(vec2(44.0, 18.0), Sense::hover());
-                    soon::pill(ui, r.right(), r.center().y);
-                });
-                ui.add_space(4.0);
-                ui.weak(about(id));
-            }
+            _ => panel_parts::unbuilt(ui, label, about(id)),
         }
     }
 
@@ -353,26 +383,15 @@ impl Shell {
                 "popup" => self.pn.popup = true,
                 "pm:ok" => self.pm_dev_ok(),
                 "components" => self.pn.pcb_mode = PcbMode::Components,
-                "classes" => self.pn.pcb_mode = PcbMode::NetClasses,
-                p if p.starts_with("schquery:") => {
-                    self.pn.sch_query = p[9..].replace('+', " ");
-                    self.pn.sch_query_go = true;
-                }
-                p if p.starts_with("query:") => {
-                    self.pn.query = p[6..].replace('+', " ");
-                    self.pn.query_go = true;
-                }
+                "classes" => self.pn.pcb_mode = PcbMode::Nets,
+                p if p.starts_with("schquery:") => self.pn.finds[query::SHEET].set(&p[9..].replace('+', " "), true),
+                p if p.starts_with("query:") => self.pn.finds[query::BOARD].set(&p[6..].replace('+', " "), true),
                 p if p.starts_with("supplier:") => {
                     self.pn.sup_query = p[9..].replace('+', " ");
-                    self.opts.search = self.pn.sup_query.clone();
                     let q = self.pn.sup_query.clone();
-                    self.pn.sup_result = Some(self.session.run("part.search.supplier", serde_json::json!({"query": q, "limit": 25})).map_err(|e| e.to_string()));
-                    self.pn.sup_pick = Some(1);
-                    if std::env::var_os("COPPERCRAFT_SUPPLIER_IN_COMPONENTS").is_some() {
-                        self.show_panel("view.panel.components");
-                    } else {
-                        self.show_panel("view.panel.manufacturer_part_search");
-                    }
+                    let found = self.session.run("part.search.supplier", serde_json::json!({"query": q, "limit": 25})).map_err(|e| e.to_string());
+                    self.supplier_show(&q, found);
+                    self.show_panel("view.panel.manufacturer_part_search");
                 }
                 p if p.starts_with("hl:") => self.set_net_hl(Some(p[3..].to_string())),
                 p if p.starts_with("be:") => self.be_dev(&p[3..]),
@@ -380,7 +399,7 @@ impl Shell {
                 p if p.starts_with("sf:") => self.sf_dev(&p[3..]),
                 "drc" => {
                     if let Some(b) = self.pn_board() {
-                        self.pn_run_drc(b);
+                        self.run_drc_then(b, false, |_, _| {});
                     }
                 }
                 p if p.starts_with("cmd:") => self.dispatch(&p[4..]),
@@ -410,8 +429,12 @@ impl Shell {
         let lines = |n: usize, extra: usize, max: f32| Some((((n + extra) as f32) * 20.0 + 48.0).clamp(160.0, max));
         match shown.as_deref()? {
             "view.panel.messages" => lines(self.messages.design_len(), 1, 320.0),
+            // The class list, or it is not worth docking at the bottom.
+            "view.panel.pcb_rules_and_violations" => Some(300.0),
             "view.panel.log" => lines(self.messages.len() - self.messages.design_len(), 1, 320.0),
             "view.panel.storage_manager" | "view.panel.differences" => Some(320.0),
+            // Nothing but what it is for, until it is built.
+            "view.panel.todo" => Some(160.0),
             _ => None,
         }
     }
@@ -426,11 +449,6 @@ impl Shell {
         self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index)
     }
 
-    /// A length in the current units.
-    fn pn_len(&self, c: Coord) -> String {
-        len_text(c, self.units_mm)
-    }
-
     /// A typed length: a bare number is in the current units.
     pub(super) fn pn_parse(&self, s: &str) -> Option<Coord> {
         let s = s.trim();
@@ -438,7 +456,7 @@ impl Shell {
         serde_json::from_value::<coppercraft_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
     }
 
-    fn pn_select(&mut self, items: Vec<Sel>) {
+    pub(super) fn pn_select(&mut self, items: Vec<Sel>) {
         // Selecting changes nothing in the design, so it is not logged in Messages.
         let _ = self.session.run("edit.select", json!({"items": items}));
     }
@@ -479,7 +497,7 @@ fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &
 }
 
 /// [`cell`] for text of several lines: Enter starts a new line, and clicking away commits.
-fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
+pub(super) fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
     cell_as(ui, cells, key, now, |buf| egui::TextEdit::multiline(buf).desired_rows(3).desired_width(width))
 }
 
@@ -487,16 +505,6 @@ fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now
 fn swatch(ui: &mut Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
     ui.painter().rect_filled(r, 1.0, color);
-}
-
-/// A panel heading with a dim count.
-fn heading(ui: &mut Ui, title: &str, count: Option<usize>) {
-    ui.horizontal(|ui| {
-        ui.strong(title);
-        if let Some(n) = count {
-            ui.weak(format!("({n})"));
-        }
-    });
 }
 
 /// A length as a plain number in mm or mil, rounded to the grid's precision (1 um, 0.01 mil) with

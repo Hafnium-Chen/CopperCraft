@@ -13,9 +13,89 @@ pub struct Rat {
 
 /// The connections still to route on a board, shortest first within each net.
 pub fn ratsnest(board: &Board) -> Vec<Rat> {
+    lines(board, None)
+}
+
+/// [`ratsnest`] while a drag is under way that started at `before`. The fills on `board` are still
+/// the ones of before the drag, with the old gaps in them, so what has moved inside a pour of its
+/// own net counts as joined to the nearest piece of it, as it will be once the pour is filled again.
+pub fn ratsnest_in_drag(board: &Board, before: &Board) -> Vec<Rat> {
+    lines(board, Some(before))
+}
+
+/// What to tell the user before `board` goes to a fab with connections still to route: how many
+/// nets are open, and a few of them.
+pub fn open_nets(board: &Board) -> Option<String> {
+    let mut nets: Vec<NetId> = ratsnest(board).into_iter().map(|r| r.net).collect();
+    nets.dedup();
+    let named: Vec<&str> = nets.iter().take(5).map(|n| board.net_name(*n).unwrap_or("?")).collect();
+    let more = if nets.len() > 5 { format!(" and {} more", nets.len() - 5) } else { String::new() };
+    (!nets.is_empty()).then(|| format!("{} net(s) are not fully connected: {}{more}. A board made from these files has those connections open: route them (pcb.drc lists each place), then make the files again", nets.len(), named.join(", ")))
+}
+
+/// The piece of a pour each moved object will join: pairs of objects.
+fn refilled(cx: &Ctx, before: &Board) -> Vec<(usize, usize)> {
+    let board = cx.board;
+    let old: HashMap<Id, &coppercraft_model::Shared<Item>> = before.items.iter().map(|i| (i.id, i)).collect();
+    let parts: HashMap<Id, &coppercraft_model::Shared<Component>> = before.components.iter().map(|c| (c.id, c)).collect();
+    // An object's owner is its place among the free items, then the items of each part.
+    let mut moved: Vec<bool> = board.items.iter().map(|i| old.get(&i.id).is_none_or(|o| *o != i)).collect();
+    for c in &board.components {
+        let gone = parts.get(&c.id).is_none_or(|o| *o != c);
+        moved.extend(c.footprint.items.iter().map(|_| gone));
+    }
+    let mut pieces: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, o) in cx.objs.iter().enumerate().filter(|(_, o)| cx.infos[o.info].kind == ObjectKind::Polygon) {
+        pieces.entry(o.owner).or_default().push(i);
+    }
+    let mut out = vec![];
+    for (owner, item) in board.items.iter().enumerate() {
+        let (pcb::Kind::Pour(p), Some(pieces)) = (&item.kind, pieces.get(&owner)) else { continue };
+        let outline = Polygon::new(p.outline.clone());
+        let (layer, net) = (cx.objs[pieces[0]].layer, cx.objs[pieces[0]].net);
+        for (i, o) in cx.objs.iter().enumerate().filter(|(_, o)| moved[o.owner] && cx.infos[o.info].kind != ObjectKind::Polygon && o.layer == layer && o.net == net && net.is_some()) {
+            if outline.contains(o.geo.bbox.centre()) {
+                let far = |k: &usize| geom::distance(&o.geo, &cx.objs[*k].geo).0;
+                out.extend(pieces.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map(|k| (i, *k)));
+            }
+        }
+    }
+    out
+}
+
+/// The joined copper a pad, via or other object is part of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Joined {
+    /// The same for all that is joined.
+    pub group: usize,
+    /// How far the largest piece of a pour in the group reaches, in nanometres: 0 without one.
+    pub reach: Coord,
+}
+
+/// What each object of `board` is joined to by copper of its net, on any layer: the free objects in
+/// their order, then those of each part. None for an object without a net or copper, for a pour, whose
+/// pieces can be apart, and for a pad with a hole that is not plated.
+pub(crate) fn joined(board: &Board) -> Vec<Option<Joined>> {
     let cx = Ctx::flatten(board, &[]);
+    let mut uf = touching(&cx, cx.copper_islands());
+    let mut reach: HashMap<usize, Coord> = HashMap::new();
+    for (i, o) in cx.objs.iter().enumerate().filter(|(_, o)| cx.infos[o.info].kind == ObjectKind::Polygon) {
+        let (r, b) = (reach.entry(uf.find(i)).or_default(), o.geo.bbox);
+        *r = (*r).max(b.max.x - b.min.x + b.max.y - b.min.y);
+    }
+    let mut out = vec![None; cx.owners];
+    for (i, o) in cx.objs.iter().enumerate() {
+        if o.net.is_some() && cx.infos[o.info].kind != ObjectKind::Polygon && !cx.unplated.contains(&o.owner) {
+            let group = uf.find(i);
+            out[o.owner] = Some(Joined { group, reach: reach.get(&group).copied().unwrap_or(0) });
+        }
+    }
+    out
+}
+
+/// `uf` with the copper of one net that touches joined, layer by layer.
+fn touching(cx: &Ctx, mut uf: Uf) -> Uf {
     let objs = &cx.objs;
-    let mut uf = cx.copper_islands();
     for layer in 0..cx.copper.count() {
         let mut idx: Vec<usize> = (0..objs.len()).filter(|&i| objs[i].layer == layer && objs[i].net.is_some()).collect();
         idx.sort_by_key(|&i| objs[i].geo.bbox.min.x);
@@ -35,6 +115,17 @@ pub fn ratsnest(board: &Board) -> Vec<Rat> {
             }
         }
     }
+    uf
+}
+
+fn lines(board: &Board, before: Option<&Board>) -> Vec<Rat> {
+    let cx = Ctx::flatten(board, &[]);
+    let objs = &cx.objs;
+    let mut uf = cx.copper_islands();
+    for (i, k) in before.map(|b| refilled(&cx, b)).unwrap_or_default() {
+        uf.union(i, k);
+    }
+    let mut uf = touching(&cx, uf);
     // Per net, the pad centres of each island.
     let mut nets: HashMap<NetId, Vec<(usize, Vec<Point>)>> = HashMap::new();
     for (root, i) in cx.pad_islands(&mut uf) {

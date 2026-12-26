@@ -9,18 +9,20 @@ pub mod import;
 pub mod sexpr;
 
 mod dru;
+mod exact;
 mod layers;
 pub mod models;
 mod netdiff;
 mod pcb;
 mod pro;
 mod sch;
+mod slit;
 mod symbols;
 mod util;
 pub mod wks;
 
 use coppercraft_model::Project;
-use coppercraft_model::pcb::{Footprint, Kind};
+use coppercraft_model::pcb::{Footprint, Kind, Layer, Pad};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use util::{Unique, sanitize};
@@ -44,6 +46,8 @@ pub struct Files {
     pub symbol_lib: PathBuf,
     pub footprint_lib: PathBuf,
     pub footprints: Vec<PathBuf>,
+    /// The STEP files of the 3D models in the project.
+    pub models: Vec<PathBuf>,
     pub sym_lib_table: PathBuf,
     pub fp_lib_table: PathBuf,
     /// The `.kicad_dru` custom rules file, when any rule needed one.
@@ -68,6 +72,7 @@ impl Files {
         v.extend(self.schematics.iter().map(PathBuf::as_path));
         v.extend(self.boards.iter().map(PathBuf::as_path));
         v.extend(self.footprints.iter().map(PathBuf::as_path));
+        v.extend(self.models.iter().map(PathBuf::as_path));
         v
     }
 }
@@ -76,7 +81,7 @@ fn write(path: &Path, text: &str) -> Result<(), Error> {
     std::fs::write(path, text).map_err(|source| Error::Io { path: path.to_path_buf(), source })
 }
 
-fn fp_key(fp: &Footprint) -> String {
+fn fp_key(fp: &Footprint, removed: &dyn Fn(&Pad) -> Vec<Layer>) -> String {
     let items: Vec<Kind> = fp
         .items
         .iter()
@@ -88,7 +93,9 @@ fn fp_key(fp: &Footprint) -> String {
             k
         })
         .collect();
-    format!("{}|{}|{:?}", fp.name, fp.description, items)
+    let models: Vec<_> = fp.bodies.iter().filter(|b| b.has_model()).map(|b| (b.model, &b.file, b.model_place())).collect();
+    let bare: Vec<bool> = fp.items.iter().map(|i| matches!(&i.kind, Kind::Pad(p) if !removed(p).is_empty())).collect();
+    format!("{}|{}|{:?}|{:?}|{:?}", fp.name, fp.description, items, models, bare)
 }
 
 /// The pictures on each sheet, which the schematic export does not write.
@@ -125,12 +132,19 @@ fn board_rules(project: &Project, dir: &Path, stems: &[String], files: &mut File
 /// Write `project` into `dir` (created if needed) as `<name>.kicad_pro` and friends.
 pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files, Error> {
     let io = |p: &Path, source| Error::Io { path: p.to_path_buf(), source };
+    // KiCad tells clk from CLK, which are one net here.
+    let project = &*coppercraft_connect::spelling::one_way(project);
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let name = if name.is_empty() { "project" } else { name };
     let stem = sanitize(name);
     let nick = stem.clone();
     let fp_nick = stem.clone();
     let mut files = Files::default();
+    // KiCad takes every sheet in its hierarchy to be part of the design.
+    let left = coppercraft_connect::top::left_out_names(project);
+    let project = &*coppercraft_connect::top::under(project);
+
+    let models = models::Written::write(project, dir, &stem).map_err(|e| io(&dir.join(format!("{stem}.3dshapes")), e))?;
 
     // Footprint library: one entry per unique footprint, named after it and made unique.
     let mut fp_names = Unique::default();
@@ -138,17 +152,19 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     let mut fp_by_name: HashMap<String, String> = HashMap::new();
     let pretty = dir.join(format!("{stem}.pretty"));
     std::fs::create_dir_all(&pretty).map_err(|e| io(&pretty, e))?;
-    for b in &project.boards {
+    let rings: Vec<_> = project.boards.iter().map(|b| coppercraft_pour::rings_on_planes(b)).collect();
+    for (b, rings) in project.boards.iter().zip(&rings) {
         let lm = layers::LayerMap::new(b);
         for c in &b.components {
-            let key = fp_key(&c.footprint);
+            let removed = |p: &Pad| pcb::no_pad(b, rings, c.id, p.at, Some(&p.name));
+            let key = fp_key(&c.footprint, &removed);
             if fp_by_key.contains_key(&key) {
                 continue;
             }
             let base = if c.footprint.name.is_empty() { "Footprint" } else { &c.footprint.name };
             let unique = fp_names.take(&sanitize(base));
             let path = pretty.join(format!("{unique}.kicad_mod"));
-            write(&path, &pcb::footprint_file(&lm, &c.footprint, &unique).to_text())?;
+            write(&path, &pcb::footprint_file(&lm, &c.footprint, &unique, &models, &removed).to_text())?;
             files.footprints.push(path);
             fp_by_name.entry(c.footprint.name.clone()).or_insert_with(|| unique.clone());
             fp_by_key.insert(key, unique);
@@ -189,8 +205,10 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
     files.root_sheet = dir.join(&plan.root_file);
     files.warnings = sch::unwritten(&plan, project);
+    files.warnings.extend((!left.is_empty()).then(|| format!("sheets that are not under the top sheet are left out: {}", left.join(", "))));
     files.warnings.extend(netdiff::warnings(project));
     files.warnings.extend(pictures_left_out(project));
+    files.warnings.extend(models.missing(project));
 
     // Boards.
     let mut stems = Unique::default();
@@ -202,14 +220,17 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     for (bi, b) in project.boards.iter().enumerate() {
         let file = format!("{}.kicad_pcb", board_stems[bi]);
         let lib_name = |c: &coppercraft_model::pcb::Component| {
-            fp_by_key.get(&fp_key(&c.footprint)).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
+            fp_by_key.get(&fp_key(&c.footprint, &|p| pcb::no_pad(b, &rings[bi], c.id, p.at, Some(&p.name)))).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
         };
-        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs };
+        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, models: &models, rings: &rings[bi] };
         let p = dir.join(file);
         write(&p, &pcb::board_file(b, bi, &fpn).to_text())?;
         files.boards.push(p);
-        files.warnings.extend(pcb::unwritten(b));
+        files.warnings.extend(pcb::unwritten(b, &rings[bi]));
+        files.warnings.extend(b.not_held.iter().cloned());
     }
+
+    files.models = models.files;
 
     // Libraries and tables.
     files.symbol_lib = dir.join(format!("{stem}.kicad_sym"));

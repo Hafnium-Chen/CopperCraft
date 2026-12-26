@@ -1,10 +1,4 @@
-# KiCad default hotkeys, mapped to Coppercraft command ids.
-# Source: KiCad 10.0.7 source, the DefaultHotkey of each TOOL_ACTION (the same version as the KiCad
-# installed here; the in-app list is Help > List Hotkeys, Ctrl+F1):
-#   https://gitlab.com/kicad/code/kicad/-/raw/10.0.7/eeschema/tools/sch_actions.cpp
-#   https://gitlab.com/kicad/code/kicad/-/raw/10.0.7/pcbnew/tools/pcb_actions.cpp
-#   https://gitlab.com/kicad/code/kicad/-/raw/10.0.7/common/tool/actions.cpp
-# The manual (https://docs.kicad.org/10.0/en/eeschema/eeschema.html, Hotkeys) only points to that list.
+# Shortcuts of the KiCad preset, by command id.
 #
 # Mapping notes: KiCad "Place No Connect" maps to No ERC and "Hierarchical Label" to Port, the nearest
 # Coppercraft objects. Routing keys only start the tool; keys used while a tool runs are not bound.

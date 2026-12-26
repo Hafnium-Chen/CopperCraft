@@ -4,7 +4,7 @@
 use super::{DocKind, Shell};
 use serde_json::json;
 use coppercraft_engine::Sel;
-use coppercraft_model::pcb::{Kind, Layer};
+use coppercraft_model::{geom::segment_distance, pcb::{Kind, Layer}};
 use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
 
 #[cfg(test)]
@@ -645,16 +645,45 @@ impl Shell {
         Some((first, 0, layer))
     }
 
+    /// The routing beside `seed` on the other net of its differential pair: the nearest track or
+    /// arc, on the same layer if there is one. Tab selects both halves of a pair together.
+    fn pair_mate(&self, board: usize, seed: Sel) -> Option<Sel> {
+        let b = self.session.project.boards.get(board)?;
+        let Sel::Board { id, .. } = seed else { return None };
+        let from = b.items.iter().find(|i| i.id.0 == id)?;
+        let net = from.net?;
+        let other = coppercraft_model::pairs::diff_pairs(b).into_iter()
+            .find_map(|p| if p.pos == net { Some(p.neg) } else { (p.neg == net).then_some(p.pos) })?;
+        let place = |k: &Kind| match k {
+            Kind::Track { layer, a, b, .. } => Some((Some(*layer), *a, *b)),
+            Kind::Arc { layer, arc, .. } => Some((Some(*layer), arc.start_point(), arc.end_point())),
+            Kind::Via(v) => Some((None, v.at, v.at)),
+            _ => None,
+        };
+        let (layer, a, c) = place(&from.kind)?;
+        b.items.iter().filter(|i| i.net == Some(other) && !matches!(i.kind, Kind::Via(_))).filter_map(|i| {
+            let (l, p, q) = place(&i.kind)?;
+            Some((layer.is_some() && l != layer, segment_distance(a, c, p, q), i.id.0))
+        }).min_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1))).map(|(_, _, id)| Sel::Board { board, id })
+    }
+
     fn expand_pcb_tab_selection(&mut self) -> bool {
         let next = self.pcb_tab_seed();
         self.keys.pcb_tab_selection = None;
         let Some((seed @ Sel::Board { board, .. }, step, layer)) = next else { return false };
+        let mate = self.pair_mate(board, seed);
         let scope = ["layer", "vias", "all"][step];
-        let mut args = json!({"board": board, "item": seed, "scope": scope, "replace": true});
-        if let Some(layer) = layer {
-            args["layer"] = self.layer_arg(layer);
-        }
-        if self.engine("edit.select.physical_connection", args).is_some() {
+        let mut run = |item: Sel, replace: bool| {
+            let mut args = json!({"board": board, "item": item, "scope": scope, "replace": replace});
+            if let Some(layer) = layer {
+                args["layer"] = self.layer_arg(layer);
+            }
+            self.engine("edit.select.physical_connection", args).is_some()
+        };
+        if run(seed, true) {
+            if let Some(mate) = mate {
+                run(mate, false);
+            }
             self.keys.pcb_tab_selection = Some(PcbTabSelection {
                 seed, previous: self.session.selection.clone(), next: (step + 1) % 3, layer,
                 edits: self.session.edits, generation: self.session.project_generation(),
@@ -710,7 +739,7 @@ impl Shell {
             let area = egui::Area::new(egui::Id::unique("chord_hint")).fixed_pos(pos).constrain(true).order(egui::Order::Tooltip).fade_in(false);
             let r = area.show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| match menu {
-                    Some(rows) => super::show_entries(ui, rows, &mut chosen, &|c, p| keys.column(c, context, p)),
+                    Some(rows) => super::show_entries(ui, rows, &mut chosen, keys, context),
                     None => {
                         ui.set_min_width(220.0);
                         ui.strong(format!("{typed} ..."));

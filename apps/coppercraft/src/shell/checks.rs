@@ -13,8 +13,22 @@ use egui::{Color32, Pos2, Stroke, pos2, vec2};
 use std::collections::HashMap;
 use serde_json::json;
 
+/// The end of the pin ERC calls `R1.2`, when it is a pin of `c`.
+pub(super) fn pin_end(c: &sch::Component, pin: &str) -> Option<Point> {
+    let number = pin.strip_prefix(c.designator.as_str())?.strip_prefix('.')?.rsplit('.').next()?;
+    let pin = c.symbol.pins.iter().find(|p| p.number == number && (p.part == 0 || p.part == c.part))?;
+    Some(c.placement.apply(pin.hot()))
+}
+
+/// The kind of `violation` when a No ERC marker can waive it where [`erc_target`] says. A marker only
+/// takes effect on the pin or edge ERC names, not on a guessed centre.
+pub(super) fn waivable(violation: &serde_json::Value) -> Option<&str> {
+    let exact = violation["at"]["x"].is_i64() || violation["items"].as_array().into_iter().flatten().any(|r| r["pin"].is_string());
+    violation["kind"].as_str().filter(|k| exact && NO_ERC_RULES.iter().any(|(rule, _)| rule == k))
+}
+
 /// A point from ERC itself, or the first referenced pin or object's location.
-fn erc_target(project: &Project, violation: &serde_json::Value) -> Option<(Id, Point)> {
+pub(super) fn erc_target(project: &Project, violation: &serde_json::Value) -> Option<(Id, Point)> {
     let exact = violation["at"]["x"].as_i64().zip(violation["at"]["y"].as_i64())
         .map(|(x, y)| Point { x, y });
     violation["items"].as_array()?.iter().find_map(|r| {
@@ -24,21 +38,21 @@ fn erc_target(project: &Project, violation: &serde_json::Value) -> Option<(Id, P
         }
         let id = Id(r["id"].as_u64()?);
         let item = sheet.items.iter().find(|i| i.id == id)?;
-        if let (sch::Kind::Component(c), Some(pin)) = (&item.kind, r["pin"].as_str())
-            && let Some(number) = pin.strip_prefix(c.designator.as_str()).and_then(|s| s.strip_prefix('.')).map(|s| s.rsplit('.').next().unwrap_or(s))
-            && let Some(pin) = c.symbol.pins.iter().find(|p| p.number == number && (p.part == 0 || p.part == c.part))
+        if let sch::Kind::Component(c) = &item.kind
+            && let Some(at) = r["pin"].as_str().and_then(|pin| pin_end(c, pin))
         {
-            return Some((sheet.id, c.placement.apply(pin.hot())));
+            return Some((sheet.id, at));
         }
         let bounds = view::sheet_item_box(item);
         (!bounds.is_empty()).then(|| (sheet.id, bounds.centre()))
     })
 }
 
-/// The ratsnest of `b`, worked out again only when the board differs from the cached one.
-pub fn rats<'a>(cache: &'a mut Option<(pcb::Board, Vec<Rat>)>, b: &pcb::Board) -> &'a [Rat] {
-    if cache.as_ref().is_none_or(|c| c.0 != *b) {
-        *cache = Some((b.clone(), coppercraft_drc::ratsnest(b)));
+/// The ratsnest of `b`, worked out again only when the board differs from the cached one. `before`
+/// is the board as it was at the start of the drag that `b` shows.
+pub fn rats<'a>(cache: &'a mut super::board_open::Rats, b: &pcb::Board, before: Option<&pcb::Board>) -> &'a [Rat] {
+    if cache.as_ref().is_none_or(|c| c.2 != before.is_some() || c.0 != *b) {
+        *cache = Some((b.clone(), before.map_or_else(|| coppercraft_drc::ratsnest(b), |old| coppercraft_drc::ratsnest_in_drag(b, old)), before.is_some()));
     }
     &cache.as_ref().unwrap().1
 }
@@ -166,12 +180,12 @@ impl Shell {
     }
 
     /// `tab`: open the report. `then` hears whether the check ran.
-    fn run_drc_then(&mut self, board: usize, tab: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
-        let (from, seen) = (self.messages.len(), Seen::of(&self.session));
+    pub(super) fn run_drc_then(&mut self, board: usize, tab: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        let seen = Seen::of(&self.session);
         self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
             if let Some(v) = &v {
                 shell.keep_check(Some(board), seen, v);
-                shell.drc_done(board, from, v);
+                shell.drc_done(board, v);
                 if tab {
                     shell.dr_open(board, v);
                 }
@@ -183,9 +197,14 @@ impl Shell {
     /// The Projects panel's tick: ERC, then DRC of every board. The results go to Messages and to
     /// the marks in the panel, with no report tabs.
     pub(super) fn check_project(&mut self) {
-        if !self.session.project.sheets.is_empty() {
-            self.erc(false);
+        if self.session.project.sheets.is_empty() {
+            return self.check_every_board();
         }
+        self.erc_then(false, Shell::check_every_board);
+    }
+
+    /// DRC of every board, with no report tabs.
+    pub(super) fn check_every_board(&mut self) {
         // The board in front comes last, so its violations are the ones marked on the canvas.
         let front = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index);
         let mut boards: Vec<usize> = (0..self.session.project.boards.len()).collect();
@@ -204,16 +223,23 @@ impl Shell {
         }
     }
 
-    fn drc_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
+    fn drc_done(&mut self, board: usize, v: &serde_json::Value) {
+        let doc = self.board_doc(board);
+        self.messages.check_again("Design Rule Check", Some(&doc));
+        let from = self.messages.len();
         let marks = drc_markers(v);
+        let words = self.found_words(board);
         let mut per_rule: std::collections::BTreeMap<String, usize> = Default::default();
         for x in v["violations"].as_array().into_iter().flatten() {
             let at = Point { x: x["at"]["x"].as_i64().unwrap_or(0), y: x["at"]["y"].as_i64().unwrap_or(0) };
             let sev = if x["severity"] == "warning" { Sev::Warning } else { Sev::Error };
             let class = rule_class(x["kind"].as_str().unwrap_or("?"));
             *per_rule.entry(class.clone()).or_default() += 1;
-            let m = self.messages.note(sev, Kind::Drc, &class, x["message"].as_str().unwrap_or("").to_string());
+            // In plain words, with what the check wrote in full under it.
+            let full = x["message"].as_str().unwrap_or_default();
+            let m = self.messages.note(sev, Kind::Drc, &class, words.get(full).cloned().unwrap_or_else(|| full.into()));
             m.at = Some((board, at));
+            m.detail = full.into();
             m.source = "Design Rule Check".into();
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
@@ -231,7 +257,18 @@ impl Shell {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
         }
         self.drc = Some((board, marks));
-        self.messages.set_doc_from(from, &self.board_doc(board));
+        self.messages.set_doc_from(from, &doc);
+    }
+
+    /// A violation was waived: take its marker off the board and its row out of Messages.
+    pub(super) fn drop_finding(&mut self, board: usize, at: Point, message: &str) {
+        if let Some((_, marks)) = self.drc.as_mut().filter(|d| d.0 == board) {
+            marks.iter_mut().filter(|m| m.at == at).for_each(|m| m.messages.retain(|s| s != message));
+            marks.retain(|m| !m.messages.is_empty());
+        }
+        if let Some(i) = self.messages.items.iter().position(|m| m.kind == Kind::Drc && m.at == Some((board, at)) && m.detail == message) {
+            self.messages.items.remove(i);
+        }
     }
 
     /// Reports > Design Rule Check: the check and its report tab, and the HTML report written to
@@ -243,13 +280,13 @@ impl Shell {
         });
     }
 
-    /// The name of the document that shows board `board`.
+    /// The board's name, as the Projects panel shows it.
     fn board_doc(&self, board: usize) -> String {
-        self.docs.iter().find(|d| d.kind == DocKind::Pcb && d.index == board).map(|d| d.name.clone()).unwrap_or_default()
+        self.session.project.boards.get(board).map(|b| b.name.clone()).unwrap_or_default()
     }
 
     /// Fix text from the engine with command ids turned into menu paths (or titles).
-    fn for_people(&self, text: &str) -> String {
+    pub(super) fn for_people(&self, text: &str) -> String {
         super::summary::for_people(text, |id| {
             let menu = super::summary::menu_id(id);
             let path = super::guide::menu_path(&self.ui.pcb_menus, menu).or_else(|| super::guide::menu_path(&self.ui.sch_menus, menu));
@@ -266,15 +303,17 @@ impl Shell {
     /// Tools > Check Design for Fabrication: the verdict, then each failing check with its
     /// problems (click one with a location to jump there) and how to fix it.
     pub(super) fn run_check(&mut self, board: usize) {
-        let from = self.messages.len();
         self.engine_job("design.check", json!({"board": board}), move |shell, v| {
             if let Some(v) = v {
-                shell.check_done(board, from, &v);
+                shell.check_done(board, &v);
             }
         });
     }
 
-    fn check_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
+    fn check_done(&mut self, board: usize, v: &serde_json::Value) {
+        let doc = self.board_doc(board);
+        self.messages.check_again("Check Design for Fabrication", Some(&doc));
+        let from = self.messages.len();
         let checks: Vec<&serde_json::Value> = v["checks"].as_array().into_iter().flatten().collect();
         let failing: Vec<&&serde_json::Value> = checks.iter().filter(|c| c["ok"] != true).collect();
         let blocking = failing.iter().filter(|c| c["blocking"] == true).count();
@@ -293,27 +332,39 @@ impl Shell {
             for d in details.iter().take(10) {
                 let at = d["at"]["x"].as_i64().map(|x| (board, Point { x, y: d["at"]["y"].as_i64().unwrap_or(0) }));
                 let fix = d["fix"].as_str().map(|f| format!("Fix: {}", self.for_people(f))).unwrap_or_default();
-                let m = self.messages.note(sev, Kind::Drc, &name, d["message"].as_str().unwrap_or("").to_string());
+                let m = self.messages.note(sev, Kind::Drc, &name, d["message"].as_str().or(d.as_str()).unwrap_or("").to_string());
                 (m.at, m.detail, m.source) = (at, fix, "Check Design for Fabrication".into());
             }
-            if details.len() > 10 {
-                self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", details.len() - 10)).source = "Check Design for Fabrication".into();
+            // The check lists only the first of many: `count` is all of them.
+            let count = c["count"].as_u64().unwrap_or(0) as usize;
+            if count > 10 {
+                self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", count - 10)).source = "Check Design for Fabrication".into();
             }
         }
-        self.messages.set_doc_from(from, &self.board_doc(board));
+        self.messages.set_doc_from(from, &doc);
     }
 
     /// Tools > ERC: every schematic violation goes to Messages, errors first.
     pub(super) fn run_erc(&mut self) {
-        self.erc(true);
+        self.erc_then(true, |_| {});
     }
 
-    fn erc(&mut self, tab: bool) {
+    /// ERC, its report in a tab of its own with `tab`, and `then` once Messages has the result.
+    pub(super) fn erc_then(&mut self, tab: bool, then: impl FnOnce(&mut Shell) + 'static) {
+        let seen = Seen::of(&self.session);
+        self.engine_job("sch.erc", json!({"show_suppressed": true}), move |shell, v| {
+            if let Some(v) = v {
+                shell.erc_done(tab, seen, &v);
+            }
+            then(shell);
+        });
+    }
+
+    fn erc_done(&mut self, tab: bool, seen: Seen, v: &serde_json::Value) {
         use coppercraft_connect::erc_options::Level;
 
-        let (from, seen) = (self.messages.len(), Seen::of(&self.session));
-        let Some(v) = self.engine("sch.erc", json!({"show_suppressed": true})) else { return };
-        self.keep_check(None, seen, &v);
+        self.messages.check_again("Electrical Rules Check", None);
+        self.keep_check(None, seen, v);
         let leveled = |key: &str| -> Vec<_> {
             let mut list: Vec<_> = v[key].as_array().into_iter().flatten().map(|x| (x, x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning))).collect();
             list.sort_by_key(|(_, level)| !level.blocking());
@@ -330,21 +381,20 @@ impl Shell {
             let m = self.messages.note(sev, Kind::Erc, &rule, message);
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
+            m.doc = target.and_then(|t| self.session.project.sheets.iter().find(|s| s.id == t.0)).map(|s| s.name.clone()).unwrap_or_default();
             m.sch = target;
             m.suppressed = suppressed;
-            // A marker only takes effect on the pin or edge ERC names, not on a guessed centre.
             let pin = x["items"].as_array().into_iter().flatten().find_map(|r| r["pin"].as_str());
-            let exact = x["at"]["x"].is_i64() || pin.is_some();
             let place = || pin.map_or_else(|| x["objects"][0].as_str().unwrap_or("this place").to_string(), |p| format!("pin {p}"));
-            m.waive = x["kind"].as_str().filter(|k| exact && !suppressed && NO_ERC_RULES.iter().any(|(rule, _)| rule == k)).map(|k| (k.to_string(), place()));
+            m.waive = waivable(x).filter(|_| !suppressed).map(|k| (k.to_string(), place()));
         }
         if list.is_empty() {
-            self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
+            let m = self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into());
+            // It covers the whole project, so this names no one document.
+            (m.source, m.doc) = ("Electrical Rules Check".into(), String::new());
         }
-        // ERC covers the whole project, so its rows name no one document.
-        self.messages.set_doc_from(from, "");
         if tab {
-            self.er_open(&v);
+            self.er_open(v);
         }
     }
 
@@ -438,7 +488,8 @@ mod tests {
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.engine("sch.sheet.add", json!({"name": "Main"})).unwrap();
         shell.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
-        let unconnected = |s: &mut Shell| s.engine("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unconnected_pin").count();
+        shell.engine("sch.erc.set_level", json!({"kind": "unconnected_pin", "level": "Warning"})).unwrap();
+        let unconnected = |s: &mut Shell| s.session.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unconnected_pin").count();
         for specific in [true, false] {
             let before = unconnected(&mut shell);
             assert!(before > 0);
@@ -452,19 +503,20 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_offered_a_generic_no_erc_is_silenced_by_one() {
-        let offered: Vec<_> = NO_ERC_RULES.iter().map(|(rule, _)| *rule).filter(|k| super::super::msgs::generic_waives(k)).collect();
-        assert_eq!(offered, ["unconnected_pin", "single_pin_net"]);
-        for kind in offered {
+    fn a_generic_no_erc_silences_whatever_kind_the_row_is() {
+        for kind in ["unconnected_pin", "single_pin_net"] {
             let mut shell = Shell::new(&egui::Context::default(), None);
             shell.engine("sch.sheet.add", json!({"name": "Main"})).unwrap();
             shell.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
+            for k in ["unconnected_pin", "single_pin_net"] {
+                shell.engine("sch.erc.set_level", json!({"kind": k, "level": "Warning"})).unwrap();
+            }
             if kind == "single_pin_net" {
-                let erc = shell.engine("sch.erc", json!({})).unwrap();
+                let erc = shell.session.run("sch.erc", json!({})).unwrap();
                 let pin = erc["violations"].as_array().unwrap().iter().find(|v| v["items"][0]["pin"] == "R1.1").unwrap();
                 shell.engine("sch.place.net_label", json!({"sheet": 0, "at": [pin["at"]["x"], pin["at"]["y"]], "text": "LONE"})).unwrap();
             }
-            let count = |s: &mut Shell| s.engine("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == kind).count();
+            let count = |s: &mut Shell| s.session.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == kind).count();
             let before = count(&mut shell);
             assert!(before > 0, "{kind}");
             shell.run_erc();

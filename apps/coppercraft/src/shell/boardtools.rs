@@ -3,7 +3,7 @@
 //! Every change is an engine command.
 
 use super::Shell;
-use super::tools::{Click, Tool, len, snap, xy};
+use super::tools::{Click, Tool, len, xy};
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point};
@@ -65,9 +65,9 @@ impl Shell {
         true
     }
 
-    /// Where a board tool puts a point: shapes and pours on the grid, the rest as other tools.
-    pub(super) fn board_tool_point(&self, raw: Point) -> Option<Point> {
-        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::Arrange { .. } | Tool::Area { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. }).then(|| snap(raw, super::board_props::step()))
+    /// Whether the board tool in hand puts its points on the grid and not on pads, vias and track ends.
+    pub(super) fn grid_tool(&self) -> bool {
+        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::Arrange { .. } | Tool::Area { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. })
     }
 
     /// A click with a board tool. False when the tool is not one of these.
@@ -408,11 +408,11 @@ mod rotation_tests {
         assert_ne!(text(&s).0, at);
         // Placed by hand: Autoposition shows off, and turning it on puts the text back upright.
         s.session.run("edit.select", json!({"items": [Sel::Part { board, id, item }]})).unwrap();
-        assert_eq!(s.texts_autoposition(), Some(false));
+        assert_eq!(s.prop("autoposition").as_deref(), Some("false"));
         s.engine("pcb.text.set", json!({"autoposition": true}));
-        assert_eq!((s.texts_autoposition(), text(&s).1), (Some(true), 0.0));
+        assert_eq!((s.prop("autoposition").as_deref(), text(&s).1), (Some("true"), 0.0));
         s.session.run("edit.select", json!({"items": [part]})).unwrap();
-        assert_eq!(s.texts_autoposition(), None);
+        assert_eq!(s.prop("autoposition"), None);
     }
 
     #[test]

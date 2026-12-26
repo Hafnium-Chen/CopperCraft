@@ -145,9 +145,9 @@ impl RulesEditor {
         let clearance = kind == RuleKind::Clearance;
         let from = ui.cursor().min;
         let edge = ui.max_rect().right();
-        let form = kinds::fields(&kind);
+        let form: Vec<F> = kinds::fields(&kind).into_iter().filter(|f| !kinds::unused(&self.draft[i], f)).collect();
         let names = form.iter().map(|f| match f {
-            F::Len(_, l) | F::Choice(_, l, _) => l.to_string(),
+            F::Len(_, l) | F::Time(_, l) | F::Choice(_, l, _) => l.to_string(),
             F::Bool(..) => String::new(),
         });
         let labels = label_width(ui, names);
@@ -173,7 +173,7 @@ impl RulesEditor {
         }
         if clearance {
             if self.draft[i].get("OBJECTCLEARANCES").is_some_and(|v| !v.trim().is_empty()) {
-                prop_rows::note(ui, "This rule came with its own clearance for some pairs of objects. Pours and checks use those, and the minimum clearance for the rest.");
+                prop_rows::note(ui, "This rule came with its own clearance for some pairs of objects. Pours and checks use those, and the minimum clearance for the rest. Changing the minimum clearance makes it the clearance of every pair.");
             }
             clearance_table(ui, &gap);
         }
@@ -185,6 +185,21 @@ impl RulesEditor {
             F::Len(key, name) => {
                 label(ui, labels, name);
                 self.length(ui, i, key, mm);
+            }
+            F::Time(key, name) => {
+                label(ui, labels, name);
+                let shown = kinds::time(&self.draft[i], key).unwrap_or_default();
+                let mut buf = self.bufs.remove(key).unwrap_or(shown);
+                let read = |t: &str| t.trim().parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0);
+                let wrong = |t: &str| !t.trim().is_empty() && read(t).is_none();
+                let bad = wrong(&buf);
+                let r = edit(ui, key, CONTROL.min(ui.available_width()), &mut buf, "ps", bad);
+                if r.changed() && read(&buf).is_some() {
+                    set_value(&mut self.draft[i], key, buf.trim().to_string());
+                }
+                if r.has_focus() || wrong(&buf) {
+                    self.bufs.insert(key.to_string(), buf);
+                }
             }
             F::Choice(key, name, choices) => {
                 label(ui, labels, name);

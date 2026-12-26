@@ -93,8 +93,9 @@ fn not_reached(b: &pcb::Board, what: &str, p: &Proposal) -> Error {
     ))
 }
 
-/// Commit the route onto the board; the result lists the new ids and what was pushed.
-fn finish(s: &mut Session, board: usize, r: InteractiveRoute) -> Result<Value> {
+/// Commit the route onto the board, with `replace` in place of the older routing between the same
+/// places; the result lists the new ids, what was pushed and what was removed.
+fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> Result<Value> {
     let ch = r.commit();
     let ids: Vec<Id> = (0..ch.ids_needed()).map(|_| s.project.new_id()).collect();
     let refill = s.refill_pours;
@@ -106,8 +107,13 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute) -> Result<Value> {
         area.add(p);
     }
     let new = ch.apply(b, &mut ids.into_iter());
+    let (removed, kept) = if replace { super::routeclean::auto::replaced(s, board, &new)? } else { (vec![], false) };
+    let b = board_mut(s, board)?;
     let pours = repour_crossed(b, area, refill)?;
+    let net = b.items.iter().find(|i| new.contains(&i.id)).and_then(|i| b.net_name(i.net?));
     Ok(json!({
+        "replaced": removed,
+        "kept_nets": net.filter(|_| kept).into_iter().collect::<Vec<_>>(),
         "repoured": pours.repoured,
         "stale_pours": pours.stale,
         "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
@@ -159,11 +165,11 @@ fn check_pad(b: &pcb::Board, r: &InteractiveRoute, from: &str, to: &str) -> Resu
     Ok(q)
 }
 
-cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself.", edits: true,
+cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. Older routing of the net stays. `remove_loops` true (off by default) removes what the new route makes redundant (the old way between the same places), or cuts it back to where the new route leaves it, and lists it in `replaced`. Only a second way between two pads goes: a ring, mesh or stub that hangs off the net at one place stays, and a net that would lose a connection keeps all its routing and is named in `kept_nets`.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to": "D1.2", "width": "0.25mm", "layer": 0, "mode": "walkaround"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, from: String, to: String, width: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner> }
+        struct A { #[serde(default)] board: usize, from: String, to: String, width: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner>, #[serde(default)] remove_loops: bool }
         let a: A = params("pcb.route", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let (_, pl, pn) = board_pad(b, &a.from)?;
@@ -217,8 +223,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                     ring.sort_by_key(|c| (c.x - from.x).abs().max((c.y - from.y).abs()) + (c.x - from.x).abs().min((c.y - from.y).abs()) / 2);
                     spots.extend(ring);
                 }
-                let mut last = None;
-                let mut found = None;
+                let (mut last, mut found, mut why) = (None, None, String::new());
                 for c in spots {
                     let mut r = run()?;
                     let p = r.move_to(c);
@@ -227,7 +232,8 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                         continue;
                     }
                     r.fix();
-                    if r.switch_to(ql).is_err() {
+                    if let Err(e) = r.switch_to(ql) {
+                        why = format!(" ({e})");
                         continue;
                     }
                     let p = r.move_to(q);
@@ -240,7 +246,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                 match (found, last) {
                     (Some(r), _) => r,
                     (None, Some(p)) => return Err(not_reached(b, &format!("{} (with a via next to it, as it is on {})", a.to, layer_name(b, ql)), &p)),
-                    (None, None) => return Err(Error::Refused(format!("no room for a via next to {} to reach {}: add a \"via\" `through` stop where there is room", a.to, layer_name(b, ql)))),
+                    (None, None) => return Err(Error::Refused(format!("no room for a via next to {} to reach {}{why}: add a \"via\" `through` stop where there is room", a.to, layer_name(b, ql)))),
                 }
             }
             _ => {
@@ -253,14 +259,14 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                 r
             }
         };
-        finish(s, a.board, r)
+        finish(s, a.board, r, a.remove_loops)
     });
 
-cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on one layer down, \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused.", edits: true,
+cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. Older routing of the net stays. `remove_loops` true (off by default) removes or cuts back what the new route makes redundant, as Altium's Automatically Remove Loops does, and lists it in `replaced`. Only a second way between two pads goes: a ring, mesh or stub that hangs off the net at one place stays, and a net that would lose a connection keeps all its routing and is named in `kept_nets`.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to_points": [["12mm", "8mm"], "via", "D1.2"], "mode": "shove", "corner": "45"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, from: Stop, layer: Option<LayerArg>, to_points: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>, arc_radius: Option<Len>, #[serde(default)] partial: bool }
+        struct A { #[serde(default)] board: usize, from: Stop, layer: Option<LayerArg>, to_points: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>, arc_radius: Option<Len>, #[serde(default)] partial: bool, #[serde(default)] remove_loops: bool }
         let a: A = params("pcb.route.interactive", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
@@ -306,7 +312,7 @@ cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Rou
         }
         let blocked = blocked(b, &last);
         let reached = last.reached;
-        let mut out = finish(s, a.board, r)?;
+        let mut out = finish(s, a.board, r, a.remove_loops)?;
         out["reached"] = json!(reached);
         out["blocked"] = json!(blocked);
         Ok(out)
@@ -329,7 +335,7 @@ fn half_extent(p: &FanPad, deg: f64) -> f64 {
     (a.cos().abs() * p.size.x as f64 + a.sin().abs() * p.size.y as f64) / 2.0
 }
 
-cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part (away from the middle of its pads, never in under it), at 45 degree steps, and keeps the clearance rules; pads with no room are listed in `skipped` with why the outward stub did not fit. With `via_in_pad` the via goes in the middle of each pad instead, with no stub (a QFN's exposed pad, fine-pitch parts). Pours the new vias cross are repoured.", edits: true,
+cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part (away from the middle of its pads, never in under it), at 45 degree steps, and keeps the clearance rules, hole to hole too (against every hole and slot, its own net's as well); pads with no room are listed in `skipped` with why the outward stub did not fit. With `via_in_pad` the via goes in the middle of each pad instead, with no stub (a QFN's exposed pad, fine-pitch parts). Pours the new vias cross are repoured.", edits: true,
     example: json!({"board": 0, "net": "GND", "component": "U1", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -370,7 +376,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                     let along = (o - long).to_radians().cos();
                     out = Some(if along >= 0.0 { long } else { long + 180.0 });
                 }
-                let layer = super::board_edit::side(pad.layer, c.bottom(), copper - 1);
+                let layer = c.board_layer(pad.layer, copper as usize);
                 list.push(FanPad { name, at, layer, out, size: pad.size, angle });
             }
         }
@@ -414,7 +420,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
             if a.via_in_pad {
                 let mut r = InteractiveRoute::start(&work, Start::Point(p.at), Some(p.layer), Options { mode: Mode::Stop, net: Some(net), width: a.width.map(|w| w.0), ..Default::default() }).map_err(Error::Refused)?;
                 let t = target(&r, &work)?;
-                match r.switch_to(t) {
+                match r.end_in_via(t) {
                     Ok(_) => done = Some(r.commit()),
                     Err(e) => why = e,
                 }
@@ -446,7 +452,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                     }
                     r.fix();
                     let t = target(&r, &work)?;
-                    if let Err(e) = r.switch_to(t) {
+                    if let Err(e) = r.end_in_via(t) {
                         if why.is_empty() {
                             why = format!("going out: {e}");
                         }
@@ -578,7 +584,7 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         *b = work;
         let pours = repour_crossed(b, area, refill)?;
         let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
-        let (lp, ln) = (coppercraft_route::net_length(b, r.pair.pos), coppercraft_route::net_length(b, r.pair.neg));
+        let (lp, ln) = (coppercraft_drc::net_length(b, r.pair.pos), coppercraft_drc::net_length(b, r.pair.neg));
         let mismatch = (lp - ln).abs();
         Ok(json!({
             "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
@@ -661,6 +667,32 @@ cmd!(PCB_ROUTE_DIFF_PAIRS_ALL, "pcb.route.diff_pairs_all", "Route Differential P
         }
     });
 
+/// The length net `n` must reach under `g`, when the group has it.
+fn goal_in(g: &coppercraft_drc::LengthGroup, n: pcb::NetId) -> Result<Option<Coord>> {
+    let refused = |e| Error::Refused(format!("rule {} matches nets by delay, which is not known on this board: {e}; or give a `target` length", g.rule));
+    g.net(n).map(|x| x.target.clone().map_err(refused)).transpose()
+}
+
+/// What net `n` of `pr` must reach under the rules in delay units: a length of its own.
+fn timed_goal(groups: &[coppercraft_drc::LengthGroup], pr: &coppercraft_route::Pair, n: pcb::NetId) -> Result<Option<Coord>> {
+    let timed = groups.iter().filter(|g| g.by_delay && g.pair.as_ref().is_none_or(|p| *p == pr.name));
+    Ok(timed.filter_map(|g| goal_in(g, n).transpose()).collect::<Result<Vec<_>>>()?.into_iter().max())
+}
+
+/// The longest net of the group rules by length over either net of `pr`, 0 without one.
+fn group_goal(groups: &[coppercraft_drc::LengthGroup], pr: &coppercraft_route::Pair) -> Result<Coord> {
+    let by_length = groups.iter().filter(|g| !g.by_delay && g.pair.is_none());
+    let goals = by_length.flat_map(|g| [pr.pos, pr.neg].map(|n| goal_in(g, n).transpose())).flatten();
+    Ok(goals.collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0))
+}
+
+/// A pair's skew as the tuning commands report it.
+fn pair_skew(b: &pcb::Board, pr: &coppercraft_route::Pair) -> Value {
+    let mut out = json!(coppercraft_route::skew(b, pr));
+    out["pair"] = json!(pr.name);
+    out
+}
+
 cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (square bumps), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (triangles).", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion"}),
     run: |s, v| {
@@ -673,7 +705,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         };
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (net names are case sensitive; update the PCB from the schematic)")));
-        let len = |n: pcb::NetId| coppercraft_route::net_length(b, n);
+        let len = |n: pcb::NetId| coppercraft_drc::net_length(b, n);
         let side = match a.side.as_deref() {
             None => None,
             Some("left") => Some(1),
@@ -693,7 +725,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         let opts = |target| coppercraft_route::TuneOptions { target, amplitude: a.amplitude.map(|x| x.0), spacing: a.spacing.map(|x| x.0), style, along };
         let all = coppercraft_route::pairs(b);
         let groups = coppercraft_drc::length_groups(b);
-        let group_target = |n: pcb::NetId| groups.iter().find(|g| g.nets.iter().any(|x| x.0 == n)).map(|g| g.target());
+        let group_target = |n: pcb::NetId| groups.iter().find_map(|g| goal_in(g, n).transpose()).transpose();
         let mut jobs: Vec<(pcb::NetId, Coord)> = vec![];
         let pair;
         let net_arg = match (item_net, &a.net) {
@@ -711,7 +743,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             }
             let target = match a.target.as_ref() {
                 Some(t) => t.0,
-                None => group_target(pr.pos).or(group_target(pr.neg)).ok_or_else(|| Error::Refused(format!("give a `target` length for pair {} (or put its nets under a MatchedLengths rule with the nets to match)", pr.name)))?,
+                None => group_target(pr.pos)?.or(group_target(pr.neg)?).ok_or_else(|| Error::Refused(format!("give a `target` length for pair {} (or put its nets under a MatchedLengths rule with the nets to match)", pr.name)))?,
             };
             together = Some((pr, target));
         }
@@ -721,10 +753,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             for t in t {
                 done.push(apply_tuned(s, a.board, &t)?);
             }
-            let b = &s.project.boards[a.board];
-            let m = (coppercraft_route::net_length(b, pr.pos) - coppercraft_route::net_length(b, pr.neg)).abs();
-            let tol = coppercraft_route::pair_rules(b, &pr, None).tolerance;
-            return Ok(json!({"tuned": done, "pair": {"pair": pr.name, "mismatch": m, "tolerance": tol, "matched": tol.map(|t| m <= t)}}));
+            return Ok(json!({"tuned": done, "pair": pair_skew(&s.project.boards[a.board], &pr)}));
         }
         match (&pair_arg, &net_arg) {
             (Some(q), _) => {
@@ -738,9 +767,11 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                         }
                         // Up to the longer of the two, or to the longest net of a group rule over
                         // several pairs (all USB ports matched) when that is longer still.
-                        let group = [pr.pos, pr.neg].into_iter().filter_map(|n| groups.iter().find(|g| g.pair.is_none() && g.nets.iter().any(|x| x.0 == n)).map(|g| g.target())).max().unwrap_or(0);
-                        let target = lp.max(ln).max(group);
-                        jobs.extend([(pr.pos, target), (pr.neg, target)].into_iter().filter(|&(n, t)| len(n) < t));
+                        let group = group_goal(&groups, &pr)?;
+                        for n in [pr.pos, pr.neg] {
+                            let goal = timed_goal(&groups, &pr, n)?.unwrap_or(lp.max(ln)).max(group);
+                            jobs.extend((len(n) < goal).then_some((n, goal)));
+                        }
                     }
                 }
                 pair = Some(pr);
@@ -752,7 +783,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                 let target = match (a.target, &a.match_to) {
                     (Some(t), _) => t.0,
                     (None, Some(m)) => len(id(m)?),
-                    (None, None) => match (group_target(net), partner) {
+                    (None, None) => match (group_target(net)?, partner) {
                         (Some(t), _) => t,
                         (None, Some(pr)) => len(if pr.pos == net { pr.neg } else { pr.pos }),
                         (None, None) => return Err(Error::Refused(format!("give a `target` length or a net to `match_to` for {n} (or put it under a MatchedLengths rule)"))),
@@ -769,10 +800,6 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             done.push(apply_tuned(s, a.board, &t)?);
         }
         let b = &s.project.boards[a.board];
-        let matched = pair.map(|pr| {
-            let m = (coppercraft_route::net_length(b, pr.pos) - coppercraft_route::net_length(b, pr.neg)).abs();
-            let tol = coppercraft_route::pair_rules(b, &pr, None).tolerance;
-            json!({"pair": pr.name, "mismatch": m, "tolerance": tol, "matched": tol.map(|t| m <= t)})
-        });
+        let matched = pair.map(|pr| pair_skew(b, &pr));
         Ok(json!({"tuned": done, "pair": matched}))
     });

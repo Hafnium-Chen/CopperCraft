@@ -6,7 +6,7 @@
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
 //! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
-//! `shift:on` / `shift:off` holds Shift for the clicks after it (`ctrl:on` / `ctrl:off` Ctrl, for box selection), `cmd:<id>` runs a menu command by id, `outjob:<file>|<Container/Output>` opens an Output Job tab and that output's Configure window, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons, `job:demo` and `job:busy` start a task that only waits, to show the progress popup with and without a known amount of work, `remote:push`, `remote:pull`, `remote:ours` and `remote:theirs` press Storage Manager's (open it with COPPERCRAFT_PANELS), `release:<name>` makes a release there, `dock:<panel>:<left|right|bottom|float|other panel>` drags a panel there by its header (`hold:` stops before the release; see shell/docking.rs). `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
+//! `shift:on` / `shift:off` holds Shift for the clicks after it (`ctrl:on` / `ctrl:off` Ctrl, for box selection), `cmd:<id>` runs a menu command by id, `outjob:<file>|<Container/Output>` opens an Output Job tab and that output's Configure window, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons, `need:choose=R1`, `need:off=R1`, `need:undo=R1` and `need:go` those of Parts Need a Footprint, `contrib:open=ID,ID`, `contrib:to=LIBRARY`, `contrib:preview` and `contrib:send` open and press Contribute Part, `job:demo` and `job:busy` start a task that only waits, to show the progress popup with and without a known amount of work, `remote:push`, `remote:pull`, `remote:ours` and `remote:theirs` press Storage Manager's (open it with COPPERCRAFT_PANELS), `release:<name>` makes a release there, `dock:<panel>:<left|right|bottom|float|other panel>` drags a panel there by its header (`hold:` stops before the release; see shell/docking.rs). `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
 //! filled from library.create_part params (an array makes them in turn) and the click
 //! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board (or the tab
 //! `COPPERCRAFT_DOC` names), pans and zooms it for N frames, prints frame and canvas times (ms:
@@ -222,9 +222,9 @@ impl Shell {
                 }
             }
             self.pn_dev();
-            self.dev_clicks();
-        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() && !self.dev_opening() {
-            self.dev_clicks();
+            self.dev_clicks(ctx);
+        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() && !self.dev_opening(ctx) {
+            self.dev_clicks(ctx);
         }
         if self.dev.refused.is_some() {
             std::process::exit(2);
@@ -236,7 +236,7 @@ impl Shell {
         left
     }
 
-    fn dev_clicks(&mut self) {
+    fn dev_clicks(&mut self, ctx: &egui::Context) {
         let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
         let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
         if let Err(why) = self.dev.clicks.iter().try_for_each(|c| lint(c.trim())) {
@@ -254,7 +254,7 @@ impl Shell {
                 return;
             }
             // The steps after one that opens a large document wait until it is on screen.
-            if self.dev_opening() {
+            if self.dev_opening(ctx) {
                 self.dev.clicks = steps.collect();
                 return;
             }
@@ -263,12 +263,12 @@ impl Shell {
 
     /// A project or board is being opened in the background, and the run shows it, not the notice
     /// (`COPPERCRAFT_SHOT_OPENING=1` takes the picture of the notice).
-    fn dev_opening(&self) -> bool {
-        let task = self.job_running() || super::outjob_doc::checking();
+    fn dev_opening(&self, ctx: &egui::Context) -> bool {
+        let task = self.job_running() || super::outjob_doc::checking() || self.sheet_marks.busy() || self.blocked.busy() || self.project_options.as_ref().is_some_and(|o| o.busy());
         match std::env::var("COPPERCRAFT_SHOT_OPENING").as_deref() {
-            Ok("task") => self.board_open.busy() || (task && !self.dev.clicks.is_empty()),
+            Ok("task") => self.board_open.busy(ctx) || (task && !self.dev.clicks.is_empty()),
             Ok(_) => false,
-            Err(_) => task || self.board_open.busy(),
+            Err(_) => task || self.board_open.busy(ctx),
         }
     }
 
@@ -281,7 +281,7 @@ impl Shell {
     /// The steps that are one fixed word. False when `c` is not one of them.
     fn dev_word(&mut self, c: &str) -> bool {
         match c {
-            "wizard:create" => drop(self.wizard_create()),
+            "wizard:create" => self.wizard_create(),
             "find:go" => self.find_go(),
             "replace:go" => self.replace_go(),
             "eco:validate" => self.eco_validate(),
@@ -341,7 +341,7 @@ impl Shell {
             self.open_find(true);
             self.findbox.with = t.to_string();
         } else if let Some(path) = c.strip_prefix("save:") {
-            self.engine("project.save", serde_json::json!({"path": path.trim(), "overwrite": true}));
+            self.engine_start("project.save", serde_json::json!({"path": path.trim(), "overwrite": true}));
         } else if let Some(path) = c.strip_prefix("open:") {
             self.open_or_ask(path.trim().into());
         } else if let Some(id) = c.strip_prefix("edit:") {
@@ -365,9 +365,14 @@ impl Shell {
         } else if let Some(id) = c.strip_prefix("cmd:") {
             self.dispatch(id.trim());
         } else if let Some(b) = c.strip_prefix("remote:") {
-            self.fm.remote.press = Some(b.trim().to_string());
+            match b.trim() {
+                "push" => self.dispatch("project.version_control.push"),
+                "pull" => self.dispatch("project.version_control.pull"),
+                side @ ("ours" | "theirs") => self.engine_start("vcs.pull", serde_json::json!({"prefer": side})),
+                _ => return bad("give remote:push, remote:pull, remote:ours or remote:theirs"),
+            }
         } else if let Some(n) = c.strip_prefix("release:") {
-            self.fm.release.press = Some(n.trim().to_string());
+            self.engine_start("vcs.release", serde_json::json!({"name": n.trim()}));
         } else if let Some(v) = c.strip_prefix("view:") {
             let n: Vec<f32> = v.split(',').filter_map(num).map(|x| x as f32).collect();
             match (n.as_slice(), self.docs.get_mut(self.active)) {
@@ -420,7 +425,7 @@ impl Shell {
             return;
         }
         // The steps need the document that is still opening.
-        if self.dev.frame == 4 && self.dev_opening() {
+        if self.dev.frame == 4 && self.dev_opening(ctx) {
             return;
         }
         self.dev.frame += 1;
@@ -440,7 +445,7 @@ impl Shell {
             return;
         }
         // A 3D timing run counts its frames once the models are in.
-        if self.dev.frame < self.dev.quiet + 5 || super::view3d::loading() || self.dev_opening() {
+        if self.dev.frame < self.dev.quiet + 5 || super::view3d::loading() || self.dev_opening(ctx) {
             return;
         }
         let Some(f) = self.dev.fps.as_mut() else { return };
@@ -570,7 +575,7 @@ impl Shell {
             );
         }
         // A shot of the 3D view waits for its models, which arrive in the background.
-        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !self.dev_opening()))
+        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !self.dev_opening(ctx)))
             && let Some(path) = self.dev.shot.take()
         {
             self.dev.shooting = true;
@@ -671,7 +676,7 @@ mod tests {
 
     fn run(s: &mut Shell, clicks: &str) {
         s.dev.clicks = clicks.split(';').map(str::to_string).collect();
-        s.dev_clicks();
+        s.dev_clicks(&egui::Context::default());
     }
 
     fn tracks(s: &Shell) -> usize {

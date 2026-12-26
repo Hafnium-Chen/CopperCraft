@@ -1,0 +1,318 @@
+//! Properties of what is selected.
+
+use super::super::focus::tests::Rig;
+use super::super::{DocKind, Shell, fp_choose};
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::pt;
+use coppercraft_model::{Id, pcb, sch};
+use egui::Pos2;
+use serde_json::json;
+use std::cell::Cell;
+
+const MM: i64 = 1_000_000;
+
+thread_local! {
+    /// How many times what the panel shows was worked out.
+    pub static BUILT: Cell<usize> = const { Cell::new(0) };
+}
+
+fn built() -> usize {
+    BUILT.with(Cell::get)
+}
+
+/// What Properties says at `width`, and where.
+fn drawn(s: &mut Shell, width: f32) -> Vec<(String, egui::Rect)> {
+    fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match s {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 2000.0))), ..Default::default() };
+    let mut frame = egui::Context::default().run_ui(input, |ui| s.properties(ui));
+    frame.textures_delta.clear();
+    let mut out = vec![];
+    frame.shapes.iter().for_each(|s| texts(&s.shape, &mut out));
+    out
+}
+
+fn has(shown: &[(String, egui::Rect)], text: &str) -> bool {
+    shown.iter().any(|t| t.0 == text)
+}
+
+fn words(s: &mut Shell) -> Vec<(String, egui::Rect)> {
+    drawn(s, 360.0)
+}
+
+fn shell(kind: DocKind) -> Shell {
+    let mut s = Shell::new(&egui::Context::default(), None);
+    s.home.active = false;
+    s.active = s.docs.iter().position(|d| d.kind == kind).unwrap();
+    s
+}
+
+const TRACK: [u64; 2] = [1001, 1002];
+const VIA: u64 = 1003;
+const POUR: u64 = 1004;
+const TEXT: u64 = 1005;
+
+/// A board with two tracks of different widths, a via, a polygon and a text.
+fn fill(s: &mut Shell) {
+    let b = &mut s.session.project.boards[0];
+    let top = pcb::Layer::Copper(0);
+    let track = |y, width| pcb::Kind::Track { layer: top, a: pt(MM, y * MM), b: pt(9 * MM, y * MM), width };
+    let text = pcb::Text { at: pt(5 * MM, 5 * MM), text: "HELLO".into(), layer: pcb::Layer::TopOverlay, height: MM, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let mut add = |id, kind| b.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind }.into());
+    add(TRACK[0], track(1, 200_000));
+    add(TRACK[1], track(2, 300_000));
+    add(VIA, pcb::Kind::Via(pcb::Via { at: pt(3 * MM, 3 * MM), diameter: 600_000, hole: 300_000, from: top, to: pcb::Layer::Copper(1), mask: Default::default() }));
+    add(TEXT, pcb::Kind::Text(text));
+    let square = [[20, 20], [30, 20], [30, 30], [20, 30]].map(|p| p.map(|v| v * MM));
+    s.session.run("pcb.pour.add", json!({"board": 0, "layer": "top", "points": square})).unwrap();
+    let b = &mut s.session.project.boards[0];
+    let last = b.items.len() - 1;
+    let mut pour = (*b.items[last]).clone();
+    pour.id = Id(POUR);
+    b.items[last] = pour.into();
+    s.session.edits += 1;
+    s.session.selection.clear();
+}
+
+fn board() -> Shell {
+    let mut s = shell(DocKind::Pcb);
+    s.units_mm = true;
+    fill(&mut s);
+    s
+}
+
+fn pick(s: &mut Shell, ids: &[u64]) {
+    s.session.selection = ids.iter().map(|id| Sel::Board { board: 0, id: *id }).collect();
+}
+
+fn widths(s: &Shell) -> Vec<i64> {
+    s.session.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Track { width, .. } = i.kind { Some(width) } else { None }).collect()
+}
+
+#[test]
+fn several_objects_share_rows_and_say_mixed() {
+    let mut s = board();
+    pick(&mut s, &[TRACK[0], TRACK[1], VIA]);
+    let shown = words(&mut s);
+    for text in ["3 selected", "All 3", "Tracks 2", "Vias 1", "Net", "2 tracks", "1 via", "Hole", "Diameter"] {
+        assert!(has(&shown, text), "{text} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
+    assert_eq!(s.prop("width").as_deref(), Some(super::MIXED));
+    assert_eq!(s.prop("layer").as_deref(), Some("Top Layer"));
+    // A chip leaves one kind to change.
+    s.pn.props.as_mut().unwrap().only = Some(1);
+    let shown = words(&mut s);
+    assert!(has(&shown, "Diameter") && !has(&shown, "Width"), "only the via");
+}
+
+#[test]
+fn one_change_goes_to_all_that_have_the_field_and_is_one_undo_step() {
+    let mut s = board();
+    pick(&mut s, &[TRACK[0], TRACK[1], VIA]);
+    s.set_prop("width", json!("0.5"));
+    assert_eq!(widths(&s), [500_000; 2]);
+    assert_eq!(s.prop("width").as_deref(), Some("0.5mm"));
+    s.dispatch("edit.undo");
+    assert_eq!(widths(&s), [200_000, 300_000]);
+    s.set_prop("width", json!("wide"));
+    assert_eq!(widths(&s), [200_000, 300_000], "what is not a length changes nothing");
+}
+
+#[test]
+fn half_a_point_moves_only_that_half() {
+    let mut s = board();
+    pick(&mut s, &[TRACK[0]]);
+    s.set_prop("end_x", json!("12"));
+    let b = &s.session.project.boards[0];
+    let pcb::Kind::Track { a, b, .. } = b.items.iter().find(|i| i.id.0 == TRACK[0]).unwrap().kind else { panic!() };
+    assert_eq!((a, b), (pt(MM, MM), pt(12 * MM, MM)));
+}
+
+#[test]
+fn a_polygon_and_a_text_take_their_own_commands() {
+    let mut s = board();
+    pick(&mut s, &[POUR]);
+    s.set_prop("name", json!("SHIELD"));
+    s.set_prop("min_width", json!("0.4"));
+    pick(&mut s, &[TEXT]);
+    s.set_prop("text", json!("REV B"));
+    s.set_prop("rotation", json!("90"));
+    let b = &s.session.project.boards[0];
+    let kind = |id| &b.items.iter().find(|i| i.id.0 == id).unwrap().kind;
+    let (pcb::Kind::Pour(p), pcb::Kind::Text(t)) = (kind(POUR), kind(TEXT)) else { panic!() };
+    assert_eq!((p.name.as_str(), p.settings.min_width), ("SHIELD", Some(400_000)));
+    assert_eq!((t.text.as_str(), t.angle), ("REV B", 90.0));
+}
+
+#[test]
+fn nothing_is_worked_out_again_while_idle() {
+    let mut s = board();
+    for ids in [&[][..], &[TRACK[0]], &[TRACK[0], VIA, TEXT]] {
+        pick(&mut s, ids);
+        words(&mut s);
+        let before = built();
+        for _ in 0..5 {
+            words(&mut s);
+        }
+        assert_eq!(built(), before, "{} selected", ids.len());
+        s.units_mm = !s.units_mm;
+        words(&mut s);
+        assert_eq!(built(), before + 1, "other units show other numbers");
+    }
+}
+
+/// `count` resistors one under the other, each with a wire (3000 and up) between its two pins. The first wire's id.
+fn wired_resistors(s: &mut Shell, count: u64) -> (usize, u64) {
+    let sheet = s.sheet_index().unwrap();
+    s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [0, 0], "designator": "R0"})).unwrap();
+    let items = &mut s.session.project.sheets[sheet].items;
+    let part = items.iter().find(|i| matches!(i.kind, sch::Kind::Component(_))).unwrap().clone();
+    for n in 0..count {
+        let mut item = (*part).clone();
+        item.id = Id(100_000 + n);
+        let sch::Kind::Component(c) = &mut item.kind else { unreachable!() };
+        c.designator = format!("R{}", n + 1);
+        c.placement.at = pt(0, -(n as i64 + 1) * 20 * MM);
+        let ends = [0, 1].map(|p| c.placement.apply(c.symbol.pins[p].hot()));
+        let wire = sch::Kind::Wire { points: ends.to_vec(), style: Default::default() };
+        items.push(item.into());
+        items.push(sch::Item { id: Id(3000 + n), origin: None, style: Default::default(), kind: wire }.into());
+    }
+    s.session.edits += 1;
+    (sheet, 3000)
+}
+
+/// The net of a wire is looked up once, not each time the panel is drawn (#632).
+#[test]
+fn the_net_of_a_wire_is_worked_out_once() {
+    let mut s = shell(DocKind::Schematic);
+    let (sheet, first) = wired_resistors(&mut s, 2);
+    s.session.selection = vec![Sel::Sheet { sheet, id: first }];
+    let shown = words(&mut s);
+    assert!(has(&shown, "Net Name"), "the Net section is there: {shown:?}");
+    let before = built();
+    for _ in 0..5 {
+        words(&mut s);
+    }
+    assert_eq!(built(), before, "nothing changed");
+    s.session.selection = vec![Sel::Sheet { sheet, id: first + 1 }];
+    words(&mut s);
+    assert_eq!(built(), before + 1, "another wire");
+}
+
+#[test]
+fn what_is_not_built_is_under_coming_soon() {
+    let mut s = board();
+    for ids in [&[][..], &[TRACK[0]], &[VIA], &[POUR], &[TEXT]] {
+        pick(&mut s, ids);
+        let shown = words(&mut s);
+        assert_eq!(shown.iter().filter(|t| t.0 == "Coming soon").count(), 1, "{ids:?}");
+    }
+}
+
+#[test]
+fn the_board_says_what_is_on_it() {
+    let mut s = board();
+    let shown = words(&mut s);
+    for text in ["Nothing selected", "Report", "Size", "Layers", "Parts", "Selection Filter", "All on", "Tracks", "Snap to grid", "Snap within", "Objects to snap to", "Grid Manager", "Default Font"] {
+        assert!(has(&shown, text), "{text} is missing");
+    }
+}
+
+/// Nothing runs out of the panel, at the width it opens with or its narrowest.
+#[test]
+fn it_fits_a_narrow_panel() {
+    let mut s = board();
+    for ids in [&[][..], &[TRACK[0]], &[VIA], &[POUR], &[TEXT], &[TRACK[0], VIA, POUR, TEXT]] {
+        pick(&mut s, ids);
+        for width in [260.0, 360.0] {
+            for (text, at) in drawn(&mut s, width).into_iter().filter(|t| !t.0.is_empty()) {
+                assert!(at.right() <= width + 0.5, "{ids:?} at {width}: \"{text}\" ends at {}", at.right());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_part_on_the_board_chooses_its_own_footprint() {
+    let mut s = shell(DocKind::Pcb);
+    s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "designator": "R7", "at": ["10mm", "10mm"]})).unwrap();
+    let c = &s.session.project.boards[0].components[0];
+    let (id, name) = (c.id.0, c.designator.clone());
+    pick(&mut s, &[id]);
+    let shown = words(&mut s);
+    for text in [&name, "Pads", "Footprint", "Locked", "Not verified"] {
+        assert!(has(&shown, text), "{text} is missing");
+    }
+    s.set_prop("footprint", serde_json::Value::Null);
+    assert_eq!(s.fp_choose_target(), Some(&fp_choose::Target::Placed(0, name)));
+    s.set_prop("locked", json!(true));
+    assert!(s.session.project.boards[0].components[0].locked);
+}
+
+#[test]
+fn kinds_on_a_sheet_share_what_they_have() {
+    let mut s = shell(DocKind::Schematic);
+    let sheet = s.sheet_index().unwrap();
+    let label = |n: i64| sch::Label { at: pt(n * 10 * MM, 50 * MM), text: format!("N{n}"), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() };
+    for n in 1..3 {
+        s.session.project.sheets[sheet].items.push(sch::Item { id: Id(2000 + n as u64), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(label(n)) }.into());
+    }
+    s.session.edits += 1;
+    s.session.selection = (2001..2003).map(|id| Sel::Sheet { sheet, id }).collect();
+    let shown = words(&mut s);
+    assert!(has(&shown, "2 selected"));
+    let nets: Vec<_> = { let v = s.pn.props.as_ref().unwrap(); v.groups[0].rows.iter().filter(|r| r.now == super::MIXED).map(|r| r.prop.clone()).collect() };
+    assert!(!nets.is_empty(), "their names differ");
+}
+
+#[test]
+fn several_of_a_kind_are_named_in_plain_words() {
+    let name = |one| (super::kind_words(one, 2), super::plural(2, one));
+    for (one, chip, line) in [
+        ("Bus", "Buses", "2 buses"),
+        ("Bus Entry", "Bus Entries", "2 bus entries"),
+        ("No ERC", "No ERCs", "2 No ERCs"),
+        ("board array", "board arrays", "2 board arrays"),
+        ("pad or shape of a part", "pads or shapes of a part", "2 pads or shapes of a part"),
+    ] {
+        assert_eq!(name(one), (chip.into(), line.into()));
+    }
+    assert_eq!(super::plural(1, "Net Label"), "1 net label");
+}
+
+/// What is typed on a board object goes to that object, once, when something else is picked.
+#[test]
+fn a_typed_value_stays_with_its_object_when_the_selection_changes() {
+    let mut r = Rig::new(DocKind::Pcb);
+    fill(&mut r.s);
+    pick(&mut r.s, &[TEXT]);
+    (0..3).for_each(|_| r.frame(vec![]));
+    r.edit("QZX");
+    r.click(r.empty_canvas());
+    pick(&mut r.s, &[TRACK[0]]);
+    (0..3).for_each(|_| r.frame(vec![]));
+    let b = serde_json::to_string(&r.s.session.project.boards[0]).unwrap();
+    assert_eq!(b.matches("QZX").count(), 1, "kept, once");
+    assert_eq!(r.s.prop("text"), None, "a track has no text");
+    assert!(!r.ctx.egui_wants_keyboard_input(), "the shortcuts work again");
+}
+
+/// Enter keeps the text and gives the keyboard back to the drawing.
+#[test]
+fn enter_keeps_a_typed_text_on_the_board() {
+    let mut r = Rig::new(DocKind::Pcb);
+    fill(&mut r.s);
+    pick(&mut r.s, &[TEXT]);
+    (0..3).for_each(|_| r.frame(vec![]));
+    r.edit("QZX");
+    r.press(egui::Key::Enter);
+    let b = serde_json::to_string(&r.s.session.project.boards[0]).unwrap();
+    assert_eq!(b.matches("QZX").count(), 1);
+    assert!(!r.ctx.egui_wants_keyboard_input());
+}

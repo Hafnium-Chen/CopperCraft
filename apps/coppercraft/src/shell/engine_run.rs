@@ -3,7 +3,7 @@
 //! the standard progress popup (jobs.rs). What follows a command is the same for both.
 
 use super::jobs::Worker;
-use super::{Shell, file_menu, msgs, short};
+use super::{Shell, export_anyway, file_menu, msgs, short};
 use coppercraft_engine::{Effect, Error, Session};
 use serde_json::Value;
 
@@ -11,8 +11,8 @@ type Outcome = Result<Value, Error>;
 
 /// Commands that can take more than about 0.2 s on a large board: the window never waits for these.
 const SLOW: &[&str] = &[
-    "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
-    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "sch.update_from_pcb",
+    "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.bom", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
+    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.add", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "project.add_existing_to_project", "project.altium_changes", "project.reload_altium", "project.save", "project.save_as", "project.save_copy", "sch.erc", "sch.update_from_pcb", "vcs.commit", "vcs.pull", "vcs.push", "vcs.release",
 ];
 
 /// The session as it was when a job took its copy.
@@ -29,6 +29,11 @@ impl Seen {
     fn of(s: &Session) -> Seen {
         Seen { edits: s.edits, generation: s.project_generation(), replacement: s.project_replacement(), dirty: s.dirty, path: s.path.clone() }
     }
+}
+
+/// Whether the window must not wait for command `id`.
+pub(super) fn slow(id: &str) -> bool {
+    SLOW.contains(&id)
 }
 
 impl Shell {
@@ -56,6 +61,7 @@ impl Shell {
         let (seen, mut copy) = (Seen::of(&self.session), self.session.clone());
         // Later frames have a source and document of their own; this result goes under today's.
         let (source, doc) = (self.messages.source.clone(), self.messages.doc.clone());
+        let asked = params.clone();
         let work = move |worker: &Worker<(Session, Outcome)>| {
             let result = worker.watch(|| copy.run(command.id, params));
             (copy, result)
@@ -68,15 +74,48 @@ impl Shell {
                     shell.session = session;
                     result
                 }
-                // Something else changed the design meanwhile, and that is not thrown away.
+                // Something else changed the design meanwhile, and that is not thrown away. Where the
+                // Altium originals were found is no change of the design, and is kept too.
                 Ok((_, Ok(_))) if command.effect() == Effect::Edits || command.edits => Err(Error::Refused("the design changed while this ran, so its result was left out: run it again".into())),
-                Ok((_, result)) => result,
+                Ok((session, result)) => {
+                    let here = &mut shell.session;
+                    let same = (here.project_replacement(), &here.path) == (seen.replacement, &seen.path);
+                    if same && ["project.save", "project.save_as"].contains(&command.id) {
+                        here.take_save(session);
+                    } else if same
+                        && let (Some(now), Some(found)) = (&mut here.project.altium, session.project.altium)
+                        && now.files == found.files && now.path != found.path
+                    {
+                        now.path = found.path;
+                        here.dirty = true;
+                    }
+                    result
+                }
             };
-            let value = shell.engine_done(command.id, (seen.generation, seen.replacement), result);
-            then(shell, value);
+            let before = (seen.generation, seen.replacement);
+            match result {
+                Err(e) if export_anyway::asks(&e) => shell.stopped = Some(export_anyway::Stopped::new(command, asked, before, e, Box::new(then))),
+                result => {
+                    if let ("export.altium", Err(e)) = (command.id, &result) {
+                        shell.ask_new_altium_files(&e.to_string(), asked);
+                    }
+                    let value = shell.engine_done(command.id, before, result);
+                    then(shell, value);
+                }
+            }
             (shell.messages.source, shell.messages.doc) = now;
         };
         self.run_job_writing(command.title, writes, work, done);
+    }
+
+    /// [`Shell::engine_job`] for tests: its result, waited for.
+    #[cfg(test)]
+    pub(super) fn engine_now(&mut self, id: &str, params: Value) -> Option<Value> {
+        let got = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let to = got.clone();
+        self.engine_job(id, params, move |_, value| *to.borrow_mut() = value);
+        assert!(!self.job_running());
+        got.take()
     }
 
     /// [`Shell::engine_job`] with nothing more to do once it is done.
@@ -94,10 +133,11 @@ impl Shell {
 
     /// What follows an engine command: the refreshes, the line in Messages and the notice.
     /// `before`: the project's generation and replacement before it ran.
-    fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
+    pub(super) fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
         self.refresh_project_references(before.0, before.1);
         if id.starts_with("part.") || id.starts_with("library.") {
             self.pn_library_changed();
+            self.contribute_changed();
         }
         // These have no dialog or tab of their own that says why they were refused.
         let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
@@ -114,16 +154,22 @@ impl Shell {
                 let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
                 m.source = title.to_string();
                 self.rebuild_docs();
+                if save {
+                    for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
+                    }
+                }
                 match id {
                     "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
                     "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
+                    "project.reload_altium" => self.altium_warnings(v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_string))),
                     "project.add_existing_to_project" | "sch.place.add_sheet_from_file" => self.transfer_warnings("Added", title, &v),
                     "project.save_as" | "project.save_copy" => {
                         if let Some(w) = file_menu::left_behind_note(&v) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
                         }
                     }
-                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" => {
+                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" => {
                         for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
                         }
@@ -143,6 +189,9 @@ impl Shell {
                     let menu = !self.messages.source.is_empty() && !id.starts_with("reports.export");
                     let name = if menu { self.messages.source.clone() } else { title.to_string() };
                     self.transfer_failed(&name, &e.to_string());
+                }
+                if e.to_string().contains(coppercraft_engine::commands::needs::WAIT) {
+                    self.need_for_files(title);
                 }
                 None
             }
@@ -181,6 +230,23 @@ mod tests {
         shell
     }
 
+    #[test]
+    fn a_stack_change_that_moves_an_impedance_rule_off_altiums_sizes_is_a_warning_row() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.session.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
+        shell.session.run("rules.set", json!({"board": 0, "name": "Z", "kind": "Width", "values": {"MINLIMIT": "0.1mm", "MAXLIMIT": "0.1mm"}})).unwrap();
+        // As a board from Altium has them.
+        let rule = shell.session.project.boards[0].rules.iter_mut().find(|r| r.name() == "Z").unwrap();
+        for (k, v) in [("IMPEDANCEPROFILE", "50R"), ("IMPEDANCEPROFILEDRIVEN", "TRUE"), ("IMPEDANCEPROFILEID", "{BDEF7C71-D2E7-4D47-A912-49F6A8C457FD}"), ("IMPEDANCEPROFILEVALUE", "50")] {
+            rule.set(k, v);
+        }
+        let warned = |shell: &Shell| shell.messages.items.iter().any(|m| m.sev == super::msgs::Sev::Warning && m.text.contains("rule `Z`"));
+        assert!(!warned(&shell));
+        shell.engine("pcb.stackup", json!({"board": 0, "thickness": "0.8mm"}));
+        assert!(warned(&shell));
+    }
+
     fn bytes(shell: &Shell) -> String {
         serde_json::to_string(&shell.session.project.boards[0]).unwrap()
     }
@@ -215,6 +281,30 @@ mod tests {
         assert_eq!(shell.messages.len(), said + 1, "one line in Messages, as for any command");
         shell.dispatch("edit.undo");
         assert_eq!(bytes(&shell), before, "one undo takes the whole repour back");
+    }
+
+    /// The schematic check of a large project (#652). The Projects panel's tick checks the
+    /// schematic and then every board, one task after the other.
+    #[test]
+    fn the_schematic_check_runs_off_the_windows_thread_and_the_boards_follow_it() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        shell.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
+        shell.rebuild_docs();
+        shell.jobs.wait_not_at_all();
+        let from = |shell: &Shell, source: &str| shell.messages.items.iter().filter(|m| m.source == source).count();
+        shell.dispatch("sch.tools.erc");
+        assert!(shell.job_running(), "the window waited for the check");
+        finish(&ctx, &mut shell);
+        assert!(from(&shell, "Electrical Rules Check") > 0);
+
+        shell.messages.items.clear();
+        shell.check_project();
+        assert!(shell.job_running(), "the window waited for the check");
+        finish(&ctx, &mut shell);
+        assert!(from(&shell, "Electrical Rules Check") > 0 && from(&shell, "Design Rule Check") > 0, "both checks ran");
+        assert!(!shell.messages.items.iter().any(|m| m.text.contains("did not start")));
     }
 
     #[test]

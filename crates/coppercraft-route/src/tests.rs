@@ -142,6 +142,27 @@ fn shove_moves_a_via_and_its_track() {
     assert_clean(&b);
 }
 
+/// A via pushed aside does not land on a hole of its own net, whose copper it may touch.
+#[test]
+fn a_shoved_via_keeps_clear_of_a_hole_of_its_own_net() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 14.0), 1.0);
+    let v = via(&mut b, 1, p(15.0, 10.4));
+    track(&mut b, 1, &[p(15.0, 14.0), p(15.0, 10.4)]);
+    let hole = pad(&mut b, 1, p(15.4, 11.0), 0.5);
+    let i = b.items.iter().position(|i| i.id == hole).unwrap();
+    if let Kind::Pad(pad) = &mut b.items[i].kind {
+        (pad.layer, pad.hole) = (Layer::MultiLayer, Some(pcb::Hole { diameter: mm(0.4), slot: None, plated: true }));
+    }
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached);
+    assert!(prop.moved.iter().any(|m| matches!(m, Moved::Via { id, .. } if *id == v)), "{:?}", prop.moved);
+    let (b, _) = commit(&b, r);
+    let holes: Vec<String> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::HoleToHole).map(|v| v.message).collect();
+    assert!(holes.is_empty(), "{holes:#?}");
+}
+
 #[test]
 fn pads_are_not_shoved() {
     let mut b = board();
@@ -344,8 +365,33 @@ fn pairs_come_from_net_names() {
     assert_eq!((r.width, r.gap, r.tolerance), (mil(10.0), mil(10.0), None));
 }
 
+#[test]
+fn a_world_of_rules_only_answers_as_the_whole_one_does() {
+    use coppercraft_drc::world::World;
+    use coppercraft_model::rules::ObjectKind;
+    let mut b = board();
+    b.nets.extend(["D+", "D-"].iter().map(|n| Net { name: n.to_string() }));
+    let net = NetId(b.nets.len() as u32 - 2);
+    pad(&mut b, net.0, p(10.0, 13.0), 1.0);
+    let (whole, rules) = (World::new(&b), World::rules_only(&b));
+    assert!(!whole.objs.is_empty() && rules.objs.is_empty());
+    assert_eq!((&whole.layers, whole.rules.len()), (&rules.layers, rules.rules.len()));
+    for l in 0..whole.layers.len() {
+        let ask = |w: &World| {
+            let [a, c] = [Some(net), None].map(|n| w.info(&b, ObjectKind::Track, n, Some(l), None));
+            (w.width_on(&a, l), w.clearance(&a, &c), w.width_range(&a), w.preferred_via(&a))
+        };
+        assert_eq!(ask(&whole), ask(&rules));
+    }
+}
+
 fn moved_only(moved: Vec<Moved>) -> Proposal {
     Proposal { net: None, tracks: vec![], arcs: vec![], vias: vec![], moved, blocked: vec![], reached: true, end: p(0.0, 0.0), layer: Layer::Copper(0) }
+}
+
+/// Items just dragged whole by `d`, with where they were.
+fn slid(b: &Board, ids: &[Id], d: Point) -> Vec<Dragged> {
+    ids.iter().map(|id| (*id, b.items.iter().find(|i| i.id == *id).and_then(|i| ends(&i.kind)).map(|e| e.map(|q| q - d)))).collect()
 }
 
 #[test]
@@ -356,7 +402,7 @@ fn push_aside_moves_what_a_dragged_track_now_hits() {
     let line = track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
     // An A track just dragged to y = 10, too close to the B line.
     let dragged = track(&mut b, 0, &[p(12.0, 10.0), p(18.0, 10.0)]);
-    let moved = push_aside(&b, &dragged, p(0.0, 1.0)).expect("the B line has room to move");
+    let moved = push_aside(&b, &slid(&b, &dragged, p(0.0, 1.0)), p(0.0, 1.0)).expect("the B line has room to move");
     assert_eq!(moved.len(), 1, "{moved:?}");
     assert_eq!(moved[0].ids(), line);
     let mut out = b.clone();
@@ -375,7 +421,7 @@ fn overtaken(dir: Point) -> Coord {
     pad(&mut b, 1, p(20.0, 13.0), 1.0);
     track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
     let dragged = track(&mut b, 0, &[p(12.0, 10.3), p(18.0, 10.3)]);
-    let moved = push_aside(&b, &dragged, dir).expect("the B line has room to move");
+    let moved = push_aside(&b, &slid(&b, &dragged, dir), dir).expect("the B line has room to move");
     let mut out = b.clone();
     moved_only(moved).apply(&mut out, &mut (next_id(&b)..).map(Id));
     let v = coppercraft_drc::check(&out);
@@ -401,7 +447,7 @@ fn push_aside_refuses_a_pad_in_the_way() {
     let mut b = board();
     let blocker = pad(&mut b, 1, p(15.0, 12.0), 1.0);
     let dragged = track(&mut b, 0, &[p(12.0, 12.0), p(18.0, 12.0)]);
-    assert_eq!(push_aside(&b, &dragged, p(0.0, 1.0)), Err(Some(ItemRef::Item(blocker))));
+    assert_eq!(push_aside(&b, &slid(&b, &dragged, p(0.0, 1.0)), p(0.0, 1.0)), Err(Some(ItemRef::Item(blocker))));
 }
 
 /// Space while routing: the bend of an off-diagonal head moves to the other end, in every mode,
@@ -493,7 +539,7 @@ fn a_line_with_copper_joined_between_its_ends_is_not_shoved() {
         // A track dropped on the line, clear of the branch.
         let y = if x > 18.0 { 10.45 } else { 10.3 };
         let dragged = track(&mut b, 0, &[p(12.0, y), p(x, y)]);
-        let moved = push_aside(&b, &dragged, p(0.0, dir));
+        let moved = push_aside(&b, &slid(&b, &dragged, p(0.0, dir)), p(0.0, dir));
         assert!(moved.is_err(), "{what}: {moved:?}");
     }
 }
@@ -508,4 +554,41 @@ fn a_via_line_with_a_branch_at_its_middle_stays_put() {
     let mut r = route(&b, Mode::Shove);
     let prop = r.move_to(p(15.5, 10.0));
     assert!(!prop.moved.iter().any(|m| matches!(m, Moved::Via { .. })), "{:?}", prop.moved);
+}
+
+/// Six copper layers whose second, third and fifth are planes: as an import lists them, and as a
+/// board made here does, where a plane is a numbered copper layer of kind plane.
+fn planes(imported: bool) -> Board {
+    use pcb::{LayerStack, StackKind, StackLayer};
+    let mut b = board();
+    let row = |i: u8| {
+        let plane = [1, 2, 4].iter().position(|p| *p == i);
+        let layer = if let (true, Some(k)) = (imported, plane) { Layer::Plane(k as u8) } else { Layer::Copper(i) };
+        StackLayer { layer: Some(layer), name: format!("L{}", i + 1), kind: if plane.is_some() { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None }
+    };
+    b.stack = LayerStack { layers: (0..6).map(row).collect() };
+    b
+}
+
+/// Altium does not route on internal planes: the next layer passes them by, and one that is asked
+/// for is refused with what to do (#839).
+#[test]
+fn a_route_never_goes_on_an_internal_plane() {
+    for imported in [true, false] {
+        let b = planes(imported);
+        let mut r = route(&b, Mode::Walkaround);
+        for (x, to) in [(8.0, 3), (12.0, 5), (16.0, 0)] {
+            r.move_to(p(x, 10.0));
+            r.switch_layer().expect("via");
+            assert_eq!(r.layer(), Layer::Copper(to), "imported {imported}");
+        }
+        r.move_to(p(20.0, 10.0));
+        for i in [1, 2, 4] {
+            let why = r.switch_to(Layer::Copper(i)).unwrap_err();
+            assert!(why.contains(&format!("L{} is an internal plane", i + 1)), "{why}");
+            let why = InteractiveRoute::start(&b, Start::Point(p(5.0, 15.0)), Some(Layer::Copper(i)), Options::default()).err().unwrap_or_default();
+            assert!(why.contains(&format!("L{} is an internal plane", i + 1)), "imported {imported}: {why}");
+        }
+        assert_eq!((r.layer(), r.proposal().vias.len()), (Layer::Copper(0), 3));
+    }
 }

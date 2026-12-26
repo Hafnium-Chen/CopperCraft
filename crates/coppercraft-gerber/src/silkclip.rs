@@ -2,9 +2,12 @@
 //! solder mask opening of their side, and [`silk_warnings`] reports where that cut something.
 
 use crate::gbr::{Ap, Attr, Gerber, Prim};
-use crate::{Options, collect};
+use crate::collect::{self, Opener};
+use crate::Options;
 use coppercraft_geom::{Point, Rect, pt, to_mm};
+use coppercraft_model::Id;
 use coppercraft_model::pcb::Board;
+use std::collections::BTreeSet;
 
 /// A legend file: the silk drawn dark, then the mask openings erased from it.
 pub(crate) fn clipped_file(silk: &[Prim], mask: &[Prim], attrs: &[String]) -> String {
@@ -20,24 +23,57 @@ pub(crate) fn clipped_file(silk: &[Prim], mask: &[Prim], attrs: &[String]) -> St
     g.finish(attrs)
 }
 
-/// One line per side where silk overlaps a solder mask opening and was clipped from the Gerber.
-pub fn silk_warnings(board: &Board, opts: &Options) -> Vec<String> {
+/// A silkscreen stroke that crosses solder mask openings, so the Gerber has it clipped.
+pub struct Cut {
+    /// 0 for the top, 1 for the bottom.
+    pub side: usize,
+    /// The middle of where it meets the first of them.
+    pub at: Point,
+    /// What made the openings it crosses, each kind once.
+    pub over: Vec<Opener>,
+    /// The silkscreen object, and the index of its part.
+    pub item: Id,
+    pub part: Option<usize>,
+}
+
+/// Every silkscreen stroke the legend files clip, top side first.
+pub fn silk_cuts(board: &Board, opts: &Options) -> Vec<Cut> {
     let c = collect::collect(board, opts);
     let mut out = vec![];
-    for (side, name) in [(0, "top"), (1, "bottom")] {
-        let hits: Vec<Point> = c.silk[side].iter().filter(|s| c.mask[side].iter().any(|m| touches(s, m))).map(|s| bbox(s).centre()).collect();
-        if hits.is_empty() {
-            continue;
+    for side in [0, 1] {
+        // Sorted from left to right, so a stroke is held against the few openings near it.
+        let mut open: Vec<(Rect, &Prim, Opener)> = c.mask[side].iter().zip(&c.mask_by[side]).map(|(m, by)| (bbox(m), m, by.kind)).collect();
+        open.sort_by_key(|o| o.0.min.x);
+        let widest = open.iter().map(|o| o.0.width()).max().unwrap_or(0);
+        for (s, by) in c.silk[side].iter().zip(&c.silk_by[side]) {
+            let b = bbox(s);
+            let from = open.partition_point(|o| o.0.min.x < b.min.x - widest);
+            let hit: Vec<_> = open[from..].iter().take_while(|o| o.0.min.x <= b.max.x).filter(|o| touches(s, o.1)).collect();
+            let Some((r, ..)) = hit.first() else { continue };
+            let at = Rect::new(pt(b.min.x.max(r.min.x), b.min.y.max(r.min.y)), pt(b.max.x.min(r.max.x), b.max.y.min(r.max.y))).centre();
+            let over: BTreeSet<Opener> = hit.iter().map(|h| h.2).collect();
+            out.push(Cut { side, at, over: over.into_iter().collect(), item: by.item, part: by.part });
         }
-        let at: Vec<String> = hits.iter().take(5).map(|p| format!("({:.2}, {:.2})", to_mm(p.x), to_mm(p.y))).collect();
-        out.push(format!(
-            "{} {name} silkscreen stroke(s) cross pad openings near {}{}; they were clipped from the Gerber. Move the text (pcb.text.move) or the part; pcb.drc lists each one.",
-            hits.len(),
-            at.join(", "),
-            if hits.len() > 5 { " and more" } else { "" }
-        ));
     }
     out
+}
+
+/// One line per side where silk overlaps a solder mask opening and was clipped from the Gerber.
+pub fn silk_warnings(board: &Board, opts: &Options) -> Vec<String> {
+    let cuts = silk_cuts(board, opts);
+    [(0, "top"), (1, "bottom")].into_iter().filter_map(|(side, name)| {
+        let hits: Vec<&Cut> = cuts.iter().filter(|c| c.side == side).collect();
+        let at: Vec<String> = hits.iter().take(5).map(|c| format!("({:.2}, {:.2})", to_mm(c.at.x), to_mm(c.at.y))).collect();
+        let over: Vec<String> = [(Opener::Pad, "pads"), (Opener::Via, "vias"), (Opener::Drawn, "openings drawn on the mask layer")].into_iter()
+            .map(|(kind, what)| (hits.iter().filter(|c| c.over.contains(&kind)).count(), what)).filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} over {what}")).collect();
+        (!hits.is_empty()).then(|| format!(
+            "{} {name} silkscreen stroke(s) cross solder mask openings ({}) near {}{}; they were clipped from the Gerber. Move the text (pcb.text.move) or the part, or cover the vias with solder mask; reports.silkscreen_cut lists each one.",
+            hits.len(),
+            over.join(", "),
+            at.join(", "),
+            if hits.len() > 5 { " and more" } else { "" }
+        ))
+    }).collect()
 }
 
 fn flash_rect(at: Point, ap: &Ap) -> Rect {

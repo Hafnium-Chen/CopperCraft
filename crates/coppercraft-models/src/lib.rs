@@ -14,7 +14,7 @@ pub mod disk;
 
 use cad_mesh::Mesh;
 use coppercraft_3d::{ModelRef, Models, paint};
-use coppercraft_model::Project;
+use coppercraft_model::{Id, Project};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -27,16 +27,19 @@ const KICAD_MODELS: &str = "/Applications/KiCad/KiCad.app/Contents/SharedSupport
 pub struct StepModels<'a> {
     project: &'a Project,
     display: bool,
+    /// The cache key of each embedded model asked for. It takes a pass over the whole file, and
+    /// many parts share a model.
+    keys: Mutex<HashMap<Id, u64>>,
 }
 
 impl<'a> StepModels<'a> {
     pub fn new(project: &'a Project) -> Self {
-        StepModels { project, display: false }
+        StepModels { project, display: false, keys: Default::default() }
     }
 
     /// The model geometry for the interactive view, at SolidCraft display quality.
     pub fn for_display(project: &'a Project) -> Self {
-        StepModels { project, display: true }
+        StepModels { project, display: true, keys: Default::default() }
     }
 }
 
@@ -69,6 +72,15 @@ pub fn expand(path: &str) -> Option<PathBuf> {
     }
     out.push_str(rest);
     Some(PathBuf::from(out))
+}
+
+/// The file to read for a model named `path`: for a VRML one (`.wrl`), which only KiCad shows, the
+/// STEP file of the same name KiCad's libraries keep beside it.
+pub fn step_file(path: PathBuf) -> PathBuf {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wrl")) {
+        return path;
+    }
+    ["step", "stp", "STEP", "STP"].iter().map(|e| path.with_extension(e)).find(|p| p.is_file()).unwrap_or(path)
 }
 
 /// A STEP file's visible bodies as one mesh in millimetres, in the file's own frame. Each
@@ -150,10 +162,11 @@ impl StepModels<'_> {
         match r {
             ModelRef::Embedded(id) => {
                 let m = self.project.models.iter().find(|m| m.id == *id).filter(|m| !m.step.is_empty())?;
-                Some((hash_of("embedded", &m.step, self.display), Source::Bytes(&m.step)))
+                let key = *self.keys.lock().ok()?.entry(*id).or_insert_with(|| hash_of("embedded", &m.step, self.display));
+                Some((key, Source::Bytes(&m.step)))
             }
             ModelRef::Path(p) => {
-                let path = expand(p)?;
+                let path = step_file(expand(p)?);
                 Some((hash_of("path", path.to_string_lossy().as_bytes(), self.display), Source::File(path)))
             }
         }

@@ -4,12 +4,18 @@
 
 use super::{Report, by_origin};
 use crate::Error;
-use coppercraft_altium::pcb::{Data, PcbDoc, PropRec, PropRecord, Primitive, Records};
+use coppercraft_altium::pcb::{Data, PcbDoc, PropRec, PropRecord, Primitive, Record, Records};
 use coppercraft_model::pcb::{Board, Item, Kind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Property streams with nothing that refers to a net, or (Board6, Classes6, ...) handled below.
-const KNOWN: [&str; 24] = ["Nets6", "Classes6", "DifferentialPairs6", "Polygons6", "Board6", "Components6", "SignalClasses", "Advanced Placer Options6", "Design Rule Checker Options6", "Pin Swap Options6", "ExtendedPrimitiveInformation", "UniqueIDPrimitiveInformation", "FileVersionInfo", "PadViaLibrary", "PadViaLibraryCache", "PadViaLibraryLinks", "TRoutingViaStyleViolation", "UnionNames", "SmartUnions", "Textures", "Embeddeds6", "Dimensions6", "Coordinates6", "ModelsNoEmbed"];
+const KNOWN: [&str; 24] = ["PrimitiveParameters", "Nets6", "Classes6", "DifferentialPairs6", "Polygons6", "Board6", "Components6", "SignalClasses", "Advanced Placer Options6", "Design Rule Checker Options6", "Pin Swap Options6", "ExtendedPrimitiveInformation", "UniqueIDPrimitiveInformation", "FileVersionInfo", "PadViaLibrary", "PadViaLibraryCache", "PadViaLibraryLinks", "TRoutingViaStyleViolation", "UnionNames", "SmartUnions", "Textures", "Embeddeds6", "Coordinates6", "ModelsNoEmbed"];
+
+/// Lists of names, layer kinds and pad templates, whose records are not all read: none is about a net.
+const NO_NETS: [&str; 4] = ["Coordinates6", "UnionNames", "LayerKindMapping", "PadViaLibraryCache"];
+
+/// The ConstraintManager data of a board without constraints: nothing, compressed, as base64.
+const NO_CONSTRAINTS: &str = "eNoDAAAAAAE=";
 
 pub(super) struct Plan {
     /// For each net of the board, the file's record it keeps (with its properties and unique id).
@@ -130,13 +136,15 @@ pub(super) fn check(plan: &Plan, doc: &PcbDoc, file: &str) -> Result<(), Error> 
             Data::Texts(r) => framed(r),
             Data::Regions(r) => framed(r),
             Data::Bodies(r) => framed(r),
-            Data::Rules(r) => r.tail.is_empty(),
+            Data::Rules(r) => name == "Dimensions6" || r.tail.is_empty(),
             Data::WideStrings(_) | Data::Models(_) | Data::Opaque(_) => true,
             Data::Props(r) => match name.as_str() {
-                "Dimensions6" | "Coordinates6" => true,
+                n if NO_NETS.contains(&n) => true,
+                "ConstraintManager" => r.tail.is_empty() && r.items.iter().all(|c| c.raw()[4..].iter().copied().eq(NO_CONSTRAINTS.encode_utf16().chain([0]).flat_map(u16::to_le_bytes))),
+                "Connections6" => r.tail.is_empty() && r.items.iter().all(|c| c.raw().len() >= LINE_NET + 2),
                 // Signal classes name xSignals; one that names a changed net is not followed.
                 "SignalClasses" => r.tail.is_empty() && !r.items.iter().any(|p| members(p).iter().any(|(_, m)| plan.names.contains_key(&m.to_lowercase()))),
-                n if KNOWN.contains(&n) => r.tail.is_empty(),
+                n if KNOWN.contains(&n) || n == "FromTos6" || is_marks(r) => r.tail.is_empty(),
                 _ => r.is_empty() && r.tail.is_empty(),
             },
         };
@@ -145,6 +153,68 @@ pub(super) fn check(plan: &Plan, doc: &PcbDoc, file: &str) -> Result<(), Error> 
         }
     }
     Ok(())
+}
+
+/// Where a ratsnest line has its net: after the length, the layer and the flags.
+const LINE_NET: usize = 7;
+
+/// WaivedViolations, or the stream of one kind of violation.
+fn is_marks(r: &Records<PropRecord>) -> bool {
+    r.items.first().is_some_and(|r| r.contains("RULEINDEX"))
+}
+
+/// What is not copper but belongs to nets: ratsnest lines, from-tos, length tuning and violations.
+/// Those of a deleted net go with it; tuning stays, as its copper does.
+fn follow_others(plan: &Plan, doc: &mut PcbDoc) {
+    let mut gone = [("Connection", BTreeSet::new()), ("FromTo", BTreeSet::new())];
+    for (name, data) in &mut doc.streams {
+        let Data::Props(r) = data else { continue };
+        match name.as_str() {
+            "Connections6" if !plan.in_place() => {
+                for (n, c) in r.items.iter_mut().enumerate() {
+                    let mut raw = c.raw().to_vec();
+                    let Some(&to) = plan.copper.get(usize::from(u16::from_le_bytes([raw[LINE_NET], raw[LINE_NET + 1]]))) else { continue };
+                    let Some(to) = to else {
+                        gone[0].1.insert(n);
+                        continue;
+                    };
+                    raw[LINE_NET..LINE_NET + 2].copy_from_slice(&(to as u16).to_le_bytes());
+                    *c = PropRecord::from_raw(raw);
+                }
+                super::remove_at(&mut r.items, &gone[0].1);
+            }
+            "FromTos6" | "SmartUnions" => {
+                for (n, c) in r.items.iter_mut().enumerate() {
+                    // What is tuned is the net itself, or a pair by its own name.
+                    let keys = if c.get("TUNEDOBJECT") == c.get("NETNAME") { &["NET", "NETNAME", "OTHERNETNAME", "TUNEDOBJECT"][..] } else { &["NET", "NETNAME", "OTHERNETNAME"] };
+                    for key in keys {
+                        match c.get(key).and_then(|v| plan.names.get(&v.to_lowercase())) {
+                            Some(Some(to)) => set(c, key, to),
+                            Some(None) if name == "FromTos6" => _ = gone[1].1.insert(n),
+                            _ => {}
+                        }
+                    }
+                }
+                if name == "FromTos6" {
+                    super::remove_at(&mut r.items, &gone[1].1);
+                }
+            }
+            _ if !plan.in_place() && is_marks(r) => r.items.retain_mut(|r| {
+                [1, 2].into_iter().filter(|n| ["ID", "KIND"].iter().any(|k| r.get(&format!("PRIM{n}{k}")).is_some_and(|v| v.eq_ignore_ascii_case("Net")))).collect::<Vec<_>>().into_iter().all(|n| {
+                    let key = format!("PRIM{n}INDEX");
+                    let Some(&to) = r.get_i64(&key).and_then(|k| plan.copper.get(usize::try_from(k).ok()?)) else { return true };
+                    if let Some(to) = to {
+                        r.set(&key, &to.to_string());
+                    }
+                    to.is_some()
+                })
+            }),
+            _ => {}
+        }
+    }
+    for (object, gone) in gone.iter().filter(|g| !g.1.is_empty()) {
+        super::close_up(doc, object, gone);
+    }
 }
 
 fn renumber<T: Primitive>(r: &mut Records<T>, copper: &[Option<usize>]) {
@@ -245,6 +315,7 @@ pub(super) fn apply(plan: &Plan, board: &Board, doc: &mut PcbDoc, file: &str, re
     if plan.in_place() && plan.names.is_empty() {
         return;
     }
+    follow_others(plan, doc);
     let copper = &plan.copper;
     for data in doc.streams.values_mut() {
         match data {

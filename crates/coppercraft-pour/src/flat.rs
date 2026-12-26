@@ -39,6 +39,9 @@ pub struct Cu {
     pub angle: f64,
     /// The board item index for free items, to skip the pour itself.
     pub item: Option<usize>,
+    /// A pad its own non-plated hole takes all of. It is no copper, but it is still part of the
+    /// stamp of a pour, which clears the hole anyway: saved fills stay up to date.
+    pub drilled: bool,
     /// Owning component and source item indexes for footprint primitives.
     pub footprint_item: Option<(usize, usize)>,
 }
@@ -58,6 +61,35 @@ impl Geo {
                 out.extend(cs);
             }
         }
+    }
+
+    /// [`Geo::grown`], less the contours that stay out of the box `near`: they cannot shape what
+    /// is in it, and another plane area's copper has thousands of holes.
+    pub fn grown_near(&self, g: f64, tol: f64, near: &geo::Bounds, out: &mut Vec<Contour>) {
+        // Round corners reach a little past `g`, by less than the tolerance.
+        let wide = near.grow((g.max(0.0) + tol).ceil() as Coord + 1000);
+        let from = out.len();
+        match self {
+            Geo::Cap(..) => {
+                let (lo, hi) = self.bounds();
+                if wide.meets(&geo::Bounds { lo: geo::ip(lo), hi: geo::ip(hi) }) {
+                    self.grown(g, tol, out);
+                }
+            }
+            Geo::Poly(rings) => {
+                for c in geo::polygon(rings).into_iter().filter(|c| wide.meets(&geo::bounds(c))) {
+                    if g > 0.0 {
+                        geo::stroke_ring(&c, g, tol, out);
+                    }
+                    out.push(c);
+                }
+            }
+        }
+        let mut i = 0;
+        out.retain(|c| {
+            i += 1;
+            i <= from || near.meets(&geo::bounds(c))
+        });
     }
 
     /// Lower left and upper right corners of the box around it.
@@ -140,7 +172,7 @@ pub fn fill(item: &Item, idx: Option<usize>, layer: usize, fill: &[Polygon]) -> 
     let Kind::Pour(p) = &item.kind else { return vec![] };
     fill.iter().map(|g| {
         let rings = std::iter::once(&g.outline).chain(&g.holes).cloned().collect();
-        Cu { layer, net: p.net.or(item.net), geo: Geo::Poly(rings), role: Role::Copper, at: Point::ZERO, angle: 0.0, item: idx, footprint_item: None }
+        Cu { layer, net: p.net.or(item.net), geo: Geo::Poly(rings), role: Role::Copper, at: Point::ZERO, angle: 0.0, item: idx, drilled: false, footprint_item: None }
     }).collect()
 }
 
@@ -156,7 +188,7 @@ impl Flat<'_> {
         // The KeepOut layer keeps pours off every copper layer.
         let (l, role) = if l == Layer::KeepOut { (Layer::MultiLayer, Role::KeepOut) } else { (l, role) };
         for layer in self.copper.targets(l, xf.mirror()) {
-            self.out.push(Cu { layer, net, geo: geo.clone(), role, at: Point::ZERO, angle: 0.0, item, footprint_item: None });
+            self.out.push(Cu { layer, net, geo: geo.clone(), role, at: Point::ZERO, angle: 0.0, item, drilled: false, footprint_item: None });
         }
     }
 
@@ -189,22 +221,23 @@ impl Flat<'_> {
                     let bare = self.removed.item(item.id);
                     for layer in a..=b {
                         let size = if bare.contains(&self.copper.0[layer]) { v.hole } else { v.diameter };
-                        self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, size as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx, footprint_item: None });
+                        self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, size as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx, drilled: false, footprint_item: None });
                     }
                 }
                 for layer in 0..self.copper.count() {
-                    self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.hole as f64 / 2.0), role: Role::Hole(true), at, angle: 0.0, item: idx, footprint_item: None });
+                    self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.hole as f64 / 2.0), role: Role::Hole(true), at, angle: 0.0, item: idx, drilled: false, footprint_item: None });
                 }
             }
             Kind::Pad(p) => self.pad(item.id, p, net, xf, comp, idx),
             Kind::Text(t) if t.layer.is_copper() => {
+                let t = &xf.words(t);
                 // The box of what is plotted: an outline font can be much wider than the stroke font.
                 let (lo, hi, s) = match &t.font {
                     TextFont::Stroke | TextFont::StrokeAltium => {
                         let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing());
                         let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
                         // Strokes reach half their width past the glyph box.
-                        (pt(x0, 0), pt(x1, t.height), t.stroke as f64 / 2.0)
+                        (pt(x0, -coppercraft_model::stroke_font::depth(&t.text, t.height)), pt(x1, t.height), t.stroke as f64 / 2.0)
                     }
                     TextFont::TrueType { family, bold, italic } => {
                         let drawn = coppercraft_shapes::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
@@ -242,20 +275,24 @@ impl Flat<'_> {
         let at = xf.p(pad.at);
         let angle = xf.angle(pad.angle);
         let net = pad.net.or(item_net);
-        // Without a pad on a layer, only the plated barrel (pushed below) is there.
-        let bare = if pad.hole.as_ref().is_some_and(|h| h.plated) { self.removed.pad(id, comp, &pad.name) } else { &[] };
+        // Without a pad on a layer, only its hole (pushed below) is there. A plane's fill passes over
+        // the pads listed on it, but they stay part of its stamp: saved planes are still up to date.
+        // So do the pads that a non-plated hole takes all of ([`Cu::drilled`]).
+        let removed = self.removed.pad(id, comp, &pad.name);
         for on in self.copper.pad(pad, xf).filter(|on| on.here) {
-            if bare.contains(&self.copper.0[on.at]) {
+            let plane = matches!(self.copper.0[on.at], Layer::Plane(_));
+            let drilled = !plane && !self.copper.has_pad(pad, &on, &[]);
+            if !plane && !drilled && !self.copper.has_pad(pad, &on, removed) {
                 continue;
             }
             if let Some(geo) = pad_geo(at, angle, on.shape, on.size) {
-                self.out.push(Cu { layer: on.at, net, geo, role: Role::Pad, at, angle, item: idx, footprint_item: None });
+                self.out.push(Cu { layer: on.at, net, geo, role: Role::Pad, at, angle, item: idx, drilled, footprint_item: None });
             }
         }
         if let Some(h) = &pad.hole {
             let (a, b) = hole_ends(at, angle, h);
             for layer in 0..self.copper.count() {
-                self.out.push(Cu { layer, net, geo: Geo::Cap(a, b, h.diameter as f64 / 2.0), role: Role::Hole(h.plated), at, angle, item: idx, footprint_item: None });
+                self.out.push(Cu { layer, net, geo: Geo::Cap(a, b, h.diameter as f64 / 2.0), role: Role::Hole(h.plated), at, angle, item: idx, drilled: false, footprint_item: None });
             }
         }
     }

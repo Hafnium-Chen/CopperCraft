@@ -306,8 +306,8 @@ impl Shell {
     /// The SMD pad under `raw`, as "R1.2".
     fn be_pad_at(&self, raw: Point, tol: Coord) -> Option<String> {
         let b = self.be_board()?;
-        let copper = b.stack.copper_count();
-        b.components.iter().flat_map(|c| c.footprint.items.iter().map(move |i| (c, view::placed_kind(c, &i.kind, copper, false)))).filter_map(|(c, k)| match k {
+        let flip = b.flip();
+        b.components.iter().flat_map(|c| c.footprint.items.iter().map(move |i| (c, view::placed_kind(c, &i.kind, flip, false)))).filter_map(|(c, k)| match k {
             pcb::Kind::Pad(p) if p.hole.is_none() && self.can_pick(p.layer) => {
                 let d = p.at.distance(raw);
                 (d <= (tol + p.size.x.max(p.size.y) / 2) as f64).then(|| (d, format!("{}.{}", c.designator, p.name)))
@@ -447,8 +447,11 @@ impl Shell {
         true
     }
 
-    /// Delete while holding a board-shape corner removes it. False when not holding one.
+    /// Delete while holding a corner of the board shape or of a polygon removes it. False when not holding one.
     pub(super) fn edit_tool_delete(&mut self) -> bool {
+        if self.poly_delete() {
+            return true;
+        }
         let (Tool::Edit(Edit::Shape { held: Some((i, false)) }), Some(b)) = (&self.tool, self.board_index()) else { return false };
         let i = *i;
         self.engine_start("pcb.outline.vertex", json!({"board": b, "index": i, "delete": true}));

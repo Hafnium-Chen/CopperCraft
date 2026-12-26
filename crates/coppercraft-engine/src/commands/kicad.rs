@@ -8,7 +8,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&EXPORT_KICAD]
 }
 
-cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics (a repeated sheet is one file with references for each channel; parts not fitted in the active variant are marked Do Not Populate), boards (with pours, nets, 3D models for standard chip footprints), a footprint and symbol library, and a .kicad_dru for design rules. Each board after the first gets a .kicad_pro of its own for its net classes and rules, and libraries listed by a KiCad project already in `dir` stay listed. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, sheet pictures, a part not fitted in only some channels of a repeated sheet) and the nets KiCad will join or leave apart (signal harnesses, names used by more than one net, hidden pins), naming the parts and nets (nothing is dropped silently). Refused while a polygon pour is out of date (repour first). A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false, effect: Files,
+cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics (a repeated sheet is one file with references for each channel; parts not fitted in the active variant are marked Do Not Populate), boards (with pours, nets, and every 3D model at its own offset, rotation and scale: the STEP files go in `<name>.3dshapes`, and standard chip footprints with none use KiCad's own), a footprint and symbol library, and a .kicad_dru for design rules. Each board after the first gets a .kicad_pro of its own for its net classes and rules, and libraries listed by a KiCad project already in `dir` stay listed. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, sheet pictures, a part not fitted in only some channels of a repeated sheet) and the nets KiCad will join or leave apart (signal harnesses, names used by more than one net, hidden pins), naming the parts and nets (nothing is dropped silently). Refused while a polygon pour is out of date (repour first). A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false, effect: Files,
     example: json!({"dir": "kicad", "name": "MyBoard"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -28,7 +28,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
             // KiCad would draw a via on a layer the stack lacks as going right through.
             coppercraft_gerber::check_vias(b).map_err(Error::Refused)?;
         }
-        let mut f = coppercraft_kicad::write_project(&s.project, &dir, &name).map_err(|e| Error::Refused(format!("could not write the KiCad project: {e}")))?;
+        let mut f = coppercraft_kicad::write_project(&coppercraft_model::panel::with_text(&s.project, true), &dir, &name).map_err(|e| Error::Refused(format!("could not write the KiCad project: {e}")))?;
         // KiCad has no embedded boards: a panel is written with its outline and rails alone.
         for b in s.project.boards.iter().filter(|b| !b.arrays.is_empty()) {
             let mut boards: Vec<String> = b.arrays.iter().map(|a| format!("`{}`", a.child)).collect();

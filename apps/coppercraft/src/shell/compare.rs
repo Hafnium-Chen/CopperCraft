@@ -1,7 +1,12 @@
 //! Compare mode (Project > Show Differences): the design as it is now against a saved revision.
 //! The canvas tints what changed, added green, changed amber (with a dashed outline where it
-//! was), removed red as a ghost drawn from the old revision. The Differences panel lists the
-//! changes; clicking one zooms to it. Read only: nothing here edits the design.
+//! was), removed red as a ghost drawn from the old revision. The Differences panel
+//! (compare/panel.rs) lists the changes; clicking one zooms to it. Read only: nothing here edits
+//! the design. Two revisions can be compared too: then the canvas, which shows the design as it
+//! is now, stays as it is.
+
+mod panel;
+pub mod rows;
 
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::{DocKind, Shell};
@@ -10,8 +15,8 @@ use coppercraft_model::Project;
 use coppercraft_model::geom::Rect as GRect;
 use coppercraft_model::{pcb, sch};
 use coppercraft_vcs::{Change, ChangeKind};
-use egui::{Color32, Painter, Shape, Stroke, Ui, pos2};
-use std::path::PathBuf;
+use egui::{Color32, Painter, Shape, Stroke};
+use std::path::{Path, PathBuf};
 
 const ADDED: Color32 = Color32::from_rgb(0x3C, 0xC8, 0x5A);
 const REMOVED: Color32 = Color32::from_rgb(0xE6, 0x4B, 0x4B);
@@ -20,8 +25,8 @@ const CHANGED: Color32 = Color32::from_rgb(0xF0, 0xA8, 0x30);
 #[derive(Default)]
 pub struct State {
     on: Option<Compare>,
-    /// Revisions to pick from in the panel: id and one-line label.
-    revisions: Option<Result<Vec<(String, String)>, String>>,
+    /// Scroll the list to the change Previous or Next went to.
+    reveal: bool,
     /// The Show Differences chooser, while it is open.
     chooser: Option<Chooser>,
 }
@@ -37,12 +42,25 @@ struct Chooser {
 }
 
 struct Compare {
+    /// What it is compared with, for the panel and for Messages, and the revision if it is one.
     label: String,
+    rev: Option<String>,
     path: Option<PathBuf>,
     from: Project,
+    /// The other revision and its id, or none for the design as it is now.
+    to: Option<(String, Project)>,
     changes: Vec<Change>,
     /// `Session::edits` when `changes` was worked out; edits since then redo the diff.
     edits: u64,
+    list: panel::List,
+}
+
+/// Two versions of a project read from its repository.
+struct Loaded {
+    label: String,
+    rev: String,
+    from: Project,
+    to: Option<(String, Project)>,
 }
 
 fn color(k: ChangeKind) -> Color32 {
@@ -50,14 +68,6 @@ fn color(k: ChangeKind) -> Color32 {
         ChangeKind::Added => ADDED,
         ChangeKind::Removed => REMOVED,
         ChangeKind::Changed => CHANGED,
-    }
-}
-
-fn word(k: ChangeKind) -> &'static str {
-    match k {
-        ChangeKind::Added => "Added",
-        ChangeKind::Removed => "Removed",
-        ChangeKind::Changed => "Changed",
     }
 }
 
@@ -87,17 +97,28 @@ fn tint_box(p: &Painter, xf: &view::Xf, r: GRect, c: Color32) {
 impl Shell {
     /// Start comparing the design with revision `rev` (an id, a tag or HEAD).
     pub(super) fn compare_start(&mut self, rev: &str) {
-        match self.compare_load(rev) {
-            Ok(c) => {
-                self.messages.push(format!("Comparing with {}: {} changes", c.label, c.changes.len()));
-                self.cmp.on = Some(c);
-                self.show_panel("view.panel.differences");
+        self.compare_versions(rev, None);
+    }
+
+    /// Compare revision `from` with revision `to`, or with the design as it is now. Reading a
+    /// revision can take a while, so it is not done on the window's thread.
+    fn compare_versions(&mut self, from: &str, to: Option<&str>) {
+        self.show_panel("view.panel.differences");
+        let Some(path) = self.session.path.clone() else {
+            self.messages.push("Show Differences: the project has not been saved yet; save it and make a revision in Storage Manager first".into());
+            return;
+        };
+        let (file, from, to) = (path.clone(), from.to_string(), to.map(String::from));
+        let done = move |shell: &mut Shell, got: Result<Result<Loaded, String>, String>| match got.and_then(|r| r) {
+            Ok(l) if shell.session.path.as_ref() == Some(&path) => {
+                let changes = coppercraft_vcs::diff(&l.from, l.to.as_ref().map_or(&shell.session.project, |t| &t.1));
+                shell.messages.push(format!("Comparing with {}: {} changes", l.label, changes.len()));
+                shell.cmp.on = Some(Compare { label: l.label, rev: Some(l.rev), path: Some(path), from: l.from, to: l.to, changes, edits: shell.session.edits, list: Default::default() });
             }
-            Err(e) => {
-                self.messages.push(format!("Show Differences: {e}"));
-                self.show_panel("view.panel.differences");
-            }
-        }
+            Ok(_) => {}
+            Err(e) => shell.messages.push(format!("Show Differences: {e}")),
+        };
+        self.run_job("Reading the revision", true, move |_| load(&file, &from, to), done);
     }
 
     /// Project > Show Differences: open the chooser for what to compare the active document with.
@@ -133,9 +154,14 @@ impl Shell {
                 format!("the sheet {name}")
             }
         };
+        self.compare_with(label, from);
+    }
+
+    /// Compare the design with `from`, which has its ids.
+    pub(super) fn compare_with(&mut self, label: String, from: Project) {
         let changes = coppercraft_vcs::diff(&from, &self.session.project);
         self.messages.push(format!("Comparing with {label}: {} changes", changes.len()));
-        self.cmp.on = Some(Compare { label, path: self.session.path.clone(), from, changes, edits: self.session.edits });
+        self.cmp.on = Some(Compare { label, rev: None, path: self.session.path.clone(), from, to: None, changes, edits: self.session.edits, list: Default::default() });
         self.show_panel("view.panel.differences");
     }
 
@@ -168,7 +194,7 @@ impl Shell {
                     }
                 });
                 if revs.is_none() {
-                    ui.weak(c.revisions.as_ref().err().map_or("There are no revisions yet: commit one in Storage Manager", String::as_str));
+                    ui.weak(c.revisions.as_ref().err().map_or("There are no revisions yet: save one in Storage Manager", String::as_str));
                 }
                 ui.add_enabled_ui(!others.is_empty(), |ui| {
                     ui.radio_value(&mut c.mode, 1, "Another document");
@@ -202,37 +228,21 @@ impl Shell {
         }
     }
 
-    fn compare_load(&self, rev: &str) -> Result<Compare, String> {
-        let path = self.session.path.clone().ok_or("the project has not been saved yet; save it and commit a revision in Storage Manager first")?;
-        let file = coppercraft_model::file::locate(&path).map_err(|e| e.to_string())?;
-        let repo = coppercraft_vcs::open(&file).map_err(|e| e.to_string())?;
-        let log = repo.log(200).map_err(|e| e.to_string())?;
-        if log.is_empty() {
-            return Err("there are no revisions yet; commit one in Storage Manager first".into());
-        }
-        let from = repo.project_at(rev, &file).map_err(|e| e.to_string())?;
-        let label = match rev {
-            "HEAD" => format!("the last revision ({} {})", log[0].short, log[0].message),
-            _ => log.iter().find(|c| c.id.starts_with(rev)).map(|c| format!("{} {}", c.short, c.message)).unwrap_or_else(|| rev.to_string()),
-        };
-        let changes = coppercraft_vcs::diff(&from, &self.session.project);
-        Ok(Compare { label, path: Some(path), from, changes, edits: self.session.edits })
-    }
-
     /// Keep the change list in step with edits made while comparing; leave Compare when another project is opened.
     fn compare_refresh(&mut self) {
         let Some(c) = &mut self.cmp.on else { return };
         if self.session.path != c.path {
             self.cmp.on = None;
-        } else if c.edits != self.session.edits {
+        } else if c.edits != self.session.edits && c.to.is_none() {
             c.changes = coppercraft_vcs::diff(&c.from, &self.session.project);
             c.edits = self.session.edits;
+            c.list.forget();
         }
     }
 
     /// Paint the differences over the active sheet or board. Called by the canvas after the document is drawn.
     pub(super) fn compare_draw(&self, p: &Painter, xf: view::Xf) {
-        let Some(c) = &self.cmp.on else { return };
+        let Some(c) = self.cmp.on.as_ref().filter(|c| c.to.is_none()) else { return };
         let Some(doc) = self.docs.get(self.active) else { return };
         let (on, now) = (if doc.kind == DocKind::Schematic { "sheet" } else { "board" }, &self.session.project);
         let doc_id = match doc.kind {
@@ -279,7 +289,7 @@ impl Shell {
                 components: old.components.iter().filter(|i| ids.contains(&i.id.0)).cloned().collect(),
                 ..Default::default()
             };
-            let looks: Vec<view::LayerLook> = self.layers.iter().map(|l| view::LayerLook { layer: l.id, color: ghost, visible: l.visible }).collect();
+            let looks: Vec<view::LayerLook> = self.layers.iter().map(|l| view::LayerLook::new(l.id, ghost, l.visible)).collect();
             view::board(p, xf, &b, &looks, self.layers[self.active_layer].id, None);
         } else if let Some(old) = c.from.sheets.iter().find(|s| s.id.0 == doc) {
             for i in old.items.iter().filter(|i| ids.contains(&i.id.0)) {
@@ -295,106 +305,27 @@ impl Shell {
         }
     }
 
-    /// The Differences panel: pick a revision, then the list of changes.
-    pub(super) fn compare_panel(&mut self, ui: &mut Ui) {
-        self.compare_refresh();
-        let (mut start, mut exit, mut go) = (None, false, None);
-        if let Some(c) = &self.cmp.on {
-            ui.horizontal(|ui| {
-                ui.strong("Comparing with");
-                if ui.button("Exit Compare").on_hover_text("Stop tinting the changes").clicked() {
-                    exit = true;
-                }
-            });
-            ui.weak(&c.label);
-            let n = |k| c.changes.iter().filter(|x| x.change == k).count();
-            ui.horizontal(|ui| {
-                for (k, what) in [(ChangeKind::Added, "added"), (ChangeKind::Changed, "changed"), (ChangeKind::Removed, "removed")] {
-                    ui.colored_label(color(k), format!("{} {what}", n(k)));
-                }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                if c.changes.is_empty() {
-                    ui.weak("No differences: the design matches this revision");
-                }
-                for (i, x) in c.changes.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(color(x.change), word(x.change));
-                        let r = ui.selectable_label(false, &x.summary);
-                        if x.id.is_some() && r.on_hover_text("Zoom to it").clicked() {
-                            go = Some(i);
-                        }
-                    });
-                }
-            });
-        } else {
-            ui.weak("Compare the design with a saved revision: what was added shows green, changed amber, removed red.");
-            if ui.button("Compare with Last Revision").clicked() {
-                start = Some("HEAD".to_string());
-            }
-            if self.cmp.revisions.is_none() {
-                self.cmp.revisions = Some(self.compare_revisions());
-            }
-            match self.cmp.revisions.as_ref() {
-                Some(Err(e)) => {
-                    ui.weak(e);
-                }
-                Some(Ok(list)) => {
-                    ui.add_space(4.0);
-                    ui.strong("Or pick a revision");
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        for (id, label) in list {
-                            if ui.selectable_label(false, label).on_hover_text("Compare the design with this revision").clicked() {
-                                start = Some(id.clone());
-                            }
-                        }
-                    });
-                }
-                None => {}
-            }
-        }
-        if exit {
-            self.cmp.on = None;
-            self.cmp.revisions = None;
-        }
-        if let Some(rev) = start {
-            self.compare_start(&rev);
-        }
-        if let Some(i) = go {
-            self.compare_zoom(i);
-        }
-    }
-
     fn compare_revisions(&self) -> Result<Vec<(String, String)>, String> {
         let path = self.session.path.as_ref().ok_or("Save the project to keep revisions to compare with")?;
         let repo = coppercraft_vcs::open(path).map_err(|e| e.to_string())?;
         Ok(repo.log(50).map_err(|e| e.to_string())?.into_iter().map(|c| (c.id, format!("{}  {}  {}", c.short, c.date.chars().take(10).collect::<String>(), c.message))).collect())
     }
+}
 
-    /// Show change `i`: switch to its sheet or board and zoom to it.
-    fn compare_zoom(&mut self, i: usize) {
-        let Some(c) = &self.cmp.on else { return };
-        let Some(x) = c.changes.get(i) else { return };
-        let (Some(doc), Some(id)) = (x.doc.map(|d| d.0), x.id.map(|d| d.0)) else { return };
-        let project = if x.change == ChangeKind::Removed { &c.from } else { &self.session.project };
-        let Some(r) = object_box(project, x.on, doc, id) else { return };
-        let now = &self.session.project;
-        let target = match x.on {
-            "sheet" => now.sheets.iter().position(|s| s.id.0 == doc).map(|i| (DocKind::Schematic, i)),
-            "board" => now.boards.iter().position(|b| b.id.0 == doc).map(|i| (DocKind::Pcb, i)),
-            _ => None,
-        };
-        let Some((kind, index)) = target else { return };
-        let Some(d) = self.docs.iter().position(|d| d.kind == kind && d.index == index) else { return };
-        self.active = d;
-        let doc = &mut self.docs[d];
-        let mil = |v: i64| v as f32 / view::NM_PER_MIL;
-        let centre = r.centre();
-        doc.centre = pos2(mil(centre.x), mil(centre.y));
-        doc.zoom = (500.0 / mil(r.width().max(r.height())).max(100.0)).clamp(0.005, 50.0);
-        doc.fit = None;
-    }
+/// Read `rev`, and `to` when it is another revision, from the repository the project at `path` is in.
+fn load(path: &Path, rev: &str, to: Option<String>) -> Result<Loaded, String> {
+    let file = coppercraft_model::file::locate(path).map_err(|e| e.to_string())?;
+    let repo = coppercraft_vcs::open(&file).map_err(|e| e.to_string())?;
+    let log = repo.log(200).map_err(|e| e.to_string())?;
+    let newest = log.first().ok_or("there are no revisions yet; save one in Storage Manager first")?;
+    let at = |rev: &str| repo.project_at(rev, &file).map_err(|e| e.to_string());
+    let (rev, label) = match rev {
+        "HEAD" => (newest.id.clone(), format!("the last revision ({} {})", newest.short, newest.message)),
+        _ => log.iter().find(|c| c.id.starts_with(rev)).map_or_else(|| (rev.to_string(), rev.to_string()), |c| (c.id.clone(), format!("{} {}", c.short, c.message))),
+    };
+    let from = at(&rev)?;
+    let to = to.map(|t| at(&t).map(|p| (t, p))).transpose()?;
+    Ok(Loaded { label, rev, from, to })
 }
 
 #[cfg(test)]
@@ -443,5 +374,81 @@ mod tests {
         assert!(s.cmp.on.is_some() && s.cmp.chooser.is_some(), "undo closed Compare");
         s.engine("edit.redo", json!({})).expect("redo");
         assert!(s.cmp.on.is_some() && s.cmp.chooser.is_some(), "redo closed Compare");
+    }
+
+    /// A saved project whose last revision has R1 at 330R, and what changed since then.
+    fn changed(name: &str) -> (Shell, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("coppercraft-compare-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let example = crate::shell::home::EXAMPLES.iter().find(|e| e.path.contains("led-board")).unwrap();
+        s.session = crate::shell::new_project::session_from(&crate::shell::new_project::script(example.source)).unwrap();
+        s.rebuild_docs();
+        s.home.active = false;
+        let run = |s: &mut Shell, id: &str, p| s.session.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        run(&mut s, "project.save_as", json!({"path": dir.join("led.ccprj")}));
+        run(&mut s, "vcs.commit", json!({"message": "First"}));
+        run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "2k2"}));
+        run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["9000mil", "9000mil"], "designator": "R77"}));
+        let routed = s.session.project.boards[0].items.iter().filter(|i| i.net.is_some() && matches!(i.kind, pcb::Kind::Track { .. })).map(|i| i.id.0).next().expect("a routed track");
+        run(&mut s, "edit.select", json!({"items": [{"in": "board", "board": 0, "id": routed}]}));
+        run(&mut s, "edit.delete", json!({}));
+        (s, dir)
+    }
+
+    fn draw(s: &mut Shell, ctx: &egui::Context, size: egui::Vec2) -> Vec<String> {
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, focused: true, ..Default::default() }, |ui| s.compare_panel(ui));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some(t.galley.text().to_string()) } else { None }).collect()
+    }
+
+    /// #838: each thing that differs has a row with what it was and is, a net's tracks share one,
+    /// and Previous and Next go through them.
+    #[test]
+    fn the_panel_lists_before_and_after_and_steps_through() {
+        let (mut s, dir) = changed("panel");
+        let ctx = egui::Context::default();
+        let file = s.session.path.clone().unwrap();
+        let l = load(&file, "HEAD", None).unwrap();
+        let changes = coppercraft_vcs::diff(&l.from, &s.session.project);
+        s.cmp.on = Some(Compare { label: l.label, rev: Some(l.rev), path: Some(file), from: l.from, to: None, changes, edits: s.session.edits, list: Default::default() });
+        for size in [egui::vec2(1080.0, 400.0), egui::vec2(312.0, 600.0)] {
+            let texts = draw(&mut s, &ctx, size);
+            for part in ["Compare", "with", "Added", "Changed", "Removed", "Previous", "Next", "Stop comparing", "Before", "After", "2k2"] {
+                assert!(texts.iter().any(|t| t.starts_with(part)), "{part} at {size}: {texts:?}");
+            }
+        }
+        let rows = s.cmp.on.as_ref().unwrap().list.rows().to_vec();
+        assert!(rows.is_sorted_by_key(|r| [ChangeKind::Added, ChangeKind::Changed, ChangeKind::Removed].iter().position(|k| *k == r.kind)), "{rows:?}");
+        assert!(rows.iter().any(|r| r.object.starts_with("R1 ") && r.after == "2k2" && !r.before.is_empty()), "{rows:?}");
+        assert!(rows.iter().any(|r| r.kind == ChangeKind::Added && r.object.starts_with("R77")), "{rows:?}");
+        let routes: Vec<_> = rows.iter().filter(|r| r.object.ends_with(" route")).collect();
+        assert!(routes.len() == 1 && routes[0].before != routes[0].after && routes[0].before.contains("mil"), "{routes:?}");
+        // Next starts at the first and goes round; Previous comes back.
+        let at = |s: &Shell| s.cmp.on.as_ref().unwrap().list.picked();
+        s.compare_step(true);
+        assert_eq!(at(&s), Some(0));
+        s.compare_step(false);
+        assert_eq!(at(&s), Some(rows.len() - 1));
+        s.compare_step(true);
+        assert_eq!(at(&s), Some(0));
+        assert_eq!(s.docs[s.active].kind, DocKind::Schematic, "the added part's sheet is in front");
+        assert_eq!(s.session.selection.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn two_revisions_can_be_compared() {
+        let (mut s, dir) = changed("two");
+        s.session.run("vcs.commit", json!({"message": "Second"})).unwrap();
+        let l = load(s.session.path.as_ref().unwrap(), "HEAD~1", Some("HEAD".into())).unwrap();
+        let to = &l.to.as_ref().unwrap().1;
+        let r = rows::rows(&l.from, to, &coppercraft_vcs::diff(&l.from, to), true);
+        assert!(r.iter().any(|r| r.after == "2k2" && r.document == to.sheets[0].name), "{r:?}");
+        assert!(r.iter().any(|r| r.object.ends_with(" route") && r.before.contains("mm")), "{r:?}");
+        assert!(load(s.session.path.as_ref().unwrap(), "no-such", None).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

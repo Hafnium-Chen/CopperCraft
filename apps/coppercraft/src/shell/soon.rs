@@ -1,6 +1,7 @@
 //! Built or soon: every command in the UI data is one or the other. A soon item is drawn greyed
 //! with a "Soon" pill and, when invoked, says so in Messages instead of doing nothing.
 
+use coppercraft_keymap::Context;
 use egui::{Align2, Color32, FontId, Rect, Response, Sense, Ui, vec2};
 use solidcraft_theme::Tokens;
 
@@ -585,8 +586,16 @@ pub const BUILT: &[&str] = &[
     "app.export.kicad",
 ];
 
+/// Built for a sheet only: a board's menu has these too, still as Soon.
+const SHEET_ONLY: &[&str] = &["edit.smart_paste"];
+
 pub fn is_built(command: &str) -> bool {
     BUILT.contains(&command)
+}
+
+/// Whether `command` is built in the editor `context` stands for.
+pub fn is_built_in(command: &str, context: Context) -> bool {
+    is_built(command) && !(context == Context::Pcb && SHEET_ONLY.contains(&command))
 }
 
 /// A small "Soon" pill ending at `right`, vertically centred on `cy`; returns its width.

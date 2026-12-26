@@ -2,7 +2,7 @@
 
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Records, RuleRecord, build};
-use coppercraft_altium_import::{import, writeback};
+use coppercraft_altium_import::{board_read_otherwise, import, writeback};
 use coppercraft_model::Project;
 use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::{Kind, Layer, Pad, Sides, Via, ViaMask};
@@ -128,11 +128,16 @@ fn via_and_pad_tenting_is_read_and_written_back() {
     let flags = |k: usize| (out.vias()[k].tented(), out.vias()[k].mask_from_rule(), out.vias()[k].mask_expansion().0);
     assert_eq!((flags(0), flags(1).0), (((false, true), Some(false), 40_000), (true, false)));
     assert_eq!((flags(3).0, flags(3).1, out.vias()[5].tented()), ((false, false), Some(true), (true, true)));
-    assert_eq!(vias(&again).iter().filter(|v| v.mask == Default::default()).count(), 2);
+    // Altium covers a new via only when its mask is its own, not the rules' (#1061).
+    assert_eq!(flags(5).1, Some(false));
+    assert_eq!(vias(&again).iter().filter(|v| v.mask.open == NONE).count(), 2);
 
     // Written from nothing, the same board reads back the same.
-    let (_, fresh) = read(&writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, &dir);
-    let sorted = |p: &Project| { let mut v: Vec<_> = vias(p).iter().map(|v| (v.at.x, v.at.y, format!("{:?}", v.mask))).collect(); v.sort(); v };
+    let (new, fresh) = read(&writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, &dir);
+    // One covered on a side says so in Altium only with an expansion of its own: the 4 mil the rules give it.
+    let own = |v: &Via| v.mask.expansion.or((v.mask.open != BOTH).then_some(101_600));
+    let sorted = |p: &Project| { let mut v: Vec<_> = vias(p).iter().map(|v| (v.at.x, v.at.y, format!("{:?} {:?}", v.mask.open, own(v)))).collect(); v.sort(); v };
+    assert!(new.vias().iter().all(|v| v.mask_from_rule() == Some(v.tented() == (false, false) && v.x() != 3_000_000)), "covered from the rules");
     assert_eq!(sorted(&fresh), sorted(&p));
     assert_eq!(pads(&fresh).iter().map(|p| p.expansion.tented).collect::<Vec<_>>(), [BOTTOM, NONE, TOP]);
     std::fs::remove_dir_all(&dir).ok();
@@ -177,6 +182,74 @@ fn a_switched_off_rule_leaves_the_expansion_altium_last_worked_out() {
     let (src, _) = save(&doc, &dir);
     let p = import(&src).unwrap().project;
     assert_eq!((pads(&p)[0].expansion.mask, vias(&p)[0].mask.expansion), (None, None));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A rule can cover vias that have no flag of their own for it (#934).
+#[test]
+fn a_solder_mask_rule_covers_the_vias_that_follow_it() {
+    let dir = folder("rule");
+    let board = |sides: &[(&str, &str)]| {
+        let mut doc = two_layers();
+        part(&mut doc, "BOTTOM");
+        // Follows the rules; a mask of its own; follows them, in a part on the bottom.
+        for (k, own, part) in [(0, None, None), (1, Some(20_000), None), (2, None, Some(0))] {
+            let mut v = build::via();
+            v.set_layers(1, 32);
+            v.set_x(1_000_000 * k); v.set_diameter(200_000); v.set_hole(100_000);
+            v.set_mask_expansion(own);
+            v.set_component(part);
+            doc.vias_mut().push(v);
+        }
+        let all = [("RULEKIND", "SolderMaskExpansion"), ("NAME", "Cover"), ("ENABLED", "TRUE"), ("PRIORITY", "1"), ("SCOPE1EXPRESSION", "IsVia"), ("SCOPE2EXPRESSION", "All"), ("EXPANSION", "4mil")];
+        doc.rules_mut().push(RuleRecord::from_pairs(&[&all[..], sides].concat()));
+        doc
+    };
+    let open = |p: &Project| vias(p).iter().map(|v| v.mask.open).collect::<Vec<_>>();
+    let said = |w: &[String]| w.iter().any(|w| w.contains("(Tented)"));
+
+    // Covered on top only: the bottom part sees that from its own side.
+    let (src, original) = save(&board(&[("ISTENTINGTOP", "TRUE"), ("ISTENTINGBOTTOM", "FALSE")]), &dir);
+    let got = import(&src).unwrap();
+    assert_eq!(open(&got.project), [BOTTOM, BOTH, TOP]);
+    assert!(said(&got.warnings) && render(&got.project, &src) == original, "an untouched board changed");
+
+    // Sides linked, as Altium writes it with no bottom key.
+    let (src, original) = save(&board(&[("ISTENTINGTOP", "TRUE")]), &dir);
+    let p = import(&src).unwrap().project;
+    assert_eq!(open(&p), [NONE, BOTH, NONE]);
+    assert!(render(&p, &src) == original, "an untouched board changed");
+    // A board read before this left them open, and its file stays as it is.
+    let mut old = p.clone();
+    old.boards[0].imported = 11;
+    assert!(board_read_otherwise(11, &p).is_some_and(|w| w.contains("solder mask rule")));
+    let bare = |i: &mut coppercraft_model::pcb::Item, s: Sides| if let Kind::Via(v) = &mut i.kind { v.mask.open = s };
+    let set = |p: &mut Project, k: usize, s: Sides| {
+        let mut i = (*p.boards[0].items[k]).clone();
+        bare(&mut i, s);
+        p.boards[0].items[k] = i.into();
+    };
+    set(&mut old, 0, BOTH);
+    let mut c = (*old.boards[0].components[0]).clone();
+    c.footprint.items.iter_mut().for_each(|i| bare(i, BOTH));
+    old.boards[0].components[0] = c.into();
+    assert!(render(&old, &src) == original, "an older import changed the file's vias");
+
+    // One opened here on top has a mask of its own, so the rule does not cover it again.
+    let mut q = p.clone();
+    set(&mut q, 0, TOP);
+    let (out, again) = read(&render(&q, &src), &dir);
+    assert_eq!((out.vias()[0].tented(), out.vias()[0].mask_from_rule()), ((false, true), Some(false)));
+    assert_eq!(open(&again), [TOP, BOTH, NONE]);
+    // The same written from nothing.
+    let (_, fresh) = read(&writeback::render_new(&q).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, &dir);
+    let sorted = |p: &Project| { let mut v: Vec<_> = vias(p).iter().map(|v| (v.at.x, v.at.y, format!("{:?}", v.mask.open))).collect(); v.sort(); v };
+    assert_eq!(sorted(&fresh), sorted(&q));
+
+    // A rule that covers nothing leaves them open, and says nothing.
+    let (src, _) = save(&board(&[("ISTENTINGTOP", "FALSE")]), &dir);
+    let got = import(&src).unwrap();
+    assert!(open(&got.project) == [BOTH; 3] && !said(&got.warnings) && board_read_otherwise(11, &got.project).is_none());
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -236,6 +309,24 @@ fn copper_left_bare_opens_the_mask_and_is_written_back() {
     let (out, again) = read(&render(&q, &src), &dir);
     assert_eq!((areas(&again).len(), out.regions().len(), out.fills().len()), (2, 3, 1));
 
+    // Moved with its copper it needs no edit of its own, and nothing is said. Moved alone it does.
+    let shift = |solder: bool, copper: bool| {
+        let mut q = p.clone();
+        for it in &mut q.boards[0].items {
+            let mut i = (**it).clone();
+            if let Kind::Region { layer, polygon, .. } = &mut i.kind
+                && if *layer == Layer::TopSolder { solder } else { copper && i.origin.as_ref().is_some_and(|o| o.index == 1) }
+            {
+                polygon.outline.iter_mut().for_each(|p| *p = *p + pt(254_000, 0));
+            }
+            *it = i.into();
+        }
+        let (files, report) = writeback::render(&q, &src).unwrap();
+        let bytes = files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;
+        (areas(&read(&bytes, &dir).1)[0].1, report.warnings.iter().any(|w| w.contains("opening Altium makes over")))
+    };
+    assert_eq!((shift(true, true), shift(true, false)), (([6, -4, 54, 34], false), ([-4, -4, 44, 34], true)));
+
     // Its part takes it along.
     let mut q = p.clone();
     q.boards[0].components[0].placement.at.x += 2_540_000;
@@ -245,5 +336,48 @@ fn copper_left_bare_opens_the_mask_and_is_written_back() {
     let (_, fresh) = read(&writeback::render_new(p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, &dir);
     let boxes = |p: &Project| { let mut v: Vec<_> = areas(p).into_iter().map(|(l, b, _)| (format!("{l:?}"), b)).collect(); v.sort(); v };
     assert_eq!(boxes(&fresh), boxes(p));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A via of the file covered in an edit is one Altium covers too.
+#[test]
+fn a_via_covered_by_an_edit_has_its_own_mask() {
+    let dir = folder("cover");
+    let mut doc = two_layers();
+    let mut v = build::via();
+    v.set_layers(1, 32);
+    v.set_diameter(200_000); v.set_hole(100_000);
+    v.set_mask_expansion(None);
+    v.patch(54, &30_000_i32.to_le_bytes());
+    doc.vias_mut().push(v);
+    let (src, _) = save(&doc, &dir);
+    let mut p = import(&src).unwrap().project;
+    let mut i = (*p.boards[0].items[0]).clone();
+    if let Kind::Via(v) = &mut i.kind {
+        v.mask.open = NONE;
+    }
+    p.boards[0].items[0] = i.into();
+    let (out, _) = read(&render(&p, &src), &dir);
+    let v = &out.vias()[0];
+    assert_eq!((v.tented(), v.mask_from_rule(), v.mask_expansion().0), ((true, true), Some(false), 30_000));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Altium stores an empty text as a length of 2 with no bytes after it, and stops reading the
+/// texts at one that has them (#1083).
+#[test]
+fn an_empty_text_is_stored_as_altium_does() {
+    let dir = folder("empty");
+    let (src, _) = save(&two_layers(), &dir);
+    let mut p = import(&src).unwrap().project;
+    for (k, text) in ["A", "", "\u{e9}", ""].into_iter().enumerate() {
+        let text = coppercraft_model::pcb::Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        p.boards[0].items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9_000 + k as u64), origin: None, net: None, kind: Kind::Text(text) }.into());
+    }
+    let bytes = writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;
+    let raw = coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap().stream("/WideStrings6/Data").unwrap().to_vec();
+    assert_eq!(raw, [&[0, 0, 0, 0, 4, 0, 0, 0, b'A', 0, 0, 0][..], &[1, 0, 0, 0, 2, 0, 0, 0], &[2, 0, 0, 0, 4, 0, 0, 0, 0xE9, 0, 0, 0], &[3, 0, 0, 0, 2, 0, 0, 0]].concat());
+    let (doc, _) = read(&bytes, &dir);
+    assert_eq!(doc.texts().iter().map(|t| doc.text_string(t)).collect::<Vec<_>>(), ["A", "", "\u{e9}", ""]);
     std::fs::remove_dir_all(&dir).ok();
 }

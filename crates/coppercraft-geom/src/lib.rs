@@ -239,10 +239,8 @@ impl Arc {
     /// From Altium/KiCad style start and end angles, drawn counter-clockwise from start to end.
     pub fn from_angles(centre: Point, radius: Coord, start: f64, end: f64) -> Arc {
         let mut sweep = (end - start).rem_euclid(360.0);
-        if sweep == 0.0 && start != end {
-            sweep = 360.0;
-        }
-        if sweep == 0.0 {
+        // A full turn, which worked out from its start is often a hair over or under 360.
+        if sweep.min(360.0 - sweep) < 1e-6 {
             sweep = 360.0;
         }
         Arc { centre, radius, start, sweep }
@@ -261,6 +259,11 @@ impl Arc {
     }
     pub fn is_circle(&self) -> bool {
         self.sweep.abs() >= 360.0
+    }
+    /// Whether the arc is too short to have two ends: they round to the same point. A fab file
+    /// would show it as a full circle.
+    pub fn is_dot(&self) -> bool {
+        self.sweep.abs() < 180.0 && self.start_point() == self.end_point()
     }
     /// Whether an angle lies within the swept range.
     pub fn covers(&self, deg: f64) -> bool {
@@ -318,6 +321,14 @@ impl Polygon {
 pub fn ring_area(ring: &[Point]) -> f64 {
     let n = ring.len();
     (0..n).map(|i| ring[i].cross(ring[(i + 1) % n]) as f64).sum::<f64>() / 2.0
+}
+
+/// Whether no ring through `points` can enclose anything: there are none, or all lie on one line.
+/// Unlike a [`ring_area`] of 0, this is not so for a figure of eight.
+pub fn on_one_line(points: &[Point]) -> bool {
+    let Some((&a, rest)) = points.split_first() else { return true };
+    let Some(&b) = rest.iter().find(|&&p| p != a) else { return true };
+    rest.iter().all(|&p| (b - a).cross(p - a) == 0)
 }
 
 /// Even-odd point in ring test; points on an edge count as inside.
@@ -417,6 +428,12 @@ mod tests {
         assert_eq!(wrap.sweep, 180.0);
         assert!(wrap.covers(0.0) && !wrap.covers(180.0));
         assert!(Arc::from_angles(Point::ZERO, 5, 0.0, 360.0).is_circle());
+        // A full turn a hair long or short, as worked out angles are.
+        for off in [-1e-9, -6e-14, 6e-14, 1e-9] {
+            assert!(Arc::from_angles(Point::ZERO, 5, 0.000_056_6, 360.000_056_6 + off).is_circle(), "{off}");
+        }
+        assert!(Arc::from_angles(Point::ZERO, 5, 175.761_731_291_733_6, 175.761_731_291_733_6 + 360.0).is_circle());
+        assert!(!Arc::from_angles(Point::ZERO, 5, 0.0, 359.999).is_circle());
         let pts = a.flatten(10);
         assert!(pts.iter().all(|p| (p.length() - 1000.0).abs() < 2.0));
     }

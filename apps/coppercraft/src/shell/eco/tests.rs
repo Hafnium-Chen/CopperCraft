@@ -120,13 +120,16 @@ fn changes_come_in_groups_with_ticks_that_the_update_follows() {
     s.eco_validate();
     assert!(s.eco.list.rows.iter().all(|r| r.checked == r.on && r.problem.is_none()), "{:?}", s.eco.list.rows);
     assert_eq!(s.eco.status(), (Some(true), format!("{} changes checked.", all - 1), " 1 is turned off.".into()));
-    let before = s.session.project.clone();
+    let mut before = s.session.project.clone();
     s.eco_execute();
     assert!(s.eco.done && s.eco.list.rows.iter().all(|r| r.done == r.on));
     let r1 = |s: &Shell| coppercraft_model::param(&s.session.project.boards[0].components[0].params, "Value").map(String::from);
     assert_eq!(r1(&s).as_deref(), Some("10k"), "the unticked change was not made");
     assert_eq!(s.session.project.boards[0].components.len(), 3);
     s.session.run("edit.undo", json!({})).unwrap();
+    // The history keeps the change order, marked undone.
+    assert!(s.session.project.change_orders.last().unwrap().undone);
+    before.change_orders = s.session.project.change_orders.clone();
     assert!(s.session.project == before, "one Undo takes it all back");
 }
 

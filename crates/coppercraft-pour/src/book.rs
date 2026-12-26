@@ -33,7 +33,7 @@ impl<'a> Book<'a> {
     }
 
     /// The object a piece of copper came from, and its part.
-    fn source(&self, c: &Cu) -> Option<(&'a Item, Option<&'a Component>)> {
+    pub fn source(&self, c: &Cu) -> Option<(&'a Item, Option<&'a Component>)> {
         match (c.footprint_item, c.item) {
             (Some((part, item)), _) => {
                 let part = &*self.board.components[part];
@@ -91,8 +91,8 @@ impl Gaps<'_, '_> {
         let Some((item, part)) = self.facing.as_ref().and_then(|_| self.book.source(c)) else { return self.with(None) };
         let hole = matches!(c.role, Role::Hole(_));
         let (kind, own) = match &item.kind {
-            // Two holes of one size are alike; a pad has its name, a pour its own too.
-            Kind::Via(v) => (0, v.hole),
+            // Two through vias with holes of one size are alike; a pad has its name, a pour its own too.
+            Kind::Via(v) => (0, v.hole * 2 + i64::from(coppercraft_model::copper::through(&self.book.copper.0, v))),
             Kind::Pad(_) => (1, c.footprint_item.map_or(c.item, |f| Some(f.1)).map_or(0, |i| i as i64)),
             Kind::Pour(_) => (2, c.item.map_or(0, |i| i as i64)),
             Kind::Track { layer, .. } => (3, i64::from(*layer == Layer::KeepOut)),

@@ -38,8 +38,8 @@ pub fn date_of(secs: i64) -> String {
 }
 
 /// The values a sheet's frame fills its fields from.
-#[derive(Debug, Clone, Default)]
-pub struct Fields(Vec<(String, String)>);
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fields(pub(super) Vec<(String, String)>);
 
 /// A field or parameter name as it is matched: case, spaces, `_` and `-` do not count, and
 /// common short names mean the long ones.
@@ -73,16 +73,59 @@ pub fn in_list(name: &str, list: &str) -> bool {
     list_index(&key(name), list).is_some()
 }
 
-/// The sheet a sheet symbol stands for: by file name, then file stem, then sheet name.
+/// A file as a sheet symbol or a sheet names it, to compare: small letters, `/` between folders.
+fn plain_path(file: &str) -> String {
+    file.to_lowercase().replace('\\', "/").trim_start_matches("./").to_string()
+}
+
+/// `path` without its ending, or all of it when it has none.
+fn stem(path: &str) -> &str {
+    let name = path.rfind('/').map_or(0, |k| k + 1);
+    path[name..].rfind('.').map_or(path, |k| &path[..name + k])
+}
+
+fn in_folder(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The sheet a sheet symbol with this file and name stands for: by file name with its folders, then
+/// without the ending, then by file name in another folder, then by sheet name.
+pub fn sheet_called(project: &Project, file: &str, name: &str) -> Option<usize> {
+    let file = plain_path(file);
+    let by = |same: &dyn Fn(&str) -> bool| project.sheets.iter().position(|s| same(&plain_path(&s.file)));
+    let by_file = || {
+        by(&|f| f == file)
+            .or_else(|| by(&|f| stem(f) == stem(&file)))
+            // An import leaves the folders out of a name that is the only one or the first.
+            .or_else(|| by(&|f| f == in_folder(&file)))
+            .or_else(|| by(&|f| in_folder(f) == file))
+    };
+    (!file.is_empty()).then(by_file).flatten().or_else(|| project.sheets.iter().position(|s| !name.is_empty() && s.name.to_lowercase() == name.to_lowercase()))
+}
+
+/// The sheets that the file name of a sheet symbol fits, when they are several and it does not say
+/// which: the ones that differ only in their folder or ending. One in a folder that some symbol names
+/// with its folder is not in doubt. Empty when the symbol is clear.
+pub fn sheets_in_doubt(project: &Project, ss: &crate::sch::SheetSymbol) -> Vec<usize> {
+    let file = plain_path(&ss.file);
+    let paths: Vec<String> = project.sheets.iter().map(|s| plain_path(&s.file)).collect();
+    // With a folder the symbol is clear: that sheet, or the one stored without its folder.
+    if file.is_empty() || file.contains('/') && paths.iter().any(|p| *p == file || p == in_folder(&file)) {
+        return vec![];
+    }
+    let exact = paths.iter().any(|p| in_folder(p) == in_folder(&file));
+    let fits = |p: &str| if exact { in_folder(p) == in_folder(&file) } else { stem(in_folder(p)) == stem(in_folder(&file)) };
+    let mut found: Vec<usize> = (0..paths.len()).filter(|&i| fits(&paths[i])).collect();
+    if found.len() > 1 && paths.contains(&file) {
+        let named: Vec<String> = project.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let crate::sch::Kind::SheetSymbol(s) = &i.kind { Some(plain_path(&s.file)) } else { None }).collect();
+        found.retain(|&i| paths[i] == file || !named.contains(&paths[i]));
+    }
+    if found.len() > 1 { found } else { vec![] }
+}
+
+/// The sheet a sheet symbol stands for (see [`sheet_called`]).
 pub fn child_sheet(project: &Project, ss: &crate::sch::SheetSymbol) -> Option<usize> {
-    let low = |s: &str| s.to_lowercase();
-    let stem = |s: &str| low(s.rsplit_once('.').map_or(s, |x| x.0));
-    let sheets = &project.sheets;
-    sheets
-        .iter()
-        .position(|s| !ss.file.is_empty() && low(&s.file) == low(&ss.file))
-        .or_else(|| sheets.iter().position(|s| !ss.file.is_empty() && stem(&s.file) == stem(&ss.file)))
-        .or_else(|| sheets.iter().position(|s| !ss.name.is_empty() && low(&s.name) == low(&ss.name)))
+    sheet_called(project, &ss.file, &ss.name)
 }
 
 /// The order sheets are numbered and printed in: each top sheet (one no sheet symbol points at),
@@ -151,18 +194,25 @@ impl Fields {
         f.set("Size", &paper_of(sheet.size).map_or_else(|| "Custom".to_string(), |p| if p.name.len() == 1 { format!("ANSI {}", p.name) } else { p.name.to_string() }));
         f.set("Revision", &project.stamp.revision);
         f.set("Date", &project.stamp.date);
+        f.add_params(project, &sheet.params);
+        f
+    }
+
+    /// Fill in the project's parameters and a sheet's own (`own`, which win), and the current
+    /// revision they add up to: a "Revision" parameter, else the newest entry of the "Rev" list,
+    /// else what version control says.
+    pub(super) fn add_params(&mut self, project: &Project, own: &[crate::Param]) {
         let given = |p: &&crate::Param| !p.value.trim().is_empty();
         // A sheet with its own notes or revision history shows those, not a mix with the project's.
-        let own = |list: &str| sheet.params.iter().filter(given).any(|p| key(&p.name) == format!("{list}1"));
-        let hidden: Vec<&str> = ["note", "rev"].into_iter().filter(|l| own(l)).collect();
-        for p in project.params.iter().filter(|p| !hidden.iter().any(|l| in_list(&p.name, l))).chain(&sheet.params).filter(given) {
-            f.set(&p.name, &p.value);
+        let has_list = |list: &str| own.iter().filter(given).any(|p| key(&p.name) == format!("{list}1"));
+        let hidden: Vec<&str> = ["note", "rev"].into_iter().filter(|l| has_list(l)).collect();
+        for p in project.params.iter().filter(|p| !hidden.iter().any(|l| in_list(&p.name, l))).chain(own).filter(given) {
+            self.set(&p.name, &p.value);
         }
-        let by_hand = project.params.iter().chain(&sheet.params).filter(given).any(|p| key(&p.name) == "revision");
-        let newest = f.0.iter().filter_map(|(k, v)| Some((k.strip_prefix("rev")?.parse::<usize>().ok()?, v))).max_by_key(|x| x.0).map(|x| x.1.clone());
-        let current = newest.filter(|_| !by_hand).or_else(|| f.get("Revision").map(str::to_string)).unwrap_or_default();
-        f.set("CurrentRevision", &current);
-        f
+        let by_hand = project.params.iter().chain(own).filter(given).any(|p| key(&p.name) == "revision");
+        let newest = self.0.iter().filter_map(|(k, v)| Some((k.strip_prefix("rev")?.parse::<usize>().ok()?, v))).max_by_key(|x| x.0).map(|x| x.1.clone());
+        let current = newest.filter(|_| !by_hand).or_else(|| self.get("Revision").map(str::to_string)).unwrap_or_default();
+        self.set("CurrentRevision", &current);
     }
 
     pub fn set(&mut self, name: &str, value: &str) {

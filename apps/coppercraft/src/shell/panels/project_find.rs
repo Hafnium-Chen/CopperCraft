@@ -2,7 +2,8 @@
 
 use crate::shell::{DocKind, Shell};
 use coppercraft_model::Project;
-use serde_json::{Value, json};
+use super::navigator::Nav;
+use serde_json::json;
 
 /// Rows listed for parts and for nets; more text narrows them.
 const MOST: usize = 50;
@@ -29,22 +30,15 @@ pub(super) fn holds(text: &str, want: &str) -> bool {
 
 /// The parts, then the nets, that match `want` (lower case). `nav` is what `project.navigator`
 /// returned; what is only on a board (one imported without its schematic) comes from the board.
-fn find(nav: &Value, project: &Project, want: &str) -> Vec<Hit> {
-    let rows = |key: &str| nav[key].as_array().cloned().unwrap_or_default();
-    let text = |v: &Value, key: &str| v[key].as_str().unwrap_or_default().to_string();
+fn find(nav: &Nav, project: &Project, want: &str) -> Vec<Hit> {
     let (mut parts, mut nets) = (vec![], vec![]);
-    for c in rows("components") {
-        let (name, note) = (text(&c, "designator"), text(&c, "comment"));
-        if let (true, Some(sheet), Some(id)) = (holds(&name, want) || holds(&note, want), c["sheet"].as_u64(), c["id"].as_u64()) {
-            parts.push(Hit { net: false, name, note, go: Go::Sheet { sheet: sheet as usize, ids: vec![id] } });
-        }
+    for c in nav.components.iter().filter(|c| holds(&c.designator, want) || holds(&c.comment, want)) {
+        parts.push(Hit { net: false, name: c.designator.clone(), note: c.comment.clone(), go: Go::Sheet { sheet: c.sheet, ids: vec![c.id] } });
     }
-    for n in rows("nets") {
-        let name = text(&n, "name");
-        let items: Vec<(usize, u64)> = n["items"].as_array().into_iter().flatten().filter_map(|i| Some((i["sheet"].as_u64()? as usize, i["id"].as_u64()?))).collect();
-        if let (true, Some(&(sheet, _))) = (holds(&name, want), items.first()) {
-            let ids = items.iter().filter(|i| i.0 == sheet).map(|i| i.1).collect();
-            nets.push(Hit { net: true, name, note: project.sheets.get(sheet).map(|s| s.name.clone()).unwrap_or_default(), go: Go::Sheet { sheet, ids } });
+    for n in nav.nets.iter().filter(|n| holds(&n.name, want)) {
+        if let Some(sheet) = n.items.first().map(|i| i.sheet) {
+            let ids = n.items.iter().filter(|i| i.sheet == sheet).map(|i| i.id).collect();
+            nets.push(Hit { net: true, name: n.name.clone(), note: project.sheets.get(sheet).map(|s| s.name.clone()).unwrap_or_default(), go: Go::Sheet { sheet, ids } });
         }
     }
     for (board, b) in project.boards.iter().enumerate() {
@@ -115,10 +109,10 @@ mod tests {
         assert!(matches!(s.session.selection.as_slice(), [Sel::Sheet { sheet: 0, .. }]));
 
         // With no schematic, the same names come from the board.
-        let hits = find(&Value::Null, &s.session.project, "r1");
+        let hits = find(&Nav::default(), &s.session.project, "r1");
         assert_eq!(hits[0].go, Go::BoardPart { board: 0, designator: "R1".into() });
         s.pn_find_go(hits[0].go.clone());
         assert!(matches!(s.session.selection.as_slice(), [Sel::Board { board: 0, .. }]));
-        assert_eq!(find(&Value::Null, &s.session.project, "vin")[0].go, Go::BoardNet { board: 0, net: "VIN".into() });
+        assert_eq!(find(&Nav::default(), &s.session.project, "vin")[0].go, Go::BoardNet { board: 0, net: "VIN".into() });
     }
 }

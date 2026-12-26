@@ -2,7 +2,11 @@
 //! with DRC exactly (the interactive router).
 
 use super::*;
-pub use crate::geom::{Geo as Shape, distance};
+pub use crate::drills::Drill;
+pub use crate::SLACK;
+pub use crate::geom::{Geo as Shape, distance, distance_within};
+use coppercraft_model::copper::rule_layers;
+use coppercraft_rules::values::LayerWidths;
 pub use shapes::Info;
 
 /// One copper primitive on one copper layer.
@@ -24,16 +28,33 @@ pub struct World {
     pub layers: Vec<Layer>,
     pub objs: Vec<Copper>,
     pub infos: Vec<Info>,
+    /// Every drilled hole and slot, plated or not.
+    pub holes: Vec<Drill>,
     nets: Nets,
+    /// The pads, by [`Copper::info`], whose hole is not plated: their sides are not joined.
+    unplated: HashSet<usize>,
     /// The rules DRC uses ([`effective_rules`]).
     pub rules: Vec<Rule>,
     /// Board outline and cutouts as segments.
     pub edges: Vec<(Point, Point)>,
     /// Keepout regions and board cutout regions: no copper inside.
     pub keepouts: Vec<KeepOut>,
+    /// What the rules' per-layer values call each of `layers`.
+    rule_layers: Vec<Option<String>>,
     /// The layer stack and impedance profiles, for rules that name a profile.
     pub stack: coppercraft_model::pcb::LayerStack,
     pub impedance: Vec<coppercraft_model::impedance::ImpedanceProfile>,
+}
+
+/// A hole a new one would come too close to (HoleToHoleClearance).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoleClash {
+    pub key: ItemRef,
+    pub net: Option<NetId>,
+    /// Edge to edge; not positive when they overlap.
+    pub distance: f64,
+    /// What the rule asks for.
+    pub gap: Coord,
 }
 
 /// An area copper must stay out of.
@@ -88,9 +109,56 @@ fn keepouts(board: &Board, layers: &[Layer]) -> Vec<KeepOut> {
 impl World {
     pub fn new(board: &Board) -> World {
         let cx = Ctx::flatten(board, &[]);
+        let holes = cx.drills();
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
         let keepouts = keepouts(board, &cx.copper.0);
-        World { layers: cx.copper.0, objs, infos: cx.infos, nets: cx.nets, rules: effective_rules(board), edges: crate::material::Material::of(board).edges(), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone() }
+        World { objs, holes, infos: cx.infos, unplated: cx.unplated, edges: crate::material::Material::of(board).edges(), keepouts, ..World::rules_only(board) }
+    }
+
+    /// The board's layers, nets and rules with none of its copper, keepouts or edges: all it takes
+    /// to ask what the rules say of a net, and quick enough for each move of a drag.
+    pub fn rules_only(board: &Board) -> World {
+        World { layers: shapes::Copper::of(board).0, objs: vec![], infos: vec![], holes: vec![], nets: Nets::of(board), unplated: HashSet::new(), rules: effective_rules(board), edges: Default::default(), keepouts: vec![], rule_layers: rule_layers(board), stack: board.stack.clone(), impedance: board.impedance.clone() }
+    }
+
+    /// How many separate pieces of copper the pads of `net` are on once the free items `without` are
+    /// gone. DRC reports one unrouted connection less than that.
+    pub fn pad_pieces(&self, net: NetId, without: &HashSet<Id>) -> usize {
+        self.pieces(net, without).0
+    }
+
+    /// Whether pads of `net` that are joined would no longer be once the free items `without` are gone,
+    /// or a via, track or area that stays would no longer be joined to a pad. DRC does not tell of those.
+    pub fn cuts_off(&self, net: NetId, without: &HashSet<Id>) -> bool {
+        let ((was, held), (now, still)) = (self.pieces(net, &HashSet::new()), self.pieces(net, without));
+        let gone = |i: usize| matches!(&self.objs[i].key, ItemRef::Item(id) if without.contains(id));
+        now > was || held.iter().any(|i| !still.contains(i) && !gone(*i))
+    }
+
+    /// How many pieces of copper the pads of `net` are on without `without`, and the copper of those
+    /// pieces by its place in `objs`.
+    fn pieces(&self, net: NetId, without: &HashSet<Id>) -> (usize, HashSet<usize>) {
+        let (at, objs): (Vec<usize>, Vec<&Copper>) = self.objs.iter().enumerate().filter(|(_, o)| o.net == Some(net) && !matches!(&o.key, ItemRef::Item(id) if without.contains(id))).unzip();
+        let mut uf = Uf::new(objs.len());
+        let pads: Vec<_> = objs.iter().enumerate().filter(|(_, o)| o.is_pad).map(|(i, o)| (o.info, i)).collect();
+        // The copies of one via or plated pad on several layers are one.
+        let mut first = HashMap::new();
+        for (i, o) in objs.iter().enumerate().filter(|(_, o)| self.infos[o.info].kind != ObjectKind::Polygon && !self.unplated.contains(&o.info)) {
+            uf.union(i, *first.entry(o.info).or_insert(i));
+        }
+        let mut order: Vec<usize> = (0..objs.len()).collect();
+        order.sort_by_key(|&i| (objs[i].layer, objs[i].shape.bbox.min.x));
+        for (k, &i) in order.iter().enumerate() {
+            let a = objs[i];
+            for &j in order[k + 1..].iter().take_while(|&&j| objs[j].layer == a.layer && objs[j].shape.bbox.min.x <= a.shape.bbox.max.x + 1) {
+                if a.shape.bbox.inflate(1).intersects(&objs[j].shape.bbox) && uf.find(i) != uf.find(j) && distance_within(&a.shape, &objs[j].shape, TOUCH + 1.0).is_some_and(|d| d.0 <= TOUCH) {
+                    uf.union(i, j);
+                }
+            }
+        }
+        let roots: HashSet<usize> = pad_islands(&pads, &self.unplated, &mut uf).into_iter().map(|p| p.0).collect();
+        let held = (0..objs.len()).filter(|&i| roots.contains(&uf.find(i))).map(|i| at[i]).collect();
+        (roots.len(), held)
     }
 
     /// Position of a copper layer in the stack (top is 0).
@@ -101,19 +169,26 @@ impl World {
     /// What the rules see of a new free track (`layer` is a position) or, with `layer` None, a
     /// through via, on `net`.
     pub fn info(&self, board: &Board, kind: ObjectKind, net: Option<NetId>, layer: Option<usize>, hole: Option<Coord>) -> Info {
-        let n = self.layers.len();
-        let layer = match layer {
-            None => "MultiLayer".to_string(),
-            Some(0) => "Top Layer".into(),
-            Some(p) if p + 1 == n => "Bottom Layer".into(),
-            Some(p) => format!("Mid-Layer {p}"),
-        };
-        Info { layer: Some(layer), hole, ..Info::new(kind).on(board, &self.nets, net) }
+        Info { layer: Some(layer.map_or("MultiLayer".into(), |p| layer_name(p, self.layers.len()))), hole, through: kind == ObjectKind::Via, ..Info::new(kind).on(board, &self.nets, net) }
     }
 
     /// The clearance DRC asks between two objects on different nets.
     pub fn clearance(&self, a: &Info, b: &Info) -> Coord {
         copper_clearance(&self.rules, a, b)
+    }
+
+    /// The hole of a new through via of `net` at `at`; `info` is the via's.
+    pub fn via_hole(&self, at: Point, hole: Coord, info: &Info, net: Option<NetId>) -> Drill {
+        Drill { geo: Shape::capsule(at, at, hole), net, key: ItemRef::Item(Id::default()), info: info.clone(), span: (0, self.layers.len().saturating_sub(1)), plated: true }
+    }
+
+    /// The first of `others` that DRC would call too close to the hole `new`, on any net.
+    pub fn hole_clash<'a>(&self, new: &Drill, others: impl IntoIterator<Item = &'a Drill>) -> Option<HoleClash> {
+        let near = new.geo.bbox.inflate(crate::drills::reach(&self.rules));
+        others.into_iter().filter(|o| near.intersects(&o.geo.bbox)).find_map(|o| {
+            let c = crate::drills::too_close(&self.rules, new, o)?;
+            Some(HoleClash { key: o.key.clone(), net: o.net, distance: c.distance, gap: c.gap })
+        })
     }
 
     /// The clearance DRC asks between an object and the board edge.
@@ -123,34 +198,20 @@ impl World {
 
     /// The preferred track width for an object, from its Width rule.
     pub fn preferred_width(&self, a: &Info) -> Option<Coord> {
-        let RuleValues::Width(w) = applicable(&self.rules, &RuleKind::Width, a, None)?.values() else { return None };
-        w.limits.preferred.or(w.limits.min).map(|l| round10(l.0))
+        let w = width_rule(&self.rules, &self.rule_layers, a)?;
+        w.preferred.or(w.min).map(|l| round10(l.0))
     }
 
     /// The width for new track on copper layer position `l`: the width the Width rule's impedance
     /// profile solves to there (Altium's impedance-driven width), else its preferred width.
     pub fn width_on(&self, a: &Info, l: usize) -> Option<Coord> {
         let r = applicable(&self.rules, &RuleKind::Width, a, None)?;
-        if let Some(&layer) = self.layers.get(l)
-            && let Some(w) = profile_width(r, &self.stack, &self.impedance, layer)
-        {
-            return Some(w);
-        }
-        // Altium's own width for the layer, when it solved the profile.
-        if r.get("IMPEDANCEPROFILE").is_some()
-            && let RuleValues::Width(own) = r.values()
-            && let Some(name) = a.layer().map(routing::layer_key)
-            && let Some(w) = own.layers.iter().find(|(l, _)| routing::layer_key(l) == name).and_then(|(_, w)| w.preferred)
-        {
-            return Some(round10(w.0));
-        }
-        self.preferred_width(a)
+        self.layers.get(l).and_then(|&layer| profile_width(r, &self.stack, &self.impedance, layer)).or_else(|| self.preferred_width(a))
     }
 
     /// The smallest and largest track width the Width rule allows an object.
     pub fn width_range(&self, a: &Info) -> (Option<Coord>, Option<Coord>) {
-        let Some(RuleValues::Width(w)) = applicable(&self.rules, &RuleKind::Width, a, None).map(|r| r.values()) else { return (None, None) };
-        (w.limits.min.map(|l| round10(l.0)), w.limits.max.map(|l| round10(l.0)))
+        width_limits(&self.rules, &self.rule_layers, a)
     }
 
     /// The smallest and largest via (diameter, hole) the RoutingVias rule allows an object.
@@ -167,17 +228,66 @@ impl World {
     }
 }
 
+/// What the rules call copper layer position `p` of `n`.
+fn layer_name(p: usize, n: usize) -> String {
+    match p {
+        0 => "Top Layer".into(),
+        p if p + 1 == n => "Bottom Layer".into(),
+        p => format!("Mid-Layer {p}"),
+    }
+}
+
+/// What the Width rule gives an object on its layer, which `layers` names as the rules do.
+fn width_rule(rules: &[Rule], layers: &[Option<String>], a: &Info) -> Option<LayerWidths> {
+    let RuleValues::Width(w) = applicable(rules, &RuleKind::Width, a, None)?.values() else { return None };
+    let on = (0..layers.len()).find(|&p| a.layer() == Some(&layer_name(p, layers.len())));
+    Some(routing::width_there(&w, on.and_then(|p| layers[p].as_ref())))
+}
+
+fn width_limits(rules: &[Rule], layers: &[Option<String>], a: &Info) -> (Option<Coord>, Option<Coord>) {
+    width_rule(rules, layers, a).map_or((None, None), |w| (w.min.map(|l| round10(l.0)), w.max.map(|l| round10(l.0))))
+}
+
+/// The smallest and largest width the Width rule allows a track of `net` on `layer`, without
+/// building a [`World`].
+pub fn track_width_range(board: &Board, net: Option<NetId>, layer: Layer) -> (Option<Coord>, Option<Coord>) {
+    let layers = shapes::Copper::of(board).0;
+    let on = shapes::layer_pos(&layers, layer).map(|p| layer_name(p, layers.len()));
+    width_limits(&effective_rules(board), &rule_layers(board), &Info { layer: on, ..Info::new(ObjectKind::Track).on(board, &Nets::of(board), net) })
+}
+
 pub(crate) fn copper_clearance(rules: &[Rule], a: &Info, b: &Info) -> Coord {
     Clearances::of(rules).between(a, b).map_or(0, |(_, gap)| gap)
 }
 
 /// The impedance-driven width used for new tracks and by the Width rule checker.
 pub(crate) fn profile_width(rule: &Rule, stack: &LayerStack, profiles: &[coppercraft_model::impedance::ImpedanceProfile], layer: Layer) -> Option<Coord> {
-    let followed = coppercraft_model::impedance::followed(rule, profiles)?;
-    coppercraft_model::impedance::resolve(stack, profiles, &followed.name, layer).map(|(width, _)| round10(width))
+    coppercraft_model::impedance::asked(rule, stack, profiles).iter().find(|s| s.layer == layer).map(|s| round10(s.width))
 }
 
 /// Sizes written in mil come back a nanometre off; new copper gets the round number.
 fn round10(c: Coord) -> Coord {
     (c + 5).div_euclid(10) * 10
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_short_way_to_a_width_range_agrees_with_the_world() {
+        let mut b = Board { nets: vec![pcb::Net { name: "VIN".into() }], ..Default::default() };
+        let mut r = Rule::new(RuleKind::Width, "Power", 1);
+        r.set("SCOPE1EXPRESSION", "InNet('VIN')");
+        r.set("MINLIMIT", coppercraft_rules::format_length(500_000));
+        r.set("MAXLIMIT", coppercraft_rules::format_length(2_000_000));
+        b.rules.push(r);
+        let w = World::new(&b);
+        for net in [None, Some(NetId(0))] {
+            for (p, l) in w.layers.iter().enumerate() {
+                assert_eq!(track_width_range(&b, net, *l), w.width_range(&w.info(&b, ObjectKind::Track, net, Some(p), None)));
+            }
+        }
+        assert_eq!(track_width_range(&b, Some(NetId(0)), w.layers[0]), (Some(500_000), Some(2_000_000)));
+    }
 }

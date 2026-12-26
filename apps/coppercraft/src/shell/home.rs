@@ -3,7 +3,7 @@
 //! new in this version (release-notes.toml), picture cards for the bundled examples
 //! (assets/home, made by scripts/home-images.sh) and Learn (the guide and the first shortcuts).
 //! Recent projects live in the app data folder (recent.txt, one `unix seconds<TAB>path` per line). Dev runs
-//! (`COPPERCRAFT_SHOT`) start in the editor unless `COPPERCRAFT_HOME=1`, and never touch Recent.
+//! (`COPPERCRAFT_SHOT`) start in the editor unless `COPPERCRAFT_HOME=1`, and no automated run touches Recent.
 
 use super::{Shell, new_project, release_notes};
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
@@ -14,7 +14,6 @@ const RECENT_MAX: usize = 10;
 /// How many headlines What's new shows for the running version.
 const HEADLINES: usize = 3;
 const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
-const GOLD: Color32 = Color32::from_rgb(0xD6, 0xAF, 0x5F); // "Craft": the brand mark's gold mid-tone
 
 /// A bundled example: its picture (made by scripts/home-images.sh) and the command script it
 /// opens, which is also a file under examples/.
@@ -57,7 +56,7 @@ pub struct State {
     recent: Vec<PathBuf>,
     /// When each recent project was last opened, in unix seconds.
     opened: HashMap<PathBuf, u64>,
-    logo: Option<TextureHandle>,
+    art: Option<[TextureHandle; 2]>,
     pictures: Vec<Option<TextureHandle>>,
     /// What's new lists every release instead of the running one.
     all_notes: bool,
@@ -71,7 +70,7 @@ pub struct State {
 impl State {
     pub fn new(show: bool) -> Self {
         let (recent, opened) = load_recent();
-        Self { active: show, recent, opened, logo: None, pictures: vec![], all_notes: false, error: None, kept: None, resuming: false }
+        Self { active: show, recent, opened, art: None, pictures: vec![], all_notes: false, error: None, kept: None, resuming: false }
     }
 
     /// Keep note of the project that is open, for the next start.
@@ -99,9 +98,10 @@ impl State {
         }
     }
 
-    /// Put a project at the top of Recent.
+    /// Put a project at the top of Recent, unless nobody is watching: an automated run opens files
+    /// the person did not.
     pub fn remember(&mut self, path: &Path) {
-        if std::env::var_os("COPPERCRAFT_SHOT").is_some() || !path.extension().is_some_and(|e| e == "ccprj" || e == "ccsch" || e == "ccpcb") {
+        if super::recovery::automated() || !path.extension().is_some_and(|e| e == "ccprj" || e == "ccsch" || e == "ccpcb") {
             return;
         }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -263,6 +263,11 @@ impl Shell {
         self.home.active = true;
     }
 
+    #[cfg(test)]
+    pub(super) fn home_shows_notes(&self) -> bool {
+        self.home.active && self.home.all_notes
+    }
+
     /// Help > Release Notes: Home, with What's new listing every release.
     pub(super) fn home_notes(&mut self) {
         self.home.active = true;
@@ -332,19 +337,15 @@ impl Shell {
         let full = ui.available_width();
         let width = (full - 2.0 * 32.0).clamp(560.0, 1640.0);
         let margin = ((full - width) / 2.0).max(24.0);
-        let logo = self.home.logo.get_or_insert_with(|| crate::splash::logo_texture(ui.ctx())).id();
+        let [logo, name] = self.home.art.get_or_insert_with(|| crate::splash::home_textures(ui.ctx())).each_ref().map(|t| (t.id(), t.size_vec2()));
         ui.add_space((ui.available_height() * 0.06).clamp(14.0, 40.0));
         ui.horizontal(|ui| {
             ui.add_space(margin);
-            ui.add(egui::Image::new((logo, Vec2::splat(64.0))));
+            ui.add(egui::Image::new((logo.0, Vec2::splat(64.0))));
             ui.add_space(14.0);
             ui.vertical(|ui| {
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(RichText::new("Copper").size(30.0).strong().color(t.text));
-                    ui.label(RichText::new("Craft").size(30.0).strong().color(GOLD));
-                });
+                ui.add(egui::Image::new((name.0, name.1 * (190.0 / name.1.x))).tint(t.text).alt_text("CopperCraft"));
                 ui.label(RichText::new(super::home_version_line()).color(t.file_dim));
             });
         });
@@ -450,7 +451,7 @@ impl Shell {
                 if all {
                     ui.label(RichText::new(format!("Version {}", rel.version)).size(13.5).strong().color(t.text));
                 }
-                ui.label(RichText::new(format!("{}  ·  {}", rel.title, rel.date)).size(12.0).color(GOLD));
+                ui.label(RichText::new(format!("{}  ·  {}", rel.title, rel.date)).size(12.0).color(COPPER));
                 ui.add_space(8.0);
                 // Home shows the first few headlines; the full list is one click away.
                 for item in rel.items.iter().take(if all { usize::MAX } else { HEADLINES }) {
@@ -466,9 +467,9 @@ impl Shell {
                 act = Some(Act::Notes);
             }
         });
-        // The brand's gold edge on the card.
+        // The brand's copper edge on the card.
         let edge = r.response.rect;
-        ui.painter().line_segment([edge.left_top() + vec2(1.0, 8.0), edge.left_bottom() + vec2(1.0, -8.0)], Stroke::new(3.0, GOLD));
+        ui.painter().line_segment([edge.left_top() + vec2(1.0, 8.0), edge.left_bottom() + vec2(1.0, -8.0)], Stroke::new(3.0, COPPER));
         act
     }
 
@@ -558,14 +559,15 @@ fn wrapped(ui: &egui::Ui, text: &str, size: f32, color: Color32, wrap: f32, rows
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
-/// One headline of What's new: a gold bullet, the title and a wrapped line of help.
+/// One headline of What's new: a copper bullet, the title and its text, which is never cut short
+/// because it can end in what to do before ordering a board.
 fn news_item(ui: &mut egui::Ui, width: f32, title: &str, about: &str) {
     let t = solidcraft_theme::Tokens::get();
     let indent = 18.0;
     let head = wrapped(ui, title, 13.5, t.text, width - indent, 2);
-    let body = wrapped(ui, about, 12.0, t.file_dim, width - indent, 4);
+    let body = wrapped(ui, about, 12.0, t.file_dim, width - indent, usize::MAX);
     let (r, _) = ui.allocate_exact_size(vec2(width, head.size().y + 2.0 + body.size().y + 11.0), Sense::hover());
-    ui.painter().circle_filled(pos2(r.left() + 4.0, r.top() + 8.0), 3.0, GOLD);
+    ui.painter().circle_filled(pos2(r.left() + 4.0, r.top() + 8.0), 3.0, COPPER);
     ui.painter().galley(pos2(r.left() + indent, r.top()), head.clone(), t.text);
     ui.painter().galley(pos2(r.left() + indent, r.top() + head.size().y + 2.0), body, t.file_dim);
 }
@@ -689,7 +691,7 @@ fn paint_glyph(p: &egui::Painter, r: Rect, glyph: &str, ink: Color32) {
             p.line_segment([at(0.66, 0.34), at(0.84, 0.36)], Stroke::new(1.6, COPPER));
         }
         "notes" => {
-            // A sheet with a star-less list: a gold bullet and lines.
+            // A sheet with a star-less list: a copper bullet and lines.
             p.rect_stroke(Rect::from_min_max(at(0.15, 0.05), at(0.85, 0.95)), 2.0, s, StrokeKind::Middle);
             for y in [0.28, 0.50, 0.72] {
                 p.circle_filled(at(0.30, y), r.width() * 0.045, COPPER);
@@ -711,6 +713,29 @@ mod tests {
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// #586: a run nobody watches leaves the person's Recent list alone. The variables are read
+    /// from the environment, so the test runs itself again with each one set.
+    #[test]
+    fn automated_runs_never_touch_recent() {
+        const CHILD: &str = "HOME_TEST_CHILD";
+        let project = Path::new("/nowhere/Work.ccprj");
+        if std::env::var_os(CHILD).is_some() {
+            let mut home = State::new(false);
+            home.remember(project);
+            assert!(home.recent().is_empty(), "{:?}", home.recent());
+            return;
+        }
+        for (name, value) in [("COPPERCRAFT_FPS", "300"), ("COPPERCRAFT_SHOT", "out.png"), ("COPPERCRAFT_NO_PROMPT", "1")] {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["automated_runs_never_touch_recent", "--nocapture"])
+                .env(CHILD, "1")
+                .env(name, value)
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{name}: {}", String::from_utf8_lossy(&run.stderr));
+        }
     }
 
     /// The app starts with no project, just Home, and a new sheet starts one.
@@ -742,7 +767,7 @@ mod tests {
         let (note, project) = (dir.join("open.txt"), dir.join("Last.ccprj"));
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
-        shell.engine("project.save", serde_json::json!({"path": project})).unwrap();
+        shell.engine_now("project.save", serde_json::json!({"path": project})).unwrap();
 
         write_open(&note, Some(&project));
         assert_eq!(take_open(&note).as_deref(), Some(project.as_path()));

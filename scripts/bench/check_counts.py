@@ -2,13 +2,14 @@
 """Compare how many problems two versions of coppercraft-cli find on the same Altium projects.
 
 Each version imports every project itself and runs pcb.drc and sch.erc on it. A kind of problem
-that jumps between releases is a fault in the check or in the import until someone explains it.
+that jumps between releases, or is not found at all any more, is a fault in the check or in the
+import until someone explains it.
 Prints counts only, never messages, so it can run on private boards.
 
   scripts/bench/check_counts.py --old <coppercraft-cli> --new <coppercraft-cli> [--jobs 2] [project.PrjPcb ...]
 
 With no projects it takes those in ~/.cache/coppercraft-bench (scripts/bench/fetch.sh gets them).
-Exits 1 when a count more than doubled and grew by at least 20.
+Exits 1 when a count more than doubled and grew by at least 20, or fell from at least 20 to zero.
 """
 
 import argparse
@@ -45,7 +46,7 @@ def counts(cli, project):
 
 
 def jumped(old, new):
-    return new > 2 * old and new - old >= 20
+    return new > 2 * old and new - old >= 20 or new == 0 and old >= 20
 
 
 def main():
@@ -70,7 +71,7 @@ def main():
                     bad += jumped(x, y)
                     print(f"| {kind} | {x:,} | {y:,} | {'LOOK' if jumped(x, y) else ''} |")
             sys.stdout.flush()
-    print(f"\n{bad} counts jumped")
+    print(f"\n{bad} counts jumped or fell to zero")
     return 1 if bad else 0
 
 

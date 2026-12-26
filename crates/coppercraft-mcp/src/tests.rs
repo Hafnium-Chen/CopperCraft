@@ -117,6 +117,34 @@ fn a_screenshot_of_a_panel_with_the_wrong_layers_says_so() {
     }
 }
 
+/// A layer the board does not have is refused with the ones it has, as the commands refuse it,
+/// instead of a picture without it (#570).
+#[test]
+fn a_screenshot_of_a_layer_the_board_does_not_have_is_refused() {
+    let mut s = server(None, false).unwrap();
+    let steps = json!([
+        {"command": "pcb.board.add", "params": {"name": "B"}},
+        {"command": "pcb.outline.rect", "params": {"board": 0, "a": [0, 0], "b": ["30mm", "20mm"]}},
+        {"command": "pcb.stackup", "params": {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}},
+    ]);
+    let r = rpc(&mut s, 1, "tools/call", json!({"name": "run_script", "arguments": {"steps": steps}}));
+    assert_ne!(r["isError"], true, "{r}");
+    let mut shot = |layer: Value| rpc(&mut s, 2, "tools/call", json!({"name": "screenshot", "arguments": {"doc": "board:0", "size": 200, "layers": ["top", layer]}}));
+    for missing in [json!("copper40"), json!({"copper": 40}), json!({"plane": 9})] {
+        let r = shot(missing.clone());
+        assert_eq!(r["isError"], true, "{missing}: a picture came back");
+        let said = text(&r).as_str().unwrap().to_string();
+        assert!(said.contains("the board has no copper layer") && ["Top Layer", "GND", "PWR", "Bottom Layer"].iter().all(|n| said.contains(n)), "{missing}: {said}");
+    }
+    for unknown in ["paper", "all"] {
+        assert_eq!(shot(json!(unknown))["isError"], true, "{unknown}: a picture came back");
+    }
+    for has in [json!("bottom"), json!("Bottom Layer"), json!("copper"), json!("copper1"), json!({"copper": 3}), json!("silk"), json!("top_overlay"), json!("multi_layer"), json!("multilayer"), json!("top_solder"), json!({"mechanical": 1})] {
+        let r = shot(has.clone());
+        assert_ne!(r["isError"], true, "{has}: {r}");
+    }
+}
+
 #[test]
 fn every_command_example_passes_its_own_schema() {
     let mut t = CoppercraftTools::new(coppercraft_engine::session());
@@ -132,7 +160,10 @@ fn core_mode_lists_five_tools_and_skills_load() {
     t.core_only = true;
     assert_eq!(t.list().len(), CORE_TOOLS.len());
     assert!(text(&t.call("skill_reference", &json!({"topic": "units"}))).as_str().unwrap().contains("nanometres"));
-    assert!(text(&t.call("skill_reference", &json!({}))).as_str().unwrap().contains("workflow"));
+    let topics = text(&t.call("skill_reference", &json!({})));
+    let topics = topics.as_str().unwrap();
+    assert!(SKILLS.iter().all(|(name, _)| topics.contains(&format!("- {name}: "))));
+    assert_eq!(topics.lines().count(), SKILLS.len() + 1, "only the list, not a guide");
     // The rules the Agents panel sends are the ones any other agent reads.
     for (topic, rule) in [("symbol", "always filled"), ("symbol", "100 mil grid"), ("footprint", "from memory"), ("library", "verified"), ("schematic", "sch.erc"), ("board", "pcb.drc")] {
         assert!(text(&t.call("skill_reference", &json!({"topic": topic}))).as_str().unwrap().contains(rule), "{topic}: {rule}");
@@ -170,13 +201,14 @@ fn a_sheet_picture_keeps_lower_case() {
 /// or a server.
 const READ_ONLY: &[&str] = &[
     "design_check", "design_netlist", "edit_copy", "edit_copy_as_text", "edit_history", "find_commands", "footprint_list", "inspect_list",
-    "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users", "part_get", "part_item_copy",
-    "pcb_board_regions", "pcb_component_links", "pcb_drc", "pcb_impedance", "pcb_pour_list", "pcb_stackup_presets", "pcb_table_list",
-    "pcb_tools_net_length_report", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
+    "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users",
+    "part_get", "part_item_copy",
+    "pcb_board_regions", "pcb_component_links", "pcb_drc", "pcb_impedance", "pcb_pour_list", "pcb_stackup_presets", "pcb_stackup_preview", "pcb_table_list",
+    "pcb_tools_net_length_report", "project_altium_changes", "project_change_orders", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
     "reports_board_information", "reports_component_cross_reference", "reports_fab_files", "reports_measure_distance",
     "reports_measure_selected_objects", "reports_net_connectivity", "reports_net_status_list", "reports_pick_place", "reports_report_duplicate_net_names",
-    "reports_report_project_hierarchy", "reports_report_project_statistics", "reports_report_single_pin_nets", "reports_routing_status",
-    "rules_list", "sch_design_sheet_sync_preview", "sch_erc", "sch_erc_options", "sch_navigator_net", "sch_parameters_table", "sch_sheet_frame",
+    "reports_report_project_hierarchy", "reports_report_project_statistics", "reports_report_single_pin_nets", "reports_routing_status", "reports_silkscreen_cut",
+    "rules_list", "sch_blanket_nets", "sch_design_sheet_sync_preview", "sch_erc", "sch_erc_options", "sch_navigator_net", "sch_parameters_table", "sch_sheet_frame",
     "sch_sheet_template_list", "sch_tools_component_management", "sch_tools_component_rule_check", "sch_tools_footprint_manager", "sch_tools_footprint_manager_candidates",
     "sch_tools_generate_footprint_report",
     "screenshot", "skill_reference", "vcs_diff", "vcs_log", "vcs_releases", "vcs_status",
@@ -191,7 +223,7 @@ fn only_the_listed_tools_are_marked_read_only() {
     let mut marked: Vec<&str> = tools.iter().filter(|t| t["annotations"]["readOnlyHint"] == true).filter_map(|t| t["name"].as_str()).collect();
     marked.sort_unstable();
     assert_eq!(marked, READ_ONLY);
-    for name in ["vcs_discard", "vcs_pull", "project_recover", "project_save_as", "project_save_copy", "part_save", "library_import_kicad", "library_import_altium", "export_step", "library_remove"] {
+    for name in ["vcs_discard", "vcs_open", "vcs_pull", "project_recover", "project_save_as", "project_save_copy", "part_save", "library_import_kicad", "library_import_altium", "export_step", "library_remove"] {
         let h = hints(name);
         assert_eq!((&h["readOnlyHint"], &h["destructiveHint"], &h["idempotentHint"]), (&json!(false), &json!(true), &json!(false)), "{name}");
     }

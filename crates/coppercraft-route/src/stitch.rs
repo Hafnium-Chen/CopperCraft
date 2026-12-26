@@ -373,6 +373,11 @@ fn place_vias(board: &Board, net: NetId, via: ViaSpec, pours: Option<&[Id]>, can
         if !fit.fits(&shape, &info, Some(net), &all, false) {
             continue;
         }
+        let hole = fit.w.via_hole(p, via.hole, &info, Some(net));
+        if fit.w.hole_clash(&hole, &fit.w.holes).is_some() {
+            continue;
+        }
+        fit.w.holes.push(hole);
         fit.place(shape, info.clone(), Some(net), all.clone());
         out.push(p);
     }
@@ -389,11 +394,13 @@ pub fn stitch(board: &Board, net: NetId, grid: Coord, via: ViaSpec, area: Option
     if let Some(a) = area {
         bounds = Rect { min: pt(bounds.min.x.max(a.min.x), bounds.min.y.max(a.min.y)), max: pt(bounds.max.x.min(a.max.x), bounds.max.y.min(a.max.y)) };
     }
+    // Without copper there is no corner to start from: `place_vias` says what to do.
+    if bounds.is_empty() { return place_vias(board, net, via, pours, std::iter::empty(), via.diameter) }
     let snap = |v: Coord| v.div_euclid(grid) * grid + if v.rem_euclid(grid) == 0 { 0 } else { grid };
     let (x0, y0) = (snap(bounds.min.x), snap(bounds.min.y));
     let mut pts = vec![];
     let mut y = y0;
-    while y <= bounds.max.y && !bounds.is_empty() {
+    while y <= bounds.max.y {
         let mut x = x0;
         while x <= bounds.max.x {
             pts.push(pt(x, y));
@@ -476,6 +483,15 @@ pub fn stitching_vias(board: &Board, net: Option<NetId>) -> Vec<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stitching_a_net_without_copper_says_what_to_do() {
+        let board = Board { nets: vec![pcb::Net { name: "GND".into() }], ..Default::default() };
+        for area in [None, Some(Rect { min: pt(0, 0), max: pt(5_000_000, 5_000_000) })] {
+            let e = stitch(&board, NetId(0), 2_540_000, ViaSpec { diameter: 600_000, hole: 300_000 }, area, None).unwrap_err();
+            assert!(e.starts_with("GND has no filled pour to stitch"), "{e}");
+        }
+    }
 
     #[test]
     fn hull_of_a_square_and_inner_point_is_the_square() {

@@ -527,7 +527,7 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         Ok(out)
     });
 
-cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and part.footprint.copy keeps the change to this part). A footprint this part no longer uses stays in the library for other parts (`left_in_library`; footprint.delete removes it). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false, effect: Files,
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`, open ones included unless their own footprint has edits; part.footprint.users lists them first, and part.footprint.copy keeps the change to this part). A footprint this part no longer uses stays in the library for other parts (`left_in_library`; footprint.delete removes it). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false, effect: Files,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -566,12 +566,15 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         }
         let pinned = super::libs::pinned_write_destination(s, &path)?;
         // Parts in the file that name the same footprint share it: they take this copy too.
-        let shared: Vec<Part> = super::part_fp::sharing(&path, &part.id, &part.footprint.name).into_iter().filter(|q| q.footprint != part.footprint).map(|mut q| {
+        let mut shared = super::part_fp::sharing(&path, &part.id, &part.footprint.name);
+        shared.retain(|q| q.footprint != part.footprint);
+        // Those open with the footprint as the file had it follow; one with its own edits keeps them.
+        let follow: Vec<usize> = super::footprint::open_from(s, &path).into_iter().filter(|&i| shared.iter().any(|q| q.id == s.editing[i].id && q.footprint == s.editing[i].footprint)).collect();
+        for q in &mut shared {
             q.footprint = part.footprint.clone();
             q.verified = None;
             q.checked_against.clear();
-            q
-        }).collect();
+        }
         let left = super::footprint::write_part(&path, &part, &shared)?;
         if pinned.is_some() || super::libs::is_added_file(s, &path) {
             // Edited in place in an added library or a pinned library's checkout: reload it, and commit there to review the change.
@@ -608,18 +611,27 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             out["warning"] = json!(format!("pins with no pad: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
         }
         s.record_saved_part(&part);
-        if s.tracks_document_saves() && !shared.is_empty() {
-            let saved_file = path.canonicalize().unwrap_or(path);
-            for affected in &shared {
-                let source = s.part_files.get(&affected.id).cloned().or_else(|| s.project_lib_path());
-                if source.is_some_and(|source| source.canonicalize().unwrap_or(source) == saved_file) {
-                    s.record_saved_part(affected);
-                }
+        for i in super::footprint::open_from(s, &path) {
+            if let Some(affected) = shared.iter().find(|q| q.id == s.editing[i].id) {
+                s.record_saved_part(affected);
             }
+        }
+        for i in follow {
+            let open = &mut s.editing[i];
+            open.footprint = part.footprint.clone();
+            open.verified = None;
+            open.checked_against.clear();
         }
         crate::autosave::parts_changed(s);
         Ok(out)
     });
+
+/// Save every open part with unsaved edits; returns their ids.
+pub fn save_open(s: &mut crate::Session) -> Result<Vec<String>> {
+    let ids: Vec<String> = s.unsaved_parts().iter().map(|p| p.id.clone()).collect();
+    save_for_tab_close(s, &ids.iter().cloned().collect())?;
+    Ok(ids)
+}
 
 /// Save the parts selected by the tab close prompt. A symbol-only save must not
 /// write an older version of a shared footprint over another selected part.
@@ -627,12 +639,12 @@ pub fn save_for_tab_close(s: &mut crate::Session, ids: &std::collections::BTreeS
     if ids.is_empty() {
         return Ok(());
     }
-    let changes = s.document_changes();
+    let changes = s.part_changes();
     let identity = |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut saves = Vec::new();
     for (i, part) in s.editing.iter().enumerate().filter(|(_, part)| ids.contains(&part.id)) {
         let path = super::part_fp::save_path(s, &part.id).ok_or_else(|| Error::Refused(format!("Save the project before saving {} to its project library", part.id)))?;
-        let footprint_changed = changes.parts.get(i).is_some_and(|&(_, footprint)| footprint);
+        let footprint_changed = changes.get(i).is_some_and(|&(_, footprint)| footprint);
         saves.push((part.clone(), identity(&path), path, footprint_changed));
     }
     for (i, (part, path, _, _)) in saves.iter().enumerate().filter(|(_, (_, _, _, changed))| *changed) {
@@ -640,25 +652,15 @@ pub fn save_for_tab_close(s: &mut crate::Session, ids: &std::collections::BTreeS
             *changed && path == other_path && !part.footprint.name.is_empty()
                 && part.footprint.name.eq_ignore_ascii_case(&other.footprint.name) && part.footprint != other.footprint
         }) {
-            return Err(Error::Refused(format!("{} and {} have different edits to shared footprint {}. Save one version or rename a footprint before closing these tabs.", part.id, other.id, part.footprint.name)));
+            return Err(Error::Refused(format!("{} and {} have different edits to shared footprint {}. Save one version or rename a footprint first", part.id, other.id, part.footprint.name)));
         }
     }
     saves.sort_by_key(|(_, _, _, changed)| *changed);
-    for (part, canonical_path, path, _) in saves {
-        let before = super::part_fp::sharing(&path, &part.id, &part.footprint.name);
-        let to_refresh: Vec<_> = s.editing.iter().enumerate().filter_map(|(i, open)| {
-            let saved = before.iter().find(|old| old.id == open.id)?;
-            let source = super::part_fp::save_path(s, &open.id)?;
-            (saved.footprint == open.footprint && saved.footprint != part.footprint
-                && identity(&source) == canonical_path).then_some(i)
-        }).collect();
-        s.run("part.save", json!({ "part": part.id, "path": path }))?;
-        for i in to_refresh {
-            let open = &mut s.editing[i];
-            open.footprint = part.footprint.clone();
-            open.verified = None;
-            open.checked_against.clear();
-        }
+    for (part, _, path, _) in saves {
+        s.run("part.save", json!({ "part": part.id, "path": path })).map_err(|e| {
+            let e = e.to_string();
+            Error::Refused(if e.contains(&part.id) { e } else { format!("{}: {e}", part.id) })
+        })?;
     }
     Ok(())
 }
@@ -1201,7 +1203,7 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
                     return Err(Error::Refused("text `height` must be more than 0, such as \"1mm\"".into()));
                 }
                 let stroke = a.width.map_or((height / 7).max(mm(0.1)), |w| w.0);
-                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, stroke, angle: a.angle.rem_euclid(360.0), mirror: layer == pcb::Layer::BottomOverlay, font: Default::default() })]
+                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, stroke, angle: a.angle.rem_euclid(360.0), mirror: layer == pcb::Layer::BottomOverlay, font: Default::default(), text_box: None })]
             }
             "fill" => {
                 let (x, y) = ends()?;

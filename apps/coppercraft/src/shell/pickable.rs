@@ -3,7 +3,6 @@
 
 use super::Shell;
 use super::panels::Show;
-use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::Layer;
@@ -26,10 +25,11 @@ impl Shell {
     /// The net of the copper under `q` on the active board, the current layer first: `Some(None)`
     /// for copper on no net.
     pub(super) fn copper_net(&self, q: Point, tol: Coord) -> Option<Option<String>> {
-        let b = self.session.project.boards.get(self.board_index()?)?;
+        let index = self.board_index()?;
+        let b = self.session.project.boards.get(index)?;
         let now = self.layers.get(self.active_layer).map(|l| l.id);
         let rank = |l| self.can_pick(l).then_some(u8::from(l != Layer::MultiLayer && Some(l) != now));
-        Some(view::copper_at(b, q, tol, &rank)?.and_then(|n| b.net_name(n)).map(str::to_string))
+        Some(self.pick_cache(index, b).copper_at(b, q, tol, &rank)?.and_then(|n| b.net_name(n)).map(str::to_string))
     }
 
     /// Take out of a selection just made on the active board what cannot be picked now.
@@ -86,6 +86,21 @@ mod tests {
             (s.pn.show.single, s.pn.show.single_style) = (true, style);
             check(&mut s, ids, style);
         }
+    }
+
+    #[test]
+    fn shift_s_goes_through_the_single_layer_modes_and_back_to_all_layers() {
+        use super::super::panels::SINGLE_MODES;
+        let (mut s, _) = shell();
+        let seen: Vec<_> = (0..4)
+            .map(|_| {
+                s.dispatch("pcb.view.single_layer_mode");
+                let show = &s.pn.show;
+                assert!(s.messages.last().unwrap().ends_with(SINGLE_MODES[show.single_mode()]), "{:?}", s.messages.last());
+                (show.single, show.single_style, show.single_mode())
+            })
+            .collect();
+        assert_eq!(seen, [(true, SingleStyle::Hide, 1), (true, SingleStyle::GrayScale, 2), (true, SingleStyle::Monochrome, 3), (false, SingleStyle::Hide, 0)]);
     }
 
     #[test]

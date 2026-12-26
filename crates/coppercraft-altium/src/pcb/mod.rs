@@ -40,7 +40,7 @@ pub use bodies::Body;
 pub use fills::Fill;
 pub use layer::Layer;
 pub use lib::{LibFootprint, PcbLib};
-pub use models::{Model, zlib_decompress};
+pub use models::{Model, zlib_decompress, zlib_decompress_within};
 pub use pads::{Pad, PadSizeShape};
 pub use prim::{Prim, Primitive};
 pub use props::{PropRec, PropRecord, RuleRecord};
@@ -69,6 +69,7 @@ pub enum Data {
     Bodies(Records<Body>),
     WideStrings(Records<WideString>),
     Models(Records<Model>),
+    /// Rules6 and Dimensions6: properties after the `u16` kind of rule or dimension.
     Rules(Records<RuleRecord>),
     /// Every other text property stream (Board6, Components6, Nets6, Classes6, Polygons6, ...).
     Props(Records<PropRecord>),
@@ -90,7 +91,7 @@ impl Data {
             "ComponentBodies6" | "ShapeBasedComponentBodies6" => Data::Bodies(Records::decode(bytes)),
             "WideStrings6" => Data::WideStrings(Records::decode(bytes)),
             "Models" => Data::Models(Records::decode(bytes)),
-            "Rules6" => Data::Rules(Records::decode(bytes)),
+            "Rules6" | "Dimensions6" => Data::Rules(Records::decode(bytes)),
             "EmbeddedFonts6" => Data::Opaque(bytes.to_vec()),
             _ => Data::Props(Records::decode(bytes)),
         }
@@ -153,6 +154,16 @@ impl Data {
     }
 }
 
+/// What a stream's `Header` counts: its records, but in PrimitiveParameters the lists, each a record
+/// that names its part (`PRIMITIVEID`) and then the parameters. With another number there Altium says
+/// the section has a wrong format and leaves the parameters out.
+fn header_count(name: &str, data: &Data) -> usize {
+    match data {
+        Data::Props(r) if name == "PrimitiveParameters" => r.items.iter().filter(|r| r.get("PRIMITIVEID").is_some()).count(),
+        _ => data.record_count(),
+    }
+}
+
 /// Storage name of a `/Name/Data` stream path.
 fn data_storage(path: &str) -> Option<&str> {
     let rest = path.strip_prefix('/')?;
@@ -208,7 +219,7 @@ impl PcbDoc {
         for s in &compound.streams {
             if let Some(name) = data_storage(&s.path) {
                 let d = Data::decode(name, &s.data);
-                loaded_counts.insert(name.to_string(), d.record_count());
+                loaded_counts.insert(name.to_string(), header_count(name, &d));
                 order.push(name.to_string());
                 streams.insert(name.to_string(), d);
             }
@@ -224,7 +235,7 @@ impl PcbDoc {
     }
 
     /// Re-encode every decoded stream into a copy of the compound file. A `Header` is rewritten
-    /// only when its stream's record count changed since it was loaded.
+    /// only when the count it holds ([`header_count`]) changed since the stream was loaded.
     pub fn to_compound(&self) -> Compound {
         let mut c = self.compound.clone();
         for name in &self.order {
@@ -232,7 +243,7 @@ impl PcbDoc {
             let bytes = data.encode();
             let path = format!("/{name}/Data");
             let hpath = format!("/{name}/Header");
-            let count = data.record_count();
+            let count = header_count(name, data);
             let changed = self.loaded_counts.get(name) != Some(&count);
             match c.streams.iter_mut().find(|s| s.path == path) {
                 Some(s) => {
@@ -295,6 +306,14 @@ impl PcbDoc {
         self.board_records().first()
     }
 
+    /// The layers the board opens without: those its saved 2D view hides.
+    pub fn hidden_layers(&self) -> Vec<Layer> {
+        let all = |k: &str| self.board_records().iter().find_map(|r| r.get(k));
+        let view = all("2DCONFIGURATION");
+        let set = view.as_deref().and_then(|v| v.split('`').find_map(|p| p.strip_prefix("CFG2D.TOGGLELAYERS.SET=")));
+        Layer::hidden(set, all("TOGGLELAYERS").as_deref())
+    }
+
     /// Text of a Texts6 record: the WideStrings6 copy when present, else the narrow string.
     pub fn text_string(&self, t: &Text) -> String {
         let wide = t.wide_index().and_then(|i| self.wide_strings().iter().find(|w| w.index() == i));
@@ -306,7 +325,12 @@ impl PcbDoc {
 
     /// Decompressed STEP data of embedded model `n` (`Models/N`).
     pub fn model_step(&self, n: usize) -> Option<Vec<u8>> {
-        zlib_decompress(self.compound.stream(&format!("/Models/{n}"))?)
+        self.model_step_within(n, crate::MAX_UNPACKED)
+    }
+
+    /// [`Self::model_step`], `None` when it comes to more than `max` bytes.
+    pub fn model_step_within(&self, n: usize, max: usize) -> Option<Vec<u8>> {
+        zlib_decompress_within(self.compound.stream(&format!("/Models/{n}"))?, max)
     }
 
     /// Designator of component `i` (`SOURCEDESIGNATOR`), if set.
@@ -316,25 +340,7 @@ impl PcbDoc {
 
     /// The board outline: vertices with optional arc data, from Board6 `VXn/VYn/KINDn`.
     pub fn board_outline(&self) -> Vec<OutlineVertex> {
-        let Some(b) = self.board() else { return vec![] };
-        let len = |k: &str| units::parse_length(&b.get(k).unwrap_or_default());
-        let n = b.pairs().iter().filter(|(k, _)| k.strip_prefix("VX").is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).count();
-        (0..n)
-            .map(|i| {
-                let is_arc = b.get_i64(&format!("KIND{i}")) == Some(1);
-                OutlineVertex {
-                    x: len(&format!("VX{i}")).unwrap_or(0),
-                    y: len(&format!("VY{i}")).unwrap_or(0),
-                    arc: is_arc.then(|| OutlineArc {
-                        cx: len(&format!("CX{i}")).unwrap_or(0),
-                        cy: len(&format!("CY{i}")).unwrap_or(0),
-                        radius: len(&format!("R{i}")).unwrap_or(0),
-                        start_angle: b.get_f64(&format!("SA{i}")).unwrap_or(0.0),
-                        end_angle: b.get_f64(&format!("EA{i}")).unwrap_or(0.0),
-                    }),
-                }
-            })
-            .collect()
+        self.board().map(PropRecord::outline).unwrap_or_default()
     }
 
     /// The layer stack of the Board6 record, empty when it gives none.

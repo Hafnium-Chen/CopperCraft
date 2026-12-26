@@ -5,7 +5,7 @@ use coppercraft_altium::pcb::{self as ap, PcbDoc, Primitive};
 use coppercraft_model::expansion::Expansions;
 use coppercraft_model::geom::{Coord, Polygon};
 use coppercraft_model::outline::fill_ring;
-use coppercraft_model::pcb::{Board, Component, Expansion, Item, Kind, Layer, NetId, RegionKind, RuleKind, Sides, ViaMask};
+use coppercraft_model::pcb::{Board, Component, Expansion, Item, Kind, Layer, NetId, RegionKind, Rule, RuleKind, Sides, ViaMask};
 use std::collections::BTreeMap;
 
 /// Where Altium keeps the mask and paste settings of regions, fills, tracks and arcs.
@@ -25,12 +25,56 @@ pub(crate) fn not_kept(d: &PcbDoc) -> Vec<String> {
     if uneven > 0 {
         out.push(format!("{uneven} via(s) have a different solder mask expansion on the bottom than on top, which is not imported: the top's is used on both sides, so check those openings in the bottom solder mask file"));
     }
-    for r in d.rules().iter().filter(|r| r.get("RULEKIND").as_deref() == Some("SolderMaskExpansion") && r.get_bool("ENABLED") != Some(false)) {
-        if ["ISTENTINGTOP", "ISTENTINGBOTTOM"].iter().any(|k| r.get_bool(k) == Some(true)) {
-            out.push(format!("the solder mask rule {} covers pads or vias with mask (Tented), which is not imported from a rule: check the solder mask files against Altium", r.get("NAME").unwrap_or_default()));
-        }
-    }
     out
+}
+
+/// The sides solder mask rule `r` covers with mask. With no bottom key the top's is for both: the
+/// one real file seen with a key has only the top's, and Altium's manual has one setting for
+/// linked sides. Not checked in Altium.
+pub(crate) fn tents(r: &Rule) -> Sides {
+    let on = |k| r.get(k).map(|v| v.eq_ignore_ascii_case("TRUE"));
+    let top = on("ISTENTINGTOP").unwrap_or(false);
+    Sides { top, bottom: on("ISTENTINGBOTTOM").unwrap_or(top) }
+}
+
+/// Whether an enabled solder mask rule of `b` covers anything with mask.
+pub(crate) fn any_tents(b: &Board) -> bool {
+    b.rules.iter().any(|r| r.enabled() && r.kind() == RuleKind::SolderMaskExpansion && !tents(r).is_none())
+}
+
+/// Cover each via that follows the rules on the sides its rule tents. One with a mask of its own
+/// keeps its setting, and so do pads. Returns what to tell the user.
+pub(crate) fn tent_by_rule(d: &PcbDoc, b: &mut Board) -> Option<String> {
+    if !any_tents(b) {
+        return None;
+    }
+    let rules = Expansions::of(b);
+    // The sides the mask leaves open on item `i`, where its rule closes one.
+    let of = |i: &Item, part: Option<&Component>| -> Option<Sides> {
+        let Kind::Via(v) = &i.kind else { return None };
+        if d.vias().get(i.origin.as_ref()?.index as usize)?.mask_from_rule() == Some(false) {
+            return None;
+        }
+        let shut = tents(rules.mask_rule(i, part)?);
+        let shut = if part.is_some_and(|c| c.placement.mirror) { shut.swapped() } else { shut };
+        let open = Sides { top: v.mask.open.top && !shut.top, bottom: v.mask.open.bottom && !shut.bottom };
+        (open != v.mask.open).then_some(open)
+    };
+    let free: Vec<_> = b.items.iter().map(|i| of(i, None)).collect();
+    let parts: Vec<Vec<_>> = b.components.iter().map(|c| c.footprint.items.iter().map(|i| of(i, Some(c))).collect()).collect();
+    let mut n = 0;
+    let mut set = |i: &mut Item, open: Sides| {
+        if let Kind::Via(v) = &mut i.kind {
+            (v.mask.open, n) = (open, n + 1);
+        }
+    };
+    for (i, s) in free.into_iter().enumerate().filter_map(|(i, s)| Some((i, s?))) {
+        set(&mut b.items[i], s);
+    }
+    for (c, i, s) in parts.into_iter().enumerate().flat_map(|(c, v)| v.into_iter().enumerate().filter_map(move |(i, s)| Some((c, i, s?)))) {
+        set(&mut b.components[c].footprint.items[i], s);
+    }
+    Some(format!("a solder mask rule covers what it applies to with mask (Tented). {n} via(s) that follow it were covered here. Pads, and vias with a mask setting of their own, keep their own setting: check the solder mask files against Altium"))
 }
 
 /// Altium keeps in each pad and via the expansion it last worked out from the rules, and its own

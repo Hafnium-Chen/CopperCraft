@@ -89,6 +89,9 @@ fn pad_shape(shape: PadShape, size: Point) -> String {
 }
 
 fn arc_el(a: &Arc, w: Coord, off: Point) -> String {
+    if a.is_dot() {
+        return line_el(a.start_point(), a.start_point(), w, off);
+    }
     let (s, e, c) = (a.start_point() - off, a.end_point() - off, a.centre - off);
     format!(
         "<Arc startX=\"{}\" startY=\"{}\" endX=\"{}\" endY=\"{}\" centerX=\"{}\" centerY=\"{}\" clockwise=\"{}\">{}</Arc>",
@@ -262,7 +265,7 @@ fn chain(edges: &[Edge]) -> Option<(Point, Vec<Step>)> {
 fn profile_polygon(tag: &str, start: Point, steps: &[Step]) -> String {
     let mut s = format!("<{tag}><PolyBegin {}/>", xy(start));
     for (p, arc) in steps {
-        match arc {
+        match arc.filter(|a| !a.is_dot()) {
             Some(a) => {
                 let _ = write!(s, "<PolyStepCurve {} centerX=\"{}\" centerY=\"{}\" clockwise=\"{}\"/>", xy(*p), mm(a.centre.x), mm(a.centre.y), a.sweep < 0.0);
             }
@@ -340,6 +343,11 @@ struct BomLine {
 /// Write the IPC-2581C document for board `bi`. `variant` decides which parts are populated;
 /// `when` is the creation time (`YYYY-MM-DDTHH:MM:SS`).
 pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>) -> Result<String, String> {
+    write_with(project, bi, variant, when, &coppercraft_gerber::Options::default(), warnings)
+}
+
+/// [`write`], with the mask and paste openings of `opts`.
+pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &str, opts: &coppercraft_gerber::Options, warnings: &mut Vec<String>) -> Result<String, String> {
     let board = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi} in the project (it has {})", project.boards.len()))?;
     if board.outline.is_empty() {
         return Err("the board has no outline (Design > Board Shape first)".into());
@@ -350,14 +358,13 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             warnings.push(w);
         }
     }
-    let design = coppercraft_connect::channels::parts(project);
-    let view = crate::outputs::variant_for(&design, Some(board), variant, warnings);
-    let var = view.as_ref();
+    let rows = crate::Rows::build(project, Some(board), variant).map_err(|e| e.to_string())?;
+    rows.say(true, warnings);
     let step = qname(if board.name.trim().is_empty() { &project.name } else { &board.name });
     let (layers, copper, [ts, tp, tm, bm, bp, bs]) = layer_defs(board);
     let top = layers[copper[0]].name.clone();
     let bottom = layers[*copper.last().unwrap_or(&copper[0])].name.clone();
-    let c = coppercraft_gerber::collect(board, &coppercraft_gerber::Options::default());
+    let c = coppercraft_gerber::collect(board, opts);
 
     // Packages, one per distinct footprint, then the components placed from them.
     let mut pkg_of: BTreeMap<String, String> = BTreeMap::new();
@@ -378,15 +385,11 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
         pkg_of.insert(comp.designator.clone(), name);
     }
     // Bill of materials, grouped by value, MPN and footprint.
-    let left_off = crate::not_fitted(project, board, variant);
-    let fitted = |d: &str| !left_off.iter().any(|x| x == d);
     let mut lines: Vec<BomLine> = vec![];
     let mut index: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut part_of: BTreeMap<String, String> = BTreeMap::new();
-    let sch = crate::schematic_parts(&design.project);
-    for comp in &board.components {
-        let params = crate::built_params(&comp.designator, &comp.params, crate::schematic_part(&sch, &comp.designator), var);
-        let get = |n: &str| param(&params, n).unwrap_or("").trim().to_string();
+    for (comp, row) in board.components.iter().zip(rows.by_index()) {
+        let get = |n: &str| param(&row.params, n).unwrap_or("").trim().to_string();
         let (value, mpn) = (get("Value"), get("MPN"));
         let key = (value.clone(), mpn.clone(), comp.footprint.name.clone());
         let pads = comp.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Pad(_))).count();
@@ -403,7 +406,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             lines.push(BomLine { oem, refs: vec![], pins: pads, category: if wired { "ELECTRICAL" } else { "MECHANICAL" }, chars, mpn: mpn.clone(), maker: get("Manufacturer") });
             lines.len() - 1
         });
-        lines[i].refs.push((comp.designator.clone(), fitted(&comp.designator), comp.bottom()));
+        lines[i].refs.push((comp.designator.clone(), row.fitted, comp.bottom()));
         part_of.insert(comp.designator.clone(), lines[i].oem.clone());
     }
     // OEM numbers must differ between lines: a repeat (same MPN, different footprint) gets a suffix.
@@ -418,9 +421,9 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
         }
     }
     // A part whose Type keeps it out of the BOM stays on the board, with its part name.
-    let listed: std::collections::HashMap<&str, bool> = design.project.sch_components().map(|(_, k)| (k.designator.as_str(), k.attrs.kind.in_bom())).collect();
+    let listed: std::collections::HashMap<&str, bool> = rows.lines.iter().map(|l| (l.designator.as_str(), l.in_bom)).collect();
     for l in &mut lines {
-        l.refs.retain(|(d, _, _)| listed.get(d.as_str()).or_else(|| listed.get(coppercraft_model::panel::base_designator(d)?)).copied().unwrap_or(true));
+        l.refs.retain(|(d, _, _)| listed.get(d.as_str()).copied().unwrap_or(true));
     }
     lines.retain(|l| !l.refs.is_empty());
     let makers: Vec<String> = {

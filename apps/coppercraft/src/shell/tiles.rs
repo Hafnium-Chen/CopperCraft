@@ -77,8 +77,9 @@ fn places(layout: Layout, area: Rect, n: usize) -> Vec<Rect> {
 pub(super) fn fit(doc: &mut Doc, project: &coppercraft_model::Project, rect: Rect, free: Rect, how: Fit) {
     let mil = |c: i64| c as f32 / view::NM_PER_MIL;
     let corners = |r: coppercraft_model::geom::Rect| (pos2(mil(r.min.x), mil(r.min.y)), pos2(mil(r.max.x), mil(r.max.y)));
-    let (min, max) = match doc.kind {
-        DocKind::Schematic => {
+    let (min, max) = match (doc.kind, how) {
+        (_, Fit::Area(r)) => corners(r.inflate(5_000_000)),
+        (DocKind::Schematic, _) => {
             let sheet = project.sheets.get(doc.index);
             let size = sheet.map_or(coppercraft_model::geom::pt(279_400_000, 215_900_000), |s| s.size);
             match sheet.map(|s| view::sheet_extent(s)).filter(|r| !r.is_empty() && how == Fit::Objects) {
@@ -86,7 +87,7 @@ pub(super) fn fit(doc: &mut Doc, project: &coppercraft_model::Project, rect: Rec
                 None => (pos2(0.0, 0.0), pos2(mil(size.x), mil(size.y))),
             }
         }
-        DocKind::Pcb => {
+        (DocKind::Pcb, _) => {
             let outline = |b: &pcb::Board| -> coppercraft_model::geom::Rect { view::outline_points(b).into_iter().collect() };
             let board = project.boards.get(doc.index).map(|b| &**b);
             let shape = board.map(outline).filter(|r| how == Fit::Board && !r.is_empty());
@@ -199,6 +200,7 @@ impl Shell {
     /// What a document that is not being worked in shows, in a tile or a window: its sheet or board
     /// as last left, with what is selected on it and the parts and net cross-probed from elsewhere.
     pub(super) fn tile_picture(&mut self, ui: &Ui, rect: Rect, i: usize) {
+        self.ready_variant();
         let marked = self.marked_on(i);
         let committed = self.cross.netlist.as_ref().filter(|_| view::net_colours()).map(|(_, nets)| nets);
         let project = &self.session.project;
@@ -214,13 +216,14 @@ impl Shell {
             DocKind::Schematic if design => {
                 let Some(sheet) = project.sheets.get(index) else { return };
                 sheet_ground(&p, rect, doc, project);
-                pane.sheet.update(Self::sheet_cache_key(self.session.edits, index, sheet, None), project, index, committed);
+                pane.sheet.update(Self::sheet_cache_key(self.session.edits, index, sheet, None), project, index, committed, self.rep.marks.built());
                 view::load_pictures(p.ctx(), &project.images);
                 view::sheet_cached(&p, &xf, &pane.sheet, sheet);
                 let ids: Vec<u64> = marked.iter().filter_map(|s| if let Sel::Sheet { id, .. } = *s { Some(id) } else { None }).collect();
                 view::sheet_glow(&p, &xf, &pane.sheet, sheet, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
                 view::port_xrefs(&p, &xf, project, index);
                 self.cross_draw_sheet(&p, &xf, index);
+                self.sheet_marks_draw(&p, &xf, index, None);
             }
             DocKind::Pcb if design => {
                 let Some(board) = project.boards.get(index) else { return };
@@ -238,24 +241,27 @@ impl Shell {
                     (&mut pane.board, &mut pane.rats, &mut pane.open, &mut pane.layers, &mut pane.layer)
                 };
                 let (shown, show) = (self.pn.board_view(board), &self.pn.show);
-                let key = board_key(self.session.edits, index, board, None, show);
+                let key = board_key(self.flats.mark(self.session.edits), index, board, None, show);
                 let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown) else {
                     return board_open::notice(ui, rect, &board.name);
                 };
-                if rebuilt || layers.is_empty() {
+                let first = layers.is_empty();
+                if rebuilt || first {
                     sync_layers(layers, layer, view::board_layers(board, &cache.used_layers()), board.stack.copper_count());
                 }
+                if let Some(o) = board.options.as_ref().filter(|_| first) {
+                    super::hide_layers(layers, &o.hidden_layers);
+                }
                 let looks = panels::layer_looks(layers, *layer, show);
-                view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.net_hl.filter(|h| h.0 == index).map(|h| h.1));
+                view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(index, self.net_hl.filter(|h| h.0 == index).map(|h| h.1)));
+                super::blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[index], p.ctx()), layers);
                 if show.rats {
-                    viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board));
+                    viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board, None));
                 }
                 if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == index) {
                     checks::draw_marks(&p, &xf, index, marks, None);
                 }
-                for sel in &marked {
-                    view::board_selected(&p, &xf, index, project, sel, egui::Stroke::new(1.5, view::SELECTED), 40);
-                }
+                view::board_selected(&p, &xf, index, project, &marked, egui::Stroke::new(1.5, view::SELECTED), 40);
             }
             // Reports, part editors and the like draw themselves only while they are worked in.
             _ => {
@@ -361,6 +367,17 @@ impl Shell {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_place_to_look_at_lands_clear_of_the_panels() {
+        let (canvas, free) = (Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0)), Rect::from_min_size(pos2(300.0, 60.0), vec2(500.0, 300.0)));
+        let via = coppercraft_model::geom::pt(20_000_000, 30_000_000);
+        let place = coppercraft_model::geom::Rect::new(via, via).inflate(300_000);
+        let mut s = Shell::new(&egui::Context::default(), None);
+        fit(&mut s.docs[0], &s.session.project, canvas, free, Fit::Area(place));
+        let at = s.docs[0].to_screen(canvas, pos2(20_000_000.0 / view::NM_PER_MIL, 30_000_000.0 / view::NM_PER_MIL));
+        assert!(at.distance(free.center()) < 1.0 && s.docs[0].fit.is_none(), "{at:?} is not in the middle of {free:?}");
+    }
 
     #[test]
     fn tiles_fill_the_area_without_overlapping() {

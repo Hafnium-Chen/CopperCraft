@@ -64,3 +64,26 @@ fn out_of_date_pours_are_never_exported() {
     s.run("export.kicad", json!({"dir": dir.join("stale")})).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A leftover polygon with no corners (Altium boards have them) has no copper to be wrong about:
+/// it is listed as empty, and neither DRC nor an export asks for a repour that cannot fill it.
+#[test]
+fn a_pour_with_no_outline_is_listed_as_empty_and_does_not_stop_an_export() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cc-empty-pour-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let id = s.run("pcb.pour.add", json!({"net": "GND", "layer": "top", "name": "Leftover", "points": [["1mm", "1mm"], ["5mm", "1mm"], ["5mm", "5mm"]]})).unwrap()["id"].clone();
+    for it in &mut s.project.boards[0].items {
+        if let Kind::Pour(p) = &mut it.kind && p.name == "Leftover" {
+            (p.outline, p.fill, p.poured) = (vec![], Default::default(), 0);
+        }
+    }
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    assert!(!drc["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "unpoured_polygon" || v["kind"] == "pour_out_of_date"), "{drc}");
+    let list = s.run("pcb.pour.list", json!({"board": 0})).unwrap();
+    assert_eq!(list["pours"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap()["state"], "empty", "{list}");
+    s.run("export.gerbers", json!({"dir": dir.join("ok")})).unwrap();
+    let said = s.run("pcb.pour.repour", json!({"board": 0, "id": id})).unwrap();
+    assert!(said["pours"][0]["warning"].as_str().unwrap().contains("encloses no area"), "{said}");
+    std::fs::remove_dir_all(&dir).ok();
+}

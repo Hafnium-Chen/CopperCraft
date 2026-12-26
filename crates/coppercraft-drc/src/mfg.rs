@@ -1,14 +1,11 @@
 //! Fabrication checks on the outer layers and the drills: silkscreen near solder mask openings
 //! (SilkToSolderMaskClearance) and near other silkscreen (SilkToSilkClearance), thin solder mask
-//! webs between openings (MinimumSolderMaskSliver), holes too close together
-//! (HoleToHoleClearance), track ends that connect to nothing (NetAntennae) and parts taller than
+//! webs between openings (MinimumSolderMaskSliver), track ends that connect to nothing (NetAntennae) and parts taller than
 //! allowed (Height).
 
 use super::*;
+use coppercraft_model::expansion::MASK_GROWTH;
 use coppercraft_model::pcb::Sides;
-
-/// Solder mask opening growth when the board has no SolderMaskExpansion rule (matches coppercraft-gerber).
-const MASK_EXPANSION: Coord = 50_000;
 
 /// A shape on the silk or solder mask layer of one side. Shapes of one `group` are one object
 /// (a footprint's silk, a pad) and are not checked against each other.
@@ -17,6 +14,8 @@ struct Shape {
     key: ItemRef,
     info: Info,
     group: usize,
+    /// The copper of a part's pad that shows through this mask opening.
+    copper: Option<Geo>,
 }
 
 /// Silk and mask shapes by side (0 top, 1 bottom, as seen in the world).
@@ -26,14 +25,14 @@ struct Outer {
     mask: [Vec<Shape>; 2],
 }
 
-/// Every pair of shapes (by index) whose bounding boxes come within `margin` of each other.
-fn near_pairs(shapes: &[&Shape], margin: Coord, mut f: impl FnMut(usize, usize)) {
-    let mut idx: Vec<usize> = (0..shapes.len()).collect();
-    idx.sort_by_key(|&i| shapes[i].geo.bbox.min.x);
+/// Every pair of bounding boxes (by index) that come within `margin` of each other.
+pub(crate) fn near_pairs(boxes: &[Rect], margin: Coord, mut f: impl FnMut(usize, usize)) {
+    let mut idx: Vec<usize> = (0..boxes.len()).collect();
+    idx.sort_by_key(|&i| boxes[i].min.x);
     for (a, &i) in idx.iter().enumerate() {
-        let bi = shapes[i].geo.bbox.inflate(margin);
+        let bi = boxes[i].inflate(margin);
         for &j in &idx[a + 1..] {
-            let bj = shapes[j].geo.bbox;
+            let bj = boxes[j];
             if bj.min.x > bi.max.x {
                 break;
             }
@@ -44,13 +43,22 @@ fn near_pairs(shapes: &[&Shape], margin: Coord, mut f: impl FnMut(usize, usize))
     }
 }
 
+fn boxes(shapes: &[&Shape]) -> Vec<Rect> {
+    shapes.iter().map(|s| s.geo.bbox).collect()
+}
+
 /// The largest length `key` of any rule of `kind`, so a sweep can skip pairs further apart.
 fn widest(rules: &[Rule], kind: &RuleKind, key: &str) -> Coord {
     of_kind(rules, kind).iter().filter_map(|r| r.length(key)).map(|l| l.0).max().unwrap_or(0).max(0)
 }
 
+/// Whether a SilkToSolderMaskClearance rule is in Altium's Check Clearance To Exposed Copper mode.
+fn to_exposed_copper(r: &Rule) -> bool {
+    r.get("CLEARANCETOEXPOSEDCOPPER").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+}
+
 /// Pairs are reported once whichever way round they were found.
-fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
+pub(crate) fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
     if a <= b { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) }
 }
 
@@ -58,6 +66,7 @@ fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
 /// Altium checks text by its rectangle too, and the box does not change when upside down text is
 /// turned to read.
 fn text_box(t: &Text, xf: Place) -> Option<Vec<Point>> {
+    let t = &xf.words(t);
     let r: Rect = match &t.font {
         coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a, *b]).collect(),
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
@@ -79,7 +88,7 @@ impl Ctx<'_> {
         }
         self.silk_to_silk(&outer);
         self.slivers(&outer);
-        self.hole_to_hole(board);
+        self.hole_to_hole();
         self.antennae();
         self.heights(board);
     }
@@ -114,23 +123,26 @@ impl Ctx<'_> {
                     };
                     // A pad on the mask layer is the opening itself.
                     let own_exp = expansions.of_item(item, comp);
-                    let e = if drawn.is_some() { 0 } else { own_exp.mask.unwrap_or(MASK_EXPANSION) };
+                    let e = if drawn.is_some() { 0 } else { own_exp.mask.unwrap_or(MASK_GROWTH) };
                     let size = p.size + pt(2 * e, 2 * e);
                     let Some(g) = pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, size) else { return };
+                    // Mask over the pad's edge hides that much of its copper.
+                    let shown = p.size + pt(2 * e.min(0), 2 * e.min(0));
+                    let copper = if comp.is_some() && drawn.is_none() { pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, shown) } else { None };
                     let info = cx.info(item, comp);
                     for s in sides.into_iter().filter(|&s| drawn.is_some() || !own_exp.tented.on(s, xf.mirror())) {
-                        out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own });
+                        out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own, copper: copper.clone() });
                     }
                     return;
                 }
                 pcb::Kind::Via(v) => {
                     let e = expansions.of_item(item, comp);
-                    let d = v.diameter + 2 * e.mask.unwrap_or(MASK_EXPANSION);
+                    let d = v.diameter + 2 * e.mask.unwrap_or(MASK_GROWTH);
                     let Some((a, z)) = cx.copper.via(v, xf).filter(|_| e.tented != Sides { top: true, bottom: true }) else { return };
                     let Some(g) = pad_geo(xf.p(v.at), 0.0, PadShape::Round, pt(d, d)) else { return };
                     let info = cx.info(item, comp);
                     for s in (a..=z).filter_map(|q| cx.copper.side(q)).filter(|&s| !e.tented.on(s, xf.mirror())) {
-                        out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own });
+                        out.mask[s].push(Shape { geo: g.clone(), key: key.clone(), info: info.clone(), group: own, copper: None });
                     }
                     return;
                 }
@@ -154,7 +166,7 @@ impl Ctx<'_> {
             // Mask shapes drawn by hand are each their own opening.
             let group = if matches!(layer, Layer::TopSolder | Layer::BottomSolder) { own } else { group };
             let info = cx.info(item, comp);
-            list[s].extend(geos.into_iter().map(|geo| Shape { geo, key: key.clone(), info: info.clone(), group }));
+            list[s].extend(geos.into_iter().map(|geo| Shape { geo, key: key.clone(), info: info.clone(), group, copper: None }));
         };
         // Free strokes are group 0, so a box drawn from four lines is one object.
         for item in &board.items {
@@ -171,7 +183,9 @@ impl Ctx<'_> {
 
     /// Silkscreen closer to a solder mask opening than SilkToSolderMaskClearance's
     /// MINSILKSCREENTOMASKGAP (0, touching, when no rule applies). Fabs clip such silk, so the
-    /// marking is lost.
+    /// marking is lost. A rule with CLEARANCETOEXPOSEDCOPPER measures to the copper of a part's
+    /// pad that shows through the opening instead; Altium names no other object for that mode, so
+    /// anything else is still measured to its opening.
     fn silk_to_mask(&mut self, outer: &Outer) {
         let margin = widest(self.rules, &RuleKind::SilkToSolderMaskClearance, "MINSILKSCREENTOMASKGAP");
         let mut seen: HashSet<(ItemRef, ItemRef)> = HashSet::new();
@@ -179,7 +193,7 @@ impl Ctx<'_> {
         for s in 0..2 {
             let all: Vec<&Shape> = outer.silk[s].iter().chain(&outer.mask[s]).collect();
             let silk = outer.silk[s].len();
-            near_pairs(&all, margin, |i, j| {
+            near_pairs(&boxes(&all), margin, |i, j| {
                 let (g, o) = match (i < silk, j < silk) {
                     (true, false) => (all[i], all[j]),
                     (false, true) => (all[j], all[i]),
@@ -188,16 +202,19 @@ impl Ctx<'_> {
                 // Altium's default rule scopes the pad first (IsPad) and the silk second.
                 let rule = applicable(self.rules, &RuleKind::SilkToSolderMaskClearance, &o.info, Some(&g.info));
                 let gap = rule.and_then(|r| r.length("MINSILKSCREENTOMASKGAP")).map_or(0, |l| l.0);
-                if !g.geo.bbox.inflate(gap).intersects(&o.geo.bbox) {
+                let copper = o.copper.as_ref().filter(|_| rule.is_some_and(to_exposed_copper));
+                let to = copper.unwrap_or(&o.geo);
+                if !g.geo.bbox.inflate(gap).intersects(&to.bbox) {
                     return;
                 }
-                let (d, at) = distance(&g.geo, &o.geo);
+                let (d, at) = distance(&g.geo, to);
                 if (d > 0.0 && d + SLACK >= gap as f64) || !seen.insert((g.key.clone(), o.key.clone())) {
                     return;
                 }
                 let name = rule.map_or_else(|| format!("SilkToSolderMaskClearance {}", mm_str(gap)), |r| label(r, &mm_str(gap)));
                 let what = if d <= 0.0 { "runs onto".to_string() } else { format!("is {:.3} mm from", to_mm(d.round() as Coord)) };
-                let message = format!("{name}: silkscreen {} {what} the mask opening of {}; fabs clip it, so move the silk away from the opening", g.key, o.key);
+                let target = if copper.is_some() { "exposed copper" } else { "mask opening" };
+                let message = format!("{name}: silkscreen {} {what} the {target} of {}; fabs clip it, so move the silk away", g.key, o.key);
                 found.push(Violation { kind: Kind::SilkToSolderMask, message, at, items: vec![g.key.clone(), o.key.clone()] });
             });
         }
@@ -212,7 +229,7 @@ impl Ctx<'_> {
         let mut found = vec![];
         for s in 0..2 {
             let all: Vec<&Shape> = outer.silk[s].iter().collect();
-            near_pairs(&all, margin, |i, j| {
+            near_pairs(&boxes(&all), margin, |i, j| {
                 let (a, b) = (all[i], all[j]);
                 if a.group == b.group {
                     return;
@@ -243,7 +260,7 @@ impl Ctx<'_> {
         let mut found = vec![];
         for s in 0..2 {
             let all: Vec<&Shape> = outer.mask[s].iter().collect();
-            near_pairs(&all, margin, |i, j| {
+            near_pairs(&boxes(&all), margin, |i, j| {
                 let (a, b) = (all[i], all[j]);
                 if a.group == b.group || a.key == b.key {
                     return;
@@ -266,64 +283,6 @@ impl Ctx<'_> {
                 found.push(Violation { kind: Kind::MaskSliver, message, at, items: vec![ka, kb] });
             });
         }
-        self.out.extend(found);
-    }
-
-    /// Drilled holes (pad holes, slots and vias) closer than HoleToHoleClearance's gap, edge
-    /// to edge. Vias whose layer spans do not overlap are drilled separately and are skipped.
-    fn hole_to_hole(&mut self, board: &Board) {
-        let n = self.copper.count();
-        let mut holes: Vec<Shape> = vec![];
-        let mut spans: Vec<(usize, usize)> = vec![];
-        let mut visit = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
-            let key = match (&item.kind, comp) {
-                (pcb::Kind::Pad(p), Some(c)) => ItemRef::Pad { designator: c.designator.clone(), pad: p.name.clone() },
-                (_, Some(c)) => ItemRef::Part { designator: c.designator.clone(), id: item.id },
-                (_, None) => ItemRef::Item(item.id),
-            };
-            let (geo, span) = match &item.kind {
-                pcb::Kind::Via(v) => {
-                    let Some(span) = cx.copper.via(v, xf) else { return };
-                    (Geo::capsule(xf.p(v.at), xf.p(v.at), v.hole), span)
-                }
-                pcb::Kind::Pad(p) => {
-                    let Some(h) = &p.hole else { return };
-                    (hole_geo(xf.p(p.at), xf.angle(p.angle), h), (0, n - 1))
-                }
-                _ => return,
-            };
-            let group = holes.len();
-            holes.push(Shape { geo, key, info: cx.info(item, comp), group });
-            spans.push(span);
-        };
-        for item in &board.items {
-            visit(self, item, Place::FREE, None);
-        }
-        for comp in &board.components {
-            for item in &comp.footprint.items {
-                visit(self, item, Place::of(comp), Some(comp));
-            }
-        }
-        let margin = widest(self.rules, &RuleKind::HoleToHoleClearance, "GAP");
-        let all: Vec<&Shape> = holes.iter().collect();
-        let mut found = vec![];
-        near_pairs(&all, margin, |i, j| {
-                let (a, b) = (all[i], all[j]);
-            let ((a0, a1), (b0, b1)) = (spans[a.group], spans[b.group]);
-            if a.key == b.key || a1 < b0 || b1 < a0 {
-                return;
-            }
-            let Some(rule) = applicable(self.rules, &RuleKind::HoleToHoleClearance, &a.info, Some(&b.info)) else { return };
-            let Some(gap) = rule.length("GAP").map(|l| l.0) else { return };
-            let (d, at) = distance(&a.geo, &b.geo);
-            if d + SLACK >= gap as f64 {
-                return;
-            }
-            let (ka, kb) = ordered(&a.key, &b.key);
-            let what = if d <= 0.0 { "overlap".to_string() } else { format!("are {:.3} mm apart", to_mm(d.round() as Coord)) };
-            let message = format!("{}: the holes of {ka} and {kb} {what}; the drill would break through, so move one of them", label(rule, &mm_str(gap)));
-            found.push(Violation { kind: Kind::HoleToHole, message, at, items: vec![ka, kb] });
-        });
         self.out.extend(found);
     }
 
@@ -456,7 +415,7 @@ mod tests {
     #[test]
     fn silk_text_and_mask_layer_openings_count_for_silk_to_mask() {
         let mut b = Board::default();
-        let text = Text { layer: Layer::TopOverlay, at: pt(mm(-1.0), mm(-0.2)), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() };
+        let text = Text { layer: Layer::TopOverlay, at: pt(mm(-1.0), mm(-0.2)), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         b.components.push(part("R1", pt(0, 0), vec![pad("1", pt(0, 0), mm(1.0), None), item(2, None, pcb::Kind::Text(text))]).into());
         assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
         b.components[0].footprint.items.truncate(1);
@@ -475,6 +434,44 @@ mod tests {
             b.items[0] = window.into();
             assert_eq!(kinds(&b).len(), found, "{layer:?}");
         }
+    }
+
+    #[test]
+    fn a_rule_to_exposed_copper_measures_to_the_pad_and_not_its_opening() {
+        // A 1 mm pad opened 0.1 mm a side, and a 0.15 mm stroke whose near edge is `gap` from the copper.
+        let line = |gap: f64| silk(2, pt(mm(-1.0), mm(0.575 + gap)), pt(mm(1.0), mm(0.575 + gap)));
+        let mut p = pad("1", pt(0, 0), mm(1.0), None);
+        let expand = |p: &mut Item, e: f64| {
+            let pcb::Kind::Pad(p) = &mut p.kind else { panic!() };
+            p.expansion.mask = Some(mm(e));
+        };
+        expand(&mut p, 0.1);
+        let mut b = Board::default();
+        b.components.push(part("R1", pt(0, 0), vec![p.clone(), line(0.05)]).into());
+        let mut r = rule(RuleKind::SilkToSolderMaskClearance, "MINSILKSCREENTOMASKGAP", mm(0.02));
+        r.set_scope1("IsPad");
+        b.rules.push(r);
+        let opening = check(&b);
+        assert_eq!(opening.len(), 1, "without the key the opening counts");
+        assert!(opening[0].message.contains("the mask opening of Pad R1-1"), "{}", opening[0].message);
+        b.rules[0].set("CLEARANCETOEXPOSEDCOPPER", "TRUE");
+        assert!(kinds(&b).is_empty(), "0.05 mm from the copper, 0.02 mm asked");
+        // Closer than the gap, and on the copper, are still errors.
+        for (gap, words) in [(0.01, "is 0.010 mm from the exposed copper of Pad R1-1"), (-0.1, "runs onto the exposed copper of Pad R1-1")] {
+            b.components[0].footprint.items[1] = line(gap);
+            let v = check(&b);
+            assert_eq!(v.len(), 1, "{gap}");
+            assert!(v[0].message.contains(words), "{}", v[0].message);
+        }
+        // Mask over the pad's edge hides that copper: only what shows through counts.
+        expand(&mut p, -0.1);
+        b.components[0].footprint.items = vec![p.clone(), line(-0.05)];
+        assert!(kinds(&b).is_empty());
+        // Altium names the pads of parts only, so a free pad is still measured to its opening.
+        expand(&mut p, 0.1);
+        b.components.clear();
+        b.items = vec![p.into(), line(0.05).into()];
+        assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
     }
 
     #[test]
@@ -552,7 +549,7 @@ mod tests {
         let via = |id: u64, x: f64, from: Layer, to: Layer| item(id, None, pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from, to, mask: Default::default() }));
         let stack = LayerStack {
             layers: (0..4)
-                .map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 0, material: String::new(), dielectric_constant: None, ply: None })
+                .map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 0, material: String::new(), dielectric_constant: None, ply: None, altium: None })
                 .collect(),
         };
         let mut b = Board { stack, ..Default::default() };
@@ -615,7 +612,7 @@ mod tests {
     fn parts_taller_than_the_height_rule_are_flagged() {
         let mut b = Board::default();
         let mut c = part("C1", pt(0, 0), vec![]);
-        c.footprint.bodies.push(Body { model: None, layer: Layer::Mechanical(13), outline: vec![], standoff: 0, height: mm(12.0), params: vec![], placement: None, origin: None });
+        c.footprint.bodies.push(Body { model: None, layer: Layer::Mechanical(13), outline: vec![], standoff: 0, height: mm(12.0), params: vec![], placement: None, file: String::new(), origin: None });
         b.components.push(c.into());
         assert!(kinds(&b).is_empty(), "no Height rule, no check");
         let mut r = Rule::new(RuleKind::Height, "Tall", 1);

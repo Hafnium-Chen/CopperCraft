@@ -11,13 +11,6 @@ fn run(s: &mut Session, id: &str, p: Value) -> Value {
     s.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"))
 }
 
-fn refusal(s: &mut Session, id: &str, p: Value) -> String {
-    let before = s.project.clone();
-    let e = s.run(id, p).unwrap_err().to_string();
-    assert!(before == s.project, "a refused command changes nothing");
-    e
-}
-
 fn place(s: &mut Session, sheet: usize, des: &str, x: i64) {
     run(s, "sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [format!("{x}mil"), "2000mil"], "designator": des, "value": "10k"}));
 }
@@ -96,7 +89,7 @@ fn three() -> (Session, Vec<u64>) {
 }
 
 /// Where the parts Lite leaves off a board are, in mm, which the BOM, the pick and place,
-/// IPC-2581, STEP and the assembly drawing must all agree on. No output asks for Update PCB.
+/// IPC-2581, STEP and the assembly drawing must all agree on. No output says the variant applies to none of them.
 fn off_at(s: &mut Session, board: usize) -> Vec<i64> {
     let parts: Vec<(String, i64)> = s.project.boards[board].components.iter().map(|c| (c.designator.clone(), c.placement.at.x / 1_000_000)).collect();
     let missing = |listed: &BTreeSet<String>| -> BTreeSet<i64> { parts.iter().filter(|(d, _)| !listed.contains(d)).map(|(_, x)| *x).collect() };
@@ -116,7 +109,7 @@ fn off_at(s: &mut Session, board: usize) -> Vec<i64> {
     let by_pdf = missing(&tokens(&coppercraft_render::pdf::text(&pdf)));
 
     assert_eq!((&by_pnp, &by_ipc, &by_step, &by_pdf), (&by_bom, &by_bom, &by_bom, &by_bom), "pick and place, IPC-2581, STEP, assembly PDF against the BOM");
-    let asks: Vec<&String> = warnings.iter().filter(|w| w.contains("Update PCB")).collect();
+    let asks: Vec<&String> = warnings.iter().filter(|w| w.contains("applies to none of")).collect();
     assert!(asks.is_empty(), "{asks:?}");
     by_bom.into_iter().collect()
 }
@@ -212,7 +205,7 @@ fn r155_a_new_name_works_before_update_pcb() {
     assert!(off_at(&mut s, 0).is_empty());
 }
 
-/// R156: a panel of the board says nothing about Update PCB after a rename, and leaves off the
+/// R156: a panel of the board still knows its parts after a rename, and leaves off the
 /// same part in every copy.
 #[test]
 fn r156_a_panel_needs_no_warning() {
@@ -222,7 +215,7 @@ fn r156_a_panel_needs_no_warning() {
     let r = run(&mut s, "reports.bill_of_materials", json!({"board": panel, "columns": ["Designator"], "group": false}));
     let listed: Vec<&str> = r["rows"].as_array().unwrap().iter().map(|r| r[0].as_str().unwrap()).collect();
     assert!(listed.len() == 2 && listed.iter().all(|d| d.starts_with("R2")), "{listed:?}");
-    assert!(!r["warnings"].to_string().contains("Update PCB"), "{r}");
+    assert!(!r["warnings"].to_string().contains("applies to none of"), "{r}");
 }
 
 /// R157: a second board added and updated before the first one.
@@ -418,4 +411,71 @@ fn replacing_and_reloading_a_part_keep_its_entry() {
     run(&mut s, "library.update_symbols", json!({"designators": ["R1"], "apply": true}));
     update(&mut s, 0);
     assert_eq!(off_at(&mut s, 0), [10]);
+}
+
+/// An alternate on a part with a DNP parameter stays out of the variant's BOM, so choosing it says so.
+#[test]
+fn an_alternate_for_a_dnp_part_says_it_is_not_fitted() {
+    let mut s = flat();
+    let choose = |s: &mut Session| run(s, "project.variant.alternate", json!({"designator": "R2", "part": "CAP-0603"}))["warning"].to_string();
+    assert!(!choose(&mut s).contains("DNP"));
+    run(&mut s, "sch.set_param", json!({"designator": "R2", "name": "DNP", "value": "yes"}));
+    let w = choose(&mut s);
+    assert!(w.contains("R2 is marked DNP") && w.contains("project.variant.set_param"), "{w}");
+    run(&mut s, "project.variant.set_param", json!({"designator": "R2", "name": "DNP", "value": "no"}));
+    assert!(!choose(&mut s).contains("DNP"));
+    let r = run(&mut s, "reports.bill_of_materials", json!({"board": 0, "columns": ["Designator", "Value"], "group": false}));
+    assert_eq!(r["rows"], json!([["R2", "100n"]]));
+}
+
+/// What only the schematic says about a part is on every copy of it on a panel, in every output.
+#[test]
+fn panel_copies_have_what_only_the_schematic_says() {
+    let mut s = flat();
+    run(&mut s, "project.variant.exclude", json!({"designators": ["R1"]}));
+    for (d, mpn) in [("R1", "INVENTED-1"), ("R2", "INVENTED-2")] {
+        run(&mut s, "sch.set_param", json!({"designator": d, "name": "MPN", "value": mpn}));
+    }
+    // A board from before the values were on it.
+    for c in &mut s.project.boards[0].components {
+        c.params.clear();
+    }
+    let panel = run(&mut s, "pcb.panel.new", json!({"board": 0, "rows": 1, "cols": 2}))["board"].as_u64().unwrap() as usize;
+    let flat = coppercraft_model::panel::flatten_project(&s.project, panel).unwrap();
+    let ipc = coppercraft_outjob::ipc2581::write(&flat, panel, None, "2026-12-23T00:00:00", &mut vec![]).unwrap();
+    assert!(ipc.contains("INVENTED-1") && ipc.contains("INVENTED-2") && ipc.contains("R2_2"));
+    let check = run(&mut s, "design.check", json!({"board": panel}));
+    let values = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "value").unwrap_or_else(|| panic!("{check}"));
+    assert_eq!(values["details"].as_array().map_or(0, Vec::len), 0, "{values}");
+}
+
+/// A part whose own name ends like a panel copy's: only its copies are left off, not the other
+/// part's copy that would be called the same (#607).
+#[test]
+fn a_name_like_a_panel_copys_is_not_mistaken_for_one() {
+    for keyed in [true, false] {
+        let mut s = flat();
+        run(&mut s, "project.variant.exclude", json!({"designators": ["R1"]}));
+        rename(&mut s, "R2", "R1_2");
+        for (d, mpn) in [("R1", "INVENTED-1"), ("R1_2", "INVENTED-2")] {
+            run(&mut s, "sch.set_param", json!({"designator": d, "name": "MPN", "value": mpn}));
+        }
+        update(&mut s, 0);
+        leave_off(&mut s, "R1_2");
+        for c in &mut s.project.boards[0].components {
+            c.params.clear();
+            if !keyed {
+                c.part.clear();
+            }
+        }
+        let panel = run(&mut s, "pcb.panel.new", json!({"board": 0, "rows": 1, "cols": 2}))["board"].as_u64().unwrap();
+        let mut bom = |variant: &str| {
+            let r = run(&mut s, "reports.bill_of_materials", json!({"board": panel, "variant": variant, "columns": ["Designator", "MPN"], "group": false}));
+            r["rows"].as_array().unwrap().iter().map(|r| format!("{} {}", r[0].as_str().unwrap(), r[1].as_str().unwrap())).collect::<Vec<_>>()
+        };
+        assert_eq!(bom(""), ["R1_1 INVENTED-1", "R1_2 INVENTED-1", "R1_2_1 INVENTED-2", "R1_2_2 INVENTED-2"], "keyed: {keyed}");
+        if keyed {
+            assert_eq!(bom("Lite"), ["R1_1 INVENTED-1", "R1_2 INVENTED-1"]);
+        }
+    }
 }

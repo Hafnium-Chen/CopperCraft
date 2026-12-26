@@ -1,9 +1,10 @@
 //! Board furniture: free-form outlines, mounting holes, text, copper fills and keepouts.
 
+use super::nettools::layer_label;
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
-use coppercraft_model::{Id, part_text, pcb};
+use coppercraft_model::{Id, copper, part_text, pcb};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -11,7 +12,8 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_OUTLINE_POLYGON, &PCB_PLACE_HOLE, &PCB_PLACE_TEXT, &PCB_SET_TEXT, &PCB_TEXT_MOVE, &PCB_PLACE_FILL, &PCB_PLACE_KEEPOUT]
 }
 
-/// A layer by name or copper number: `0`/"top", "bottom", "top_silk", "bottom_silk", "keepout".
+/// A layer by name or copper number: `0`/"top", "bottom", "top_silk", "bottom_silk", "keepout", or a
+/// copper layer by its name in the stack ("GND").
 #[derive(Deserialize, Clone)]
 #[serde(untagged)]
 pub(crate) enum LayerArg {
@@ -21,10 +23,11 @@ pub(crate) enum LayerArg {
 
 pub(crate) fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
     let last = b.stack.copper_count().max(2) as u8 - 1;
+    let plain = |s: &str| s.to_ascii_lowercase().replace([' ', '_', '-', '.'], "");
     let s = match l {
-        LayerArg::N(n) if *n <= last => return Ok(pcb::Layer::Copper(*n)),
+        LayerArg::N(n) if *n <= last => return Ok(copper::named(&copper::layers(b), pcb::Layer::Copper(*n))),
         LayerArg::N(n) => return Err(Error::Refused(format!("the board has no copper layer {n} (0 is top, {last} is bottom)"))),
-        LayerArg::S(s) => s.to_ascii_lowercase().replace([' ', '_', '-', '.'], ""),
+        LayerArg::S(s) => plain(s),
     };
     Ok(match s.as_str() {
         "top" | "toplayer" | "fcu" | "topcopper" => pcb::Layer::Copper(0),
@@ -44,9 +47,15 @@ pub(crate) fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
         }
         n => match n.parse::<u8>() {
             Ok(k) => return layer(b, &LayerArg::N(k)),
-            Err(_) => return Err(Error::Refused(format!("`{n}` is not a layer (use top, bottom, a copper number, top_silk, bottom_silk, top_paste, bottom_paste, top_solder, bottom_solder, mechanical1 to mechanical32, keepout or multilayer)"))),
+            Err(_) => return b.stack.layers.iter().filter(|x| plain(&x.name) == n).find_map(|x| x.layer.filter(|l| l.is_copper())).ok_or_else(|| Error::Refused(format!("`{n}` is not a layer (use top, bottom, a copper number or its name in the layer stack, top_silk, bottom_silk, top_paste, bottom_paste, top_solder, bottom_solder, mechanical1 to mechanical32, keepout or multilayer)"))),
         },
     })
+}
+
+/// A copper layer by number or name.
+pub(crate) fn copper_layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
+    let found = layer(b, l)?;
+    copper::position(&copper::layers(b), found).map(|_| found).ok_or_else(|| Error::Refused(format!("{} is not a copper layer (use top, bottom, a number from 0 at the top, or its name in the layer stack)", layer_label(b, found))))
 }
 
 pub(crate) fn net_id(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
@@ -68,7 +77,7 @@ pub(crate) fn push(s: &mut Session, board: usize, net: Option<String>, kind: pcb
 // ---- outline
 
 /// Whether segments ab and cd cross or touch (collinear overlaps included).
-fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
+pub(crate) fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
     let side = |p: Point, q: Point, r: Point| (q - p).cross(r - p).signum();
     let on = |p: Point, q: Point, r: Point| r.x >= p.x.min(q.x) && r.x <= p.x.max(q.x) && r.y >= p.y.min(q.y) && r.y <= p.y.max(q.y);
     let (d1, d2, d3, d4) = (side(c, d, a), side(c, d, b), side(a, b, c), side(a, b, d));
@@ -261,7 +270,7 @@ pub(crate) fn text_width(text: &str, font: &pcb::TextFont, height: Coord) -> Coo
     }
 }
 
-cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`. `font` is `stroke` (single-line, the default unless the board's options set another) or a TrueType family (`Inter`, `JetBrains Mono`) with optional `bold` and `italic`; TrueType height is the whole letter cell, descenders included.", edits: true,
+cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`. `font` is `stroke` (single-line, the default unless the board's options set another) or a TrueType family (`Inter`, `JetBrains Mono`) with optional `bold` and `italic`; TrueType height is the whole letter cell, descenders included. The text can show values that follow the design: `{Board}`, `{Rev}`, `{Date}`, `{Layers}`, `{BoardX}`..., as pcb.panel.auto lists them, and project parameters by name.", edits: true,
     example: json!({"board": 0, "at": ["2mm", "2mm"], "text": "REV A", "layer": "top_silk", "height": "1mm", "rotation": 0, "font": "Inter", "bold": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -287,21 +296,29 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         let angle = a.rotation.rem_euclid(360.0);
         let base = b.options.as_ref().map(|o| o.text_font.clone()).unwrap_or_default();
         let font = font_arg(&base, a.font.as_deref(), a.bold, a.italic)?;
-        let width = text_width(&a.text, &font, height);
+        // A value shows as what it stands for now.
+        let values = coppercraft_model::frame::Fields::of_board(&s.project, a.board);
+        super::strip_text::check(&s.project, &values, &a.text)?;
+        let width = text_width(&values.fill_board(&values.fill_dots(&a.text, false)), &font, height);
         let at = if mirror { a.at.pt() + pt(width, 0).rotated(angle) } else { a.at.pt() };
-        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, stroke, angle, mirror, font }))
+        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, stroke, angle, mirror, font, text_box: None }))
     });
 
-cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text, height, layer, rotation, position, or `font` (`stroke` or a TrueType family, with `bold` and `italic`).", edits: true,
+cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text (with values such as `{Rev}`, as pcb.place.text), height, layer, rotation, position, or `font` (`stroke` or a TrueType family, with `bold` and `italic`).", edits: true,
     example: json!({"board": 0, "id": 40, "text": "REV B", "height": "1.2mm", "font": "JetBrains Mono"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, id: u64, text: Option<String>, height: Option<Len>, layer: Option<LayerArg>, rotation: Option<f64>, at: Option<P>, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("pcb.set_text", v)?;
+        if let Some(x) = &a.text {
+            super::strip_text::check(&s.project, &coppercraft_model::frame::Fields::of_board(&s.project, a.board), x)?;
+        }
         let b = board_mut(s, a.board)?;
         let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
         let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let item = b.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no board item {} (inspect.list lists them)", a.id)))?;
+        // Text on a panel's strip keeps its anchor whichever side it is on.
+        let anchored = coppercraft_model::panel::strip_text(item).is_some();
         let pcb::Kind::Text(t) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not text", a.id))) };
         if let Some(x) = a.text { t.text = x }
         if let Some(h) = a.height {
@@ -314,7 +331,7 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
         }
         // After the other changes, so the width is that of the text as it will be. A given `at`
         // is taken as it is.
-        if let Some(l) = l { move_text(t, l, last, last, a.at.is_none()) }
+        if let Some(l) = l { move_text(t, l, last, last, a.at.is_none() && !anchored) }
         if let Some(p) = a.at { t.at = p.pt() }
         Ok(json!({}))
     });
@@ -410,7 +427,7 @@ mod tests {
     use crate::Session;
     use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::pcb;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn board() -> Session {
         let mut s = crate::session();
@@ -609,5 +626,22 @@ mod tests {
         let pasted = s.project.boards[0].items.last().unwrap().id.0;
         assert!(text(&s, pasted).mirror);
         same_place(&text(&s, pasted));
+    }
+    /// A copper layer goes by its name in the stack, and an internal plane takes no track (#839).
+    #[test]
+    fn a_track_goes_on_a_layer_by_its_stack_name_but_not_on_a_plane() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, "Signal 2", "Bottom Layer"]})).unwrap();
+        let line = |s: &mut Session, layer: Value| s.run("pcb.place.line", json!({"board": 0, "layer": layer, "width": "0.2mm", "points": [["1mm", "1mm"], ["5mm", "1mm"]]}));
+        for (layer, at) in [(json!(0), 0), (json!("signal_2"), 2), (json!("Bottom Layer"), 3), (json!("bottom"), 3)] {
+            line(&mut s, layer).unwrap();
+            assert!(matches!(s.project.boards[0].items.last().unwrap().kind, pcb::Kind::Track { layer: pcb::Layer::Copper(n), .. } if n == at));
+        }
+        for (layer, why) in [(json!("GND"), "GND is an internal plane"), (json!(1), "GND is an internal plane"), (json!("top_silk"), "not a copper layer"), (json!("multilayer"), "not a copper layer"), (json!(9), "no copper layer 9"), (json!("PWR"), "`pwr` is not a layer")] {
+            let e = line(&mut s, layer).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+        }
+        assert_eq!(s.project.boards[0].items.len(), 4);
     }
 }

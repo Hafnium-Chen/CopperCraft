@@ -36,6 +36,8 @@ pub(super) enum Unsure {
     Gone(String),
     /// Footprints with different pads have its name: a part for each.
     Several(Vec<String>),
+    /// It came from Altium, and this built-in part's footprint only has its name.
+    SameName(String),
 }
 
 impl Unsure {
@@ -45,6 +47,8 @@ impl Unsure {
             Unsure::Gone(id) => (json!({"designator": designator, "footprint": footprint, "chosen_part": id}), chosen_gone(designator, id)),
             Unsure::Several(ids) => (json!({"designator": designator, "footprint": footprint, "parts": ids}),
                 json!(format!("{designator} does not say which part its footprint {footprint} came from, and footprints with different pads have that name ({}), so it is left as it is: give it one with pcb.tools.update_footprint_from_library {{\"designators\": [\"{designator}\"], \"part\": ...}}", super::footprint::few(ids)))),
+            Unsure::SameName(id) => (json!({"designator": designator, "footprint": footprint, "same_name": id}),
+                json!(format!("{designator} came from Altium with its footprint {footprint}, and the built-in one of that name may have other pads, so it is left as it is: to give it the built-in one, use pcb.tools.update_footprint_from_library {{\"designators\": [\"{designator}\"], \"part\": \"{id}\"}}"))),
         }
     }
 }
@@ -64,8 +68,16 @@ pub(super) fn source<'a>(s: &'a Session, sheet: Option<&sch::Component>, name: &
             return Ok(Some(own));
         }
     }
+    let altium = s.came_from_altium();
+    if altium {
+        let key = name.to_lowercase();
+        let named = super::footprint::by_name(s, |n| n == key).remove(&key).unwrap_or_default();
+        let (_, found) = super::needs::for_altium(s, &named);
+        if let (1, Some(p)) = (super::footprint::by_pads(&found).len(), found.last()) { return Ok(Some(p)) }
+    }
     match super::footprint::named(s, name) {
         Named::None => Ok(None),
+        Named::One(p) if altium && super::needs::built_in(p) => Err(Unsure::SameName(p.id.clone())),
         Named::One(p) => Ok(Some(p)),
         Named::Several(ids) => Err(Unsure::Several(ids)),
     }
@@ -78,8 +90,10 @@ pub fn part_to_edit(s: &Session, board_i: usize, designator: &str) -> Result<Str
     let name = &c.footprint.name;
     let sheet = sheet_parts(s);
     let sheet = sheet.get(designator);
+    let imported = || Error::Refused(format!("{designator}'s footprint {name} is in no library part (it came from an import); make a part for it with File > New > Library > PCB Library"));
     let part = match source(s, sheet, name) {
         Ok(p) => p,
+        Err(Unsure::SameName(_)) => return Err(imported()),
         Err(Unsure::Several(_)) => None,
         Err(Unsure::Gone(id)) => return Err(Error::Refused(format!("{designator}'s footprint was chosen from part {id}, which is in no library: add that part to the project library, or choose another footprint in Tools > Footprint Manager"))),
     };
@@ -95,7 +109,7 @@ pub fn part_to_edit(s: &Session, board_i: usize, designator: &str) -> Result<Str
         }
     }
     match same[..] {
-        [] => return Err(Error::Refused(format!("{designator}'s footprint {name} is in no library part (it came from an import); make a part for it with File > New > Library > PCB Library"))),
+        [] => return Err(imported()),
         [one] => return Ok(one.to_string()),
         _ => {}
     }
@@ -108,9 +122,25 @@ fn named(c: &sch::Component, p: &Part) -> bool {
     [super::choosefp::chosen_id(c), Some(&c.lib_ref)].into_iter().flatten().any(|id| id.eq_ignore_ascii_case(&p.id))
 }
 
+/// The components with the footprint `name` by the id of the part they were placed from, where
+/// the sheet says which: (board, designator).
+pub(super) fn placed_from(s: &Session, name: &str) -> HashMap<String, Vec<(usize, String)>> {
+    let sheet = sheet_parts(s);
+    let mut out: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    for (board, d) in super::part_fp::placed(s, name) {
+        if let Some(c) = sheet.get(&d)
+            && let Ok(Some(p)) = source(s, Some(c), name)
+            && named(c, p)
+        {
+            out.entry(p.id.clone()).or_default().push((board, d));
+        }
+    }
+    out
+}
+
 /// The built-in part that `id` is an editable copy of (see part.open).
 fn copied_from<'a>(s: &'a Session, id: &str) -> Option<&'a Part> {
-    let builtin = |b: &str| s.library.get(b).filter(|p| s.part_source(&p.id) == "Built-in");
+    let builtin = |b: &str| s.library.get(b).filter(|p| coppercraft_parts::starter().contains(p));
     s.copied_from.get(id).and_then(|b| builtin(b)).or_else(|| builtin(id.strip_suffix("-EDIT")?))
 }
 
@@ -129,7 +159,7 @@ pub fn saved_users(s: &Session, id: &str) -> Vec<(usize, String)> {
             let on_sheet = sheet.get(&c.designator);
             let wanted = match (on_sheet, source(s, on_sheet, name)) {
                 (Some(k), Ok(Some(p))) if named(k, p) => p.id == saved.id || base.is_some_and(|b| b.id == p.id) || (same && p.footprint == saved.footprint),
-                (_, Ok(_) | Err(Unsure::Several(_))) => same,
+                (_, Ok(_) | Err(Unsure::Several(_) | Unsure::SameName(_))) => same,
                 (_, Err(Unsure::Gone(_))) => false,
             };
             if wanted {

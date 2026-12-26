@@ -3,6 +3,15 @@ use coppercraft_model::geom::{BoardPlacement, mm};
 use coppercraft_model::pcb::Board;
 use coppercraft_parts::Trust;
 
+#[test]
+fn a_symbol_with_an_absurd_unit_number_is_skipped_with_the_reason() {
+    let lib = |unit: &str| format!(r#"(kicad_symbol_lib (symbol "X" (property "Reference" "U") (symbol "X_{unit}_1" (pin input line (at 0 0 0) (length 1) (name "A") (number "1")))))"#);
+    assert_eq!(parse_symbols(&lib("40"), "L").unwrap().0[0].0.part.units.len(), 40);
+    let (parts, skipped) = parse_symbols(&lib("5000"), "L").unwrap();
+    assert!(parts.is_empty(), "{} units", parts[0].0.part.units.len());
+    assert!(skipped[0].1.contains("unit 5000"), "{skipped:?}");
+}
+
 const SYM: &str = r##"(kicad_symbol_lib (version 20241209) (generator "x")
   (symbol "R" (pin_numbers (hide yes)) (pin_names (offset 0))
     (property "Reference" "R" (at 2 0 90))
@@ -303,7 +312,7 @@ fn a_slot_along_the_pads_y_turns_the_pad() {
     assert!(f.items.iter().any(|i| matches!(&i.kind, Kind::Region { polygon, .. } if polygon.outline.contains(&pt(mm(8.0), 0)))));
     // Written back as a KiCad footprint it reads the same.
     let lm = crate::layers::LayerMap::new(&Board::default());
-    let again = parse_footprint(&crate::pcb::footprint_file(&lm, &f, "SLOT").to_text()).unwrap().footprint;
+    let again = parse_footprint(&crate::pcb::footprint_file(&lm, &f, "SLOT", &Default::default(), &|_| vec![]).to_text()).unwrap().footprint;
     let back: Vec<_> = pads(&again).iter().map(|p| (p.angle, p.size, p.hole.as_ref().map(|h| (h.diameter, h.slot)))).collect();
     assert_eq!(back, got);
 }
@@ -336,7 +345,7 @@ fn pad_layers_decide_copper_mask_and_paste() {
     // A back pad would land on an inner layer of a four layer board, so it is left out and named.
     assert!(p.warnings.iter().any(|w| w.contains("pad 4") && w.contains("back")), "{:?}", p.warnings);
     let lm = crate::layers::LayerMap::new(&Board::default());
-    let again = parse_footprint(&crate::pcb::footprint_file(&lm, &p.footprint, "LAYERS").to_text()).unwrap().footprint;
+    let again = parse_footprint(&crate::pcb::footprint_file(&lm, &p.footprint, "LAYERS", &Default::default(), &|_| vec![]).to_text()).unwrap().footprint;
     assert_eq!(openings(&again), want);
     assert_eq!(pads(&again).iter().map(|d| (closed(d.size, d.expansion.mask), closed(d.size, d.expansion.paste))).collect::<Vec<_>>(), [(false, true), (true, false), (false, false)]);
 }
@@ -440,4 +449,27 @@ fn footprint_rule_areas_become_keepouts_and_cutouts() {
         assert_eq!(p.warnings.iter().filter(|w| w.contains(what)).count(), 1, "{what}: {:?}", p.warnings);
     }
     assert_eq!(p.warnings.len(), 4, "{:?}", p.warnings);
+}
+
+/// A through-hole custom pad is its anchor plus drawn copper on every layer the pad is on.
+#[test]
+fn a_through_hole_custom_pads_shapes_are_on_every_copper_layer() {
+    let pad = |layers: &str| format!(r#"(footprint "TAB"
+      (pad "1" thru_hole custom (at 0 0) (size 1 1) (drill 0.6) (layers {layers} "*.Mask") (options (anchor circle))
+        (primitives (gr_poly (pts (xy 0 0) (xy 2 0) (xy 2 1)) (width 0) (fill yes)) (gr_line (start 0 0) (end -2 0) (width 0.3)))))"#);
+    let added = |f: &Footprint| -> Vec<Layer> { f.items.iter().filter_map(|i| match &i.kind { Kind::Region { layer, .. } | Kind::Track { layer, .. } => Some(*layer), _ => None }).filter(|l| l.is_copper()).collect() };
+    let p = parse_footprint(&pad("\"*.Cu\"")).unwrap();
+    assert_eq!(added(&p.footprint), [Layer::MultiLayer; 2]);
+    assert!(!p.warnings.iter().any(|w| w.contains("every copper layer")), "{:?}", p.warnings);
+    // KiCad has no all-layers graphic: written back, each shape is drawn on each copper layer.
+    let lm = crate::layers::LayerMap::new(&Board::default());
+    let text = crate::pcb::footprint_file(&lm, &p.footprint, "TAB", &Default::default(), &|_| vec![]).to_text();
+    for l in ["F.Cu", "B.Cu"] {
+        assert_eq!(text.matches(&format!("(layer \"{l}\")")).count(), if l == "F.Cu" { 3 } else { 2 }, "{text}");
+    }
+    // Copper on the front alone stays there; the outer two layers have no name here but every layer.
+    assert_eq!(added(&parse_footprint(&pad("\"F.Cu\"")).unwrap().footprint), [Layer::Copper(0); 2]);
+    let outer = parse_footprint(&pad("\"F&B.Cu\"")).unwrap();
+    assert_eq!(added(&outer.footprint), [Layer::MultiLayer; 2]);
+    assert!(outer.warnings.iter().any(|w| w.contains("pad 1") && w.contains("every copper layer")), "{:?}", outer.warnings);
 }

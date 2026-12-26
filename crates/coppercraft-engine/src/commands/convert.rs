@@ -4,6 +4,7 @@
 use super::nettools::{layer_label, layer_of};
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, Sel, Session, params};
+use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, Placement};
 use coppercraft_model::{Id, pcb};
 use serde::Deserialize;
@@ -109,25 +110,10 @@ cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Conve
         Ok(json!({"ids": out}))
     });
 
-/// The same layer on the other side of the board, for a part flipped to the bottom.
-pub(super) fn other_side(l: pcb::Layer, last: u8) -> pcb::Layer {
-    use pcb::Layer as L;
-    match l {
-        L::Copper(n) => L::Copper(last.saturating_sub(n)),
-        L::TopOverlay => L::BottomOverlay,
-        L::BottomOverlay => L::TopOverlay,
-        L::TopPaste => L::BottomPaste,
-        L::BottomPaste => L::TopPaste,
-        L::TopSolder => L::BottomSolder,
-        L::BottomSolder => L::TopSolder,
-        l => l.paired_mechanical(),
-    }
-}
-
 /// A footprint primitive placed on the board by `pl`: moved, turned and, on the bottom, mirrored
 /// onto the bottom layers.
-pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) -> pcb::Kind {
-    let side = |l: pcb::Layer| if pl.mirror { other_side(l, last) } else { l };
+pub(super) fn placed(k: &pcb::Kind, pl: &Placement, flip: Flip, designator: &str) -> pcb::Kind {
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(flip) } else { l };
     let arc = |a: &Arc| Arc { centre: pl.apply(a.centre), start: pl.angle(a.start), sweep: if pl.mirror { -a.sweep } else { a.sweep }, radius: a.radius };
     let mut k = k.clone();
     match &mut k {
@@ -185,14 +171,14 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
         if let Some(c) = comps.iter().map(|&k| &b.components[k]).find(|c| c.locked) {
             return Err(Error::Refused(format!("{} is locked: unlock it in its properties first", c.designator)));
         }
-        let last = (b.stack.copper_count().max(2) - 1) as u8;
+        let flip = b.flip();
         let mut made: Vec<(String, Id, Vec<pcb::Item>)> = vec![];
         for &k in &comps {
             let c = &b.components[k];
             let pl = c.placement.xf();
             made.push((c.designator.clone(), c.id, c.footprint.items.iter().map(|i| {
                 let mut i = i.clone();
-                i.kind = placed(&i.kind, &pl, last, &c.designator);
+                i.kind = placed(&i.kind, &pl, flip, &c.designator);
                 if let pcb::Kind::Pad(p) = &i.kind {
                     i.net = i.net.or(p.net);
                 }
@@ -380,7 +366,7 @@ mod tests {
                 name: name.into(), at: pt(mm(x), mm(3.0)), angle: 20.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom, mid: None,
                 expansion: Default::default(), hole: Some(Hole { diameter: mm(0.5), slot: None, plated: true }), net: None,
             });
-            let text = Text { layer: Layer::TopOverlay, at: pt(mm(1.0), mm(-2.0)), text: "AB".into(), height: mm(1.0), stroke: mm(0.1), angle: 25.0, mirror: false, font: Default::default() };
+            let text = Text { layer: Layer::TopOverlay, at: pt(mm(1.0), mm(-2.0)), text: "AB".into(), height: mm(1.0), stroke: mm(0.1), angle: 25.0, mirror: false, font: Default::default(), text_box: None };
             for (id, kind) in new.into_iter().zip([pad("T", 0.0, Some((PadShape::Rect, pt(mm(2.0), mm(1.5))))), pad("U", 4.0, None), Kind::Text(text)]) {
                 c.footprint.items.push(pcb::Item { id, origin: None, net: None, kind });
             }

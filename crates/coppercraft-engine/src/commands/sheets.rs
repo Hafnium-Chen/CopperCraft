@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_SHEET_ENTRY_SET, &SCH_SYNC_ENTRIES, &EDIT_TO_FRONT, &EDIT_TO_BACK, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
+    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_SHEET_ENTRY_SET, &SCH_SYNC_ENTRIES, &EDIT_TO_FRONT, &EDIT_TO_BACK, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE, &SCH_NET_NAMING]
 }
 
 // ---- sheet size and title block
@@ -139,16 +139,16 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
 }
 
 cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's), `border_color` and `sheet_color` (the border's and the paper's colour, #RRGGBB or null for the usual one), `show_border` and `show_zones` (false leaves out the border lines or the zone numbers and letters), `params` ([{name, value}] sets any other sheet parameter) and `remove_params` ([names] takes parameters away), the document font (`font`: stroke or a bundled family, `font_size`), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `subtitle`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`), `notes` ([\"text\", ...], numbered in order) and `revisions` ([{rev, date, note, by}], oldest first); a new list replaces the old one and [] clears it. A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
-    example: json!({"sheet": 0, "size": "A3", "orientation": "landscape", "template": "Standard", "title": "Power", "drawn_by": "TH"}),
+    example: json!({"sheet": 0, "size": "A3", "orientation": "landscape", "template": "Standard", "title": "Power", "drawn_by": "AB"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] sheet: usize, name: Option<String>, #[serde(flatten)] f: SheetFields }
         let a: A = params("sch.sheet.set", v)?;
         let templates = coppercraft_model::frame::templates(&s.project);
-        let sh = sheet_mut(s, a.sheet)?;
         if let Some(n) = a.name {
-            sh.name = n;
+            super::top_sheet::rename(s, a.sheet, n)?;
         }
+        let sh = sheet_mut(s, a.sheet)?;
         apply_sheet_fields(&templates, sh, a.f)?;
         Ok(super::frames::sheet_json(sh))
     });
@@ -177,6 +177,16 @@ fn find_sheet(s: &Session, v: &Value) -> Result<usize> {
     }
 }
 
+/// The ending of a sheet's file: Altium's in a design that came from Altium and goes back there.
+pub(super) fn file_ending(p: &coppercraft_model::Project) -> &'static str {
+    if p.altium.is_some() { "SchDoc" } else { "ccsch" }
+}
+
+/// The file name of a new sheet called `name`.
+pub fn file_name(p: &coppercraft_model::Project, name: &str) -> String {
+    format!("{name}.{}", file_ending(p))
+}
+
 cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet symbol for `child_sheet` (index or name) with its top left corner at `at`. A sheet entry is made for each port on the child sheet (inputs and bidirectional ports on the left, outputs on the right); `size` defaults to fit them. Without `child_sheet`, give `name`, `file` and `entries` yourself. Set `create_child` to also create the named sheet in the same undo step. Place several symbols for one child sheet, or name one `Repeat(Name, 1, 4)`, to use its circuit several times: each use gets its own parts (R1.1, R1.2).", edits: true,
     example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "child_sheet": "Power"}),
     run: |s, v| {
@@ -188,7 +198,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         }
         let (mut name, mut file) = (a.name.unwrap_or_default(), a.file.unwrap_or_default());
         if a.create_child && file.is_empty() {
-            file = format!("{}.SchDoc", coppercraft_connect::channels::symbol_name(&name));
+            file = file_name(&s.project, coppercraft_connect::channels::symbol_name(&name));
         }
         let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect();
         if let Some(c) = &a.child_sheet {
@@ -252,7 +262,7 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
         }
         let name = coppercraft_connect::channels::symbol_name(&ss.name).to_string();
         let id = s.project.new_id();
-        let file = if ss.file.is_empty() { format!("{name}.SchDoc") } else { ss.file.clone() };
+        let file = if ss.file.is_empty() { file_name(&s.project, &name) } else { ss.file.clone() };
         // The child looks like its parent: the same paper and title block.
         let (size, template) = (s.project.sheets[a.sheet].size, s.project.sheets[a.sheet].template.clone());
         s.project.sheets.push(sch::Sheet { id, name, file, size, template, ..Default::default() }.into());
@@ -568,7 +578,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction: at. No-ERC marker: violation (a kind of sch.erc or a list of them, \"\" for every one), at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -714,9 +724,14 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 k if set_font(&mut t.font, k, val_)? => {}
                 _ => return Err(unknown("text", "text, size, angle, at, justify, font, bold, italic")),
             },
-            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => match key.as_str() {
+            sch::Kind::Junction { at } => match key.as_str() {
                 "at" => *at = at_of(val_)?,
-                _ => return Err(unknown("marker", "at")),
+                _ => return Err(unknown("junction", "at")),
+            },
+            sch::Kind::NoErc { at, violation } => match key.as_str() {
+                "at" => *at = at_of(val_)?,
+                "violation" => *violation = super::check::marker_rules(val_)?,
+                _ => return Err(unknown("no-ERC marker", "violation, at")),
             },
             sch::Kind::Component(c) => {
                 let text: String = match val_ {
@@ -789,6 +804,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                     if !text.is_empty() {
                         p.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
                     }
+                    p.tidy();
                 }
             },
             sch::Kind::Blanket(bl) => match key.as_str() {
@@ -834,7 +850,7 @@ pub(crate) fn canonical(name: &str) -> String {
 
 // ---- net identifier scope
 
-cmd!(SCH_NET_SCOPE, "sch.set_net_scope", "Net Identifier Scope", "Choose how far net labels and ports reach, stored in the project. Automatic: Global without sheet symbols, Hierarchical with them. Global: labels and ports join by name on every sheet. Flat: labels stay on their sheet, ports join by name everywhere. Hierarchical: labels stay on their sheet and a port joins the sheet entry of the same name above it. Strict Hierarchical: as Hierarchical, and power ports stay on their sheet too. Power ports are global in every other scope. Hidden pins are global in all scopes.", edits: true,
+cmd!(SCH_NET_SCOPE, "sch.set_net_scope", "Net Identifier Scope", "Choose how far net labels and ports reach, stored in the project. Automatic: Hierarchical when a sheet symbol has entries, Flat when the symbols have none but there are ports, otherwise Global. Global: labels and ports join by name on every sheet. Flat: labels stay on their sheet, ports join by name everywhere. Hierarchical: labels stay on their sheet and a port joins the sheet entry of the same name above it. Strict Hierarchical: as Hierarchical, and power ports stay on their sheet too. Power ports are global in every other scope. Hidden pins are global in all scopes.", edits: true,
     example: json!({"scope": "Hierarchical"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -845,11 +861,56 @@ cmd!(SCH_NET_SCOPE, "sch.set_net_scope", "Net Identifier Scope", "Choose how far
         Ok(json!({"scope": scope.name()}))
     });
 
+cmd!(SCH_NET_NAMING, "sch.set_net_naming", "Net Naming Options", "Choose which of a net's names it gets, stored in the project; each is off until you turn it on. sheet_numbers: a net that a net label names and that stays on one sheet gets that sheet's number, so CLK on sheet 3 is CLK_3 (number the sheets first with sch.tools.annotation.number_schematic_sheets; no effect with the Global scope). power_ports_first: a power port's name wins over a net label's. higher_level_first: of two names of the same kind, the one on the higher sheet wins. Options you leave out stay as they are. Nets change their names, so run pcb.update_from_schematic after it.", edits: true,
+    example: json!({"sheet_numbers": true, "power_ports_first": false}),
+    run: |s, v| {
+        use coppercraft_connect::{HIGHER_PARAM, NUMBERS_PARAM, NetScope, POWER_PARAM, naming_option, net_scope};
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { sheet_numbers: Option<bool>, power_ports_first: Option<bool>, higher_level_first: Option<bool> }
+        let a: A = params("sch.set_net_naming", v)?;
+        let given = [(NUMBERS_PARAM, a.sheet_numbers), (POWER_PARAM, a.power_ports_first), (HIGHER_PARAM, a.higher_level_first)];
+        if given.iter().all(|g| g.1.is_none()) {
+            return Err(Error::Refused("say which option to change: sheet_numbers, power_ports_first or higher_level_first, each true or false".into()));
+        }
+        for (name, on) in given.into_iter().filter_map(|(n, on)| Some((n, on?))) {
+            s.project.params.retain(|p| !p.name.eq_ignore_ascii_case(name));
+            if on {
+                set_param(&mut s.project.params, name, "1".into());
+            }
+        }
+        let on = |name| naming_option(&s.project.params, name);
+        let mut warnings = vec![];
+        if on(NUMBERS_PARAM) {
+            let bare: Vec<&str> = s.project.sheets.iter().filter(|sh| coppercraft_model::param(&sh.params, "SheetNumber").is_none_or(|n| ["", "*"].contains(&n.trim()))).map(|sh| sh.name.as_str()).collect();
+            if net_scope(&s.project) == NetScope::Global {
+                warnings.push("the net scope is Global, so no net stays on one sheet and none gets a number (sch.set_net_scope changes it)".to_string());
+            } else if !bare.is_empty() {
+                warnings.push(format!("these sheets have no number, so their nets get none: {} (sch.tools.annotation.number_schematic_sheets numbers them)", bare.join(", ")));
+            }
+        }
+        Ok(json!({"sheet_numbers": on(NUMBERS_PARAM), "power_ports_first": on(POWER_PARAM), "higher_level_first": on(HIGHER_PARAM), "warnings": warnings}))
+    });
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
     use coppercraft_model::{pcb, sch};
     use serde_json::{Value, json};
+
+    #[test]
+    fn net_naming_options_change_only_what_is_given() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        assert!(s.run("sch.set_net_naming", json!({})).unwrap_err().to_string().contains("sheet_numbers"));
+        assert!(s.run("sch.set_net_naming", json!({"sheet_number": true})).is_err());
+        let r = s.run("sch.set_net_naming", json!({"sheet_numbers": true, "higher_level_first": true})).unwrap();
+        assert!(r["warnings"][0].as_str().unwrap().contains("Main"), "{r}");
+        s.run("sch.tools.annotation.number_schematic_sheets", json!({})).unwrap();
+        let r = s.run("sch.set_net_naming", json!({"higher_level_first": false})).unwrap();
+        assert_eq!(r, json!({"sheet_numbers": true, "power_ports_first": false, "higher_level_first": false, "warnings": []}));
+        assert_eq!(s.project.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), [coppercraft_connect::NUMBERS_PARAM]);
+    }
 
     fn net_of_pad(s: &Session, des: &str, pad: &str) -> Option<String> {
         let b = &s.project.boards[0];

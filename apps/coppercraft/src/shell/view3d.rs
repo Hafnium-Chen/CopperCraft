@@ -243,7 +243,7 @@ impl Shell {
     }
 
     fn v3_key(&self) -> BuildKey {
-        (self.session.project_generation(), self.session.edits)
+        (self.session.project_generation(), self.flats.mark(self.session.edits))
     }
 
     pub(super) fn v3_reset(&self) {

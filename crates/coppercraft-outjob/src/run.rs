@@ -1,12 +1,15 @@
 //! Running a job: expand templates, generate, write loose files or a zip.
 
-use crate::{Container, Error, Kind, OutJob, Output, Result, outputs};
-use coppercraft_gerber::Options;
+use crate::{Container, Error, GerberSettings, Kind, OutJob, Output, Result, outputs};
+use coppercraft_gerber::{Options, Plot};
 use coppercraft_geom::{mm, to_mm};
 use coppercraft_model::Project;
+use coppercraft_model::pcb::Board;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OutputReport {
@@ -48,6 +51,11 @@ struct Ctx<'a> {
     board: &'a str,
     variant: &'a str,
     date: String,
+    drawn: &'a Drawn,
+    /// The enabled fab outputs of the same board that go with this one, by name: those of its own
+    /// container, or of the whole job when it holds no Gerber or drill output.
+    beside: Vec<(&'a str, &'a Kind)>,
+    open: &'a OpenNets<'a>,
 }
 
 impl Ctx<'_> {
@@ -78,30 +86,70 @@ fn file_name(template: &str, default: &str, ctx: &Ctx) -> String {
     safe_rel(&f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| default.to_string())
 }
 
-fn gerber_files(board: &coppercraft_model::pcb::Board, s: &crate::GerberSettings, ext: &[&str], filter_layers: bool) -> Vec<(String, Vec<u8>)> {
-    let opts = Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm), mechanical: s.mechanical.clone(), absolute: s.absolute };
-    coppercraft_gerber::render(board, &opts)
-        .into_iter()
-        .filter(|(name, _)| ext.iter().any(|e| name.ends_with(e)))
-        .filter(|(name, _)| {
-            if !filter_layers {
-                return true;
-            }
-            let base = name.rsplit_once('.').map_or(name.as_str(), |x| x.0);
-            let suffix = base.rsplit_once('-').map_or(base, |x| x.1);
-            (s.layers.is_empty() || s.layers.iter().any(|l| l == suffix)) && !s.exclude.iter().any(|l| l == suffix)
+fn options(s: &GerberSettings) -> Options {
+    Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm), mechanical: s.mechanical.clone(), absolute: s.absolute }
+}
+
+/// A board by its place in the project, the settings it was drawn with, and its files.
+type DrawnBoard = (usize, GerberSettings, Rc<Vec<Plot>>);
+
+/// The Gerber and drill files of a run, each board drawn once for all outputs with the same
+/// settings, and the open nets of each board, looked for once.
+#[derive(Default)]
+struct Drawn(RefCell<Vec<DrawnBoard>>, RefCell<std::collections::BTreeMap<usize, Option<String>>>);
+
+impl Drawn {
+    fn of(&self, board: &Board, bi: usize, s: &GerberSettings) -> Rc<Vec<Plot>> {
+        let key = GerberSettings { layers: vec![], exclude: vec![], ..s.clone() };
+        let had = self.0.borrow().iter().find(|d| d.0 == bi && d.1 == key).map(|d| d.2.clone());
+        had.unwrap_or_else(|| {
+            let plots = Rc::new(coppercraft_gerber::plot(board, &options(&key)));
+            self.0.borrow_mut().push((bi, key, plots.clone()));
+            plots
         })
-        .map(|(n, t)| (n, t.into_bytes()))
-        .collect()
+    }
+
+    /// The files the Gerber and drill outputs among `kinds` write; with none of those, all that `s` draws.
+    fn written(&self, board: &Board, bi: usize, kinds: &[(&str, &Kind)], s: &GerberSettings) -> Vec<Plot> {
+        let mut out: Vec<Plot> = vec![];
+        let mut any = false;
+        for (_, kind) in kinds {
+            if let Kind::Gerber(g) | Kind::NcDrill(g) = kind {
+                any = true;
+                out.extend(self.of(board, bi, g).iter().filter(|p| writes(kind, &p.name)).cloned());
+            }
+        }
+        if !any {
+            return self.of(board, bi, s).to_vec();
+        }
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|p| seen.insert(p.name.clone()));
+        out
+    }
+}
+
+/// Whether a Gerber or drill output of `kind` writes the file `name`.
+fn writes(kind: &Kind, name: &str) -> bool {
+    match kind {
+        Kind::Gerber(s) => name.ends_with(".gbr") && s.keeps(name),
+        Kind::NcDrill(_) => name.ends_with(".drl"),
+        _ => false,
+    }
 }
 
 /// Makes the files of the outputs this crate cannot make itself (the check reports, which need
 /// the engine's checks): `None` for a kind it does not make.
-pub type Made<'a> = dyn Fn(&Kind) -> Option<Vec<(String, Vec<u8>)>> + 'a;
+pub type Made<'a> = dyn Fn(&Kind, Option<&str>) -> Option<Vec<(String, Vec<u8>)>> + 'a;
+
+/// Says which nets of a board are still open, if any: found by the caller, as `Made` is.
+pub type OpenNets<'a> = dyn Fn(&Board) -> Option<String> + 'a;
 
 fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Vec<u8>)>> {
     let bi = board_index.unwrap_or(0);
     let board = &project.boards[bi];
+    if matches!(out.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::Ipc2581) {
+        warnings.extend(ctx.drawn.1.borrow_mut().entry(bi).or_insert_with(|| (ctx.open)(board)).clone());
+    }
     if matches!(out.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_)) {
         coppercraft_gerber::check_vias(board).map_err(Error::Vias)?;
         for w in coppercraft_gerber::fab_warnings(board) {
@@ -111,26 +159,43 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
         }
     }
     Ok(match &out.kind {
-        Kind::Gerber(s) => gerber_files(board, s, &[".gbr"], true),
-        Kind::NcDrill(s) => gerber_files(board, s, &[".drl"], false),
-        Kind::GerberJob(s) => gerber_files(board, s, &[".gbrjob"], false),
+        k @ (Kind::Gerber(s) | Kind::NcDrill(s)) => {
+            let plots = ctx.drawn.of(board, bi, s);
+            if matches!(k, Kind::Gerber(_)) {
+                let missing: Vec<&str> = s.layers.iter().filter(|l| !plots.iter().any(|p| p.name.ends_with(".gbr") && l.eq_ignore_ascii_case(crate::layer_of(&p.name)))).map(String::as_str).collect();
+                if !missing.is_empty() {
+                    warnings.push(format!("no file for {}: the board has nothing to plot there", missing.join(", ")));
+                }
+            }
+            plots.iter().filter(|p| writes(k, &p.name)).map(|p| (p.name.clone(), p.text.clone().into_bytes())).collect()
+        }
+        Kind::GerberJob(s) => {
+            let files = ctx.drawn.written(board, bi, &ctx.beside, s);
+            let (name, text) = coppercraft_gerber::job(board, &s.stem, &files.iter().collect::<Vec<_>>());
+            vec![(name, text.into_bytes())]
+        }
         Kind::Bom(s) => vec![(file_name(&s.file, &format!("{{project}}-BOM.{}", s.format.extension()), ctx), outputs::bom(project, board_index.map(|_| &**board), variant, s, warnings)?)],
-        Kind::PickAndPlace(s) => vec![(file_name(&s.file, "{project}-PnP.csv", ctx), outputs::pnp(project, board, variant, s, warnings).into_bytes())],
+        Kind::PickAndPlace(s) => vec![(file_name(&s.file, "{project}-PnP.csv", ctx), outputs::pnp(project, board, variant, s, warnings)?.into_bytes())],
         Kind::Netlist(s) => vec![(file_name(&s.file, &format!("{{project}}-netlist.{}", s.format.extension()), ctx), outputs::netlist(project, s, warnings).into_bytes())],
         Kind::FabNotes(s) => {
-            let files = coppercraft_gerber::render(board, &Options { stem: s.stem.clone(), ..Options::default() });
-            vec![(file_name(&s.file, "readme.txt", ctx), crate::fabnotes::readme(board, &files).into_bytes())]
+            let own = GerberSettings { stem: s.stem.clone(), ..Default::default() };
+            let mut files: Vec<String> = ctx.drawn.written(board, bi, &ctx.beside, &own).into_iter().map(|p| p.name).collect();
+            let jobs: Vec<&str> = ctx.beside.iter().filter_map(|(_, k)| if let Kind::GerberJob(g) = k { Some(g.stem.as_str()) } else { None }).collect();
+            files.extend(if ctx.beside.is_empty() { vec![s.stem.as_str()] } else { jobs }.into_iter().map(|stem| coppercraft_gerber::job(board, stem, &[]).0));
+            let all = ctx.drawn.of(board, bi, &own);
+            let drills: Vec<&Plot> = all.iter().filter(|p| p.name.ends_with(".drl")).collect();
+            vec![(file_name(&s.file, "readme.txt", ctx), crate::fabnotes::readme(board, &drills, &files).into_bytes())]
         }
         Kind::SchematicPdf(_) if project.sheets.is_empty() => {
             warnings.push("no schematic sheets, so no schematic PDF (add sheets with sch.sheet.add, or turn this output off)".into());
             vec![]
         }
-        Kind::SchematicPdf(settings) => vec![(ctx.expand("{project}-Schematic.pdf"), crate::pdfs::schematic_variant(project, &ctx.date, settings.unwrap_or_default(), variant).map_err(Error::Pdf)?)],
+        Kind::SchematicPdf(settings) => vec![(ctx.expand("{project}-Schematic.pdf"), crate::pdfs::schematic_variant(project, &ctx.date, settings.unwrap_or_default(), Some(variant.unwrap_or(""))).map_err(Error::Pdf)?)],
         Kind::AssemblyPdf => vec![(ctx.expand("{project}-Assembly.pdf"), crate::pdfs::assembly(project, bi, variant, &ctx.date, warnings).map_err(Error::Pdf)?)],
         Kind::FabDrawingPdf => vec![(ctx.expand("{project}-Fab-Drawing.pdf"), crate::pdfs::fab_drawing(project, bi, &ctx.date).map_err(Error::Pdf)?)],
-        Kind::Ipc2581 => vec![(ctx.expand("{project}-IPC-2581C.xml"), crate::ipc2581::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Ipc2581)?.into_bytes())],
+        Kind::Ipc2581 => vec![(ctx.expand("{project}-IPC-2581C.xml"), crate::ipc2581::write_with(project, bi, variant, &crate::ipc2581::now(), &openings(&ctx.beside, warnings), warnings).map_err(Error::Ipc2581)?.into_bytes())],
         Kind::Step => vec![(ctx.expand("{project}-3D.step"), crate::step::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Step)?.into_bytes())],
-        Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => match made(&out.kind) {
+        Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => match made(&out.kind, variant) {
             Some(files) => files,
             None => return Err(Error::Soon(format!("{} (check reports are made by the outjob.run command)", out.kind.id()))),
         },
@@ -139,21 +204,36 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
     })
 }
 
-/// The enabled Gerber and drill outputs of board `bi` in a job run for board `run_for`, whether or
-/// not this run makes them: each one's name and whether it writes from absolute zero.
-fn origins<'a>(job: &'a OutJob, project: &Project, run_for: usize, bi: usize) -> Vec<(&'a str, bool)> {
+/// The enabled Gerber, drill and job file outputs of board `bi` in `containers` of a job run for
+/// board `run_for`, whether or not this run makes them.
+fn fab_outputs<'a>(containers: &'a [Container], project: &Project, run_for: usize, bi: usize) -> Vec<(&'a str, &'a Kind)> {
     let of = |o: &Output| o.source.as_deref().filter(|n| !n.is_empty()).map_or(Some(run_for), |n| project.boards.iter().position(|b| b.name == n));
-    let enabled = job.containers.iter().flat_map(|c| &c.outputs).filter(|o| o.enabled && of(o) == Some(bi));
-    enabled.filter_map(|o| match &o.kind {
-        Kind::Gerber(g) | Kind::NcDrill(g) => Some((o.name.as_str(), g.absolute)),
-        _ => None,
-    }).collect()
+    let enabled = containers.iter().flat_map(|c| &c.outputs).filter(|o| o.enabled && of(o) == Some(bi));
+    enabled.filter(|o| matches!(o.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_))).map(|o| (o.name.as_str(), &o.kind)).collect()
+}
+
+/// Each Gerber and drill output of `outputs`, and whether it writes from absolute zero.
+fn origins<'a>(outputs: &[(&'a str, &Kind)]) -> Vec<(&'a str, bool)> {
+    outputs.iter().filter_map(|(name, kind)| if let Kind::Gerber(g) | Kind::NcDrill(g) = kind { Some((*name, g.absolute)) } else { None }).collect()
+}
+
+/// The mask and paste openings of the Gerber outputs in `beside`, for a file that has settings of
+/// neither. Warns when the outputs differ: the first is followed.
+fn openings(beside: &[(&str, &Kind)], warnings: &mut Vec<String>) -> Options {
+    let mut gerbers = beside.iter().filter_map(|(name, kind)| if let Kind::Gerber(g) = kind { Some((*name, g)) } else { None });
+    let Some((name, first)) = gerbers.next() else { return Options::default() };
+    let of = |g: &GerberSettings| (g.mask_expansion_mm, g.paste_expansion_mm);
+    let other: Vec<&str> = gerbers.filter(|(_, g)| of(g) != of(first)).map(|x| x.0).collect();
+    if !other.is_empty() {
+        warnings.push(format!("the mask and paste openings are those of {name}, and {} has others (set the mask and paste expansion the same on all of them)", other.join(", ")));
+    }
+    options(first)
 }
 
 /// Output `o` of `board`, with a pick and place file taking absolute zero from the job's Gerber and
 /// drill outputs of that board (`gerbers`) so the files line up. Warns when they differ among
 /// themselves or from its settings. Any other output is as it was.
-fn on_one_origin<'a>(o: &'a Output, board: &coppercraft_model::pcb::Board, gerbers: &[(&str, bool)], warnings: &mut Vec<String>) -> Cow<'a, Output> {
+fn on_one_origin<'a>(o: &'a Output, board: &Board, gerbers: &[(&str, bool)], warnings: &mut Vec<String>) -> Cow<'a, Output> {
     let Kind::PickAndPlace(s) = &o.kind else { return Cow::Borrowed(o) };
     let absolute = s.absolute || !gerbers.is_empty() && gerbers.iter().all(|g| g.1);
     let origin = board.options.as_ref().map(|o| o.origin).unwrap_or_default();
@@ -166,21 +246,109 @@ fn on_one_origin<'a>(o: &'a Output, board: &coppercraft_model::pcb::Board, gerbe
     Cow::Owned(Output { kind: Kind::PickAndPlace(crate::PnpSettings { absolute, ..s.clone() }), ..o.clone() })
 }
 
-type Generated<'a> = (&'a Output, Vec<(String, Vec<u8>)>, Vec<String>);
+type Generated<'a> = (&'a Output, Vec<(String, Vec<u8>)>, Option<&'a str>, Vec<String>);
 
 fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
     o.enabled && only.is_none_or(|w| c.name.eq_ignore_ascii_case(w) || o.name.eq_ignore_ascii_case(w))
 }
 
-/// Run the job's enabled outputs for one board. `only` limits the run to the container or
-/// output of that name. An enabled output that is not implemented yet fails with
-/// [`Error::Soon`] before anything is written for it.
-pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>) -> Result<Report> {
-    run_with(job, project, board_index, out_root, only, &|_| None)
+/// The bills this run makes files of: the board and variant of each BOM, pick and place, assembly
+/// drawing and IPC-2581 output, once each.
+pub fn bills(job: &OutJob, project: &Project, board_index: usize, only: Option<&str>) -> Vec<(usize, Option<String>)> {
+    let active = project.active_variant().map(|v| v.name.as_str());
+    let mut out = vec![];
+    for o in job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).filter(|o| matches!(o.kind, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::AssemblyPdf | Kind::Ipc2581)) {
+        // A board that is not there stops the run itself.
+        let board = o.source.as_deref().filter(|n| !n.is_empty()).map_or(Some(board_index), |n| project.boards.iter().position(|b| b.name == n));
+        let one = board.map(|b| (b, job.builds(Some(o), active).map(str::to_string)));
+        out.extend(one.filter(|x| !out.contains(x)));
+    }
+    out
 }
 
-/// [`run`], with `made` making the check reports.
-pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made) -> Result<Report> {
+/// A container's folder, or zip without its extension, told apart by board where its name does not.
+fn folder_of(c: &Container, ctx: &Ctx, board: Option<String>) -> PathBuf {
+    let mut rel = safe_rel(&ctx.expand(&c.folder));
+    if !c.folder.contains("{board}") && let Some(board) = board {
+        match rel.file_name() {
+            Some(last) => {
+                let mut name = last.to_os_string();
+                name.push(format!("-{board}"));
+                rel.set_file_name(name);
+            }
+            None => rel.push(board),
+        }
+    }
+    rel
+}
+
+/// Write what a container's outputs made to its folder or zip.
+fn write_container(c: &Container, folder: &Path, generated: Vec<Generated>) -> Result<Vec<OutputReport>> {
+    let mut out = vec![];
+    let mut zip = None;
+    let path = if c.zip {
+        let mut p = folder.as_os_str().to_os_string();
+        p.push(".zip");
+        let p = PathBuf::from(p);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        zip = Some(zip::ZipWriter::new(std::fs::File::create(&p)?));
+        p
+    } else {
+        if generated.iter().any(|g| !g.1.is_empty()) {
+            std::fs::create_dir_all(folder)?;
+        }
+        folder.to_path_buf()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for (o, files, variant, mut warnings) in generated {
+        let mut names = vec![];
+        for (mut name, bytes) in files {
+            // One output per variant is one file per variant: the second says which it is.
+            if seen.contains(&name) && o.kind.follows_variant() {
+                let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
+                name = format!("{stem}-{}.{ext}", clean(variant.unwrap_or("No Variations")));
+            }
+            if !seen.insert(name.clone()) {
+                warnings.push(format!("`{name}` was already written by an earlier output in `{}`", c.name));
+                continue;
+            }
+            match zip.as_mut() {
+                Some(z) => {
+                    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+                    z.start_file(name.as_str(), opts)?;
+                    z.write_all(&bytes)?;
+                }
+                None => std::fs::write(folder.join(&name), &bytes)?,
+            }
+            names.push(name);
+        }
+        out.push(OutputReport { container: c.name.clone(), output: o.name.clone(), path: path.clone(), files: names, warnings });
+    }
+    if let Some(z) = zip {
+        z.finish()?;
+    }
+    Ok(out)
+}
+
+/// Run the job's enabled outputs for one board. `only` limits the run to the container or
+/// output of that name. An enabled output that is not implemented yet fails with
+/// [`Error::Soon`] before anything is written for it. No check reports are made and open nets are
+/// not looked for: commands use [`run_with`].
+pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>) -> Result<Report> {
+    run_with(job, project, board_index, out_root, only, &|_, _| None, &|_| None)
+}
+
+/// Refuse a variant that is gone, which is never built as the base design.
+pub fn variants_exist(job: &OutJob, project: &Project, only: Option<&str>) -> Result<()> {
+    let named = job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only) && o.kind.follows_variant())).filter_map(|o| o.variant.as_deref());
+    job.variant.as_deref().into_iter().chain(named).try_for_each(|v| crate::rows::variant_named(project, Some(v)).map(drop))
+}
+
+/// [`run`], with `made` making the check reports and `open` finding the nets the fab outputs warn of.
+pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made, open: &OpenNets) -> Result<Report> {
+    variants_exist(job, project, only)?;
     // A project with no board yet still makes its schematic outputs (BOM, netlist, PDF, ERC) on a
     // blank board.
     let blank;
@@ -207,6 +375,9 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
                 Some(n) => whole.boards.iter().position(|b| b.name == n).ok_or_else(|| Error::NoSource(o.name.clone(), n.into()))?,
                 None => board_index,
             };
+            if let Kind::Gerber(g) = &o.kind {
+                g.check_layers().map_err(|e| Error::Layers(format!("{}: {e}", o.name)))?;
+            }
             if let Some(why) = coppercraft_pour::out_of_date(whole, bi) {
                 return Err(Error::StalePours(why));
             }
@@ -214,9 +385,11 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     }
     let project = &flat;
     let board = &project.boards[board_index];
-    // A job that names no variant builds the project's active one.
-    let variant = job.variant.as_deref().or(project.active_variant().map(|v| v.name.as_str()));
-    let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today() };
+    // A job that names no variant builds the project's active one; an empty name is the base design.
+    let active = project.active_variant().map(|v| v.name.as_str());
+    let variant = job.builds(None, active);
+    let drawn = Drawn::default();
+    let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today(), drawn: &drawn, beside: vec![], open };
     let mut report = Report::default();
     let (mut number, total) = (0usize.., job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).count());
     for c in &job.containers {
@@ -224,27 +397,15 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
         if chosen.is_empty() {
             continue;
         }
-        let mut rel = safe_rel(&ctx.expand(&c.folder));
-        if !c.folder.contains("{board}") && let Some(board) = board_suffix(whole, board_index) {
-            match rel.file_name() {
-                Some(last) => {
-                    let mut name = last.to_os_string();
-                    name.push(format!("-{board}"));
-                    rel.set_file_name(name);
-                }
-                None => rel.push(board),
-            }
-        }
-        let folder = out_root.join(rel);
+        let folder = out_root.join(folder_of(c, &ctx, board_suffix(whole, board_index)));
         let mut generated: Vec<Generated> = vec![];
         for o in chosen {
             coppercraft_model::progress::report(&format!("Making {}", o.name), number.next().unwrap_or(0), total);
             let mut warnings = vec![];
             // An output that names its own variant builds that one instead of the job's.
-            let variant = o.variant.as_deref().or(variant);
-            let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), ..ctx };
+            let variant = job.builds(Some(o).filter(|o| o.kind.follows_variant()), active);
             if boardless && !matches!(o.kind, Kind::Bom(_) | Kind::Netlist(_) | Kind::SchematicPdf(_) | Kind::ErcReport) {
-                generated.push((o, vec![], vec!["needs a board, and the project has none yet".into()]));
+                generated.push((o, vec![], variant, vec!["needs a board, and the project has none yet".into()]));
                 continue;
             }
             let bi = match o.source.as_deref().filter(|n| o.kind.from_board() && !n.is_empty()) {
@@ -255,48 +416,15 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
                 others.insert(bi, coppercraft_model::panel::flatten_project(whole, bi).map_err(Error::Panel)?);
             }
             let from = if bi == board_index { project } else { &others[&bi] };
-            let files = generate(&on_one_origin(o, &from.boards[bi], &origins(job, whole, board_index, bi), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
-            generated.push((o, files, warnings));
-        }
-        let mut zip = None;
-        let path = if c.zip {
-            let mut p = folder.clone().into_os_string();
-            p.push(".zip");
-            let p = PathBuf::from(p);
-            if let Some(parent) = p.parent() {
-                std::fs::create_dir_all(parent)?;
+            let (whole_job, mut beside) = (fab_outputs(&job.containers, whole, board_index, bi), fab_outputs(std::slice::from_ref(c), whole, board_index, bi));
+            if !beside.iter().any(|(_, k)| !matches!(k, Kind::GerberJob(_))) {
+                beside = whole_job.clone();
             }
-            zip = Some(zip::ZipWriter::new(std::fs::File::create(&p)?));
-            p
-        } else {
-            if generated.iter().any(|g| !g.1.is_empty()) {
-                std::fs::create_dir_all(&folder)?;
-            }
-            folder.clone()
-        };
-        let mut seen = std::collections::BTreeSet::new();
-        for (o, files, mut warnings) in generated {
-            let mut names = vec![];
-            for (name, bytes) in files {
-                if !seen.insert(name.clone()) {
-                    warnings.push(format!("`{name}` was already written by an earlier output in `{}`", c.name));
-                    continue;
-                }
-                match zip.as_mut() {
-                    Some(z) => {
-                        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-                        z.start_file(name.as_str(), opts)?;
-                        z.write_all(&bytes)?;
-                    }
-                    None => std::fs::write(folder.join(&name), &bytes)?,
-                }
-                names.push(name);
-            }
-            report.outputs.push(OutputReport { container: c.name.clone(), output: o.name.clone(), path: path.clone(), files: names, warnings });
+            let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), beside, ..ctx };
+            let files = generate(&on_one_origin(o, &from.boards[bi], &origins(&whole_job), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
+            generated.push((o, files, variant, warnings));
         }
-        if let Some(z) = zip {
-            z.finish()?;
-        }
+        report.outputs.extend(write_container(c, &folder, generated)?);
     }
     Ok(report)
 }

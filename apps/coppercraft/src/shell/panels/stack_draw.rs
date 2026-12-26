@@ -6,14 +6,19 @@
 use super::len_text;
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb::{self, StackKind, StackLayer};
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2};
+use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2};
 
 /// The least height of a band that has a thickness, so thin copper stays visible.
 pub const MIN_BAND: f32 = 5.0;
 /// The most, so the core of a two-layer board does not swallow the picture.
 pub const MAX_BAND: f32 = 84.0;
-/// A row with no thickness (paste, silkscreen at 0) is a line this thick.
+/// A row with no thickness (paste) is a line this thick.
 pub const LINE: f32 = 2.0;
+/// Silkscreen with no thickness is drawn this high, so its colour shows.
+const SILK: f32 = 7.0;
+/// What shows between the tracks of a signal layer: the same behind every layer and in both
+/// themes, unlike any board material, so each copper layer reads as a row of its own.
+const GAP: Color32 = Color32::from_rgb(0x3a, 0x3f, 0x49);
 /// The drawing hides when it would be narrower than this.
 pub const MIN_WIDTH: f32 = 250.0;
 const PAD: f32 = 8.0;
@@ -68,6 +73,45 @@ pub struct Layout {
     pub dim: f32,
 }
 
+/// A stack as it is drawn: with the solder mask and silkscreen the board gets even where its stack
+/// lists none, and with the colours the fab is asked for as the material of those rows.
+pub struct Drawn {
+    pub stack: pcb::LayerStack,
+    /// The row of the board's own stack that each drawn row is; none for one that was added.
+    rows: Vec<Option<usize>>,
+}
+
+impl Drawn {
+    pub fn new(b: &pcb::Board, stack: &pcb::LayerStack) -> Self {
+        let fab = b.fab.clone().unwrap_or_default();
+        let mut rows: Vec<(Option<usize>, StackLayer)> = stack.layers.iter().cloned().enumerate().map(|(i, l)| (Some(i), l)).collect();
+        for (kind, name, colour, thickness) in [(StackKind::SolderMask, "Solder", &fab.mask, pcb::DEFAULT_MASK), (StackKind::Overlay, "Overlay", &fab.silk, 0)] {
+            rows.iter_mut().filter(|r| r.1.kind == kind).for_each(|r| r.1.material.clone_from(colour));
+            if rows.iter().any(|r| r.1.kind == kind) || colour.to_ascii_lowercase().contains("none") {
+                continue;
+            }
+            // Mask goes right over the outer copper, silkscreen outside everything.
+            let (Some(first), Some(last)) = (rows.iter().position(|r| is_copper(&r.1)), rows.iter().rposition(|r| is_copper(&r.1))) else { continue };
+            let (above, below) = if kind == StackKind::SolderMask { (first, last + 1) } else { (0, rows.len()) };
+            for (at, side) in [(below, "Bottom"), (above, "Top")] {
+                rows.insert(at, (None, StackLayer { layer: None, name: format!("{side} {name}"), kind, thickness, material: colour.clone(), dielectric_constant: None, ply: None, altium: None }));
+            }
+        }
+        let (rows, layers) = rows.into_iter().unzip();
+        Self { stack: pcb::LayerStack { layers }, rows }
+    }
+
+    /// The row of the board's own stack that drawn row `i` is.
+    pub fn own(&self, i: usize) -> Option<usize> {
+        self.rows.get(i).copied().flatten()
+    }
+
+    /// Where row `i` of the board's own stack is drawn.
+    pub fn drawn(&self, i: usize) -> Option<usize> {
+        self.rows.iter().position(|r| *r == Some(i))
+    }
+}
+
 fn is_copper(l: &StackLayer) -> bool {
     matches!(l.kind, StackKind::Signal | StackKind::Plane)
 }
@@ -79,11 +123,12 @@ fn is_copper(l: &StackLayer) -> bool {
 fn heights(stack: &[StackLayer], height: f32) -> Vec<f32> {
     let thick: Vec<f32> = stack.iter().map(|l| l.thickness.max(0) as f32).collect();
     let n = thick.iter().filter(|t| **t > 0.0).count();
-    let lines = (stack.len() - n) as f32 * LINE;
+    let bare = |i: usize| if stack[i].kind == StackKind::Overlay { SILK } else { LINE };
+    let lines: f32 = (0..stack.len()).filter(|i| thick[*i] <= 0.0).map(bare).sum();
     let room = (height - lines).max(n as f32);
     let floor = MIN_BAND.min(room / n.max(1) as f32);
     let thickest = thick.iter().copied().fold(1.0, f32::max);
-    let fit = |k: f32| thick.iter().map(|t| if *t > 0.0 { (t * k).clamp(floor, MAX_BAND * (0.3 + 0.7 * t / thickest)) } else { LINE }).collect::<Vec<f32>>();
+    let fit = |k: f32| thick.iter().enumerate().map(|(i, t)| if *t > 0.0 { (t * k).clamp(floor, MAX_BAND * (0.3 + 0.7 * t / thickest)) } else { bare(i) }).collect::<Vec<f32>>();
     let thinnest = thick.iter().copied().filter(|t| *t > 0.0).fold(f32::INFINITY, f32::min);
     let (mut lo, mut hi) = (0.0, if thinnest.is_finite() { MAX_BAND / thinnest } else { 0.0 });
     for _ in 0..40 {
@@ -170,6 +215,9 @@ pub fn layout(stack: &[StackLayer], spans: &[(u8, u8)], size: Vec2, line: f32, n
     for (i, at) in kept.iter().zip(spread(&want, line, PAD, PAD + height)) {
         bands[*i].label = Some(at);
     }
+    // The note goes right under the bands, not at the foot of a window with room to spare.
+    let foot = bands.iter().filter_map(|b| b.label).fold(y, |a, l| a.max(l + line / 2.0));
+    let size = Vec2::new(size.x, size.y.min(foot + NOTE + PAD));
     let solid = |i: &usize| stack[*i].thickness > 0;
     let board = match ((0..stack.len()).find(solid), (0..stack.len()).rfind(solid)) {
         (Some(a), Some(b)) => (bands[a].top, bands[b].top + bands[b].height),
@@ -194,6 +242,17 @@ pub fn layout(stack: &[StackLayer], spans: &[(u8, u8)], size: Vec2, line: f32, n
 }
 
 impl Layout {
+    /// What lights up behind the name and the details of row `i`: beside the bands, never over them.
+    fn label_rects(&self, i: usize) -> Vec<Rect> {
+        let Some(y) = self.bands.get(i).and_then(|b| b.label) else { return vec![] };
+        let beside = |from: f32, to: f32| Rect::from_min_max(pos2(from, y - self.line / 2.0), pos2(to, y + self.line / 2.0));
+        let mut out = vec![beside(PAD / 2.0, self.body.0 - 3.0)];
+        if self.detailed {
+            out.push(beside(self.body.1 + 3.0, self.dim - DIM / 2.0));
+        }
+        out
+    }
+
     /// The stack row under `at` (relative to the drawing): a band, or a label beside the bands.
     /// A thin band is easier to hit than it is tall.
     pub fn row_at(&self, at: Pos2) -> Option<usize> {
@@ -209,17 +268,79 @@ impl Layout {
     }
 }
 
-/// What a row says on the right: its thickness (copper as a weight too) and a dielectric's Dk.
-pub fn detail(l: &StackLayer, mm: bool) -> String {
+/// What a row says on the right: its thickness (copper as a weight too), a dielectric's Dk and
+/// glass style, and the colour of solder mask and silkscreen (see [`Drawn`]).
+pub fn detail(l: &StackLayer, mm: bool) -> [String; 3] {
+    let none = String::new;
+    let colour = if matches!(l.kind, StackKind::SolderMask | StackKind::Overlay) { l.material.clone() } else { none() };
     if l.thickness <= 0 {
-        return String::new();
+        return [none(), none(), colour];
     }
     let t = len_text(l.thickness, mm);
-    match (is_copper(l), l.dielectric_constant) {
-        (true, _) => format!("{} ({t})", oz(l.thickness)),
-        (false, Some(dk)) if l.kind == StackKind::Dielectric => format!("{t}  Dk {dk:.2}"),
-        _ => t,
+    if is_copper(l) {
+        return [format!("{} ({t})", oz(l.thickness)), none(), none()];
     }
+    let glass = l.material.strip_suffix(" prepreg").filter(|g| g.starts_with(|c: char| c.is_ascii_digit())).unwrap_or("");
+    let dk = l.dielectric_constant.filter(|_| l.kind == StackKind::Dielectric).map_or(none(), |dk| format!("Dk {dk:.2}"));
+    [t, dk, if colour.is_empty() { glass.into() } else { colour }]
+}
+
+/// The Dk values nobody publishes, one per stack row.
+#[derive(Default, Clone)]
+pub struct Assumed {
+    pub rows: Vec<bool>,
+}
+
+impl Assumed {
+    /// The stack rows of the dielectrics in `which`, counted from the top.
+    pub fn new(stack: &[StackLayer], which: &[usize]) -> Self {
+        let mut n = 0;
+        let rows = stack.iter().map(|l| l.kind == StackKind::Dielectric && { n += 1; which.contains(&(n - 1)) }).collect();
+        Self { rows }
+    }
+
+    pub fn at(&self, i: usize) -> bool {
+        self.rows.get(i).copied().unwrap_or(false)
+    }
+
+    pub fn any(&self) -> bool {
+        self.rows.contains(&true)
+    }
+
+    /// Where only some are assumed, the word stands beside them.
+    fn word(&self, stack: &[StackLayer]) -> &'static str {
+        let all = stack.iter().enumerate().all(|(i, l)| l.kind != StackKind::Dielectric || self.at(i));
+        if all { "" } else { " assumed" }
+    }
+}
+
+/// The details of row `i` in one run, an assumed Dk in amber.
+fn detail_job(stack: &[StackLayer], i: usize, mm: bool, assumed: &Assumed, font: &FontId, ink: Color32, amber: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let [t, dk, glass] = detail(&stack[i], mm);
+    let (dk, dk_ink) = if assumed.at(i) { (dk + assumed.word(stack), amber) } else { (dk, ink) };
+    for (text, ink) in [(t, ink), (dk, dk_ink), (glass, ink)] {
+        if !text.is_empty() {
+            let gap = if job.is_empty() { 0.0 } else { 7.0 };
+            job.append(&text, gap, egui::TextFormat::simple(font.clone(), ink));
+        }
+    }
+    job
+}
+
+/// [`layout`] for a stack whose labels are `line` high, measured in the app's font.
+pub fn fit(ui: &egui::Ui, stack: &[StackLayer], spans: &[(u8, u8)], size: Vec2, line: f32, mm: bool, assumed: &Assumed) -> Option<Layout> {
+    let font = FontId::proportional(line - 3.0);
+    let name_w = stack.iter().map(|l| ui.painter().layout_no_wrap(l.name.clone(), font.clone(), Color32::WHITE).size().x).fold(0.0, f32::max).min(150.0);
+    let widest = |stack: &[StackLayer]| (0..stack.len()).map(|i| ui.painter().layout_job(detail_job(stack, i, mm, assumed, &font, Color32::WHITE, Color32::WHITE)).size().x).fold(0.0, f32::max);
+    let mut detail_w = widest(stack);
+    let room = size.x - 2.0 * (PAD + LEADER) - name_w - DIM - DETAILED_BODY;
+    if detail_w > room {
+        // A long glass name is cut short before the thicknesses and Dk values are given up.
+        let bare: Vec<StackLayer> = stack.iter().map(|l| StackLayer { material: String::new(), ..l.clone() }).collect();
+        detail_w = if widest(&bare) <= room { room } else { detail_w };
+    }
+    layout(stack, spans, size, line, name_w, detail_w)
 }
 
 /// A copper thickness as a weight: 35 um is 1oz.
@@ -255,6 +376,9 @@ pub struct Colors {
     pub accent: Color32,
     pub accent_soft: Color32,
     pub hover: Color32,
+    /// For an assumed Dk.
+    pub amber: Color32,
+    pub assumed: Assumed,
 }
 
 /// The track pieces of signal layer `n`, as fractions of the track area: three patterns in turn.
@@ -262,21 +386,25 @@ fn tracks(n: usize) -> [(f32, f32); 3] {
     [[(0.06, 0.24), (0.34, 0.46), (0.58, 0.88)], [(0.04, 0.16), (0.26, 0.58), (0.70, 0.92)], [(0.12, 0.38), (0.48, 0.60), (0.72, 0.90)]][n % 3]
 }
 
-/// What fills a signal layer between its tracks: the solder mask over it, else the board material next to it.
-fn between(stack: &[StackLayer], c: &Colors, i: usize) -> Color32 {
-    let near = [i.checked_sub(1), Some(i + 1).filter(|j| *j < stack.len())];
-    let pick = |k: StackKind| near.iter().flatten().find(|j| stack[**j].kind == k).map(|j| c.rows[*j]);
-    pick(StackKind::SolderMask).or_else(|| pick(StackKind::Dielectric)).unwrap_or(c.page)
-}
+/// The printed pieces of a silkscreen row, as fractions of the bands' width.
+const PRINT: [(f32, f32); 3] = [(0.08, 0.20), (0.23, 0.30), (0.36, 0.50)];
 
 fn paint_band(p: &Painter, o: Vec2, lay: &Layout, stack: &[StackLayer], c: &Colors, i: usize, signal: usize) {
     let (b, l) = (&lay.bands[i], &stack[i]);
     let r = Rect::from_min_max(pos2(lay.body.0, b.top), pos2(lay.body.1, b.top + b.height)).translate(o);
+    if l.kind == StackKind::Overlay {
+        // Outlined, as white print on a light page or black on a dark one would not show.
+        for (a, z) in PRINT {
+            let ink = Rect::from_x_y_ranges(r.left() + r.width() * a..=r.left() + r.width() * z, r.y_range());
+            p.rect(ink, 0.0, c.rows[i], Stroke::new(1.0, c.dim.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+        }
+        return;
+    }
     if l.kind != StackKind::Signal {
         p.rect_filled(r, 0.0, c.rows[i]);
         return;
     }
-    p.rect_filled(r, 0.0, between(stack, c, i));
+    p.rect_filled(r, 0.0, GAP);
     let piece = |x0: f32, x1: f32| p.rect_filled(Rect::from_min_max(pos2(x0, r.top()), pos2(x1, r.bottom())), 0.0, c.rows[i]);
     let area = r.width() * 0.5;
     for (a, z) in tracks(signal) {
@@ -318,9 +446,11 @@ fn paint_labels(p: &Painter, o: Vec2, lay: &Layout, stack: &[StackLayer], c: &Co
         let name = galley(p, &stack[i].name, font.clone(), lit(i).unwrap_or(c.ink), lay.names - PAD);
         p.galley(pos2(o.x + lay.names - name.size().x, y - name.size().y / 2.0), name, c.ink);
         p.line(vec![pos2(o.x + lay.names + 3.0, y), pos2(o.x + lay.body.0 - 9.0, y), pos2(o.x + lay.body.0 - 2.0, mid)], leader);
-        let text = detail(&stack[i], mm);
-        if lay.detailed && !text.is_empty() {
-            p.text(pos2(o.x + lay.details, y), Align2::LEFT_CENTER, text, font.clone(), lit(i).unwrap_or(c.dim));
+        let mut job = detail_job(stack, i, mm, &c.assumed, &font, lit(i).unwrap_or(c.dim), c.amber);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(lay.dim - DIM / 2.0 - lay.details + 1.0);
+        if lay.detailed && !job.is_empty() {
+            let text = p.layout_job(job);
+            p.galley(pos2(o.x + lay.details, y - text.size().y / 2.0), text, c.dim);
             p.line(vec![pos2(o.x + lay.body.1 + 2.0, mid), pos2(o.x + lay.body.1 + 9.0, y), pos2(o.x + lay.details - 3.0, y)], leader);
         }
     }
@@ -359,10 +489,9 @@ pub fn paint(p: &Painter, origin: Pos2, lay: &Layout, stack: &[StackLayer], c: &
     // A hairline round the board so pale bands show on a pale page.
     p.rect_stroke(Rect::from_min_max(pos2(lay.body.0, lay.board.0), pos2(lay.body.1, lay.board.1)).translate(o), 0.0, Stroke::new(1.0, c.dim.gamma_multiply(0.5)), egui::StrokeKind::Outside);
     let band_rect = |i: usize| lay.bands.get(i).map(|b| Rect::from_min_max(pos2(lay.body.0, b.top), pos2(lay.body.1, b.top + b.height.max(LINE))).translate(o));
-    let label_rect = |i: usize| lay.bands.get(i).and_then(|b| b.label).map(|y| Rect::from_min_max(pos2(PAD / 2.0, y - lay.line / 2.0), pos2(lay.dim - DIM / 2.0, y + lay.line / 2.0)).translate(o));
     for (row, fill) in [(hover.filter(|h| Some(*h) != pick), c.hover), (pick, c.accent_soft)] {
-        if let Some(r) = row.and_then(label_rect) {
-            p.rect_filled(r, 3.0, fill);
+        for r in row.map_or(vec![], |i| lay.label_rects(i)) {
+            p.rect_filled(r.translate(o), 3.0, fill);
         }
     }
     paint_labels(p, o, lay, stack, c, mm, pick);
@@ -425,7 +554,8 @@ mod tests {
                     assert!(band.height >= MIN_BAND - 0.01, "{n} layers: {} is {} px tall", row.name, band.height);
                     assert!(band.height <= MAX_BAND + 0.01);
                 } else {
-                    assert!((band.height - LINE).abs() < 0.01, "{n} layers: {} has no thickness, so it is a line", row.name);
+                    let want = if row.kind == StackKind::Overlay { SILK } else { LINE };
+                    assert!((band.height - want).abs() < 0.01, "{n} layers: {} has no thickness, so it is a line", row.name);
                 }
             }
         }
@@ -533,11 +663,72 @@ mod tests {
 
     #[test]
     fn details_give_thickness_weight_and_dk() {
-        let row = |kind, thickness, dk| StackLayer { layer: None, name: "x".into(), kind, thickness, material: String::new(), dielectric_constant: dk, ply: None };
-        assert_eq!(detail(&row(StackKind::Signal, 35_000, None), true), "1oz (0.035mm)");
-        assert_eq!(detail(&row(StackKind::Dielectric, 1_500_000, Some(4.5)), true), "1.5mm  Dk 4.50");
-        assert_eq!(detail(&row(StackKind::Dielectric, 200_000, None), true), "0.2mm");
-        assert_eq!(detail(&row(StackKind::SolderMask, 10_000, Some(3.8)), true), "0.01mm");
-        assert_eq!(detail(&row(StackKind::Overlay, 0, None), true), "");
+        let row = |kind, thickness, dk| StackLayer { layer: None, name: "x".into(), kind, thickness, material: String::new(), dielectric_constant: dk, ply: None, altium: None };
+        assert_eq!(detail(&row(StackKind::Signal, 35_000, None), true).join("|"), "1oz (0.035mm)||");
+        assert_eq!(detail(&row(StackKind::Dielectric, 1_500_000, Some(4.5)), true).join("|"), "1.5mm|Dk 4.50|");
+        assert_eq!(detail(&row(StackKind::Dielectric, 200_000, None), true).join("|"), "0.2mm||");
+        assert_eq!(detail(&row(StackKind::SolderMask, 10_000, Some(3.8)), true).join("|"), "0.01mm||");
+        assert_eq!(detail(&row(StackKind::Overlay, 0, None), true).join("|"), "||");
+        let glass = StackLayer { material: "2 x 7628 prepreg".into(), ..row(StackKind::Dielectric, 400_000, Some(4.4)) };
+        assert_eq!(detail(&glass, true).join("|"), "0.4mm|Dk 4.40|2 x 7628");
+    }
+
+    /// Mask and silkscreen are drawn in the fab's colours whether or not the stack lists them, in
+    /// their places, and the rows still answer to the table's.
+    #[test]
+    fn mask_and_silkscreen_are_always_drawn() {
+        let mut b = board(4);
+        b.fab = Some(pcb::FabSpec { mask: "Matte black".into(), silk: "Yellow".into(), ..Default::default() });
+        let kinds = |d: &Drawn| d.stack.layers.iter().map(|l| l.kind).filter(|k| *k != StackKind::Paste).collect::<Vec<_>>();
+        let full = Drawn::new(&b, &b.stack);
+        assert_eq!(full.stack.layers.len(), b.stack.layers.len() + 4, "the starter stack lists neither");
+        b.stack = full.stack.clone();
+        assert_eq!(Drawn::new(&b, &b.stack).stack, full.stack, "a stack that lists them gets no more");
+        let listed = b.stack.clone();
+        for gone in [vec![StackKind::SolderMask, StackKind::Overlay], vec![StackKind::SolderMask], vec![StackKind::Overlay]] {
+            b.stack.layers = listed.layers.iter().filter(|l| !gone.contains(&l.kind)).cloned().collect();
+            let d = Drawn::new(&b, &b.stack);
+            assert_eq!(kinds(&d), kinds(&full), "without {gone:?}");
+            assert_eq!(d.stack.thickness(), b.stack.thickness(), "the finished thickness counts the mask already");
+            for (i, l) in b.stack.layers.iter().enumerate() {
+                let at = d.drawn(i).unwrap();
+                assert_eq!((d.own(at), &d.stack.layers[at].name), (Some(i), &l.name));
+            }
+            assert_eq!(d.rows.iter().filter(|r| r.is_none()).count(), 2 * gone.len());
+            let says = |k| d.stack.layers.iter().filter(|l| l.kind == k).map(|l| detail(l, true)[2].clone()).collect::<Vec<_>>();
+            assert_eq!((says(StackKind::SolderMask), says(StackKind::Overlay)), (vec!["Matte black".to_string(); 2], vec!["Yellow".to_string(); 2]));
+        }
+        b.fab = Some(pcb::FabSpec { silk: "None".into(), ..Default::default() });
+        b.stack.layers.retain(|l| l.kind != StackKind::Overlay);
+        assert!(!kinds(&Drawn::new(&b, &b.stack)).contains(&StackKind::Overlay), "a board without print shows none");
+        b.stack.layers.clear();
+        assert!(Drawn::new(&b, &b.stack).stack.layers.is_empty());
+    }
+
+    /// The light behind a row's labels stays off the bands, so it hides no copper.
+    #[test]
+    fn a_lit_row_keeps_its_bands_clear() {
+        let b = board(4);
+        for w in [560.0, 312.0] {
+            let l = lay(&b, vec2(w, 640.0));
+            for i in 0..l.bands.len() {
+                let lit = l.label_rects(i);
+                assert_eq!(lit.len(), 1 + usize::from(l.detailed));
+                assert!(lit.iter().all(|r| r.width() > 0.0 && (r.right() < l.body.0 || r.left() > l.body.1)), "row {i} at {w}");
+            }
+        }
+    }
+
+    /// The word stands beside an assumed Dk only where others are published.
+    #[test]
+    fn assumed_values_are_marked() {
+        let b = board(4);
+        let s = &b.stack.layers;
+        let one = Assumed::new(s, &[1]);
+        assert_eq!(one.rows.iter().filter(|r| **r).count(), 1);
+        let i = one.rows.iter().position(|r| *r).unwrap();
+        assert_eq!((s[..i].iter().filter(|l| l.kind == StackKind::Dielectric).count(), one.word(s)), (1, " assumed"));
+        assert_eq!(Assumed::new(s, &[0, 1, 2]).word(s), "");
+        assert!(!Assumed::default().any());
     }
 }

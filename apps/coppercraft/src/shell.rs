@@ -4,13 +4,21 @@
 
 mod accel;
 mod agents;
+mod altium_watch;
 mod annotation;
-mod erc_tabs;
+mod project_options;
+mod sheet_marks;
 mod component_links;
 mod component_mgmt;
+mod bom_doc;
+mod bom_export;
+mod bom_table;
+#[cfg(test)]
+mod bom_tests;
 mod stack_doc;
 mod back_annotate;
 mod board_open;
+mod board_panel;
 mod project_open;
 mod param_manager;
 mod autopanel;
@@ -20,19 +28,22 @@ mod doc_windows;
 mod docking;
 mod icons;
 mod key_toast;
+mod lining;
+mod poly_grips;
 mod keys;
 mod msgs;
+mod msgs_panel;
 mod native_menu;
 mod outline;
 mod panels;
 mod part_wizard;
 mod recovery;
 mod compare;
+mod export_anyway;
 mod file_menu;
 mod control;
 mod guide;
-mod release;
-mod remote;
+mod storage;
 mod jump;
 mod sch_extra;
 mod fp_manager;
@@ -49,6 +60,7 @@ mod wire_grips;
 mod sheet_frame;
 mod sheet_panel;
 mod prop_rows;
+mod props;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
@@ -56,10 +68,15 @@ pub(crate) mod dialog;
 mod popout;
 mod net_pick;
 mod panel_fields;
+mod panel_parts;
+mod panel_rows;
+mod part_rows;
 mod pause;
+mod plane_note;
 mod boardtools;
 mod pair_tools;
 mod tiles;
+mod layer_tabs;
 mod flat;
 mod pointer;
 mod tune_tool;
@@ -67,10 +84,12 @@ mod checks;
 mod smart_pdf;
 mod page_setup;
 mod eco;
+mod stackup_pick;
 mod engine_run;
 mod findbox;
 mod focus;
 mod font_pick;
+mod footprint_tools;
 mod areas;
 mod board_edit;
 mod board_props;
@@ -88,14 +107,18 @@ mod selmore;
 mod aligndlg;
 mod netdlg;
 mod fp_choose;
+mod contribute;
+mod need_footprint;
 mod via_pick;
 mod size_pick;
 mod pour_mgr;
 mod stale_pours;
+mod blocked_pours;
 mod pair_offer;
 mod pick_list;
 mod panelize;
 mod outputs;
+mod cover;
 mod cross;
 mod live_route;
 mod help;
@@ -114,6 +137,8 @@ mod drc_doc;
 mod gerber_doc;
 mod libdoc;
 mod viewcmds;
+mod variant_marks;
+mod variant_mgmt;
 mod view3d;
 mod planning;
 mod updates;
@@ -121,7 +146,7 @@ mod updates;
 use crate::view;
 use coppercraft_engine::Session;
 use coppercraft_model::pcb;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -138,6 +163,8 @@ pub enum Fit {
     Objects,
     /// The board shape (the whole board when it has none), as Altium's Fit Board.
     Board,
+    /// This part of it, with some of what is round it.
+    Area(coppercraft_model::geom::Rect),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -148,6 +175,7 @@ enum DocKey {
     Drc(coppercraft_model::Id),
     Gerber(std::path::PathBuf),
     Stack(u64),
+    Bom,
     OutputJob(std::path::PathBuf),
 }
 
@@ -169,6 +197,15 @@ impl Doc {
     fn new(key: DocKey, name: String, kind: DocKind, index: usize) -> Self {
         let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
         Self { key, name, kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0) }
+    }
+
+    /// Centre on `r` with some of what is round it.
+    fn look_at(&mut self, r: coppercraft_model::geom::Rect) {
+        let mil = |v: i64| v as f32 / view::NM_PER_MIL;
+        let centre = r.centre();
+        self.centre = pos2(mil(centre.x), mil(centre.y));
+        self.zoom = (500.0 / mil(r.width().max(r.height())).max(100.0)).clamp(0.005, 50.0);
+        self.fit = None;
     }
 
     fn xf(&self, canvas: Rect) -> view::Xf {
@@ -250,6 +287,32 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
     }
 }
 
+/// Show each layer but those in `hidden`: how a board's layers are when it is opened.
+fn hide_layers(layers: &mut [Layer], hidden: &[pcb::Layer]) {
+    layers.iter_mut().for_each(|l| l.visible = !hidden.contains(&l.id));
+}
+
+/// The board whose layers the canvas shows, and the hidden layers of the other boards looked at.
+#[derive(Default)]
+struct LayerViews {
+    board: Option<u64>,
+    hidden: std::collections::HashMap<u64, Vec<pcb::Layer>>,
+}
+
+impl LayerViews {
+    /// Turn `layers` (already `board`'s) to the board on the canvas: as it was left, or as it opens.
+    fn open(&mut self, layers: &mut [Layer], left: Vec<pcb::Layer>, board: &pcb::Board) {
+        if self.board == Some(board.id.0) {
+            return;
+        }
+        if let Some(old) = self.board.replace(board.id.0) {
+            self.hidden.insert(old, left);
+        }
+        let own = || board.options.as_ref().map(|o| o.hidden_layers.clone()).unwrap_or_default();
+        hide_layers(layers, &self.hidden.remove(&board.id.0).unwrap_or_else(own));
+    }
+}
+
 pub struct Shell {
     session: Session,
     docs: Vec<Doc>,
@@ -259,6 +322,7 @@ pub struct Shell {
     active: usize,
     messages: msgs::Msgs,
     msg_view: msgs::View,
+    msg_lists: msgs_panel::Lists,
     /// The status bar's line about the last import or export, empty when there is nothing to say.
     notice: String,
     log_view: msgs::LogView,
@@ -295,16 +359,22 @@ pub struct Shell {
     /// The last board the ratsnest was worked out for, and its connections.
     rats: board_open::Rats,
     stale_pours: stale_pours::StalePours,
+    blocked: blocked_pours::BlockedPours,
+    plane_note: Option<plane_note::PlaneNote>,
     board_open: board_open::BoardOpen,
+    layer_views: LayerViews,
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
+    bom: bom_doc::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
+    lining: lining::State,
+    poly: poly_grips::State,
     /// The press of a two-point tool's drag (shell/two_points.rs).
     two: two_points::State,
     /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
@@ -316,10 +386,17 @@ pub struct Shell {
     /// Design > Make Part.
     wiz: part_wizard::Wizard,
     eco: eco::Eco,
+    stackup_pick: stackup_pick::Picker,
     /// Edit > Find Text and Replace Text.
     findbox: findbox::FindBox,
     /// Cross-probing between the schematic and the board (shell/cross.rs).
     cross: cross::Cross,
+    /// What the selected blanket covers (shell/cover.rs).
+    cover: cover::Cover,
+    /// What the electrical check finds, marked on the sheet as you edit (shell/sheet_marks.rs).
+    sheet_marks: sheet_marks::State,
+    /// Project > Project Options while it is open (shell/project_options.rs).
+    project_options: Option<project_options::Draft>,
     /// Area tool settings and the Polygon Pour Manager (shell/areas.rs).
     areas: areas::Areas,
     /// Paste Special and Paste Array on boards (shell/boardpaste.rs).
@@ -340,12 +417,17 @@ pub struct Shell {
     rec: recovery::State,
     /// Compare mode: the design against a saved revision.
     cmp: compare::State,
+    /// Storage Manager: the project's history and its windows (shell/storage).
+    store: storage::State,
+    altium: altium_watch::State,
     /// Open, Save As, Recent Projects, Close and the Undo History window (shell/file_menu.rs).
     fm: file_menu::State,
     /// The Home page tab (shell/home.rs) and File > New > Project (shell/new_project.rs).
     home: home::State,
     /// The one task the window waits for, and its progress popup.
     jobs: jobs::Jobs,
+    /// An export that was stopped, while the window that asks about it is open.
+    stopped: Option<export_anyway::Stopped>,
     updates: updates::Updates,
     np: new_project::Dialog,
     /// Schematic annotation preview.
@@ -358,6 +440,8 @@ pub struct Shell {
     be: board_edit::State,
     /// The Reports menu dialogs, Project > Variants and Measure Distance (shell/reports.rs).
     rep: reports::State,
+    /// Project > Variants.
+    variants: variant_mgmt::State,
     /// The Agents panel (shell/agents.rs).
     agents: agents::State,
 }
@@ -365,12 +449,13 @@ pub struct Shell {
 impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
         solidcraft_theme::set_dark(prefs::get().dark);
-        solidcraft_theme::apply(ctx);
+        prefs::apply_theme(ctx);
+        icons::install();
         let mut ui = outline::Ui::load();
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
         let mut shell = Self {
-            session: { let mut s = coppercraft_engine::session(); s.refill_pours = false; s.device_sheet_folders = prefs::device_sheet_folders(); s },
+            session: { let mut s = coppercraft_engine::session(); s.refill_pours = false; s.device_sheet_folders = prefs::device_sheet_folders(); s.altium_originals = originals(); s },
             docs: vec![],
             closed_part_tabs: vec![],
             document_changes: Default::default(),
@@ -378,6 +463,7 @@ impl Shell {
             active: 0,
             messages: { let mut m = msgs::Msgs::default(); m.push("CopperCraft started".into()); m },
             msg_view: Default::default(),
+            msg_lists: Default::default(),
             notice: String::new(),
             log_view: Default::default(),
             auto: Default::default(),
@@ -405,20 +491,30 @@ impl Shell {
             windows: Default::default(),
             rats: None,
             stale_pours: Default::default(),
+            blocked: Default::default(),
+            plane_note: None,
             board_open: Default::default(),
+            layer_views: Default::default(),
             drc: None,
             check_reports: vec![],
             pn: Default::default(),
+            bom: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
+            lining: Default::default(),
+            poly: Default::default(),
             two: Default::default(),
             net_hl: None,
             hover_net: None,
             rules_ed: Default::default(),
             wiz: Default::default(),
             eco: Default::default(),
+            stackup_pick: Default::default(),
             findbox: Default::default(),
             cross: Default::default(),
+            cover: Default::default(),
+            sheet_marks: Default::default(),
+            project_options: None,
             areas: Default::default(),
             bpaste: Default::default(),
             page: page_setup::PageSetup::remembered(),
@@ -430,9 +526,12 @@ impl Shell {
             live: None,
             rec: Default::default(),
             cmp: Default::default(),
+            store: Default::default(),
+            altium: Default::default(),
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
+            stopped: None,
             updates: Default::default(),
             np: Default::default(),
             annotation: None,
@@ -441,6 +540,7 @@ impl Shell {
             prefs_ui: Default::default(),
             be: Default::default(),
             rep: Default::default(),
+            variants: Default::default(),
             agents: Default::default(),
         };
         match open {
@@ -492,6 +592,8 @@ impl Shell {
 
     fn replace_project_session(&mut self, mut session: Session) {
         session.track_document_saves();
+        // The project on screen is left: what is autosaved of it is no longer open in a window.
+        coppercraft_engine::autosave::let_go(&self.session);
         self.session = session;
         self.v3_reset();
         self.windows = Default::default();
@@ -501,8 +603,8 @@ impl Shell {
         // The last project's import and export notice (its Messages rows go with the clear below).
         self.notice.clear();
         // Compare and its chooser are about the old project's documents.
-        self.cmp = Default::default();
-        self.forget_variant_part();
+        (self.cmp, self.store) = Default::default();
+        self.variants = Default::default();
         self.docs.clear();
         self.closed_part_tabs.clear();
         self.cancel_pending_tab_close();
@@ -512,8 +614,10 @@ impl Shell {
         self.st.sheet_sync = None;
         self.pn.fpm = None;
         self.pn.forget_tree();
+        self.bom = Default::default();
         self.session.refill_pours = false;
         self.session.device_sheet_folders = prefs::device_sheet_folders();
+        self.session.altium_originals = originals();
         self.reset_project_references();
     }
 
@@ -521,12 +625,14 @@ impl Shell {
         self.replace_forget();
         self.sheet_cache = Default::default();
         self.board_cache = Default::default();
+        self.layer_views = Default::default();
         self.tiles.forget();
         self.board_pick_cache = Default::default();
         (self.cross.netlist, self.cross.drawn) = (None, None);
         // These are kept by edit count, which another project may have too.
         self.forget_variant_rows();
         self.pn.forget();
+        self.bom.forget();
         self.align.pours.forget();
         self.page.forget();
         outjob_doc::forget();
@@ -546,12 +652,17 @@ impl Shell {
             self.param_manager = None;
             self.rules_ed = Default::default();
             // Compare and its chooser are about the old project's documents.
-            self.cmp = Default::default();
-            self.forget_variant_part();
+            (self.cmp, self.store) = Default::default();
+            self.variants = Default::default();
             self.pn.forget_tree();
+            self.bom = Default::default();
             self.docs.clear();
             self.closed_part_tabs.clear();
             self.cancel_pending_tab_close();
+            // Another revision of the open project keeps its tabs; another project starts with one.
+            if self.session.path.is_none() || self.session.path != self.pn.path {
+                self.pn_show_first();
+            }
         }
         if self.session.project_generation() != previous_generation {
             self.reset_project_references();
@@ -605,25 +716,12 @@ impl Shell {
             }
         }
         self.docs = docs;
+        self.pn.path.clone_from(&self.session.path);
         self.active = active.unwrap_or_else(|| self.after_close(self.active.min(self.docs.len().saturating_sub(1))));
     }
 
     fn kind(&self) -> DocKind {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
-    }
-
-    /// Help > Check for Updates: Sparkle's window in the installed macOS app (nothing in a development
-    /// build), a message on Windows. Linux installs updates itself.
-    fn check_for_updates(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            coppercraft_update::check();
-            self.messages.push("checking for updates (the installed app shows the result)".into());
-        }
-        #[cfg(target_os = "windows")]
-        self.ask_for_updates();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        self.messages.push("the system's software updater installs new versions of CopperCraft with its other updates".into());
     }
 
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
@@ -644,6 +742,11 @@ impl Shell {
         if command == "app.cancel" && self.two_drop() {
             return;
         }
+        // Altium's Explorer: the project's folder is in the Projects panel.
+        if command == "view.panel.explorer" {
+            self.pn.tree.show_files();
+            return self.show_panel("view.panel.projects");
+        }
         if command.starts_with("view.panel.") {
             return self.dock_toggle(command);
         }
@@ -658,7 +761,7 @@ impl Shell {
             self.messages.push(format!("{}: not available in Board Planning Mode (press 2 for 2D layout)", self.messages.source));
             return;
         }
-        if self.turn_held(command) || self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
+        if self.turn_held(command) || self.hold_key(command) || self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.component_command(command) || self.schlib_command(command) || self.help_command(command) || self.tiles_command(command) || self.pn_command(command) {
@@ -683,10 +786,7 @@ impl Shell {
                 self.engine_start("sch.tools.annotate", json!({}));
                 return;
             }
-            "sch.design.update_pcb" | "pcb.design.import_changes" => {
-                let board = self.board_index().or_else(|| self.docs.iter().find(|d| d.kind == DocKind::Pcb).map(|d| d.index)).unwrap_or(0);
-                return self.open_eco(board);
-            }
+            "sch.design.update_pcb" | "pcb.design.import_changes" => return self.update_pcb(),
             "pcb.design.update_schematics_in_project" => return self.open_eco_back(board),
             "project.show_differences" => return self.compare_choose(),
             "project.component_links" => {
@@ -712,7 +812,7 @@ impl Shell {
                 return;
             }
             "app.save" | "app.save_project" | "app.save_all" | "app.save_as" | "app.save_project_as" => {
-                self.save_design(command.ends_with("_as"));
+                self.save_design(command.ends_with("_as"), |_, _| {});
                 return;
             }
             "pcb.drc.run" if self.kind() == DocKind::Pcb => return self.run_drc(board),
@@ -754,7 +854,7 @@ impl Shell {
             "app.export.altium" => {
                 // Only a design that came from Altium is written over its originals; one made
                 // here is written from scratch.
-                let mut source = self.session.altium_source.clone();
+                let mut source = self.session.project.altium.as_ref().map(|l| l.path.clone()).filter(|p| p.exists());
                 if source.is_none() && self.session.came_from_altium() {
                     source = crate::shell::dialog::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &["PrjPcb", "PcbDoc", "SchDoc"]).pick_file();
                     if source.is_none() {
@@ -773,7 +873,7 @@ impl Shell {
             }
             _ => {}
         }
-        if !soon::is_built(command) {
+        if !soon::is_built_in(command, self.context()) {
             let label = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
             self.messages.push(format!("{label} is coming soon"));
             return;
@@ -794,7 +894,7 @@ impl Shell {
             "app.exit" => self.guard(recovery::After::Window),
             // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
             "edit.clear_filter" => {
-                self.pn.sch_mask = None;
+                self.pn.unmask();
                 self.set_net_hl(None);
                 let _ = self.session.run("edit.select", serde_json::json!({"items": []}));
             }
@@ -828,13 +928,13 @@ impl Shell {
         egui::MenuBar::new().ui(ui, |ui| {
             for menu in self.menus() {
                 let title = accel::job(&menu.label, menu.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
-                ui.menu_button(title, |ui| show_entries(ui, &menu.children, &mut chosen, &|c, p| keys.column(c, context, p)));
+                ui.menu_button(title, |ui| show_entries(ui, &menu.children, &mut chosen, keys, context));
             }
         });
         // Dev: COPPERCRAFT_MENU=Place pins that menu open for screenshots.
         if let Some(menu) = std::env::var("COPPERCRAFT_MENU").ok().and_then(|m| self.menus().iter().find(|n| n.label == m)) {
             egui::Area::new(egui::Id::unique("dev_menu")).fixed_pos(pos2(160.0, 26.0)).fade_in(false).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| show_entries(ui, &menu.children, &mut chosen, &|c, p| keys.column(c, context, p)));
+                egui::Frame::menu(ui.style()).show(ui, |ui| show_entries(ui, &menu.children, &mut chosen, keys, context));
             });
         }
         if let Some(c) = chosen {
@@ -874,7 +974,19 @@ impl Shell {
             self.sheet_panel(ui);
             return;
         }
-        ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
+        let schematic = doc.kind == DocKind::Schematic;
+        // Change stays in hand while what it picked is edited.
+        let changing = self.st.tool.is_some() && self.change_picked();
+        if self.tool == tools::Tool::Select && (self.st.tool.is_none() || changing) {
+            if changing {
+                self.sch_tool_props(ui);
+            }
+            if !self.selection_props(ui) && schematic {
+                self.sheet_panel(ui);
+            }
+            return;
+        }
+        ui.label(if schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
             ui.label("Units");
             ui.label(if self.units_mm { "mm" } else { "mils" });
@@ -897,34 +1009,9 @@ impl Shell {
             }
         });
         ui.add_space(8.0);
-        if !self.tool_active() && self.st.tool.is_none() && (self.pn_sheet_entry_props(ui) || self.pn_part_text_props(ui)) {
-            return;
-        }
-        if !self.sch_tool_props(ui) && !self.pn_object_props(ui) {
-            self.pn_component_props(ui);
+        if !self.sch_tool_props(ui) && !self.pn_place_props(ui) {
             self.tool_properties(ui);
         }
-    }
-
-    fn layer_tabs(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| ui.horizontal(|ui| {
-            for (i, l) in self.layers.iter().enumerate() {
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.fonts_mut(|f| f.layout_no_wrap(l.name.into(), FontId::proportional(12.0), Color32::WHITE).size().x) + 22.0, 20.0), Sense::click());
-                let selected = i == self.active_layer;
-                // The current layer's tab is lit and underlined in the layer's colour, as in Altium.
-                let fill = if selected { ui.visuals().selection.bg_fill } else if resp.hovered() { ui.visuals().widgets.hovered.weak_bg_fill } else { ui.visuals().widgets.inactive.bg_fill };
-                ui.painter().rect_filled(r, 2.0, fill);
-                if selected {
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 3.0), r.max), 0.0, l.color);
-                }
-                ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(5.0, 6.0), vec2(8.0, 8.0)), 1.0, l.color);
-                let text = if selected { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
-                ui.painter().text(r.min + vec2(17.0, 10.0), Align2::LEFT_CENTER, l.name, FontId::proportional(12.0), text);
-                if resp.clicked() {
-                    self.active_layer = i;
-                }
-            }
-        }));
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -948,12 +1035,17 @@ impl Shell {
             if self.kind() == DocKind::Pcb
                 && !self.dr_is(self.active)
                 && !self.st_is(self.active)
+                && !self.bom_is(self.active)
             {
-                if let Some((_, rats)) = &self.rats {
+                if let Some((_, rats, _)) = &self.rats {
                     ui.separator();
                     ui.monospace(format!("Unrouted: {}", rats.len()));
                 }
                 self.stale_pours_label(ui);
+                if self.pn.show.single {
+                    ui.separator();
+                    ui.monospace(format!("{} (Shift+S)", panels::SINGLE_MODES[self.pn.show.single_mode()]));
+                }
             }
             if self.kind() == DocKind::Pcb
                 && let Some(net) = &self.hover_net
@@ -971,12 +1063,13 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
+        self.fp_banner(ui);
         let whole = ui.available_rect_before_wrap();
         if self.pe_canvas(ui, over_panel) {
             self.pause_overlay(ui, whole);
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
-        if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
+        if self.dr_canvas(ui) || self.st_canvas(ui) || self.bom_canvas(ui) || self.gv_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
             // Nothing here shows a pause, so none is left on.
             self.opts.resume();
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
@@ -984,13 +1077,15 @@ impl Shell {
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         focus::take_keyboard(&resp);
-        // Net colours and the boxes on unconnected net labels need the netlist (kept until the next edit).
+        // Net colours need the netlist (kept until the next edit). The boxes on unconnected net labels
+        // take the one that comes with the marks, so an edit does not wait for it.
         let net_colours = view::net_colours();
-        let labels = |d: &Doc| self.session.project.sheets.get(d.index).is_some_and(|s| s.items.iter().any(|i| matches!(i.kind, coppercraft_model::sch::Kind::NetLabel(_))));
-        if self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic && (net_colours || labels(d))) {
+        if net_colours && self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic) {
             self.sheet_netlist();
         }
+        let cover = self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index).and_then(|si| self.covered(si));
         let nav_lit = self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| self.nav_lit(d.index)).unwrap_or_default();
+        self.ready_variant();
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         // The first frame has no panel layout yet: fit on the next one, clear of the panels.
@@ -1016,13 +1111,14 @@ impl Shell {
                     let key = Self::sheet_cache_key(self.session.edits, doc.index, sheet, preview);
                     let committed = self.cross.netlist.as_ref()
                         .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
-                    self.sheet_cache.update(key, project, doc.index, committed);
+                    self.sheet_cache.update(key, project, doc.index, committed, self.rep.marks.built());
                     view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                     sch_snap::draw_guides(&p, &xf, rect, sheet);
-                    if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
-                        view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
+                    if let Some((ids, veil)) = self.pn.sch_masked(doc.index) {
+                        view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids, veil);
                     }
+                    cover::dim(&p, &xf, &self.sheet_cache, sheet, cover.as_deref());
                     view::sheet_glow(&p, &xf, &self.sheet_cache, sheet, &nav_lit, Color32::from_rgba_unmultiplied(0xFF, 0x9A, 0x00, 110), 3.0);
                 }
             }
@@ -1034,18 +1130,26 @@ impl Shell {
                     // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
                     let board = &*board;
                     let shown = self.pn.board_view(board);
-                    let key = board_key(self.session.edits, doc.index, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
+                    let key = board_key(self.flats.mark(self.session.edits), doc.index, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
                     let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
                     if ready.is_none() {
                         return board_open::notice(ui, rect, &board.name);
                     }
                     if ready == Some(true) {
+                        let left = self.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect();
                         sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
+                        self.layer_views.open(&mut self.layers, left, board);
                     }
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
-                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, net_pick::hover_net(doc.index, board).or(self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)));
+                    // A net under the pointer while one is being picked only dims the others, so they can still be found.
+                    let lit = match net_pick::hover_net(doc.index, board) {
+                        Some(net) => Some(net).into(),
+                        None => self.pn.lit(doc.index, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)),
+                    };
+                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
+                    blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[doc.index], p.ctx()), &self.layers);
                     if self.pn.show.rats {
-                        viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
+                        viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(doc.index)).map(|b| &**b)));
                     }
                     if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == doc.index) {
                         let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();
@@ -1061,6 +1165,8 @@ impl Shell {
             let si = self.docs.get(self.active).map_or(0, |d| d.index);
             view::port_xrefs(&p, &xf, &self.session.project, si);
             self.cross_draw_sheet(&p, &xf, si);
+            let pointer = self.dev.cursor.map(|q| xf.p(q)).or_else(|| resp.hover_pos()).filter(|_| !over_panel && self.tool == tools::Tool::Select && !self.opts.paused);
+            self.sheet_marks_draw(&p, &xf, si, Some(pointer));
         }
         if let Some(d) = self.docs.get(self.active) {
             self.variant_marks(&p, &xf, kind, d.index);
@@ -1077,6 +1183,7 @@ impl Shell {
         }
         self.pause_overlay(ui, rect);
         self.active_bar_overlay(ui, rect);
+        self.plane_note_overlay(ui.ctx(), rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);
     }
@@ -1091,72 +1198,96 @@ impl Shell {
             ("pcb", &self.ui.pcb_bar)
         };
         let (keys, context) = (&self.keys, self.context());
-        let groups = bar.iter().filter(|group| group.children.len() > 1).count();
-        let width = bar.len() as f32 * 29.0 + groups as f32 * 15.0 + 3.0;
+        // Over the part of the document no panel covers, on more rows when that is narrow.
+        let free = docking::bar_area(canvas);
+        let (rows, width) = bar_rows(bar, free.width() - 10.0);
         egui::Area::new(egui::Id::unique(("active_bar", name)))
-            .fixed_pos(pos2(canvas.center().x - width / 2.0, canvas.top() + 6.0))
+            .fixed_pos(pos2(free.center().x - width / 2.0, free.top() + 6.0))
+            .constrain(false)
             .fade_in(false)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        for group in bar {
-                            let tools: Vec<&outline::Node> = if group.children.is_empty() { vec![group] } else { group.children.iter().filter(|n| !n.separator).collect() };
-                            let Some(first) = tools.first() else { continue };
-                            let saved_id = ui.id().with(("primary_tool", &group.label));
-                            let saved = ui.data(|data| data.get_temp::<String>(saved_id));
-                            let primary = tools.iter().find(|tool| saved.is_some() && tool.command == saved).unwrap_or(first);
-                            let cmd = primary.command.clone().unwrap_or_default();
-                            let built = soon::is_built(&cmd);
-                            let r = icons::button(ui, primary.attr("icon").unwrap_or("box"), 26.0);
-                            if !built {
-                                // A dot marks a group whose tool is not built yet.
-                                ui.painter().circle_filled(r.rect.right_top() + vec2(-4.0, 4.0), 2.5, solidcraft_theme::Tokens::get().accent);
-                            }
-                            let tip = format!("{}{}", primary.label, if built { "" } else { " (Soon)" });
-                            let r = r.on_hover_text(tip);
-                            if tools.len() < 2 {
-                                if r.clicked() {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let bar_id = ui.scope_id();
+                    for row in rows {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            for group in row {
+                                let tools: Vec<&outline::Node> = if group.children.is_empty() { vec![group] } else { group.children.iter().filter(|n| !n.separator).collect() };
+                                let Some(first) = tools.first() else { continue };
+                                let saved_id = bar_id.with(("primary_tool", &group.label));
+                                let saved = ui.data(|data| data.get_temp::<String>(saved_id));
+                                let primary = tools.iter().find(|tool| saved.is_some() && tool.command == saved).unwrap_or(first);
+                                let cmd = primary.command.clone().unwrap_or_default();
+                                let built = soon::is_built_in(&cmd, context);
+                                let r = icons::button(ui, primary.attr("icon").unwrap_or("box"), 26.0);
+                                if !built {
+                                    // A dot marks a group whose tool is not built yet.
+                                    ui.painter().circle_filled(r.rect.right_top() + vec2(-4.0, 4.0), 2.5, solidcraft_theme::Tokens::get().accent);
+                                }
+                                let tip = format!("{}{}", primary.label, if built { "" } else { " (Soon)" });
+                                let r = r.on_hover_text(tip);
+                                if tools.len() < 2 {
+                                    if r.clicked() {
+                                        chosen = Some(cmd);
+                                    }
+                                    continue;
+                                }
+                                let (held, just_held) = active_bar_hold(ui, &r);
+                                if r.clicked() && !held {
                                     chosen = Some(cmd);
                                 }
-                                continue;
-                            }
-                            let (held, just_held) = active_bar_hold(ui, &r);
-                            if r.clicked() && !held {
-                                chosen = Some(cmd);
-                            }
-                            let arrow = icons::chevron_button(ui).on_hover_text(format!("{} tools", group.label));
-                            let open = if r.secondary_clicked() || just_held {
-                                Some(egui::SetOpenCommand::Bool(true))
-                            } else if arrow.clicked() {
-                                Some(egui::SetOpenCommand::Toggle)
-                            } else {
-                                None
-                            };
-                            let close = if held { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClickOutside };
-                            egui::Popup::menu(&arrow).open_memory(open).close_behavior(close).show(|ui| {
-                                soon_heading(ui, &group.label);
-                                for t in &tools {
-                                    let c = t.command.as_deref().unwrap_or_default();
-                                    let ready = soon::is_built(c);
-                                    if soon::menu_row(ui, 240.0, t.attr("icon"), &t.label, None, keys.shortcut(c, context).as_deref(), ready).clicked() {
-                                        if ready {
-                                            ui.data_mut(|data| data.insert_temp(saved_id, c.to_string()));
+                                let arrow = icons::chevron_button(ui).on_hover_text(format!("{} tools", group.label));
+                                let open = if r.secondary_clicked() || just_held {
+                                    Some(egui::SetOpenCommand::Bool(true))
+                                } else if arrow.clicked() {
+                                    Some(egui::SetOpenCommand::Toggle)
+                                } else {
+                                    None
+                                };
+                                let close = if held { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClickOutside };
+                                egui::Popup::menu(&arrow).open_memory(open).close_behavior(close).show(|ui| {
+                                    soon_heading(ui, &group.label);
+                                    for t in &tools {
+                                        let c = t.command.as_deref().unwrap_or_default();
+                                        let ready = soon::is_built_in(c, context);
+                                        if soon::menu_row(ui, 240.0, t.attr("icon"), &t.label, None, keys.shortcut(c, context).as_deref(), ready).clicked() {
+                                            if ready {
+                                                ui.data_mut(|data| data.insert_temp(saved_id, c.to_string()));
+                                            }
+                                            chosen = Some(c.to_string());
+                                            ui.close();
                                         }
-                                        chosen = Some(c.to_string());
-                                        ui.close();
                                     }
-                                }
-                            });
-                        }
-                    });
+                                });
+                            }
+                        });
+                    }
                 });
             });
         if let Some(c) = chosen {
             self.dispatch(&c);
         }
     }
+}
+
+/// The Active Bar's groups in rows no wider than `room`, and how wide the bar then is. A tool
+/// takes 29 with its gap; the arrow of a group with more tools takes 15.
+fn bar_rows(bar: &[outline::Node], room: f32) -> (Vec<Vec<&outline::Node>>, f32) {
+    const EDGES: f32 = 5.0;
+    let (mut rows, mut width, mut widest) = (vec![Vec::new()], EDGES, 0.0f32);
+    for group in bar.iter().filter(|n| !n.separator) {
+        let w = if group.children.iter().filter(|n| !n.separator).count() < 2 { 29.0 } else { 44.0 };
+        if width + w > room && width > EDGES {
+            rows.push(Vec::new());
+            width = EDGES;
+        }
+        width += w;
+        widest = widest.max(width);
+        rows.last_mut().unwrap().push(group);
+    }
+    (rows, widest)
 }
 
 /// Open the group once after a hold. The subsequent release belongs to the popup,
@@ -1273,13 +1404,14 @@ fn soon_heading(ui: &mut egui::Ui, label: &str) {
     ui.label(egui::RichText::new(label).small().color(solidcraft_theme::Tokens::get().form_dim));
 }
 
-/// `shortcut` gives the keymap's keys for a command.
-fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Option<String>, shortcut: &dyn Fn(&str, Option<&str>) -> Option<String>) {
+/// The rows of a menu, for the editor `context` stands for.
+fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Option<String>, keys: &keys::Keys, context: coppercraft_keymap::Context) {
     // Submenu rows are flat like item rows, with their label where item labels start.
     let w = &mut ui.style_mut().visuals.widgets.inactive;
     (w.weak_bg_fill, w.bg_stroke) = (egui::Color32::TRANSPARENT, egui::Stroke::NONE);
     ui.spacing_mut().item_spacing.y = 0.0;
-    let built = |c: &str| soon::is_built(c) || c.starts_with("view.panel.") || file_menu::is_recent_entry(c);
+    let shortcut = |c: &str, path: Option<&str>| keys.column(c, context, path);
+    let built = |c: &str| soon::is_built_in(c, context) || c.starts_with("view.panel.") || file_menu::is_recent_entry(c);
     let width = entries
         .iter()
         .map(|e| match &e.command {
@@ -1295,7 +1427,7 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
                 ui.spacing_mut().button_padding = vec2(26.0, 3.0);
                 ui.set_min_width(width);
                 let label = accel::job(&e.label, e.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
-                let r = ui.menu_button(label, |ui| show_entries(ui, &e.children, chosen, shortcut)).response;
+                let r = ui.menu_button(label, |ui| show_entries(ui, &e.children, chosen, keys, context)).response;
                 let (c, x) = (r.rect.center().y, r.rect.left() + width - 14.0);
                 let ink = solidcraft_theme::Tokens::get().form_dim;
                 ui.painter().line(vec![pos2(x - 3.0, c - 4.0), pos2(x + 1.0, c), pos2(x - 3.0, c + 4.0)], Stroke::new(1.2, ink));
@@ -1310,6 +1442,11 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
 }
 
 impl eframe::App for Shell {
+    /// An automated run leaves nothing behind for the next one.
+    fn persist_egui_memory(&self) -> bool {
+        !crate::splash::headless()
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         native_menu::note_cmd_w(&raw.events);
         self.dock_raw_input(raw);
@@ -1353,8 +1490,10 @@ impl eframe::App for Shell {
         self.annotation_dialog(&ctx);
         self.back_annotate_dialog(&ctx);
         self.param_manager_dialog(&ctx);
+        let mut work = ui.available_rect_before_wrap();
         if self.home_page(ui) {
             self.windows_show(&ctx);
+            self.update_card(&ctx, work);
             self.finish_key_save(&ctx);
             return;
         }
@@ -1362,10 +1501,11 @@ impl eframe::App for Shell {
         // over the canvas between them.
         self.doc_tab_strip(ui);
         let none = self.pn_none_open();
-        if let Some(i) = self.main_doc().filter(|&i| !none && self.docs[i].kind == DocKind::Pcb && !self.dr_is(i) && !self.st_is(i)) {
+        if let Some(i) = self.main_doc().filter(|&i| !none && self.docs[i].kind == DocKind::Pcb && !self.dr_is(i) && !self.st_is(i) && !self.bom_is(i)) {
             self.layer_strip(ui, i);
         }
         self.docks(ui, |this, ui, documents, over_panel| {
+            work = documents;
             ui.scope_builder(egui::UiBuilder::new().max_rect(documents), |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                     if none {
@@ -1386,17 +1526,22 @@ impl eframe::App for Shell {
         self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
+        self.stackup_window(&ctx);
         self.pour_manager(&ctx);
         self.oj_config_window(&ctx);
         self.oj_name_window(&ctx);
         self.component_links(&ctx);
         self.component_table(&ctx);
         self.schlib_prompt(&ctx);
+        self.fp_prompt(&ctx);
         self.close_documents_window(&ctx);
-        self.bom_window(&ctx);
+        self.pick_place_window(&ctx);
+        self.bom_export_window(&ctx);
+        self.export_anyway_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);
         self.compare_chooser(&ctx);
+        self.store_windows(&ctx);
         self.bpaste_window(&ctx);
         self.page_setup_window(&ctx);
         self.stitch_window(&ctx);
@@ -1413,18 +1558,27 @@ impl eframe::App for Shell {
         self.replace_window(&ctx);
         self.fpm_window(&ctx);
         self.view_windows(&ctx);
+        self.altium_window(&ctx);
+        self.project_options_window(&ctx);
+        self.sheet_marks_poll();
         self.windows_show(&ctx);
+        self.update_card(&ctx, docking::bar_area(work));
         self.finish_key_save(&ctx);
     }
 }
 
-/// The line under the name on the Home page.
+/// Where the copies of imported Altium files go. Tests give their own place.
+fn originals() -> Option<std::path::PathBuf> {
+    (!cfg!(test)).then(coppercraft_engine::altium_originals)
+}
+
 /// Whether a start with no file shows only Home. Scripted runs get an empty project to draw in,
 /// unless they ask for Home.
 pub(crate) fn starts_at_home() -> bool {
     home::at_start(false) && (!recovery::automated() || std::env::var_os("COPPERCRAFT_HOME").is_some())
 }
 
+/// The line under the name on the Home page.
 pub(crate) fn home_version_line() -> String {
     format!("Schematic capture and PCB design  ·  Version {}", crate::version_label())
 }
@@ -1472,8 +1626,8 @@ mod sheet_cache_tests {
         };
         let (a, b) = (project("R1", "NETA"), project("C7", "NETB"));
         let mut shell = Shell::new(&egui::Context::default(), None);
-        let mut check = |shell: &mut Shell, des: &str, net: &str, not: &str| {
-            let (rows, nav) = (shell.variant_rows().to_string(), shell.pn_nav(0).unwrap().to_string());
+        let check = |shell: &mut Shell, des: &str, net: &str, not: &str| {
+            let (rows, nav) = (shell.variant_rows().to_string(), format!("{:?}", shell.pn_nav(0).unwrap()));
             assert!(rows.contains(des) && !rows.contains(not), "Variant Management: {rows}");
             assert!(nav.contains(des) && !nav.contains(not), "Navigator: {nav}");
             assert_eq!(shell.pour_rows(0)[0].net.as_deref(), Some(net));
@@ -1506,9 +1660,30 @@ mod sheet_cache_tests {
             sheets: vec![coppercraft_model::sch::Sheet::default().into()],
             ..Default::default()
         };
-        assert!(shell.sheet_cache.update(42, &project, 0, None));
-        assert!(!shell.sheet_cache.update(42, &project, 0, None));
+        assert!(shell.sheet_cache.update(42, &project, 0, None, None));
+        assert!(!shell.sheet_cache.update(42, &project, 0, None, None));
         shell.replace_project_session(coppercraft_engine::session());
-        assert!(shell.sheet_cache.update(42, &project, 0, None));
+        assert!(shell.sheet_cache.update(42, &project, 0, None, None));
+    }
+
+    /// A board opens without the layers it hides, and comes back as it was left (#849).
+    #[test]
+    fn each_board_opens_with_its_own_layers() {
+        let board = |id: u64, hidden: &[pcb::Layer]| pcb::Board { id: coppercraft_model::Id(id), options: Some(pcb::BoardOptions { hidden_layers: hidden.to_vec(), ..Default::default() }), ..Default::default() };
+        let (a, b) = (board(1, &[pcb::Layer::TopPaste]), board(2, &[]));
+        let mut layers = default_layers();
+        let mut views = LayerViews::default();
+        let hidden = |layers: &[Layer]| -> Vec<pcb::Layer> { layers.iter().filter(|l| !l.visible).map(|l| l.id).collect() };
+        views.open(&mut layers, vec![], &a);
+        assert_eq!(hidden(&layers), [pcb::Layer::TopPaste]);
+        // Shown again by hand: an edit to the board leaves it so.
+        hide_layers(&mut layers, &[pcb::Layer::KeepOut]);
+        let left = hidden(&layers);
+        views.open(&mut layers, left.clone(), &a);
+        assert_eq!(hidden(&layers), left);
+        views.open(&mut layers, left.clone(), &b);
+        assert_eq!(hidden(&layers), []);
+        views.open(&mut layers, vec![], &a);
+        assert_eq!(hidden(&layers), left);
     }
 }

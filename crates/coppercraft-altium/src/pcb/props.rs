@@ -4,7 +4,11 @@
 //! The record keeps its raw bytes. `set` splices only the one value (or appends a new pair) and
 //! fixes the length, so untouched pairs, odd spacing and encodings survive an edit.
 
+use std::collections::HashMap;
+
+use super::{OutlineArc, OutlineVertex};
 use super::record::{Record, rd_u32};
+use crate::sch::{decode_cp1252, encode_cp1252};
 
 /// A property record with `P` prefix bytes before the length (Rules6 has a 2 byte rule kind).
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +20,17 @@ pub struct PropRec<const P: usize> {
 pub type PropRecord = PropRec<0>;
 /// Rules6 record: `u16 rule kind`, `u32 length`, properties.
 pub type RuleRecord = PropRec<2>;
+
+/// A record's values by key, split once: for reading many keys of a long record, as a polygon's
+/// corners are, where each [`PropRec::get`] would go through all of it again.
+pub struct Values<'a>(HashMap<&'a [u8], &'a [u8]>);
+
+impl Values<'_> {
+    /// What [`PropRec::get`] gives for `key`.
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.0.get(format!("%UTF8%{key}").as_bytes()).or_else(|| self.0.get(key.as_bytes())).map(|v| lossy(v))
+    }
+}
 
 impl<const P: usize> Record for PropRec<P> {
     fn frame(data: &[u8]) -> Option<usize> {
@@ -43,14 +58,17 @@ impl<const P: usize> PropRec<P> {
         &self.raw[..P]
     }
 
-    /// Build a record from `(key, value)` pairs.
+    /// Build a record from `(key, value)` pairs. Text is written as [`PropRec::set`] writes it.
     pub fn from_pairs<K: AsRef<str>, V: AsRef<str>>(pairs: &[(K, V)]) -> Self {
         let mut body = Vec::new();
         for (k, v) in pairs {
-            body.push(b'|');
-            body.extend_from_slice(k.as_ref().as_bytes());
-            body.push(b'=');
-            body.extend_from_slice(v.as_ref().as_bytes());
+            let (k, v) = (k.as_ref(), v.as_ref());
+            let (bytes, fits) = value_bytes(k, v);
+            push_pair(&mut body, k, &bytes);
+            let utf = format!("%UTF8%{k}");
+            if !fits && !pairs.iter().any(|p| p.0.as_ref() == utf) {
+                push_pair(&mut body, &utf, &value_bytes(&utf, v).0);
+            }
         }
         body.push(0);
         let mut raw = vec![0; P];
@@ -111,6 +129,18 @@ impl<const P: usize> PropRec<P> {
         self.find(key).map(|(s, e)| lossy(&self.raw[s..e]))
     }
 
+    /// All values by key, the first where a key repeats.
+    pub fn values(&self) -> Values<'_> {
+        let mut out = HashMap::new();
+        for (s, e) in self.segments() {
+            let seg = &self.raw[s..e];
+            if let Some(p) = seg.iter().position(|&c| c == b'=') {
+                out.entry(&seg[..p]).or_insert(&seg[p + 1..]);
+            }
+        }
+        Values(out)
+    }
+
     pub fn get_i64(&self, key: &str) -> Option<i64> {
         self.get(key)?.trim().parse().ok()
     }
@@ -127,22 +157,42 @@ impl<const P: usize> PropRec<P> {
         }
     }
 
+    /// The outline of a Board6 or Polygons6 record: its vertices (`VXn`, `VYn`, `KINDn`), an arc
+    /// from the ones that have one.
+    pub fn outline(&self) -> Vec<OutlineVertex> {
+        let n = self.pairs().iter().filter(|(k, _)| k.strip_prefix("VX").is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).count();
+        let v = self.values();
+        let len = |k: &str, i: usize| v.get(&format!("{k}{i}")).and_then(|t| super::units::parse_length(&t)).unwrap_or(0);
+        let num = |k: &str, i: usize| v.get(&format!("{k}{i}")).and_then(|t| t.trim().parse().ok()).unwrap_or(0.0);
+        let arc = |i| OutlineArc { cx: len("CX", i), cy: len("CY", i), radius: len("R", i), start_angle: num("SA", i), end_angle: num("EA", i) };
+        (0..n).map(|i| OutlineVertex { x: len("VX", i), y: len("VY", i), arc: (num("KIND", i) == 1.0).then(|| arc(i)) }).collect()
+    }
+
     pub fn contains(&self, key: &str) -> bool {
         self.find(key).is_some()
     }
 
-    /// Set `key` to `value`, replacing the existing value in place or appending a new pair.
+    /// Set `key` to `value`, replacing the existing value in place or appending a new pair. The
+    /// text is Windows-1252, as Altium writes it, with a `%UTF8%` twin when a letter is not in
+    /// that; a twin already there follows.
     pub fn set(&mut self, key: &str, value: &str) {
+        let (bytes, fits) = value_bytes(key, value);
+        self.put(key, &bytes);
+        let utf = format!("%UTF8%{key}");
+        if !fits || self.contains(&utf) {
+            self.put(&utf, &value_bytes(&utf, value).0);
+        }
+    }
+
+    fn put(&mut self, key: &str, value: &[u8]) {
         match self.find(key) {
             Some((s, e)) => {
-                self.raw.splice(s..e, value.bytes());
+                self.raw.splice(s..e, value.iter().copied());
             }
             None => {
                 let at = P + 4 + self.body().len();
-                let mut add = vec![b'|'];
-                add.extend_from_slice(key.as_bytes());
-                add.push(b'=');
-                add.extend_from_slice(value.as_bytes());
+                let mut add = vec![];
+                push_pair(&mut add, key, value);
                 if at == P + 4 {
                     // empty body: it still needs the trailing NUL
                     add.push(0);
@@ -179,11 +229,24 @@ impl<const P: usize> PropRec<P> {
     }
 }
 
+fn push_pair(out: &mut Vec<u8>, key: &str, value: &[u8]) {
+    out.push(b'|');
+    out.extend_from_slice(key.as_bytes());
+    out.push(b'=');
+    out.extend_from_slice(value);
+}
+
+/// The bytes of `value` under `key`, and whether they hold every letter of it. A `|` would end the
+/// value there and start another, so it is written as `?`.
+fn value_bytes(key: &str, value: &str) -> (Vec<u8>, bool) {
+    let value = &value.replace('|', "?");
+    if key.starts_with("%UTF8%") { (value.as_bytes().to_vec(), true) } else { encode_cp1252(value) }
+}
+
 fn lossy(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
         Ok(s) => s.to_string(),
-        // Windows-1252 text: map bytes to the same code points (exact for ASCII and Latin-1).
-        Err(_) => b.iter().map(|&c| c as char).collect(),
+        Err(_) => decode_cp1252(b),
     }
 }
 
@@ -210,6 +273,16 @@ mod tests {
     }
 
     #[test]
+    fn values_reads_what_get_reads() {
+        let r = rec("|A=1|A=2|%UTF8%N=caf\u{e9}|N=cafe|BARE|BARE=x|E=|=y|V=a=b");
+        let v = r.values();
+        for key in ["A", "N", "%UTF8%N", "BARE", "E", "V", "", "NOPE"] {
+            assert_eq!(v.get(key), r.get(key), "{key}");
+        }
+        assert_eq!((v.get("A").as_deref(), v.get("N").as_deref(), v.get("V").as_deref()), (Some("1"), Some("caf\u{e9}"), Some("a=b")));
+    }
+
+    #[test]
     fn set_in_place_and_append() {
         let mut r = rec("|A=1|B=22|C=3");
         r.set("B", "x");
@@ -224,6 +297,19 @@ mod tests {
         assert!(r.remove("A"));
         assert_eq!(r.get("A"), None);
         assert_eq!(r.pairs().len(), 3);
+    }
+
+    /// Real boards hold "±1%" and "™" as one byte a letter, with no twin.
+    #[test]
+    fn text_is_written_as_windows_1252() {
+        let mut r = PropRecord::from_pairs(&[("A", "\u{b1}1% \u{2122}"), ("B", "10 k\u{3a9}")]);
+        assert_eq!(r.body(), b"|A=\xb11% \x99|B=10 k?|%UTF8%B=10 k\xce\xa9");
+        assert_eq!((r.get("A").as_deref(), r.get("B").as_deref()), (Some("\u{b1}1% \u{2122}"), Some("10 k\u{3a9}")));
+        r.set("A", "\u{3a9}");
+        r.set("B", "5 \u{b0}");
+        assert_eq!(r.body(), b"|A=?|B=5 \xb0|%UTF8%B=5 \xc2\xb0|%UTF8%A=\xce\xa9");
+        // Text read before the bytes 80 to 9F were read as letters goes back to the same byte.
+        assert_eq!(encode_cp1252("\u{99}"), (vec![0x99], true));
     }
 
     #[test]

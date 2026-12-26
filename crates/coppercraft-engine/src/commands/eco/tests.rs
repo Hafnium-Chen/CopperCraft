@@ -133,6 +133,20 @@ fn a_name_is_only_given_when_the_part_that_has_it_gives_it_up() {
 }
 
 #[test]
+fn a_part_that_keeps_its_name_still_takes_its_other_changes() {
+    let mut s = placed();
+    run(&mut s, "sch.set_param", json!({"designator": "R3", "name": "Value", "value": "47k"}));
+    run(&mut s, "sch.set_param", json!({"designator": "R3", "name": "Designator", "value": "R51"}));
+    label(&mut s, 3000, 1000, -200, "NEW");
+    let list = each_can_be_left_out(&s, FORWARD);
+    assert!(ids(&list).contains(&"change_comment:R51.Value") && ids(&list).contains(&"change_pad_net:R51.1"), "{:?}", ids(&list));
+    let r = run(&mut s, FORWARD, json!({"leave_out": ["change_designator:R3"]}));
+    assert_eq!(r["left_out"], json!(["change_designator:R3"]), "{r}");
+    assert_eq!(net(&s, "R3", "1"), Some("NEW"));
+    assert!(has(&s, "R3") && !has(&s, "R51"));
+}
+
+#[test]
 fn a_renamed_net_takes_its_copper_and_class_only_with_all_its_pads() {
     let mut s = placed();
     run(&mut s, "pcb.class.set", json!({"name": "Power", "add": ["B"]}));
@@ -231,17 +245,15 @@ fn a_replaced_part_can_keep_its_footprint_and_a_misfit_is_a_problem() {
 fn a_part_that_cannot_be_added_is_a_problem_and_the_rest_goes_on_without_it() {
     let mut s = placed();
     place(&mut s, "RES-0603", "R4", 1000, 3000);
-    super::super::edit_sch_parts(&mut s, |c| c.designator == "R4", |c| c.lib_ref = "GONE".into());
+    super::super::edit_sch_parts(&mut s, |c| c.designator == "R4", |c| (c.lib_ref, c.footprints) = ("GONE".into(), vec!["NOWHERE".into()]));
     run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
     let list = preview(&mut s, FORWARD);
     assert_eq!(ids(&list), ["add_component:R4", "change_comment:R1.Value"]);
     assert_eq!(list[0].problem.as_deref(), Some("R4: part `GONE` is not in the library"));
-    // Ticked, it fails and changes nothing, with or without other changes left out.
-    let before = s.project.clone();
-    for p in [json!({}), json!({"leave_out": ["change_comment"]})] {
-        let e = s.run(FORWARD, p).unwrap_err().to_string();
-        assert!(e.contains("GONE") && s.project == before, "{e}");
-    }
+    // Ticked, it stays off the board all the same, and the answer names it.
+    let r = run(&mut s, FORWARD, json!({"leave_out": ["change_comment"]}));
+    assert_eq!(r["no_footprint"], json!(["R4"]));
+    assert!(!has(&s, "R4"));
     run(&mut s, FORWARD, json!({"leave_out": ["add_component:R4"]}));
     assert!(!has(&s, "R4"));
     assert!(preview(&mut s, FORWARD).iter().all(|c| c.object == "R4"));
@@ -276,4 +288,249 @@ fn board_changes_can_be_left_out_on_the_way_back() {
     run(&mut s, BACK, json!({"leave_out": ["change_designator"]}));
     let (_, r2) = s.project.sch_components().find(|(_, c)| c.designator == "R2").unwrap();
     assert_eq!(r2.footprints[0], s.library.get("RES-0805").unwrap().footprint.name);
+}
+
+fn relabel(s: &mut Session, from: &str, to: &str) {
+    for i in &mut s.project.sheets[0].items {
+        let coppercraft_model::sch::Kind::NetLabel(l) = &i.kind else { continue };
+        if l.text == from {
+            let mut l = l.clone();
+            l.text = to.into();
+            i.kind = coppercraft_model::sch::Kind::NetLabel(l);
+        }
+    }
+}
+
+fn nets(s: &Session) -> Vec<&str> {
+    s.project.boards[0].nets.iter().map(|n| n.name.as_str()).collect()
+}
+
+#[test]
+fn a_renamed_net_leaves_no_empty_net_behind() {
+    let mut s = placed();
+    run(&mut s, "pcb.route", json!({"from": "R1.2", "to": "R2.1", "width": "0.25mm"}));
+    relabel(&mut s, "B", "VCC");
+    let list = each_can_be_left_out(&s, FORWARD);
+    assert_eq!(find(&list, "remove_net:B").needs, ["change_pad_net:R1.2", "change_pad_net:R2.1"]);
+    assert_eq!(find(&list, "remove_net:B").to.as_deref(), Some("not in the schematic and not used on the board"));
+    let r = run(&mut s, FORWARD, json!({}));
+    assert_eq!(r["nets_removed"], json!(["B"]), "{r}");
+    assert!(!nets(&s).contains(&"B") && nets(&s).contains(&"VCC"), "{:?}", nets(&s));
+    // The other nets have new numbers: pads and copper are still on the right ones.
+    assert_eq!((net(&s, "R1", "1"), net(&s, "R1", "2"), net(&s, "R2", "1"), net(&s, "R2", "2")), (Some("A"), Some("VCC"), Some("VCC"), Some("C")));
+    let b = &s.project.boards[0];
+    assert!(b.items.iter().filter_map(|i| i.net).all(|n| b.net_name(n) == Some("VCC")));
+    assert!(preview(&mut s, FORWARD).is_empty());
+}
+
+#[test]
+fn a_net_something_on_the_board_still_uses_is_kept() {
+    let mut s = placed();
+    run(&mut s, "pcb.design.netlist.edit_nets", json!({"add": ["CLASS", "COPPER", "RULE", "SPARE"]}));
+    run(&mut s, "pcb.class.set", json!({"name": "Mine", "add": ["CLASS"]}));
+    run(&mut s, "pcb.place.via", json!({"board": 0, "at": ["50mm", "50mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "COPPER"}));
+    let mut rule = s.project.boards[0].rules[0].clone();
+    rule.set_scope1("InNet('rule')");
+    s.project.boards[0].rules.push(rule);
+    let r = run(&mut s, FORWARD, json!({}));
+    assert_eq!(r["nets_removed"], json!(["SPARE"]), "{r}");
+    assert!(["CLASS", "COPPER", "RULE"].iter().all(|n| nets(&s).contains(n)), "{:?}", nets(&s));
+}
+
+#[test]
+fn a_board_with_no_schematic_keeps_its_nets() {
+    for sheet in [false, true] {
+        let mut s = crate::session();
+        run(&mut s, "pcb.board.add", json!({"name": "Main"}));
+        if sheet { run(&mut s, "sch.sheet.add", json!({"name": "Blank"})); }
+        run(&mut s, "pcb.design.netlist.edit_nets", json!({"add": ["VIN", "GND"]}));
+        assert!(preview(&mut s, FORWARD).is_empty());
+        run(&mut s, FORWARD, json!({}));
+        run(&mut s, FORWARD, json!({"leave_out": []}));
+        assert_eq!(nets(&s), ["VIN", "GND"]);
+    }
+}
+
+fn board_comment(s: &Session) -> Option<&str> {
+    coppercraft_model::param(&s.project.boards[0].components[0].params, "Comment")
+}
+
+fn set(s: &mut Session, name: &str, value: &str) {
+    run(s, "sch.set_param", json!({"designator": "R1", "name": name, "value": value}));
+}
+
+/// A board holds the text a comment shows, as Altium's does, so an imported board and one filled
+/// here agree.
+#[test]
+fn a_comment_that_names_a_parameter_is_its_text_on_the_board() {
+    let mut s = placed();
+    set(&mut s, "Comment", "=Value");
+    run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("10k"));
+    assert_eq!(ids(&preview(&mut s, FORWARD)), [""; 0]);
+    run(&mut s, BACK, json!({}));
+    let sheet = s.project.sch_components().find(|(_, c)| c.designator == "R1").unwrap().1;
+    assert_eq!(coppercraft_model::param(&sheet.params, "Comment"), Some("=Value"), "the sheet keeps what was typed");
+}
+
+/// The board has the base design's value; a variant's own is in its bill of materials.
+#[test]
+fn a_new_value_reaches_the_comment_on_the_board_with_a_variant_too() {
+    let mut s = placed();
+    set(&mut s, "Comment", "=Value");
+    run(&mut s, FORWARD, json!({}));
+    set(&mut s, "Value", "47k");
+    let list = each_can_be_left_out(&s, FORWARD);
+    let mut said = ids(&list);
+    said.sort_unstable();
+    assert_eq!(said, ["change_comment:R1.Comment", "change_comment:R1.Value"]);
+    run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("47k"));
+    run(&mut s, "project.variant.add", json!({"name": "Lite"}));
+    run(&mut s, "project.variant.set_param", json!({"variant": "Lite", "designator": "R1", "name": "Value", "value": "1k"}));
+    run(&mut s, "project.variant.set_active", json!({"variant": "Lite"}));
+    set(&mut s, "Value", "22k");
+    run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("22k"));
+    assert_eq!(ids(&preview(&mut s, FORWARD)), [""; 0]);
+    for (variant, value) in [("Lite", "1k"), ("", "22k")] {
+        let bom = run(&mut s, "reports.bill_of_materials", json!({"board": 0, "variant": variant, "group": false, "columns": ["Designator", "Comment"]}));
+        assert!(bom["rows"].as_array().unwrap().contains(&json!(["R1", value])), "{variant}: {bom}");
+    }
+}
+
+#[test]
+fn a_comment_that_names_nothing_leaves_the_board_its_own_and_says_so() {
+    let mut s = placed();
+    set(&mut s, "Comment", "First");
+    run(&mut s, FORWARD, json!({}));
+    set(&mut s, "Comment", "=Nowhere");
+    assert_eq!(ids(&preview(&mut s, FORWARD)), [""; 0]);
+    let r = run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("First"));
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("R1 (=Nowhere)")), "{r}");
+    // Nor is the raw text written when the parameter named is itself a name, or the part is new.
+    set(&mut s, "Nowhere", "=Value");
+    run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("First"));
+    set(&mut s, "Nowhere", "");
+    run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Comment", "value": "=Missing"}));
+    let mut b = (*s.project.boards[0]).clone();
+    b.components.retain(|c| c.designator != "R1");
+    s.project.boards[0] = b.into();
+    run(&mut s, FORWARD, json!({}));
+    let c = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();
+    assert_eq!(coppercraft_model::param(&c.params, "Comment"), None);
+}
+
+/// Versions before 0.2 wrote `=Value` itself on the board.
+#[test]
+fn a_board_with_the_name_of_the_parameter_gets_the_text_back() {
+    let mut s = placed();
+    set(&mut s, "Comment", "=Value");
+    run(&mut s, FORWARD, json!({}));
+    let mut b = (*s.project.boards[0]).clone();
+    b.components[0].params.iter_mut().filter(|p| p.name == "Comment").for_each(|p| p.value = "=Value".into());
+    s.project.boards[0] = b.into();
+    let list = preview(&mut s, FORWARD);
+    assert_eq!(ids(&list), ["change_comment:R1.Comment"]);
+    assert_eq!((list[0].from.as_deref(), list[0].to.as_deref()), (Some("=Value"), Some("10k")));
+    run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("10k"));
+}
+
+#[test]
+fn the_silkscreen_gerber_has_the_text_of_the_comment() {
+    let mut s = placed();
+    run(&mut s, "pcb.outline.rect", json!({"board": 0, "a": ["-10mm", "-30mm"], "b": ["60mm", "30mm"]}));
+    set(&mut s, "Comment", "=Value");
+    let id = s.project.new_id();
+    let mut b = (*s.project.boards[0]).clone();
+    let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, 2_000_000), text: ".Comment".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    b.components[0].footprint.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(text) });
+    s.project.boards[0] = b.into();
+    run(&mut s, FORWARD, json!({}));
+    let dir = std::env::temp_dir().join(format!("coppercraft-silk-comment-{}", std::process::id()));
+    let silk = |s: &mut Session, name: &str| {
+        let to = dir.join(name);
+        let r = run(s, "export.gerbers", json!({"board": 0, "dir": to, "stem": "b"}));
+        let file = r["files"].as_array().unwrap().iter().filter_map(Value::as_str).find(|f| f.to_lowercase().ends_with(".gto") || f.to_lowercase().contains("silk")).unwrap_or_else(|| panic!("{r}")).to_string();
+        let text = std::fs::read_to_string(to.join(file)).unwrap();
+        text.lines().filter(|l| !l.contains("Date")).map(String::from).collect::<Vec<_>>()
+    };
+    let special = silk(&mut s, "special");
+    let typed = |s: &mut Session, words: &str| {
+        let mut b = (*s.project.boards[0]).clone();
+        if let pcb::Kind::Text(t) = &mut b.components[0].footprint.items.last_mut().unwrap().kind { t.text = words.into() }
+        s.project.boards[0] = b.into();
+        silk(s, "typed")
+    };
+    assert!(special == typed(&mut s, "10k"), "the Gerber draws 10k");
+    assert!(special != typed(&mut s, "=Value"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn orders(s: &mut Session, p: Value) -> Value {
+    run(s, "project.change_orders", p)["change_orders"].clone()
+}
+
+/// #781: what an order did is kept: both ways, with what was left out, and what Undo took back.
+#[test]
+fn every_change_order_is_kept_and_undo_leaves_a_truthful_history() {
+    let mut s = placed();
+    let first = orders(&mut s, json!({}));
+    assert_eq!((first[0]["number"].clone(), first[0]["direction"].clone(), first[0]["title"].clone()), (json!(1), json!("to_board"), json!("Schematic to Main")));
+    assert_eq!(first[0]["kinds"]["add_component"], json!(3));
+    let r = run(&mut s, FORWARD, json!({}));
+    assert!(r.get("change_order").is_none(), "nothing changed, so there is no order: {r}");
+    run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
+    run(&mut s, "sch.set_param", json!({"designator": "R2", "name": "Value", "value": "22k"}));
+    preview(&mut s, FORWARD);
+    assert_eq!(s.project.change_orders.len(), 1, "a preview is no order");
+    let r = run(&mut s, FORWARD, json!({"leave_out": ["change_comment:R2.Value"]}));
+    assert_eq!(r["change_order"]["number"], json!(2));
+    let two = orders(&mut s, json!({"number": 2}));
+    assert_eq!((two[0]["changes"].clone(), two[0]["left_out"].clone()), (json!([{"kind": "change_comment", "object": "R1", "from": "10k", "to": "47k"}]), json!(["change_comment:R2.Value"])));
+    // Undone, it stays and says so; Redo makes it again; an order after an undone one gets the next number.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(orders(&mut s, json!({}))[0]["undone"], json!(true));
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(orders(&mut s, json!({}))[0]["undone"], json!(false));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(run(&mut s, FORWARD, json!({}))["change_order"]["number"], json!(3));
+    let undone: Vec<Value> = orders(&mut s, json!({})).as_array().unwrap().iter().map(|o| o["undone"].clone()).collect();
+    assert_eq!(undone, [json!(false), json!(true), json!(false)]);
+    // The other way.
+    run(&mut s, "pcb.component.set", json!({"designator": "R1", "footprint": "RES-0805"}));
+    run(&mut s, BACK, json!({}));
+    let back = orders(&mut s, json!({"number": 4}));
+    assert_eq!((back[0]["title"].clone(), back[0]["changes"][0]["object"].clone()), (json!("Main to schematic"), json!("R1")));
+    let e = s.run("project.change_orders", json!({"number": 9})).unwrap_err().to_string();
+    assert!(e.contains("the newest is 4"), "{e}");
+}
+
+#[test]
+fn change_orders_are_saved_and_opened_with_the_project() {
+    let mut s = placed();
+    let dir = std::env::temp_dir().join(format!("coppercraft-eco-record-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("Demo.ccprj");
+    run(&mut s, "project.save", json!({"path": file}));
+    let kept = s.project.change_orders.clone();
+    let mut o = crate::session();
+    let out = run(&mut o, "project.open", json!({"path": file}));
+    assert_eq!((out["warnings"].clone(), &o.project.change_orders), (json!([]), &kept));
+    run(&mut o, "vcs.commit", json!({"message": "First"}));
+    run(&mut o, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
+    run(&mut o, FORWARD, json!({}));
+    let after = o.project.change_orders[1].after.clone();
+    assert_eq!(json!(after), run(&mut o, "vcs.log", json!({}))["commits"][0]["short"]);
+    // A copy under another name has them too, and the old file is no news.
+    let copy = run(&mut o, "project.save_as", json!({"path": dir.join("copy/Copy.ccprj")}));
+    assert!(dir.join("copy/Copy.cceco").is_file() && !copy["left_behind"].to_string().contains("cceco"), "{copy}");
+    // One that cannot be read: the design opens and the warning says what to do.
+    std::fs::write(file.with_extension("cceco"), "<<<<<<< ours").unwrap();
+    let out = run(&mut o, "project.open", json!({"path": file}));
+    assert!(out["warnings"][0].as_str().unwrap().contains("cannot read the change orders"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

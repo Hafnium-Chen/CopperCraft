@@ -1,0 +1,198 @@
+//! The two halves of a differential pair dragged as one, their gap and widths kept.
+
+use coppercraft_model::geom::{Point, segment_distance};
+use coppercraft_model::{pairs, pcb};
+
+use super::{Line, Plan, Side, Slide};
+
+/// Rounding of the corners, which the gap may lose.
+const SLACK: f64 = 10.0;
+
+/// The track that runs beside track `i` as the other half of its pair, within two and a half times
+/// the pair's gap (farther off the two are not coupled), and the pair's name.
+pub(in crate::commands) fn partner(b: &pcb::Board, i: usize) -> Option<(usize, String)> {
+    let pcb::Kind::Track { layer, a, b: e, width } = b.items[i].kind else { return None };
+    let net = b.items[i].net.filter(|_| layer.is_copper() && a != e)?;
+    let dir = e - a;
+    let len = dir.length();
+    let along = |q: Point| (q - a).dot(dir) as f64 / len;
+    let pair = pairs::diff_pairs(b).into_iter().find(|p| p.pos == net || p.neg == net)?;
+    let other = if pair.pos == net { pair.neg } else { pair.pos };
+    let beside = b.items.iter().enumerate().filter_map(|(j, item)| {
+        let pcb::Kind::Track { layer: l, a: p, b: q, width: w } = item.kind else { return None };
+        let way = q - p;
+        if l != layer || item.net != Some(other) || way == Point::ZERO || way.cross(dir) as f64 / (way.length() * len) > 0.02 || (way.cross(dir) as f64) < -0.02 * way.length() * len {
+            return None;
+        }
+        let (from, to) = (along(p).min(along(q)), along(p).max(along(q)));
+        let shared = to.min(len) - from.max(0.0);
+        let gap = ((p - a).cross(dir) as f64 / len).abs() - (width + w) as f64 / 2.0;
+        (shared > 0.5 * len.min(way.length()) && gap > 0.0).then_some((j, gap))
+    });
+    let (j, gap) = beside.min_by(|x, y| x.1.total_cmp(&y.1))?;
+    let asked = coppercraft_route::pair_rules(b, &pair, Some(layer)).gap.max(100_000);
+    (gap <= 2.5 * asked as f64).then_some((j, pair.name))
+}
+
+/// What dragging the halves `a` and `b` by `off` does; None when one would turn inside out or
+/// the two would come closer than they were.
+pub(super) fn plan(a: &Slide, b: &Slide, off: Point) -> Option<[Plan; 2]> {
+    let dir = a.ends[1] - a.ends[0];
+    // Along the first half; the second may have been drawn the other way.
+    let ends = if (b.ends[1] - b.ends[0]).dot(dir) > 0 { [0, 1] } else { [1, 0] };
+    let unit = |v: Point, by: Point| v.dot(by) as f64 / by.length();
+    let pitch = unit(b.ends[0] - a.ends[0], off).abs();
+    let mut leads = [[0.0; 2]; 2];
+    for k in [0, 1] {
+        let at = |s: &Slide, k: usize| if let Side::From(c, _) = s.end(k, off, &mut Plan::default()) { Some(c) } else { None };
+        let (Some(p), Some(q)) = (at(a, k), at(b, ends[k])) else { continue };
+        let (ahead, apart) = (a.ahead(k), unit(q - p, off));
+        // Straight out past both pads first, so that neither runs over the other's.
+        let out = [(a, p), (b, q)].iter().flat_map(|(s, c)| s.lands.iter().filter(|l| l.holds(s.layer, None, *c))).map(|l| l.reach as f64 + pitch / 2.0).fold(0.0, f64::max);
+        let (start, outer) = if apart > 0.0 { (unit(q - p, ahead), 0) } else { (unit(p - q, ahead), 1) };
+        // Along from the one on the outside: the other turns first, and two turns at 45 degrees
+        // keep their distance when the outer one is this much later.
+        let inner = if out > 0.0 { start.max(0.0) + out } else { start };
+        let later = (inner + std::f64::consts::SQRT_2 * pitch - apart.abs()).max(out);
+        let turns = if outer == 0 { [later, inner - start] } else { [inner - start, later] };
+        (leads[0][k], leads[1][ends[k]]) = (turns[0], turns[1]);
+    }
+    let plans = [a.plan(off, Some(leads[0]))?, b.plan(off, Some(leads[1]))?];
+    let (was, now) = ([a, b].map(|s| lines(s, None)), [(a, &plans[0]), (b, &plans[1])].map(|(s, p)| lines(s, Some(p))));
+    // Where they were closer than their run, as between two pads, they may still be.
+    (apart(&now) >= pitch.min(apart(&was)) - SLACK).then_some(plans)
+}
+
+/// The least distance between the middles of the two halves.
+fn apart([a, b]: &[Vec<Line>; 2]) -> f64 {
+    a.iter().flat_map(|p| b.iter().map(|q| segment_distance(p.0, p.1, q.0, q.1))).fold(f64::INFINITY, f64::min)
+}
+
+/// The dragged track and what meets it, as it was or as planned.
+fn lines(s: &Slide, plan: Option<&Plan>) -> Vec<Line> {
+    let mut near: Vec<usize> = s.met.iter().flat_map(|m| m.next.iter().map(|n| n.0)).collect();
+    let Some(plan) = plan else {
+        near.push(s.i);
+        return near.into_iter().filter_map(|j| track(s, j)).collect();
+    };
+    near.extend(plan.moved.iter().map(|m| m.0));
+    near.sort_unstable();
+    near.dedup();
+    let left = near.into_iter().filter(|j| !plan.gone.contains(j)).filter_map(|j| {
+        let (mut p, mut q) = track(s, j)?;
+        for m in plan.moved.iter().filter(|m| m.0 == j) {
+            if p == m.1 { p = m.2 } else { q = m.2 }
+        }
+        Some((p, q))
+    });
+    left.chain(plan.add.iter().copied()).chain([(plan.ends[0], plan.ends[1])]).collect()
+}
+
+fn track(s: &Slide, j: usize) -> Option<Line> {
+    if let pcb::Kind::Track { a, b, .. } = s.b.items[j].kind { Some((a, b)) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use coppercraft_model::geom::{Point, pt, segment_distance};
+    use coppercraft_model::{Id, pcb};
+    use serde_json::{Value, json};
+
+    const UM: i64 = 1_000;
+
+    fn board() -> Session {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": ["-20mm", "-20mm"], "b": ["20mm", "20mm"]})).unwrap();
+        s
+    }
+
+    /// Tracks of `net` through the given micrometres; their ids.
+    fn line(s: &mut Session, net: &str, pts: &[(i64, i64)]) -> Vec<u64> {
+        let pts: Vec<_> = pts.iter().map(|p| json!([p.0 * UM, p.1 * UM])).collect();
+        let r = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": pts, "width": "0.2mm", "net": net})).unwrap();
+        r["ids"].as_array().unwrap().iter().map(|i| i.as_u64().unwrap()).collect()
+    }
+
+    fn pad(s: &mut Session, net: &str, at: (i64, i64)) {
+        s.run("pcb.place.pad", json!({"board": 0, "at": [at.0 * UM, at.1 * UM], "size": ["0.25mm", "0.25mm"], "name": "1", "net": net})).unwrap();
+    }
+
+    fn drag(s: &mut Session, id: u64, by: (i64, i64)) -> Value {
+        s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": by.0 * UM, "dy": by.1 * UM, "mode": "shove"})).unwrap()
+    }
+
+    fn ends(s: &Session, id: u64) -> (Point, Point) {
+        s.project.boards[0].items.iter().find_map(|i| if let pcb::Kind::Track { a, b, .. } = i.kind { (i.id == Id(id)).then_some((a, b)) } else { None }).unwrap()
+    }
+
+    fn all(s: &Session, net: &str) -> Vec<(Point, Point)> {
+        let b = &s.project.boards[0];
+        b.items.iter().filter(|i| i.net == b.net(net)).filter_map(|i| if let pcb::Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect()
+    }
+
+    fn apart(s: &Session) -> f64 {
+        let (p, n) = (all(s, "USB_P"), all(s, "USB_N"));
+        p.iter().flat_map(|p| n.iter().map(|n| segment_distance(p.0, p.1, n.0, n.1))).fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn dragging_one_half_of_a_pair_takes_the_other_along_at_the_same_gap() {
+        for (by, half) in [(1000, 0), (-1000, 0), (1000, 1), (-1000, 1)] {
+            let mut s = board();
+            // Along, up at 45 degrees and along, 0.35 mm apart; the second half drawn backwards.
+            let p = line(&mut s, "USB_P", &[(-9000, 0), (0, 0), (4000, 4000), (9000, 4000)]);
+            let mut n = line(&mut s, "USB_N", &[(9000, 4350), (3855, 4350), (-145, 350), (-9000, 350)]);
+            n.reverse();
+            let before = s.project.boards.clone();
+            let gap = apart(&s);
+            let r = drag(&mut s, [&p, &n][half][1], (by, 0));
+            assert_eq!((r["moved"].clone(), r["pair"].clone(), r["tracks_added"].clone()), (json!(2), json!("USB"), json!(0)), "{r}");
+            assert_eq!(ends(&s, p[1]), (pt(by * UM, 0), pt((4000 + by) * UM, 4000 * UM)));
+            assert_eq!(ends(&s, n[1]), (pt((3855 + by) * UM, 4350 * UM), pt((by - 145) * UM, 350 * UM)));
+            assert!((apart(&s) - gap).abs() < 5.0);
+            s.undo();
+            assert_eq!(s.project.boards, before, "one undo step");
+        }
+    }
+
+    #[test]
+    fn a_pair_from_pads_keeps_its_gap_round_the_new_corners() {
+        for (x, by) in [(0, 1500), (0, -1500), (300, 1500), (300, -1500), (-300, 1500), (0, 9000)] {
+            let mut s = board();
+            for (net, at, y) in [("USB_P", 0, 0), ("USB_N", x, 500)] {
+                pad(&mut s, net, (at, y));
+                pad(&mut s, net, (12000 + at, y));
+                line(&mut s, net, &[(at, y), (12000 + at, y)]);
+            }
+            let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, pcb::Kind::Track { .. })).unwrap().id.0;
+            let r = drag(&mut s, id, (0, by));
+            assert_eq!(r["moved"], 2, "{r}");
+            assert!(apart(&s) >= 499_980.0, "{x} {by}: {} {:?} {:?}", apart(&s), all(&s, "USB_P"), all(&s, "USB_N"));
+            let top = |net: &str| all(&s, net).iter().map(|l| l.0.y).max_by_key(|y| y.abs()).unwrap();
+            assert_eq!(top("USB_N") - top("USB_P"), 500 * UM);
+            assert!(top("USB_P").abs() >= 1500 * UM);
+            let v = s.run("pcb.drc", json!({})).unwrap();
+            assert!(v["violations"].as_array().unwrap().iter().all(|v| v["kind"] != "unrouted" && v["kind"] != "clearance"), "{v}");
+        }
+    }
+
+    #[test]
+    fn only_the_coupled_part_of_a_pair_moves_together() {
+        let mut s = board();
+        // Together, then each to its own pad.
+        let p = line(&mut s, "USB_P", &[(-9000, 0), (0, 0), (3000, -3000), (9000, -3000)]);
+        let n = line(&mut s, "USB_N", &[(-9000, 350), (0, 350), (3000, 3350), (9000, 3350)]);
+        let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": p[2]}], "dx": 0, "dy": "-0.5mm"})).unwrap();
+        assert_eq!(r["moved"], 1, "{r}");
+        assert_eq!(ends(&s, n[2]), (pt(3000 * UM, 3350 * UM), pt(9000 * UM, 3350 * UM)));
+        // Told to, one half moves alone; so does a track with another net beside it.
+        s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": p[0]}], "dx": 0, "dy": "-0.3mm", "pair": false})).unwrap();
+        assert_eq!(ends(&s, n[0]), (pt(-9000 * UM, 350 * UM), pt(0, 350 * UM)));
+        let mut s = board();
+        let a = line(&mut s, "A", &[(-9000, 0), (0, 0)]);
+        line(&mut s, "B", &[(-9000, 350), (0, 350)]);
+        assert_eq!(drag(&mut s, a[0], (0, -500))["moved"], 1);
+    }
+}

@@ -3,7 +3,7 @@
 
 use crate::kind::RuleKind;
 use crate::query::{ObjectInfo, ObjectKind};
-use crate::rule::Rule;
+use crate::rule::{Rule, parse_bool};
 use crate::set::of_kind;
 use crate::units::parse_length;
 
@@ -37,6 +37,8 @@ impl Between {
 pub(crate) struct Gaps {
     gap: Option<i64>,
     types: Vec<(String, String, i64)>,
+    /// `IGNOREPADTOPADCLEARANCEINFOOTPRINT`.
+    skips_own_pads: bool,
 }
 
 impl Gaps {
@@ -48,7 +50,7 @@ impl Gaps {
             let gap = gap.trim().parse::<f64>().map_or_else(|_| parse_length(gap), |v| Some((v * 2.54).round() as i64))?;
             Some((name(a), name(b), gap))
         }).collect();
-        Gaps { gap: rule.length("GAP").map(|l| l.0), types }
+        Gaps { gap: rule.length("GAP").map(|l| l.0), types, skips_own_pads: rule.get("IGNOREPADTOPADCLEARANCEINFOOTPRINT").and_then(parse_bool) == Some(true) }
     }
 
     fn between(&self, a: &str, b: &str) -> Option<i64> {
@@ -113,7 +115,7 @@ impl<'a> Clearances<'a> {
     /// either way round, with the gap it asks for objects of their types.
     pub fn between(&self, a: &dyn ObjectInfo, b: &dyn ObjectInfo) -> Option<(&'a Rule, i64)> {
         let rule = self.0.iter().copied().find(|r| holds(r, a, b) && r.applies(a, Some(b)))?;
-        Some((rule, gap(rule, a, type_name(b))?))
+        Some((rule, gap(rule, a, b)?))
     }
 
     /// The gap to leave between `a` and `b`: that of [`Clearances::between`], or more when a rule
@@ -131,7 +133,7 @@ impl<'a> Clearances<'a> {
             if ways == [Some(false); 2] {
                 continue;
             }
-            most = most.max(gap(r, a, type_name(b)));
+            most = most.max(gap(r, a, b));
             if hole {
                 most = most.max(r.gaps().between(type_name(a), "hole"));
             }
@@ -148,8 +150,14 @@ fn holds(rule: &Rule, a: &dyn ObjectInfo, b: &dyn ObjectInfo) -> bool {
     rule.between() != Between::Pair || a.diff_pair().is_some() && a.diff_pair() == b.diff_pair()
 }
 
-fn gap(rule: &Rule, a: &dyn ObjectInfo, b: &str) -> Option<i64> {
-    rule.gaps().between(type_name(a), b).or(rule.gaps().gap)
+/// The gap `rule` asks between `a` and `b`. Two pads of one part need none when the rule says to
+/// ignore pad to pad clearances within a footprint.
+fn gap(rule: &Rule, a: &dyn ObjectInfo, b: &dyn ObjectInfo) -> Option<i64> {
+    let pads = a.kind() == ObjectKind::Pad && b.kind() == ObjectKind::Pad;
+    if pads && a.component().is_some() && a.component() == b.component() && rule.gaps().skips_own_pads {
+        return Some(0);
+    }
+    rule.gaps().between(type_name(a), type_name(b)).or(rule.gaps().gap)
 }
 
 #[cfg(test)]

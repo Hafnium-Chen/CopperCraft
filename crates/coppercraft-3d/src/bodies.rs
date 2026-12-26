@@ -68,6 +68,9 @@ pub struct Body3d {
     pub pieces: Vec<(Rgb, Mesh)>,
 }
 
+/// [`Source::Generated`] from the outlines of the bodies the part holds.
+const OUTLINES: &str = "body outline";
+
 pub(crate) const PLASTIC: Rgb = Rgb(38, 38, 42);
 const CERAMIC: Rgb = Rgb(196, 168, 122);
 const RESISTOR: Rgb = Rgb(30, 30, 32);
@@ -77,14 +80,16 @@ const GOLD: Rgb = Rgb(222, 184, 92);
 const LED: Rgb = Rgb(236, 240, 228);
 const BUTTON: Rgb = Rgb(70, 70, 76);
 
-/// The model a component refers to: an embedded one on its footprint's bodies, else a KiCad
-/// stock model for a KiCad-named chip footprint.
-pub fn model_of(c: &Component) -> Option<(ModelRef, Option<&pcb::Body>)> {
-    if let Some(b) = c.footprint.bodies.iter().find(|b| b.model.is_some()) {
-        return Some((ModelRef::Embedded(b.model?), Some(b)));
+/// The models a component shows, each with the body that places it: every one its footprint's
+/// bodies hold, else a KiCad stock model for a KiCad-named chip footprint.
+pub fn models_of(c: &Component) -> Vec<(ModelRef, Option<&pcb::Body>)> {
+    let held = |b: &pcb::Body| b.model.map(ModelRef::Embedded).or_else(|| (!b.file.is_empty()).then(|| ModelRef::Path(b.file.clone())));
+    let own: Vec<_> = c.footprint.bodies.iter().filter_map(|b| held(b).map(|r| (r, Some(b)))).collect();
+    if !own.is_empty() {
+        return own;
     }
     let p = coppercraft_model::param(&c.params, "3D Model").or_else(|| coppercraft_model::param(&c.params, "Model3D")).map(str::to_string);
-    p.or_else(|| coppercraft_kicad::models::model_path(&c.footprint.name)).map(|p| (ModelRef::Path(p), None))
+    p.or_else(|| coppercraft_kicad::models::model_path(&c.footprint.name)).map(|p| (ModelRef::Path(p), None)).into_iter().collect()
 }
 
 /// A package's body height in mm from the component's `Height` parameter, else its footprint
@@ -140,7 +145,7 @@ pub fn default_height(c: &Component) -> f64 {
 }
 
 /// `"1.2mm"`, `"1.2"` (mm) or `"50mil"` in millimetres.
-fn length_mm(s: &str) -> Option<f64> {
+pub(crate) fn length_mm(s: &str) -> Option<f64> {
     let s = s.trim().to_ascii_lowercase();
     if let Some(v) = s.strip_suffix("mil") {
         return v.trim().parse::<f64>().ok().map(|v| v * 0.0254);
@@ -190,7 +195,7 @@ fn pads(c: &Component) -> Vec<&pcb::Pad> {
     }).collect()
 }
 
-fn pad_box(p: &pcb::Pad) -> Rect {
+pub(crate) fn pad_box(p: &pcb::Pad) -> Rect {
     coppercraft_render::pad_outline(p.at, p.angle, p.shape, p.size).into_iter().collect()
 }
 
@@ -226,6 +231,14 @@ struct Local {
 }
 
 impl Local {
+    /// The pieces in board space.
+    fn on_board(self, frame: &Frame) -> Vec<(Rgb, Mesh)> {
+        self.pieces.into_iter().map(|(col, b)| {
+            let mut out = Builder::default();
+            out.append(&b.mesh, |p| frame.p(p), |n| frame.n(n), frame.flips());
+            (col, out.mesh)
+        }).collect()
+    }
     fn piece(&mut self, col: Rgb) -> &mut Builder {
         if let Some(i) = self.pieces.iter().position(|(c, _)| *c == col) {
             return &mut self.pieces[i].1;
@@ -266,6 +279,17 @@ impl Local {
     }
 }
 
+/// The outlines of `bodies`, each from its standoff up to its height (`h` where it has none).
+fn extrude<'b>(l: &mut Local, bodies: impl IntoIterator<Item = &'b pcb::Body>, h: f64) {
+    for b in bodies.into_iter().filter(|b| b.outline.len() > 2) {
+        let mut cs = vec![];
+        geo::polygon(&b.outline, &[], &mut cs);
+        let colour = coppercraft_model::param(&b.params, "BODYCOLOR3D").and_then(altium_colour).unwrap_or(PLASTIC);
+        let top = if b.height > 0 { mm(b.height) } else { h };
+        l.piece(colour).prism(&geo::union(&cs), mm(b.standoff), top.max(mm(b.standoff) + 0.05));
+    }
+}
+
 /// The generated body of a component in its footprint frame, mm, z up from the board face.
 /// `through` is the board's thickness, face to face: through-hole leads come out 1.2 mm past
 /// the far face.
@@ -274,16 +298,9 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
     let ps = pads(c);
     let name = c.footprint.name.to_ascii_uppercase();
     // Footprint body outlines (Altium 3D bodies without a model).
-    let outlines: Vec<&pcb::Body> = c.footprint.bodies.iter().filter(|b| b.outline.len() > 2).collect();
-    if !outlines.is_empty() {
-        for b in outlines {
-            let mut cs = vec![];
-            geo::polygon(&b.outline, &[], &mut cs);
-            let colour = coppercraft_model::param(&b.params, "BODYCOLOR3D").and_then(altium_colour).unwrap_or(PLASTIC);
-            let top = if b.height > 0 { mm(b.height) } else { h };
-            l.piece(colour).prism(&geo::union(&cs), mm(b.standoff), top.max(mm(b.standoff) + 0.05));
-        }
-        return (l, "body outline");
+    if c.footprint.bodies.iter().any(|b| b.outline.len() > 2) {
+        extrude(&mut l, &c.footprint.bodies, h);
+        return (l, OUTLINES);
     }
     let smd: Vec<&&pcb::Pad> = ps.iter().filter(|p| p.hole.is_none()).collect();
     let has = |s: &str| name.contains(s);
@@ -625,16 +642,15 @@ fn altium_colour(s: &str) -> Option<Rgb> {
     Some(Rgb((v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8))
 }
 
-/// A model's placement in the footprint frame (mm): Altium's model rotation about X, Y and Z,
-/// then the turn on the board, then the offset and height above the layer.
+/// A model's placement in the footprint frame (mm), once it is sized ([`scaled`]): Altium's model
+/// rotation about X, Y and Z, then the turn on the board, then the offset and height above the layer.
 fn model_xf(body: Option<&pcb::Body>) -> impl Fn(Vec3) -> Vec3 + Clone {
-    let pl = body.and_then(|b| b.placement).unwrap_or_default();
     // An explicit placement offsets the STEP origin. The body standoff describes
     // its underside and is the placement fallback for bodies without that transform.
-    let height = body.map_or(0, |b| b.placement.map_or(b.standoff, |placement| placement.dz));
+    let pl = body.map(pcb::Body::model_place).unwrap_or_default();
     let [rx, ry, rz] = pl.rotation.map(f64::to_radians);
     let a = pl.angle.to_radians();
-    let (ox, oy, dz) = (mm(pl.offset.x), mm(pl.offset.y), mm(height));
+    let (ox, oy, dz) = (mm(pl.offset.x), mm(pl.offset.y), mm(pl.dz));
     move |v: Vec3| {
         let (s, c) = rx.sin_cos();
         let v = Vec3::new(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
@@ -646,20 +662,43 @@ fn model_xf(body: Option<&pcb::Body>) -> impl Fn(Vec3) -> Vec3 + Clone {
     }
 }
 
-/// A component's body in board space (mm).
-pub fn body(c: &Component, frame: &Frame, models: &dyn Models) -> Body3d {
-    match placed(c, frame, models) {
-        Some(pl) => {
-            let mut out = Builder::default();
-            out.append(&pl.mesh, |p| pl.xf.p(p), |n| pl.xf.d(n), pl.xf.flips());
-            Body3d { designator: c.designator.clone(), source: Source::Model(pl.model), height: pl.height, bottom: frame.bottom, pieces: vec![(pl.colour, out.mesh)] }
-        }
-        None => generated(c, frame),
+/// A mesh sized along its own axes, so the map that places it stays rigid.
+fn scaled(m: &Mesh, [x, y, z]: [f64; 3]) -> Mesh {
+    use solidcraft_viewport::vec::Vec3Ops;
+    // A normal shrinks where its surface grows; an odd number of mirrored axes turns triangles over.
+    let normal = |n: Vec3| Vec3::new(n.x / x, n.y / y, n.z / z).normalized().unwrap_or(n);
+    let mut out = m.clone();
+    out.positions.iter_mut().for_each(|p| *p = Vec3::new(p.x * x, p.y * y, p.z * z));
+    out.normals.iter_mut().for_each(|n| *n = normal(*n));
+    if x * y * z < 0.0 {
+        out.triangles.iter_mut().for_each(|t| t.swap(1, 2));
     }
+    out
 }
 
-/// A component's model and where it goes: the mesh as read, in the model's own frame, and the
-/// map from there to board space, so parts that share a model share its mesh too.
+/// A component's body in board space (mm): every model it has that can be read, else a body
+/// made from its footprint.
+pub fn body(c: &Component, frame: &Frame, models: &dyn Models) -> Body3d {
+    body_of(c, frame, &placed(c, frame, models))
+}
+
+fn body_of(c: &Component, frame: &Frame, placed: &[Placed]) -> Body3d {
+    let Some(first) = placed.first() else { return generated(c, frame) };
+    let pieces = placed.iter().map(|pl| {
+        let mut out = Builder::default();
+        out.append(&pl.mesh, |p| pl.xf.p(p), |n| pl.xf.d(n), pl.xf.flips());
+        (pl.colour, out.mesh)
+    }).collect();
+    Body3d { designator: c.designator.clone(), source: Source::Model(first.model.clone()), height: tallest(placed), bottom: frame.bottom, pieces }
+}
+
+/// How far the models of a part reach above the board, mm.
+pub(crate) fn tallest(placed: &[Placed]) -> f64 {
+    placed.iter().map(|p| p.height).fold(0.0, f64::max)
+}
+
+/// A component's model and where it goes: the mesh as read (sized, if its placement says so), in
+/// the model's own frame, and the map from there to board space, so parts that share a model share its mesh too.
 pub struct Placed {
     pub model: ModelRef,
     pub mesh: Arc<Mesh>,
@@ -669,15 +708,17 @@ pub struct Placed {
     pub height: f64,
 }
 
-/// The component's model placed on the board, if it has one that can be read.
-pub fn placed(c: &Component, frame: &Frame, models: &dyn Models) -> Option<Placed> {
-    let (r, b) = model_of(c)?;
-    let mesh = models.mesh(&r)?;
-    Some(place(c, frame, r, b, mesh))
+/// The component's models placed on the board, those that can be read.
+pub fn placed(c: &Component, frame: &Frame, models: &dyn Models) -> Vec<Placed> {
+    models_of(c).into_iter().filter_map(|(r, b)| models.mesh(&r).map(|mesh| place(c, frame, r, b, mesh))).collect()
 }
 
 pub(crate) fn place(c: &Component, frame: &Frame, r: ModelRef, b: Option<&pcb::Body>, mesh: Arc<Mesh>) -> Placed {
     let mxf = model_xf(b);
+    let mesh = match b.and_then(|b| b.placement).filter(pcb::ModelPlacement::scaled) {
+        Some(pl) => Arc::new(scaled(&mesh, pl.scale)),
+        None => mesh,
+    };
     // Measured over a metre so the nanometre rounding of board points does not show.
     let at = |v: Vec3| frame.p(mxf(v));
     let o = at(Vec3::new(0.0, 0.0, 0.0));
@@ -699,12 +740,36 @@ fn default_colour(c: &Component) -> Rgb {
 pub fn generated(c: &Component, frame: &Frame) -> Body3d {
     let h = default_height(c);
     let (local, from) = generate(c, h, frame.through);
-    let pieces = local.pieces.into_iter().map(|(col, b)| {
-        let mut out = Builder::default();
-        out.append(&b.mesh, |p| frame.p(p), |n| frame.n(n), frame.flips());
-        (col, out.mesh)
-    }).collect();
+    let pieces = local.on_board(frame);
     Body3d { designator: c.designator.clone(), source: Source::Generated { from }, height: h, bottom: frame.bottom, pieces }
+}
+
+/// Every shape the file gives for a part, and whether each of its bodies has one. The 3D view shows
+/// the models alone; here an extruded body beside a model counts too, and so does the outline
+/// Altium keeps round an embedded model that cannot be read (it holds all of the model).
+pub(crate) fn shapes(c: &Component, frame: &Frame, models: &dyn Models) -> (Vec<Mesh>, bool) {
+    // Each model is asked for once: looking one up reads all of its file.
+    let mut read: Vec<&pcb::Body> = vec![];
+    let placed: Vec<Placed> = models_of(c).into_iter().filter_map(|(r, b)| {
+        let mesh = models.mesh(&r)?;
+        read.extend(b);
+        Some(place(c, frame, r, b, mesh))
+    }).collect();
+    let body = body_of(c, frame, &placed);
+    let mut pieces = body.pieces;
+    let own = &c.footprint.bodies;
+    let all = match body.source {
+        Source::Model(_) => {
+            let (rest, none): (Vec<_>, Vec<_>) = own.iter().filter(|b| !read.iter().any(|r| std::ptr::eq(*r, *b))).partition(|b| b.file.is_empty() && b.outline.len() > 2);
+            let mut l = Local { pieces: vec![] };
+            extrude(&mut l, rest, default_height(c));
+            pieces.extend(l.on_board(frame));
+            none.is_empty()
+        }
+        Source::Generated { from: OUTLINES } => own.iter().all(|b| b.outline.len() > 2),
+        _ => false,
+    };
+    (pieces.into_iter().map(|(_, m)| m).collect(), all && !own.is_empty())
 }
 
 /// A rigid map: rotation (and mirror) by its columns, then a move.
@@ -759,7 +824,7 @@ mod placement_tests {
     fn explicit_step_height_places_the_origin_without_adding_standoff() {
         let mut body = pcb::Body {
             model: None, layer: pcb::Layer::TopOverlay, outline: vec![], height: 5_732_412,
-            standoff: 2_000_000, params: vec![], origin: None,
+            standoff: 2_000_000, params: vec![], file: String::new(), origin: None,
             placement: Some(pcb::ModelPlacement { rotation: [90.0, 0.0, 90.0], dz: 3_000_000, ..Default::default() }),
         };
         let bottom = Vec3::new(0.0, -1.0, 0.0);

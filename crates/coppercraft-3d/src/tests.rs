@@ -371,7 +371,7 @@ fn a_scoped_mask_rule_opens_the_mask_over_its_pads() {
     };
     let before = width(&b);
     let mut rule = pcb::Rule::new(pcb::RuleKind::SolderMaskExpansion, "R1Mask", 1);
-    rule.set("EXPANSION", "0.05mm");
+    rule.set("EXPANSION", "0.1mm");
     rule.set_scope1("InComponent('R2')");
     b.rules.push(rule);
     assert_eq!(width(&b), before, "a rule for another part");
@@ -391,6 +391,35 @@ fn a_bare_via_opens_the_mask_and_a_tented_pad_closes_it() {
     assert_eq!(open(&b), [false, false]);
     b.items = vec![top.into()];
     assert_eq!(open(&b), [true, false]);
+}
+
+/// How wide flat shapes are together, in nm.
+fn width(shapes: &geo::Shapes) -> i64 {
+    let x: Vec<i64> = shapes.iter().flatten().flatten().map(|p| p.x).collect();
+    x.iter().max().unwrap() - x.iter().min().unwrap()
+}
+
+/// With no mask rule a pad and an open via open as wide in 3D as in the Gerbers.
+#[test]
+fn mask_openings_without_a_rule_are_those_of_the_gerbers() {
+    use coppercraft_gerber::{Ap, Options, Prim, collect};
+    let mut b = usb_board();
+    let at = b.components[0].placement.at;
+    b.components.clear();
+    b.rules.clear();
+    let top = pcb::Layer::Copper(0);
+    let kinds = [
+        pcb::Kind::Pad(pcb::Pad { name: "1".into(), at, angle: 0.0, layer: top, shape: pcb::PadShape::Round, size: coppercraft_model::geom::pt(1_000_000, 1_000_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
+        pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: top, to: pcb::Layer::Copper(1), mask: pcb::ViaMask { open: pcb::Sides { top: true, bottom: false }, expansion: None } }),
+    ];
+    for kind in kinds {
+        b.items = vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }.into()];
+        let fab = collect(&b, &Options::default());
+        let [Prim::Flash(_, Ap::C(wide))] = fab.mask[0][..] else { panic!("one round opening") };
+        let shown = board::Flat::of(&b).openings;
+        let drawn = width(&shown[0]);
+        assert!((drawn - wide).abs() <= 2, "{drawn} in 3D, {wide} in the Gerbers");
+    }
 }
 
 /// The area in mm2 of the flat faces at the top of the pieces of `what`.
@@ -425,4 +454,58 @@ fn a_footprint_cutout_is_cut_from_the_3d_board() {
     let core = What::Board(Material::Core);
     let lost = top_area(&build(&plain, &NoModels), core) - top_area(&build(&cut, &NoModels), core);
     assert!((lost - 0.16).abs() < 1e-6, "full view: {lost} mm2 cut, 0.16 expected");
+}
+
+/// Copper drawn on every layer (a through-hole pad's added shape) shows on both faces.
+#[test]
+fn multi_layer_copper_is_on_both_faces() {
+    use coppercraft_model::geom::{Polygon, mm, pt};
+    let c = [pt(0, 0), pt(mm(6.0), 0), pt(mm(6.0), mm(6.0)), pt(0, mm(6.0))];
+    let mut b = pcb::Board { outline: (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect(), ..Default::default() };
+    let ring = vec![pt(mm(2.0), mm(2.0)), pt(mm(4.0), mm(2.0)), pt(mm(4.0), mm(4.0)), pt(mm(2.0), mm(4.0))];
+    b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::MultiLayer, polygon: Polygon::new(ring), kind: pcb::RegionKind::Copper } }.into());
+    let flat = board::Flat::of(&b);
+    assert!(flat.copper.iter().all(|c| !c.is_empty()));
+}
+
+#[test]
+fn a_picture_is_no_larger_than_those_of_the_flat_board() {
+    let b = build(&usb_board(), &NoModels);
+    let size = |w, h| {
+        let png = png(&b, "iso", w, h).unwrap();
+        [16, 20].map(|at| u32::from_be_bytes(png[at..at + 4].try_into().unwrap()))
+    };
+    assert_eq!(size(240, 160), [240, 160]);
+    assert_eq!(size(6000, 4000), [4096, 2731]);
+    assert_eq!(size(4000, 6000), [2731, 4096]);
+}
+
+/// A pad shows copper on the faces its Gerbers have it on: none where a non-plated hole takes all
+/// of it, and a bottom-side part's own top on the bottom.
+#[test]
+fn a_pad_with_a_hole_shows_copper_where_the_gerbers_have_it() {
+    use coppercraft_model::geom::{BoardPlacement, Placement, mm, pt};
+    let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+    let outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    let mut b = pcb::Board { outline, ..Default::default() };
+    for (top, bottom, plated, want) in [(3.0, 3.0, false, [false; 2]), (3.0, 5.0, false, [false, true]), (5.0, 3.0, false, [true, false]), (5.0, 4.0, true, [true; 2])] {
+        for mirror in [false, true] {
+            let shape = pcb::PadShape::Rect;
+            let [size, under] = [top, bottom].map(|x| pt(mm(x), mm(x)));
+            let hole = Some(pcb::Hole { diameter: mm(3.0), slot: None, plated });
+            let pad = pcb::Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: pcb::Layer::MultiLayer, shape, size, bottom: Some((shape, under)), mid: None, expansion: Default::default(), hole, net: None };
+            let items = vec![pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: pcb::Kind::Pad(pad) }];
+            let footprint = pcb::Footprint { name: "T".into(), description: String::new(), items, bodies: vec![] };
+            let placement = BoardPlacement::from_xf(Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror });
+            b.components = vec![pcb::Component { id: coppercraft_model::Id(1), origin: None, part: Default::default(), designator: "H1".into(), placement, footprint, params: vec![], unique_id: "h".into(), locked: false }.into()];
+            let want = if mirror { [want[1], want[0]] } else { want };
+            let copper = board::Flat::of(&b).copper;
+            let gerbers = coppercraft_gerber::collect(&b, &Default::default()).copper;
+            assert_eq!((copper.each_ref().map(|c| !c.is_empty()), [0, 1].map(|l| !gerbers[l].is_empty())), (want, want), "{top} mm over {bottom} mm, plated {plated}, mirrored {mirror}");
+            if plated {
+                let sizes = if mirror { [bottom, top] } else { [top, bottom] };
+                assert_eq!(copper.each_ref().map(width), sizes.map(mm), "mirrored {mirror}");
+            }
+        }
+    }
 }

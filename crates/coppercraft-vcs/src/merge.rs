@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub struct Merged {
     pub text: String,
     pub conflicts: Vec<String>,
+    /// The object each conflict is about, where it is one with an id.
+    pub ids: Vec<Option<u64>>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -110,6 +112,24 @@ fn split_next_id(line: &str) -> (Option<u64>, Option<serde_json::Value>) {
     };
     let n = v.as_object_mut().and_then(|o| o.remove("next_id")).and_then(|n| n.as_u64());
     (n, Some(v))
+}
+
+/// Give the headers of all three texts the higher format number of the two sides. The number
+/// follows from what the file holds, so it is no edit to conflict over, and the merged text can
+/// hold what either side needs the higher one for. The next save sets it anew.
+fn level_formats(texts: [&mut [(Key, String)]; 3]) {
+    let tag = |t: &[(Key, String)]| -> Option<(u32, String)> {
+        let head = &t.iter().find(|(k, _)| *k == Key::Header)?.1;
+        let tag = serde_json::from_str::<serde_json::Value>(head).ok()?["format"].as_str()?.to_string();
+        Some((tag.split_once(' ')?.1.parse().ok()?, tag))
+    };
+    let Some((_, high)) = tag(texts[1]).max(tag(texts[2])) else { return };
+    for t in texts {
+        let Some((_, was)) = tag(t) else { continue };
+        if let Some((_, head)) = t.iter_mut().find(|(k, _)| *k == Key::Header) {
+            *head = head.replacen(&format!("\"format\":\"{was}\""), &format!("\"format\":\"{high}\""), 1);
+        }
+    }
 }
 
 /// Headers merge like lines, except a project's `next_id` takes the larger of the two.
@@ -298,15 +318,21 @@ pub fn merge(base: &str, ours: &str, theirs: &str) -> Merged {
 /// different sheets that only share a file name, and mixing them or dropping one loses work.
 pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) -> Merged {
     if ours == theirs {
-        return Merged { text: ours.to_string(), conflicts: vec![] };
+        return Merged { text: ours.to_string(), conflicts: vec![], ids: vec![] };
+    }
+    // The first change orders on two branches: every one has its own id, so both are kept.
+    let orders = |t: &str| t.starts_with("{\"format\":\"cceco ");
+    if base.trim().is_empty() && orders(ours) && orders(theirs) {
+        return merge_lines("", ours, theirs, prefer, "");
     }
     if base.trim().is_empty() {
-        return Merged { text: ours.to_string(), conflicts: vec!["both sides added a file of this name with different contents: on one branch rename its file (`git mv`) and the path to it in the .ccprj, commit that, then merge again".into()] };
+        return Merged { text: ours.to_string(), conflicts: vec!["both sides added a file of this name with different contents: on one branch rename its file (`git mv`) and the path to it in the .ccprj, commit that, then merge again".into()], ids: vec![None] };
     }
     match nets::share(base, ours, theirs, prefer) {
         Ok(Some(s)) => {
             let mut m = merge_lines(&s.base, &s.ours, &s.theirs, prefer, &s.lines);
             m.conflicts.splice(0..0, s.conflicts.iter().cloned());
+            m.ids.splice(0..0, s.conflicts.iter().map(|_| None));
             if m.conflicts.is_empty() {
                 m.text = s.settle(m.text);
             }
@@ -316,14 +342,15 @@ pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
         // Guessing which net a number means would join the wrong copper.
         Err(e) => {
             let end = |t: &str| if t.is_empty() || t.ends_with('\n') { t.to_string() } else { format!("{t}\n") };
-            Merged { text: format!("<<<<<<< ours\n{}=======\n{}>>>>>>> theirs\n", end(ours), end(theirs)), conflicts: vec![format!("the board's nets were changed and the file cannot be read to match them by name ({e})")] }
+            Merged { text: format!("<<<<<<< ours\n{}=======\n{}>>>>>>> theirs\n", end(ours), end(theirs)), conflicts: vec![format!("the board's nets were changed and the file cannot be read to match them by name ({e})")], ids: vec![None] }
         }
     }
 }
 
 /// Merge line by line; `after_header` goes in as it is after the first line.
 fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after_header: &str) -> Merged {
-    let (o, mut a, mut b) = (keyed(base), keyed(ours), keyed(theirs));
+    let (mut o, mut a, mut b) = (keyed(base), keyed(ours), keyed(theirs));
+    level_formats([&mut o, &mut a, &mut b]);
     unlink_new_parts(&o, &mut a);
     unlink_new_parts(&o, &mut b);
     name_new_variant_parts(&o, &mut a, &mut b);
@@ -334,7 +361,7 @@ fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after
     let mb = map(&b);
 
     let mut text = String::new();
-    let mut conflicts = vec![];
+    let (mut conflicts, mut ids) = (vec![], vec![]);
     let mut after_header = Some(after_header);
     for k in order(&o, &a, &b) {
         if k != Key::Header {
@@ -359,17 +386,20 @@ fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after
                 continue;
             }
             conflict(&k, la, lb, &mut text, &mut conflicts);
+            ids.push(None);
             continue;
         } else if let (Key::Id(kind, id), Some(x), Some(y)) = (&k, la, lb) && kind == "model" {
             mark(la, lb, &mut text);
             let name = |l: &str| serde_json::from_str::<serde_json::Value>(l).ok().and_then(|v| v["model"]["name"].as_str().map(str::to_string)).unwrap_or_default();
             // Boards name a model by id alone: keeping one side's would put it on the other's parts.
             conflicts.push(format!("the 3D models {} (ours) and {} (theirs) both have id {id}, and keeping one would show it on the other's parts: on one branch change that id to an unused number in the .ccprj and in each \"model\":{id} of its .ccpcb, commit that, then merge again", name(x), name(y)));
+            ids.push(Some(*id));
             continue;
         } else if let Some(p) = prefer {
             if p == "theirs" { lb } else { la }
         } else {
             conflict(&k, la, lb, &mut text, &mut conflicts);
+            ids.push(if let Key::Id(_, id) | Key::Pad(_, id, _) = &k { Some(*id) } else { None });
             continue;
         };
         if let Some(line) = pick {
@@ -378,7 +408,7 @@ fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after
         }
     }
     text.push_str(after_header.take().unwrap_or_default());
-    Merged { text, conflicts }
+    Merged { text, conflicts, ids }
 }
 
 fn conflict(k: &Key, a: Option<&String>, b: Option<&String>, text: &mut String, conflicts: &mut Vec<String>) {

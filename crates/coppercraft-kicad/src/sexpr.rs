@@ -57,13 +57,6 @@ impl Node {
         self.items().extend(cs);
         self
     }
-    /// Add `c` when it is present.
-    pub fn child_opt(self, c: Option<Node>) -> Node {
-        match c {
-            Some(c) => self.child(c),
-            None => self,
-        }
-    }
     /// The head atom of a list.
     pub fn head(&self) -> Option<&str> {
         match self {
@@ -165,11 +158,14 @@ fn quote(s: &str, out: &mut String) {
     out.push('"');
 }
 
+/// The deepest nesting that is read. KiCad's own files stay under 20; far deeper overflows the stack.
+const MAX_DEPTH: usize = 128;
+
 /// Parse one s-expression (for tests and tools; the writer does not need it).
 pub fn parse(text: &str) -> Result<Node, String> {
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
-    let n = parse_node(&chars, &mut i)?;
+    let n = parse_node(&chars, &mut i, 0)?;
     skip_ws(&chars, &mut i);
     if i < chars.len() {
         return Err(format!("trailing input at {i}"));
@@ -183,10 +179,11 @@ fn skip_ws(c: &[char], i: &mut usize) {
     }
 }
 
-fn parse_node(c: &[char], i: &mut usize) -> Result<Node, String> {
+fn parse_node(c: &[char], i: &mut usize, depth: usize) -> Result<Node, String> {
     skip_ws(c, i);
     match c.get(*i) {
         None => Err("unexpected end".into()),
+        Some('(') if depth >= MAX_DEPTH => Err(format!("its lists are nested more than {MAX_DEPTH} deep at character {i}, so the file is damaged: save it again in KiCad, or get a new copy")),
         Some('(') => {
             *i += 1;
             let mut v = vec![];
@@ -198,7 +195,7 @@ fn parse_node(c: &[char], i: &mut usize) -> Result<Node, String> {
                         *i += 1;
                         return Ok(Node::List(v));
                     }
-                    _ => v.push(parse_node(c, i)?),
+                    _ => v.push(parse_node(c, i, depth + 1)?),
                 }
             }
         }
@@ -238,6 +235,15 @@ fn parse_node(c: &[char], i: &mut usize) -> Result<Node, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A small file can nest far deeper than the stack goes.
+    #[test]
+    fn deep_nesting_is_refused() {
+        let nested = |n: usize| format!("{}x{}", "(a ".repeat(n), ")".repeat(n));
+        assert!(parse(&nested(100)).is_ok());
+        let said = parse(&nested(200_000)).unwrap_err();
+        assert!(said.contains("nested more than") && said.contains("save it again in KiCad"), "{said}");
+    }
 
     #[test]
     fn numbers_trim_zeros() {
