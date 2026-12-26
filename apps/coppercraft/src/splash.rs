@@ -258,6 +258,14 @@ fn start(ctx: &egui::Context, open: Option<PathBuf>) -> Shell {
     shell
 }
 
+/// The licences of what CopperCraft is built with, where the installer put them (scripts/third_party.py):
+/// beside the program on Windows, and in the Mac app or the Linux package. A development build has none.
+fn notices() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let places = ["", "../Resources", "../share/doc/coppercraft"];
+    places.map(|p| program.with_file_name(p).join("THIRD-PARTY.txt")).into_iter().find(|p| p.is_file())
+}
+
 impl Boot {
     pub fn new(ctx: &egui::Context, open: Option<PathBuf>, splash: bool, inbox: Inbox) -> Self {
         #[cfg(target_os = "macos")]
@@ -434,7 +442,8 @@ impl Boot {
             return;
         }
         let art = self.art.get_or_insert_with(|| Art::load(ctx));
-        use crate::shell::dialog::{main_button, Part, Popup, Size};
+        use crate::shell::dialog::{Part, Popup, Size, button, launch, main_button};
+        let notices = notices();
         let mut ok = false;
         let shown = Popup { id: "about", title: "About CopperCraft", subtitle: "", size: Size::Medium }.show_modal(ctx, |ui, part| match part {
             Part::Body => {
@@ -444,7 +453,11 @@ impl Boot {
             }
             Part::Buttons => ok = main_button(ui, "Close", true).clicked(),
             Part::Status => {
-                ui.label("Free and open source, GPL-3.0-or-later.");
+                if let Some(path) = &notices
+                    && button(ui, "Third-Party Licences").on_hover_text("The software and fonts CopperCraft is built with").clicked()
+                {
+                    let _ = launch(path);
+                }
             }
         });
         if ok || shown.enter || shown.close {
