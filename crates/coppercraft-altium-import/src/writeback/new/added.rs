@@ -39,10 +39,16 @@ pub(super) fn sheet(project: &Project, si: usize, file: &str, renamed: &BTreeMap
     Ok(out)
 }
 
-/// `board` of `project` as `file`.
+/// `board` of `project` as `file`, made from the board here alone, so with what the import could not hold wrong
+/// in it too.
 pub(super) fn board(project: &Project, board: &Board, file: &str, links: &Links, report: &mut Report) -> Result<Vec<u8>, Error> {
     if !board.arrays.is_empty() {
         report.warnings.push(format!("{file}: board {} is a panel, and only its own items are written, not the copies of the boards it embeds: add an Embedded Board Array of that board's .PcbDoc in Altium", board.name));
+    }
+    if !board.not_held.is_empty() {
+        let own = format!("{file}: ");
+        let what: Vec<&str> = board.not_held.iter().map(|w| w.strip_prefix(&own).unwrap_or(w)).collect();
+        report.warnings.push(format!("{file} is a new file with the same wrong copper or holes as the board here, so do not make outputs from it in Altium as it is. Export again without `new_files`, into another folder, and give `source`, the original .PrjPcb, to keep what Altium had; or correct each one in Altium and run its design rule check first. Wrong in it: {}", what.join(". ")));
     }
     let (linked, refs) = links::follow(project, links, board, file, report);
     board_doc(&linked, &project.models, file, &refs, report).map_err(|msg| Error::Read { path: file.into(), msg })

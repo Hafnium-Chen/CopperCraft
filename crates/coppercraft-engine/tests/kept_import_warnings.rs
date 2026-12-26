@@ -116,3 +116,20 @@ fn a_reload_from_altium_takes_the_words_of_the_new_files() {
         assert_eq!(lost(&mut s).len(), usize::from(square));
     }
 }
+
+/// A new Altium file is made from the board here, so it is wrong where the import was; one written from the
+/// originals keeps what they had.
+#[test]
+fn new_altium_files_say_what_is_wrong_in_them_and_those_from_the_originals_do_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for square in [true, false] {
+        let mut s = reopened(&altium(&dir.join("altium"), square), dir);
+        for new_files in [true, false] {
+            let r = s.run("export.altium", json!({"dir": dir.join(format!("out-{square}-{new_files}")), "new_files": new_files})).unwrap();
+            let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains(SAYS)).collect();
+            assert_eq!(said.len(), usize::from(square && new_files), "{r}");
+            assert!(said.iter().all(|w| w.contains("give `source`, the original .PrjPcb, to keep what Altium had") && w.contains("design rule check")), "{said:?}");
+        }
+    }
+}
