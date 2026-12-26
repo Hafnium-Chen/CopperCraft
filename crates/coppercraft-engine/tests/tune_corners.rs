@@ -117,6 +117,29 @@ fn a_pair_with_round_bumps_keeps_clear_too() {
 }
 
 #[test]
+fn bumps_are_round_beside_a_partner_at_exactly_the_clearance() {
+    // As a routed pair is: the arcs start on a track that has no room to spare on its other side.
+    for (dx, dy) in [(20.0, 0.0), (14.0, 14.0), (17.0, 9.0)] {
+        for more in [0.5, 2.0] {
+            let (mut s, _) = board();
+            s.run("rules.set", json!({"name": "Clearance", "kind": "Clearance", "values": {"GAP": "0.2mm"}})).unwrap();
+            s.project.boards[0].items.clear();
+            let l = f64::hypot(dx, dy);
+            let (ox, oy) = (mm(-0.4 * dy / l), mm(0.4 * dx / l));
+            let a = pt(mm(-5.0), mm(-7.5));
+            track(&mut s, 0, a, a + pt(mm(dx), mm(dy)));
+            track(&mut s, 1, a + pt(ox, oy), a + pt(mm(dx) + ox, mm(dy) + oy));
+            let before = faults(&s);
+            let target = len(&s, 0) + mm(more);
+            s.run("pcb.route.tune_length", json!({"net": "D+", "target": target, "amplitude": "0.5mm"})).unwrap();
+            assert!(arcs(&s) >= 4, "{dx}, {dy}, {more}: no round corners");
+            assert_eq!(faults(&s), before, "{dx}, {dy}, {more}");
+            assert!((len(&s, 0) - target).abs() <= 100, "{dx}, {dy}, {more}: {} for {target}", len(&s, 0));
+        }
+    }
+}
+
+#[test]
 fn corners_are_chosen_by_name_and_undo_takes_the_bumps_away() {
     for (corners, round) in [(None, true), (Some("rounded"), true), (Some("45"), false), (Some("square"), false)] {
         let (mut s, _) = board();

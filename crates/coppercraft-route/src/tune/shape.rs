@@ -5,7 +5,7 @@ use coppercraft_geom::{Arc, Coord, Point, pt};
 use serde::Serialize;
 
 /// How far the chords an arc is checked as may be inside it.
-pub(super) const CHORD: Coord = 500;
+pub(super) const CHORD: Coord = 100;
 
 /// The corners of a tuning pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -206,8 +206,9 @@ impl Pattern {
         Pattern { style: opts.style, u, amp: opts.amplitude.map_or(opts.style.default_amplitude(w), |a| a as f64), w, d }
     }
 
-    /// The corner radius for a bump `h` high, or how far 45 degrees cuts back each side. The
-    /// inner track of a pair keeps an arc of a track width.
+    /// The corner radius for a bump `h` high, or how far 45 degrees cuts back each side. An
+    /// arc is never under three quarters of a track width, on the inner track of a pair either:
+    /// tighter than that, 45 degrees is as smooth.
     fn size(&self, bend: Bend, h: f64) -> f64 {
         let saw = self.style == Style::Sawtooth;
         let half = if saw { f64::MAX } else { h / 2.0 };
@@ -215,7 +216,7 @@ impl Pattern {
             Corners::Square => 0.0,
             Corners::Rounded => {
                 let most = self.u / if saw { 4.0 } else { 2.0 };
-                (most.min(half) * bend.fit).max(self.w + self.d / 2.0).min(self.u / 2.0).round()
+                (most.min(half) * bend.fit).max(0.75 * self.w + self.d / 2.0).min(self.u / 2.0).round()
             }
             // At its largest the top of a bump is half of a regular octagon.
             Corners::Lines => (0.293 * self.u * bend.fit).max(self.w / 2.0 + 0.3 * self.d).min(0.293 * self.u).min(half),

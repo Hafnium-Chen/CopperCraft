@@ -239,11 +239,14 @@ fn straight(s: &Seg, p: &Piece) -> bool {
     matches!(p, Piece::Line(a, b) if !off_line(s, *a) && !off_line(s, *b))
 }
 
-/// The bumps of `path` as lines with their width: arcs as chords a little wider than the track.
+/// How much nearer to other copper whole nanometres may bring a piece than the track it replaces
+/// was. With [`CHORD`] that is a tenth of what the rule check lets pass.
+const ROUNDING: Coord = 10;
+
+/// The bumps of `path` as lines with their width, arcs as chords.
 fn bumps_of<'a>(s: &'a Seg, path: &'a [Piece]) -> impl Iterator<Item = Planned> + 'a {
     path.iter().filter(move |p| !straight(s, p)).flat_map(move |p| {
-        let width = if matches!(p, Piece::Arc(_)) { s.width + 2 * CHORD } else { s.width };
-        p.chords(CHORD).windows(2).map(|w| (s.layer, w[0], w[1], width)).collect::<Vec<_>>()
+        p.chords(CHORD).windows(2).map(|w| (s.layer, w[0], w[1], s.width)).collect::<Vec<_>>()
     })
 }
 
@@ -267,16 +270,13 @@ fn apart(board: &Board, ix: &Index, s: &Seg, net: NetId, path: &[Piece], planned
 fn clear(board: &Board, ix: &Index, s: &Seg, net: NetId, skip: Option<usize>, path: &[Piece]) -> bool {
     let info = ix.world.info(board, ObjectKind::Track, Some(net), Some(s.layer), None);
     let moving = |o: &Ob| skip.is_some() && o.src == skip;
-    let f = Field::new(ix, s.layer, s.width, &info, Some(net), &moving, &[]);
+    let field = || Field::new(ix, s.layer, s.width - 2 * ROUNDING, &info, Some(net), &moving, &[]);
+    let f = field();
     let mine = own(s, net);
-    let bumps = |width| {
-        let mut f = Field::new(ix, s.layer, width, &info, Some(net), &moving, &[]);
-        f.own = Some(&mine);
-        f
-    };
-    let (lines, arcs) = (bumps(s.width), bumps(s.width + 2 * CHORD));
+    let mut bumps = field();
+    bumps.own = Some(&mine);
     path.iter().all(|p| if let Piece::Line(a, b) = p && straight(s, p) { f.clear(*a, *b) } else { true })
-        && bumps_of(s, path).all(|(_, a, b, w)| if w == s.width { lines.clear(a, b) } else { arcs.clear(a, b) })
+        && bumps_of(s, path).all(|(_, a, b, _)| bumps.clear(a, b))
         && touching(ix, s, net).all(|o| path.iter().any(|p| matches!(p, Piece::Line(a, b) if straight(s, p) && distance(&Shape::capsule(*a, *b, s.width), &o.shape).0 < 0.5)))
 }
 
@@ -341,10 +341,14 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
     };
     // Whether more track would not help: the bumps already go as far as they can.
     let whole = [lo + margin, hi - margin].iter().any(|x| (t1 - x).abs() < 1.0);
-    let mut best: Option<Fitted> = None;
+    // The best so far, and whether it reaches the target.
+    let mut best: Option<(bool, Fitted)> = None;
     for bend in opts.corners.ways() {
-        // Corners of another kind only where they reach the target, or nothing else fits.
+        // Corners of another kind only where they alone reach the target, or nothing else fits.
         let other = bend.corners != opts.corners;
+        if other && best.as_ref().is_some_and(|b| b.0) {
+            break;
+        }
         let want = pattern.count(bend, need, span, fit);
         // Bumps that reach the target land on it, all of them a little lower.
         let bumps = |k: usize| {
@@ -371,14 +375,21 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
         let Some(f) = found else { continue };
         let reaches = want.is_some_and(|n| f.k >= n);
         let blocked = f.k < most;
-        if reaches || best.as_ref().is_none_or(|b| !other && f.gain > b.gain) {
-            best = Some(f);
+        // More bumps than the target needs at full height: smaller corners may do with fewer.
+        let done = if reaches { f.k <= most } else { !(whole || blocked) };
+        let better = match &best {
+            None => true,
+            Some((true, b)) => reaches && f.k < b.k,
+            Some((false, b)) => reaches || !other && f.gain > b.gain,
+        };
+        if better {
+            best = Some((reaches, f));
         }
-        if reaches || !(whole || blocked) {
+        if done {
             break;
         }
     }
-    let Some(best) = best else {
+    let Some((_, best)) = best else {
         let where_ = if sides.len() == 1 { "on that side (try the other side" } else { "on either side (move the neighbours" };
         return Err(format!("no room beside track {} for a bump up to {} high {where_}, or lower the amplitude){why}", al.track.0, mm(amp)));
     };
@@ -797,7 +808,7 @@ mod tests {
             target += mm(0.05);
         }
         let largest = seen.iter().flatten().max().copied().unwrap_or(0);
-        assert!((mm(0.39)..=mm(0.4)).contains(&largest) && seen.contains(&Some(mm(0.2))) && seen.last() == Some(&None), "{seen:?}");
+        assert!((mm(0.39)..=mm(0.4)).contains(&largest) && seen.contains(&Some(mm(0.15))) && seen.last() == Some(&None), "{seen:?}");
     }
 
     #[test]
