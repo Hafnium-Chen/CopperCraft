@@ -273,6 +273,17 @@ impl Rule {
         self.set("SCOPE2EXPRESSION", v);
     }
 
+    /// This rule as an Altium file has it: `All` for a scope that is empty here. Altium writes it
+    /// as the second scope of a rule for one object too, and KiCad skips a rule without it.
+    pub fn with_scopes(mut self) -> Rule {
+        for key in ["SCOPE1EXPRESSION", "SCOPE2EXPRESSION"] {
+            if self.get(key).is_none_or(|v| v.trim().is_empty()) {
+                self.set(key, "All");
+            }
+        }
+        self
+    }
+
     /// Typed values for this rule's kind.
     pub fn values(&self) -> RuleValues {
         RuleValues::read(self)

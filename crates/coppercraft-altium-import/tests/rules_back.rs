@@ -113,6 +113,42 @@ fn rules_are_added_and_deleted() {
     assert_eq!(rule(&mut import(&file).unwrap(), "HV").get("GAP"), Some("40mil"));
 }
 
+/// A rule made here for one object has no second scope. Altium's files say `All` there, so that is
+/// written for it, over an original and in a new file; the file's own rules stay as they are.
+#[test]
+fn a_rule_made_here_has_all_for_a_scope_it_does_not_give() {
+    let d = Dir::new("scopes");
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    doc.rules_mut()[1].set("SCOPE2EXPRESSION", "");
+    doc.to_compound().write(&d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    rules(&mut imp).push(Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1));
+    let mut own = Rule::new(RuleKind::Clearance, "Own", 2);
+    own.set_scope2("IsVia");
+    rules(&mut imp).push(own);
+    let scopes = |file: &PathBuf| {
+        let doc = PcbDoc::read(file).unwrap();
+        doc.rules().iter().map(|r| ["NAME", "SCOPE1EXPRESSION", "SCOPE2EXPRESSION"].map(|k| r.get(k).unwrap())).collect::<Vec<_>>()
+    };
+    let (r, file) = d.export(&imp, "over");
+    assert_eq!((r.added.get("Rules6"), r.changed.get("Rules6")), (Some(&2), None));
+    let written = PcbDoc::read(&file).unwrap();
+    assert_eq!(written.rules()[..2], doc.rules()[..2]);
+    assert_eq!(scopes(&file)[1..], [["Width", "All", ""], ["Mask", "All", "All"], ["Own", "All", "IsVia"]]);
+
+    // The board still has it empty: over a file that says `All`, that is not an edit.
+    let r = export(&imp.project, &file, &d.0.join("again")).unwrap();
+    let again = d.0.join("again").join(FILE);
+    assert!(r.added.is_empty() && r.deleted.is_empty(), "{r:?}");
+    assert_eq!(scopes(&again), scopes(&file));
+
+    let new = d.0.join("new");
+    export_new(&imp.project, &new).unwrap();
+    let file = std::fs::read_dir(&new).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
+    let all = scopes(&file);
+    assert!(all.len() >= 4 && all.iter().all(|[name, a, b]| a == "All" && b == if name == "Own" { "IsVia" } else { "All" }), "{all:?}");
+}
+
 /// Rules deleted here leave gaps in the priorities of those the file keeps. New ones come after
 /// them all the same, in their own order, and with no gap of their own.
 #[test]

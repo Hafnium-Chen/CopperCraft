@@ -185,6 +185,12 @@ fn rul_import_then_drc() {
         t.run("rules.import", json!({"path": out, "replace": true})).unwrap();
         assert_eq!(t.project.boards[0].rules, s.project.boards[0].rules, "{name}");
     }
+    // A rule for one object has no second scope here; Altium's files say `All`.
+    s.run("rules.set", json!({"name": "Mask", "kind": "SolderMaskExpansion", "values": {"EXPANSION": "0.05mm"}})).unwrap();
+    s.run("rules.export", json!({"path": dir.join("mask.RUL")})).unwrap();
+    let mask = std::fs::read_to_string(dir.join("mask.RUL")).unwrap();
+    assert!(mask.lines().count() == 2 && mask.lines().all(|l| l.contains("|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|")), "{mask}");
+    assert_eq!(s.project.boards[0].rules.last().unwrap().scope2(), "", "the board's own rule stays as it is");
     let text = std::fs::read_to_string(dir.join("out.ccrules")).unwrap();
     assert_eq!(text.lines().next(), Some(r#"{"format":"ccrules 1"}"#));
     assert_eq!(text.lines().count(), 2);

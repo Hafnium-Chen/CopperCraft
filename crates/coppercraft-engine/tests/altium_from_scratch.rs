@@ -138,8 +138,12 @@ fn usb_led_board_goes_to_altium_and_back() {
     assert_eq!(b.boards[0].classes, a.boards[0].classes);
     assert_eq!(b.boards[0].pairs, a.boards[0].pairs);
     assert!(r["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap_or("").contains("ifferential")), "{}", r["warnings"]);
-    let mut written: Vec<&coppercraft_model::rules::Rule> = a.boards[0].rules.iter().filter(|r| r.kind().rules6_code().is_some()).collect();
+    let written: Vec<&coppercraft_model::rules::Rule> = a.boards[0].rules.iter().filter(|r| r.kind().rules6_code().is_some()).collect();
     assert!(!written.is_empty());
+    // A rule made here for one object has no second scope, which Altium's files give as `All`.
+    assert!(written.iter().any(|r| r.scope2().is_empty()));
+    let written_as: Vec<_> = written.iter().map(|r| (*r).clone().with_scopes()).collect();
+    let mut written: Vec<_> = written_as.iter().collect();
     let key = |r: &coppercraft_model::rules::Rule| (r.kind().name().to_string(), r.name().to_string(), r.enabled(), r.priority(), r.scope1().to_string(), r.scope2().to_string());
     let mut back: Vec<_> = b.boards[0].rules.iter().take(written.len()).collect();
     for v in [&mut written, &mut back] {
