@@ -38,6 +38,7 @@ mod effects;
 mod erc_options;
 mod example_sheets;
 mod examples_ready;
+mod failed_save;
 mod footprint_bottom;
 mod footprint_cutout;
 mod footprints;

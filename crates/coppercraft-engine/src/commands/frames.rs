@@ -182,6 +182,7 @@ cmd!(PROJECT_LOGO, "project.logo", "Company Logo", "Set the company logo every t
         let a: A = params("project.logo", v)?;
         if a.clear {
             s.project.logo.clear();
+            s.project.logo_missing = false;
             return Ok(json!({"logo": false}));
         }
         let path = a.path.ok_or_else(|| Error::Refused("give the logo's `path` (a .png file), or `clear`: true to remove it".into()))?;
@@ -191,6 +192,7 @@ cmd!(PROJECT_LOGO, "project.logo", "Company Logo", "Set the company logo every t
             return Err(Error::Refused(format!("{} is not a PNG image; save the logo as PNG first", path.display())));
         };
         s.project.logo = bytes.into();
+        s.project.logo_missing = false;
         Ok(json!({"logo": true, "pixels": [w, h]}))
     });
 

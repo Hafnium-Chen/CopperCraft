@@ -486,6 +486,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     for p in [&mut base, &mut theirs] {
         (p.libraries, p.logo, p.templates, p.stamp) = (ours.libraries.clone(), ours.logo.clone(), ours.templates.clone(), ours.stamp.clone());
         p.change_orders = ours.change_orders.clone();
+        p.logo_missing = ours.logo_missing;
     }
     let quiet = altium_twins::quiet(&base, &ours);
     let called = altium_names::called([&base, &ours, &theirs], &theirs);

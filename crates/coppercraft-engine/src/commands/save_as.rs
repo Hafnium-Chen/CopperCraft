@@ -114,25 +114,37 @@ fn replaces(s: &crate::Session, dest: &Path) -> bool {
 /// Save the project to `path`, over another project's file when that is what it is. Returns the
 /// file written, and a line for each thing done here that the user would not expect: a file that
 /// should have gone to the Trash and is still there, a document that made way for somebody else's.
-pub(super) fn save_to(s: &mut crate::Session, path: &Path) -> crate::Result<(PathBuf, Vec<String>)> {
+/// `lib` is written with it: all of the files are, or none, and then the design is as it was.
+pub(super) fn save_to(s: &mut crate::Session, path: &Path, lib: Option<&coppercraft_engine_core::ProjectLib>) -> crate::Result<(PathBuf, Vec<String>)> {
     use coppercraft_model::file;
     let refuse = |e: file::Error| Error::Refused(e.to_string());
     let dest = file::destination(&s.project, path).map_err(refuse)?;
+    let library = lib.map(|l| (l.path.as_path(), l.text.as_str()));
     s.keep_ids();
+    let before = (s.project.clone(), s.undo.clone(), s.redo.clone());
+    if let Some(lib) = lib {
+        s.list_project_lib(&lib.path);
+    }
     if replaces(s, &dest) {
         s.way = None;
-        let written = file::save_replacing(&s.project, path).map_err(refuse)?;
+        let saved = file::save_replacing_with(&s.project, path, library).map_err(|e| {
+            s.project = before.0;
+            refuse(e)
+        })?;
         s.project.left.know(&dest, &[]);
-        return Ok((written, vec![]));
+        return Ok((saved.file, saved.warnings));
     }
-    let before = (s.project.clone(), s.undo.clone(), s.redo.clone());
     let renamed = s.make_way(&dest);
     s.keep_ids();
-    let saved = match file::save_own(&s.project, path, &s.trash) {
+    let saved = match file::save_own_with(&s.project, path, &s.trash, library) {
         Ok(saved) => saved,
         Err(e) => {
             (s.project, s.undo, s.redo) = before;
             s.way = None;
+            // What it could not put back is its own work, not another program's.
+            if let file::Error::Partly { files, .. } = &e {
+                s.on_disk.wrote(files);
+            }
             return Err(refuse(e));
         }
     };
@@ -296,7 +308,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
     }
     super::name_from_path(s, &a.path);
     let fate = coppercraft_model::file::destination(&s.project, &a.path).ok().and_then(|to| over(s, &to));
-    let (path, kept) = save_to(s, &a.path)?;
+    let (path, kept) = save_to(s, &a.path, None)?;
     let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     // The old project's own library is rewritten under the new name below, not carried.
     let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));

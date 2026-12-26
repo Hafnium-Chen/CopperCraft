@@ -177,7 +177,7 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
             Some((sides, _)) => Project { name: s.project.name.clone(), ..sides.theirs },
             None => {
                 let p = &s.project;
-                Project { name: p.name.clone(), libraries: p.libraries.clone(), logo: p.logo.clone(), templates: p.templates.clone(), stamp: p.stamp.clone(), change_orders: p.change_orders.clone(), ..look.now.project }
+                Project { name: p.name.clone(), libraries: p.libraries.clone(), logo: p.logo.clone(), logo_missing: p.logo_missing, templates: p.templates.clone(), stamp: p.stamp.clone(), change_orders: p.change_orders.clone(), ..look.now.project }
             }
         };
         let top = |p: &Project| top_sheet(p).map(|t| p.sheets[t].name.clone());

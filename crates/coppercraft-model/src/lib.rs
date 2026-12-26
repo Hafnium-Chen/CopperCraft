@@ -250,6 +250,9 @@ pub struct Project {
     /// The company logo title blocks show (PNG bytes, empty for none), saved as `logo.png`.
     #[serde(skip)]
     pub logo: Shared<Vec<u8>>,
+    /// It has a logo whose file was not there when it was opened: a save keeps naming it.
+    #[serde(skip)]
+    pub logo_missing: bool,
     /// Pictures placed on sheets (PNG bytes by SHA-256 hex), saved as `images/<hash>.png`.
     #[serde(skip)]
     pub images: Shared<std::collections::BTreeMap<String, Vec<u8>>>,

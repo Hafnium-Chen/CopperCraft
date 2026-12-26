@@ -285,11 +285,11 @@ fn a_save_over_added_sheets_says_which_it_keeps() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A save that wrote the design files and then could not write the library is not something else's
-/// change: once the library can be written, the next save goes through.
+/// A save that could write the design files but not the library writes neither: once the library
+/// can be written, the next save goes through.
 #[cfg(unix)]
 #[test]
-fn a_save_that_stopped_at_the_library_is_no_change_by_something_else() {
+fn a_save_that_cannot_write_the_library_writes_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let dir = temp("save-lib-fails");
     let file = dir.join("p.ccprj");
@@ -316,9 +316,11 @@ fn a_save_that_stopped_at_the_library_is_no_change_by_something_else() {
     if !root {
         let e = failed.unwrap_err().to_string();
         assert!(e.contains("p.cclib"), "{e}");
-        assert_ne!(std::fs::read(dir.join("sheets").join(&name)).unwrap(), before, "the case under test: the sheet was written");
+        assert_eq!(std::fs::read(dir.join("sheets").join(&name)).unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir.join("sheets")).unwrap().count(), 1, "nor is a temporary file left");
         assert_eq!(s.changed_on_disk(), Vec::<String>::new());
         s.run("project.save", json!({})).unwrap();
+        assert_ne!(std::fs::read(dir.join("sheets").join(&name)).unwrap(), before);
     }
     std::fs::remove_dir_all(&dir).ok();
 }

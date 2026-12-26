@@ -255,6 +255,14 @@ pub fn library_cache() -> std::path::PathBuf {
     if cfg!(target_os = "macos") { home.join("Library/Application Support/Coppercraft/libraries") } else { home.join(".local/share/Coppercraft/libraries") }
 }
 
+/// The project's own library as a save writes it.
+pub struct ProjectLib {
+    pub path: std::path::PathBuf,
+    pub text: String,
+    /// The ids of the parts in it that are the design's.
+    mine: Vec<String>,
+}
+
 impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
@@ -518,15 +526,13 @@ impl Session {
         Ok(Some((parts, mine)))
     }
 
-    /// Write `<project>.cclib` (see [`Session::project_lib_parts`]), so the project opens on a
-    /// machine with no other library. The library is listed in the `.ccprj` (the caller saves it
-    /// again when this adds the entry). Nothing is written for a design that uses no parts.
-    /// Returns the file written.
-    pub fn write_project_lib(&mut self) -> Result<Option<std::path::PathBuf>> {
-        let Some(path) = self.project_lib_path() else { return Ok(None) };
+    /// What a save writes to the project's own library at `path` (see
+    /// [`Session::project_lib_parts`]), so the project opens on a machine with no other library.
+    /// `None` for a design that uses no parts.
+    pub fn project_lib(&self, path: &std::path::Path) -> Result<Option<ProjectLib>> {
         let known = |name: &str, parts: &[coppercraft_parts::Part], alone: &[coppercraft_model::pcb::Footprint]| parts.iter().map(|p| &p.footprint).chain(alone).any(|f| f.name.eq_ignore_ascii_case(name));
-        let listed = self.project_lib_parts(&path)?;
-        let on_file = match coppercraft_parts::cclib::read(&path) {
+        let listed = self.project_lib_parts(path)?;
+        let on_file = match coppercraft_parts::cclib::read(path) {
             Ok(c) => c,
             // Never written over: with parts to save, this was refused above.
             Err(_) if path.exists() => return Ok(None),
@@ -545,17 +551,33 @@ impl Session {
             None if footprints.len() > found => (on_file.parts, vec![]),
             None => return Ok(None),
         };
-        let text = coppercraft_parts::cclib::text_with(&parts, &footprints);
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-            coppercraft_parts::cclib::write(&path, &parts, &footprints).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
-        }
-        self.set_project_footprints(&path);
-        self.seen_parts.extend(mine.into_iter().map(|id| (path.clone(), id)));
+        Ok(Some(ProjectLib { path: path.to_path_buf(), text: coppercraft_parts::cclib::text_with(&parts, &footprints), mine }))
+    }
+
+    /// `lib` has been written.
+    pub fn wrote_project_lib(&mut self, lib: ProjectLib) {
+        self.set_project_footprints(&lib.path);
+        self.seen_parts.extend(lib.mine.into_iter().map(|id| (lib.path.clone(), id)));
+    }
+
+    /// Write `<project>.cclib` (see [`Session::project_lib`]). The library is listed in the
+    /// `.ccprj` (the caller saves it again when this adds the entry).
+    /// Returns the file written.
+    pub fn write_project_lib(&mut self) -> Result<Option<std::path::PathBuf>> {
+        let Some(path) = self.project_lib_path() else { return Ok(None) };
+        let Some(lib) = self.project_lib(&path)? else { return Ok(None) };
+        coppercraft_model::file::write_atomic(&path, lib.text.as_bytes()).map_err(|e| Error::Refused(e.to_string()))?;
+        self.wrote_project_lib(lib);
+        self.list_project_lib(&path);
+        Ok(Some(path))
+    }
+
+    /// List the project's own library, at `path`, in the project.
+    pub fn list_project_lib(&mut self, path: &std::path::Path) {
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         if !self.project.libraries.iter().any(|l| l.url.is_empty() && l.path == name) {
             self.project.libraries.push(coppercraft_model::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: name });
         }
-        Ok(Some(path))
     }
 
     pub fn commands(&self) -> &[&'static Command] {

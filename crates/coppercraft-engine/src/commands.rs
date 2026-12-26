@@ -339,7 +339,7 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body, or of a logo or picture, which is then left out of the drawing. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -359,6 +359,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         }
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
             .chain(s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| coppercraft_model::change_order::load(&f).err().map(|e| format!("cannot read the change orders: {e}. The design is open without them: mend {} or move it elsewhere", coppercraft_model::change_order::path_of(&f).display()))))
+            .chain(coppercraft_model::file::missing_pictures(&s.project).into_iter().map(|(file, on)| missing_picture(&file, &on)))
             .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
             .chain(s.project.models.iter().filter(|m| m.missing()).map(|m| format!("the file of 3D model {} is missing (models/{}.step in the project's folder): its parts are drawn with a plain body. Put the file back and open the project again, or give the parts another model", m.name, m.sha256())))
             .collect();
@@ -386,19 +387,16 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
                 save_as::check_folder(s, &to, a.overwrite)?;
             }
             save_as::check_disk(s, &to, a.overwrite)?;
-            s.project_lib_parts(&to.with_extension(coppercraft_parts::cclib::EXT))
+            s.project_lib(&to.with_extension(coppercraft_parts::cclib::EXT))
         });
-        if let Err(e) = checked {
-            s.project.name = name;
-            return Err(e);
-        }
+        let lib = checked.inspect_err(|_| s.project.name.clone_from(&name))?;
         let fate = coppercraft_model::file::destination(&s.project, &path).ok().and_then(|to| save_as::over(s, &to));
-        let (path, kept) = save_as::save_to(s, &path)?;
+        let (path, kept) = save_as::save_to(s, &path, lib.as_ref()).inspect_err(|_| s.project.name = name)?;
         s.path = Some(path.clone());
-        let lib = save_project_lib(s, &path);
-        // The design files are written, whatever became of the library.
+        if let Some(lib) = lib {
+            s.wrote_project_lib(lib);
+        }
         s.see_disk();
-        lib?;
         let repo = if first {
             vcs::ensure_repo(&path)?
         } else {
@@ -417,6 +415,12 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         }
         Ok(out)
     });
+
+/// The warning for a logo or picture that the project was opened without. `on` are the sheets that show it.
+fn missing_picture(file: &str, on: &[String]) -> String {
+    let (what, or) = if on.is_empty() { ("the company logo is".into(), "choose it again with project.logo") } else { (format!("a picture on {} is", on.join(", ")), "delete the picture from the sheet") };
+    format!("{what} missing ({file} in the project's folder) and is not drawn. Put the file back and open the project again, or {or}. A save keeps its place")
+}
 
 /// After a save: write `<project>.cclib` with the parts the design uses, and list it in the
 /// `.ccprj` (saved again when that adds the entry).

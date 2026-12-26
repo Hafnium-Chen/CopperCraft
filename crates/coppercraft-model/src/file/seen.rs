@@ -104,6 +104,15 @@ impl Seen {
         Seen { files, project, unsure: false }
     }
 
+    /// This session wrote `files` just now, in a save that then failed: what they hold is no other
+    /// program's.
+    pub fn wrote(&mut self, files: &[PathBuf]) {
+        let files: Vec<PathBuf> = files.iter().map(|f| super::place(f)).collect();
+        for (file, was) in self.files.iter_mut().filter(|(f, _)| files.contains(&super::place(f))) {
+            *was = hash(file).unwrap_or(*was);
+        }
+    }
+
     /// Leave out `files`: they are not this session's to write.
     pub fn without(mut self, files: &[PathBuf]) -> Seen {
         self.files.retain(|(f, _)| !files.contains(f));
