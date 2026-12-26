@@ -2,6 +2,10 @@
 //! but for what is drawn on it, each area of a split plane is a polygon on it, and Altium makes the
 //! copper. Here a plane has pours and cutouts instead.
 
+mod filled;
+
+pub use filled::NewPlanes;
+
 use super::{Fresh, Report, copper::Known, fmt_mil, new::norm};
 use crate::keepout;
 use coppercraft_altium::pcb::{Layer as AL, PcbDoc, Primitive, PropRecord, build, nm_to_units};
@@ -59,12 +63,13 @@ pub(super) fn prepare(b: &mut Board, file: &str, report: &mut Report) -> Planes 
         let l = &b.stack.layers[at];
         let (StackKind::Plane, Some(layer)) = (l.kind, l.layer) else { continue };
         let id = own(l).or_else(|| (FIRST_PLANE..FIRST_PLANE + PLANES).find(|id| !taken.contains(id)));
+        let (drawn, voids) = drawn_on(b, layer, copper);
         let why = if place == 0 || place + 1 == copper {
             Some("it is an outer layer".to_string())
         } else if id.is_none() {
             Some(format!("Altium has {PLANES} planes"))
         } else {
-            drawn_here(b, layer, copper).map(|what| format!("it has a {what} of copper on it"))
+            drawn.map(|what| format!("it has a {what} of copper on it"))
         };
         if let Some(why) = why {
             signal.push(format!("{} ({why})", l.name));
@@ -72,13 +77,21 @@ pub(super) fn prepare(b: &mut Board, file: &str, report: &mut Report) -> Planes 
             continue;
         }
         let Some(id) = id else { continue };
+        if voids > 0 {
+            report.warnings.push(format!("{file}: {voids} text(s) or object(s) of component footprints on plane {} cut its copper in Altium, as they did in the file they came from, although they are drawn here as copper: move them off the plane if they are to be copper", l.name));
+        }
         taken.push(id);
         b.stack.layers[at].altium = Some(id);
         let made = !matches!(layer, Layer::Plane(_));
         let direct = b.items.iter().all(|it| !matches!(&it.kind, Kind::Pour(p) if p.layer == layer && !matches!(p.settings.vias, None | Some(PourConnect::Direct))));
         solid = Some(solid.unwrap_or(true) && made && direct);
         if made {
+            // Altium's planes go through keepouts, so what those take from the pours is cut out of the plane.
+            let voids = coppercraft_pour::kept_off(b, layer);
             set_plane(b, place, true);
+            if let Some(layer) = b.stack.layers[at].layer {
+                b.items.extend(voids.into_iter().map(|polygon| Item { id: Id(0), origin: None, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } }.into()));
+            }
         }
         kept.push((at, id));
     }
@@ -111,11 +124,12 @@ fn via_rule(b: &mut Board) -> Option<Rule> {
     Some(r)
 }
 
-/// Copper someone drew on plane `layer`, which would cut it in Altium. What came from an Altium
-/// file cuts it there too.
-fn drawn_here(b: &Board, layer: Layer, copper: usize) -> Option<&'static str> {
+/// Copper on plane `layer`, which would cut it in Altium, and how many objects there Altium had as
+/// voids. The import makes cutouts of the free lines, arcs, fills and regions on an Altium plane, so
+/// one that is copper was drawn here or was on a signal layer. Only texts and the objects of parts
+/// stay as they are, on a layer that is [`Layer::Plane`] as nothing but Altium's own planes are.
+fn drawn_on(b: &Board, layer: Layer, copper: usize) -> (Option<&'static str>, usize) {
     let what = |it: &Item, on: &dyn Fn(Layer) -> Layer| {
-        let ours = it.origin.as_ref().is_none_or(|o| !o.stream.ends_with('6'));
         let (l, what) = match &it.kind {
             Kind::Track { layer, .. } => (*layer, "track"),
             Kind::Arc { layer, .. } => (*layer, "arc"),
@@ -124,10 +138,13 @@ fn drawn_here(b: &Board, layer: Layer, copper: usize) -> Option<&'static str> {
             Kind::Region { layer, kind: RegionKind::Copper | RegionKind::Teardrop, .. } => (*layer, "region"),
             _ => return None,
         };
-        (ours && on(l) == layer).then_some(what)
+        (on(l) == layer).then_some(what)
     };
-    let free = b.items.iter().find_map(|it| what(it, &|l| l));
-    free.or_else(|| b.components.iter().find_map(|c| c.footprint.items.iter().find_map(|it| what(it, &|l| c.board_layer(l, copper)))))
+    let was_void = |it: &Item| matches!(layer, Layer::Plane(_)) && it.origin.is_some();
+    let free = b.items.iter().filter_map(|it| what(it, &|l| l).map(|w| (w, w == "text" && was_void(it))));
+    let parts = b.components.iter().flat_map(|c| c.footprint.items.iter().filter_map(move |it| what(it, &|l| c.board_layer(l, copper)).map(|w| (w, was_void(it)))));
+    let (voids, copper): (Vec<_>, Vec<_>) = free.chain(parts).partition(|(_, void)| *void);
+    (copper.first().map(|(w, _)| *w), voids.len())
 }
 
 /// The board's edge as one ring.
@@ -197,7 +214,8 @@ fn near_ring(ring: &[Point], p: Point) -> f64 {
     ring.iter().zip(ring.iter().cycle().skip(1)).map(|(&a, &b)| distance_to_segment(p, a, b)).fold(f64::INFINITY, f64::min)
 }
 
-/// The cutouts of plane `layer` as Altium has them: the line, arc or fill each was, or a region.
+/// The cutouts of plane `layer` as Altium has them: the line, arc or fill each was, or a polygon cutout,
+/// which Altium takes out of a plane too, and which other programs do not take for copper.
 /// Those along the board's edge are left out, as [`Planes::finish`] makes them from the edge.
 fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
     b.items.retain_mut(|it| {
@@ -214,10 +232,11 @@ fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
         {
             return false;
         }
-        let kind = shape.unwrap_or_else(|| Kind::Region { layer, polygon: polygon.clone(), kind: RegionKind::Copper });
-        let mut item = (**it).clone();
-        item.kind = kind;
-        *it = item.into();
+        if let Some(kind) = shape {
+            let mut item = (**it).clone();
+            item.kind = kind;
+            *it = item.into();
+        }
         true
     });
 }

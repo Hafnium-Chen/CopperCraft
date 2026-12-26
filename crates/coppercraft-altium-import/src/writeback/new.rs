@@ -52,7 +52,7 @@ fn file_for(file: &str, name: &str, ext: &str, fallback: &str, taken: &mut BTree
 /// the netlist: a sheet made in CopperCraft is a .ccsch.
 fn written_as(renamed: &BTreeMap<String, String>, file: &str) -> String {
     let stem = |f: &str| f.rsplit_once('.').map_or(f, |x| x.0).to_string();
-    let low = file.to_ascii_lowercase();
+    let low = file.to_ascii_lowercase().replace('\\', "/");
     renamed.get(&low).or_else(|| renamed.iter().find(|(f, _)| !low.is_empty() && stem(f) == stem(&low)).map(|x| x.1)).cloned().unwrap_or_else(|| file.into())
 }
 
@@ -85,7 +85,7 @@ pub fn render_new_with(project: &Project, parts: &[coppercraft_parts::Part]) -> 
     for (board, file) in project.boards.iter().zip(&board_files) {
         files.push((file.clone(), added::board(project, board, file, &links, &mut report)?));
     }
-    let scope = crate::prj::scope_line(coppercraft_connect::net_scope(project));
+    let scope = crate::prj::scope_line(coppercraft_connect::altium_scope(project));
     let naming: String = coppercraft_connect::NAMING_PARAMS.iter().map(|n| crate::prj::naming_line(project, n) + "\r\n").collect();
     let format = coppercraft_model::param(&project.params, coppercraft_connect::channel_names::FORMAT_PARAM).map(|f| format!("{}={f}\r\n", coppercraft_connect::channel_names::FORMAT_PARAM)).unwrap_or_default();
     let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\n{naming}{format}ChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
@@ -220,7 +220,11 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     nb.file = file.into();
     let planes = super::planes::prepare(&mut nb, file, report);
     let mut joined = vec![];
-    let mut record = build::board_record(&copper(&nb.stack.layers, b, &mut joined)?, &outline(&b.outline));
+    let mut ring = outline(&b.outline);
+    // Altium repeats the first vertex at the end. Without it the last edge is none to it, and it
+    // drops the line there that keeps each plane back from the board's edge.
+    ring.extend(ring.first().cloned().map(|v| OutlineVertex { arc: None, ..v }));
+    let mut record = build::board_record(&copper(&nb.stack.layers, b, &mut joined)?, &ring);
     if !joined.is_empty() {
         report.warnings.push(format!("{file}: the dielectric plies below {} are written as one of their total thickness, with the first one's material and Dk: split them in Altium under Design > Layer Stack Manager", joined.join(", ")));
     }
@@ -234,10 +238,14 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     }
     classes(b, &mut doc, file);
     rules(b, &nb.rules, &mut doc, file, report);
+    report.planes.extend(planes.to_fill(b, &nb, &doc, file));
     // Compared before a plane becomes a signal layer, which its pours were not poured on.
     let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), negative: true, ..Known::forget(&mut nb) };
     write_board(&nb, &known, &[], None, &mut doc, file, report);
     planes.finish(&mut doc, &known, file, report);
+    if let Some(r) = doc.board_records_mut().first_mut() {
+        super::stack_v8::write(r);
+    }
     // Every part is new, so the records are in the board's order.
     for (rec, c) in doc.components_mut().iter_mut().zip(&nb.components) {
         rec.set("SOURCELIBREFERENCE", lib_refs.get(&c.id).map_or("", String::as_str));
@@ -486,7 +494,9 @@ fn mask_rule(b: &Board) -> Option<Rule> {
 
 /// Rules6: every rule as its own ordered properties after its 2 byte kind. Kinds with no known
 /// Altium number (signal integrity, ours) are left out and named in a warning. `rules` are those
-/// of `b`, with any the planes need.
+/// of `b`, with any the planes need. Each kind is numbered from 1 and has its first rule last:
+/// Altium threw away the priorities of two boards with one of 77 and 85 and numbered the rules
+/// again from the end of the file, and so the same rule wins.
 fn rules(b: &Board, rules: &[Rule], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
     let mut all = rules.to_vec();
@@ -496,6 +506,14 @@ fn rules(b: &Board, rules: &[Rule], doc: &mut PcbDoc, file: &str, report: &mut R
         all.push(r);
     }
     crate::impedance::to_altium(&mut all, &b.impedance);
+    all.sort_by_key(Rule::priority);
+    let mut last: BTreeMap<String, i64> = BTreeMap::new();
+    for r in &mut all {
+        let n = last.entry(r.kind().name().to_string()).or_default();
+        *n += 1;
+        r.set_priority(*n);
+    }
+    all.reverse();
     for (i, r) in all.iter().enumerate() {
         let Some(code) = r.kind().rules6_code() else {
             skipped.insert(r.kind().name().to_string());
@@ -1065,7 +1083,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("CUSTOMXZONES", settings::zones(sheet.frame.x_zones, settings::ZONES.0))
         .s("CUSTOMYZONES", settings::zones(sheet.frame.y_zones, settings::ZONES.1))
         .s("CUSTOMMARGINWIDTH", settings::margin(sheet))
-        .s("DISPLAY_UNIT", 4);
+        .s("DISPLAY_UNIT", sheet.display_unit.unwrap_or_else(|| display_unit(&w.recs)));
     w.recs[1] = sh.done();
     w.recs[0] = R(vec![("HEADER".into(), HEADER.to_vec())]).s("WEIGHT", w.recs.len() - 1).done();
     let extra = harness::stream(&mut w, sheet, file);
@@ -1082,6 +1100,15 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
     c.to_bytes()
 }
 
+/// The unit for a sheet that has none of its own: mm (1) when something that connects is off the
+/// 5 mil grid, else Altium's default (4). With the default, Altium leaves a wire that ends a few
+/// nanometres from its pin unconnected, as they do on a sheet drawn in mm.
+fn display_unit(recs: &[Record]) -> u8 {
+    let connects = |r: &&Record| matches!(r.kind(), Some(T::Wire | T::Bus | T::BusEntry | T::Junction | T::Pin | T::PowerPort | T::NetLabel | T::Port | T::SheetSymbol));
+    let off = |r: &Record| r.fields().iter().any(|(k, v)| k.ends_with("_FRAC") && v != b"50000");
+    if recs.iter().filter(connects).any(off) { 1 } else { 4 }
+}
+
 /// A compile mask's record, with the fields AltiumSharp names for it.
 pub(super) fn mask_record(a: Point, b: Point) -> Record {
     R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", LINE).s("AREACOLOR", BODY).done()
@@ -1090,6 +1117,7 @@ pub(super) fn mask_record(a: Point, b: Point) -> Record {
 pub(super) mod added;
 pub(super) mod alternates;
 mod compile;
+mod fit;
 mod harness;
 mod libs;
 mod links;

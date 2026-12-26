@@ -186,12 +186,100 @@ pub fn blind_warning(board: &Board) -> Option<String> {
     Some(format!("blind or buried vias: {n} ({pairs}){held}. They are drilled from their own files: check they are meant to be blind and that the fab offers them{old}"))
 }
 
-/// What to know before sending `board`'s files to a fab: its blind and buried vias, and what an
-/// older import read wrongly: keepouts as copper, and bare vias and copper as covered by mask.
+/// What is drawn as copper on each internal plane from Altium, which images a plane in negative and
+/// so cuts it away there: the import makes free lines, fills and regions voids, but not text, what
+/// footprints hold, or anything added since.
+fn plane_warnings(board: &Board) -> Vec<String> {
+    let copper = Copper::of(board);
+    // The position of the plane an object lands on.
+    let on = |it: &Item, place: Place| {
+        let layer = match &it.kind {
+            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, kind: RegionKind::Copper | RegionKind::Teardrop, .. } => *layer,
+            Kind::Text(t) => t.layer,
+            Kind::Dimension(d) => d.layer,
+            _ => return None,
+        };
+        let p = copper.flip(copper.pos(layer)?, place.mirror());
+        matches!(copper.0[p], Layer::Plane(_)).then_some(p)
+    };
+    let mut planes = std::collections::BTreeMap::<usize, (usize, Vec<String>)>::new();
+    for it in &board.items {
+        let Some(p) = on(it, Place::FREE) else { continue };
+        let (what, at) = match &it.kind {
+            Kind::Text(t) => (format!("text \"{}\"", t.text), t.at),
+            Kind::Track { a, .. } => ("a track".into(), *a),
+            Kind::Arc { arc, .. } => ("an arc".into(), arc.centre),
+            Kind::Fill { a, .. } => ("a fill".into(), *a),
+            Kind::Region { polygon, .. } => ("a region".into(), polygon.bbox().centre()),
+            Kind::Dimension(d) => ("a dimension".into(), d.bbox().centre()),
+            _ => continue,
+        };
+        let e = planes.entry(p).or_default();
+        e.0 += 1;
+        e.1.push(format!("{what} at ({:.3}, {:.3}) mm", at.x as f64 / 1e6, at.y as f64 / 1e6));
+    }
+    for c in &board.components {
+        let mut held = std::collections::BTreeMap::<usize, usize>::new();
+        c.footprint.items.iter().filter_map(|it| on(it, Place::of(c))).for_each(|p| *held.entry(p).or_default() += 1);
+        for (p, n) in held {
+            let e = planes.entry(p).or_default();
+            e.0 += n;
+            e.1.push(format!("{n} in {}'s footprint", c.designator));
+        }
+    }
+    let said = |(p, (n, mut what)): (usize, (usize, Vec<String>))| {
+        let name = board.stack.layers.iter().find(|l| l.layer == Some(copper.0[p])).map_or("?", |l| l.name.as_str());
+        let more = if what.len() > 5 { format!("; and {} more", what.len() - 5) } else { String::new() };
+        what.truncate(5);
+        format!("internal plane {name} has {n} object(s) drawn on it: {}{more}. These files have them as copper, but Altium cuts them out of the plane. Move them to another layer, or, where the plane should be cut, draw a pour cutout there instead (pcb.place.region with \"kind\": \"pour_cutout\") and delete them", what.join("; "))
+    };
+    planes.into_iter().map(said).collect()
+}
+
+/// Text of the board itself that these files show as typed, though it names a value as Altium does
+/// (`.Name`): the project has none, or it changes with the day or the layer. `board` is as it is made
+/// ([`coppercraft_model::panel::flatten`]), so the names that have a value are filled in.
+fn unfilled_text(board: &Board) -> std::collections::BTreeSet<String> {
+    let texts = board.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None });
+    texts.flat_map(|t| coppercraft_model::part_text::dot_names(&t.text).map(move |name| {
+        let on = match t.layer {
+            Layer::TopOverlay => "the top silkscreen".into(),
+            Layer::BottomOverlay => "the bottom silkscreen".into(),
+            Layer::Mechanical(n) => format!("mechanical layer {n}"),
+            l => format!("layer {l:?}"),
+        };
+        let fix = if coppercraft_model::part_text::per_plot(name) {
+            format!("`.{name}` depends on the day or the layer plotted, and is not filled in here: write the words themselves (pcb.set_text)")
+        } else if t.text_box.is_none() && t.text.split_whitespace().count() > 1 {
+            format!("as in Altium, `.{name}` is filled in among other words only in a text with a box: place it as a text of its own, or write the words themselves (pcb.set_text)")
+        } else {
+            format!("the project has no value for `.{name}`: add a project parameter `{name}` (sch.sheet.template.apply `params`), or write the words themselves (pcb.set_text)")
+        };
+        format!("the text {:?} on {on} is made as it is typed: {fix}", t.text)
+    })).collect()
+}
+
+/// What an older import read wrongly, for `board` and each board on the flattened panel it is:
+/// keepouts as copper, bare vias and copper as covered by mask, and inner copper.
+pub fn import_warnings(board: &Board) -> Vec<String> {
+    let said = |who: &str, rev: u32| {
+        let read = [
+            ((1..KEEPOUT_REV).contains(&rev), "read keepouts on copper layers as copper, so the fab files may have copper where the design keeps it out"),
+            ((1..MASK_REV).contains(&rev), "did not read where Altium leaves vias and copper bare of solder mask, so the solder mask files cover them"),
+            // Older boards are told to import again by the two above.
+            ((MASK_REV..PADS_REV).contains(&rev), "could read the copper of pads, internal planes and polygons wrongly, mostly on inner layers"),
+        ];
+        read.into_iter().filter(|r| r.0).map(|(_, what)| format!("{who} was imported from Altium by an older CopperCraft, which {what}: import it again before making fab files")).collect::<Vec<_>>()
+    };
+    let on_panel = board.copied.boards.iter().flat_map(|(name, rev)| said(&format!("board `{name}`"), *rev));
+    said("this board", board.imported).into_iter().chain(on_panel).collect()
+}
+
+/// What to know before sending `board`'s files to a fab: its blind and buried vias, copper drawn on
+/// internal planes, what an older import read wrongly ([`import_warnings`]), text with no value, and
+/// what the import could not hold.
 pub fn fab_warnings(board: &Board) -> Vec<String> {
-    let keepouts = (1..KEEPOUT_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which read keepouts on copper layers as copper, so these files may have copper where the design keeps it out: import it again before making fab files".to_string());
-    let mask = (1..MASK_REV).contains(&board.imported).then(|| "this board was imported from Altium by an older CopperCraft, which did not read where Altium leaves vias and copper bare of solder mask, so the solder mask files cover them: import it again before making fab files".to_string());
-    blind_warning(board).into_iter().chain(keepouts).chain(mask).collect()
+    blind_warning(board).into_iter().chain(plane_warnings(board)).chain(import_warnings(board)).chain(unfilled_text(board)).chain(board.not_held.iter().cloned()).collect()
 }
 
 pub fn collect(board: &Board, opts: &Options) -> Collected {

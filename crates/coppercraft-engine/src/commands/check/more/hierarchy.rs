@@ -87,14 +87,9 @@ fn files(c: &Ctx, v: &View, ss: &sch::SheetSymbol, spot: Spot, out: &mut Vec<Erc
         report(out, "missing_child_sheet", spot, format!("sheet symbol {} on {} has no sheet to open: {file}", ss.name, v.sheet.name), format!("make its sheet with sch.design.create_sheet_from_symbol {{\"sheet\": {}, \"id\": {}}}, or point it at a sheet of the project (sch.set_property {{\"name\": \"file\"}})", v.si, spot.id));
         return;
     }
-    let low = |s: &str| s.to_lowercase();
-    let stem = |s: &str| low(s.rsplit_once('.').map_or(s, |x| x.0));
-    if ss.file.is_empty() || sheets.iter().any(|s| low(&s.file) == low(&ss.file)) {
-        return;
-    }
-    let fits: Vec<&str> = sheets.iter().filter(|s| stem(&s.file) == stem(&ss.file)).map(|s| s.name.as_str()).collect();
+    let fits: Vec<String> = coppercraft_model::frame::sheets_in_doubt(c.drawing, ss).into_iter().map(|i| format!("{} in {}", sheets[i].name, sheets[i].file)).collect();
     if fits.len() > 1 {
-        report(out, "ambiguous_sheet_path", spot, format!("sheet symbol {} on {}: file {} fits {} sheets ({}), and the first one is used", ss.name, v.sheet.name, ss.file, fits.len(), fits.join(", ")), "write the file name in full, as the sheet you mean has it (sch.set_property {\"name\": \"file\"})");
+        report(out, "ambiguous_sheet_path", spot, format!("sheet symbol {} on {}: file {} fits {} sheets ({}), and the first one is used", ss.name, v.sheet.name, ss.file, fits.len(), fits.join(", ")), "write the file in full, as the sheet you mean has it (sch.set_property {\"name\": \"file\"}); if the first is right, give the other sheet a sheet symbol with its full file, or another file name");
     }
 }
 

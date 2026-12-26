@@ -142,6 +142,27 @@ fn shove_moves_a_via_and_its_track() {
     assert_clean(&b);
 }
 
+/// A via pushed aside does not land on a hole of its own net, whose copper it may touch.
+#[test]
+fn a_shoved_via_keeps_clear_of_a_hole_of_its_own_net() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 14.0), 1.0);
+    let v = via(&mut b, 1, p(15.0, 10.4));
+    track(&mut b, 1, &[p(15.0, 14.0), p(15.0, 10.4)]);
+    let hole = pad(&mut b, 1, p(15.4, 11.0), 0.5);
+    let i = b.items.iter().position(|i| i.id == hole).unwrap();
+    if let Kind::Pad(pad) = &mut b.items[i].kind {
+        (pad.layer, pad.hole) = (Layer::MultiLayer, Some(pcb::Hole { diameter: mm(0.4), slot: None, plated: true }));
+    }
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached);
+    assert!(prop.moved.iter().any(|m| matches!(m, Moved::Via { id, .. } if *id == v)), "{:?}", prop.moved);
+    let (b, _) = commit(&b, r);
+    let holes: Vec<String> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::HoleToHole).map(|v| v.message).collect();
+    assert!(holes.is_empty(), "{holes:#?}");
+}
+
 #[test]
 fn pads_are_not_shoved() {
     let mut b = board();
@@ -368,6 +389,11 @@ fn moved_only(moved: Vec<Moved>) -> Proposal {
     Proposal { net: None, tracks: vec![], arcs: vec![], vias: vec![], moved, blocked: vec![], reached: true, end: p(0.0, 0.0), layer: Layer::Copper(0) }
 }
 
+/// Items just dragged whole by `d`, with where they were.
+fn slid(b: &Board, ids: &[Id], d: Point) -> Vec<Dragged> {
+    ids.iter().map(|id| (*id, b.items.iter().find(|i| i.id == *id).and_then(|i| ends(&i.kind)).map(|e| e.map(|q| q - d)))).collect()
+}
+
 #[test]
 fn push_aside_moves_what_a_dragged_track_now_hits() {
     let mut b = board();
@@ -376,7 +402,7 @@ fn push_aside_moves_what_a_dragged_track_now_hits() {
     let line = track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
     // An A track just dragged to y = 10, too close to the B line.
     let dragged = track(&mut b, 0, &[p(12.0, 10.0), p(18.0, 10.0)]);
-    let moved = push_aside(&b, &dragged, p(0.0, 1.0)).expect("the B line has room to move");
+    let moved = push_aside(&b, &slid(&b, &dragged, p(0.0, 1.0)), p(0.0, 1.0)).expect("the B line has room to move");
     assert_eq!(moved.len(), 1, "{moved:?}");
     assert_eq!(moved[0].ids(), line);
     let mut out = b.clone();
@@ -395,7 +421,7 @@ fn overtaken(dir: Point) -> Coord {
     pad(&mut b, 1, p(20.0, 13.0), 1.0);
     track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
     let dragged = track(&mut b, 0, &[p(12.0, 10.3), p(18.0, 10.3)]);
-    let moved = push_aside(&b, &dragged, dir).expect("the B line has room to move");
+    let moved = push_aside(&b, &slid(&b, &dragged, dir), dir).expect("the B line has room to move");
     let mut out = b.clone();
     moved_only(moved).apply(&mut out, &mut (next_id(&b)..).map(Id));
     let v = coppercraft_drc::check(&out);
@@ -421,7 +447,7 @@ fn push_aside_refuses_a_pad_in_the_way() {
     let mut b = board();
     let blocker = pad(&mut b, 1, p(15.0, 12.0), 1.0);
     let dragged = track(&mut b, 0, &[p(12.0, 12.0), p(18.0, 12.0)]);
-    assert_eq!(push_aside(&b, &dragged, p(0.0, 1.0)), Err(Some(ItemRef::Item(blocker))));
+    assert_eq!(push_aside(&b, &slid(&b, &dragged, p(0.0, 1.0)), p(0.0, 1.0)), Err(Some(ItemRef::Item(blocker))));
 }
 
 /// Space while routing: the bend of an off-diagonal head moves to the other end, in every mode,
@@ -513,7 +539,7 @@ fn a_line_with_copper_joined_between_its_ends_is_not_shoved() {
         // A track dropped on the line, clear of the branch.
         let y = if x > 18.0 { 10.45 } else { 10.3 };
         let dragged = track(&mut b, 0, &[p(12.0, y), p(x, y)]);
-        let moved = push_aside(&b, &dragged, p(0.0, dir));
+        let moved = push_aside(&b, &slid(&b, &dragged, p(0.0, dir)), p(0.0, dir));
         assert!(moved.is_err(), "{what}: {moved:?}");
     }
 }

@@ -44,7 +44,7 @@ impl Look {
         let refused = |e: coppercraft_altium_import::Error| Error::Refused(format!("could not read the Altium files at {}: {e}. If Altium is still saving, try again in a moment", link.path.display()));
         let now = import(&link.path).map_err(refused)?;
         let base = match store.and_then(|s| link.kept(s)) {
-            Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map(|i| i.project).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")),
+            Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")).and_then(|i| i.read_otherwise(p).map_or(Ok(i.project), Err)),
             None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
         };
         let sides = base.and_then(|base| line_up(p, base, now.project.clone(), &store.map(|s| exports(link, s)).unwrap_or_default(), from_export)).and_then(|s| {
@@ -187,7 +187,7 @@ mod tests {
     use crate::Session;
     use coppercraft_altium::pcb::PcbDoc;
     use coppercraft_model::impedance::{BASIS, Source, sources};
-    use coppercraft_model::pcb::{Board, Kind, PadClass, PairClass, PolygonClass, StackKind};
+    use coppercraft_model::pcb::{Board, Kind, PadClass, PairClass, PolygonClass, StackKind, Text, TextBox};
     use coppercraft_model::rules::{Rule, RuleKind};
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
@@ -547,6 +547,25 @@ mod tests {
         assert!(r["can_keep"] == false && why.contains("repeated sheets") && why.contains("(R1)") && why.contains("import it again"), "{r}");
     }
 
+    /// Before revision 13 a pad was read at its own place, not where its copper is. Only the files
+    /// tell, so the kept copy of them is asked.
+    #[test]
+    fn an_older_import_with_pads_off_their_centre_is_to_be_imported_again() {
+        let b = Bench::new("pad-offset");
+        let file = b.prj.with_file_name("Board.PcbDoc");
+        let mut doc = PcbDoc::read(&file).unwrap();
+        assert!(doc.pads_mut()[0].patch_size_shape(275, &100_000i32.to_le_bytes().repeat(32)));
+        doc.to_compound().write(&file).unwrap();
+        let (mut now, mut older) = (b.open(), b.open());
+        older.project.boards[0].imported = 12;
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut now);
+        assert!(r["can_keep"] == true && r["here"] == json!([]), "{r}");
+        let r = changes(&mut older);
+        let why = r["why"].as_str().unwrap_or_default();
+        assert!(r["can_keep"] == false && why.contains("wrong place on Board") && why.contains("import it again"), "{r}");
+    }
+
     /// One part moved on both sides is named and never merged; dropping the changes here gives
     /// Altium's files.
     #[test]
@@ -764,6 +783,79 @@ mod tests {
         let part = |d: &str| s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().clone();
         let height = |d: &str| coppercraft_model::param(&part(d).params, COMPONENT_HEIGHT).unwrap_or("none").to_string();
         assert_eq!((height("R1"), height("R2"), at(&s, "R1"), at(&s, "R3")), ("0mil".into(), "55mil".into(), (10, 20), (30, 20)));
+    }
+
+    /// Every text of the boards, those in footprints too.
+    fn each_text(s: &mut Session, mut f: impl FnMut(&mut Text)) {
+        for b in &mut s.project.boards {
+            let b = &mut **b;
+            let free = b.items.iter_mut().map(|i| &mut **i);
+            for i in free.chain(b.components.iter_mut().flat_map(|c| c.footprint.items.iter_mut())) {
+                if let Kind::Text(t) = &mut i.kind {
+                    f(t);
+                }
+            }
+        }
+    }
+
+    /// A design imported before the boxes of texts were read has none, which is no change that
+    /// anybody made, on the board or in a part. A text changed here still is one.
+    #[test]
+    fn a_text_box_that_was_not_read_is_no_change() {
+        let b = Bench::new("boxes");
+        let mut s = b.open();
+        for (x, t) in [("2mm", "REV A"), ("20mm", "REV B")] {
+            s.run("pcb.place.text", json!({"board": 0, "at": [x, "2mm"], "text": t, "layer": "top_silk", "height": "1mm"})).unwrap();
+        }
+        let a_box = Some(TextBox { width: 12_700_000, height: 2_540_000, justify: 3 });
+        each_text(&mut s, |t| t.text_box = a_box);
+        b.to_altium(&mut s, true);
+        let older = || {
+            let mut s = b.open();
+            let (mut free, mut parts) = (0, 0);
+            each_text(&mut s, |t| {
+                assert_eq!(t.text_box.take(), a_box, "{}", t.text);
+                *(if t.text.starts_with("REV") { &mut free } else { &mut parts }) += 1;
+            });
+            assert!(free == 2 && parts > 0, "{free} {parts}");
+            s
+        };
+        let (mut plain, mut part, mut text, mut clash) = (older(), older(), older(), older());
+        let retext = |s: &mut Session, from: &str, to: &str| each_text(s, |t| if t.text == from { t.text = to.into() });
+        let in_r1 = |s: &mut Session| {
+            let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap();
+            let t = c.footprint.items.iter_mut().find_map(|i| if let Kind::Text(t) = &mut i.kind { Some(t) } else { None }).unwrap();
+            t.height += 100_000;
+        };
+        in_r1(&mut part);
+        retext(&mut text, "REV B", "REV D");
+        retext(&mut clash, "REV A", "REV E");
+        b.in_altium(|s| {
+            place(s, "R2", "25mm", "10mm");
+            retext(s, "REV A", "REV C");
+        });
+
+        let r = changes(&mut plain);
+        assert_eq!((&r["here"], &r["both"], r["theirs"].as_array().unwrap().len()), (&json!([]), &json!([]), 2), "{r:#}");
+        plain.run("project.reload_altium", json!({})).unwrap();
+        for (s, what) in [(&mut part, "R1"), (&mut text, "REV D")] {
+            let r = changes(s);
+            let here = r["here"].as_array().unwrap();
+            assert!(r["can_keep"] == true && here.len() == 1 && here[0].as_str().unwrap().contains(what), "{r:#}");
+            s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        }
+        for (s, want) in [(&mut plain, ["REV C", "REV B"]), (&mut part, ["REV C", "REV B"]), (&mut text, ["REV C", "REV D"])] {
+            assert_eq!(at(s, "R2"), (25, 10));
+            let mut free = vec![];
+            each_text(s, |t| {
+                assert_eq!(t.text_box, a_box, "{}", t.text);
+                free.extend(Some(t.text.clone()).filter(|t| t.starts_with("REV")));
+            });
+            assert_eq!(free, want);
+        }
+        let r = changes(&mut clash);
+        assert!(r["can_keep"] == false && r["both"].as_array().unwrap().len() == 1, "{r:#}");
+        clash.run("project.reload_altium", json!({"keep": true})).unwrap_err();
     }
 
     /// The way between the two programs: what is made here goes to Altium and comes back. It is one

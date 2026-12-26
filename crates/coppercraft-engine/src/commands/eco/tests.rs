@@ -351,6 +351,125 @@ fn a_board_with_no_schematic_keeps_its_nets() {
     }
 }
 
+fn board_comment(s: &Session) -> Option<&str> {
+    coppercraft_model::param(&s.project.boards[0].components[0].params, "Comment")
+}
+
+fn set(s: &mut Session, name: &str, value: &str) {
+    run(s, "sch.set_param", json!({"designator": "R1", "name": name, "value": value}));
+}
+
+/// A board holds the text a comment shows, as Altium's does, so an imported board and one filled
+/// here agree.
+#[test]
+fn a_comment_that_names_a_parameter_is_its_text_on_the_board() {
+    let mut s = placed();
+    set(&mut s, "Comment", "=Value");
+    run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("10k"));
+    assert_eq!(ids(&preview(&mut s, FORWARD)), [""; 0]);
+    run(&mut s, BACK, json!({}));
+    let sheet = s.project.sch_components().find(|(_, c)| c.designator == "R1").unwrap().1;
+    assert_eq!(coppercraft_model::param(&sheet.params, "Comment"), Some("=Value"), "the sheet keeps what was typed");
+}
+
+/// The board has the base design's value; a variant's own is in its bill of materials.
+#[test]
+fn a_new_value_reaches_the_comment_on_the_board_with_a_variant_too() {
+    let mut s = placed();
+    set(&mut s, "Comment", "=Value");
+    run(&mut s, FORWARD, json!({}));
+    set(&mut s, "Value", "47k");
+    let list = each_can_be_left_out(&s, FORWARD);
+    let mut said = ids(&list);
+    said.sort_unstable();
+    assert_eq!(said, ["change_comment:R1.Comment", "change_comment:R1.Value"]);
+    run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("47k"));
+    run(&mut s, "project.variant.add", json!({"name": "Lite"}));
+    run(&mut s, "project.variant.set_param", json!({"variant": "Lite", "designator": "R1", "name": "Value", "value": "1k"}));
+    run(&mut s, "project.variant.set_active", json!({"variant": "Lite"}));
+    set(&mut s, "Value", "22k");
+    run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("22k"));
+    assert_eq!(ids(&preview(&mut s, FORWARD)), [""; 0]);
+    for (variant, value) in [("Lite", "1k"), ("", "22k")] {
+        let bom = run(&mut s, "reports.bill_of_materials", json!({"board": 0, "variant": variant, "group": false, "columns": ["Designator", "Comment"]}));
+        assert!(bom["rows"].as_array().unwrap().contains(&json!(["R1", value])), "{variant}: {bom}");
+    }
+}
+
+#[test]
+fn a_comment_that_names_nothing_leaves_the_board_its_own_and_says_so() {
+    let mut s = placed();
+    set(&mut s, "Comment", "First");
+    run(&mut s, FORWARD, json!({}));
+    set(&mut s, "Comment", "=Nowhere");
+    assert_eq!(ids(&preview(&mut s, FORWARD)), [""; 0]);
+    let r = run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("First"));
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("R1 (=Nowhere)")), "{r}");
+    // Nor is the raw text written when the parameter named is itself a name, or the part is new.
+    set(&mut s, "Nowhere", "=Value");
+    run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("First"));
+    set(&mut s, "Nowhere", "");
+    run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Comment", "value": "=Missing"}));
+    let mut b = (*s.project.boards[0]).clone();
+    b.components.retain(|c| c.designator != "R1");
+    s.project.boards[0] = b.into();
+    run(&mut s, FORWARD, json!({}));
+    let c = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();
+    assert_eq!(coppercraft_model::param(&c.params, "Comment"), None);
+}
+
+/// Versions before 0.2 wrote `=Value` itself on the board.
+#[test]
+fn a_board_with_the_name_of_the_parameter_gets_the_text_back() {
+    let mut s = placed();
+    set(&mut s, "Comment", "=Value");
+    run(&mut s, FORWARD, json!({}));
+    let mut b = (*s.project.boards[0]).clone();
+    b.components[0].params.iter_mut().filter(|p| p.name == "Comment").for_each(|p| p.value = "=Value".into());
+    s.project.boards[0] = b.into();
+    let list = preview(&mut s, FORWARD);
+    assert_eq!(ids(&list), ["change_comment:R1.Comment"]);
+    assert_eq!((list[0].from.as_deref(), list[0].to.as_deref()), (Some("=Value"), Some("10k")));
+    run(&mut s, FORWARD, json!({}));
+    assert_eq!(board_comment(&s), Some("10k"));
+}
+
+#[test]
+fn the_silkscreen_gerber_has_the_text_of_the_comment() {
+    let mut s = placed();
+    run(&mut s, "pcb.outline.rect", json!({"board": 0, "a": ["-10mm", "-30mm"], "b": ["60mm", "30mm"]}));
+    set(&mut s, "Comment", "=Value");
+    let id = s.project.new_id();
+    let mut b = (*s.project.boards[0]).clone();
+    let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, 2_000_000), text: ".Comment".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    b.components[0].footprint.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(text) });
+    s.project.boards[0] = b.into();
+    run(&mut s, FORWARD, json!({}));
+    let dir = std::env::temp_dir().join(format!("coppercraft-silk-comment-{}", std::process::id()));
+    let silk = |s: &mut Session, name: &str| {
+        let to = dir.join(name);
+        let r = run(s, "export.gerbers", json!({"board": 0, "dir": to, "stem": "b"}));
+        let file = r["files"].as_array().unwrap().iter().filter_map(Value::as_str).find(|f| f.to_lowercase().ends_with(".gto") || f.to_lowercase().contains("silk")).unwrap_or_else(|| panic!("{r}")).to_string();
+        let text = std::fs::read_to_string(to.join(file)).unwrap();
+        text.lines().filter(|l| !l.contains("Date")).map(String::from).collect::<Vec<_>>()
+    };
+    let special = silk(&mut s, "special");
+    let typed = |s: &mut Session, words: &str| {
+        let mut b = (*s.project.boards[0]).clone();
+        if let pcb::Kind::Text(t) = &mut b.components[0].footprint.items.last_mut().unwrap().kind { t.text = words.into() }
+        s.project.boards[0] = b.into();
+        silk(s, "typed")
+    };
+    assert!(special == typed(&mut s, "10k"), "the Gerber draws 10k");
+    assert!(special != typed(&mut s, "=Value"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn orders(s: &mut Session, p: Value) -> Value {
     run(s, "project.change_orders", p)["change_orders"].clone()
 }

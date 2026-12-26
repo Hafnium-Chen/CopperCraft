@@ -136,13 +136,41 @@ impl Rule {
         self.compiled = OnceLock::new();
     }
 
+    /// What goes before the keys of a connect rule's values for pads and vias apart.
+    fn apart(&self) -> &'static [&'static str] {
+        match self.kind() {
+            RuleKind::PlaneConnect => crate::values::PlaneConnect::APART,
+            RuleKind::PolygonConnect => crate::values::PolygonConnect::APART,
+            _ => &[],
+        }
+    }
+
+    /// Whether this is a connect rule with values for pads and vias apart.
+    pub fn is_apart(&self) -> bool {
+        self.props.iter().any(|(k, _)| self.apart().iter().any(|p| k.starts_with(p)))
+    }
+
+    /// This rule without its values for pads and vias apart.
+    pub fn plain(&self) -> Rule {
+        let mut r = self.clone();
+        r.props.retain(|(k, _)| !self.apart().iter().any(|p| k.starts_with(p)));
+        r.compiled = OnceLock::new();
+        r
+    }
+
     /// Set `key`. One of a Width rule's overall limits is for every layer, so the rule's own
     /// widths for single layers take it too. Returns those it replaces that were neither the old
-    /// limit nor the new one, by key.
+    /// limit nor the new one, by key. A plane or polygon connect rule's values for pads and
+    /// vias apart take a value for all.
     pub fn set_everywhere(&mut self, key: &str, value: &str) -> Vec<(String, String)> {
         let nm = |v: &str| crate::units::parse_length(v);
         let same = [self.get(key).and_then(nm), nm(value)];
         self.set(key, value);
+        for own in self.apart().iter().map(|p| format!("{p}{key}")) {
+            if self.get(&own).is_some() {
+                self.set(&own, value);
+            }
+        }
         let end = match key {
             "MINLIMIT" => "_MINWIDTH",
             "PREFEREDWIDTH" => "_PREFWIDTH",
@@ -243,6 +271,17 @@ impl Rule {
 
     pub fn set_scope2(&mut self, v: &str) {
         self.set("SCOPE2EXPRESSION", v);
+    }
+
+    /// This rule as an Altium file has it: `All` for a scope that is empty here. Altium writes it
+    /// as the second scope of a rule for one object too, and KiCad skips a rule without it.
+    pub fn with_scopes(mut self) -> Rule {
+        for key in ["SCOPE1EXPRESSION", "SCOPE2EXPRESSION"] {
+            if self.get(key).is_none_or(|v| v.trim().is_empty()) {
+                self.set(key, "All");
+            }
+        }
+        self
     }
 
     /// Typed values for this rule's kind.

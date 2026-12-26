@@ -304,3 +304,56 @@ fn corpus_rules6_round_trip() {
     }
     assert!(n > 0);
 }
+
+/// A PlaneConnect rule with values for pads and vias apart takes a value given for both in each,
+/// or the change would do nothing.
+#[test]
+fn a_value_for_both_reaches_pads_and_vias_apart() {
+    let mut r = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+    r.set("PAD.PLANECONNECTSTYLE", "Relief");
+    r.set("VIA.PLANECONNECTSTYLE", "Direct");
+    r.set_everywhere("PLANECONNECTSTYLE", "NoConnect");
+    for k in ["PLANECONNECTSTYLE", "PAD.PLANECONNECTSTYLE", "VIA.PLANECONNECTSTYLE"] {
+        assert_eq!(r.get(k), Some("NoConnect"), "{k}");
+    }
+    let mut r = Rule::new(RuleKind::PolygonConnect, "PolygonConnect", 1);
+    r.set("SMDPAD.AIRGAPWIDTH", "8mil");
+    r.set_everywhere("AIRGAPWIDTH", "12mil");
+    assert_eq!((r.get("SMDPAD.AIRGAPWIDTH"), r.get("VIA.AIRGAPWIDTH")), (Some("12mil"), None));
+    let mut old = Rule::new(RuleKind::PlaneConnect, "Old", 1);
+    old.set_everywhere("PLANECONNECTSTYLE", "Direct");
+    assert!(old.get("VIA.PLANECONNECTSTYLE").is_none(), "a rule with one value for both keeps one");
+}
+
+/// Every value of a connect rule can be given for pads and vias apart, and goes before the one for
+/// all. What it does not give apart is the one for all.
+#[test]
+fn every_connect_value_is_read_for_its_own_object() {
+    use coppercraft_rules::values::{ConnectStyle, Joins, PlaneConnect, PolygonConnect};
+    let mil = |v: f64| Some(Length((v * 25_400.0) as i64));
+    let all = [Joins::Pad, Joins::SmdPad, Joins::Via];
+    let set = |r: &mut Rule, own: &str, style: &str, gap: &str, n: f64| {
+        for (k, v) in [(style, "Direct".to_string()), ("RELIEFCONDUCTORWIDTH", format!("{n}mil")), ("RELIEFENTRIES", "2".into()), (gap, format!("{}mil", n + 1.0)), ("RELIEFEXPANSION", format!("{}mil", n + 2.0)), ("POLYGONRELIEFANGLE", "45 Angle".into())] {
+            r.set(&format!("{own}{k}"), v);
+        }
+    };
+    let mut plane = Rule::new(RuleKind::PlaneConnect, "Plane", 1);
+    let mut polygon = Rule::new(RuleKind::PolygonConnect, "Polygon", 1);
+    for (own, n) in [("", 10.0), ("PAD.", 20.0), ("VIA.", 40.0)] {
+        set(&mut plane, own, "PLANECONNECTSTYLE", "RELIEFAIRGAP", n);
+    }
+    for (own, n) in [("", 10.0), ("THPAD.", 20.0), ("SMDPAD.", 30.0), ("VIA.", 40.0)] {
+        set(&mut polygon, own, "CONNECTSTYLE", "AIRGAPWIDTH", n);
+    }
+    for (what, n) in all.into_iter().zip([20.0, 30.0, 40.0]) {
+        let p = PolygonConnect::of(&polygon, what);
+        assert_eq!((p.style, p.conductor_width, p.entries, p.air_gap), (Some(ConnectStyle::Direct), mil(n), Some(2), mil(n + 1.0)), "{what:?}");
+        // An SMD pad does not reach a plane.
+        let n = if what == Joins::SmdPad { 20.0 } else { n };
+        let p = PlaneConnect::of(&plane, what);
+        assert_eq!((p.style, p.conductor_width, p.entries, p.air_gap, p.expansion), (Some(ConnectStyle::Direct), mil(n), Some(2), mil(n + 1.0), mil(n + 2.0)), "{what:?}");
+    }
+    polygon.remove("VIA.AIRGAPWIDTH");
+    let p = PolygonConnect::of(&polygon, Joins::Via);
+    assert_eq!((p.conductor_width, p.air_gap), (mil(40.0), mil(11.0)));
+}

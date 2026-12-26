@@ -257,7 +257,7 @@ impl Shell {
         }
     }
 
-    /// The hot-spot marker where an electrical tool would connect: a red ring and cross.
+    /// The hot-spot marker where an electrical tool would connect.
     pub(super) fn snap_marker(&self, p: &egui::Painter, xf: &view::Xf, raw: Point) {
         if !self.electrical_tool() {
             return;
@@ -267,12 +267,14 @@ impl Shell {
     }
 }
 
-/// A red ring of radius `r` and a cross at `c`: what is drawn connects here.
+/// The marker of every tool that snaps: a ring of radius `r` and a cross at `c`, white with a dark
+/// edge so it shows on copper of any colour and on a white sheet.
 pub(super) fn draw_marker(p: &egui::Painter, c: egui::Pos2, r: f32) {
-    let red = Stroke::new(2.0, Color32::from_rgb(0xE0, 0x20, 0x20));
-    p.circle_stroke(c, r, red);
-    p.line_segment([c - vec2(r, r), c + vec2(r, r)], red);
-    p.line_segment([c + vec2(-r, r), c + vec2(r, -r)], red);
+    for pen in [Stroke::new(4.0, Color32::from_gray(0x10)), Stroke::new(2.0, Color32::WHITE)] {
+        p.circle_stroke(c, r, pen);
+        p.line_segment([c - vec2(r, r), c + vec2(r, r)], pen);
+        p.line_segment([c + vec2(-r, r), c + vec2(r, -r)], pen);
+    }
 }
 
 #[cfg(test)]

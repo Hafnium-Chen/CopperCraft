@@ -571,6 +571,19 @@ mod tests {
         assert_eq!(run, Some(("export.altium", serde_json::json!({"dir": "out", "new_files": true}))));
     }
 
+    /// Write New Files says in Messages what the import could not hold, which the new files have wrong too.
+    #[test]
+    fn new_altium_files_say_what_is_wrong_in_them() {
+        let dir = std::env::temp_dir().join(format!("cc-new-altium-{}", std::process::id()));
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.session.project.boards[0].not_held = vec!["L.PcbDoc: 1 pad with a square hole (J1.1)".into()];
+        s.engine_now("export.altium", serde_json::json!({"dir": dir, "new_files": true})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = s.messages.items.iter().filter(|m| m.level() == "Warning" && m.text.contains("square hole (J1.1)")).count();
+        assert!(said == 1 && s.notice.contains("see Messages"), "{said}: {}", s.notice);
+    }
+
     /// Saving over files something else changed asks: Cancel leaves both as they are, Reload opens
     /// what is on disk, and Save Over writes what is open.
     #[test]

@@ -31,7 +31,7 @@ pub use rows::{Finding, Line, ONLY_ON_BOARD, Parts, Rows, behind, built_params, 
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
     xlsx::workbook(sheet, header, rows, &["Quantity", "Qty", "Item #", "Item"])
 }
-pub use run::{bills, variants_exist, Made, OutputReport, Report, date_from_epoch_days, run, run_with, today};
+pub use run::{bills, variants_exist, Made, OpenNets, OutputReport, Report, date_from_epoch_days, run, run_with, today};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -71,6 +71,9 @@ pub enum Error {
     /// The STEP file could not be written; the message says what to fix.
     #[error("{0}")]
     Step(String),
+    /// A Gerber output's settings name a layer no Gerber has; the message lists the names.
+    #[error("{0}")]
+    Layers(String),
     /// A panel's embedded boards could not be flattened; the message says what to fix.
     #[error("{0}")]
     Panel(String),
@@ -200,6 +203,35 @@ pub struct GerberSettings {
     pub mask_expansion_mm: f64,
     pub paste_expansion_mm: f64,
     pub profile_width_mm: f64,
+}
+
+impl GerberSettings {
+    /// Refuse a layer name that no Gerber file has, on any board: it would be passed over.
+    pub fn check_layers(&self) -> std::result::Result<(), String> {
+        const NAMES: [&str; 10] = ["F_Cu", "B_Cu", "F_Mask", "B_Mask", "F_Paste", "B_Paste", "F_Silkscreen", "B_Silkscreen", "Edge_Cuts", "V_Score"];
+        let numbered = |l: &str, before: &str, after: &str| {
+            let n = l.get(..before.len()).filter(|b| b.eq_ignore_ascii_case(before)).and_then(|_| l.get(before.len()..l.len().checked_sub(after.len())?))?;
+            l.get(l.len() - after.len()..)?.eq_ignore_ascii_case(after).then(|| n.parse::<u8>().ok())?
+        };
+        // Mechanical 9 is written as V_Score, and 10 is part of the board profile.
+        let known = |l: &str| NAMES.iter().any(|n| n.eq_ignore_ascii_case(l)) || numbered(l, "In", "_Cu").is_some_and(|n| n > 0) || numbered(l, "Mechanical_", "").is_some_and(|n| n > 0 && n != 9 && n != 10);
+        match self.layers.iter().chain(&self.exclude).find(|l| !known(l)) {
+            Some(l) => Err(format!("there is no Gerber layer `{l}`: use {}, In1_Cu (the first inner layer, and so on) or Mechanical_1 (and so on; Mechanical 9 is V_Score, and 10 is part of Edge_Cuts)", NAMES.join(", "))),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether `layers` and `exclude` keep the Gerber file `name`.
+    fn keeps(&self, name: &str) -> bool {
+        let is = |l: &String| l.eq_ignore_ascii_case(layer_of(name));
+        (self.layers.is_empty() || self.layers.iter().any(is)) && !self.exclude.iter().any(is)
+    }
+}
+
+/// The layer a Gerber file is of: the part of its name after the last `-` (`F_Cu`).
+fn layer_of(name: &str) -> &str {
+    let base = name.rsplit_once('.').map_or(name, |x| x.0);
+    base.rsplit_once('-').map_or(base, |x| x.1)
 }
 
 impl Default for GerberSettings {

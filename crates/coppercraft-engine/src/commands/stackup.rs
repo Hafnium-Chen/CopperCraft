@@ -377,6 +377,7 @@ mod tests {
         // Planes on the outside, odd counts and dropping used inner layers are refused.
         assert!(s.run("pcb.stackup", json!({"board": 0, "layers": [{"name": "G", "kind": "plane"}, "B"]})).is_err());
         assert!(s.run("pcb.stackup", json!({"board": 0, "layers": 3})).is_err());
+        s.run("pcb.stackup.layer", json!({"board": 0, "layer": "GND", "kind": "signal"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "width": "0.2mm", "points": [["1mm", "3mm"], ["5mm", "3mm"]]})).unwrap();
         let e = s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap_err().to_string();
         assert!(e.contains("GND"), "{e}");

@@ -148,3 +148,28 @@ fn corpus_numbers_name_the_same_tracks_after_a_delete() {
         println!("{} references to tracks kept", named.len());
     }
 }
+
+/// Dimensions are not read, and the import says so once, with how many are on which layer.
+#[test]
+fn dimensions_left_out_are_said_by_layer() {
+    let said = |name: &str, layers: &[&str]| {
+        let mut c = PcbDoc::from_bytes(&board()).unwrap().to_compound();
+        let data = layers.iter().flat_map(|l| {
+            let mut raw = PropRec::<2>::from_pairs(&[("LAYER", *l), ("DIMENSIONKIND", "1")]).raw().to_vec();
+            raw[0] = 1;
+            raw
+        });
+        c.streams.iter_mut().find(|s| s.path == "/Dimensions6/Data").unwrap().data = data.collect();
+        let src = std::env::temp_dir().join(format!("coppercraft-measured-{}-{name}.PcbDoc", std::process::id()));
+        std::fs::write(&src, PcbDoc::from_compound(c).to_bytes().unwrap()).unwrap();
+        let warnings = import(&src).unwrap().warnings;
+        std::fs::remove_file(&src).ok();
+        let kept = "An Altium export that starts from the Altium originals, into another folder, keeps ";
+        assert!(warnings.iter().filter(|w| w.contains("dimension")).all(|w| w.ends_with(&format!("{kept}{}", if layers.len() == 1 { "it" } else { "them" }))), "{warnings:?}");
+        warnings.into_iter().filter(|w| w.contains("dimension")).map(|w| w.split_once(": ").unwrap().1.split_once(" not imported").unwrap().0.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(said("none", &[]), [""; 0]);
+    assert_eq!(said("one", &["MECHANICAL5"]), ["1 dimension on Mechanical 5 was"]);
+    assert_eq!(said("two", &["MECHANICAL5"; 2]), ["2 dimensions on Mechanical 5 were"]);
+    assert_eq!(said("layers", &["MECHANICAL15", "MECHANICAL1", "MECHANICAL1"]), ["2 dimensions on Mechanical 1, 1 on Mechanical 15 were"]);
+}

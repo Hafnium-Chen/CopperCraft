@@ -424,7 +424,7 @@ pub fn write_rules(path: &Path, rules: &[Rule]) -> Result<()> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let err = |e: std::io::Error| Error::Refused(format!("could not write {}: {e}", path.display()));
     match ext.as_str() {
-        "rul" => RulFile::from_rules(rules.iter().cloned()).write(path).map_err(err),
+        "rul" => RulFile::from_rules(rules.iter().cloned().map(Rule::with_scopes)).write(path).map_err(err),
         "ccrules" => {
             let mut out = format!("{CCRULES_HEADER}\n");
             for r in rules {

@@ -60,6 +60,8 @@ impl Text {
 
     /// Makes the text TrueType in `font` (name, bold, italic), or stroke with `None` (the stroke
     /// font and the stored font name are kept). False if the record is too short to hold a font.
+    /// Byte 160 says TrueType a second time: 1 in every TrueType text Altium wrote and 0 in every
+    /// stroke text. A reader that goes by it draws the text in its stroke font without it.
     pub fn set_true_type(&mut self, font: Option<(&str, bool, bool)>) -> bool {
         if self.main().len() < 110 {
             return false;
@@ -71,6 +73,29 @@ impl Text {
             }
             None => self.patch(43, &[0, 0, 0]),
         }
+        if self.main().len() > 160 {
+            self.patch(160, &[u8::from(font.is_some())]);
+        }
+        true
+    }
+
+    /// The box of the text as (width, height, justification), if byte 230 says that it has one. The
+    /// size is at 124 and 128, and the justification at 132, 1 to 9 by columns from the top left.
+    pub fn text_box(&self) -> Option<(i32, i32, u8)> {
+        let m = self.main();
+        (m.get(230).is_some_and(|&b| b != 0)).then(|| (super::record::rd_i32(m, 124), super::record::rd_i32(m, 128), m[132]))
+    }
+
+    /// Give the text a box: without one Altium writes all of it on one line, and shows special
+    /// strings among other words as they are. False if the record is too short to hold one.
+    pub fn set_text_box(&mut self, width: i32, height: i32, justify: u8) -> bool {
+        if self.main().len() <= 230 {
+            return false;
+        }
+        self.patch(124, &width.to_le_bytes());
+        self.patch(128, &height.to_le_bytes());
+        self.patch(132, &[justify]);
+        self.patch(230, &[1]);
         true
     }
 
@@ -96,7 +121,9 @@ mod tests {
         assert_eq!(t.true_type(), None, "barcode text");
         assert!(t.set_true_type(Some(("JetBrains Mono", false, true))));
         assert_eq!(t.true_type(), Some(("JetBrains Mono".into(), false, true)));
+        assert_eq!(t.main()[160], 1, "the second mark");
         assert!(t.set_true_type(None));
         assert_eq!(t.true_type(), None, "back to stroke");
+        assert_eq!(t.main()[160], 0, "the second mark goes too");
     }
 }

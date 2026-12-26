@@ -55,19 +55,28 @@ pub fn strip_text(i: &Item) -> Option<(bool, Along)> {
 }
 
 /// Whether this primitive is text that shows a value or keeps an anchor other than its start.
-fn has_values(i: &Item) -> bool {
-    matches!(&i.kind, Kind::Text(t) if t.text.contains('{')) || strip_text(i).is_some()
+/// Text of the board itself also shows parameters as Altium does (`dots`, `.Name`); a part's shows
+/// its part's ([`crate::part_text::special`]).
+fn has_values(i: &Item, dots: bool) -> bool {
+    matches!(&i.kind, Kind::Text(t) if t.text.contains('{') || dots && crate::part_text::dot_names(&t.text).next().is_some()) || strip_text(i).is_some()
 }
 
 /// Whether text on `b` shows a value (`{Rev}`), so what it says can change with the project.
 pub fn shows_values(b: &Board) -> bool {
-    b.items.iter().any(|i| has_values(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(has_values))
+    shows(b, true)
+}
+
+fn shows(b: &Board, dots: bool) -> bool {
+    b.items.iter().any(|i| has_values(i, dots)) || b.components.iter().any(|c| c.footprint.items.iter().any(|i| has_values(i, false)))
 }
 
 /// Primitive `i` with its values filled in from `f`.
-fn fill_item(i: &mut Item, f: &Fields) {
+fn fill_item(i: &mut Item, f: &Fields, dots: bool) {
     let along = strip_text(i).map(|x| x.1);
     if let Kind::Text(t) = &mut i.kind {
+        if dots {
+            t.text = f.fill_dots(&t.text, t.text_box.is_some());
+        }
         *t = f.board_text(t, along.unwrap_or(Along::Left).before());
     }
     // It starts where it is drawn now.
@@ -76,35 +85,39 @@ fn fill_item(i: &mut Item, f: &Fields) {
     }
 }
 
-fn fill_values(b: &mut Board, f: &Fields) {
-    for i in b.items.iter_mut().filter(|i| has_values(i)) {
-        fill_item(i, f);
+fn fill_values(b: &mut Board, f: &Fields, dots: bool) {
+    for i in b.items.iter_mut().filter(|i| has_values(i, dots)) {
+        fill_item(i, f, dots);
     }
-    for c in b.components.iter_mut().filter(|c| c.footprint.items.iter().any(has_values)) {
-        c.footprint.items.iter_mut().filter(|i| has_values(i)).for_each(|i| fill_item(i, f));
+    for c in b.components.iter_mut().filter(|c| c.footprint.items.iter().any(|i| has_values(i, false))) {
+        c.footprint.items.iter_mut().filter(|i| has_values(i, false)).for_each(|i| fill_item(i, f, false));
     }
 }
 
 /// Board `bi` with the values in its own text filled in, its arrays left as they are; none when no
 /// text shows a value.
 pub fn own_text(project: &Project, bi: usize) -> Option<Board> {
-    let b = project.boards.get(bi).filter(|b| shows_values(b))?;
+    own(project, bi, true)
+}
+
+fn own(project: &Project, bi: usize, dots: bool) -> Option<Board> {
+    let b = project.boards.get(bi).filter(|b| shows(b, dots))?;
     let mut b = (**b).clone();
-    fill_values(&mut b, &Fields::of_board(project, bi));
+    fill_values(&mut b, &Fields::of_board(project, bi), dots);
     Some(b)
 }
 
 /// `item` of board `bi` with the values in its text filled in; none when it shows none.
 pub fn own_words(project: &Project, bi: usize, item: &Item) -> Option<Kind> {
-    let mut i = Some(item).filter(|i| has_values(i))?.clone();
-    fill_item(&mut i, &Fields::of_board(project, bi));
+    let mut i = Some(item).filter(|i| has_values(i, true))?.clone();
+    fill_item(&mut i, &Fields::of_board(project, bi), true);
     Some(i.kind)
 }
 
 /// The project with the values in every board's text filled in, for files that hold panels as they
-/// are (KiCad, Altium).
-pub fn with_text(project: &Project) -> std::borrow::Cow<'_, Project> {
-    let filled: Vec<(usize, Board)> = (0..project.boards.len()).filter_map(|i| Some((i, own_text(project, i)?))).collect();
+/// are (KiCad, Altium). Altium fills in its own `.Name`s, so for it they stay as typed (`dots` false).
+pub fn with_text(project: &Project, dots: bool) -> std::borrow::Cow<'_, Project> {
+    let filled: Vec<(usize, Board)> = (0..project.boards.len()).filter_map(|i| Some((i, own(project, i, dots)?))).collect();
     if filled.is_empty() {
         return std::borrow::Cow::Borrowed(project);
     }
@@ -245,11 +258,14 @@ fn edge(e: &Edge, xf: &Placement) -> Edge {
 }
 
 /// The nets and parts of a flattened panel that are copies, each with its name on its own board
-/// (`GND_2` is `GND`), so a rule scoped to a net or part holds on its copies.
+/// (`GND_2` is `GND`), so a rule scoped to a net or part holds on its copies. Also the boards they
+/// come from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Copied {
     pub nets: HashMap<String, String>,
     pub parts: HashMap<String, String>,
+    /// Each embedded board once: its name and [`Board::imported`].
+    pub boards: Vec<(String, u32)>,
 }
 
 /// Copy `n` of `child` in the panel's classes and pairs: a class of the board holds the copies of
@@ -360,6 +376,15 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
             return Err(format!("embedded board `{}` is mirrored, and bottom-side copies are not built yet: set mirror false", a.child));
         }
         check_layers(panel, child)?;
+        for w in &child.not_held {
+            if !out.not_held.contains(w) {
+                out.not_held.push(w.clone());
+            }
+        }
+        let from = (child.name.clone(), child.imported);
+        if !out.copied.boards.contains(&from) {
+            out.copied.boards.push(from);
+        }
         let child = &crate::expansion::applied(child);
         for xf in copies(a) {
             n += 1;
@@ -416,7 +441,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
         }
     }
     if shows_values(&out) {
-        fill_values(&mut out, &Fields::of_board(project, bi));
+        fill_values(&mut out, &Fields::of_board(project, bi), true);
     }
     Ok(out)
 }
@@ -474,13 +499,15 @@ mod tests {
     #[test]
     fn a_2x3_array_flattens_to_six_copies() {
         let mut p = Project::new("P");
-        p.boards.push(child().into());
+        p.boards.push(Board { not_held: vec!["U1.1".into()], imported: 9, ..child() }.into());
         let arr = EmbeddedBoard { id: Id(10), child: "child".into(), at: pt(mm(5.0), mm(5.0)), rows: 2, cols: 3, spacing: pt(mm(12.0), mm(7.0)), rotation: 0.0, mirror: false };
         p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), nets: vec![Net { name: "X".into() }], arrays: vec![arr], ..Default::default() }.into());
         p.next_id = 11;
         let f = flatten(&p, 1).unwrap();
         assert_eq!(f.components.len(), 6);
         assert!(f.arrays.is_empty());
+        assert_eq!(f.not_held, ["U1.1"], "said once for all copies");
+        assert_eq!((f.imported, &f.copied.boards), (0, &vec![("Child".into(), 9)]), "the panel itself is not imported");
         let last = f.components.iter().find(|c| c.designator == "R1_6").unwrap();
         assert_eq!(last.placement.at, pt(mm(2.0 + 5.0 + 24.0), mm(1.0 + 5.0 + 7.0)));
         assert_eq!(last.placement.rotation, 90.0);

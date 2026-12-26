@@ -93,7 +93,7 @@ fn about(state: &State) -> String {
                 0 => "no footprint fits".into(),
                 f => count(f, "footprint fits", "footprints fit"),
             };
-            let gone = if n.missing.is_empty() { String::new() } else { format!("; {} is in no library", n.missing) };
+            let gone = n.gone().map_or_else(String::new, |g| format!("; {g}"));
             format!("{}, {fit}{gone}", count(n.pins, "pin", "pins"))
         }
         State::Chosen(name) => format!("{name}, chosen just now"),

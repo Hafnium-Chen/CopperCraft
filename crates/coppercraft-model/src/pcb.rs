@@ -491,6 +491,20 @@ pub struct Text {
     /// Stroke (the default, as Altium) or a TrueType font drawn as filled outlines.
     #[serde(default, skip_serializing_if = "TextFont::is_default")]
     pub font: TextFont,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_box: Option<TextBox>,
+}
+
+/// The box of a text that has one in Altium, from its `at` along and up from the text's angle.
+/// Altium wraps the text in it, and only there shows several lines, or special strings among other
+/// words. Kept for an export back: the text is drawn here as without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextBox {
+    pub width: Coord,
+    pub height: Coord,
+    /// Altium's place of the text in the box: 1 to 3 at the left, 4 to 6 in the middle and 7 to 9 at
+    /// the right, each from the top down.
+    pub justify: u8,
 }
 
 /// How a board text is drawn, as Altium's Text Properties: the single-line Stroke font, whose
@@ -946,6 +960,10 @@ pub struct Board {
     /// before it was recorded). Write-back refuses an old one.
     #[serde(default, skip_serializing_if = "crate::file::is_zero")]
     pub imported: u32,
+    /// What the pads and vias of its Altium file have that this model has no place for, in the
+    /// importer's words. Files for a fab can be wrong there, so DRC and every such file say so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_held: Vec<String>,
 }
 
 /// The [`Board::imported`] revision from which a via in a bottom-side part has its footprint's
@@ -959,6 +977,10 @@ pub const KEEPOUT_REV: u32 = 8;
 /// The [`Board::imported`] revision from which solder mask openings are read as Altium has them:
 /// tented vias and pads. Before, every via was covered and every pad open.
 pub const MASK_REV: u32 = 9;
+
+/// The [`Board::imported`] from which through-hole pads have the inner copper the Altium file gives
+/// them, and pads their copper where it is there.
+pub const PADS_REV: u32 = 13;
 
 /// A table on a fab drawing layer that fills itself from the board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

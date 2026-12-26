@@ -9,6 +9,7 @@ use crate::sch::{component, fonts};
 use crate::{Error, file_name, pcb::board, prj};
 use coppercraft_altium::sch::{Record, RecordType as T};
 use coppercraft_model::pcb::{Footprint, Kind};
+use coppercraft_model::sch::Component;
 use coppercraft_model::{Id, Param, Project};
 use coppercraft_parts::Part;
 use std::collections::BTreeMap;
@@ -151,7 +152,7 @@ pub fn canonical(f: Footprint, designator: &str, comment: Option<&str>, dropped:
     f.items.sort_by_cached_key(key);
     // One designator above the pads (or the origin), 1 mm high on the top silk.
     let top = f.items.iter().filter_map(|it| if let Kind::Pad(p) = &it.kind { Some(p.at.y + p.size.x.max(p.size.y) / 2) } else { None }).max().unwrap_or(0);
-    f.items.push(coppercraft_model::pcb::Item { id: Id(0), origin: None, net: None, kind: Kind::Text(coppercraft_model::pcb::Text { layer: coppercraft_model::pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, top + 1_000_000), text: ".Designator".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default() }) });
+    f.items.push(coppercraft_model::pcb::Item { id: Id(0), origin: None, net: None, kind: Kind::Text(coppercraft_model::pcb::Text { layer: coppercraft_model::pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, top + 1_000_000), text: ".Designator".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }) });
     for (k, it) in f.items.iter_mut().enumerate() {
         it.id = Id(k as u64 + 1);
     }
@@ -175,6 +176,7 @@ impl Found {
         let mut w = vec![];
         let b = board(&mut p, doc, file, &mut w);
         self.warnings.extend(crate::pcb::uneven_pads(doc, file, |c| b.components[c].footprint.name.clone()));
+        self.warnings.extend(crate::pcb::not_held(doc, file, |c| b.components[c].footprint.name.clone()));
         for mut c in b.components.into_iter().map(|c| c.into_inner()) {
             for body in &mut c.footprint.bodies {
                 let Some(m) = body.model.and_then(|id| p.models.iter().find(|m| m.id == id)).filter(|m| !m.step.is_empty()) else { continue };
@@ -201,19 +203,7 @@ impl Found {
 
     /// Records of one symbol (or a whole sheet): every component, with all its parts.
     fn components(&mut self, objs: &[Record], head: Option<&Record>, file: &str) {
-        let mut children: Vec<Vec<usize>> = vec![vec![]; objs.len()];
-        for (i, r) in objs.iter().enumerate() {
-            if let Some(o) = r.owner_index().filter(|&o| o < objs.len()) {
-                children[o].push(i);
-            }
-        }
-        let fonts = fonts(head);
-        for (i, r) in objs.iter().enumerate() {
-            if r.kind() != Some(T::Component) || r.owner_index().is_some() {
-                continue;
-            }
-            let count = (r.get_i64("PARTCOUNT").unwrap_or(2) - 1).max(1);
-            let units: Vec<_> = (1..=count).map(|n| component(objs, &children, i, &fonts, Some(n))).collect();
+        for units in drawn(objs, head, true) {
             let first = &units[0];
             self.syms.push(Sym {
                 lib_ref: first.lib_ref.clone(),
@@ -233,13 +223,7 @@ impl Found {
     fn schlib(&mut self, lib: &coppercraft_altium::sch::SchLib, file: &str) {
         let head = lib.header.records.first();
         for (_, rs) in &lib.symbols {
-            let mut objs: Vec<Record> = rs.records.iter().map(|r| binary_pin(r).unwrap_or_else(|| r.clone())).collect();
-            // Root records other than the component belong to it.
-            for r in objs.iter_mut().skip(1) {
-                if r.owner_index().is_none() {
-                    r.set("OWNERINDEX", "0");
-                }
-            }
+            let objs = owned(&rs.records);
             if objs.first().and_then(Record::kind) == Some(T::Component) {
                 self.components(&objs, head, file);
             }
@@ -302,6 +286,32 @@ impl Found {
         }
         Ok(())
     }
+}
+
+/// The components of a symbol or a sheet: each with all its parts, or with the one it shows.
+pub(crate) fn drawn(objs: &[Record], head: Option<&Record>, all: bool) -> Vec<Vec<Component>> {
+    let mut children: Vec<Vec<usize>> = vec![vec![]; objs.len()];
+    for (i, r) in objs.iter().enumerate() {
+        if let Some(o) = r.owner_index().filter(|&o| o < objs.len()) {
+            children[o].push(i);
+        }
+    }
+    let fonts = fonts(head);
+    let whole = |(_, r): &(usize, &Record)| r.kind() == Some(T::Component) && r.owner_index().is_none();
+    let parts = |r: &Record| if all { (1..=(r.get_i64("PARTCOUNT").unwrap_or(2) - 1).max(1)).map(Some).collect() } else { vec![None] };
+    objs.iter().enumerate().filter(whole).map(|(i, r)| parts(r).into_iter().map(|n| component(objs, &children, i, &fonts, n)).collect()).collect()
+}
+
+/// The records of one symbol of a SchLib as a sheet would hold them: its pins as text, and what
+/// has no owner owned by the component.
+pub(crate) fn owned(records: &[Record]) -> Vec<Record> {
+    let mut objs: Vec<Record> = records.iter().map(|r| binary_pin(r).unwrap_or_else(|| r.clone())).collect();
+    for r in objs.iter_mut().skip(1) {
+        if r.owner_index().is_none() {
+            r.set("OWNERINDEX", "0");
+        }
+    }
+    objs
 }
 
 /// A SchLib binary pin record as the text record a SchDoc would hold. Layout: i32 record id (2),

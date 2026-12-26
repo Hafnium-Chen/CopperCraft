@@ -245,7 +245,7 @@ fn the_box_round_outline_text_on_copper_covers_what_is_drawn() {
         b.components.clear();
         let font = TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: false };
         let id = next_id(&b);
-        b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: text.into(), height, stroke: 0, angle: 0.0, mirror: false, font }) }.into());
+        b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: text.into(), height, stroke: 0, angle: 0.0, mirror: false, font, text_box: None }) }.into());
         let cu = crate::flat::flatten(&b, 100);
         let (lo, hi) = cu.iter().map(|c| c.geo.bounds()).reduce(|a, c| (pt(a.0.x.min(c.0.x), a.0.y.min(c.0.y)), pt(a.1.x.max(c.1.x), a.1.y.max(c.1.y)))).unwrap();
         let drawn = coppercraft_shapes::ttf::outlines(text, "JetBrains Mono", false, false, height, false);
@@ -263,7 +263,7 @@ fn the_box_round_stroke_text_on_copper_covers_its_tails() {
     b.items.clear();
     b.components.clear();
     let (id, height, stroke) = (next_id(&b), 2_000_000, 200_000);
-    b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: "Hygj".into(), height, stroke, angle: 0.0, mirror: false, font: TextFont::Stroke }) }.into());
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: "Hygj".into(), height, stroke, angle: 0.0, mirror: false, font: TextFont::Stroke, text_box: None }) }.into());
     let low = crate::flat::flatten(&b, 100).iter().map(|c| c.geo.bounds().0.y).min().unwrap();
     let drawn = coppercraft_model::stroke_font::strokes("Hygj", height, false).iter().map(|(a, b)| a.y.min(b.y)).min().unwrap() - stroke / 2;
     assert!(drawn < -height / 4 && low <= drawn, "{low} {drawn}");
@@ -781,6 +781,101 @@ fn a_split_stored_by_copper_number_still_splits_the_plane() {
     }
 }
 
+/// Newer Altium files give a PlaneConnect rule one set of values for pads and one for vias. Vias
+/// close together that should join directly were cut off from the plane by reliefs.
+#[test]
+fn a_plane_rule_joins_pads_and_vias_apart() {
+    use coppercraft_model::pcb::{Pad, PadShape};
+    let on_plane = |own: &[(&str, &str)]| {
+        let mut b = plane_board();
+        let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        add_via(&mut b, 7.0, 0);
+        let hole = Some(coppercraft_model::pcb::Hole { diameter: mm(0.3), slot: None, plated: true });
+        let pad = Pad { name: "1".into(), at: pt(mm(3.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole, net: Some(NetId(0)) };
+        let pad_id = next_id(&b);
+        b.items.push(Item { id: pad_id, origin: None, net: Some(NetId(0)), kind: Kind::Pad(pad) }.into());
+        let mut r = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+        for (k, v) in own {
+            r.set(k, *v);
+        }
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        // The default relief's air gap is 0.658 to 0.912 mm from the hole's centre.
+        [3.0, 7.0].map(|x| inside(stored(&b, id), pt(mm(x + 0.78), mm(5.0))))
+    };
+    assert_eq!(on_plane(&[("PAD.PLANECONNECTSTYLE", "Relief"), ("VIA.PLANECONNECTSTYLE", "Direct")]), [false, true], "relieved pad, direct via");
+    assert_eq!(on_plane(&[("PAD.PLANECONNECTSTYLE", "Direct"), ("VIA.PLANECONNECTSTYLE", "Relief")]), [true, false], "direct pad, relieved via");
+    assert_eq!(on_plane(&[("PLANECONNECTSTYLE", "Direct")]), [true, true], "one value for both");
+    assert_eq!(on_plane(&[("VIA.PLANECONNECTSTYLE", "Relief"), ("VIA.RELIEFEXPANSION", "40mil"), ("PAD.PLANECONNECTSTYLE", "Relief")]), [false, true], "the via's own expansion");
+}
+
+/// A plane filled before the values for pads and vias apart were read says it is out of date, so
+/// no fab file is made from it. The stamp is the one that version gave this board.
+#[test]
+fn a_plane_filled_before_pads_and_vias_were_read_apart_is_stale() {
+    let filled = |style: &str| {
+        let mut b = plane_board();
+        let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        add_via(&mut b, 5.0, 0);
+        let mut r = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+        r.set("PAD.PLANECONNECTSTYLE", "Relief");
+        r.set("VIA.PLANECONNECTSTYLE", style);
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        (b, id)
+    };
+    let (mut b, id) = filled("Direct");
+    assert_eq!(stale(&b), []);
+    // It relieved every hole, as a rule with Relief for both does now.
+    let (relieved, other) = filled("Relief");
+    let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind else { unreachable!() };
+    p.fill = stored(&relieved, other).to_vec().into();
+    p.poured = 11_065_861_993_524_963_119;
+    assert_eq!(stale(&b), [id]);
+    repour_all(&mut b).unwrap();
+    assert_eq!(stale(&b), []);
+}
+
+/// Newer Altium files give a PolygonConnect rule a set of values each for through-hole pads, SMD
+/// pads and vias. The own value of each goes before one for all.
+#[test]
+fn a_polygon_rule_joins_through_hole_pads_smd_pads_and_vias_apart() {
+    use coppercraft_model::pcb::{Hole, Pad, PadShape};
+    // Whether there is copper `off` from the edge of a through-hole pad, an SMD pad and a via, between their spokes.
+    let joined = |scope: &str, off: f64, values: &[(&str, &str)]| {
+        let mut b = plane_board();
+        let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(12.0), mm(10.0)));
+        for (x, layer, hole) in [(3.0, Layer::MultiLayer, Some(Hole { diameter: mm(0.3), slot: None, plated: true })), (6.0, Layer::Copper(0), None)] {
+            let pad = Pad { name: "1".into(), at: pt(mm(x), mm(5.0)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole, net: Some(NetId(0)) };
+            let id = next_id(&b);
+            b.items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Pad(pad) }.into());
+        }
+        add_via(&mut b, 9.0, 0);
+        let mut r = Rule::new(RuleKind::PolygonConnect, "PolygonConnect", 1);
+        r.set_scope1(scope);
+        for (k, v) in values {
+            r.set(k, *v);
+        }
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        assert_eq!(stale(&b), []);
+        let d = (0.3 + off) * std::f64::consts::FRAC_1_SQRT_2;
+        [3.0, 6.0, 9.0].map(|x| inside(stored(&b, id), pt(mm(x + d), mm(5.0 + d))))
+    };
+    let style = |th, smd, via| [("THPAD.CONNECTSTYLE", th), ("SMDPAD.CONNECTSTYLE", smd), ("VIA.CONNECTSTYLE", via)];
+    for scope in ["All", "InNet('A')"] {
+        assert_eq!(joined(scope, 0.1, &style("Relief", "Direct", "Direct")), [false, true, true], "{scope}");
+        assert_eq!(joined(scope, 0.1, &style("Direct", "Relief", "Direct")), [true, false, true], "{scope}");
+        assert_eq!(joined(scope, 0.1, &style("Direct", "Direct", "Relief")), [true, true, false], "{scope}");
+        // Each has its own air gap, wide enough here that the default reach would miss it.
+        let gaps = [&style("Relief", "Relief", "Relief")[..], &[("AIRGAPWIDTH", "0.2mm"), ("SMDPAD.AIRGAPWIDTH", "0.6mm"), ("VIA.AIRGAPWIDTH", "0.9mm")]].concat();
+        assert_eq!(joined(scope, 0.4, &gaps), [true, false, false], "{scope}");
+        assert_eq!(joined(scope, 0.75, &gaps), [true, true, false], "{scope}");
+        assert_eq!(joined(scope, 0.1, &[("CONNECTSTYLE", "Direct"), ("SMDPAD.CONNECTSTYLE", "Relief")]), [true, false, true], "{scope}: its own value goes first");
+    }
+    assert_eq!(joined("All", 0.1, &[("CONNECTSTYLE", "Relief")]), [false, false, true], "one value for the whole board leaves vias direct");
+}
+
 /// A plane rule for a net class reaches a hole through its net's class, so putting the net in
 /// the class makes the plane out of date. A class no plane rule names does not.
 #[test]
@@ -830,4 +925,35 @@ fn copper_out_of_reach_of_a_box_is_left_out_and_nothing_in_the_box_changes() {
     assert!(gone.is_empty());
     far.grown_near(mm(1.5) as f64, 1000.0, &near, &mut gone);
     assert!(!gone.is_empty(), "grown this far it reaches the box");
+}
+
+/// Moving or deleting a split fills only the planes it reaches. A via's own relief can reach further
+/// than a pad's, and counts; a direct via stays direct.
+#[test]
+fn a_partial_refill_keeps_to_the_values_for_vias() {
+    for via in [&[("VIA.PLANECONNECTSTYLE", "Direct")][..], &[("VIA.PLANECONNECTSTYLE", "Relief"), ("VIA.RELIEFEXPANSION", "4mm")]] {
+        let mut b = plane_board();
+        let left = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(5.0), mm(10.0)));
+        let split = add_pour(&mut b, Layer::Plane(0), Some(NetId(1)), pt(mm(7.0), 0), pt(mm(9.5), mm(10.0)));
+        add_via(&mut b, 2.0, 0);
+        add_via(&mut b, 7.3, 0);
+        let mut r = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+        r.set("PAD.PLANECONNECTSTYLE", "Relief");
+        via.iter().for_each(|(k, v)| r.set(k, *v));
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        assert!(inside(stored(&b, left), pt(mm(2.78), mm(5.0))), "{via:?}: copper where a pad's relief would have its gap");
+        for net in [Some(NetId(0)), Some(NetId(1)), None] {
+            let was = b.clone();
+            match net {
+                Some(_) => b.items.iter_mut().filter(|i| i.id == split).for_each(|i| if let Kind::Pour(p) = &mut i.kind { p.net = net }),
+                None => b.items.retain(|i| i.id != split),
+            }
+            resplit(&mut b, &was).unwrap();
+            let mut all = b.clone();
+            repour_all(&mut all).unwrap();
+            assert!(stored(&b, left) == stored(&all, left), "{via:?} {net:?}: a full repour changes the plane beside it");
+            assert_eq!(stale(&b), [], "{via:?} {net:?}");
+        }
+    }
 }

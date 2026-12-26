@@ -5,6 +5,7 @@
 
 mod bodies;
 mod connect;
+mod drills;
 mod fab;
 mod geom;
 mod hispeed;
@@ -13,6 +14,7 @@ mod length;
 mod material;
 mod mfg;
 pub mod names;
+mod cut_off;
 mod rats;
 mod scopes;
 mod parallel;
@@ -28,7 +30,8 @@ pub use coppercraft_model::pairs::{Pair, diff_pairs};
 pub use hispeed::{GroupNet, LengthGroup, length_groups, within_pair};
 pub use length::{Delay, net_delays, net_length};
 pub use routing::acute_angles;
-pub use rats::{Rat, ratsnest, ratsnest_in_drag};
+pub use cut_off::{CutOff, cut_off};
+pub use rats::{Rat, open_nets, ratsnest, ratsnest_in_drag};
 pub use select::query;
 pub use world::Info;
 
@@ -49,7 +52,7 @@ const TOUCH: f64 = 1.0;
 /// in). Imported coordinates are rounded to whole nanometres (Altium's unit is 2.54 nm) and arcs
 /// and rounded corners are flattened, so a gap drawn exactly at the rule can measure a hair
 /// short. Nothing a fab could see.
-const SLACK: f64 = 1000.0;
+pub const SLACK: f64 = 1000.0;
 /// How far a size may be past its limit from converting between mil and mm alone: 0.4 mm of via
 /// is 399999 nm in an Altium file.
 const ROUNDING: Coord = 10;
@@ -291,6 +294,9 @@ pub enum Kind {
     UncheckedScope,
     /// Parts under a rule that tests 3D bodies that hold nothing to test. A warning, one for the board.
     UncheckedPart,
+    /// Pads or vias of the board's Altium file that the model cannot hold, so files for a fab can be
+    /// wrong ([`Board::not_held`]). One for each sentence of the import.
+    ImportLoss,
 }
 
 impl Kind {
@@ -395,7 +401,11 @@ pub fn check(board: &Board) -> Vec<Violation> {
     for r in rules.iter_mut().filter(|r| r.get("DRCCHECK") == Some("FALSE")) {
         r.set_enabled(false);
     }
-    check_rules(board, &rules)
+    let mut out = check_rules(board, &rules);
+    let at = coppercraft_model::panel::outline_box(board);
+    let at = if at.is_empty() { Point::ZERO } else { at.centre() };
+    out.extend(board.not_held.iter().map(|w| Violation { kind: Kind::ImportLoss, message: w.clone(), at, items: vec![] }));
+    out
 }
 
 /// Run every check with exactly `rules` (no fallbacks).
@@ -708,22 +718,8 @@ impl<'a> Ctx<'a> {
     /// side on each layer: the sides with nothing joined to them are left out when another has,
     /// and count as one when none has.
     fn pad_islands(&self, uf: &mut Uf) -> Vec<(usize, usize)> {
-        let mut size: HashMap<usize, usize> = HashMap::new();
-        for i in 0..self.objs.len() {
-            *size.entry(uf.find(i)).or_default() += 1;
-        }
-        let pads: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].is_pad && self.objs[i].net.is_some()).collect();
-        let mut out = vec![];
-        for sides in pads.chunk_by(|&a, &b| self.objs[a].owner == self.objs[b].owner) {
-            let mut roots: Vec<(usize, usize)> = sides.iter().map(|&i| (uf.find(i), i)).collect();
-            if self.unplated.contains(&self.objs[sides[0]].owner) && roots.iter().any(|(r, _)| size[r] > 1) {
-                roots.retain(|(r, _)| size[r] > 1);
-            } else {
-                roots.truncate(1);
-            }
-            out.extend(roots);
-        }
-        out
+        let pads: Vec<_> = self.objs.iter().enumerate().filter(|(_, o)| o.is_pad && o.net.is_some()).map(|(i, o)| (o.owner, i)).collect();
+        pad_islands(&pads, &self.unplated, uf)
     }
 
     /// The nets that each piece of net tie copper on no net joins: those of the tie's pads that it
@@ -939,6 +935,25 @@ impl Ord for ItemRef {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.to_string().cmp(&other.to_string())
     }
+}
+
+/// The islands of `pads`, given as owner and object, one owner's together: see [`Ctx::pad_islands`].
+fn pad_islands(pads: &[(usize, usize)], unplated: &HashSet<usize>, uf: &mut Uf) -> Vec<(usize, usize)> {
+    let mut size: HashMap<usize, usize> = HashMap::new();
+    for i in 0..uf.0.len() {
+        *size.entry(uf.find(i)).or_default() += 1;
+    }
+    let mut out = vec![];
+    for sides in pads.chunk_by(|a, b| a.0 == b.0) {
+        let mut roots: Vec<(usize, usize)> = sides.iter().map(|&(_, i)| (uf.find(i), i)).collect();
+        if unplated.contains(&sides[0].0) && roots.iter().any(|(r, _)| size[r] > 1) {
+            roots.retain(|(r, _)| size[r] > 1);
+        } else {
+            roots.truncate(1);
+        }
+        out.extend(roots);
+    }
+    out
 }
 
 struct Uf(Vec<usize>);

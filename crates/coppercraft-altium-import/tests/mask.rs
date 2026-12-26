@@ -309,6 +309,24 @@ fn copper_left_bare_opens_the_mask_and_is_written_back() {
     let (out, again) = read(&render(&q, &src), &dir);
     assert_eq!((areas(&again).len(), out.regions().len(), out.fills().len()), (2, 3, 1));
 
+    // Moved with its copper it needs no edit of its own, and nothing is said. Moved alone it does.
+    let shift = |solder: bool, copper: bool| {
+        let mut q = p.clone();
+        for it in &mut q.boards[0].items {
+            let mut i = (**it).clone();
+            if let Kind::Region { layer, polygon, .. } = &mut i.kind
+                && if *layer == Layer::TopSolder { solder } else { copper && i.origin.as_ref().is_some_and(|o| o.index == 1) }
+            {
+                polygon.outline.iter_mut().for_each(|p| *p = *p + pt(254_000, 0));
+            }
+            *it = i.into();
+        }
+        let (files, report) = writeback::render(&q, &src).unwrap();
+        let bytes = files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;
+        (areas(&read(&bytes, &dir).1)[0].1, report.warnings.iter().any(|w| w.contains("opening Altium makes over")))
+    };
+    assert_eq!((shift(true, true), shift(true, false)), (([6, -4, 54, 34], false), ([-4, -4, 44, 34], true)));
+
     // Its part takes it along.
     let mut q = p.clone();
     q.boards[0].components[0].placement.at.x += 2_540_000;
@@ -353,7 +371,7 @@ fn an_empty_text_is_stored_as_altium_does() {
     let (src, _) = save(&two_layers(), &dir);
     let mut p = import(&src).unwrap().project;
     for (k, text) in ["A", "", "\u{e9}", ""].into_iter().enumerate() {
-        let text = coppercraft_model::pcb::Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default() };
+        let text = coppercraft_model::pcb::Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         p.boards[0].items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9_000 + k as u64), origin: None, net: None, kind: Kind::Text(text) }.into());
     }
     let bytes = writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;

@@ -119,11 +119,8 @@ impl Session {
     /// original as `source`. An import from before revisions were recorded (`imported` 0) is
     /// known by its objects' origins.
     pub fn came_from_altium(&self) -> bool {
-        let altium = |o: &Option<coppercraft_model::Origin>| o.as_ref().is_some_and(|o| {
-            let f = o.file.to_ascii_lowercase();
-            f.ends_with(".schdoc") || f.ends_with(".pcbdoc")
-        });
-        self.project.sheets.iter().any(|s| s.imported > 0 || s.items.iter().any(|i| altium(&i.origin)))
+        let altium = |o: &Option<coppercraft_model::Origin>| o.as_ref().is_some_and(coppercraft_model::Origin::is_altium);
+        self.project.sheets_from_altium()
             || self.project.boards.iter().any(|b| b.imported > 0 || b.items.iter().any(|i| altium(&i.origin)) || b.components.iter().any(|c| altium(&c.origin)))
     }
 }

@@ -6,7 +6,9 @@
 
 use super::*;
 use book::Gaps;
-use coppercraft_model::pcb::NetId;
+use coppercraft_model::geom::{Rect, pt};
+use coppercraft_model::pcb::{NetId, Pour};
+use coppercraft_model::rules::values::{Joins, PlaneConnect};
 use coppercraft_shapes::Info;
 use flat::Geo;
 use geo::Shape;
@@ -24,7 +26,7 @@ const EXPANSION: f64 = 508_000.0;
 /// Altium's plane reliefs have their spokes on the diagonals.
 const SPOKES_AT: f64 = 45.0;
 
-fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> Join {
+fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64, via: bool) -> Join {
     if let Some(c) = explicit {
         return match c {
             PourConnect::Direct => Join::Direct,
@@ -32,10 +34,7 @@ fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> J
             PourConnect::Relief { spokes, width, air_gap, .. } => Join::Relief { expansion: EXPANSION, gap: air_gap as f64, width: width as f64, spokes },
         };
     }
-    let v = match rule.map(Rule::values) {
-        Some(RuleValues::PlaneConnect(v)) => v,
-        _ => return Join::Relief { expansion: EXPANSION, gap: mil(10.0) as f64, width: mil(10.0) as f64, spokes: 4 },
-    };
+    let v = rule.map(|r| PlaneConnect::of(r, if via { Joins::Via } else { Joins::Pad })).unwrap_or_default();
     match v.style {
         Some(ConnectStyle::Direct) => Join::Direct,
         Some(ConnectStyle::NoConnect) => Join::Clear(clearance),
@@ -48,11 +47,17 @@ fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> J
     }
 }
 
+/// Whether reading only the plain values of a PlaneConnect rule, as versions before its values for
+/// pads and vias apart were read did, gives some hole another join.
+pub(crate) fn misread(rule: &Rule) -> bool {
+    rule.is_apart() && [false, true].into_iter().any(|via| join(Some(rule), None, 0.0, via) != join(Some(&rule.plain()), None, 0.0, via))
+}
+
 /// The relief of a hole on an internal plane by its PlaneConnect `rule` and the pour's own
 /// settings, and how far from the hole's edge its air gap starts. None when the hole joins the
 /// plane directly or not at all.
 pub fn plane_relief(overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Option<(Connect, Coord)> {
-    match join(rule, if via { overrides.vias } else { overrides.pads }, 0.0) {
+    match join(rule, if via { overrides.vias } else { overrides.pads }, 0.0, via) {
         Join::Relief { expansion, gap, width, spokes } => Some((Connect::Relief { spokes, angle: SPOKES_AT, conductor_width: width as Coord, air_gap: gap as Coord }, expansion as Coord)),
         _ => None,
     }
@@ -76,6 +81,20 @@ pub(crate) fn splits(board: &Board, layers: &Copper, pos: usize) -> Vec<Split> {
     }).collect();
     splits.sort_by(|a, b| a.0.total_cmp(&b.0));
     splits
+}
+
+/// The board's pours, the one that takes its area first at the front of its layer: in pour order,
+/// but smallest first on an internal plane, whatever the order, and those of no net last: they take
+/// nothing from the others there (see [`taken`]).
+pub fn claim_order(board: &Board) -> Vec<Id> {
+    let layers = Copper::of(board);
+    let mut planes: Vec<Split> = (0..layers.0.len()).filter(|&pos| matches!(layers.0[pos], Layer::Plane(_))).flat_map(|pos| splits(board, &layers, pos)).collect();
+    planes.sort_by_key(|s| s.2.is_none());
+    let planes: Vec<Id> = planes.iter().map(|s| board.items[s.3].id).collect();
+    let mut ids = pour_ids(board);
+    ids.retain(|id| !planes.contains(id));
+    ids.extend(planes);
+    ids
 }
 
 /// The smaller splits that take their area from the pour `idx` of net `net` (or of none), whichever
@@ -122,7 +141,7 @@ impl<'a> Rules<'a> {
             _ => None,
         });
         let clearance = clearance.unwrap_or(s.clearance) as f64;
-        if ours { join(connect, if via { o.vias } else { o.pads }, clearance) } else { Join::Clear(clearance) }
+        if ours { join(connect, if via { o.vias } else { o.pads }, clearance, via) } else { Join::Clear(clearance) }
     }
 
     /// The join at hole `c`, and the one the board-wide rules alone would give it.
@@ -210,4 +229,97 @@ pub(crate) fn fill(clear: &Gaps, cu: &[&Cu], on: &On, s: &Settings, o: &PourSett
         fill = geo::op(&fill, &holed, OverlayRule::Difference);
     }
     geo::open(&fill, s.min_width as f64 / 2.0, tol)
+}
+
+/// A pour on an internal plane: the plane, its net's name and its outline.
+type Placed<'a> = (Layer, Option<&'a str>, &'a [Point]);
+
+fn on_planes(board: &Board) -> BTreeMap<Id, Placed<'_>> {
+    let layers = Copper::of(board);
+    board.items.iter().filter_map(|it| {
+        let Kind::Pour(p) = &it.kind else { return None };
+        let layer = layers.0[layers.pos(p.layer)?];
+        coppercraft_model::copper::plane(board, layer).map(|_| (it.id, (layer, p.net.or(it.net).and_then(|n| board.net_name(n)), &p.outline[..])))
+    }).collect()
+}
+
+/// How far past its outline a split can change the plane round it: the gaps on both sides of the
+/// copper between, and the holes at its edge with what the plane keeps clear of them.
+fn reach(board: &Board, planes: &BTreeMap<Id, Placed>) -> Coord {
+    let (s, book) = (Settings::from_board(board), Book::of(board));
+    let rules = Rules::of(&book);
+    let mut joins = vec![join(None, None, 0.0, false)];
+    // A rule can give pads and vias values of their own, so the wider of the two counts.
+    joins.extend(rules.connect.iter().flat_map(|r| [false, true].map(|via| join(Some(r), None, 0.0, via))));
+    let (mut gap, mut width) = (0, 0);
+    for r in &rules.clear {
+        if let RuleValues::PlaneClearance(v) = r.values() {
+            gap = gap.max(v.clearance.map_or(0, |l| l.0));
+        }
+    }
+    for (i, it) in board.items.iter().enumerate().filter(|(_, it)| planes.contains_key(&it.id)) {
+        let Kind::Pour(p) = &it.kind else { continue };
+        gap = gap.max(book.gaps(i, &s).reach());
+        width = width.max(s.with_pour(&p.settings).min_width);
+        joins.extend([p.settings.pads, p.settings.vias].into_iter().flatten().map(|c| join(None, Some(c), 0.0, false)));
+    }
+    let relief = joins.iter().map(|j| if let Join::Relief { expansion, gap, .. } = j { (expansion + gap) as Coord } else { 0 }).max().unwrap_or(0);
+    let tol = s.tolerance.max(100);
+    let hole = flat::flatten(board, tol).iter().filter(|c| matches!(c.role, Role::Hole(_))).map(|c| c.geo.bounds()).map(|(a, b)| (b.x - a.x).max(b.y - a.y)).max().unwrap_or(0);
+    2 * gap + relief + hole + width + 2 * tol
+}
+
+/// Whether `board` is `was` in all but its pours, those put aside, and nets that are new.
+fn only_pours_differ(board: &Board, was: &Board) -> bool {
+    let rest = |b: &Board| {
+        let items = b.items.iter().filter(|i| !matches!(i.kind, Kind::Pour(_))).cloned().collect();
+        Board { items, shelved: vec![], nets: vec![], ..b.clone() }
+    };
+    board.nets.starts_with(&was.nets) && rest(board) == rest(was)
+}
+
+/// Altium does not pour an internal plane: it follows its splits at once. Bring the planes of
+/// `board` up to date where a pour on one came, went, moved or changed its net since `was`. Pours
+/// that are out of date near where it was or is are refilled. The rest keep their fill, and stay
+/// up to date if they were and nothing but pours changed. Returns the pours this brought up to date.
+pub fn resplit(board: &mut Board, was: &Board) -> Result<Vec<Id>, Error> {
+    let (old, new) = (on_planes(was), on_planes(board));
+    let moved = |a: &BTreeMap<Id, Placed>, b: &BTreeMap<Id, Placed>| a.iter().filter(|(id, x)| b.get(id) != Some(x)).map(|(_, x)| (x.0, around(x))).collect::<Vec<_>>();
+    let changed = [moved(&old, &new), moved(&new, &old)].concat();
+    if changed.is_empty() {
+        return Ok(vec![]);
+    }
+    let reach = reach(board, &new).max(reach(was, &old));
+    let shape = |outline: &[Point]| geo::union(&geo::polygon(&[outline.to_vec()]));
+    let changed: Vec<(Layer, Rect, Shapes)> = changed.into_iter().map(|(l, r)| (l, r.inflate(reach))).map(|(l, r)| (l, r, shape(&[r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)]))).collect();
+    let (mut near, mut far) = (vec![], vec![]);
+    for (id, x) in new.iter().filter(|(_, x)| changed.iter().any(|c| c.0 == x.0)) {
+        // A plane that is a numbered copper layer fills as a pour does, where a cut can also drop
+        // an island far from it.
+        let reached = !matches!(x.0, Layer::Plane(_)) || changed.iter().any(|c| c.0 == x.0 && c.1.intersects(&around(x)) && shape(x.2).iter().any(|s| geo::overlaps(s, &c.2)));
+        if reached { near.push(*id) } else { far.push(*id) }
+    }
+    if !far.is_empty() && only_pours_differ(board, was) {
+        let s = Settings::from_board(was);
+        let (cu, book) = (flat::flatten(was, s.tolerance.max(100)), Book::of(was));
+        // Its order number and hash may have moved on; all else is as it was.
+        let same = |p: &Pour, q: &Pour| *q == Pour { order: q.order, poured: q.poured, ..p.clone() };
+        far.retain(|id| {
+            let Some((i, p)) = was.items.iter().enumerate().find_map(|(i, it)| if let Kind::Pour(p) = &it.kind && it.id == *id { Some((i, p)) } else { None }) else { return false };
+            board.items.iter().any(|it| it.id == *id && matches!(&it.kind, Kind::Pour(q) if same(p, q))) && stamp(&book, i, &p.fill, &s, &cu) == Some(p.poured)
+        });
+    } else {
+        far.clear();
+    }
+    let s = Settings::from_board(board);
+    let mut done = repour_changed(board, &near, &s)?;
+    if !far.is_empty() {
+        restamp(board, &far);
+    }
+    done.append(&mut far);
+    Ok(done)
+}
+
+fn around(x: &Placed) -> Rect {
+    x.2.iter().copied().collect()
 }

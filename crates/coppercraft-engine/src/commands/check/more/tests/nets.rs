@@ -170,6 +170,14 @@ pub(super) fn waivable() -> Vec<(&'static str, Fixture)> {
         ("extra_mode_pin", |s| second_mode(s, &["1", "2", "3"])),
         ("missing_mode_pin", |s| second_mode(s, &["1"])),
         ("bus_type_mismatch", |s| bus_below(s, "D[0..7]", "output", "input")),
+        ("bus_short", |s| {
+            // Altium joins the port to the nets of both labels.
+            s.project.sheets[0].imported = 1;
+            s.run("sch.place.bus", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["3000mil", "1000mil"]]})).unwrap();
+            label(s, (1500, 1000), "D[0..3]");
+            label(s, (2500, 1000), "D[2..3]");
+            s.run("sch.place.port", json!({"sheet": 0, "at": ["3000mil", "1000mil"], "name": "D[0..1]"})).unwrap();
+        }),
         ("bus_mixed_labels", |s| {
             s.run("sch.place.bus", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["3000mil", "1000mil"]]})).unwrap();
             label(s, (1500, 1000), "A[0..n]");
@@ -581,4 +589,24 @@ fn parts_without_a_number_do_not_share_their_pins() {
     assert_eq!(violations(&mut s, "pin_on_two_nets").len(), 1);
     components(&mut s, |_, c| c.designator = "U?".into());
     assert!(violations(&mut s, "pin_on_two_nets").is_empty());
+}
+
+/// Joined by place, W0 would join D0 to D3. Altium does so with labelled wires, and that is a short.
+#[test]
+fn a_bus_that_would_be_shorted_is_said_with_what_to_do() {
+    let mut s = crate::session();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.place.bus", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["1000mil", "8000mil"]]})).unwrap();
+    for (y, name) in [(2000, "W[0..3]"), (4000, "D[0..3]"), (6000, "D[3..0]")] {
+        s.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", format!("{y}mil")], "name": name})).unwrap();
+    }
+    let said = |s: &mut Session, what: &str| s.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["message"].as_str().unwrap().contains(what)).cloned().collect::<Vec<_>>();
+    let apart = said(&mut s, "is left apart from");
+    assert!(apart.len() == 1 && apart[0]["message"].as_str().unwrap().starts_with("port W[0..3] at") && apart[0]["fix"].as_str().unwrap().contains("the net label the message names"), "{apart:?}");
+    assert!(said(&mut s, "shorted together").is_empty());
+    s.project.sheets[0].imported = 1;
+    s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "7000mil"], ["2000mil", "7000mil"]]})).unwrap();
+    label(&mut s, (1500, 7000), "D0");
+    let short = said(&mut s, "shorted together");
+    assert!(short.len() == 1 && short[0]["kind"] == "bus_short" && short[0]["severity"] == "error" && short[0]["message"].as_str().unwrap().contains("W0 and W3 are"), "{short:?}");
 }

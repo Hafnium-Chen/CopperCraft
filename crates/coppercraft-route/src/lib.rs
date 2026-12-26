@@ -8,6 +8,7 @@
 //! [`InteractiveRoute::commit`] glosses the result and returns the [`Changes`] to apply.
 //! Units are integer nanometres, Y up.
 
+mod holes;
 mod index;
 mod join;
 mod pair;
@@ -23,7 +24,7 @@ mod tests;
 pub use coppercraft_drc::ItemRef;
 pub use join::{Tie, Ties, join_duplicates};
 pub use pairck::pair_geometry;
-pub use push::push_aside;
+pub use push::{Dragged, ends, new_clash, push_aside};
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, Skew, pair_end, pair_rules, pairs, route_pair, skew};
 pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops};
 pub use tune::{Along, Style, TuneOptions, Tuned, tune_length, tune_pair};
@@ -283,7 +284,7 @@ pub struct InteractiveRoute {
 }
 
 /// Refuse an internal plane, which cannot be routed on.
-fn signal(board: &Board, l: Layer) -> Result<(), String> {
+pub fn signal(board: &Board, l: Layer) -> Result<(), String> {
     coppercraft_model::copper::plane(board, l).map_or(Ok(()), |name| Err(format!("{name} is an internal plane, which cannot be routed on: pick a signal layer, or make {name} one in the layer stack")))
 }
 
@@ -455,7 +456,8 @@ impl InteractiveRoute {
         self.end_in_via(to)
     }
 
-    /// Fix the head and drop a through via at its end that leads to `to`, which may be an internal plane.
+    /// Fix the head and drop a through via at its end that leads to `to`, which may be an internal
+    /// plane. A plated hole of the net already there leads to it as it is: no second via is added.
     pub fn end_in_via(&mut self, to: Layer) -> Result<NewVia, String> {
         let next = self.ix.world.layer_pos(to).ok_or_else(|| format!("{to:?} is not a copper layer of this board"))?;
         if next == self.layer {
@@ -464,18 +466,25 @@ impl InteractiveRoute {
         let at = self.head.end;
         let mut moved = self.moved.clone();
         moved.extend(self.head.moved.clone());
+        let there = self.joined_at(at, next, &moved);
         let walls = self.walls_of(&moved);
         let skip = |o: &Ob| o.src.is_some_and(|s| moved.items.contains(&s));
-        for l in 0..self.ix.world.layers.len() {
+        for l in 0..if there { 0 } else { self.ix.world.layers.len() } {
             let f = Field::new(&self.ix, l, self.via.0, &self.via_info, self.net, &skip, &walls);
             if let Some(k) = f.hits(at, at).first() {
                 return Err(format!("no room for a via here: too close to {}", self.describe(*k, &walls)));
             }
         }
+        let hole = self.ix.world.via_hole(at, self.via.1, &self.via_info, self.net);
+        if !there && let Some(c) = self.hole_clash(&hole, &moved) {
+            return Err(format!("no room for a via here: {}", self.describe_clash(&c)));
+        }
         self.fix();
         let w = &self.ix.world.layers;
         let via = NewVia { at, diameter: self.via.0, hole: self.via.1, from: w[0], to: w[w.len() - 1] };
-        self.vias.push(via.clone());
+        if !there {
+            self.vias.push(via.clone());
+        }
         self.layer = next;
         if self.opts.width.is_none()
             && let Some(wd) = self.ix.world.width_on(&self.infos[next], next)

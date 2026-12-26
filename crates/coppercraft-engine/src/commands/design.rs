@@ -355,17 +355,21 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     // instead. One that is on the board already stays there. A part marked as not on the board
     // is not added either.
     let lands = super::needs::Lands::new(s);
-    let found: Vec<Option<&coppercraft_parts::Part>> = wants.iter().map(|w| lands.of(&w.part)).collect();
+    let found: Vec<Option<&coppercraft_parts::Part>> = wants.iter().map(|w| {
+        let on = s.project.boards.get(board).is_some_and(|b| b.components.iter().any(|c| c.designator == w.part.designator));
+        if on { lands.library(&w.part) } else { lands.of(&w.part) }
+    }).collect();
     let parts: Vec<coppercraft_parts::Part> = wants.iter().zip(&found).map(|(w, p)| p.or_else(|| s.library.get(&w.part.lib_ref)).cloned().unwrap_or_default()).collect();
     let bare: HashSet<String> = wants.iter().zip(&found).filter(|(_, p)| p.is_none()).map(|(w, _)| w.part.designator.clone()).collect();
     let no_footprint: Vec<String> = wants.iter().filter(|w| w.part.attrs.kind.on_board() && bare.contains(&w.part.designator)).map(|w| w.part.designator.clone()).collect();
     let sheet_of: Vec<(usize, usize)> = wants.iter().map(|w| w.block).collect();
-    let wanted: Vec<sch::Component> = wants.iter().map(|w| w.part.clone()).collect();
+    let (wanted, no_comment): (Vec<sch::Component>, Vec<Option<String>>) = wants.iter().map(|w| super::channels::with_shown_comment(&w.part)).unzip();
     // A chosen footprint is never quietly swapped for the part's own. A part whose footprint is
     // nowhere to be found is left off, and the change order says why.
     let why = |c: &sch::Component| match super::choosefp::chosen_id(c) {
         Some(id) if s.footprint_source(id).is_none() => Some(format!("{}: its footprint was chosen from library part `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)),
         Some(_) => None,
+        None if let Some(name) = lands.same_name(c) => Some(format!("{}: its footprint {name} is not in this project, and the built-in {name} may have other pads", c.designator)),
         None => match s.library.get(&c.lib_ref) {
             None => Some(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)),
             Some(own) if own.symbol_only() => None,
@@ -374,6 +378,15 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     };
     let lost: Vec<(&sch::Component, String)> = wanted.iter().filter(|c| c.attrs.kind.on_board() && bare.contains(&c.designator)).filter_map(|c| Some((c, why(c)?))).collect();
     let mut more_warnings: Vec<String> = lost.iter().filter(|(c, _)| super::choosefp::chosen_id(c).is_some()).map(|(_, w)| w.clone()).collect();
+    more_warnings.extend(super::needs::same_names(s, board, &lands, &wanted));
+    let mut unread: Vec<String> = wanted.iter().zip(no_comment).filter(|(c, _)| c.attrs.kind.on_board()).filter_map(|(c, named)| Some(format!("{} ({})", c.designator, named?))).collect();
+    unread.dedup();
+    if !unread.is_empty() {
+        let more = unread.len().saturating_sub(10);
+        unread.truncate(10);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        more_warnings.push(format!("the comment of {}{more} names a parameter that the part does not have, so the board keeps the comment it has: add the parameter to the schematic part, or give the part another Comment (sch.set_param)", unread.join(", ")));
+    }
     // Footprint names that several footprints with different pads have.
     let names: std::collections::HashSet<String> = parts.iter().map(|p: &coppercraft_parts::Part| p.footprint.name.to_lowercase()).collect();
     let twins: std::collections::HashSet<String> = super::footprint::by_name(s, |n| names.contains(n)).into_iter().filter(|(_, v)| super::footprint::by_pads(v).len() > 1).map(|(n, _)| n).collect();
@@ -629,6 +642,7 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         let files = coppercraft_gerber::export(b, &dir, &opts).map_err(|e| Error::Refused(format!("could not write Gerbers: {e}")))?;
         let mut warnings = coppercraft_gerber::silk_warnings(b, &opts);
         warnings.extend(coppercraft_gerber::fab_warnings(b));
+        warnings.extend(coppercraft_drc::open_nets(b));
         if a.absolute && let Some(o) = b.options.as_ref().map(|o| o.origin).filter(|o| (o.x, o.y) != (0, 0)) {
             warnings.push(format!("these files are measured from the board's absolute zero, but pick and place and test point files from its user origin ({:.3}, {:.3}) mm: pass \"absolute\": true to export.pick_and_place, reports.pick_place and reports.test_point_report as well, or leave it off here", coppercraft_model::geom::to_mm(o.x), coppercraft_model::geom::to_mm(o.y)));
         }
@@ -796,7 +810,7 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
                 c.outputs.retain(|o| o.kind.category() == "Validation"
                     && checks_only.is_none_or(|name| c.name.eq_ignore_ascii_case(name) || o.name.eq_ignore_ascii_case(name)));
             }
-            let details = match coppercraft_outjob::run_with(&checks, project, a.board, &dir, None, &made) {
+            let details = match coppercraft_outjob::run_with(&checks, project, a.board, &dir, None, &made, &coppercraft_drc::open_nets) {
                 Ok(report) => {
                     let paths = report.outputs.iter().map(|o| o.path.display().to_string()).collect::<std::collections::BTreeSet<_>>();
                     format!(" (reports in {})", paths.into_iter().collect::<Vec<_>>().join(", "))
@@ -817,7 +831,7 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
         }
         super::bom_checks::stop(&problems, a.export_anyway)?;
         warnings.extend(problems.iter().map(coppercraft_outjob::Finding::text));
-        let report = coppercraft_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made).map_err(|e| Error::Refused(e.to_string()))?;
+        let report = coppercraft_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made, &coppercraft_drc::open_nets).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));
         // The BOM and the assembly drawing find the same problems: say each once.
         let mut seen = std::collections::HashSet::new();

@@ -113,6 +113,77 @@ fn rules_are_added_and_deleted() {
     assert_eq!(rule(&mut import(&file).unwrap(), "HV").get("GAP"), Some("40mil"));
 }
 
+/// A rule made here for one object has no second scope. Altium's files say `All` there, so that is
+/// written for it, over an original and in a new file; the file's own rules stay as they are.
+#[test]
+fn a_rule_made_here_has_all_for_a_scope_it_does_not_give() {
+    let d = Dir::new("scopes");
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    doc.rules_mut()[1].set("SCOPE2EXPRESSION", "");
+    doc.to_compound().write(&d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    rules(&mut imp).push(Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1));
+    let mut own = Rule::new(RuleKind::Clearance, "Own", 2);
+    own.set_scope2("IsVia");
+    rules(&mut imp).push(own);
+    let scopes = |file: &PathBuf| {
+        let doc = PcbDoc::read(file).unwrap();
+        doc.rules().iter().map(|r| ["NAME", "SCOPE1EXPRESSION", "SCOPE2EXPRESSION"].map(|k| r.get(k).unwrap())).collect::<Vec<_>>()
+    };
+    let (r, file) = d.export(&imp, "over");
+    assert_eq!((r.added.get("Rules6"), r.changed.get("Rules6")), (Some(&2), None));
+    let written = PcbDoc::read(&file).unwrap();
+    assert_eq!(written.rules()[..2], doc.rules()[..2]);
+    assert_eq!(scopes(&file)[1..], [["Width", "All", ""], ["Mask", "All", "All"], ["Own", "All", "IsVia"]]);
+
+    // The board still has it empty: over a file that says `All`, that is not an edit.
+    let r = export(&imp.project, &file, &d.0.join("again")).unwrap();
+    let again = d.0.join("again").join(FILE);
+    assert!(r.added.is_empty() && r.deleted.is_empty(), "{r:?}");
+    assert_eq!(scopes(&again), scopes(&file));
+
+    let new = d.0.join("new");
+    export_new(&imp.project, &new).unwrap();
+    let file = std::fs::read_dir(&new).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
+    let all = scopes(&file);
+    assert!(all.len() >= 4 && all.iter().all(|[name, a, b]| a == "All" && b == if name == "Own" { "IsVia" } else { "All" }), "{all:?}");
+}
+
+/// Rules deleted here leave gaps in the priorities of those the file keeps. New ones come after
+/// them all the same, in their own order, and with no gap of their own.
+#[test]
+fn a_new_rule_stays_below_the_rules_it_was_below() {
+    let d = Dir::new("gaps");
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    for (name, id, priority) in [("C2", "CCCCCCC2", "2"), ("C3", "CCCCCCC3", "3"), ("C4", "CCCCCCC4", "4")] {
+        let mut r = doc.rules()[0].clone();
+        [("NAME", name), ("UNIQUEID", id), ("PRIORITY", priority)].into_iter().for_each(|(k, v)| r.set(k, v));
+        doc.rules_mut().push(r);
+    }
+    doc.to_compound().write(&d.source()).unwrap();
+    let new = |kind: RuleKind, name: &str, priority| Rule::new(kind, name, priority);
+    let order = |imp: &mut Imported, kind: RuleKind| {
+        let mut v: Vec<_> = rules(imp).iter().filter(|r| r.kind() == kind && !r.name().ends_with("_NotInAltium")).map(|r| (r.priority(), r.name().to_string())).collect();
+        v.sort_by_key(|r| r.0);
+        v
+    };
+    let named = |v: &[(i64, &str)]| v.iter().map(|(p, n)| (*p, n.to_string())).collect::<Vec<_>>();
+
+    let mut imp = import(&d.source()).unwrap();
+    let (_, file) = d.export(&imp, "same");
+    assert!(std::fs::read(file).unwrap() == std::fs::read(d.source()).unwrap());
+    rules(&mut imp).retain(|r| !["Clearance", "C2"].contains(&r.name()));
+    // The last in the list is not the last in rank.
+    rules(&mut imp).extend([new(RuleKind::Clearance, "Rest", 90), new(RuleKind::Clearance, "New", 5)]);
+    // The file has no rule of this kind: the import's own disabled one is not written, so it does not count.
+    rules(&mut imp).push(new(RuleKind::PolygonConnect, "Poly", 95));
+    let (r, file) = d.export(&imp, "out");
+    assert_eq!((r.added.get("Rules6"), r.deleted.get("Rules6"), r.changed.get("Rules6")), (Some(&3), Some(&2), None));
+    let mut back = import(&file).unwrap();
+    assert_eq!(order(&mut back, RuleKind::Clearance), named(&[(3, "C3"), (4, "C4"), (5, "New"), (6, "Rest")]));
+    assert_eq!(order(&mut back, RuleKind::PolygonConnect), named(&[(1, "Poly")]));
+}
+
 #[test]
 fn an_edited_rule_the_import_had_added_is_written() {
     let d = Dir::new("filler");
@@ -122,7 +193,9 @@ fn an_edited_rule_the_import_had_added_is_written() {
     rule(&mut imp, &name).set_comment("Ask the fab");
     let (r, file) = d.export(&imp, "out");
     assert_eq!((r.added.get("Rules6"), r.unwritten.len()), (Some(&1), 0), "{:?}", r.warnings);
-    assert_eq!(rule(&mut import(&file).unwrap(), &name).comment(), "Ask the fab");
+    let mut back = import(&file).unwrap();
+    let back = rule(&mut back, &name);
+    assert_eq!((back.comment(), back.priority()), ("Ask the fab", 1), "the only rule of its kind");
 }
 
 #[test]
@@ -273,4 +346,68 @@ fn impedance_sizes_for_a_changed_stack_are_named_and_altiums_id_is_kept() {
     assert!(named(&export_new(&imp.project, &to).unwrap()));
     let pcb = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
     assert!(PcbDoc::read(&pcb).unwrap().rules().iter().all(|r| r.get(BASIS).is_none()));
+}
+
+/// Newer files give a connect rule values for pads and vias apart. Those are written back as they
+/// were, over the original and into a new file, and an edit of one leaves the others.
+#[test]
+fn connect_values_for_pads_and_vias_apart_come_back() {
+    let d = Dir::new("apart");
+    let plane = [("PAD.PLANECONNECTSTYLE", "Relief"), ("PAD.RELIEFCONDUCTORWIDTH", "15mil"), ("PAD.RELIEFENTRIES", "2"), ("PAD.RELIEFAIRGAP", "11mil"), ("PAD.RELIEFEXPANSION", "12mil"), ("VIA.PLANECONNECTSTYLE", "Direct"), ("VIA.RELIEFCONDUCTORWIDTH", "9mil"), ("VIA.RELIEFENTRIES", "4"), ("VIA.RELIEFAIRGAP", "8mil"), ("VIA.RELIEFEXPANSION", "7mil")];
+    let polygon = [("THPAD.CONNECTSTYLE", "Relief"), ("THPAD.AIRGAPWIDTH", "9mil"), ("SMDPAD.CONNECTSTYLE", "Direct"), ("SMDPAD.RELIEFENTRIES", "2"), ("VIA.CONNECTSTYLE", "NoConnect"), ("VIA.RELIEFCONDUCTORWIDTH", "13mil")];
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    for (code, kind, name, values) in [(6u16, "PlaneConnect", "Planes", &plane[..]), (20, "PolygonConnect", "Polygons", &polygon[..])] {
+        assert_eq!(RuleKind::parse(kind).rules6_code(), Some(code));
+        let common = [("RULEKIND", kind), ("NAME", name), ("UNIQUEID", &name[..6]), ("SCOPE1EXPRESSION", "All"), ("SCOPE2EXPRESSION", "All"), ("ENABLED", "TRUE"), ("PRIORITY", "1")];
+        let mut raw = RuleRecord::from_pairs(&[&common, values].concat()).raw().to_vec();
+        raw[..2].copy_from_slice(&code.to_le_bytes());
+        doc.rules_mut().push(RuleRecord::from_raw(raw));
+    }
+    doc.to_compound().write(&d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    rule(&mut imp, "Planes").set("VIA.RELIEFAIRGAP", "10mil");
+    rule(&mut imp, "Polygons").set("THPAD.AIRGAPWIDTH", "10mil");
+    let to = d.0.join("new");
+    export_new(&imp.project, &to).unwrap();
+    for file in [d.export(&imp, "out").1, to.join(FILE)] {
+        let doc = PcbDoc::read(&file).unwrap();
+        for (name, values, edited) in [("Planes", &plane[..], "VIA.RELIEFAIRGAP"), ("Polygons", &polygon[..], "THPAD.AIRGAPWIDTH")] {
+            let r = doc.rules().iter().find(|r| r.get("NAME").as_deref() == Some(name)).unwrap();
+            for (k, v) in values {
+                assert_eq!(r.get(k).as_deref(), Some(if *k == edited { "10mil" } else { v }), "{name} {k} in {}", file.display());
+            }
+            for k in ["PLANECONNECTSTYLE", "CONNECTSTYLE", "RELIEFENTRIES"] {
+                assert_eq!(r.get(k), None, "{name}: no value for all is made up");
+            }
+        }
+    }
+}
+
+/// Altium numbered every rule again, last in the file first, for boards of 76 and 84 rules whose last one
+/// had that number for its priority. The file has each kind numbered 1, 2, 3 and its first rule
+/// last, so the same rule wins either way.
+#[test]
+fn a_new_file_numbers_the_rules_of_each_kind_from_one_and_has_the_first_last() {
+    let d = Dir::new("order");
+    let mut imp = import(&d.source()).unwrap();
+    let all = rules(&mut imp);
+    all.retain(|r| r.kind() != RuleKind::PolygonConnect);
+    // The priorities have gaps and two alike, of which the first in the list wins.
+    for (name, priority) in [("Poly_VCC", 1), ("Poly_GND", 3), ("Poly_GND2", 3), ("Poly_All", 80)] {
+        all.push(Rule::new(RuleKind::PolygonConnect, name, priority));
+    }
+    let to = d.0.join("new");
+    export_new(&imp.project, &to).unwrap();
+    let file = std::fs::read_dir(&to).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
+    let doc = PcbDoc::read(&file).unwrap();
+    let mut kinds: std::collections::BTreeMap<String, Vec<(i64, String)>> = Default::default();
+    for r in doc.rules() {
+        kinds.entry(r.get("RULEKIND").unwrap()).or_default().push((r.get("PRIORITY").unwrap().parse().unwrap(), r.get("NAME").unwrap()));
+    }
+    for (kind, found) in &kinds {
+        let numbers: Vec<i64> = found.iter().map(|f| f.0).collect();
+        assert_eq!(numbers, (1..=numbers.len() as i64).rev().collect::<Vec<_>>(), "{kind}");
+    }
+    let names: Vec<&str> = kinds["PolygonConnect"].iter().rev().map(|f| f.1.as_str()).collect();
+    assert_eq!(names, ["Poly_VCC", "Poly_GND", "Poly_GND2", "Poly_All"]);
 }

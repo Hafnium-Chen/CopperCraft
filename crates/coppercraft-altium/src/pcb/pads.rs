@@ -19,6 +19,11 @@ pub mod shape {
     pub const ROUNDED_RECT: u8 = 9;
 }
 
+/// Where the size-and-shape block has its removed pad flags.
+const UNUSED: usize = 596;
+/// Where it has how far the copper is from the pad's own place: 32 X, then 32 Y, from the top (id 1).
+const OFFSETS: usize = 275;
+
 impl Pad {
     i32_field!(x, set_x, 13);
     i32_field!(y, set_y, 17);
@@ -92,13 +97,65 @@ impl Pad {
         ok
     }
 
+    /// Mid layers (ids 2..=31) this pad has no shape on: Altium's "remove unused pad shapes". The
+    /// size-and-shape block has a flag for each layer after the corner radii, from the top (id 1);
+    /// a pad without the whole block has none.
+    pub fn unused_layer_ids(&self) -> Vec<u8> {
+        self.0.sub(5).get(UNUSED..UNUSED + 32).map_or_else(Vec::new, |f| (2..=31).filter(|id| f[*id as usize - 1] == 1).collect())
+    }
+
+    /// Set the mid layers (ids 2..=31) this pad has no shape on; other ids are ignored. False, with
+    /// nothing changed, when flags would be set in a pad without the whole block.
+    pub fn set_unused_layer_ids(&mut self, ids: &[u8]) -> bool {
+        let flags: [u8; 30] = std::array::from_fn(|k| u8::from(ids.contains(&(k as u8 + 2))));
+        self.patch_size_shape(UNUSED + 1, &flags) || !flags.contains(&1)
+    }
+
+    /// How far the copper of a pad without a hole is from the pad's own place ([`Self::x`],
+    /// [`Self::y`]), turned as the pad is. None is an offset that no single place stands for:
+    /// the pad has a hole, which stays where the pad is, or its layers differ.
+    pub fn copper_offset(&self) -> Option<(i32, i32)> {
+        let Some(b) = self.0.sub(5).get(OFFSETS..OFFSETS + 256) else { return Some((0, 0)) };
+        let at = |id: usize| (rd_i32(b, 4 * (id - 1)), rd_i32(b, 128 + 4 * (id - 1)));
+        let through = self.layer().id().is_none_or(|id| !(1..=32).contains(&id));
+        let (x, y) = if through { at(1) } else { at(usize::from(self.layer().id().unwrap_or(1))) };
+        if (self.hole() > 0 && (1..=32).any(|id| at(id) != (0, 0))) || (through && (2..=32).any(|id| at(id) != (x, y))) {
+            return None;
+        }
+        let (sin, cos) = self.rotation().to_radians().sin_cos();
+        let (x, y) = (f64::from(x), f64::from(y));
+        Some(((x * cos - y * sin).round() as i32, (x * sin + y * cos).round() as i32))
+    }
+
+    /// The furthest the copper is from the pad's own place on any layer.
+    pub fn furthest_offset(&self) -> f64 {
+        let Some(b) = self.0.sub(5).get(OFFSETS..OFFSETS + 256) else { return 0.0 };
+        (0..32).map(|k| f64::from(rd_i32(b, 4 * k)).hypot(f64::from(rd_i32(b, 128 + 4 * k)))).fold(0.0, f64::max)
+    }
+
+    /// Put the copper of a pad without a hole at (`x`, `y`), and the pad its offset away from there.
+    /// An offset [`Self::copper_offset`] cannot give, as after a hole was added, is taken out.
+    pub fn set_copper_at(&mut self, x: i32, y: i32) {
+        let (dx, dy) = self.copper_offset().unwrap_or_else(|| {
+            self.patch_size_shape(OFFSETS, &[0; 256]);
+            (0, 0)
+        });
+        self.set_x(x - dx);
+        self.set_y(y - dy);
+    }
+
     /// Give every inner layer of a pad with a size for each layer (stack mode 2) the same `size`,
-    /// `shape` and corner radius (percent, for a rounded rectangle).
+    /// `shape` and corner radius (percent, for a rounded rectangle). Mid-Layer 1 is the middle size
+    /// of the main record, and the block's 29 are the layers after it.
     pub fn set_inner_layers(&mut self, (x, y): (i32, i32), shape: u8, radius: u8) {
         self.patch_size_shape(0, &x.to_le_bytes().repeat(29));
         self.patch_size_shape(116, &y.to_le_bytes().repeat(29));
         // The plain bytes hold a rounded rectangle as round; the 30 at 533 have the real shape.
-        self.patch_size_shape(232, &[if shape == shape::ROUNDED_RECT { shape::ROUND } else { shape }; 29]);
+        let plain = if shape == shape::ROUNDED_RECT { shape::ROUND } else { shape };
+        self.patch_size_shape(232, &[plain; 29]);
+        self.set_mid_size_x(x);
+        self.set_mid_size_y(y);
+        self.set_shapes(self.top_shape(), plain, self.bottom_shape());
         self.patch_size_shape(533, &[shape; 30]);
         self.patch_size_shape(565, &[radius; 30]);
     }

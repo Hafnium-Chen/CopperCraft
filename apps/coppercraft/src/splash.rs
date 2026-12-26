@@ -1,5 +1,5 @@
 //! Startup splash and Help > About. The app starts as a small borderless window showing a
-//! card with the mark, the name, the version and a status line; the shell loads behind it.
+//! card with a rendered board, the logo, the name, the version and a status line; the shell loads behind it.
 //! After at least three seconds the window gets its frame back, is maximised for the editor and
 //! the splash card fades out over the shell. The shell runs behind the card from the moment it
 //! exists, so its expensive first frames (font atlas, icons, layout) are done at splash size,
@@ -8,7 +8,7 @@
 //! the load and frame times to stderr (and, unlike the other variables, keeps the splash). `COPPERCRAFT_NO_SPLASH=1` and the dev hooks (any other
 //! `COPPERCRAFT_*` variable, e.g. `COPPERCRAFT_SHOT`) skip it; `COPPERCRAFT_SHOT_SPLASH=out.png`
 //! saves a screenshot of the splash and exits. `COPPERCRAFT_ABOUT=1` opens About at start.
-//! Art: assets/brand (the logo SVGs, the PNG sizes and brand.py, which makes them).
+//! Art: assets/brand (brand.py makes the logo and name, render/splash.py the board).
 
 use crate::shell::Shell;
 use egui::{Align2, Color32, FontId, Pos2, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
@@ -16,7 +16,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const MARK: &[u8] = include_bytes!("../assets/brand/png/mark.png");
+/// The board, 1920 px wide: the card at 2x, down to its status bar.
+const BOARD: &[u8] = include_bytes!("../assets/brand/splash.jpg");
+/// The logo on the card, also at 2x.
+const TILE: &[u8] = include_bytes!("../assets/brand/png/logo-168.png");
 /// The name in white, so it takes any tint.
 const NAME: &[u8] = include_bytes!("../assets/brand/png/name.png");
 const LOGO: &[u8] = include_bytes!("../assets/brand/png/logo-128.png");
@@ -157,13 +160,14 @@ pub fn native_options(splash: bool) -> eframe::NativeOptions {
 
 /// Textures for the splash card.
 struct Art {
-    mark: TextureHandle,
+    board: TextureHandle,
+    logo: TextureHandle,
     name: TextureHandle,
 }
 
 impl Art {
     fn load(ctx: &egui::Context) -> Self {
-        Self { mark: texture(ctx, "splash-mark", MARK), name: texture(ctx, "splash-name", NAME) }
+        Self { board: texture(ctx, "splash-board", BOARD), logo: texture(ctx, "splash-logo", TILE), name: texture(ctx, "splash-name", NAME) }
     }
 }
 
@@ -173,33 +177,36 @@ struct Card<'a> {
     progress: Option<f32>,
 }
 
-/// Paint the splash card into `rect` (16:9) with `opacity`: black type on copper and a black status bar.
+/// Paint the splash card into `rect` (16:9) with `opacity`: light type over the dark side of the board, and a black status bar.
 fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, opacity: f32) {
     let mut p = painter.clone();
     p.multiply_opacity(opacity);
     let s = rect.width() / SPLASH.x;
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
     let font = |size: f32| FontId::proportional(size * s);
-    p.rect_filled(rect, 0.0, COPPER);
+    let quiet = SILK.gamma_multiply(0.75);
+
+    // Black behind it all, so no light edge shows where the picture meets the status bar.
+    p.rect_filled(rect, 0.0, BLACK);
+    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 48.0 * s), rect.max);
+    p.image(art.board.id(), rect.with_max_y(bar.top()), uv, Color32::WHITE);
 
     let pad = 44.0 * s;
     let (left, right) = (rect.left() + pad, rect.right() - pad);
-    // The picture has a margin of 5 points at this size: hang it so the mark's tip lines up with the name.
-    let mark = Rect::from_min_size(pos2(left - 5.0 * s, rect.top() + pad), art.mark.size_vec2() * (168.0 * s / art.mark.size_vec2().y));
-    p.image(art.mark.id(), mark, uv, Color32::WHITE);
-    let name = Rect::from_min_size(pos2(left, mark.bottom() + 44.0 * s), art.name.size_vec2() * ((right - left) / art.name.size_vec2().x));
-    p.image(art.name.id(), name, uv, BLACK);
-    p.text(pos2(left, name.bottom() + 20.0 * s), Align2::LEFT_TOP, "Schematic capture and PCB design", font(20.0), BLACK);
-    p.text(pos2(right, mark.top()), Align2::RIGHT_TOP, format!("Version {}", crate::version_label()), font(14.0), BLACK);
+    p.image(art.logo.id(), Rect::from_min_size(pos2(left, rect.top() + pad), Vec2::splat(84.0 * s)), uv, Color32::WHITE);
+    let name = Rect::from_min_size(pos2(left, rect.top() + 150.0 * s), art.name.size_vec2() * (330.0 * s / art.name.size_vec2().x));
+    p.image(art.name.id(), name, uv, SILK);
+    let line = |y: f32, text: &str, size: f32, color: Color32| p.text(pos2(left, name.bottom() + y * s), Align2::LEFT_TOP, text, font(size), color);
+    line(17.0, "Schematic capture and PCB design", 18.0, SILK);
+    line(46.0, &format!("Version {}", crate::version_label()), 14.0, quiet);
     if let Some(built_at) = crate::build_time_label() {
-        p.text(pos2(right, mark.top() + 20.0 * s), Align2::RIGHT_TOP, built_at, font(14.0), BLACK);
+        line(66.0, &built_at, 14.0, quiet);
     }
 
     // Status and copyright along the bottom.
-    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 48.0 * s), rect.max);
     p.rect_filled(bar, 0.0, BLACK);
     p.text(pos2(left, bar.center().y), Align2::LEFT_CENTER, card.status, font(14.0), SILK);
-    p.text(pos2(right, bar.center().y), Align2::RIGHT_CENTER, "\u{a9} CopperCraft contributors", font(12.0), SILK.gamma_multiply(0.75));
+    p.text(pos2(right, bar.center().y), Align2::RIGHT_CENTER, "\u{a9} CopperCraft contributors", font(12.0), quiet);
     if let Some(f) = card.progress {
         let track = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 4.0 * s), rect.max);
         p.rect_filled(track.with_max_x(track.left() + track.width() * f.clamp(0.0, 1.0)), 0.0, COPPER);

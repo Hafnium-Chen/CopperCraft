@@ -53,6 +53,8 @@ impl P {
 }
 
 mod altium;
+mod altium_planes;
+mod bare;
 pub mod altium_reload;
 mod dimension_more;
 mod fab_table;
@@ -541,7 +543,7 @@ cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy.
         let d = pt(a.dx.0, a.dy.0);
         let items = targets(s, a.t)?;
         drag::refuse_locked(s, &items)?;
-        for sel in items {
+        for sel in bare::with_openings(s, items) {
             transform(s, sel, &|p| p + d, 0.0)?;
         }
         Ok(json!({}))
@@ -574,7 +576,7 @@ cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) co
             let here: Vec<Sel> = items.iter().filter(|i| doc(i) == d).copied().collect();
             about.insert(d, a.about.map(P::pt).or_else(|| turn_point(s, &here, turn::SHEET_GRID, false)).unwrap_or_default());
         }
-        for sel in items {
+        for sel in bare::with_openings(s, items) {
             let (c, ang) = (about[&doc(&sel)], a.angle);
             transform(s, sel, &|p| (p - c).rotated(ang) + c, ang)?;
         }
@@ -960,20 +962,22 @@ fn net_of(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
     }))
 }
 
-cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a copper layer (0 = top).", edits: true,
+cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a copper signal `layer`: a number (0 = top) or its name. Internal planes take no tracks.", edits: true,
     example: json!({"board": 0, "layer": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]], "width": "10mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { board: usize, layer: u8, points: Vec<P>, width: Len, net: Option<String> }
+        struct A { board: usize, layer: board::LayerArg, points: Vec<P>, width: Len, net: Option<String> }
         let a: A = params("pcb.place.line", v)?;
         if a.points.len() < 2 {
             return Err(Error::Refused("a track needs two points".into()));
         }
         let ids: Vec<Id> = (1..a.points.len()).map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
+        let layer = board::copper_layer(b, &a.layer)?;
+        coppercraft_route::signal(b, layer).map_err(Error::Refused)?;
         let net = net_of(b, a.net);
         for (w, id) in a.points.windows(2).zip(&ids) {
-            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(a.layer), a: w[0].pt(), b: w[1].pt(), width: a.width.0 } }.into());
+            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0].pt(), b: w[1].pt(), width: a.width.0 } }.into());
         }
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });

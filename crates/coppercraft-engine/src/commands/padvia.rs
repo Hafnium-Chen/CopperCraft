@@ -4,7 +4,9 @@
 use super::nettools::{layer_label, layer_of};
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, Sel, Session, params};
-use coppercraft_model::geom::{Arc, Coord, Point, distance_to_segment};
+use coppercraft_drc::ItemRef;
+use coppercraft_drc::world::{Copper as OnBoard, Shape, World, distance_within};
+use coppercraft_model::geom::{Arc, Coord, Point, Polygon, distance_to_segment};
 use coppercraft_model::{Id, pcb};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
@@ -12,6 +14,7 @@ use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::i_float::int::point::IntPoint;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 pub fn all() -> Vec<&'static Command> {
     vec![&OUTLINE, &REMOVE_UNUSED, &VIA_STYLE, &STANDARD_VIA]
@@ -169,15 +172,49 @@ fn inner_layers(b: &pcb::Board) -> Vec<pcb::Layer> {
     cu[1..cu.len() - 1].iter().copied().filter(|l| matches!(l, pcb::Layer::Copper(_))).collect()
 }
 
-/// Whether copper of `net` on `l` touches a pad or via of radius `r` at `at`.
+/// The pad shapes of `wanted`, on the `inner` layers, that copper touches as DRC sees it (tracks,
+/// arcs, fills, regions, poured copper, text, other pads and vias, on the board or in a part), and
+/// those a pour's outline reaches, poured or not. Copper of another net does not count; copper of
+/// no net does, as it may join something.
+fn touched_rings(b: &pcb::Board, inner: &[pcb::Layer], wanted: &HashSet<ItemRef>) -> HashSet<(ItemRef, pcb::Layer)> {
+    let mut whole = b.clone();
+    whole.stripped.clear();
+    let world = World::new(&whole);
+    let mut out = HashSet::new();
+    for &l in inner {
+        let Some(pos) = world.layer_pos(l) else { continue };
+        let mut on: Vec<&OnBoard> = world.objs.iter().filter(|o| o.layer == pos).collect();
+        on.sort_by_key(|o| o.shape.bbox.min.x);
+        let pours: Vec<(Option<pcb::NetId>, Shape)> = b.items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Pour(p) if p.layer == l => Some((p.net.or(i.net), Shape::polygon(vec![p.outline.clone()]))),
+            _ => None,
+        }).collect();
+        for ring in on.iter().filter(|o| wanted.contains(&o.key)) {
+            let touches = |net: Option<pcb::NetId>, shape: &Shape| {
+                (net == ring.net || net.is_none() || ring.net.is_none()) && shape.bbox.inflate(TOUCH).intersects(&ring.shape.bbox) && distance_within(shape, &ring.shape, TOUCH as f64).is_some()
+            };
+            let near = &on[..on.partition_point(|o| o.shape.bbox.min.x <= ring.shape.bbox.max.x + TOUCH)];
+            if pours.iter().any(|(net, shape)| touches(*net, shape)) || near.iter().any(|o| o.info != ring.info && touches(o.net, &o.shape)) {
+                out.insert((ring.key.clone(), l));
+            }
+        }
+    }
+    out
+}
+
+/// Nearer than this is touching: a nanometre of rounding on each side, no less than DRC allows.
+const TOUCH: Coord = 2;
+
+/// Whether KiCad would keep the pad on `l`: copper of `net` that joins a pad or via of radius `r`
+/// at `at`. An area joins it where it covers the centre, which is less than [`touched_rings`] keeps.
 fn joined(b: &pcb::Board, l: pcb::Layer, net: Option<pcb::NetId>, at: Point, r: Coord) -> bool {
     let Some(net) = net else { return false };
     b.items.iter().any(|i| match &i.kind {
         pcb::Kind::Track { layer, a, b: e, width } => *layer == l && i.net == Some(net) && distance_to_segment(at, *a, *e) <= (r + width / 2) as f64,
         pcb::Kind::Arc { layer, arc, width } => *layer == l && i.net == Some(net) && arc.flatten(ERR).windows(2).any(|w| distance_to_segment(at, w[0], w[1]) <= (r + width / 2) as f64),
-        pcb::Kind::Pour(p) => p.layer == l && p.net.or(i.net) == Some(net) && p.fill.iter().any(|f| f.contains(at)),
+        pcb::Kind::Pour(p) => p.layer == l && p.net.or(i.net) == Some(net) && (Polygon::new(p.outline.clone()).contains(at) || p.fill.iter().any(|f| f.contains(at))),
         pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Copper } => *layer == l && i.net == Some(net) && polygon.contains(at),
-        pcb::Kind::Fill { layer, a, b: e, angle } => *layer == l && i.net == Some(net) && coppercraft_model::geom::Polygon::new(coppercraft_model::outline::fill_ring(*a, *e, *angle)).contains(at),
+        pcb::Kind::Fill { layer, a, b: e, angle } => *layer == l && i.net == Some(net) && Polygon::new(coppercraft_model::outline::fill_ring(*a, *e, *angle)).contains(at),
         _ => false,
     })
 }
@@ -269,7 +306,7 @@ fn touches(kind: &pcb::Kind, at: Point, r: Coord) -> bool {
         pcb::Kind::Arc { arc, width, .. } => arc.flatten(ERR).windows(2).any(|w| distance_to_segment(at, w[0], w[1]) <= (r + width / 2) as f64),
         pcb::Kind::Region { polygon, .. } => polygon.contains(at) || edge(&polygon.outline) || polygon.holes.iter().any(|h| edge(h)),
         pcb::Kind::Fill { a, b, angle, .. } => {
-            let p = coppercraft_model::geom::Polygon::new(coppercraft_model::outline::fill_ring(*a, *b, *angle));
+            let p = Polygon::new(coppercraft_model::outline::fill_ring(*a, *b, *angle));
             p.contains(at) || edge(&p.outline)
         }
         _ => false,
@@ -289,7 +326,7 @@ pub(crate) fn restore_joined_pads(before: &coppercraft_model::Project, after: &m
         if coppercraft_model::Shared::same(old, board) {
             continue;
         }
-        let kept: std::collections::HashSet<*const pcb::Item> = old.items.iter().map(|i| &**i as *const _).collect();
+        let kept: HashSet<*const pcb::Item> = old.items.iter().map(|i| &**i as *const _).collect();
         // Only the copper this edit made or changed can newly join something that stayed put.
         let changed = Copper::new(board.items.iter().map(|i| &**i).filter(|i| !kept.contains(&(*i as *const _))));
         let (all, was_all) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
@@ -332,7 +369,7 @@ fn via_on(v: &pcb::Via, b: &pcb::Board, l: pcb::Layer) -> bool {
     }
 }
 
-cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Shapes", "Take the pad shape off inner layers where nothing connects to a via or through-hole pad, as fabs prefer for dense boards; the hole stays and the Gerbers leave those pads out. Works on `items` or the selection, or every via and through-hole pad with `all: true`. `restore: true` puts the pad shapes back; a pad also comes back by itself on a layer where a track, arc, copper region or fill of its net comes to join it. Needs a board with inner layers.", edits: true,
+cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Shapes", "Take the pad shape off inner layers where no copper touches a via or through-hole pad, as fabs prefer for dense boards; the hole stays and the Gerbers leave those pads out. A pad shape stays where copper of its net touches it or a pour of its net reaches it, poured or not (`pad_shapes_kept` counts them). Works on `items` or the selection, or every via and through-hole pad with `all: true`. `restore: true` puts the pad shapes back; a pad also comes back by itself on a layer where a track, arc, copper region or fill of its net comes to join it. Needs a board with inner layers.", edits: true,
     example: json!({"board": 0, "all": true}),
     run: |s, v| {
         let a: A = params("pcb.tools.remove_unused_pad_shapes", v)?;
@@ -349,37 +386,32 @@ cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Sha
         if inner.is_empty() {
             return Err(Error::Refused("the board has no inner signal layers, so there are no unused inner pad shapes (pcb.stackup sets the layer count)".into()));
         }
-        // (id, pad name, net, centre, radius, layers it reaches)
-        let mut cands: Vec<(Id, Option<String>, Option<pcb::NetId>, Point, Coord, Vec<pcb::Layer>)> = vec![];
+        // (id, pad name, what the checker calls it, layers it reaches)
+        let mut cands: Vec<(Id, Option<String>, ItemRef, Vec<pcb::Layer>)> = vec![];
+        let through = |k: &pcb::Kind| matches!(k, pcb::Kind::Pad(p) if p.hole.is_some() && p.layer == pcb::Layer::MultiLayer);
         for i in b.items.iter().filter(|i| want(i.id)) {
             match &i.kind {
-                pcb::Kind::Via(v) => cands.push((i.id, None, i.net, v.at, v.diameter / 2, inner.iter().copied().filter(|l| via_on(v, b, *l)).collect())),
-                pcb::Kind::Pad(p) if p.hole.is_some() && p.layer == pcb::Layer::MultiLayer => cands.push((i.id, None, p.net.or(i.net), p.at, p.size.x.max(p.size.y) / 2, inner.clone())),
+                pcb::Kind::Via(v) => cands.push((i.id, None, ItemRef::Item(i.id), inner.iter().copied().filter(|l| via_on(v, b, *l)).collect())),
+                k if through(k) => cands.push((i.id, None, ItemRef::Item(i.id), inner.clone())),
                 _ => {}
             }
         }
         for c in b.components.iter().filter(|c| want(c.id)) {
-            for i in &c.footprint.items {
-                if let pcb::Kind::Pad(p) = &i.kind
-                    && p.hole.is_some()
-                    && p.layer == pcb::Layer::MultiLayer
-                {
-                    cands.push((c.id, Some(p.name.clone()), p.net.or(i.net), c.placement.apply(p.at), p.size.x.max(p.size.y) / 2, inner.clone()));
-                }
-            }
+            // Pads of a part that share a name share one entry: only what is bare on all of them.
+            let names: std::collections::BTreeSet<&str> = c.footprint.items.iter().filter(|i| through(&i.kind)).filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.name.as_str()) } else { None }).collect();
+            cands.extend(names.into_iter().map(|n| (c.id, Some(n.to_string()), ItemRef::Pad { designator: c.designator.clone(), pad: n.to_string() }, inner.clone())));
         }
         if cands.is_empty() {
             return Err(Error::Refused(if a.all { "the board has no vias or through-hole pads".into() } else { "select vias, through-hole pads or components first (or give `all: true`)".into() }));
         }
-        let mut found: Vec<pcb::Stripped> = vec![];
-        for (id, pad, net, at, r, layers) in cands {
-            let bare: Vec<pcb::Layer> = layers.into_iter().filter(|l| !joined(b, *l, net, at, r)).collect();
-            // Pads of a part that share a name share one entry: only what is bare on all of them.
-            match found.iter_mut().find(|x| x.id == id && x.pad == pad) {
-                Some(x) => x.layers.retain(|l| bare.contains(l)),
-                None => found.push(pcb::Stripped { id, pad, layers: bare }),
-            }
-        }
+        let touched = touched_rings(b, &inner, &cands.iter().map(|c| c.2.clone()).collect());
+        let mut kept = 0;
+        let found: Vec<pcb::Stripped> = cands.into_iter().map(|(id, pad, key, mut layers)| {
+            let all = layers.len();
+            layers.retain(|l| !touched.contains(&(key.clone(), *l)));
+            kept += all - layers.len();
+            pcb::Stripped { id, pad, layers }
+        }).collect();
         let removed: usize = found.iter().map(|x| x.layers.len()).sum();
         let objects = found.iter().filter(|x| !x.layers.is_empty()).count();
         let b = board_mut(s, a.board)?;
@@ -390,7 +422,7 @@ cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Sha
             }
         }
         b.stripped.sort_by(|x, y| (x.id, &x.pad).cmp(&(y.id, &y.pad)));
-        Ok(json!({"objects": objects, "pad_shapes_removed": removed}))
+        Ok(json!({"objects": objects, "pad_shapes_removed": removed, "pad_shapes_kept": kept}))
     });
 
 /// KiCad removes unused pads itself, keeping a layer only where something connects, so it gives
@@ -563,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn exports_leave_removed_pads_out_or_say_they_cannot() {
+    fn exports_leave_removed_pads_out() {
         let mut s = usb_led();
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
@@ -597,15 +629,18 @@ mod tests {
         let mut t = s.project.clone();
         t.boards[0].stripped[0].layers.truncate(1);
         assert!(super::kicad_pads_warning(&t).is_some());
-        // A new Altium file's via records are the short form, so vias and pads are all named.
-        // One for each pad: pads of one part that share a name share one entry.
-        let b = &s.project.boards[0];
-        let n: usize = b.stripped.iter().filter(|x| !x.layers.is_empty()).map(|x| match &x.pad {
-            Some(name) => b.components.iter().filter(|c| c.id == x.id).flat_map(|c| &c.footprint.items).filter(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == *name)).count(),
-            None => 1,
-        }).sum();
+        // A new Altium file has them too: nothing to warn of, and the same come back.
+        let layers = |b: &pcb::Board| {
+            let mut l: Vec<_> = b.stripped.iter().filter(|x| !x.layers.is_empty()).map(|x| (x.pad.clone(), x.layers.clone())).collect();
+            l.sort();
+            l
+        };
+        let want = layers(&s.project.boards[0]);
+        assert!(want.iter().any(|x| x.0.is_none()) && want.iter().any(|x| x.0.is_some()));
         let r = s.run("export.altium", json!({"dir": dir.join("altium")})).unwrap();
-        assert!(r["warnings"].to_string().contains(&format!("{n} vias or through-hole pads")), "{n}: {r}");
+        assert!(!r["warnings"].to_string().contains("inner pads removed"), "{r}");
+        let file = std::fs::read_dir(dir.join("altium")).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
+        assert_eq!(layers(&coppercraft_altium_import::import(&file).unwrap().project.boards[0]), want);
         // Layer 2 of 4 becomes the bottom of 2: no pad there may stay removed.
         s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
         assert!(s.project.boards[0].stripped.is_empty());
@@ -634,6 +669,88 @@ mod tests {
         assert_eq!(back.boards[0].stripped, s.project.boards[0].stripped);
         s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true, "restore": true})).unwrap();
         assert_eq!(inner_flashes(&s), before);
+    }
+
+    /// A via at (5, 10) mm, ring 0.6 mm and hole 0.3 mm, on net SIG of a 4-layer board, then `more`.
+    fn one_via(more: &[(&str, Value)]) -> (Session, coppercraft_model::Id) {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        let id = s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "SIG"})).unwrap()["id"].as_u64().unwrap();
+        for (command, params) in more {
+            s.run(command, params.clone()).unwrap_or_else(|e| panic!("{command}: {e}"));
+        }
+        (s, coppercraft_model::Id(id))
+    }
+
+    /// Copper that touches the ring keeps it, however little of the hole it reaches; copper that
+    /// stops short of the ring, or is of another net, does not.
+    #[test]
+    fn a_ring_stays_where_copper_of_its_net_touches_it() {
+        let corners = |x: f64| json!([[format!("{x}mm"), "9mm"], ["25mm", "9mm"], ["25mm", "11mm"], [format!("{x}mm"), "11mm"]]);
+        let shapes = |x: f64, net: &str| {
+            let at = |d: f64| format!("{}mm", x + d);
+            [
+                ("pcb.place.fill", json!({"board": 0, "layer": 1, "net": net, "a": [at(0.0), "9mm"], "b": ["25mm", "11mm"]})),
+                ("pcb.place.region", json!({"board": 0, "kind": "copper", "layer": 1, "net": net, "points": corners(x)})),
+                ("pcb.pour.add", json!({"board": 0, "layer": 1, "net": net, "points": corners(x), "settings": {"connect": "direct", "remove_islands": false}})),
+                ("pcb.place.line", json!({"board": 0, "layer": 1, "net": net, "points": [[at(0.1), "10mm"], ["25mm", "10mm"]], "width": "0.2mm"})),
+                ("pcb.place.pad", json!({"board": 0, "at": [at(0.5), "10mm"], "size": ["1mm", "1mm"], "shape": "rect", "hole": "0.3mm", "name": "1", "net": net})),
+            ]
+        };
+        for (x, net, stays) in [(5.12, "SIG", true), (5.2, "SIG", true), (5.29, "SIG", true), (5.4, "SIG", false), (5.2, "OTHER", false)] {
+            for more in shapes(x, net) {
+                let (mut s, via) = one_via(std::slice::from_ref(&more));
+                let r = s.run("pcb.tools.remove_unused_pad_shapes", json!({"items": [via.0]})).unwrap();
+                let pad = more.0 == "pcb.place.pad";
+                let want: &[pcb::Layer] = if !stays { &[pcb::Layer::Copper(1), pcb::Layer::Copper(2)] } else if pad { &[] } else { &[pcb::Layer::Copper(2)] };
+                assert_eq!(s.project.boards[0].stripped_layers(via, None), want, "{} at {x} on {net}", more.0);
+                assert_eq!(r["pad_shapes_removed"], want.len(), "{r}");
+                assert_eq!(r["pad_shapes_kept"], 2 - want.len(), "{r}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pour_that_is_not_poured_or_is_out_of_date_keeps_the_ring() {
+        let pour = ("pcb.pour.add", json!({"board": 0, "layer": 1, "net": "SIG", "points": [["5.2mm", "9mm"], ["25mm", "9mm"], ["25mm", "11mm"], ["5.2mm", "11mm"]]}));
+        for old_fill in [false, true] {
+            let (mut s, via) = one_via(std::slice::from_ref(&pour));
+            let b: &mut pcb::Board = &mut s.project.boards[0];
+            for i in b.items.iter_mut() {
+                let pcb::Kind::Pour(p) = &mut i.kind else { continue };
+                if old_fill {
+                    // Its outline was moved away since: what the Gerbers would plot still touches.
+                    assert!(!p.fill.is_empty());
+                    p.outline.iter_mut().for_each(|q| q.x += 2_000_000);
+                } else {
+                    p.fill = Default::default();
+                }
+            }
+            s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
+            assert_eq!(s.project.boards[0].stripped_layers(via, None), [pcb::Layer::Copper(2)], "old fill: {old_fill}");
+        }
+    }
+
+    /// Two overlapping rings can be all that joins a blind via to a through one.
+    #[test]
+    fn a_ring_stays_where_a_part_or_another_via_touches_it() {
+        let (mut s, via) = one_via(&[("pcb.place.via", json!({"board": 0, "at": ["5.5mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "SIG"}))]);
+        let blind = vias(&s).iter().map(|v| v.0).find(|id| *id != via.0).unwrap();
+        s.run("pcb.tools.convert_via_style", json!({"items": [blind], "from": 0, "to": 1})).unwrap();
+        s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
+        assert_eq!(s.project.boards[0].stripped_layers(via, None), [pcb::Layer::Copper(2)]);
+        // Copper drawn in a part, on the bottom side: its Copper(2) is the board's Copper(1).
+        let (mut s, via) = one_via(&[]);
+        let mut part = (*usb_led().project.boards[0].components[0]).clone();
+        part.placement = coppercraft_model::geom::BoardPlacement { at: coppercraft_model::geom::pt(5_250_000, 10_000_000), rotation: 0.0, mirror: true };
+        let net = s.project.boards[0].net("SIG");
+        let end = coppercraft_model::geom::pt(0, 3_000_000);
+        part.footprint.items = vec![pcb::Item { id: coppercraft_model::Id(900), origin: None, net, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(2), a: Default::default(), b: end, width: 100_000 } }];
+        s.project.boards[0].components.push(part.into());
+        s.run("pcb.tools.remove_unused_pad_shapes", json!({"items": [via.0]})).unwrap();
+        assert_eq!(s.project.boards[0].stripped_layers(via, None), [pcb::Layer::Copper(2)]);
     }
 
     #[test]

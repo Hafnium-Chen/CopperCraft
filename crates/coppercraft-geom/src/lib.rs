@@ -260,6 +260,11 @@ impl Arc {
     pub fn is_circle(&self) -> bool {
         self.sweep.abs() >= 360.0
     }
+    /// Whether the arc is too short to have two ends: they round to the same point. A fab file
+    /// would show it as a full circle.
+    pub fn is_dot(&self) -> bool {
+        self.sweep.abs() < 180.0 && self.start_point() == self.end_point()
+    }
     /// Whether an angle lies within the swept range.
     pub fn covers(&self, deg: f64) -> bool {
         if self.is_circle() {

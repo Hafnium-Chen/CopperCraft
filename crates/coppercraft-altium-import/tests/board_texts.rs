@@ -2,17 +2,17 @@
 //! other texts (#1060), special strings and long texts (#1062). Hand-made boards, and the corpus
 //! when there is one.
 
-use coppercraft_altium::pcb::{PcbDoc, Primitive};
-use coppercraft_altium_import::{import, writeback::render_new};
+use coppercraft_altium::pcb::{PcbDoc, Primitive, nm_to_units};
+use coppercraft_altium_import::{board_read_otherwise, import, writeback::render_new};
 use coppercraft_model::geom::{BoardPlacement, Point, pt};
-use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer, Text};
+use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer, Text, TextBox};
 use coppercraft_model::{Id, Origin, Param, Project};
 use std::collections::BTreeMap;
 
 const ASSEMBLY: Layer = Layer::Mechanical(13);
 
 fn text(id: u64, layer: Layer, text: &str) -> Item {
-    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default() };
+    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     Item { id: Id(id), origin: None, net: None, kind: Kind::Text(text) }
 }
 
@@ -113,6 +113,62 @@ fn special_strings_and_long_texts_are_marked_as_altium_does() {
         assert_eq!((m[225], &m[226..230], m[132]), (1, &t.layer().v7_id().unwrap().to_le_bytes()[..], 3));
     }
     assert_eq!(texts(&back.boards[0]), texts(&p.boards[0]));
+}
+
+/// Byte 230 says that a text has a box. Altium wraps a text only in one, and only there shows special
+/// strings that stand among other words or on several lines.
+#[test]
+fn a_text_keeps_its_box() {
+    let boxed = |id, words: &str, justify| {
+        let mut it = text(id, Layer::TopOverlay, words);
+        let Kind::Text(t) = &mut it.kind else { unreachable!() };
+        t.text_box = Some(TextBox { width: 12_700_000, height: 2_540_000, justify });
+        it
+    };
+    let p = project(vec![], vec![boxed(1, ".project_title\r\n.revision1", 3), boxed(2, "Keep this side of the module clear", 5), text(3, Layer::TopOverlay, "Plain")]);
+    let (doc, back) = there_and_back("boxes", &p);
+    let boxes: Vec<_> = doc.texts().iter().map(|t| t.text_box()).collect();
+    let (w, h) = (nm_to_units(12_700_000), nm_to_units(2_540_000));
+    assert_eq!(boxes, [Some((w, h, 3)), Some((w, h, 5)), None]);
+    let kept = |p: &Project| p.boards[0].items.iter().map(|i| if let Kind::Text(t) = &i.kind { (t.text.clone(), t.text_box) } else { unreachable!() }).collect::<Vec<_>>();
+    assert_eq!(kept(&back), kept(&p));
+    // Revision 12 did not read them, so only a board with one is to be imported again.
+    assert!(board_read_otherwise(12, &p).is_some_and(|w| w.contains("boxes") && w.contains("import it again")));
+    assert_eq!(board_read_otherwise(12, &project(vec![], vec![text(3, Layer::TopOverlay, "Plain")])), None);
+}
+
+/// Text that Altium sets on several lines in its box is drawn here on one, which the import says once
+/// for the board; not for text that is on one line there too.
+#[test]
+fn text_that_wraps_in_altium_is_said() {
+    let boxed = |id, layer, words: &str, share: f64| {
+        let mut it = text(id, layer, words);
+        let Kind::Text(t) = &mut it.kind else { unreachable!() };
+        t.font = coppercraft_model::pcb::TextFont::StrokeAltium;
+        let width = coppercraft_model::stroke_font::width_spaced(words, t.height, true) as f64 * share;
+        t.text_box = Some(TextBox { width: width as i64, height: 5_000_000, justify: 3 });
+        it
+    };
+    let said = |name: &str, items: Vec<Item>| {
+        let (files, _) = render_new(&project(vec![], items)).unwrap();
+        let dir = std::env::temp_dir().join(format!("coppercraft-wrapped-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+        std::fs::write(dir.join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
+        let warnings = import(&dir.join("P.PrjPcb")).unwrap().warnings;
+        std::fs::remove_dir_all(&dir).ok();
+        warnings.into_iter().filter(|w| w.contains("several lines")).collect::<Vec<_>>()
+    };
+    let top = Layer::TopOverlay;
+    let fine = vec![boxed(1, top, "Fits its box", 1.2), boxed(2, top, "Only just wider", 0.95), boxed(3, top, "ONEWORD", 0.4), text(4, top, "No box at all"), boxed(5, top, ".t", 20.0)];
+    assert_eq!(said("fine", fine), [""; 0]);
+    let mut wrong = vec![boxed(1, Layer::Mechanical(1), "SHUTTER SYNC", 0.6), boxed(2, top, "Two\r\nlines", 2.0), boxed(3, top, ".t", 1.5)];
+    let w = said("wrong", wrong.clone());
+    assert_eq!(w.len(), 1);
+    assert!(w[0].starts_with("B.PcbDoc: 3 texts that Altium sets on several lines are drawn here on one") && w[0].contains("board: \"A long board name\" on Top Overlay, \"Two lines\" on Top Overlay, \"SHUTTER SYNC\" on Mechanical 1. Check them"), "{}", w[0]);
+    wrong.extend((4..9).map(|k| boxed(k, Layer::BottomOverlay, &format!("Again {}", k / 2), 0.5)));
+    let w = said("many", wrong);
+    assert!(w[0].contains("8 texts") && w[0].contains("\"Again 2\" on Bottom Overlay (2 times)") && w[0].contains("on Top Overlay and 1 more. Check"), "{}", w[0]);
 }
 
 /// Boards from the corpus have the same texts in a new file.

@@ -279,8 +279,9 @@ impl Origins {
 
 /// What Altium worked a rule's impedance sizes out for ([`BASIS`]) is a note of ours, which a design
 /// imported before it was kept has not. It goes with the sizes Altium has now, so all three get the
-/// one of `theirs`, or of the base for a rule that is gone there, and it is never a change.
-fn one_basis(base: &mut Project, ours: &mut Project, theirs: &Project) {
+/// one of `theirs`, or of the base for a rule that is gone there, and it is never a change. Nor is
+/// `All` for a scope that is empty in a rule made here, which is how the export writes it.
+fn trip_of_rules(base: &mut Project, ours: &mut Project, theirs: &Project) {
     fn twin<'a>(b: Option<&'a Board>, r: &Rule) -> Option<&'a Rule> {
         let rules = || b.into_iter().flat_map(|b| &b.rules).filter(|x| x.kind() == r.kind() && x.unique_id() == r.unique_id());
         // Rules copied in Altium share one unique id, so the name goes first.
@@ -295,7 +296,23 @@ fn one_basis(base: &mut Project, ours: &mut Project, theirs: &Project) {
             for (k, note) in put {
                 b.rules[k].set(BASIS, note);
             }
+            let filled: Vec<(usize, Rule)> = b.rules.iter().enumerate().filter_map(|(k, r)| {
+                let (full, t) = (r.clone().with_scopes(), twin(new, r)?);
+                (full != *r && (full.scope1(), full.scope2()) == (t.scope1(), t.scope2())).then_some((k, full))
+            }).collect();
+            for (k, r) in filled {
+                b.rules[k] = r;
+            }
         }
+    }
+}
+
+/// The rules of `b` in the order `like` has them, those it has not last. Which rule wins goes by its
+/// priority, and a new Altium file has its rules in another order, so their order is no change.
+fn one_rule_order(b: &mut Shared<Board>, like: &Board) {
+    let place = |r: &Rule| like.rules.iter().position(|x| x.kind() == r.kind() && x.name() == r.name()).unwrap_or(usize::MAX);
+    if !b.rules.is_sorted_by_key(place) {
+        b.rules.sort_by_key(place);
     }
 }
 
@@ -320,6 +337,25 @@ fn give_heights(ours: &mut Project, base: &Project) {
             if let Some((at, h)) = heights.get(&c.id).filter(|_| of(c).is_none()) {
                 let at = c.params.len().min(*at);
                 b.components[k].params.insert(at, h.clone());
+            }
+        }
+    }
+}
+
+/// Give each text of `ours` that has no box, on a board or in a footprint, the one it has in `base`:
+/// a design imported before boxes were read has none, and no command here takes one away.
+fn give_boxes(ours: &mut Project, base: &Project) {
+    for b in &mut ours.boards {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        let texts = from.items.iter().map(|i| &**i).chain(from.components.iter().flat_map(|c| &c.footprint.items));
+        let boxes: HashMap<Id, pcb::TextBox> = texts.filter_map(|i| if let pcb::Kind::Text(t) = &i.kind { Some((i.id, t.text_box?)) } else { None }).collect();
+        let lacks = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Text(t) if t.text_box.is_none()) && boxes.contains_key(&i.id);
+        let give = |i: &mut pcb::Item| if let pcb::Kind::Text(t) = &mut i.kind { t.text_box = boxes.get(&i.id).copied() };
+        // Only what lacks one is touched: the rest stays shared with the open design.
+        if !boxes.is_empty() {
+            b.items.iter_mut().filter(|i| lacks(i)).for_each(|i| give(i));
+            for c in b.components.iter_mut().filter(|c| c.footprint.items.iter().any(lacks)) {
+                c.footprint.items.iter_mut().filter(|i| lacks(i)).for_each(give);
             }
         }
     }
@@ -368,6 +404,12 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     let mut ours = ours.clone();
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
+    // As read now: a board imported before these were kept has none, which is no change made here.
+    for (i, j) in board_pairs(&ours, &base) {
+        if ours.boards[i].not_held != base.boards[j].not_held {
+            ours.boards[i].not_held.clone_from(&base.boards[j].not_held);
+        }
+    }
     for p in [&mut base, &mut ours, &mut theirs] {
         coppercraft_connect::variants::load(p);
         p.boards.iter_mut().for_each(|b| one_net_a_name(b));
@@ -399,6 +441,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     renumber(&mut base, &mut ids, &mut next);
     let (mut ids, asks) = start_from(exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
     give_heights(&mut ours, &base);
+    give_boxes(&mut ours, &base);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     renumber(&mut theirs, &mut ids, &mut next);
@@ -406,7 +449,12 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     origins.give(&mut base);
     origins.give(&mut ours);
     ours.next_id = next;
-    one_basis(&mut base, &mut ours, &theirs);
+    trip_of_rules(&mut base, &mut ours, &theirs);
+    for b in base.boards.iter_mut().chain(&mut theirs.boards) {
+        if let Some(like) = ours.boards.iter().find(|x| x.id == b.id) {
+            one_rule_order(b, like);
+        }
+    }
     // What the import knows nothing of is not a difference.
     for p in [&mut base, &mut theirs] {
         (p.libraries, p.logo, p.templates, p.stamp) = (ours.libraries.clone(), ours.logo.clone(), ours.templates.clone(), ours.stamp.clone());

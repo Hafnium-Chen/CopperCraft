@@ -1,5 +1,6 @@
 //! PrjPcb: an INI file listing the documents, variants and project parameters.
 
+use crate::variants::number;
 use coppercraft_connect::channel_names::{DEFAULT_FORMAT, FORMAT_PARAM};
 use coppercraft_connect::{NAMING_PARAMS, NetScope, SCOPE_PARAM, naming_option, net_scope};
 use coppercraft_model::{Param, PartRef, Project, StoredVariant};
@@ -44,6 +45,14 @@ impl Prj {
         self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Design")).find_map(|(_, kv)| get(kv, key))
     }
 
+    /// Set Flat where Altium's Automatic means that and ours does not, once `p` has its sheets.
+    pub fn settle_scope(&self, p: &mut Project) {
+        if net_scope(p) == NetScope::Automatic && self.scope_mode().is_none_or(|m| scope_of(m).is_some()) && coppercraft_connect::ports_alone(p) {
+            p.params.retain(|q| !q.name.eq_ignore_ascii_case(SCOPE_PARAM));
+            p.params.insert(0, Param { name: SCOPE_PARAM.into(), value: NetScope::Flat.name().into() });
+        }
+    }
+
     /// A warning when the project sets a net identifier scope Altium does not document.
     pub fn scope_warning(&self, p: &Project) -> Option<String> {
         let mode = self.scope_mode()?;
@@ -65,6 +74,36 @@ impl Prj {
         found.truncate(10);
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         (!found.is_empty()).then(|| format!("no order number was read for the alternate part of {}{more}: its MPN and supplier numbers are empty in that variant's BOM, and a value it does not list is shown as the alternate's Comment or library reference. Set them with project.variant.set_param, or choose the library part with project.variant.alternate", found.join(", ")))
+    }
+
+    /// A warning naming the changed values that Altium gives to another part, or to none: it goes by
+    /// the part's line above a value, not by the part named beside it. Exports before 0.2 had all
+    /// the values at the end.
+    pub fn misplaced_warning(&self) -> Option<String> {
+        let mut found = vec![];
+        for kv in self.sections("ProjectVariant") {
+            let (mut above, mut counted) = (None, false);
+            for (k, val) in kv {
+                let field = |name| crate::variants::field(val, name);
+                if number(k, "Variation").is_some() {
+                    above = field("Designator");
+                } else if k == "ParamVariationCount" {
+                    counted = true;
+                } else if let Some(n) = number(k, "ParamVariation")
+                    && let Some(d) = get(kv, &format!("ParamDesignator{n}")).or(field("Designator"))
+                    && (counted || above != Some(d))
+                {
+                    let part = format!("{d} in {}", get(kv, "Description").unwrap_or_default());
+                    if !found.contains(&part) {
+                        found.push(part);
+                    }
+                }
+            }
+        }
+        let more = found.len().saturating_sub(10);
+        found.truncate(10);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        (!found.is_empty()).then(|| format!("the project file has the changed values of {}{more} in a place where Altium misses them or gives them to another part, as CopperCraft wrote them before 0.2. They are right here. To put them right in the file, change a value in each of those variants and export again, and until then do not order from Altium's parts list", found.join(", ")))
     }
 
     /// The Altium unique id each variant's Variation lines give a designator, which finds the
@@ -132,12 +171,17 @@ impl Prj {
                 }
             }
             // Parameter variations: ParamVariationN holds ParameterName and VariantValue, and
-            // ParamDesignatorN (or a Designator field in the same line) names the part.
+            // ParamDesignatorN (or a Designator field in the same line) names the part, which is the
+            // one with the line above it.
+            let mut above = None;
             for (k, val) in kv {
-                let Some(n) = k.strip_prefix("ParamVariation").filter(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit())) else { continue };
+                if number(k, "Variation").is_some() {
+                    above = crate::variants::field(val, "Designator");
+                }
+                let Some(n) = number(k, "ParamVariation") else { continue };
                 let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
                 let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
-                let d = get(kv, &format!("ParamDesignator{n}")).or(f("Designator"));
+                let d = get(kv, &format!("ParamDesignator{n}")).or(f("Designator")).or(above);
                 if let (Some(d), Some(name), Some(value)) = (d, f("ParameterName"), f("VariantValue")) {
                     v.overrides.push((PartRef::Legacy(d.to_string()), Param { name: name.into(), value: value.into() }));
                 }
@@ -161,6 +205,17 @@ fn scope_of(mode: &str) -> Option<NetScope> {
 /// The `HierarchyMode` line for `scope`.
 pub fn scope_line(scope: NetScope) -> String {
     format!("HierarchyMode={}", SCOPES.iter().position(|s| *s == scope).unwrap_or(0))
+}
+
+/// The scope the project file `file` should say for `project`. An Automatic that Altium reads as the
+/// Flat of `project` stays.
+pub fn scope_for(file: &[u8], project: &Project) -> NetScope {
+    let mut was = Project::new("");
+    Prj::parse(&String::from_utf8_lossy(file)).apply(&mut was);
+    match (coppercraft_connect::altium_scope(project), net_scope(&was)) {
+        (NetScope::Flat, NetScope::Automatic) if coppercraft_connect::ports_alone(project) => NetScope::Automatic,
+        (scope, _) => scope,
+    }
 }
 
 /// The project file with its scope set to `scope`: that one line changed or added, every other

@@ -22,6 +22,7 @@ mod prj;
 mod sch;
 mod top;
 mod variants;
+mod wrapped;
 
 pub use pcb::board;
 pub use sch::sheet;
@@ -61,6 +62,17 @@ pub struct Imported {
     pub warnings: Vec<String>,
     /// Things worth knowing about the import that need no action.
     pub info: Vec<String>,
+    /// Boards an older import read otherwise in a way the project does not show: the file, and why.
+    misplaced: Vec<(String, String)>,
+}
+
+impl Imported {
+    /// Why this import, made now, cannot be compared with `ours`, an older one of the same files,
+    /// as far as only the files tell. [`board_read_otherwise`] has the rest.
+    pub fn read_otherwise(&self, ours: &Project) -> Option<String> {
+        let older = |file: &str| ours.boards.iter().any(|b| b.imported < pcb::PADS_REV && base_name(&b.file).eq_ignore_ascii_case(base_name(file)));
+        self.misplaced.iter().find(|(file, _)| older(file)).map(|(_, why)| why.clone())
+    }
 }
 
 pub(crate) fn origin(file: &str, stream: &str, index: usize) -> Option<Origin> {
@@ -90,6 +102,15 @@ pub(crate) fn document_names(dir: &Path, docs: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+/// The sheet symbols whose file name several sheets have, so the wrong one may be under them.
+fn sheets_in_doubt(p: &Project) -> Vec<String> {
+    let symbols = p.sheets.iter().flat_map(|s| s.items.iter().filter_map(move |i| if let coppercraft_model::sch::Kind::SheetSymbol(ss) = &i.kind { Some((s, ss)) } else { None }));
+    symbols.filter_map(|(sheet, ss)| {
+        let fits: Vec<&str> = coppercraft_model::frame::sheets_in_doubt(p, ss).into_iter().map(|i| p.sheets[i].file.as_str()).collect();
+        (fits.len() > 1).then(|| format!("sheet symbol {} on {} says {}, and the project has {} sheets of that name ({}). The first is used, so check the nets of this symbol; if another is meant, set the symbol's file to it in Properties", ss.name, sheet.name, ss.file, fits.len(), fits.join(", ")))
+    }).collect()
+}
+
 /// Why a sheet imported as revision `was` cannot be compared with `fresh`, an import of the same
 /// files made now, or None when it was read the same. Each revision has its own condition: what
 /// it reads differently in this project from the one before it.
@@ -107,6 +128,7 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::NAMES_REV => shared_name(fresh),
         pcb::PART_NAMES_REV => channel_part(fresh),
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
+        pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -123,6 +145,22 @@ fn split_plane(fresh: &Project) -> Option<String> {
     let area = |i: &coppercraft_model::pcb::Item| matches!(&i.kind, Kind::Pour(p) if matches!(p.layer, Layer::Plane(_))) && i.origin.as_ref().is_some_and(|o| o.stream == "Polygons6");
     let b = fresh.boards.iter().find(|b| b.items.iter().any(|i| area(i)))?;
     Some(format!("this design was imported by an older CopperCraft, which left the split internal planes of {} without copper; import it again", b.name))
+}
+
+/// A through-hole pad was drawn on the inner layers it was removed on before `PADS_REV`.
+fn removed_pads(fresh: &Project) -> Option<String> {
+    use coppercraft_model::pcb::Kind;
+    let pad = |b: &coppercraft_model::pcb::Board, s: &coppercraft_model::pcb::Stripped| s.pad.is_some() || b.items.iter().any(|i| i.id == s.id && matches!(i.kind, Kind::Pad(_)));
+    let b = fresh.boards.iter().find(|b| b.stripped.iter().any(|s| pad(b, s)))?;
+    Some(format!("this design was imported by an older CopperCraft, which drew through-hole pads of {} on inner layers they were removed on, where they can short to other copper; import it again", b.name))
+}
+
+/// A text did not have its box before `PADS_REV`.
+fn boxed_text(fresh: &Project) -> Option<String> {
+    use coppercraft_model::pcb::{Item, Kind};
+    let boxed = |i: &Item| matches!(&i.kind, Kind::Text(t) if t.text_box.is_some());
+    let b = fresh.boards.iter().find(|b| b.items.iter().any(|i| boxed(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(boxed)))?;
+    Some(format!("this design was imported by an older CopperCraft, which did not read the boxes that texts of {} are in; import it again", b.name))
 }
 
 /// Drawings and pads on Mechanical 17 to 32 were read on 16 before `HIGH_REV`.
@@ -219,7 +257,7 @@ pub fn on_grid(nm: coppercraft_model::geom::Coord) -> coppercraft_model::geom::C
 pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
     let mut out = Imported { project: Project::new(&stem), ..Imported::default() };
-    let mut unique_ids = std::collections::BTreeMap::new();
+    let (mut file, mut unique_ids) = (None, std::collections::BTreeMap::new());
     // The file with the symbols of the alternate parts goes with the project file.
     let mut symbols = None;
     let docs: Vec<PathBuf> = match ext(path).as_str() {
@@ -231,6 +269,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             symbols = writeback::alternates_beside(path, &text);
             out.warnings.extend(prj.scope_warning(&out.project));
             out.warnings.extend(prj.alternate_warning(&out.project));
+            out.warnings.extend(prj.misplaced_warning());
             let dir = path.parent().unwrap_or(Path::new("."));
             let mut docs = vec![];
             for d in prj.documents() {
@@ -244,6 +283,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             if docs.is_empty() {
                 return Err(Error::Empty(file_name(path)));
             }
+            file = Some(prj);
             docs
         }
         "schdoc" | "pcbdoc" => vec![path.to_path_buf()],
@@ -278,6 +318,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             for (n, what) in pcb::planes_filled(&b).into_iter().zip(["", " area"]).filter(|(n, _)| *n > 0) {
                 out.info.push(format!("{name}: {n} internal plane{what}{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" }));
             }
+            out.misplaced.extend(pcb::misplaced(&doc, &b).map(|why| (name.clone(), why)));
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
         }
@@ -288,7 +329,9 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         let more = if special.len() > 10 { format!(" and {} more", special.len() - 10) } else { String::new() };
         out.warnings.push(format!("{}{more}: Altium gives these parts a special type whose number CopperCraft does not know. They were imported as Standard, so they will be in the BOM; check them in Altium and set each one's Type in Properties", special[..special.len().min(10)].join(", ")));
     }
+    out.warnings.extend(sheets_in_doubt(&out.project));
     out.warnings.extend(top::choose(&mut out.project, path, &symbols));
+    file.iter().for_each(|prj| prj.settle_scope(&mut out.project));
     let sheets = out.project.clone();
     let design = coppercraft_connect::channels::parts(&sheets);
     let part_of_it = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(&sheets));
@@ -296,6 +339,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     // Each board part says which schematic part it is, as Update PCB would have it.
     out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b));
     out.warnings.extend(other_channel_names(&design, &out.project.boards));
+    // The words of a text come from the whole project.
+    out.warnings.extend((0..out.project.boards.len()).filter_map(|i| wrapped::warning(&out.project, i)));
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {

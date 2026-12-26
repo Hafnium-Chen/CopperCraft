@@ -37,6 +37,23 @@ pub(super) fn wanted(design: &channels::Design) -> Vec<Want> {
     out
 }
 
+/// The part as a board gets it: a comment that names a parameter (`=Value`) as the text it shows,
+/// which is what Altium's boards hold. One that leads nowhere is left out, so the board keeps its
+/// own, and comes back beside the part.
+pub(super) fn with_shown_comment(part: &sch::Component) -> (sch::Component, Option<String>) {
+    use coppercraft_model::params::{comment, reference_name};
+    let mut out = part.clone();
+    let Some(k) = out.params.iter().position(|p| p.name.eq_ignore_ascii_case("Comment") && reference_name(&p.value).is_some()) else { return (out, None) };
+    match comment(part).filter(|c| c != "*" && reference_name(c).is_none()) {
+        Some(shown) => out.params[k].value = shown,
+        None => {
+            let lost = out.params.remove(k).value;
+            return (out, Some(lost));
+        }
+    }
+    (out, None)
+}
+
 /// Refuse a design in which two parts have one designator and unit: the board can have only one
 /// footprint of that name, and it would get the nets of both.
 pub(super) fn distinct(design: &channels::Design) -> Result<(), Error> {

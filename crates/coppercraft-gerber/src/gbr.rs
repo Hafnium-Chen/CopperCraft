@@ -158,6 +158,10 @@ impl Gerber {
                 let _ = writeln!(self.body, "{}D01*", xy(*b));
                 self.pos = Some(*b);
             }
+            Prim::Arc(arc, w) if arc.is_dot() => {
+                let at = arc.start_point();
+                self.add(&Prim::Draw(at, at, *w), attr);
+            }
             Prim::Arc(arc, w) => {
                 self.select(Ap::C((*w).max(1)), func);
                 let s = arc.start_point();

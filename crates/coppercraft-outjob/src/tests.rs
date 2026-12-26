@@ -1024,3 +1024,124 @@ fn pick_and_place_follows_the_jobs_gerbers_to_absolute_zero() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Runs `outputs` (container, name, kind) for the LED board into folders `a`, `b`, ... and gives the folder.
+fn run_outputs(name: &str, containers: Vec<Vec<(&str, Kind)>>, only: Option<&str>) -> Result<(std::path::PathBuf, Report)> {
+    run_outputs_of(&led_project(), name, containers, only)
+}
+
+fn run_outputs_of(project: &coppercraft_model::Project, name: &str, containers: Vec<Vec<(&str, Kind)>>, only: Option<&str>) -> Result<(std::path::PathBuf, Report)> {
+    let root = scratch(name);
+    let mut job = OutJob::new("t");
+    for (folder, outputs) in ["a", "b"].iter().zip(containers) {
+        job.containers.push(Container { name: folder.to_string(), folder: folder.to_string(), zip: false, outputs: outputs.into_iter().map(|(n, k)| Output::new(n, k)).collect(), extra: Default::default() });
+    }
+    let report = run(&job, project, 0, &root, only)?;
+    Ok((root, report))
+}
+
+/// The Gerber job file and the readme list the files the job's Gerber and drill outputs write, and
+/// no layer that was left out (#690).
+#[test]
+fn the_job_file_and_readme_list_only_the_layers_written() {
+    let g = |stem: &str, layers: &[&str], exclude: &[&str]| GerberSettings { stem: stem.into(), layers: layers.iter().map(|l| l.to_string()).collect(), exclude: exclude.iter().map(|l| l.to_string()).collect(), ..Default::default() };
+    let rest = || vec![("Job", Kind::GerberJob(GerberSettings::default())), ("Notes", Kind::FabNotes(Default::default()))];
+    let cases = [
+        ("some", vec![("G", Kind::Gerber(g("", &["F_Cu", "Edge_Cuts"], &[]))), ("D", Kind::NcDrill(GerberSettings::default()))]),
+        ("without", vec![("G", Kind::Gerber(g("", &[], &["F_Paste", "B_Paste"]))), ("D", Kind::NcDrill(GerberSettings::default()))]),
+        ("two", vec![("G", Kind::Gerber(g("cu", &["F_Cu", "B_Cu"], &[]))), ("H", Kind::Gerber(g("edge", &["Edge_Cuts"], &[]))), ("D", Kind::NcDrill(g("holes", &[], &[])))]),
+        ("no drill", vec![("G", Kind::Gerber(GerberSettings::default()))]),
+    ];
+    for (name, outputs) in cases {
+        let mut listed = vec![];
+        // Making one output alone lists the same files.
+        for only in [Some("Notes"), Some("Job"), None] {
+            let (root, report) = run_outputs("listed", vec![outputs.iter().cloned().chain(rest()).collect()], only).unwrap();
+            let text = |o: &OutputReport| std::fs::read_to_string(root.join("a").join(&o.files[0])).unwrap();
+            let mut written: Vec<String> = report.outputs.iter().flat_map(|o| o.files.clone()).collect();
+            written.sort();
+            for o in &report.outputs {
+                let mut names: Vec<String> = match o.output.as_str() {
+                    "Job" => {
+                        let v: serde_json::Value = serde_json::from_str(&text(o)).unwrap();
+                        v["FilesAttributes"].as_array().unwrap().iter().map(|f| f["Path"].as_str().unwrap().to_string()).chain(o.files.clone()).chain(["readme.txt".into()]).collect()
+                    }
+                    "Notes" => text(o).split("\nFILES\n").nth(1).unwrap().lines().map(|l| l.split_whitespace().next().unwrap().to_string()).collect(),
+                    _ => continue,
+                };
+                names.sort();
+                listed.push(names);
+            }
+            if only.is_none() {
+                for names in &listed {
+                    assert_eq!(names, &written, "{name}");
+                }
+                let notes = text(report.outputs.last().unwrap());
+                assert!(notes.contains("PTH    T"), "{name}: the drill table is for the whole board\n{notes}");
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        assert_eq!(listed.len(), 4);
+    }
+}
+
+/// The IPC-2581 file has the mask and paste openings the job's Gerbers have (#690), also from a
+/// container of its own. They count for the pads no rule of the board speaks for, as in the Gerbers.
+#[test]
+fn ipc2581_follows_the_mask_and_paste_of_the_jobs_gerbers() {
+    let undated = |x: &str| x.lines().filter(|l| !l.contains("HistoryRecord") && !l.contains("datetime=")).collect::<Vec<_>>().join("\n");
+    let ruled = led_project();
+    let mut bare = ruled.clone();
+    bare.boards[0].rules.retain(|r| !matches!(r.kind(), coppercraft_model::pcb::RuleKind::SolderMaskExpansion | coppercraft_model::pcb::RuleKind::PasteMaskExpansion));
+    assert!(bare.boards[0].rules.len() < ruled.boards[0].rules.len());
+    let make_of = |project: &coppercraft_model::Project, mask_expansion_mm: f64, paste_expansion_mm: f64, other: Option<f64>| {
+        let g = |mask_expansion_mm| Kind::Gerber(GerberSettings { mask_expansion_mm, paste_expansion_mm, ..Default::default() });
+        let gerbers = [("G", g(mask_expansion_mm))].into_iter().chain(other.map(|m| ("H", g(m)))).collect();
+        let (root, report) = run_outputs_of(project, "ipcmask", vec![gerbers, vec![("I", Kind::Ipc2581)]], Some("I")).unwrap();
+        let x = std::fs::read_to_string(root.join("b").join(&report.outputs[0].files[0])).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        (undated(&x), report.outputs[0].warnings.clone())
+    };
+    let make = |mask, paste, other| make_of(&bare, mask, paste, other);
+    assert_eq!(make_of(&ruled, 0.3, -0.1, None).0, undated(&ipc(&ruled).0), "the board's rules come first");
+    let (plain, wide, paste) = (make(0.05, 0.0, None), make(0.3, 0.0, None), make(0.05, -0.1, None));
+    assert_eq!(plain.0, undated(&ipc(&bare).0));
+    assert_ne!(wide.0, plain.0, "the 0.3 mm mask setting is not in the file");
+    assert_ne!(paste.0, plain.0, "the paste setting is not in the file");
+    assert!(wide.1.is_empty(), "{:?}", wide.1);
+    let two = make(0.3, 0.0, Some(0.1));
+    assert_eq!(two.0, wide.0);
+    assert!(two.1.len() == 1 && two.1[0].contains('G') && two.1[0].contains('H'), "{:?}", two.1);
+}
+
+/// A layer name no Gerber has is refused before anything is written, and one this board does not
+/// plot is said (#690).
+#[test]
+fn an_unknown_gerber_layer_is_refused_with_the_names() {
+    let g = |layers: &[&str], exclude: &[&str]| vec![vec![("G", Kind::Gerber(GerberSettings { layers: layers.iter().map(|l| l.to_string()).collect(), exclude: exclude.iter().map(|l| l.to_string()).collect(), ..Default::default() }))]];
+    for (layers, exclude, bad) in [(&["F_Cu", "Top Layer"][..], &[][..], "Top Layer"), (&[], &["F_Pastes"], "F_Pastes"), (&["In0_Cu"], &[], "In0_Cu"), (&["Mechanical_9"], &[], "Mechanical_9")] {
+        let err = run_outputs("unknown", g(layers, exclude), None).unwrap_err().to_string();
+        assert!(err.contains(bad) && err.contains("Edge_Cuts") && err.contains("V_Score"), "{err}");
+    }
+    assert!(!scratch("unknown").join("a").exists());
+    let (root, report) = run_outputs("unknown", g(&["f_cu", "In1_Cu"], &["Mechanical_1"]), None).unwrap();
+    let o = &report.outputs[0];
+    assert!(o.files.len() == 1 && o.files[0].ends_with("-F_Cu.gbr"), "{:?}", o.files);
+    assert!(o.warnings.len() == 1 && o.warnings[0].contains("In1_Cu"), "{:?}", o.warnings);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An arc whose ends are the same point would be read as a full circle.
+#[test]
+fn ipc2581_draws_an_arc_too_short_to_have_two_ends_as_a_dot() {
+    use coppercraft_geom::{Arc, mm, pt};
+    use coppercraft_model::pcb::{Kind, Layer};
+    let arcs = |sweep| {
+        let mut p = led_project();
+        add(&mut p.boards[0].items, Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(mm(5.0), mm(5.0)), radius: mm(5.0), start: 0.0, sweep }, width: mm(0.25) });
+        let x = ipc(&p).0;
+        (x.matches("<Arc ").count(), x.contains("startX=\"10.0\" startY=\"5.0\" endX=\"10.0\" endY=\"5.0\""))
+    };
+    let none = ipc(&led_project()).0.matches("<Arc ").count();
+    assert_eq!((arcs(0.000_002), arcs(90.0).0), ((none, true), none + 1));
+}

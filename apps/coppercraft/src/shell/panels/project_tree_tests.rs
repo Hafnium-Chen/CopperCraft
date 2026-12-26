@@ -136,7 +136,7 @@ fn the_other_files_of_the_projects_folder_are_in_the_tree() {
     let texts = frame(&ctx, &mut s, vec![]);
     dialog::take_log();
     click(&ctx, &mut s, at(&texts, "Datasheet.pdf"), egui::PointerButton::Primary);
-    assert_eq!(dialog::take_log(), [format!("would show {}", dir.join("docs/Datasheet.pdf").display())]);
+    assert_eq!(dialog::take_log(), [format!("would show {}", dir.join("docs").join("Datasheet.pdf").display())]);
     std::fs::remove_dir_all(&dir).ok();
 }
 

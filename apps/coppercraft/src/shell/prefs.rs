@@ -62,7 +62,7 @@ pub struct Prefs {
     /// Interactive Routing started on a differential pair asks once per session (Route as pair or
     /// Single track) and keeps the answer; off asks every time.
     pub pair_remember: bool,
-    /// A finished route takes the place of the older routing it makes redundant. Off by default: it can remove a track that is still needed.
+    /// A finished route takes the place of the older routing it makes redundant. Off by default.
     pub remove_loops: bool,
     /// Auto-Increment During Placement: Primary steps net labels, ports and sheet entries, Secondary steps pin numbers in the part editor. Negative counts down.
     pub auto_primary: i64,
@@ -771,7 +771,7 @@ impl Shell {
                 });
                 ui.add_space(12.0);
                 title(ui, "Interactive Routing", "What finishing a route does to the net's older tracks.");
-                ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("Off by default. A new route between two places an older one already joined replaces it. It can remove a track that is still needed, so check for unrouted nets after. Off keeps both routes.");
+                ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("Off by default. A new route between two places an older one already joined replaces it. Rings, meshes and stubs that hang off the net at one place stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
                 ui.add_space(12.0);
                 title(ui, "Differential Pairs", "Interactive Routing (P,T) started on a net of a pair offers Route as pair (P,I) or Single track.");
                 ui.checkbox(&mut p.pair_remember, "Remember the choice until CopperCraft closes");

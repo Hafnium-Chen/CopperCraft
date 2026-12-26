@@ -373,6 +373,11 @@ fn place_vias(board: &Board, net: NetId, via: ViaSpec, pours: Option<&[Id]>, can
         if !fit.fits(&shape, &info, Some(net), &all, false) {
             continue;
         }
+        let hole = fit.w.via_hole(p, via.hole, &info, Some(net));
+        if fit.w.hole_clash(&hole, &fit.w.holes).is_some() {
+            continue;
+        }
+        fit.w.holes.push(hole);
         fit.place(shape, info.clone(), Some(net), all.clone());
         out.push(p);
     }

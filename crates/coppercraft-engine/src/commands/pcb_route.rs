@@ -107,10 +107,13 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> 
         area.add(p);
     }
     let new = ch.apply(b, &mut ids.into_iter());
-    let removed = if replace { super::routeclean::auto::replaced(s, board, &new)? } else { vec![] };
-    let pours = repour_crossed(board_mut(s, board)?, area, refill)?;
+    let (removed, kept) = if replace { super::routeclean::auto::replaced(s, board, &new)? } else { (vec![], false) };
+    let b = board_mut(s, board)?;
+    let pours = repour_crossed(b, area, refill)?;
+    let net = b.items.iter().find(|i| new.contains(&i.id)).and_then(|i| b.net_name(i.net?));
     Ok(json!({
         "replaced": removed,
+        "kept_nets": net.filter(|_| kept).into_iter().collect::<Vec<_>>(),
         "repoured": pours.repoured,
         "stale_pours": pours.stale,
         "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
@@ -162,7 +165,7 @@ fn check_pad(b: &pcb::Board, r: &InteractiveRoute, from: &str, to: &str) -> Resu
     Ok(q)
 }
 
-cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. Older routing of the net stays. `remove_loops` true (off by default) removes what the new route makes redundant (the old way between the same places), or cuts it back to where the new route leaves it, and lists it in `replaced`; it can remove a track that is still needed, so check for unrouted nets with `pcb.drc` after.", edits: true,
+cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. Older routing of the net stays. `remove_loops` true (off by default) removes what the new route makes redundant (the old way between the same places), or cuts it back to where the new route leaves it, and lists it in `replaced`. Only a second way between two pads goes: a ring, mesh or stub that hangs off the net at one place stays, and a net that would lose a connection keeps all its routing and is named in `kept_nets`.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to": "D1.2", "width": "0.25mm", "layer": 0, "mode": "walkaround"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -220,8 +223,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                     ring.sort_by_key(|c| (c.x - from.x).abs().max((c.y - from.y).abs()) + (c.x - from.x).abs().min((c.y - from.y).abs()) / 2);
                     spots.extend(ring);
                 }
-                let mut last = None;
-                let mut found = None;
+                let (mut last, mut found, mut why) = (None, None, String::new());
                 for c in spots {
                     let mut r = run()?;
                     let p = r.move_to(c);
@@ -230,7 +232,8 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                         continue;
                     }
                     r.fix();
-                    if r.switch_to(ql).is_err() {
+                    if let Err(e) = r.switch_to(ql) {
+                        why = format!(" ({e})");
                         continue;
                     }
                     let p = r.move_to(q);
@@ -243,7 +246,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                 match (found, last) {
                     (Some(r), _) => r,
                     (None, Some(p)) => return Err(not_reached(b, &format!("{} (with a via next to it, as it is on {})", a.to, layer_name(b, ql)), &p)),
-                    (None, None) => return Err(Error::Refused(format!("no room for a via next to {} to reach {}: add a \"via\" `through` stop where there is room", a.to, layer_name(b, ql)))),
+                    (None, None) => return Err(Error::Refused(format!("no room for a via next to {} to reach {}{why}: add a \"via\" `through` stop where there is room", a.to, layer_name(b, ql)))),
                 }
             }
             _ => {
@@ -259,7 +262,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
         finish(s, a.board, r, a.remove_loops)
     });
 
-cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. Older routing of the net stays. `remove_loops` true (off by default) removes or cuts back what the new route makes redundant, as Altium's Automatically Remove Loops does, and lists it in `replaced`; it can remove a track that is still needed, so check for unrouted nets with `pcb.drc` after.", edits: true,
+cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. Older routing of the net stays. `remove_loops` true (off by default) removes or cuts back what the new route makes redundant, as Altium's Automatically Remove Loops does, and lists it in `replaced`. Only a second way between two pads goes: a ring, mesh or stub that hangs off the net at one place stays, and a net that would lose a connection keeps all its routing and is named in `kept_nets`.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to_points": [["12mm", "8mm"], "via", "D1.2"], "mode": "shove", "corner": "45"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -332,7 +335,7 @@ fn half_extent(p: &FanPad, deg: f64) -> f64 {
     (a.cos().abs() * p.size.x as f64 + a.sin().abs() * p.size.y as f64) / 2.0
 }
 
-cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part (away from the middle of its pads, never in under it), at 45 degree steps, and keeps the clearance rules; pads with no room are listed in `skipped` with why the outward stub did not fit. With `via_in_pad` the via goes in the middle of each pad instead, with no stub (a QFN's exposed pad, fine-pitch parts). Pours the new vias cross are repoured.", edits: true,
+cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part (away from the middle of its pads, never in under it), at 45 degree steps, and keeps the clearance rules, hole to hole too (against every hole and slot, its own net's as well); pads with no room are listed in `skipped` with why the outward stub did not fit. With `via_in_pad` the via goes in the middle of each pad instead, with no stub (a QFN's exposed pad, fine-pitch parts). Pours the new vias cross are repoured.", edits: true,
     example: json!({"board": 0, "net": "GND", "component": "U1", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
