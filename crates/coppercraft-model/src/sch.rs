@@ -24,6 +24,14 @@ pub use part_labels::*;
 pub use text_metrics::*;
 pub use overlaps::*;
 
+impl Sheet {
+    /// An empty sheet as sch.sheet.add makes it: A4 landscape with the usual template.
+    pub fn new(id: Id, name: &str, file: String) -> Sheet {
+        use crate::frame::{NEW, Orientation, PAPERS, paper_size};
+        Sheet { id, name: name.into(), file, size: paper_size(&PAPERS[0], Orientation::Landscape), template: NEW.into(), ..Default::default() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Sheet {
     pub id: Id,

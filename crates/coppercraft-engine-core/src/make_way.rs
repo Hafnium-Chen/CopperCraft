@@ -38,15 +38,29 @@ pub struct Fate {
     pub out: Vec<String>,
     /// Added by somebody else, never open here: they stay in the project.
     pub kept: Vec<String>,
+    /// The work was recovered from an autosave that does not say what the files held: `project`
+    /// and `replaced` are all there are, and none is known to have changed.
+    pub unsure: bool,
 }
 
 impl Fate {
     /// What the `.ccprj` holds itself, for messages.
     pub const PROJECT_HOLDS: &str = "parameters, variants, libraries or other project settings";
 
+    /// Why a save asks when it is [`Fate::unsure`], for messages.
+    pub const UNSURE: &str = "This work was recovered from an autosave that an older version of CopperCraft wrote, or a damaged one, so CopperCraft cannot tell whether the project's files changed since.";
+
     /// In words: "replaces Main.ccsch with what is open here; keeps ...".
     pub fn text(&self) -> String {
         let part = |files: &[String], before: &str, after: &str| (!files.is_empty()).then(|| format!("{before} {}{after}", files.join(", ")));
+        if self.unsure {
+            return [
+                Some("replaces the project's files with what is open here".to_string()),
+                part(&self.trashed, "moves", " to the Trash, as asked when it was removed here"),
+                part(&self.out, "takes", " out of the project (the files stay)"),
+                part(&self.kept, "keeps", " in the project, as it is not in what is open here (open the project again to see it)"),
+            ].into_iter().flatten().collect::<Vec<_>>().join("; ");
+        }
         let project = self.project.as_ref().map(|f| format!("replaces the {} in {f}, which changed on disk, with those open here", Self::PROJECT_HOLDS));
         [
             project,
@@ -207,6 +221,6 @@ impl Session {
         let changed: Vec<_> = self.on_disk.changed().into_iter().filter(|f| *f != header && !out.contains(f)).collect();
         let (trashed, replaced): (Vec<_>, Vec<_>) = changed.into_iter().partition(|f| self.project.doomed.iter().any(|d| d.file == file::place(f)));
         let names = |files: &[std::path::PathBuf]| files.iter().filter_map(name).collect::<Vec<_>>();
-        Fate { project: self.on_disk.project_changed().and_then(|f| name(&f.to_path_buf())), replaced: names(&replaced), trashed: names(&trashed), out: names(&out), kept: names(&file::kept_files(&self.project, path)) }
+        Fate { project: self.on_disk.project_changed().and_then(|f| name(&f.to_path_buf())), replaced: names(&replaced), trashed: names(&trashed), out: names(&out), kept: names(&file::kept_files(&self.project, path)), unsure: self.on_disk.unsure() }
     }
 }

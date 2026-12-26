@@ -1,13 +1,15 @@
 //! The sheets and boards that somebody else added to the `.ccprj` since this session read it: a
 //! save keeps them there, with their files and the models and pictures they show.
 
-use super::{DocRef, LogoRef, ModelRef, Previous, dir_of, listed_in, locate, parse_board, parse_sheet, removed::Left};
-use crate::{Id, Project};
+use super::{DocRef, LogoRef, ModelRef, Previous, dir_of, listed_in, locate, parse_board, parse_sheet, removed::Left, seen::{Seen, older}};
+use crate::{Id, Project, pcb::Board, sch::Sheet};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// A sheet or board as the `.ccprj` lists it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Entry {
     pub id: Id,
     pub sheet: bool,
@@ -88,6 +90,47 @@ impl Keeps {
     pub(super) fn images_with(&self, ours: impl Iterator<Item = String>) -> Vec<LogoRef> {
         ours.chain(self.images.iter().cloned()).collect::<BTreeSet<_>>().into_iter().map(|path| LogoRef { path }).collect()
     }
+}
+
+/// Whether some of `now` is among `ours` as it is, or it has none.
+fn share<'a, T: PartialEq + 'a>(now: impl ExactSizeIterator<Item = &'a T>, mut ours: impl Iterator<Item = &'a T>) -> bool {
+    let now: Vec<&T> = now.collect();
+    now.is_empty() || ours.any(|o| now.contains(&o))
+}
+
+/// The documents of the `.ccprj` at `header` that `project`, autosaved at `at`, had too, for an
+/// autosave that does not say: those with an id it has, unless they were saved since and hold
+/// something else. A wrong no makes a copy, and a wrong yes would lose somebody's work.
+/// Known gap: what somebody else saved before `at` cannot be told from what `project` was made
+/// from. But one with an id it has not is not its own, nor is one of another name that shares
+/// nothing with the one here, which else is that one before it was renamed. One that is as new
+/// has nothing to lose; one with only an outline, a sheet size or the like set has.
+fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTreeSet<Entry> {
+    let dir = dir_of(header);
+    let had = |e: &Entry| {
+        let file = dir.join(super::relative(&e.rel).ok()?);
+        let text = std::fs::read_to_string(&file).ok()?;
+        let (same, ours) = if e.sheet {
+            let (now, ours) = (parse_sheet(&text, &e.rel).ok()?, project.sheets.iter().find(|s| s.id == e.id)?);
+            (now == **ours, now.name == ours.name || now == Sheet::new(now.id, &now.name, now.file.clone()) || !now.items.is_empty() && share(now.items.iter(), ours.items.iter()))
+        } else {
+            let (now, ours) = (parse_board(&text, &e.rel).ok()?, project.boards.iter().find(|b| b.id == e.id)?);
+            let shares = || !(now.items.is_empty() && now.components.is_empty()) && share(now.items.iter(), ours.items.iter()) && share(now.components.iter(), ours.components.iter());
+            (now == **ours, now.name == ours.name || now == Board { file: now.file.clone(), ..Board::new(now.id, &now.name) } || shares())
+        };
+        Some(same || ours && older(&file, at))
+    };
+    super::read_previous(header).order.into_iter().filter(|e| had(e) == Some(true)).collect()
+}
+
+/// What the session that autosaved `project` to `autosave` knew of the project at `header`, when
+/// it left no word of that: its documents there, and the files, which it cannot be sure of.
+pub fn guess_known(project: &Project, header: &Path, autosave: &Path) -> (BTreeSet<Entry>, Seen) {
+    let at = autosave.metadata().and_then(|m| m.modified()).ok();
+    let (docs, dir) = (shared_with(project, header, at), dir_of(header));
+    let theirs: Vec<PathBuf> = super::read_previous(header).order.iter().filter(|e| !docs.contains(e)).filter_map(|e| Some(dir.join(super::relative(&e.rel).ok()?))).filter(|f| f.exists()).collect();
+    let seen = Seen::since(header, at, !theirs.is_empty(), autosave).without(&theirs);
+    (docs, seen)
 }
 
 /// What a save of `project` to `path`, its own file, keeps of others' work.
