@@ -55,15 +55,19 @@ fn fab(s: &mut Session, dir: &Path) -> Vec<usize> {
     fab_says(s, dir, 0, SAYS)
 }
 
-/// How many times each fab output of `board` says `what`.
+/// The commands that make copper or holes of `board`, each into a place of its own under `dir`.
+fn fab_runs(dir: &Path, board: usize, anyway: bool) -> [(&'static str, Value); 4] {
+    [
+        ("export.gerbers", json!({"board": board, "dir": dir.join("g"), "export_anyway": anyway})),
+        ("export.nc_drill", json!({"board": board, "dir": dir.join("d"), "export_anyway": anyway})),
+        ("export.ipc2581", json!({"board": board, "path": dir.join("t.xml"), "export_anyway": anyway})),
+        ("outjob.run", json!({"board": board, "dir": dir.join("job"), "export_anyway": anyway})),
+    ]
+}
+
+/// How many times each fab output of `board` says `what`, made whatever is wrong.
 fn fab_says(s: &mut Session, dir: &Path, board: usize, what: &str) -> Vec<usize> {
-    let runs = [
-        ("export.gerbers", json!({"board": board, "dir": dir.join("g")})),
-        ("export.nc_drill", json!({"board": board, "dir": dir.join("d")})),
-        ("export.ipc2581", json!({"board": board, "path": dir.join("t.xml")})),
-        ("outjob.run", json!({"board": board, "dir": dir.join("job"), "export_anyway": true})),
-    ];
-    runs.into_iter().map(|(cmd, args)| {
+    fab_runs(dir, board, true).into_iter().map(|(cmd, args)| {
         let r = s.run(cmd, args).unwrap_or_else(|e| panic!("{cmd}: {e}"));
         r["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains(what)).count()
     }).collect()
@@ -111,10 +115,72 @@ fn the_kicad_export_says_it_once_and_nothing_on_a_board_held_whole() {
     let dir = tmp.path();
     for square in [true, false] {
         let mut s = reopened(&altium(&dir.join("altium"), square), dir);
-        let r = s.run("export.kicad", json!({"dir": dir.join("kicad")})).unwrap();
+        let r = s.run("export.kicad", json!({"dir": dir.join("kicad"), "export_anyway": true})).unwrap();
         let held = |w: &&Value| w.as_str().unwrap().contains(SAYS);
         assert_eq!(r["warnings"].as_array().unwrap().iter().filter(held).count(), usize::from(square), "{r}");
     }
+}
+
+/// Files with wrong copper or holes are not written unless they are asked for as they are, and what
+/// has neither is written as before.
+#[test]
+fn a_board_the_import_could_not_hold_stops_every_output_with_copper_or_holes_and_no_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for square in [true, false] {
+        let mut s = reopened(&altium(&dir.join("altium"), square), dir);
+        let out = dir.join(format!("out-{square}"));
+        for (cmd, args) in fab_runs(&out, 0, false).into_iter().chain([("export.kicad", json!({"dir": out.join("k")}))]) {
+            let r = s.run(cmd, args);
+            assert_eq!(r.is_err(), square, "{cmd}: {r:?}");
+            let Err(e) = r else { continue };
+            let e = e.to_string();
+            assert!(e.contains(SAYS) && e.contains("J1.1") && e.contains("in Altium") && e.contains("`export_anyway: true`"), "{cmd}: {e}");
+            assert_eq!(coppercraft_engine::commands::export_problems(&e).len(), 1, "{cmd}: {e}");
+            assert!(!out.exists(), "{cmd} wrote something");
+        }
+        for (cmd, args) in [
+            ("export.pick_and_place", json!({"dir": out.join("p")})),
+            ("export.netlist", json!({"dir": out.join("n")})),
+            ("export.pdf.assembly", json!({"path": out.join("a.pdf")})),
+            ("export.step", json!({"path": out.join("b.step")})),
+            ("reports.export_csv", json!({"path": out.join("b.csv"), "export_anyway": true})),
+        ] {
+            std::fs::create_dir_all(&out).unwrap();
+            s.run(cmd, args).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+    }
+}
+
+/// A job stops for the outputs it is asked to make, and for the board each is made from.
+#[test]
+fn an_output_job_stops_only_for_the_outputs_and_boards_it_makes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut s = reopened(&altium(&dir.join("altium"), true), dir);
+    let mut good = (*s.project.boards[0]).clone();
+    (good.id, good.name, good.file) = (s.project.new_id(), "Good".into(), "Good.ccpcb".into());
+    good.not_held.clear();
+    s.project.boards.push(good.into());
+    let held = s.project.boards[0].name.clone();
+    let job = |source: &str| {
+        let path = dir.join("j.ccoutjob");
+        let output = |name: &str, kind| coppercraft_outjob::Output { source: Some(source.into()), ..coppercraft_outjob::Output::new(name, kind) };
+        let mut job = coppercraft_outjob::OutJob::new("j");
+        let outputs = vec![output("Copper", coppercraft_outjob::Kind::Gerber(Default::default())), output("Places", coppercraft_outjob::Kind::PickAndPlace(Default::default()))];
+        job.containers.push(coppercraft_outjob::Container { name: "All".into(), folder: String::new(), zip: false, outputs, extra: Default::default() });
+        std::fs::write(&path, job.to_text()).unwrap();
+        path
+    };
+    for (board, source, only, stops) in [(0, "", None, true), (0, "", Some("Places"), false), (0, "Good", None, false), (1, "", None, false), (1, &*held, None, true)] {
+        let r = s.run("outjob.run", json!({"board": board, "job": job(source), "only": only, "dir": dir.join("job")}));
+        assert_eq!(r.is_err(), stops, "board {board}, source {source:?}, only {only:?}: {r:?}");
+        assert!(r.err().is_none_or(|e| e.to_string().contains(SAYS)));
+    }
+    let panel = s.run("pcb.panel.new", json!({"board": 0, "rows": 1, "cols": 2, "auto": false})).unwrap()["board"].clone();
+    s.run("pcb.outline.rect", json!({"board": panel, "a": ["-50mm", "-50mm"], "b": ["400mm", "200mm"]})).unwrap();
+    let e = s.run("export.gerbers", json!({"board": panel, "dir": dir.join("panel")})).unwrap_err().to_string();
+    assert!(e.contains(SAYS), "{e}");
 }
 
 /// A design saved before the words were kept has none, which is not a change made here: a reload that
@@ -214,4 +280,21 @@ fn an_older_import_does_not_stop_a_release_or_a_checked_job() {
     assert!(r["warnings"].to_string().contains("import it again"), "{r}");
     let panel = s.run("pcb.panel.new", json!({"board": 0, "rows": 2, "cols": 2, "preset": "JLCPCB"})).unwrap()["board"].clone();
     check(&mut s, panel, "board `");
+}
+
+/// Waived in DRC, the board is ready, but its release still has the wrong holes: it takes the same word.
+#[test]
+fn a_release_of_a_board_the_import_could_not_hold_takes_export_anyway() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../bench/specs/led/golden.json")).unwrap()).unwrap();
+    s.project.boards[0].not_held = vec![format!("L.PcbDoc: 1 pad {SAYS} (J1.1)")];
+    let found = lost(&mut s);
+    s.run("pcb.drc.waive", json!({"violation": found[0], "reason": "round pins"})).unwrap();
+    s.run("project.save", json!({"path": tmp.path().join("led.ccprj")})).unwrap();
+    s.run("vcs.commit", json!({"message": "Import"})).unwrap();
+    let e = s.run("vcs.release", json!({"name": "v1"})).unwrap_err().to_string();
+    assert!(e.contains(SAYS) && e.contains("export_anyway"), "{e}");
+    let r = s.run("vcs.release", json!({"name": "v1", "export_anyway": true})).unwrap();
+    assert!(r["tag"] == "release/v1" && r["warnings"].to_string().contains(SAYS), "{r}");
 }
