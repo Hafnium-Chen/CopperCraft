@@ -357,7 +357,7 @@ fn amber_line(ui: &mut Ui, news: &News) -> bool {
     p.rect_filled(r, 7.0, t.file_surface.lerp_to_gamma(t.warning, if resp.hovered() { 0.28 } else { 0.18 }));
     mark(ui, pos2(r.left() + 22.0, r.center().y), 10.0);
     let at = |y: f32, text: String, size: f32, ink: Color32| _ = p.text(pos2(r.left() + 42.0, y), Align2::LEFT_CENTER, text, FontId::proportional(size), ink);
-    at(if imported > 0 { r.top() + 17.0 } else { r.center().y }, label.clone(), 14.0, t.warning);
+    at(if imported > 0 { r.top() + 17.0 } else { r.center().y }, label, 14.0, t.warning);
     if imported > 0 {
         at(r.top() + 35.0, format!("{imported} {} about {}", if imported == 1 { "is" } else { "are" }, inside(IMPORTED)), 12.5, t.text);
     }

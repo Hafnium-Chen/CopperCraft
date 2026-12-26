@@ -825,6 +825,7 @@ dependencies = [
  "solidcraft-panel-layout",
  "solidcraft-theme",
  "solidcraft-ui-kit",
+ "solidcraft-ui-text",
  "toml",
  "winit",
 ]

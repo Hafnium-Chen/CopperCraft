@@ -42,11 +42,11 @@ impl Release {
 
     /// The features or the `checks`, by topic.
     pub fn groups(&self, checks: bool) -> Vec<(&'static str, Vec<&Item>)> {
-        by_topic(self.items.iter().filter(|i| i.check == checks))
+        by_topic(&self.items.iter().filter(|i| i.check == checks))
     }
 }
 
-fn by_topic<'a>(items: impl Iterator<Item = &'a Item> + Clone) -> Vec<(&'static str, Vec<&'a Item>)> {
+fn by_topic<'a>(items: &(impl Iterator<Item = &'a Item> + Clone)) -> Vec<(&'static str, Vec<&'a Item>)> {
     TOPICS.into_iter().map(|t| (t, items.clone().filter(|i| i.topic == t).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect()
 }
 
@@ -80,7 +80,7 @@ impl News {
     }
 
     pub fn groups(&self) -> Vec<(&'static str, Vec<&'static Item>)> {
-        by_topic(self.checks.iter().copied())
+        by_topic(&self.checks.iter().copied())
     }
 }
 
