@@ -13,7 +13,7 @@ mod pad;
 mod routing;
 mod rules;
 mod stack;
-mod text;
+pub(crate) mod text;
 mod unused;
 mod zone;
 

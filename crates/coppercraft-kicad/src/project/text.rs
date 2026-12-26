@@ -18,6 +18,12 @@ const INDENT: f64 = 0.19;
 /// below, about and above its point.
 const RAISED: [f64; 3] = [-0.04, 0.05, 0.13];
 
+/// From the point of a text to the corner of its letters nearest to it, across and up: for a text
+/// that starts above its point (`up` 1) or ends below it (-1).
+pub(crate) fn inset(height: i64, stroke: i64, up: i64) -> Point {
+    pt((height as f64 * INDENT).round() as i64 + stroke, (height as f64 * RAISED[(up + 1) as usize]).round() as i64)
+}
+
 /// How a text is set: its `(effects ..)`.
 struct Style {
     height: i64,
@@ -110,6 +116,8 @@ impl Cx<'_> {
         if upside_down && frame.part && !yes(n, "unlocked") {
             // KiCad keeps the texts of parts readable, turned about their point.
             angle = (angle + 180.0).rem_euclid(360.0);
+        } else if matches!((if s.mirror { -angle } else { angle }).rem_euclid(360.0).round() as i64, 91..=270) {
+            self.notes.note("a text that KiCad prints upside down is turned in its place to read, as all texts here are", who);
         }
         let point = at.map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
         // On the board, where the text's own directions are plain.
@@ -117,12 +125,12 @@ impl Cx<'_> {
         let lines: Vec<&str> = text.split('\n').collect();
         let pitch = (s.height as f64 * LINE_PITCH).round() as i64;
         let below = pitch * (lines.len() as i64 - 1);
+        let Point { x: indent, y: raised } = inset(s.height, s.stroke, s.up);
         let base = match s.up {
             1 => below,
             0 => (below - s.height) / 2,
             _ => -s.height,
-        } + (s.height as f64 * RAISED[(s.up + 1) as usize]).round() as i64;
-        let indent = (s.height as f64 * INDENT).round() as i64 + s.stroke;
+        } + raised;
         let turn = frame.place.xf().rotation;
         let mirror = s.mirror != frame.place.mirror;
         let local = if frame.place.mirror { turn - angle } else { angle - turn };

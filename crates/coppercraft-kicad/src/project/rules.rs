@@ -231,6 +231,15 @@ impl Cx<'_> {
         ].into_iter().flatten());
         // KiCad always checks these.
         out.extend(RuleSet::starter().rules.into_iter().filter(|r| matches!(r.kind(), RuleKind::ShortCircuit | RuleKind::UnRoutedNet | RuleKind::ModifiedPolygon | RuleKind::PolygonConnect)));
+        // Our own export says some rules in the project's settings and in the rules file.
+        let mut told: Vec<Rule> = vec![];
+        for r in out {
+            let same = |o: &Rule| o.kind() == r.kind() && o.queries() == r.queries() && o.values() == r.values();
+            if !told.iter().any(same) {
+                told.push(r);
+            }
+        }
+        let mut out = told;
         for i in 0..out.len() {
             let place = out[..i].iter().filter(|r| r.kind() == out[i].kind()).count() as i64 + 1;
             out[i].set_priority(place);
