@@ -84,6 +84,7 @@ mod stale_order_fields;
 mod stitch;
 mod stitch_area;
 mod symbol_editor;
+mod tune_corners;
 mod tune_interactive;
 mod tune_joints;
 mod turn_symbols;

@@ -83,5 +83,10 @@ fn bumps_keep_off_the_nets_own_copper() {
     let e = tune(&mut s, json!({"item": id, "target": "48mm", "side": "left"})).unwrap_err();
     assert!(e.contains("no room"), "{e}");
     let r = tune(&mut s, json!({"item": id, "target": "38mm"})).unwrap();
-    assert!(s.project.boards[0].items.iter().all(|i| !matches!(i.kind, coppercraft_model::pcb::Kind::Track { a, b, .. } if a.y > 500_000 || b.y > 500_000)), "{r}");
+    let above = |i: &coppercraft_model::pcb::Item| match i.kind {
+        coppercraft_model::pcb::Kind::Track { a, b, .. } => a.y > 500_000 || b.y > 500_000,
+        coppercraft_model::pcb::Kind::Arc { arc, .. } => arc.flatten(500).iter().any(|p| p.y > 0),
+        _ => false,
+    };
+    assert!(s.project.boards[0].items.iter().all(|i| !above(i)), "{r}");
 }

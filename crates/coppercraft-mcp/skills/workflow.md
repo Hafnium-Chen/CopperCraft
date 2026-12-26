@@ -385,8 +385,8 @@ A project imported by an older version keeps the pin's own name: import it again
    the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
    42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
    `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there).
-   `"style"` picks the pattern: `"accordion"` (square bumps, the default), `"trombone"` (one wide U, as high as needed) or
-   `"sawtooth"` (triangles). To lengthen both nets of a pair together (an interface that must reach a longer
+   `"style"` picks the pattern: `"accordion"` (bumps side by side, the default), `"trombone"` (one wide U, as high as needed) or
+   `"sawtooth"` (teeth). `"corners"` is `"rounded"` (the default: arcs, smaller where there is little room, then 45 degree lines), `"45"` or `"square"`. To lengthen both nets of a pair together (an interface that must reach a longer
    MatchedLengths target), give a track and the pair: `{"item": 42, "pair": "D", "target": "30mm"}` puts the bumps on
    track 42 and the partner track running beside it, keeping the gap, and leaves their skew as it was; it refuses
    when no partner track runs beside track 42 or the target is not longer than both nets. To even the pair

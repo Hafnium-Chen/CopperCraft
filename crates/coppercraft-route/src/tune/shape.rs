@@ -248,12 +248,14 @@ impl Pattern {
         c.extend(self.outline(b, size).into_iter().map(|(x, y)| (x, side * y)));
         c.push((b.run + self.u, 0.0));
         c.dedup_by(|a, b| (a.0 - b.0).hypot(a.1 - b.1) < 1.0);
-        if b.bend.corners == Corners::Rounded { round(&c, size, off) } else { sharp(&cut(&c, size), off) }
+        if b.bend.corners == Corners::Rounded { round(&c, size, off) } else { sharp(&cut(&c, size, self.style != Style::Sawtooth), off) }
     }
 
-    /// The length the bumps add.
+    /// The length the bumps add: to the longer track of a pair, as square teeth give its two
+    /// tracks different lengths.
     pub fn gain(&self, b: Bumps) -> f64 {
-        self.draw(b, 1.0, 0.0).map_or(0.0, |v| v.iter().map(Stroke::length).sum::<f64>() - b.run - 2.0 * self.u)
+        let added = |off| self.draw(b, 1.0, off).map_or(0.0, |v| v.iter().map(Stroke::length).sum::<f64>() - b.run - 2.0 * self.u);
+        added(self.d / 2.0).max(added(-self.d / 2.0))
     }
 
     /// How many bumps of full height add `need`, up to `most`.
@@ -338,13 +340,19 @@ fn round(c: &[P], r: f64, off: f64) -> Option<Vec<Stroke>> {
     Some(out)
 }
 
-/// `c` with its corners cut straight across, `t` back along each side.
-fn cut(c: &[P], t: f64) -> Vec<P> {
+/// `c` with its corners cut straight across, `t` back along each side. The first and last corner
+/// only with `ends`: teeth turn half as far there as at a tip, so with only the tips cut every
+/// turn is the same and both tracks of a pair stay the same length.
+fn cut(c: &[P], t: f64, ends: bool) -> Vec<P> {
     if t < 1.0 {
         return c.to_vec();
     }
     let mut out = vec![c[0]];
-    for w in c.windows(3) {
+    for (i, w) in c.windows(3).enumerate() {
+        if !ends && (i == 0 || i + 3 == c.len()) {
+            out.push(w[1]);
+            continue;
+        }
         out.extend([step(w[1], unit(w[0], w[1]), -t), step(w[1], unit(w[1], w[2]), t)]);
     }
     out.push(c[c.len() - 1]);

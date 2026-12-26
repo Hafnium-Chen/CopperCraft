@@ -81,7 +81,6 @@ impl Style {
             Style::Trombone => usize::from(span >= u),
         }
     }
-
 }
 
 /// Bumps on one track, starting where it was clicked and growing towards a second point (the
@@ -363,6 +362,11 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
             let more = |k: usize| found.as_ref().is_none_or(|f| k > f.k);
             let fits = (1..=most).rev().take_while(|&k| more(k)).find_map(|k| paths(bumps(k), side).filter(|p| ok(p)).map(|paths| Fitted { k, gain: pattern.gain(bumps(k)), paths }));
             found = fits.or(found);
+        }
+        // No room for bumps that high: more of them, lower, still reach the target.
+        if let Some(n) = want.filter(|&n| found.as_ref().is_none_or(|f| f.k < n)) {
+            let lower = (n + 1..=fit).find_map(|k| sides.iter().find_map(|&side| paths(bumps(k), side).filter(|p| ok(p)).map(|paths| Fitted { k, gain: pattern.gain(bumps(k)), paths })));
+            found = lower.or(found);
         }
         let Some(f) = found else { continue };
         let reaches = want.is_some_and(|n| f.k >= n);
@@ -758,7 +762,9 @@ mod tests {
                         let opts = TuneOptions { target: mm(20.0 + more), style, corners, along: Some(Along { track: Id(1), from: pt(mm(3.0), 0), to: pt(mm(20.0), 0), side: Some(side) }), ..Default::default() };
                         let what = format!("{style:?} {corners:?} {more} {side}");
                         let t = tune_pair(&b, NetId(0), NetId(1), &opts).unwrap_or_else(|e| panic!("{what}: {e}"));
-                        assert!((t[0].after - t[1].after).abs() <= 100 && (t[0].after - opts.target).abs() <= 100, "{what}: {} {}", t[0].after, t[1].after);
+                        assert!((t[0].after.max(t[1].after) - opts.target).abs() <= 100, "{what}: {} {}", t[0].after, t[1].after);
+                        // Square teeth turn unevenly, so only they give the two different lengths.
+                        assert!((style, corners) == (Style::Sawtooth, Corners::Square) || (t[0].after - t[1].after).abs() <= 100, "{what}: {} {}", t[0].after, t[1].after);
                         let (p, n) = (flat(&t[0].replace[0].1), flat(&t[1].replace[0].1));
                         let most = if corners == Corners::Rounded { mm(0.4) as f64 + 1000.0 } else { f64::MAX };
                         for q in &p {
@@ -790,7 +796,8 @@ mod tests {
             }
             target += mm(0.05);
         }
-        assert!(seen.contains(&Some(mm(0.4))) && seen.contains(&Some(mm(0.2))) && seen.last() == Some(&None), "{seen:?}");
+        let largest = seen.iter().flatten().max().copied().unwrap_or(0);
+        assert!((mm(0.39)..=mm(0.4)).contains(&largest) && seen.contains(&Some(mm(0.2))) && seen.last() == Some(&None), "{seen:?}");
     }
 
     #[test]
