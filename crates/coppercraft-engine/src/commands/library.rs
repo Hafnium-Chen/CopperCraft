@@ -491,7 +491,7 @@ fn store_trust(s: &mut Session, part: coppercraft_parts::Part) -> Result<Value> 
 }
 
 cmd!(LIB_VERIFY, "library.verify", "Verify Part", "Record that you checked a project part's symbol (pin names and numbers) and footprint (pad positions and sizes) against the manufacturer's datasheet. Refused when the part has no datasheet URL; pass `datasheet` (and `datasheet_rev`) to set one. Only do this after reading the datasheet: unverified parts are flagged by design.check and in the BOM. A KiCad-library comparison is not verification.", edits: true, effect: Files,
-    example: json!({"part": "ATTINY85-20SU", "by": "alex", "notes": "pinout and SOIC-8 land pattern checked against DS40002196G", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf", "datasheet_rev": "G"}),
+    example: json!({"part": "ATTINY85-20SU", "by": "sam", "notes": "pinout and SOIC-8 land pattern checked against DS40002196G", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf", "datasheet_rev": "G"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, by: String, #[serde(default)] notes: String, #[serde(default)] datasheet: Option<String>, #[serde(default)] datasheet_rev: Option<String> }
@@ -890,7 +890,7 @@ mod tests {
         s.run("sch.place.part", json!({"sheet": 0, "part": "ATTINY85-20SU", "at": ["4000mil", "3000mil"], "designator": "U1"})).unwrap();
         let verified = |s: &Session| s.project.sch_components().find(|(_, c)| c.designator == "U1").map(|(_, c)| coppercraft_model::param(&c.params, "Verified").unwrap().to_string()).unwrap();
         assert_eq!(verified(&s), "no");
-        let r = s.run("library.verify", json!({"part": "ATTINY85-20SU", "by": "alex", "notes": "checked", "datasheet_rev": "G"})).unwrap();
+        let r = s.run("library.verify", json!({"part": "ATTINY85-20SU", "by": "sam", "notes": "checked", "datasheet_rev": "G"})).unwrap();
         assert_eq!(r["status"], "yes");
         assert_eq!(r["verified"]["date"], coppercraft_outjob::today(), "the local day, as on reports");
         assert_eq!(verified(&s), "yes");
