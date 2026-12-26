@@ -750,7 +750,8 @@ impl Shell {
             return self.show_panel("view.panel.projects");
         }
         if command.starts_with("view.panel.") {
-            if soon::works(command, self.context()) {
+            // Where Soon is shown, a panel that is not built opens and says what it will be for.
+            if soon::shown() || soon::is_built_in(command, self.context()) {
                 self.dock_toggle(command);
             }
             return;
@@ -931,17 +932,22 @@ impl Shell {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
-        let (keys, context) = (&self.keys, self.menu_set().context());
+        let (keys, context, open) = (&self.keys, self.menu_set().context(), &self.open_panels[..]);
         egui::MenuBar::new().ui(ui, |ui| {
             for menu in self.menus() {
                 let title = accel::job(&menu.label, menu.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
-                ui.menu_button(title, |ui| show_entries(ui, &menu.children, &mut chosen, keys, context));
+                ui.menu_button(title, |ui| show_entries(ui, &menu.children, &mut chosen, keys, context, open));
             }
         });
-        // Dev: COPPERCRAFT_MENU=Place pins that menu open for screenshots.
-        if let Some(menu) = std::env::var("COPPERCRAFT_MENU").ok().and_then(|m| self.menus().iter().find(|n| n.label == m)) {
+        // Dev: COPPERCRAFT_MENU=Place (or a submenu, "View/Panels") pins that menu open for screenshots.
+        let pinned = std::env::var("COPPERCRAFT_MENU").ok().and_then(|path| {
+            let (top, rest) = path.split_once('/').map_or((path.as_str(), None), |(top, sub)| (top, Some(sub)));
+            let top = self.menus().iter().find(|n| n.label == top)?;
+            rest.map_or(Some(top), |sub| top.children.iter().find(|n| n.label == sub))
+        });
+        if let Some(menu) = pinned {
             egui::Area::new(egui::Id::unique("dev_menu")).fixed_pos(pos2(160.0, 26.0)).fade_in(false).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| show_entries(ui, &menu.children, &mut chosen, keys, context));
+                egui::Frame::menu(ui.style()).show(ui, |ui| show_entries(ui, &menu.children, &mut chosen, keys, context, open));
             });
         }
         if let Some(c) = chosen {
@@ -1065,7 +1071,6 @@ impl Shell {
                 ui.separator();
                 ui.monospace(&self.notice);
             }
-            self.panels_button(ui);
         });
     }
 
@@ -1411,8 +1416,8 @@ fn soon_heading(ui: &mut egui::Ui, label: &str) {
     ui.label(egui::RichText::new(label).small().color(solidcraft_theme::Tokens::get().form_dim));
 }
 
-/// The rows of a menu, for the editor `context` stands for.
-fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Option<String>, keys: &keys::Keys, context: coppercraft_keymap::Context) {
+/// The rows of a menu, for the editor `context` stands for. The panels in `open` have a tick.
+fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Option<String>, keys: &keys::Keys, context: coppercraft_keymap::Context, open: &[String]) {
     // Submenu rows are flat like item rows, with their label where item labels start.
     let w = &mut ui.style_mut().visuals.widgets.inactive;
     (w.weak_bg_fill, w.bg_stroke) = (egui::Color32::TRANSPARENT, egui::Stroke::NONE);
@@ -1434,13 +1439,18 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
                 ui.spacing_mut().button_padding = vec2(26.0, 3.0);
                 ui.set_min_width(width);
                 let label = accel::job(&e.label, e.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
-                let r = ui.menu_button(label, |ui| show_entries(ui, &e.children, chosen, keys, context)).response;
+                let r = ui.menu_button(label, |ui| show_entries(ui, &e.children, chosen, keys, context, open)).response;
                 let (c, x) = (r.rect.center().y, r.rect.left() + width - 14.0);
                 let ink = solidcraft_theme::Tokens::get().form_dim;
                 ui.painter().line(vec![pos2(x - 3.0, c - 4.0), pos2(x + 1.0, c), pos2(x - 3.0, c + 4.0)], Stroke::new(1.2, ink));
             });
         } else if let Some(c) = &e.command {
-            if soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c)).clicked() {
+            let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c));
+            if open.contains(c) {
+                let m = pos2(row.rect.left() + 14.0, row.rect.center().y);
+                ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, solidcraft_theme::Tokens::get().accent));
+            }
+            if row.clicked() {
                 *chosen = Some(c.clone());
                 ui.close();
             }

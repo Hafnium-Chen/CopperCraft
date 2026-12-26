@@ -97,6 +97,18 @@ fn item(node: &Node, path: &str, keys: &Keys, ctx: Context, used: &mut Vec<Strin
     it
 }
 
+/// Tick the `open` panels in View > Panels. The kit's native items have no check mark, so it is
+/// written in the title; the other rows get a gap as wide as the mark in the system menu font.
+fn tick_panels(items: &mut [Item], open: &[String]) {
+    let panels = items.iter().any(|i| i.id.starts_with("view.panel."));
+    for i in items {
+        tick_panels(&mut i.children, open);
+        if panels && !i.is_sep() {
+            i.label.insert_str(0, if open.contains(&i.id) { "\u{2713} " } else { "\u{2003}\u{2009}" });
+        }
+    }
+}
+
 /// The bar for one document type: the app menu, then each menu of `menus`.
 pub fn bar(menus: &[Node], keys: &Keys, ctx: Context) -> MenuBar {
     let mut used = vec!["Cmd+,".to_string(), "Cmd+Q".to_string()];
@@ -231,15 +243,12 @@ impl Shell {
     }
 
     fn native_bar(&self, set: MenuSet) -> MenuBar {
-        let bar = bar(self.menus_of(set), &self.keys, set.context());
+        let mut bar = bar(self.menus_of(set), &self.keys, set.context());
+        tick_panels(&mut bar.menus, &self.open_panels);
         #[cfg(target_os = "macos")]
-        let bar = {
-            let mut bar = bar;
-            if self.updating() {
-                bar.app.push(Item::action("app.check_updates", "Check for Updates…", ""));
-            }
-            bar
-        };
+        if self.updating() {
+            bar.app.push(Item::action("app.check_updates", "Check for Updates…", ""));
+        }
         bar
     }
 
@@ -382,6 +391,59 @@ mod tests {
             }
             assert_eq!(d["app"][0]["shortcut"], "Cmd+,");
             assert_eq!(d["quit"]["id"], "app.exit");
+        }
+    }
+
+    /// Only an open panel has the tick, and only a panel that is not built says Soon.
+    #[test]
+    fn view_panels_ticks_the_open_panels() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.open_panels = vec!["view.panel.log".into()];
+        for set in [MenuSet::Schematic, MenuSet::Pcb, MenuSet::SchLib, MenuSet::PcbLib] {
+            let mut rows = vec![];
+            flat(dump(&shell.native_bar(set))["menus"].as_array().unwrap(), &mut rows);
+            assert_eq!(rows.iter().filter(|r| r.1.contains('\u{2713}')).map(|r| r.0.as_str()).collect::<Vec<_>>(), ["view.panel.log"], "{set:?}");
+            let soon: Vec<_> = rows.iter().filter(|r| r.0.starts_with("view.panel.") && !r.2).map(|r| r.0.as_str()).collect();
+            assert_eq!(soon, ["view.panel.snippets", "view.panel.todo"], "{set:?}");
+        }
+        // The in-window menu: one tick (a line of three points) and two Soon badges.
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let rows = shell.menus_of(MenuSet::Pcb).iter().flat_map(|m| &m.children).find(|n| n.label == "Panels").unwrap();
+            super::super::show_entries(ui, &rows.children, &mut None, &shell.keys, Context::Pcb, &shell.open_panels);
+        });
+        out.textures_delta.clear();
+        let ticks = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.points.len() == 3)).count();
+        let soon = super::super::popout::fake::text(&out.shapes).iter().filter(|t| t.0 == "Soon").count();
+        assert_eq!((ticks, soon), (1, 2));
+    }
+
+    /// View > Panels of a release, in the native menu and in the window: every built panel, no other.
+    #[test]
+    fn a_release_lists_only_the_built_panels() {
+        let panels = |shell: &Shell, set| {
+            let mut rows = vec![];
+            flat(dump(&shell.native_bar(set))["menus"].as_array().unwrap(), &mut rows);
+            let native: Vec<_> = rows.into_iter().map(|r| r.0).filter(|id| id.starts_with("view.panel.")).collect();
+            let menu = shell.menus_of(set).iter().flat_map(|m| &m.children).find(|n| n.label == "Panels").unwrap();
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| super::super::show_entries(ui, &menu.children, &mut None, &shell.keys, set.context(), &[]));
+            out.textures_delta.clear();
+            let window: Vec<_> = super::super::popout::fake::text(&out.shapes).into_iter().map(|t| t.0).collect();
+            (native, window)
+        };
+        let sets = [MenuSet::Schematic, MenuSet::Pcb, MenuSet::SchLib, MenuSet::PcbLib];
+        let dev = Shell::new(&egui::Context::default(), None);
+        let all = sets.map(|set| panels(&dev, set));
+        let _view = soon::release_view::set();
+        let release = Shell::new(&egui::Context::default(), None);
+        for (set, (mut native, window)) in sets.into_iter().zip(all) {
+            let unbuilt = ["Snippets", "To-Do", "Soon"];
+            assert!(unbuilt.iter().all(|u| window.iter().any(|t| t == u)), "{set:?}: {window:?}");
+            native.retain(|id| id != "view.panel.snippets" && id != "view.panel.todo");
+            let (kept, window) = panels(&release, set);
+            assert_eq!(kept, native, "{set:?}");
+            assert!(window.len() >= kept.len() && !unbuilt.iter().any(|u| window.iter().any(|t| t == u)), "{set:?}: {window:?}");
         }
     }
 

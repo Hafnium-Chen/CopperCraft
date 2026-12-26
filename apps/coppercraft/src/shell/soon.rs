@@ -639,10 +639,9 @@ pub mod release_view {
     }
 }
 
-/// Whether a menu row for `command` works in the editor `context` stands for. Every panel opens
-/// where Soon is shown: one that is not built says what it will be for.
+/// Whether a menu row for `command` works in the editor `context` stands for.
 pub fn works(command: &str, context: Context) -> bool {
-    is_built_in(command, context) || shown() && command.starts_with("view.panel.") || super::file_menu::is_recent_entry(command)
+    is_built_in(command, context) || super::file_menu::is_recent_entry(command)
 }
 
 /// Whether `command` is built in the editor `context` stands for.

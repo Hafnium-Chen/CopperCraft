@@ -754,7 +754,7 @@ impl Docking {
 }
 
 impl Shell {
-    /// View > Panels and the Panels button: turn a panel on or off.
+    /// View > Panels: turn a panel on or off.
     pub(super) fn dock_toggle(&mut self, panel: &str) {
         self.dock_requests.push(Request::Toggle(panel.to_string()));
     }
@@ -945,7 +945,11 @@ impl Shell {
             // Hold a screenshot run's count until the scripted drag is done.
             self.dev.frame = self.dev.frame.min(8);
         }
-        self.open_panels = d.on_screen();
+        let shown = d.on_screen();
+        if shown != self.open_panels {
+            self.open_panels = shown;
+            self.invalidate_native_menu();
+        }
         let was = std::mem::replace(&mut self.dock_tab, d.fronts());
         // Only a click on its tab brings Components forward while drawing: that opens it to search.
         let search = Some("view.panel.components");
