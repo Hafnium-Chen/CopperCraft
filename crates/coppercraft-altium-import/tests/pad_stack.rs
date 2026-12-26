@@ -2,7 +2,7 @@
 //! Hand-made files only.
 
 use coppercraft_altium::ole::Compound;
-use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, build};
+use coppercraft_altium::pcb::{Pad as Pcb, PcbDoc, Primitive, PropRecord, build};
 use coppercraft_model::Project;
 use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::{Board, Kind, Pad, PadShape};
@@ -262,5 +262,203 @@ fn a_pad_that_differs_on_the_first_inner_layer_alone_keeps_its_inner_sizes() {
     let inner = |p: &mut Pad| p.mid = Some((PadShape::Round, pt(1_016_000, 1_016_000)));
     let got = [edited(true, &top), edited(true, &inner), edited(false, &inner)];
     assert_eq!(got, [((1_000_000, 500_000, 500_000, 800_000, 800_000), false), ((800_000, 500_000, 500_000, 800_000, 800_000), true), ((800_000, 400_000, 400_000, 400_000, 400_000), false)]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Four through pads in top, middle, bottom stacks, 2.4 x 2.0 mm: round over a 25 % corner, 10 % over
+/// 40 %, 25 % over round, and 30 % on every layer. `part` puts them in a part on the bottom.
+fn rounded(part: bool) -> PcbDoc {
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "32"), ("LAYER32NEXT", "0")]));
+    if part {
+        doc.components_mut().push(PropRecord::from_pairs(&[("X", "0mil"), ("Y", "0mil"), ("LAYER", "BOTTOM"), ("ROTATION", "0"), ("PATTERN", "HDR"), ("SOURCEDESIGNATOR", "J1")]));
+    }
+    for (k, sides) in SIDES.into_iter().enumerate() {
+        let mut p = build::pad(&(k + 1).to_string());
+        p.set_layer_id(74);
+        p.set_x(1_500_000 * (k as i32 + 1));
+        p.set_shapes(1, 1, 1);
+        [Pcb::set_top_size_x, Pcb::set_mid_size_x, Pcb::set_bottom_size_x].iter().for_each(|set| set(&mut p, 944_880));
+        [Pcb::set_top_size_y, Pcb::set_mid_size_y, Pcb::set_bottom_size_y].iter().for_each(|set| set(&mut p, 787_400));
+        p.set_hole(393_700);
+        p.set_plated(true);
+        p.set_component(part.then_some(0));
+        for (slots, r) in [(0..31, sides.0), (31..32, sides.1)] {
+            for slot in slots {
+                p.patch_size_shape(532 + slot, &[if r == 0 { 1 } else { 9 }]);
+                p.patch_size_shape(564 + slot, &[r]);
+            }
+        }
+        build::set_pad_mode(&mut p, 1);
+        doc.pads_mut().push(p);
+    }
+    doc
+}
+
+/// The corner percent of each pad of [`rounded`] on top and at the bottom of the board; 0 is round.
+const SIDES: [(u8, u8); 4] = [(0, 25), (10, 40), (25, 0), (30, 30)];
+
+/// The real shape and the corner percent a pad record has on `slot` (0 top, 1 to 30 inner, 31 bottom).
+fn slot(d: &PcbDoc, i: usize, slot: usize) -> (u8, u8) {
+    let raw = d.pads()[i].prim().sub(5);
+    (raw[532 + slot], raw[564 + slot])
+}
+
+fn curve(r: u8) -> PadShape {
+    if r == 0 { PadShape::Round } else { PadShape::RoundRect(r) }
+}
+
+/// Each pad's shape on the top and the bottom of its footprint.
+fn sides(b: &Board) -> Vec<(PadShape, PadShape)> {
+    let own = b.components.iter().flat_map(|c| &c.footprint.items).filter_map(|i| if let Kind::Pad(p) = &i.kind { Some(p.clone()) } else { None });
+    pads(b).into_iter().chain(own).map(|p| (p.shape, p.bottom.map_or(p.shape, |b| b.0))).collect()
+}
+
+/// An export over a file: the new file and the warnings.
+type Over = (Vec<u8>, Vec<String>);
+
+/// Writes `d`, imports it, and gives the project with a way to export it over the file.
+fn over(dir: &std::path::Path, d: &PcbDoc) -> (Vec<u8>, Project, impl Fn(&Project) -> Over + use<>) {
+    std::fs::create_dir_all(dir).unwrap();
+    let src = dir.join("Board.PcbDoc");
+    d.to_compound().write(&src).unwrap();
+    let project = coppercraft_altium_import::import(&src).unwrap().project;
+    let original = std::fs::read(&src).unwrap();
+    (original, project, move |q: &Project| {
+        let (files, report) = coppercraft_altium_import::writeback::render(q, &src).unwrap();
+        (files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, report.warnings)
+    })
+}
+
+#[test]
+fn the_bottom_has_its_own_corner_radius_in_an_import_and_in_edits_over_the_file() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-{}", std::process::id()));
+    // As a top, middle, bottom stack, and with a size for each layer.
+    for mode in [1, 2] {
+        let mut d = rounded(false);
+        for p in d.pads_mut() {
+            p.patch_size_shape(0, &944_880i32.to_le_bytes().repeat(29));
+            p.patch_size_shape(116, &787_400i32.to_le_bytes().repeat(29));
+            p.patch_size_shape(232, &[1; 29]);
+            build::set_pad_mode(p, mode);
+        }
+        let (original, p, render) = over(&dir, &d);
+        assert_eq!(sides(&p.boards[0]), SIDES.map(|(t, b)| (curve(t), curve(b))));
+        assert_eq!(pads(&p.boards[0])[3].bottom, None, "the same on every layer");
+        assert!(render(&p).0 == original, "an untouched board changed");
+
+        // One side's radius leaves the other's, and the inner layers', alone.
+        let mut q = p.clone();
+        edit(&mut q, 0, |p| p.bottom.as_mut().unwrap().0 = PadShape::RoundRect(35));
+        edit(&mut q, 1, |p| p.shape = PadShape::RoundRect(15));
+        edit(&mut q, 2, |p| p.bottom.as_mut().unwrap().0 = PadShape::RoundRect(45));
+        edit(&mut q, 3, |p| p.shape = PadShape::RoundRect(20));
+        let (bytes, warnings) = render(&q);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let now = PcbDoc::from_bytes(&bytes).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|i| (slot(&now, i, 0), slot(&now, i, 31))), [((1, 0), (9, 35)), ((9, 15), (9, 40)), ((9, 25), (9, 45)), ((9, 20), (9, 20))]);
+        let back = over(&dir.join("back"), &now).1;
+        assert_eq!(pads(&back.boards[0]), pads(&q.boards[0]));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_simple_pad_given_another_corner_radius_at_the_bottom_gets_a_stack() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-simple-{}", std::process::id()));
+    let mut d = rounded(false);
+    // Simple pads use their top on every layer, whatever the file holds for the others.
+    d.pads_mut().iter_mut().for_each(|p| build::set_pad_mode(p, 0));
+    let (original, p, render) = over(&dir, &d);
+    assert_eq!(sides(&p.boards[0]), SIDES.map(|(t, _)| (curve(t), curve(t))));
+    assert!(render(&p).0 == original, "an untouched board changed");
+    let mut q = p.clone();
+    edit(&mut q, 1, |p| p.bottom = Some((PadShape::RoundRect(50), p.size)));
+    edit(&mut q, 2, |p| p.bottom = Some((p.shape, pt(3_000_000, 3_000_000))));
+    let now = PcbDoc::from_bytes(&render(&q).0).unwrap();
+    assert_eq!([1, 2].map(|i| (now.pads()[i].stack_mode(), slot(&now, i, 0), slot(&now, i, 30), slot(&now, i, 31))), [(1, (9, 10), (9, 10), (9, 50)), (1, (9, 25), (9, 25), (9, 25))]);
+    assert!(now.pads()[0] == d.pads()[0] && now.pads()[3] == d.pads()[3], "an untouched pad record changed");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A part on the bottom has the board's bottom as its own top; turned over, its sides swap in the file.
+#[test]
+fn a_flipped_parts_pads_keep_the_corner_radius_of_each_side() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-flip-{}", std::process::id()));
+    let (original, p, render) = over(&dir, &rounded(true));
+    assert_eq!(sides(&p.boards[0]), SIDES.map(|(t, b)| (curve(b), curve(t))));
+    assert!(render(&p).0 == original, "an untouched board changed");
+    let mut q = p.clone();
+    q.boards[0].components[0].placement.mirror = false;
+    let (bytes, warnings) = render(&q);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let now = PcbDoc::from_bytes(&bytes).unwrap();
+    let code = |r: u8| (if r == 0 { 1 } else { 9 }, r);
+    assert_eq!([0, 1, 2, 3].map(|i| (slot(&now, i, 0), slot(&now, i, 31))), SIDES.map(|(t, b)| (code(b), code(t))));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A project saved before the bottom's radius was read has a round bottom, or the top's: neither is an
+/// edit, on a part on the bottom too, and the export says what the file keeps.
+#[test]
+fn an_older_import_leaves_the_bottoms_corner_radius_in_the_file() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-old-{}", std::process::id()));
+    let older = |p: &mut Pad, bottom_part: bool| {
+        if bottom_part {
+            p.swap_sides();
+        }
+        // As it was read: without the per-layer block these pads are round on both sides.
+        p.bottom = None;
+        if bottom_part {
+            p.swap_sides();
+        }
+    };
+    for part in [false, true] {
+        let (original, mut p, render) = over(&dir, &rounded(part));
+        if part {
+            for it in &mut p.boards[0].components[0].footprint.items {
+                if let Kind::Pad(p) = &mut it.kind {
+                    older(p, true);
+                }
+            }
+        } else {
+            (0..4).for_each(|i| edit(&mut p, i, |p| older(p, false)));
+        }
+        let (bytes, warnings) = render(&p);
+        assert!(bytes == original, "an older import changed the file");
+        let name = if part { "J1.1, J1.2, J1.3." } else { "free pad 1, free pad 2, free pad 3." };
+        assert!(warnings.len() == 1 && warnings[0].contains("3 pads keep") && warnings[0].contains(name), "{warnings:?}");
+        if part {
+            // Turned over since: each side takes its own radius along.
+            p.boards[0].components[0].placement.mirror = false;
+            let now = PcbDoc::from_bytes(&render(&p).0).unwrap();
+            assert_eq!([0, 1, 2, 3].map(|i| (slot(&now, i, 0).1, slot(&now, i, 31).1)), SIDES.map(|(t, b)| (b, t)));
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// New files, from footprints on both sides of the board: read back, every copper, mask and paste layer
+/// is drawn as before.
+#[test]
+fn new_files_have_each_sides_corner_radius_on_copper_and_mask() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-new-{}", std::process::id()));
+    let plots = |q: &Project| {
+        let files = coppercraft_gerber::render(&q.boards[0], &coppercraft_gerber::Options::default());
+        files.into_iter().filter(|(n, _)| ["Copper", "Mask", "_Cu", "GTL", "GBL", "GTS", "GBS"].iter().any(|k| n.contains(k))).map(|(n, t)| (n, t.lines().filter(|l| l.starts_with(['X', 'D', '%']) && !l.starts_with("%TF")).map(str::to_owned).collect::<Vec<_>>())).collect::<Vec<_>>()
+    };
+    for (k, part) in [false, true].into_iter().enumerate() {
+        let (_, p, _) = over(&dir, &rounded(part));
+        let files = coppercraft_altium_import::writeback::render_new(&p).unwrap().0;
+        let bytes = &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;
+        let now = PcbDoc::from_bytes(bytes).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|i| (slot(&now, i, 0).1, slot(&now, i, 31).1, now.pads()[i].stack_mode())), SIDES.map(|(t, b)| (t, b, u8::from(t != b))));
+        let back = over(&dir.join(k.to_string()), &now).1;
+        assert_eq!(sides(&back.boards[0]), sides(&p.boards[0]));
+        let (was, is) = (plots(&p), plots(&back));
+        assert!(was.len() >= 4 && was == is, "{} layers", was.len());
+        // The mask opening grows from the copper, so its two sides differ as the copper does.
+        assert!(was.iter().all(|a| was.iter().filter(|b| a.1 == b.1).count() == 1), "two layers are the same");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }

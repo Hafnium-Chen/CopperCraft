@@ -535,6 +535,8 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
                 shape_code(ms),
                 f64::from(u8::from(tented.top)),
                 f64::from(u8::from(tented.bottom)),
+                corner(bs),
+                corner(ms),
             ]
         }
         Kind::Text(t) => {
@@ -558,7 +560,7 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
 
 /// Whether a pad's [`fields`] give the inner layers and the bottom the top's size and shape.
 fn same_on_every_layer(f: &[f64]) -> bool {
-    f[5..8] == f[9..12] && f[5..8] == f[16..19]
+    f[5..8] == f[9..12] && f[5..8] == f[16..19] && f[8] == f[21] && f[8] == f[22]
 }
 
 /// An expansion that follows the board rules.
@@ -670,9 +672,7 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                     t.set_shapes(main(v), t.mid_shape(), t.bottom_shape());
                     t.patch_size_shape(532, &[v as u8]);
                 }
-                8 => {
-                    t.patch_size_shape(564, &[v as u8; 32]);
-                }
+                8 => _ = t.patch_size_shape(564, &[v as u8]),
                 9 => t.set_bottom_size_x(iv),
                 10 => t.set_bottom_size_y(iv),
                 11 => {
@@ -702,7 +702,9 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                     t.patch_size_shape(533, &[v as u8; 30]);
                 }
                 19 => t.set_tented(v != 0.0, t.tented().1),
-                _ => t.set_tented(t.tented().0, v != 0.0),
+                20 => t.set_tented(t.tented().0, v != 0.0),
+                21 => _ = t.patch_size_shape(595, &[v as u8]),
+                _ => _ = t.patch_size_shape(565, &[v as u8; 30]),
             }
         }
         "Texts6" => {
@@ -1288,6 +1290,25 @@ fn forget_mids(reference: &mut Board, doc: &PcbDoc, rev: u32) {
     }
 }
 
+/// Pad `now` with the shape `was` has on the board's bottom, where it has the one an import read there
+/// before the bottom's own corner radius was. `mirror`: the part was on the bottom in the file, so that
+/// side is its top.
+fn own_bottom(a: &ap::Pad, now: &Item, was: &Item, mirror: bool) -> Option<Item> {
+    let (Kind::Pad(p), Kind::Pad(then)) = (&now.kind, &was.kind) else { return None };
+    let under = |p: &Pad| if mirror { p.shape } else { p.bottom.map_or(p.shape, |b| b.0) };
+    if a.layer() != AL::MultiLayer || a.stack_mode() == 0 || under(p) == under(then) || under(p) != crate::pcb::plain_bottom(a) {
+        return None;
+    }
+    let mut p = p.clone();
+    let top = (p.shape, p.size);
+    if mirror {
+        (p.bottom, p.mid, p.shape) = (p.bottom.or(Some(top)), p.mid.or(Some(top)), under(then));
+    } else {
+        p.bottom = Some((under(then), p.bottom.map_or(p.size, |b| b.1)));
+    }
+    Some(Item { kind: Kind::Pad(p), ..now.clone() })
+}
+
 /// A pad's size and shape on the inner layers.
 fn mid(p: &Pad) -> (PadShape, Point) {
     p.mid.unwrap_or((p.shape, p.size))
@@ -1302,10 +1323,10 @@ fn inner_unread(a: &ap::Pad, then: &Pad) -> bool {
     }
 }
 
-/// Write the inner layers and corner radius of pad `i`, whose edit from `b` to `a` its middle fields
+/// Write the inner layers of pad `i`, whose edit from `b` to `a` its middle fields
 /// cannot take: it has a size for each layer, or inner copper the project never read. False, with
 /// nothing done, for any other pad.
-fn write_inner((doc, i): (&mut PcbDoc, usize), a: &Pad, b: &Pad, pl: Option<Placement>, any: &mut bool, report: &mut Report, file: &str) -> bool {
+fn write_inner((doc, i): (&mut PcbDoc, usize), a: &Pad, b: &Pad, any: &mut bool, report: &mut Report, file: &str) -> bool {
     let first = crate::pcb::first_apart(doc, &doc.pads()[i]);
     let t = &mut doc.pads_mut()[i];
     let unread = inner_unread(t, b);
@@ -1313,13 +1334,6 @@ fn write_inner((doc, i): (&mut PcbDoc, usize), a: &Pad, b: &Pad, pl: Option<Plac
     // A pad whose unread inner size was set since is written like any other.
     if !layers && (!unread || a.mid != b.mid) {
         return false;
-    }
-    // The board's top and bottom, which share a radius here (32 slots: top, 30 inner, bottom).
-    let top = |p: &Pad| corner(if pl.is_some_and(|pl| pl.mirror) { p.bottom.map_or(p.shape, |b| b.0) } else { p.shape });
-    if top(a) != top(b) {
-        t.patch_size_shape(564, &[top(a) as u8]);
-        t.patch_size_shape(595, &[top(a) as u8]);
-        *any = true;
     }
     let uneven = first || layers && crate::pcb::inner(t).is_err();
     if uneven && a.mid != b.mid {
@@ -1519,6 +1533,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     }
 
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unread_bottoms = vec![];
     let mut written_pours = BTreeSet::new();
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
@@ -1572,6 +1587,11 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             warn(report, format!("{stream} record {} was not written back: {e}", key.1));
             continue;
         }
+        let kept = doc.pads().get(key.1 as usize).filter(|_| stream == "Pads6").and_then(|a| own_bottom(a, it, was, wpl.is_some_and(|pl| pl.mirror)));
+        if let (Some(_), Kind::Pad(p)) = (&kept, &it.kind) {
+            unread_bottoms.push(owner_of(doc, stream, key.1 as usize).and_then(|c| owners.get(&c)).map_or_else(|| format!("free pad {}", p.name), |c| format!("{}.{}", c.designator, p.name)));
+        }
+        let it = kept.as_ref().unwrap_or(it);
         let (now, then) = match (fields(&cv, it, pl), fields(&cv, was, wpl)) {
             (Ok(a), Ok(b)) => (a, b),
             (Err(e), _) | (_, Err(e)) => {
@@ -1580,7 +1600,9 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             }
         };
         let i = key.1 as usize;
-        if stream == "Pads6" && [7, 11, 18].iter().any(|k| now[*k] == 9.0) && [7, 8, 11, 18].iter().any(|k| now[*k] != then[*k]) && doc.pads()[i].prim().sub(5).len() < 596 {
+        // A simple pad that gets a stack: the file's other layers may hold anything until then.
+        let restack = stream == "Pads6" && now != then && !same_on_every_layer(&now) && doc.pads()[i].stack_mode() == 0;
+        if stream == "Pads6" && [7, 11, 18].iter().any(|k| now[*k] == 9.0) && (restack || [7, 8, 11, 18, 21, 22].iter().any(|k| now[*k] != then[*k])) && doc.pads()[i].prim().sub(5).len() < 596 {
             warn(report, format!("Pads6 record {i} was not written back: this pad has no per-layer block to hold a rounded rectangle (make it rounded in Altium once, then edit it here)"));
             continue;
         }
@@ -1616,7 +1638,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             }
         }
         // Most pads' inner layers are the record's middle fields (16 to 18); the others are written here.
-        let inner = if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind) { write_inner((doc, i), a, b, pl, &mut any, report, file) } else { false };
+        let inner = if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind) { write_inner((doc, i), a, b, &mut any, report, file) } else { false };
         // A via its rule covers has no flag for it: one opened here needs a mask of its own. A
         // board from before the rules were read was compared with the flags alone.
         if stream == "Vias6" && board.imported >= crate::pcb::TENT_REV && now[7..9] != then[7..9] {
@@ -1630,8 +1652,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         // is drawn on the hole, and a part turned over has its pads on another layer.
         let offset = stream == "Pads6" && board.imported >= crate::pcb::PADS_REV && doc.pads()[i].furthest_offset() > 0.0;
         let placed = offset && (doc.pads()[i].copper_offset().is_some() || then[12] != 0.0 && now[12] == 0.0);
-        for (k, (a, b)) in now.iter().zip(&then).enumerate().filter(|(k, _)| !(inner && matches!(k, 8 | 16..=18))) {
-            if a != b {
+        for (k, (a, b)) in now.iter().zip(&then).enumerate().filter(|(k, _)| !(inner && matches!(k, 16..=18 | 22))) {
+            if a != b || restack && matches!(k, 5..=11 | 16..=18 | 21 | 22) {
                 put(doc, stream, i, k, *a);
                 any = true;
             }
@@ -1640,12 +1662,15 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             doc.pads_mut()[i].set_copper_at(now[0] as i32, now[1] as i32);
         }
         // Altium reads the middle and bottom sizes only in a top, middle, bottom stack.
-        if any && stream == "Pads6" && !same_on_every_layer(&now) && doc.pads()[i].stack_mode() == 0 {
+        if restack {
             ap::build::set_pad_mode(&mut doc.pads_mut()[i], 1);
         }
         if any {
             *report.changed.entry(stream.into()).or_default() += 1;
         }
+    }
+    if let Some((count, names)) = crate::pcb::some_of(&unread_bottoms) {
+        warn(report, format!("{count} keep the shape the Altium file has on the bottom, which is not the one here: {names}. An older CopperCraft read a rounded bottom wrong, so if this board was imported by one, import it again before making fab files. If you changed the bottom here, change it in Altium too"));
     }
     for (stream, n) in skipped {
         warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots are not)"));

@@ -127,7 +127,7 @@ fn net(n: Option<u16>) -> Option<NetId> {
     n.map(|n| NetId(u32::from(n)))
 }
 
-/// The shape on `slot` of the per-layer block: 0 top, 1 the first inner layer.
+/// The shape on `slot` of the per-layer block: 0 top, 1 the first inner layer, 31 bottom.
 fn shape(code: u8, raw: &[u8], slot: usize) -> PadShape {
     // Altium 18+ keeps round-rect pads as round in the main record with an alternative shape
     // and corner radius (percent) in the size-and-shape block.
@@ -140,6 +140,13 @@ fn shape(code: u8, raw: &[u8], slot: usize) -> PadShape {
         9 => PadShape::RoundRect(50),
         _ => PadShape::Round,
     }
+}
+
+/// The bottom's shape as it was read before its own corner radius was: never rounded, and the top's
+/// where the two differ in the per-layer block alone. A pad with one shape on every layer has it still.
+pub(crate) fn plain_bottom(a: &ap::Pad) -> PadShape {
+    let as_top = (a.bottom_shape(), a.bottom_size_x(), a.bottom_size_y()) == (a.top_shape(), a.top_size_x(), a.top_size_y());
+    if as_top { shape(a.top_shape(), a.prim().sub(5), 0) } else { shape(a.bottom_shape(), &[], 0) }
 }
 
 /// The size and shape the pad has on every inner layer, where its stack gives them their own
@@ -187,7 +194,7 @@ pub(crate) fn first_apart(d: &PcbDoc, a: &ap::Pad) -> bool {
 }
 
 /// How many pads `names` are, and the first few of them; None for none.
-fn some_of(names: &[String]) -> Option<(String, String)> {
+pub(crate) fn some_of(names: &[String]) -> Option<(String, String)> {
     let more = if names.len() > 8 { format!(" and {} more", names.len() - 8) } else { String::new() };
     (!names.is_empty()).then(|| (if names.len() == 1 { "1 pad".into() } else { format!("{} pads", names.len()) }, format!("{}{more}", names[..names.len().min(8)].join(", "))))
 }
@@ -269,7 +276,8 @@ fn pad(cx: &Ctx, a: &ap::Pad, off: (i32, i32)) -> Pad {
     let turned = a.slot_along_y();
     let size = |x: i32, y: i32| if turned { p(y, x) } else { p(x, y) };
     let top = (shape(a.top_shape(), raw, 0), size(a.top_size_x(), a.top_size_y()));
-    let bot = (shape(a.bottom_shape(), &[], 0), size(a.bottom_size_x(), a.bottom_size_y()));
+    let under = if a.stack_mode() == 0 { plain_bottom(a) } else { shape(a.bottom_shape(), raw, 31) };
+    let bot = (under, size(a.bottom_size_x(), a.bottom_size_y()));
     let layer = cx.of(a);
     let i32_at = |o: usize| main.get(o..o + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     // Expansion modes (offsets 101, 102): 2 is a manual value (paste at 86, mask at 90).
@@ -286,7 +294,7 @@ fn pad(cx: &Ctx, a: &ap::Pad, off: (i32, i32)) -> Pad {
         layer,
         shape: top.0,
         size: top.1,
-        bottom: (layer == Layer::MultiLayer && bot != (shape(a.top_shape(), &[], 0), top.1)).then_some(bot),
+        bottom: (layer == Layer::MultiLayer && bot != top).then_some(bot),
         mid: inner(a).ok().flatten().filter(|m| layer == Layer::MultiLayer && *m != top),
         expansion: Expansion { mask: manual(102, 90), paste: manual(101, 86), tented: Default::default() },
         hole,
