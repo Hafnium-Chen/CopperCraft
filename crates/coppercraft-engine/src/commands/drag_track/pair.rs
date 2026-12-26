@@ -3,35 +3,81 @@
 use coppercraft_model::geom::{Point, segment_distance};
 use coppercraft_model::{pairs, pcb};
 
-use super::{Line, Plan, Side, Slide};
+use super::run::{Net, Run};
+use super::{Line, Plan, Port, Side, Slide};
 
 /// Rounding of the corners, which the gap may lose.
 const SLACK: f64 = 10.0;
 
+/// Tracks whose distances to a line differ by less than this are on one line.
+const LEVEL: f64 = 1_000.0;
+
+/// The other half of a dragged track's pair.
+pub(in crate::commands) struct Half {
+    /// The track beside it.
+    pub(in crate::commands) id: u64,
+    /// The pair's name.
+    pub(in crate::commands) name: String,
+    /// The run of each half, when there are length matching bumps on them to take along.
+    pub(in crate::commands) runs: Option<[Run; 2]>,
+}
+
 /// The track that runs beside track `i` as the other half of its pair, within two and a half times
-/// the pair's gap (farther off the two are not coupled), and the pair's name.
-pub(in crate::commands) fn partner(b: &pcb::Board, i: usize) -> Option<(usize, String)> {
-    let pcb::Kind::Track { layer, a, b: e, width } = b.items[i].kind else { return None };
+/// the pair's gap (farther off the two are not coupled). `lands` are the pads and vias of the board.
+pub(in crate::commands) fn partner(b: &pcb::Board, lands: &[Port], i: usize) -> Option<Half> {
+    let pcb::Kind::Track { layer, a, b: e, .. } = b.items[i].kind else { return None };
     let net = b.items[i].net.filter(|_| layer.is_copper() && a != e)?;
-    let dir = e - a;
-    let len = dir.length();
-    let along = |q: Point| (q - a).dot(dir) as f64 / len;
     let pair = pairs::diff_pairs(b).into_iter().find(|p| p.pos == net || p.neg == net)?;
     let other = if pair.pos == net { pair.neg } else { pair.pos };
-    let beside = b.items.iter().enumerate().filter_map(|(j, item)| {
-        let pcb::Kind::Track { layer: l, a: p, b: q, width: w } = item.kind else { return None };
-        let way = q - p;
-        if l != layer || item.net != Some(other) || way == Point::ZERO || way.cross(dir) as f64 / (way.length() * len) > 0.02 || (way.cross(dir) as f64) < -0.02 * way.length() * len {
+    let most = 2.5 * coppercraft_route::pair_rules(b, &pair, Some(layer)).gap.max(100_000) as f64;
+    let half = |j: usize, runs| Some(Half { id: b.items[j].id.0, name: pair.name.clone(), runs });
+    if let Some((j, runs)) = bumpy(b, lands, i, [net, other], most) {
+        return half(j, Some(runs));
+    }
+    let (j, gap, _) = beside(b, i, &[(a, e)], other).min_by(|x, y| x.1.total_cmp(&y.1))?;
+    if gap <= most { half(j, None) } else { None }
+}
+
+/// The tracks of `net` that run beside the `legs` (tracks along one line, as wide as track `i` and
+/// on its layer): each with its gap to them and how much of it is beside the first leg.
+fn beside<'a>(b: &'a pcb::Board, i: usize, legs: &'a [Line], net: pcb::NetId) -> impl Iterator<Item = (usize, f64, f64)> + 'a {
+    let on = if let pcb::Kind::Track { layer, width, .. } = b.items[i].kind { Some((layer, width)) } else { None };
+    b.items.iter().enumerate().filter_map(move |(j, item)| {
+        let (pcb::Kind::Track { layer, a: p, b: q, width: w }, Some((l, width))) = (&item.kind, on) else { return None };
+        let way = *q - *p;
+        if *layer != l || item.net != Some(net) || way == Point::ZERO {
             return None;
         }
-        let (from, to) = (along(p).min(along(q)), along(p).max(along(q)));
-        let shared = to.min(len) - from.max(0.0);
-        let gap = ((p - a).cross(dir) as f64 / len).abs() - (width + w) as f64 / 2.0;
-        (shared > 0.5 * len.min(way.length()) && gap > 0.0).then_some((j, gap))
-    });
-    let (j, gap) = beside.min_by(|x, y| x.1.total_cmp(&y.1))?;
-    let asked = coppercraft_route::pair_rules(b, &pair, Some(layer)).gap.max(100_000);
-    (gap <= 2.5 * asked as f64).then_some((j, pair.name))
+        let shared = |&(a, e): &Line| {
+            let along = |q: Point| (q - a).dot(e - a) as f64 / (e - a).length();
+            along(*p).max(along(*q)).min((e - a).length()) - along(*p).min(along(*q)).max(0.0)
+        };
+        let leg = legs.iter().find(|l| (way.cross(l.1 - l.0) as f64).abs() <= 0.02 * way.length() * (l.1 - l.0).length() && shared(l) > 0.5 * (l.1 - l.0).length().min(way.length()))?;
+        let dir = leg.1 - leg.0;
+        let gap = ((*p - leg.0).cross(dir) as f64 / dir.length()).abs() - (width + w) as f64 / 2.0;
+        (gap > 0.0).then(|| (j, gap, shared(&legs[0])))
+    })
+}
+
+/// The track beside the run of track `i`, and the runs of both, when either has bumps on it. None
+/// when track `i` is itself part of a bump.
+fn bumpy(b: &pcb::Board, lands: &[Port], i: usize, [net, other]: [pcb::NetId; 2], most: f64) -> Option<(usize, [Run; 2])> {
+    let pcb::Kind::Track { layer, .. } = b.items[i].kind else { return None };
+    let [here, there] = [net, other].map(|n| Net::of(b, lands, layer, Some(n)));
+    let run = here.run(i)?;
+    // The picked track first.
+    let lines = |r: &Run, i: usize| -> Vec<Line> { r.legs.iter().filter(|l| l.0 == i).chain(r.legs.iter().filter(|l| l.0 != i)).map(|l| l.1).collect() };
+    let legs = lines(&run, i);
+    let found: Vec<_> = beside(b, i, &legs, other).collect();
+    let gap = found.iter().map(|f| f.1).min_by(f64::total_cmp).filter(|g| *g <= most)?;
+    let j = found.iter().filter(|f| f.1 <= gap + LEVEL).max_by(|x, y| x.2.total_cmp(&y.2))?.0;
+    let with = there.run(j)?;
+    if run.bumps.is_empty() && with.bumps.is_empty() || here.tops(&run) || there.tops(&with) {
+        return None;
+    }
+    // On the top of a bump: its foot is nearer to the other half.
+    let nearer = beside(b, j, &lines(&with, j), net).any(|f| f.1 < gap - LEVEL);
+    (!nearer).then_some((j, [run, with]))
 }
 
 /// What dragging the halves `a` and `b` by `off` does; None when one would turn inside out or
@@ -72,8 +118,8 @@ fn apart([a, b]: &[Vec<Line>; 2]) -> f64 {
 fn lines(s: &Slide, plan: Option<&Plan>) -> Vec<Line> {
     let mut near: Vec<usize> = s.met.iter().flat_map(|m| m.next.iter().map(|n| n.0)).collect();
     let Some(plan) = plan else {
-        near.push(s.i);
-        return near.into_iter().filter_map(|j| track(s, j)).collect();
+        let own = s.run.map_or_else(|| vec![(s.ends[0], s.ends[1])], |r| r.lines(s.b, None));
+        return near.into_iter().filter_map(|j| track(s, j)).chain(own).collect();
     };
     near.extend(plan.moved.iter().map(|m| m.0));
     near.sort_unstable();
@@ -85,7 +131,8 @@ fn lines(s: &Slide, plan: Option<&Plan>) -> Vec<Line> {
         }
         Some((p, q))
     });
-    left.chain(plan.add.iter().copied()).chain([(plan.ends[0], plan.ends[1])]).collect()
+    let own = s.run.map_or_else(|| vec![(plan.ends[0], plan.ends[1])], |r| r.lines(s.b, Some(plan)));
+    left.chain(plan.add.iter().copied()).chain(own).collect()
 }
 
 fn track(s: &Slide, j: usize) -> Option<Line> {

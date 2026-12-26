@@ -286,7 +286,7 @@ pub(super) fn left_off(b: &pcb::Board, wiring: &[usize], lands: &[&Port], but: &
     lost.chain(on).max_by(|p, q| far.distance(*p).total_cmp(&far.distance(*q)))
 }
 
-cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round.", edits: true,
+cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false; length matching bumps on either half move along whole, and the drag stops where a corner reaches one. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round.", edits: true,
     example: json!({"dx": "0.5mm", "dy": 0}),
     run: |s, v| {
         let a: DragArgs = params("pcb.drag", v)?;
@@ -315,18 +315,20 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool) -> Result<se
         && let Some(i) = b.items.iter().position(|i| i.id == Id(*id) && matches!(i.kind, pcb::Kind::Track { .. }))
     {
         // A pair's other half comes along, whether it was picked too or not.
-        let half = if pair { super::drag_track::partner(b, i).map(|(j, name)| (b.items[j].id.0, name)) } else { None };
+        let lands = ports(b, &[]);
+        let half = if pair { super::drag_track::partner(b, &lands, i) } else { None };
         match half {
-            Some((other, name)) if rest.iter().all(|r| *r == Sel::Board { board: *board, id: other }) => {
-                let mut out = super::drag_track::drag_tracks(s, *board, &[*id, other], d)?;
-                // No room for the two at their gap: the one that was picked moves alone.
-                if out["moved"] == 0 && rest.is_empty() {
-                    return super::drag_track::drag_tracks(s, *board, &[*id], d);
+            Some(half) if rest.iter().all(|r| *r == Sel::Board { board: *board, id: half.id }) => {
+                let mut out = super::drag_track::drag_tracks(s, *board, &[*id, half.id], half.runs.as_ref(), &lands, d)?;
+                // No room for the two at their gap: the one that was picked moves alone, but never
+                // away from the bumps that match it to the other.
+                if out["moved"] == 0 && rest.is_empty() && half.runs.is_none() {
+                    return super::drag_track::drag_tracks(s, *board, &[*id], None, &lands, d);
                 }
-                out["pair"] = json!(name);
+                out["pair"] = json!(half.name);
                 return Ok(out);
             }
-            _ if rest.is_empty() => return super::drag_track::drag_tracks(s, *board, &[*id], d),
+            _ if rest.is_empty() => return super::drag_track::drag_tracks(s, *board, &[*id], None, &lands, d),
             _ => {}
         }
     }

@@ -31,6 +31,7 @@ mod copper_text;
 mod diff_pair;
 mod dot_text;
 mod drag_needed;
+mod drag_pair_bumps;
 mod drawing;
 mod drc_report;
 mod edit_builtin_footprint;
