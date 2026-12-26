@@ -79,8 +79,15 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         };
         let (source, said) = if a.new_files { (None, None) } else { originals(s, a.source)? };
         let real = |p: &std::path::Path| std::fs::canonicalize(p).ok();
-        let theirs = source.as_deref().or(s.project.altium.as_ref().map(|l| l.path.as_path())).and_then(|p| real(p.parent()?));
-        if (source.is_none() || !OVER_ORIGINALS) && theirs.is_some() && real(&dir) == theirs {
+        let link = s.project.altium.as_ref();
+        // Of originals that were not found, none that may be them is written over.
+        let theirs = match (&source, link.and_then(|l| l.lost.as_ref())) {
+            (Some(source), _) => vec![source.as_path()],
+            (None, Some(lost)) => lost.near.iter().map(PathBuf::as_path).collect(),
+            (None, None) => link.map(|l| l.path.as_path()).into_iter().collect(),
+        };
+        let to = real(&dir);
+        if (source.is_none() || !OVER_ORIGINALS) && to.is_some() && theirs.iter().any(|p| p.parent().and_then(real) == to) {
             let why = if source.is_none() { "new files would replace them" } else { "saving over them is not available yet" };
             return Err(Error::Refused(format!("nothing was written: {} is the folder the Altium originals are in, and {why}. Give another `dir`", dir.display())));
         }
@@ -110,11 +117,17 @@ fn originals(s: &mut crate::Session, given: Option<PathBuf>) -> crate::Result<(O
         let lost = given.is_none() && s.came_from_altium();
         return Ok((given, lost.then(|| "this design came from Altium, but with no `source` new files were written from scratch: give `source`, the original .PrjPcb, to keep what Altium had".into())));
     };
+    if given.is_none() && let Some(lost) = &link.lost {
+        return Ok((None, Some(format!("{}. New files were written from scratch, without what only the original held: give `source`, where it is, to keep that", lost.why))));
+    }
     if given.is_none() && !link.path.exists() {
         return Ok((None, Some(format!("the Altium original {} is not there any more, so new files were written from scratch, without what only the original held: give `source`, where it is now, to keep that", link.path.display()))));
     }
     let source = given.unwrap_or_else(|| link.path.clone());
-    let now = link.differs(&source);
+    // The same files in another place: that is where they are from now on.
+    let same = source.file_name() == link.path.file_name();
+    let moved = if same { link.at(&source) } else { link.clone() };
+    let now = moved.differs(&source);
     if !now.is_empty() {
         let named = |what: &str, files: &[String]| (!files.is_empty()).then(|| format!("{what}: {}", files.join(", ")));
         let which = [named("changed", &now.changed), named("missing", &now.missing)].into_iter().flatten().collect::<Vec<_>>().join("; ");
@@ -123,9 +136,7 @@ fn originals(s: &mut crate::Session, given: Option<PathBuf>) -> crate::Result<(O
             source.display()
         )));
     }
-    // The same files in another place: that is where they are from now on.
-    let moved = link.moved_to(&source);
-    if source.file_name() == link.path.file_name() && moved != link {
+    if moved != link {
         s.project.altium = Some(moved);
         s.dirty = true;
     }
@@ -375,7 +386,7 @@ mod tests {
         // As the versions before wrote it: by the way there, or in full.
         let header = std::fs::read_to_string(cc.join("L.ccprj")).unwrap();
         for old in ["../ann-home/altium/L.PrjPcb".to_string(), prj.to_string_lossy().replace('\\', "/")] {
-            std::fs::write(cc.join("L.ccprj"), header.replace(r#""path":"L.PrjPcb""#, &format!(r#""path":"{old}""#))).unwrap();
+            std::fs::write(cc.join("L.ccprj"), header.replace(r#""path":"L.PrjPcb","elsewhere":true"#, &format!(r#""path":"{old}""#))).unwrap();
             assert_eq!(named(&cc).len(), 1);
             let mut s = session("new-store");
             s.run("project.open", json!({"path": cc.join("L.ccprj")})).unwrap();

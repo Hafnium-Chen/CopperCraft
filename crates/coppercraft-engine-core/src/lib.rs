@@ -302,7 +302,7 @@ impl Session {
     /// says when they are in its own folder. After opening, once `altium_originals` is set.
     pub fn find_originals(&mut self) {
         let header = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok());
-        self.project.altium = self.project.altium.take().map(|l| l.found(self.altium_originals.as_deref(), header.as_deref()));
+        self.project.altium = self.project.altium.take().map(|l| l.find(self.altium_originals.as_deref(), header.as_deref()));
     }
 
     /// Swap in another project, keeping the library; history and selection start over.

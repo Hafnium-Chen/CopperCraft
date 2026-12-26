@@ -6,10 +6,10 @@
 use crate::altium_exports::Export;
 use crate::altium_twins::place;
 use coppercraft_connect::top::{TOP_PARAM, top_sheet};
-use coppercraft_model::altium_link::{base_name, plain_path};
+use coppercraft_model::altium_link::{base_name, free_name, outside, plain_path};
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::Kind;
-use coppercraft_model::{Id, Origin, Project};
+use coppercraft_model::{Id, Project};
 use coppercraft_vcs::{pcb_object, sch_object};
 use std::collections::{HashMap, HashSet};
 
@@ -63,7 +63,7 @@ fn path_in(p: &Project, file: &str) -> String {
 fn docs(p: &Project) -> Vec<Doc> {
     let doc = |name: &String, parts, marks| {
         let path = path_in(p, name);
-        Doc { name: name.clone(), file: p.altium.as_ref().and_then(|l| l.files.get(&path).cloned()), path, parts, marks }
+        Doc { name: name.clone(), file: p.altium.as_ref().and_then(|l| l.files.get(p.altium_key(name)?).cloned()), path, parts, marks }
     };
     // Where a thing is, its layer and its text, which come through Altium's files as they were.
     fn mark(kind: &str, x: &impl serde::Serialize) -> String {
@@ -104,6 +104,10 @@ pub(crate) fn between(base: &Project, theirs: &Project) -> Result<(Names, Vec<St
         }
         let name = match to[..] {
             // Beside the project it can have the name that another has now.
+            [] if outside(&g.path) => {
+                let mut taken = new.iter().map(|n| n.name.to_lowercase()).chain(names.values().map(|n| n.to_lowercase())).collect();
+                free_name(base_name(&g.path), &mut taken)
+            }
             [] if g.path.contains('/') => g.path.clone(),
             [] => format!("./{}", g.path),
             [n] if from.len() == 1 => {
@@ -129,26 +133,7 @@ pub(crate) fn rename(p: &mut Project, to: &Names) {
         return;
     }
     let top = top_sheet(p).map(|t| (t, p.sheets[t].file.clone()));
-    let now = |file: &mut String| if let Some(new) = to.get(&file.to_lowercase()) { file.clone_from(new) };
-    let origin = |o: &mut Option<Origin>| if let Some(o) = o { now(&mut o.file) };
-    for s in &mut p.sheets {
-        if s.imported > 0 {
-            now(&mut s.file);
-        }
-        s.items.iter_mut().for_each(|i| origin(&mut i.origin));
-    }
-    for b in &mut p.boards {
-        let b = &mut **b;
-        if b.imported > 0 {
-            now(&mut b.file);
-        }
-        b.items.iter_mut().chain(b.shelved.iter_mut()).for_each(|i| origin(&mut i.origin));
-        for c in &mut b.components {
-            origin(&mut c.origin);
-            c.footprint.items.iter_mut().for_each(|i| origin(&mut i.origin));
-            c.footprint.bodies.iter_mut().for_each(|b| origin(&mut b.origin));
-        }
-    }
+    p.rename_documents(to);
     if let Some((t, was)) = top {
         let file = &p.sheets[t].file;
         let named = |x: &&mut coppercraft_model::Param| x.name.eq_ignore_ascii_case(TOP_PARAM) && (file.contains('/') || x.value.trim().eq_ignore_ascii_case(&was));

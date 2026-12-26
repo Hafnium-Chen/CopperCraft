@@ -63,7 +63,7 @@ type Sign = Vec<Option<(SystemTime, u64)>>;
 
 fn watch(link: &AltiumLink, store: Option<&Path>, worker: &Worker<News>) {
     let dir = link.path.parent().unwrap_or(Path::new(""));
-    let files: Vec<PathBuf> = std::iter::once(link.path.clone()).chain(link.files.keys().map(|f| dir.join(f))).collect();
+    let files: Vec<PathBuf> = std::iter::once(link.path.clone()).chain(link.files.keys().map(|f| dir.join(link.place(f)))).collect();
     let look = || -> Sign { files.iter().map(|f| std::fs::metadata(f).ok().and_then(|m| Some((m.modified().ok()?, m.len())))).collect() };
     let (mut read, mut last) = (None, None);
     for round in 0u64.. {
@@ -79,7 +79,7 @@ fn watch(link: &AltiumLink, store: Option<&Path>, worker: &Worker<News>) {
             let first = read.is_none();
             let differs = link.differs(&link.path);
             // One that is there and cannot be read is held by Altium: try again.
-            let held = differs.missing.iter().any(|f| dir.join(f).exists());
+            let held = differs.missing.iter().any(|f| dir.join(link.place(f)).exists());
             if !held && look() == now {
                 if let Some(store) = store.filter(|_| !differs.is_empty()) {
                     // An export put in their place is marked as taken, before Altium saves over it.
@@ -184,7 +184,7 @@ impl Shell {
         if self.altium.link != self.session.project.altium {
             self.altium = State { link: self.session.project.altium.clone(), ..Default::default() };
             self.pn.marks.set_outside(vec![]);
-            if let Some(link) = self.altium.link.clone().filter(|_| !recovery::automated()) {
+            if let Some(link) = self.altium.link.clone().filter(|l| l.lost.is_none() && !recovery::automated()) {
                 let store = self.session.altium_originals.clone();
                 self.altium.watch = Some(Job::start("Watching the Altium files", ctx, move |w| {
                     watch(&link, store.as_deref(), w);

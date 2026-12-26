@@ -871,7 +871,7 @@ impl Shell {
             "app.export.altium" => {
                 // Only a design that came from Altium is written over its originals; one made
                 // here is written from scratch.
-                let mut source = self.session.project.altium.as_ref().map(|l| l.path.clone()).filter(|p| p.exists());
+                let mut source = self.session.project.altium.as_ref().filter(|l| l.there()).map(|l| l.path.clone());
                 if source.is_none() && self.session.came_from_altium() {
                     source = crate::shell::dialog::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &["PrjPcb", "PcbDoc", "SchDoc"]).pick_file();
                     if source.is_none() {

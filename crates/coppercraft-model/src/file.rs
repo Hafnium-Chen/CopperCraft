@@ -775,6 +775,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
     }
     own_ids(&mut p, &listed, dir)?;
     own_item_ids(&mut p, &were);
+    p.plain_documents();
     // A merge of two branches can bring in ids past the header's count: never reuse them.
     p.next_id = p.next_id.max(max_id(&p) + 1);
     Ok(p)

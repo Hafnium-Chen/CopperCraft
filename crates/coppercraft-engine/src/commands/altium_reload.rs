@@ -81,12 +81,17 @@ fn changed(p: &Project) -> crate::Result<(AltiumLink, Vec<String>)> {
     let Some(link) = p.altium.clone() else {
         return Err(Error::Refused("this design has no link to Altium files: open them with project.import_altium".into()));
     };
+    if let Some(lost) = &link.lost {
+        let how = if lost.near.is_empty() { ". Give export.altium its place as `source` once and save" } else { "" };
+        return Err(Error::Refused(format!("{}{how}", lost.why)));
+    }
     if !link.path.exists() {
         return Err(Error::Refused(format!("the Altium original {} is not there any more: put it back, or give export.altium its new place as `source`", link.path.display())));
     }
     let now = link.differs(&link.path);
     // A document the project no longer lists was removed in Altium; one it still lists is lost.
-    let lost = still_listed(&link.path, now.missing.clone());
+    let mut lost = still_listed(&link.path, now.missing.iter().map(|f| link.place(f).to_string()).collect());
+    lost.extend(link.still_listed(&now.missing));
     if !lost.is_empty() {
         let (are, it) = if lost.len() == 1 { ("is", "it") } else { ("are", "them") };
         return Err(Error::Refused(format!("{} {are} not in {} any more, and {} still lists {it}: put {it} back, or remove {it} from the project in Altium and save the project there", lost.join(", "), link.path.parent().unwrap_or(&link.path).display(), link.path.file_name().unwrap_or_default().display())));
@@ -127,7 +132,7 @@ cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "Wha
             return Ok(json!({"state": "none", "next": "project.import_altium opens an Altium project"}));
         };
         let path = &link.path;
-        if path.exists() && link.differs(path).is_empty() {
+        if link.there() && link.differs(path).is_empty() {
             return Ok(json!({"state": "same", "path": path, "warnings": Vec::from_iter(keep_originals(s))}));
         }
         let (link, files) = match changed(&s.project) {
