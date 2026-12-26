@@ -1,7 +1,7 @@
 //! Automatically Remove Loops, as Altium's: a new route that joins two places an older route of the
-//! net already joined takes the older one's place. Only what lies
-//! between places the new route joins, and is redundant with it, goes; loops that were there before,
-//! such as a ground mesh, and connections by way of another pad stay.
+//! net already joined takes the older one's place. Only what lies between places the new route
+//! joins, and is redundant with it, goes; loops that were there before, such as a ground mesh, and
+//! connections by way of another pad stay.
 
 use super::blocks::Blocks;
 use super::routes::{on_routes, quick};
@@ -11,6 +11,7 @@ use crate::{Result, Sel, Session};
 use coppercraft_drc::world::World;
 use coppercraft_model::geom::{Point, Rect, distance_to_segment};
 use coppercraft_model::{Id, copper, pcb};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// A split point this close to the line of the track it is on counts as on it.
@@ -73,8 +74,14 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     // Only this net matters: its copper, and the pads its tracks may end in.
     let mut work = b.clone();
     work.items.retain(|i| i.net == Some(net) || matches!(i.kind, pcb::Kind::Pad(_)));
+    only_near(&mut work, net);
     let pieces = split(&mut work, net, &fresh);
-    let world = World::new(&work);
+    // The graph is of tracks, vias and pads. Laying out a ground net's pours takes far longer, so that
+    // waits until a loop is found.
+    let whole = LazyCell::new(|| World::new(&work));
+    let mut lines = work.clone();
+    lines.items.retain(|i| !matches!(i.kind, pcb::Kind::Pour(_) | pcb::Kind::Fill { .. } | pcb::Kind::Region { .. }));
+    let world = World::new(&lines);
     let pads = Pads::of(&world);
     let mut g = graph(&work, net, &pads);
     let mids = part_way(&world, net, &mut g);
@@ -89,7 +96,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let on = if old.iter().any(|o| o.between && !o.only) { on_routes(&g, &joins, net, &quick) } else { vec![false; joins.len()] };
     let may = |e: usize| old[e].between && (old[e].only || old[e].direct && on[e]);
     let stub = |e: usize| old[e].between && (old[e].only || on[e]);
-    let gone = loops_in(&g, &joins, &may, &stub, &|| Touching::new(&work, &world, net, &g));
+    let gone = loops_in(&g, &joins, &may, &stub, &|| Touching::new(&work, &whole, net, &g));
     if !gone.contains(&true) {
         return None;
     }
@@ -100,7 +107,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let mut out: BTreeSet<Id> = g.vias.iter().filter(|v| bare.contains(&v.node)).map(|v| Id(v.id)).collect();
     out.extend(g.edges.iter().zip(&gone).filter(|(e, x)| **x && !pieces.contains_key(&e.0)).map(|(e, _)| Id(e.0)));
     let without: HashSet<Id> = out.iter().copied().chain(g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| Id(e.0))).collect();
-    let opens = opens(&world, net, &without);
+    let opens = opens(&whole, net, &without);
     let mut cuts = Cuts::new();
     let mut whole = BTreeSet::new();
     for (e, x) in g.edges.iter().zip(&gone) {
@@ -115,6 +122,36 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     out.extend(cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0));
     cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
     Some(Plan { gone: (out, cuts), opens })
+}
+
+/// Leave of the parts only copper of `net` and pads near its routing, and leave out the rules: most
+/// of a big board is neither, and laying it all out takes longer than all the rest.
+fn only_near(b: &mut pcb::Board, net: pcb::NetId) {
+    let line = |k: &pcb::Kind| match k {
+        pcb::Kind::Track { a, b, width, .. } => Some(Rect::new(*a, *b).inflate(*width)),
+        pcb::Kind::Arc { arc, width, .. } => Some(Rect::new(arc.centre, arc.centre).inflate(arc.radius + width)),
+        _ => None,
+    };
+    let near = Near::new(b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| line(&i.kind)).collect(), 0);
+    let counts = |c: &pcb::Component, i: &pcb::Item| i.net == Some(net) || match &i.kind {
+        pcb::Kind::Pad(p) => p.net == Some(net) || {
+            // Its corners however it is turned, on any layer, and a hole wider than it.
+            let sizes = [Some(p.size), p.bottom.map(|s| s.1), p.mid.map(|s| s.1)];
+            let reach = sizes.into_iter().flatten().map(|s| s.x + s.y).max().unwrap_or(0) + p.hole.as_ref().map_or(0, |h| h.diameter + h.slot.unwrap_or(0));
+            let at = c.placement.apply(p.at);
+            !near.touching(Rect::new(at, at).inflate(reach)).is_empty()
+        },
+        _ => false,
+    };
+    for c in std::mem::take(&mut b.components) {
+        let items: Vec<_> = c.footprint.items.iter().filter(|i| counts(&c, i)).cloned().collect();
+        if !items.is_empty() {
+            let footprint = pcb::Footprint { items, ..Default::default() };
+            let part = pcb::Component { footprint, id: c.id, origin: None, designator: c.designator.clone(), placement: c.placement, params: c.params.clone(), unique_id: String::new(), locked: false, part: String::new() };
+            b.components.push(part.into());
+        }
+    }
+    b.rules.clear();
 }
 
 /// Split the older tracks of `net` where another track, a via or a pad of it joins them part-way,

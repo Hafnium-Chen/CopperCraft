@@ -532,9 +532,9 @@ fn loose_vias(b: &pcb::Board, net: pcb::NetId, g: &Graph, fresh: &BTreeSet<Id>) 
     g.nodes.iter().enumerate().filter(|(_, n)| matches!(n, Node::Via(v) if g.vias.iter().filter(|h| h.node == *v).all(|h| !fresh.contains(&Id(h.id)) && !held(h.at)))).map(|n| n.0).collect()
 }
 
-/// Of the older edges on a way between places the new route passes, with no other pad or held via on it: whether it is the only link
-/// between two parts of the older routing, whether it is part of a run between such places with no
-/// branch, pad or held via, and that it is on such a way.
+/// Of the older edges on a way between places the new route passes, with no other pad or held via on
+/// it: whether it is the only link between two parts of the older routing, whether it is part of a
+/// run between such places with no branch, pad or held via, and that it is on such a way.
 fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<(bool, bool, bool)> {
     let old: Vec<usize> = (0..joins.len()).filter(|&e| !is_new[e]).collect();
     let on_new: BTreeSet<usize> = joins.iter().zip(is_new).filter(|(_, new)| **new).flat_map(|(j, _)| j.iter().copied()).collect();
