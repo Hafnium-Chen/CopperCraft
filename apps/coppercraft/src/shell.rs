@@ -18,6 +18,7 @@ mod bom_tests;
 mod stack_doc;
 mod back_annotate;
 mod board_open;
+mod clean_check;
 mod board_panel;
 mod project_open;
 mod param_manager;
@@ -27,7 +28,9 @@ mod doc_tabs;
 mod doc_windows;
 mod docking;
 mod icons;
+mod kit_text;
 mod key_toast;
+mod leaving;
 mod lining;
 mod poly_grips;
 mod keys;
@@ -127,6 +130,7 @@ mod help;
 mod home;
 mod jobs;
 mod release_notes;
+mod whats_new;
 mod new_project;
 pub(crate) mod prefs;
 mod presets;
@@ -368,6 +372,8 @@ pub struct Shell {
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
+    /// The popup of a check that found nothing.
+    clean: Option<clean_check::Clean>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
@@ -431,6 +437,7 @@ pub struct Shell {
     /// An export that was stopped, while the window that asks about it is open.
     stopped: Option<export_anyway::Stopped>,
     updates: updates::Updates,
+    whats_new: whats_new::State,
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
@@ -453,6 +460,7 @@ impl Shell {
         solidcraft_theme::set_dark(prefs::get().dark);
         prefs::apply_theme(ctx);
         icons::install();
+        kit_text::install();
         let mut ui = outline::Ui::load();
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
@@ -499,6 +507,7 @@ impl Shell {
             layer_views: Default::default(),
             drc: None,
             check_reports: vec![],
+            clean: None,
             pn: Default::default(),
             bom: Default::default(),
             st: Default::default(),
@@ -535,6 +544,7 @@ impl Shell {
             jobs: jobs::Jobs::new(ctx),
             stopped: None,
             updates: Default::default(),
+            whats_new: Default::default(),
             np: Default::default(),
             annotation: None,
             back_annotate: None,
@@ -804,7 +814,7 @@ impl Shell {
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
             "app.home" => return self.home_show(),
-            "help.release_notes" => return self.home_notes(),
+            "help.release_notes" => return self.whats_new_show(false),
             "app.preferences" => return self.prefs_show(),
             "sch.tools.schematic_preferences" => return self.prefs_show_page("schematic"),
             "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
@@ -1028,6 +1038,7 @@ impl Shell {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.drop_old_layer_notice();
         ui.horizontal(|ui| {
             let o = self.be_origin();
             match self.cursor_mils.map(|p| p - egui::vec2(o.x as f32, o.y as f32) / view::NM_PER_MIL) {
@@ -1159,7 +1170,10 @@ impl Shell {
                         None => self.pn.lit(doc.index, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)),
                     };
                     view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
-                    blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[doc.index], p.ctx()), &self.layers);
+                    let held = self.drag_view.as_ref().and_then(|v| v.1.boards.get(doc.index)).map(|b| &**b);
+                    if let Some(real) = self.session.project.boards.get(doc.index) {
+                        blocked_pours::draw(&p, &xf, &self.blocked.during(real, held, p.ctx()), &self.layers);
+                    }
                     if self.pn.show.rats {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(doc.index)).map(|b| &**b)));
                     }
@@ -1492,6 +1506,8 @@ impl eframe::App for Shell {
         self.jobs_frame(&ctx);
         self.windows_frame(&ctx);
         self.updates_frame(&ctx);
+        self.whats_new_window(&ctx);
+        self.clean_keys(&ctx);
         if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);
         }
@@ -1580,6 +1596,7 @@ impl eframe::App for Shell {
         self.sheet_marks_poll();
         self.windows_show(&ctx);
         self.update_card(&ctx, docking::bar_area(work));
+        self.clean_popup(&ctx, work);
         self.finish_key_save(&ctx);
     }
 }

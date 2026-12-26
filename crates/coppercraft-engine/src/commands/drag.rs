@@ -424,39 +424,53 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool) -> Result<se
             }
             let net = item.net;
             let taken = carried.contains(&(*bi, item.id));
-            match &mut item.kind {
-                pcb::Kind::Via(v) if taken => v.at = v.at + d,
+            // Written only where something changes: a write copies the item off the undo step's, and a
+            // copy counts as an edit of it to all who compare the two boards (every pour, here).
+            match &item.kind {
+                pcb::Kind::Via(_) if taken => {
+                    if let pcb::Kind::Via(v) = &mut item.kind {
+                        v.at = v.at + d;
+                    }
+                }
                 pcb::Kind::Track { layer, a, b, width } => {
                     // Moved vias and pads on its middle: it is split there and goes with them.
-                    let (from, to) = (*a, *b);
-                    let mut mids: Vec<Point> = here.iter().filter(|p| (p.pad.is_some() || p.reach > TOUCH) && d != Point::ZERO && p.on(*layer) && same_net(p.net, net) && on_segment(p.at, (from, to)) && !p.holds(*layer, net, from) && !p.holds(*layer, net, to) && !fixed.iter().any(|f| f.holds(*layer, net, p.at))).map(|p| p.at).collect();
+                    let (layer, width, from, to) = (*layer, *width, *a, *b);
+                    let (mut a, mut b) = (from, to);
+                    let mut mids: Vec<Point> = here.iter().filter(|p| (p.pad.is_some() || p.reach > TOUCH) && d != Point::ZERO && p.on(layer) && same_net(p.net, net) && on_segment(p.at, (from, to)) && !p.holds(layer, net, from) && !p.holds(layer, net, to) && !fixed.iter().any(|f| f.holds(layer, net, p.at))).map(|p| p.at).collect();
                     mids.sort_by_key(|&m| (m - from).dot(to - from));
                     mids.dedup();
                     let mut hit = !mids.is_empty();
                     let mut chain: Vec<Point> = vec![];
-                    for end in [&mut *a, &mut *b] {
-                        if goes(*layer, net, *end) {
+                    for end in [&mut a, &mut b] {
+                        if goes(layer, net, *end) {
                             *end = *end + d;
                             hit = true;
                         }
                     }
                     followed += usize::from(hit);
                     if hit {
-                        chain = std::iter::once(*a).chain(mids.iter().map(|&m| m + d)).chain([*b]).collect();
+                        chain = std::iter::once(a).chain(mids.iter().map(|&m| m + d)).chain([b]).collect();
                         if layer.is_copper() {
-                            bent.push((net, *layer, (from, to), chain.clone(), *width));
+                            bent.push((net, layer, (from, to), chain.clone(), width));
                         }
                     }
                     if !mids.is_empty() {
-                        *b = chain[1];
-                        joins.extend(chain[1..].windows(2).map(|w| (net, *layer, w[0], w[1], *width)));
+                        b = chain[1];
+                        joins.extend(chain[1..].windows(2).map(|w| (net, layer, w[0], w[1], width)));
+                    }
+                    if hit && let pcb::Kind::Track { a: x, b: y, .. } = &mut item.kind {
+                        (*x, *y) = (a, b);
                     }
                 }
                 // An arc held at both ends moves whole; held at one, a new piece keeps it on.
                 pcb::Kind::Arc { layer, arc, width } if !arc.is_circle() => {
                     let ends = [arc.start_point(), arc.end_point()];
                     match ends.map(|q| goes(*layer, net, q)) {
-                        [true, true] => arc.centre = arc.centre + d,
+                        [true, true] => {
+                            if let pcb::Kind::Arc { arc, .. } = &mut item.kind {
+                                arc.centre = arc.centre + d;
+                            }
+                        }
                         [false, false] => {}
                         // Drawing never gains a piece.
                         [first, _] if layer.is_copper() => {
@@ -528,6 +542,23 @@ mod tests {
         // One undo step puts it all back.
         s.undo();
         assert_eq!(track(&s, t[1]), (pt(1000, 0), pt(2000, 1000)));
+    }
+
+    #[test]
+    fn a_drag_writes_only_the_items_it_changes() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let via = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": 600, "hole": 300})).unwrap()["id"].as_u64().unwrap();
+        // One track on the via, and far off a second one, a via and a pour.
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], [5000, 0]], "width": 100})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 90000], [5000, 90000]], "width": 100})).unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "at": [0, 50000], "diameter": 600, "hole": 300})).unwrap();
+        s.run("pcb.pour.add", json!({"board": 0, "layer": 1, "net": null, "points": [[0, 0], [90000, 0], [90000, 90000]]})).unwrap();
+        let after = s.preview("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": via}], "dx": 0, "dy": 700})).unwrap();
+        let (was, now) = (&s.project.boards[0].items, &after.boards[0].items);
+        let copied: Vec<bool> = was.iter().zip(now.iter()).map(|(a, b)| !coppercraft_model::Shared::same(a, b)).collect();
+        assert_eq!(copied, was.iter().zip(now.iter()).map(|(a, b)| a != b).collect::<Vec<_>>());
+        assert_eq!(copied, [true, true, false, false, false]);
     }
 
     #[test]

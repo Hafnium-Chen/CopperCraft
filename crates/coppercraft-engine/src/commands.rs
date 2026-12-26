@@ -369,7 +369,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. Files of sheets and boards removed with `delete_file` go to the system's Trash now; `warnings` names any that could not, which stay where they are. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`.", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -392,7 +392,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             s.project.name = name;
             return Err(e);
         }
-        let path = save_as::save_to(s, &path)?;
+        let (path, kept) = save_as::save_to(s, &path)?;
         s.path = Some(path.clone());
         let lib = save_project_lib(s, &path);
         // The design files are written, whatever became of the library.
@@ -407,7 +407,8 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         s.dirty = false;
         let waiting = crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
-        let mut out = json!({"path": path, "new_repository": repo, "warnings": save_as::not_saved(s, &path)});
+        let warnings: Vec<String> = save_as::not_saved(s, &path).into_iter().chain(kept).collect();
+        let mut out = json!({"path": path, "new_repository": repo, "warnings": warnings});
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
             out["next"] = json!(crate::autosave::get_back(s));

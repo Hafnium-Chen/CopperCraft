@@ -161,6 +161,8 @@ pub enum Size {
     Large,
     /// A page with pictures beside its form, this high: the Footprint Wizard's steps.
     Wide(u16),
+    /// This wide and high, its content up to the edges: What's New.
+    Edge(u16, u16),
     /// A list beside a page about the chosen row, this high: the stackup picker.
     Panes(u16),
 }
@@ -179,6 +181,7 @@ impl Size {
             Size::Medium => (640.0, 480.0),
             Size::Large => (1000.0, 680.0),
             Size::Wide(h) => (1180.0, h.into()),
+            Size::Edge(w, h) => (w.into(), h.into()),
             Size::Panes(h) => (1280.0, h.into()),
         };
         let r = ctx.content_rect();
@@ -399,8 +402,10 @@ impl Popup<'_> {
         });
 
         let rest = if fit { ui.ctx().content_rect().height() * 0.7 } else { (height - HEADER - FOOTER).max(40.0) };
-        egui::Frame::NONE.inner_margin(16).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt((self.id, "body")).max_height(rest - 32.0).min_scrolled_height(rest - 32.0).auto_shrink([false, fit]).show(ui, |ui| {
+        let margin: i8 = if matches!(self.size, Size::Edge(..)) { 0 } else { 16 };
+        let rest = rest - 2.0 * f32::from(margin);
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt((self.id, "body")).max_height(rest).min_scrolled_height(rest).auto_shrink([false, fit]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = gap.max(egui::vec2(8.0, 8.0));
                 content(ui, Part::Body);
             });

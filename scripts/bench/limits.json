@@ -107,8 +107,7 @@
   },
   "Schematic: ERC": {
    "floor": 15,
-   "budget": 100,
-   "known": 173
+   "budget": 100
   },
   "Schematic: save": {
    "floor": 40

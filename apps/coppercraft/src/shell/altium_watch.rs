@@ -52,6 +52,13 @@ pub struct State {
     open: bool,
 }
 
+impl State {
+    /// The message is on the screen.
+    pub(super) fn asks(&self) -> bool {
+        self.open
+    }
+}
+
 type Sign = Vec<Option<(SystemTime, u64)>>;
 
 fn watch(link: &AltiumLink, store: Option<&Path>, worker: &Worker<News>) {

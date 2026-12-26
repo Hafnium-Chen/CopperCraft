@@ -13,6 +13,7 @@ egui = { workspace = true }
 eframe = { workspace = true }
 solidcraft-theme = { workspace = true }
 solidcraft-ui-kit = { workspace = true }
+solidcraft-ui-text = { workspace = true }
 solidcraft-panel-layout = { workspace = true }
 coppercraft-cli = { path = "../coppercraft-cli" }
 coppercraft-agent = { path = "../../crates/coppercraft-agent" }

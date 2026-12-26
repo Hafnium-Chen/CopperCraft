@@ -284,11 +284,11 @@ fn release_job(s: &Session, job: Option<PathBuf>) -> Result<Option<PathBuf>> {
     }
 }
 
-cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that the design is saved and committed, saves the parts and footprints open with edits (`parts_saved`; one that cannot be saved stops the release and is named), checks that design.check says ready, runs the project's output job (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs and parts as a revision and tags it release/<name>. `notes` go in the revision message. A refused release commits and tags nothing.", edits: false, effect: Files,
+cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that the design is saved and committed, saves the parts and footprints open with edits (`parts_saved`; one that cannot be saved stops the release and is named), checks that design.check says ready, runs the project's output job (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs and parts as a revision and tags it release/<name>. `notes` go in the revision message. A refused release commits and tags nothing. `export_anyway: true` goes to the output job (outjob.run), which otherwise stops on a wrong bill of materials or on copper the Altium import could not hold.", edits: false, effect: Files,
     example: json!({"name": "v1.0", "notes": "First boards for JLCPCB"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { name: String, notes: Option<String>, #[serde(default)] board: usize, job: Option<PathBuf> }
+        struct A { name: String, notes: Option<String>, #[serde(default)] board: usize, job: Option<PathBuf>, #[serde(default)] export_anyway: bool }
         let a: A = params("vcs.release", v)?;
         let name = a.name.trim();
         if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) || name.contains("..") || !name.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)) {
@@ -323,7 +323,7 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
             let failing: Vec<String> = check["checks"].as_array().into_iter().flatten().filter(|c| c["blocking"] == json!(true) && c["ok"] != json!(true)).map(|c| format!("{} ({})", c["name"].as_str().unwrap_or("?"), c["fix"].as_str().unwrap_or(""))).collect();
             return Err(Error::Refused(format!("design.check is not ready, so nothing was released: {}", failing.join("; "))));
         }
-        let mut params = json!({"board": a.board, "dir": dir});
+        let mut params = json!({"board": a.board, "dir": dir, "export_anyway": a.export_anyway});
         if let Some(j) = &job { params["job"] = json!(j) }
         let ran = s.run("outjob.run", params).inspect_err(|_| { let _ = std::fs::remove_dir_all(&dir); })?;
         let rel = r.relative(&dir).map_err(refused)?;

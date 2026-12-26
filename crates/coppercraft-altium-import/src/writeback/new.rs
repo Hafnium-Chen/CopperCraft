@@ -7,7 +7,7 @@ use super::{Rendered, Report, altium_id, copper::Known, letters, settings, write
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
 use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, nm_to_units};
-use coppercraft_altium::sch::{Record, RecordType as T};
+use coppercraft_altium::sch::{PLAIN_POINTS, Record, RecordType as T, point_names};
 use coppercraft_model::{Param, Project};
 use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
 use coppercraft_model::geom::{Placement, Point, to_mm};
@@ -631,9 +631,13 @@ impl R {
         self.c("CORNER.X", p.x).c("CORNER.Y", p.y)
     }
     fn points(self, pts: &[Point]) -> R {
-        let mut r = self.s("LOCATIONCOUNT", pts.len());
+        let mut r = self.s("LOCATIONCOUNT", pts.len().min(PLAIN_POINTS));
         for (i, p) in pts.iter().enumerate() {
-            r = r.c(&format!("X{}", i + 1), p.x).c(&format!("Y{}", i + 1), p.y);
+            if i == PLAIN_POINTS {
+                r = r.s("EXTRALOCATIONCOUNT", pts.len() - i);
+            }
+            let [x, y] = point_names(i + 1);
+            r = r.c(&x, p.x).c(&y, p.y);
         }
         r
     }

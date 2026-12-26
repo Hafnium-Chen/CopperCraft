@@ -3,6 +3,7 @@
 
 use super::{Orientation, PAPERS, paper_of, paper_size};
 use crate::Project;
+use crate::altium_link::{base_name, plain_path};
 use crate::geom::{Point, Rect};
 
 /// What version control and saving tell a title block: set by whoever opens, saves or commits
@@ -73,19 +74,10 @@ pub fn in_list(name: &str, list: &str) -> bool {
     list_index(&key(name), list).is_some()
 }
 
-/// A file as a sheet symbol or a sheet names it, to compare: small letters, `/` between folders.
-fn plain_path(file: &str) -> String {
-    file.to_lowercase().replace('\\', "/").trim_start_matches("./").to_string()
-}
-
 /// `path` without its ending, or all of it when it has none.
 fn stem(path: &str) -> &str {
     let name = path.rfind('/').map_or(0, |k| k + 1);
     path[name..].rfind('.').map_or(path, |k| &path[..name + k])
-}
-
-fn in_folder(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// The sheet a sheet symbol with this file and name stands for: by file name with its folders, then
@@ -97,8 +89,8 @@ pub fn sheet_called(project: &Project, file: &str, name: &str) -> Option<usize> 
         by(&|f| f == file)
             .or_else(|| by(&|f| stem(f) == stem(&file)))
             // An import leaves the folders out of a name that is the only one or the first.
-            .or_else(|| by(&|f| f == in_folder(&file)))
-            .or_else(|| by(&|f| in_folder(f) == file))
+            .or_else(|| by(&|f| f == base_name(&file)))
+            .or_else(|| by(&|f| base_name(f) == file))
     };
     (!file.is_empty()).then(by_file).flatten().or_else(|| project.sheets.iter().position(|s| !name.is_empty() && s.name.to_lowercase() == name.to_lowercase()))
 }
@@ -109,12 +101,14 @@ pub fn sheet_called(project: &Project, file: &str, name: &str) -> Option<usize> 
 pub fn sheets_in_doubt(project: &Project, ss: &crate::sch::SheetSymbol) -> Vec<usize> {
     let file = plain_path(&ss.file);
     let paths: Vec<String> = project.sheets.iter().map(|s| plain_path(&s.file)).collect();
+    // One stored without its folder is not in the folder that the symbol names.
+    let elsewhere = |p: &str| project.altium_path(p).map(plain_path).is_some_and(|p| !format!("/{p}").ends_with(&format!("/{file}")) && !format!("/{file}").ends_with(&format!("/{p}")));
     // With a folder the symbol is clear: that sheet, or the one stored without its folder.
-    if file.is_empty() || file.contains('/') && paths.iter().any(|p| *p == file || p == in_folder(&file)) {
+    if file.is_empty() || file.contains('/') && paths.iter().any(|p| *p == file || p == base_name(&file) && !elsewhere(p)) {
         return vec![];
     }
-    let exact = paths.iter().any(|p| in_folder(p) == in_folder(&file));
-    let fits = |p: &str| if exact { in_folder(p) == in_folder(&file) } else { stem(in_folder(p)) == stem(in_folder(&file)) };
+    let exact = paths.iter().any(|p| base_name(p) == base_name(&file));
+    let fits = |p: &str| if exact { base_name(p) == base_name(&file) } else { stem(base_name(p)) == stem(base_name(&file)) };
     let mut found: Vec<usize> = (0..paths.len()).filter(|&i| fits(&paths[i])).collect();
     if found.len() > 1 && paths.contains(&file) {
         let named: Vec<String> = project.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let crate::sch::Kind::SheetSymbol(s) = &i.kind { Some(plain_path(&s.file)) } else { None }).collect();

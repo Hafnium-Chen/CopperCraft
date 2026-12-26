@@ -3,6 +3,7 @@
 //! Every imported object carries an [`Origin`] (file, stream, record index) so a writer can tell
 //! where it came from. The codecs in `coppercraft-altium` read the files; this crate only maps them.
 
+pub(crate) use coppercraft_model::altium_link::base_name;
 use coppercraft_model::pcb::Board;
 use coppercraft_model::sch::{Kind, Sheet};
 use coppercraft_model::{Id, Origin, Param, Project, Shared};
@@ -83,11 +84,6 @@ pub(crate) fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The file name in `file`, which may have folders before it ([`document_names`]).
-pub(crate) fn base_name(file: &str) -> &str {
-    file.rsplit('/').next().unwrap_or(file)
-}
-
 /// What each of `docs` is called in the project: its file name, or for a second one of the same
 /// name its path from `dir`, so each keeps to its own file. One in `dir` itself has no other name,
 /// so it is never the second.
@@ -118,6 +114,7 @@ pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
     read_otherwise(was, sch::IMPORT_REV, |rev| match rev {
         sch::NAMES_REV => shared_name(fresh),
         sch::PAPER_REV => paper(fresh),
+        sch::POINTS_REV => unread_points(fresh),
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -175,6 +172,12 @@ fn high_mechanical(fresh: &Project) -> Option<String> {
 fn paper(fresh: &Project) -> Option<String> {
     let s = fresh.sheets.iter().find(|s| s.frame.sheet_color.is_some() || s.frame.hide_border)?;
     Some(format!("this design was imported by an older CopperCraft, which did not read the colour or the border setting of the sheet {}; import it again", s.name))
+}
+
+/// Not every point of a wire was read before `POINTS_REV`.
+fn unread_points(fresh: &Project) -> Option<String> {
+    let s = fresh.sheets.iter().find(|s| s.items.iter().any(|i| sch::has_unread_points(i)))?;
+    Some(format!("this design was imported by an older CopperCraft, which did not read every point of a wire on the sheet {}; import it again", s.name))
 }
 
 const OTHERWISE: &str = "this design was imported by another version of CopperCraft, which read the files differently";

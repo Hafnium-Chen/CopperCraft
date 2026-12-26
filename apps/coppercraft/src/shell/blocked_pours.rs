@@ -117,6 +117,17 @@ impl BlockedPours {
         k.marks.clone()
     }
 
+    /// The marks of `b` to draw while `held` is on screen in its place: the board as a drag would
+    /// leave it. `b` stays the one that is followed, or Properties and the canvas would each undo
+    /// what the other asked for, every frame. Marks on a layer whose pours the drag moves are left out.
+    pub fn during(&mut self, b: &Shared<pcb::Board>, held: Option<&pcb::Board>, ctx: &egui::Context) -> Rc<Vec<Mark>> {
+        let marks = self.of(b, ctx);
+        match held {
+            Some(h) if !marks.is_empty() && !same_pours(b, h) => Rc::new(marks.iter().filter(|m| same_frame(b, h) && same_on(b, h, m.layer)).cloned().collect()),
+            _ => marks,
+        }
+    }
+
     /// Take the result of the job once it is over, unless the pours it looked at are not those of
     /// the board any more.
     fn take(&mut self) {
@@ -394,6 +405,45 @@ mod tests {
         };
         assert!(!frame(vec![egui::Event::PointerMoved(pos2(5.0, 5.0)), press(true)]) && !frame(vec![]));
         assert!(frame(vec![press(false)]));
+    }
+
+    /// Canvas and Properties, as one frame of the window runs them.
+    fn frame(ctx: &egui::Context, s: &mut Shell) {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0)));
+        ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+            s.view_props(ui);
+            s.canvas(ui, false);
+        }).textures_delta.clear();
+    }
+
+    #[test]
+    fn a_drag_never_has_the_pours_looked_at_again() {
+        let ctx = egui::Context::default();
+        let (mut s, _, v) = covered(&ctx);
+        let via = s.session.run("pcb.place.via", json!({"board": 0, "at": ["35mm", "25mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"})).unwrap()["id"].as_u64().unwrap();
+        let first = settled(&ctx, &mut s);
+        let at = coppercraft_model::geom::pt(35_000_000, 25_000_000);
+        s.drag_begin(at, 50_000);
+        assert_eq!(s.session.selection, [Sel::Board { board: 0, id: via }]);
+        for step in 1..5 {
+            s.drag_preview(at + coppercraft_model::geom::pt(step * 1_000_000, 0));
+            assert!(s.drag_view.is_some());
+            frame(&ctx, &mut s);
+            assert!(!s.blocked.busy() && s.blocked.job.is_none(), "step {step}");
+        }
+        assert!(Rc::ptr_eq(&first, &ask(&ctx, &mut s)));
+        // A pour that is dragged itself loses its mark until it is dropped.
+        (s.drag, s.drag_view) = (None, None);
+        s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: v }]})).unwrap();
+        s.drag = Some(at);
+        s.drag_preview(at + coppercraft_model::geom::pt(1_000_000, 0));
+        for _ in 0..3 {
+            frame(&ctx, &mut s);
+            assert!(!s.blocked.busy());
+        }
+        let held = s.drag_view.as_ref().unwrap().1.boards[0].clone();
+        assert_eq!(s.blocked.during(&s.session.project.boards[0], Some(&held), &ctx).len(), 0);
+        assert_eq!(ids(&ask(&ctx, &mut s)), [v]);
     }
 
     #[test]
