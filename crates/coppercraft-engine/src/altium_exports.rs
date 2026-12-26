@@ -4,7 +4,7 @@
 //! the files the design was imported from, as an import reads them, with their ids here.
 
 use crate::altium_merge::{board_pairs, renumber, sheet_pairs};
-use crate::altium_names::{Names, rename};
+use crate::altium_names::{Names, as_exported, rename};
 use crate::altium_twins::find;
 use crate::commands::add_existing::each_id;
 use coppercraft_altium_import::import;
@@ -71,6 +71,9 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
         return Ok(());
     }
     let mut there = import(main).map_err(|e| e.to_string())?.project;
+    let mut p = p.clone();
+    as_exported(&mut p, &there);
+    let p = &p;
     let mut ids: HashMap<u64, u64> = HashMap::new();
     ids.extend(sheet_pairs(&known, &there).into_iter().map(|(i, j)| (there.sheets[j].id.0, known.sheets[i].id.0)));
     ids.extend(board_pairs(&known, &there).into_iter().map(|(i, j)| (there.boards[j].id.0, known.boards[i].id.0)));
