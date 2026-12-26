@@ -54,14 +54,16 @@ fn stacked(number: &str) -> Vec<String> {
 }
 
 /// A pin of a symbol in the file, one for each of its numbers.
-fn pins(n: &Node, unit: u32, def: &Node, other: &dyn Fn(&str) -> Option<String>) -> Vec<Pin> {
+fn pins(n: &Node, unit: u32, def: &Node, tilde: bool, other: &dyn Fn(&str) -> Option<String>) -> Vec<Pin> {
     let mut pin = symbol_pin(n);
+    let called = |name: String| if tilde && name == "~" { String::new() } else { unescaped(&name) };
     let mut name = n.find("name").and_then(|c| c.arg(0)).unwrap_or("").to_string();
     if let Some(alternate) = other(&pin.number) && let Some(a) = n.find_all("alternate").find(|a| a.arg(0) == Some(&alternate)) {
         pin.electrical = pin_type(a.arg(1).unwrap_or(""));
+        pin.own_name = Some(name).map(called);
         name = alternate;
     }
-    pin.name = if name == "~" { String::new() } else { unescaped(&name) };
+    pin.name = called(name);
     pin.part = unit;
     // A hidden power input joins the net of its name. Other hidden pins connect only where they are.
     pin.hidden = pin_hidden(n);
@@ -120,7 +122,7 @@ impl Sx<'_> {
             let Node::List(children) = part else { continue };
             for c in children {
                 match c.head() {
-                    Some("pin") => out.pins.extend(pins(c, u, def, &other)),
+                    Some("pin") => out.pins.extend(pins(c, u, def, self.tilde, &other)),
                     Some("text") if u == 0 || u == unit => {
                         let (s, at) = (style(c), p2(c, "at"));
                         // The angle of a text in a symbol is in tenths of a degree.
@@ -153,7 +155,7 @@ impl Sx<'_> {
         let (mut params, mut shown) = (vec![], vec![]);
         for p in n.find_all("property") {
             let (Some(name), Some(value)) = (p.arg(0), p.arg(1)) else { continue };
-            if name.starts_with("ki_") || value.is_empty() || value == "~" {
+            if name.starts_with("ki_") || value.is_empty() || self.tilde && value == "~" {
                 continue;
             }
             let value = resolved(value, &[&self.field_vars, &self.vars], &mut self.notes, who);

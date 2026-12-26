@@ -13,7 +13,7 @@ use crate::joints::{self, Joints};
 use crate::{MAX_BUS, Net, NetIssue, Netlist, PinRef, Uf, Unsure, channels, child_sheet, directives, entry_point, port_ends};
 use coppercraft_model::contact::Lines;
 use coppercraft_model::geom::Point;
-use coppercraft_model::sch::{Component, Kind, PartType, PortIo, Sheet, SheetSymbol, unit_letters};
+use coppercraft_model::sch::{Component, Kind, PartType, Pin, PortIo, Sheet, SheetSymbol, unit_letters};
 use coppercraft_model::{Id, Param, Project};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -184,6 +184,11 @@ struct Drawn<'a> {
     bus_names: Vec<(usize, Rank, Bus, &'a str)>,
 }
 
+/// The name KiCad calls a net by, for a net that is named after this pin.
+fn library_name(p: &Pin) -> &str {
+    p.own_name.as_deref().unwrap_or(&p.name)
+}
+
 impl<'a> Compiler<'a> {
     fn key(&mut self, key: Key) -> usize {
         *self.keys.entry(key).or_insert_with(|| self.uf.add())
@@ -217,16 +222,17 @@ impl<'a> Compiler<'a> {
     fn component(&mut self, d: &mut Drawn<'a>, si: usize, c: &'a Component) {
         let here = || c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part);
         let mut same: HashMap<&str, usize> = HashMap::new();
-        here().for_each(|p| *same.entry(&p.name).or_default() += 1);
+        here().for_each(|p| *same.entry(library_name(p)).or_default() += 1);
         let unit = unit_letters(c);
         let drawing = c.attrs.kind == PartType::Graphical;
         for pin in here() {
             let n = self.uf.add();
             let r = &c.designator;
             // A pin named by its own number has no name.
-            let bare = pin.name.is_empty() || pin.name == pin.number;
-            let whole = if bare { format!("{r}-Pad{}", pin.number) } else { format!("{r}{unit}-{}-Pad{}", pin.name, pin.number) };
-            let called = if bare || same[pin.name.as_str()] > 1 { whole.clone() } else { format!("{r}{unit}-{}", pin.name) };
+            let name = library_name(pin);
+            let bare = name.is_empty() || name == pin.number;
+            let whole = if bare { format!("{r}-Pad{}", pin.number) } else { format!("{r}{unit}-{name}-Pad{}", pin.number) };
+            let called = if bare || same[name] > 1 { whole.clone() } else { format!("{r}{unit}-{name}") };
             self.pins.push(AtPin { node: n, pin: PinRef { designator: r.clone(), pin: pin.number.clone() }, called, whole, drawing });
             if let Some(net) = pin.power_net() {
                 self.call(n, Rank::Pin, si, net, false);

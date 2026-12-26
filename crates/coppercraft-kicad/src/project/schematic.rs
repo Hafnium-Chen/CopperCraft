@@ -21,7 +21,7 @@ use coppercraft_model::sch_look::TEXT_H;
 use coppercraft_model::variant::{PartRef, StoredVariant};
 use coppercraft_model::{Id, Param, Project, stroke_font};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// KiCad's usual text height, which is our default text.
@@ -72,6 +72,8 @@ pub(super) struct Sx<'a> {
     /// Where each port has its label's point.
     near: HashMap<Id, Point>,
     items: Vec<Item>,
+    /// A name or value of "~" is an empty one, as KiCad wrote it before version 10.
+    pub tilde: bool,
 }
 
 /// A KiCad text height as ours, where 0 is the usual one. Ours is the height of the line.
@@ -432,6 +434,33 @@ fn clear_ports(items: &mut [Item], near: &HashMap<Id, Point>, notes: &mut Notes)
     }
 }
 
+/// KiCad joins only what is exactly on one point, and the side of a wire only with a junction or a
+/// label. Name the places where more than that joins here.
+fn joins_more(items: &[Item], flip: Coord, notes: &mut Notes) {
+    let wires: Vec<(usize, &[Point])> = items.iter().enumerate().filter_map(|(i, x)| if let Kind::Wire { points, .. } = &x.kind { Some((i, &points[..])) } else { None }).collect();
+    let lines = Lines::new(wires.iter().copied());
+    let mut joined: HashSet<Point> = HashSet::new();
+    let mut ends: Vec<(Point, Option<usize>)> = wires.iter().flat_map(|(i, w)| w.iter().map(|p| (*p, Some(*i)))).collect();
+    for item in items {
+        match &item.kind {
+            Kind::Junction { at } => drop(joined.insert(*at)),
+            Kind::NetLabel(l) => drop(joined.insert(l.at)),
+            Kind::Port(p) => joined.extend(port_ends(p)),
+            Kind::Component(c) => ends.extend(c.symbol.pins.iter().filter(|p| !p.no_connect && (p.part == 0 || p.part == c.part)).map(|p| (c.placement.apply(p.hot()), None))),
+            Kind::PowerPort(p) => ends.push((p.at, None)),
+            Kind::SheetSymbol(s) => ends.extend(s.entries.iter().map(|e| (entry_point(s, e), None))),
+            _ => {}
+        }
+    }
+    let mut said = HashSet::new();
+    for (p, me) in ends.into_iter().filter(|e| !joined.contains(&e.0)) {
+        let ends_here = |i: usize| matches!(&items[i].kind, Kind::Wire { points, .. } if points.contains(&p));
+        if lines.joined(p, me).into_iter().any(|i| !ends_here(i)) && said.insert(p) {
+            notes.note("something ends on or beside a wire without a junction, which joins them here and not in KiCad; add a junction or move one of them", &format!("{} mm, {} mm", p.x as f64 / 1e6, (flip - p.y) as f64 / 1e6));
+        }
+    }
+}
+
 /// Read file `i` as a sheet. Returns its placed parts.
 fn sheet(tree: &Tree, i: usize, name: &str, settings: &Value, out: &mut Imported) -> Vec<Placed> {
     let f = &tree.files[i];
@@ -448,12 +477,14 @@ fn sheet(tree: &Tree, i: usize, name: &str, settings: &Value, out: &mut Imported
     let lib = f.root.find("lib_symbols").map(|l| l.find_all("symbol").filter_map(|s| Some((s.arg(0)?, s))).collect()).unwrap_or_default();
     let below = f.root.find_all("sheet").filter_map(|s| { let id = child_text(s, "uuid")?; Some((id, tree.sheet_file(*tree.below.get(&(i, id.to_string()))?))) }).collect();
     let id = out.project.new_id();
-    let mut sx = Sx { project: &mut out.project, notes: Notes::default(), origins: Origins::new(&f.name), vars, field_vars: HashMap::new(), flip, lib, uses, name, below, placed: vec![], near: HashMap::new(), items: vec![] };
+    let tilde = child_text(&f.root, "version").and_then(|v| v.parse::<i64>().ok()).is_none_or(|v| v < 20250318);
+    let mut sx = Sx { project: &mut out.project, notes: Notes::default(), origins: Origins::new(&f.name), vars, field_vars: HashMap::new(), flip, lib, uses, name, below, placed: vec![], near: HashMap::new(), items: vec![], tilde };
     if let Node::List(children) = &f.root {
         children.iter().for_each(|n| sx.object(n));
     }
     let Sx { mut notes, mut items, placed, near, .. } = sx;
     clear_ports(&mut items, &near, &mut notes);
+    joins_more(&items, flip, &mut notes);
     out.warnings.extend(notes.sentences(&f.name).into_iter().map(|(s, _)| s));
     let stem = tree.sheet_file(i);
     let stem = stem.strip_suffix(".kicad_sch").unwrap_or(&stem).to_string();

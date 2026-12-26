@@ -959,6 +959,10 @@ pub struct Pin {
     /// KiCad's "unconnected" pin: with KiCad's net rules it stays alone, whatever is drawn to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_connect: bool,
+    /// The name in the library of a KiCad pin that is set to another of its functions, whose name
+    /// is then `name`. KiCad names nets by this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_name: Option<String>,
 }
 
 impl Pin {
