@@ -91,6 +91,7 @@ enum Raw {
     /// A right click at a point (opens context menus).
     RightClick(egui::Pos2),
     Text(String),
+    Pull(egui::Pos2, egui::Pos2),
     Key(egui::Key, egui::Modifiers),
 }
 
@@ -127,6 +128,10 @@ fn raw_step(c: &str) -> Option<Raw> {
         let (x, y) = q.split_once(',')?;
         let p = egui::pos2(num(x)? as f32, num(y)? as f32);
         Some(if how == "rui" { Raw::RightClick(p) } else { Raw::Click(p, how == "dbl") })
+    } else if let Some(q) = c.strip_prefix("pull:") {
+        let (a, b) = q.split_once('>')?;
+        let p = |q: &str| { let (x, y) = q.split_once(',')?; Some(egui::pos2(num(x)? as f32, num(y)? as f32)) };
+        Some(Raw::Pull(p(a)?, p(b)?))
     } else if let Some(t) = c.strip_prefix("type:") {
         Some(Raw::Text(t.to_string()))
     } else {
@@ -653,6 +658,10 @@ impl Shell {
                     ev.push(egui::Event::PointerButton { pos: *p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
                 }
             }
+            (Raw::Pull(a, _), 0) => ev.push(egui::Event::PointerMoved(*a)),
+            (Raw::Pull(a, _), 1) => ev.push(egui::Event::PointerButton { pos: *a, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }),
+            (Raw::Pull(_, b), 32) => ev.push(egui::Event::PointerButton { pos: *b, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }),
+            (Raw::Pull(a, b), 2..=31) => ev.push(egui::Event::PointerMoved(*a + (*b - *a) * ((*n - 1) as f32 / 30.0))),
             (Raw::Text(t), 0) => ev.push(egui::Event::Text(t.clone())),
             (Raw::Key(key, modifiers), 0) => {
                 for pressed in [true, false] {
@@ -661,7 +670,7 @@ impl Shell {
             }
             _ => {}
         }
-        let last = if click { 3 } else { 1 };
+        let last = if matches!(step, Raw::Pull(..)) { 60 } else if click { 3 } else { 1 };
         *n += 1;
         if *n > last {
             self.dev.raw = None;
