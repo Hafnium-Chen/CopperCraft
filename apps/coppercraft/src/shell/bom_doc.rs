@@ -399,6 +399,22 @@ impl Shell {
         }
     }
 
+    /// The Properties panel while the tab is in front: what the selected line says, in full.
+    pub(super) fn bom_props(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Bill of Materials").strong());
+        let bill = self.bom_bill().ok();
+        let line = bill.as_ref().zip(self.bom.line.as_ref()).and_then(|(b, d)| Some((b, b.lines.iter().find(|l| l.parts.contains(d))?)));
+        let Some((bill, line)) = line else {
+            ui.add(egui::Label::new(RichText::new("Click a line of the BOM to see it here.").weak()).wrap());
+            return;
+        };
+        for (name, value) in bill.columns.iter().zip(&line.cells).filter(|c| !c.1.is_empty()) {
+            ui.add_space(4.0);
+            ui.label(RichText::new(name).weak());
+            ui.add(egui::Label::new(value).wrap());
+        }
+    }
+
     /// The columns of the tab, their order, and what makes two parts one line.
     fn bom_columns_window(&mut self, ctx: &egui::Context, bill: Option<&Rc<Bill>>) {
         if !self.bom.columns_open {
@@ -422,10 +438,15 @@ impl Shell {
     }
 }
 
-/// "1 error, 2 warnings".
+/// "1 line with errors, 2 lines with warnings": lines, as a line can fail several checks, and the
+/// parts that are on no line apart.
 pub fn wrong(bill: &Bill) -> String {
     let (errors, warnings) = bill.wrong();
-    format!("{}, {}", count(errors, "error"), count(warnings, "warning"))
+    let off = bill.failing("not_on_board");
+    // Those are among the warnings `Bill::wrong` counts.
+    let said: Vec<String> = [(errors, "line", "with errors"), (warnings - off, "line", "with warnings"), (off, "part", "not on the board")]
+        .into_iter().filter(|s| s.0 > 0).map(|(n, what, how)| format!("{} {how}", count(n, what))).collect();
+    if said.is_empty() { "No errors or warnings".into() } else { said.join(", ") }
 }
 
 /// The BOM Checks list; a click shows only the lines that fail one, a second click all of them again.
@@ -520,17 +541,16 @@ pub(super) fn columns(ui: &mut Ui, cols: &mut Vec<String>, by: &mut Vec<String>,
     ui.label("The columns of the table, first to last. Parts are one line when every column with Group By is the same.");
     let (mut swap, mut hide) = (None, None);
     let n = cols.len();
-    egui::Grid::new("bom_columns").num_columns(4).show(ui, |ui| {
+    egui::Grid::new("bom_columns").num_columns(5).show(ui, |ui| {
         for (i, name) in cols.iter().enumerate() {
             ui.label(name);
-            ui.horizontal(|ui| {
-                if arrow_button(ui, i > 0, "\u{2190}", "Move left").clicked() {
-                    swap = Some((i, i - 1));
-                }
-                if arrow_button(ui, i + 1 < n, "\u{2192}", "Move right").clicked() {
-                    swap = Some((i, i + 1));
-                }
-            });
+            // Each in a cell of its own, so the grid centres them on the row.
+            if arrow_button(ui, i > 0, "\u{2191}", "Move up").clicked() {
+                swap = Some((i, i - 1));
+            }
+            if arrow_button(ui, i + 1 < n, "\u{2193}", "Move down").clicked() {
+                swap = Some((i, i + 1));
+            }
             let mut on = by.contains(name);
             if ui.checkbox(&mut on, "Group By").changed() {
                 if on { by.push(name.clone()) } else { by.retain(|g| g != name) }

@@ -975,6 +975,11 @@ impl Shell {
         if self.pe_props(ui) {
             return;
         }
+        // Before the board's options: the BOM tab counts as a board with nothing selected.
+        if self.bom_is(self.active) {
+            self.bom_props(ui);
+            return;
+        }
         if self.bp_active() {
             self.bp_props(ui);
             return;
