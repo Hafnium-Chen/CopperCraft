@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 /// Set `was` to its default if `now` has that, as the older import would have read it. True when
 /// that hides what the file has. Anything else in `now` was set since, and is written.
-fn unread<T: PartialEq + Default>(was: &mut T, now: &T) -> bool {
+pub(super) fn unread<T: PartialEq + Default>(was: &mut T, now: &T) -> bool {
     *now == T::default() && std::mem::take(was) != T::default()
 }
 
