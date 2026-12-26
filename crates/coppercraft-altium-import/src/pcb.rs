@@ -227,7 +227,7 @@ fn dimensions(d: &PcbDoc) -> Option<String> {
         format!("{n}{what} on {}", layer.map_or("an unknown layer".into(), AL::name))
     }).collect();
     let (were, them) = if all.items.len() == 1 { ("was", "it") } else { ("were", "them") };
-    (!said.is_empty()).then(|| format!("{} {were} not imported, so Gerbers and drawings made here lack {them}: draw {them} again here if you need {them}. Saving over the Altium file keeps {them} there", said.join(", ")))
+    (!said.is_empty()).then(|| format!("{} {were} not imported, so Gerbers and drawings made here lack {them}: draw {them} again here if you need {them}. An Altium export that starts from the Altium originals, into another folder, keeps {them}", said.join(", ")))
 }
 
 /// What became of polygon `i`, which is not on copper and so is no pour here; `filled` when its

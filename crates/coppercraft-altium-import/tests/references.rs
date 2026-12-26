@@ -164,6 +164,8 @@ fn dimensions_left_out_are_said_by_layer() {
         std::fs::write(&src, PcbDoc::from_compound(c).to_bytes().unwrap()).unwrap();
         let warnings = import(&src).unwrap().warnings;
         std::fs::remove_file(&src).ok();
+        let kept = "An Altium export that starts from the Altium originals, into another folder, keeps ";
+        assert!(warnings.iter().filter(|w| w.contains("dimension")).all(|w| w.ends_with(&format!("{kept}{}", if layers.len() == 1 { "it" } else { "them" }))), "{warnings:?}");
         warnings.into_iter().filter(|w| w.contains("dimension")).map(|w| w.split_once(": ").unwrap().1.split_once(" not imported").unwrap().0.to_string()).collect::<Vec<_>>()
     };
     assert_eq!(said("none", &[]), [""; 0]);
