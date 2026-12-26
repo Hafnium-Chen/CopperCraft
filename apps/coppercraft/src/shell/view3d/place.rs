@@ -3,7 +3,7 @@
 
 use super::{Board, Doc, ray};
 use crate::shell::view::NM_PER_MIL;
-use coppercraft_3d::{Board3d, Camera, Vec3, What};
+use coppercraft_3d::{Board3d, Camera, Vec3};
 use egui::{Rect, pos2};
 
 const MM_PER_MIL: f32 = NM_PER_MIL / 1_000_000.0;
@@ -78,18 +78,17 @@ fn face(b3: &Board3d, down: f64) -> f64 {
     if down <= 0.0 { b3.thickness } else { 0.0 }
 }
 
-/// Where a ray meets the board, or the place on the board nearest to there.
+/// Where a ray meets the board's face, or the place on it nearest to there that is still over
+/// what the scene shows: the board, and parts beside it.
 fn nearest(b3: &Board3d, (o, d): (Vec3, Vec3)) -> Vec3 {
     let z = face(b3, d.z);
-    let mut boxes = b3.pieces.iter().filter(|p| matches!(p.what, What::Board(_)) && !p.bounds.is_empty()).map(|p| (p.bounds.min, p.bounds.max));
-    let whole = boxes.next().map(|first| boxes.fold(first, |a, b| (Vec3::new(a.0.x.min(b.0.x), a.0.y.min(b.0.y), 0.0), Vec3::new(a.1.x.max(b.1.x), a.1.y.max(b.1.y), 0.0))));
-    let (lo, hi) = whole.unwrap_or((Vec3::ZERO, Vec3::ZERO));
+    let (lo, hi) = if b3.bounds.is_empty() { (Vec3::ZERO, Vec3::ZERO) } else { (b3.bounds.min, b3.bounds.max) };
     // Edge on, the ray never comes to the face: start from where it passes the board's middle.
     let t = if d.z.abs() > 1e-6 { (z - o.z) / d.z } else {
         let to = (lo + hi) * 0.5 - o;
         to.x * d.x + to.y * d.y
     };
-    // The stretch of the ray that is over the board.
+    // The stretch of the ray that is over them.
     let (x, y) = (((lo.x - o.x) / d.x, (hi.x - o.x) / d.x), ((lo.y - o.y) / d.y, (hi.y - o.y) / d.y));
     let (from, to) = (x.0.min(x.1).max(y.0.min(y.1)), x.0.max(x.1).min(y.0.max(y.1)));
     let p = o + d * if from <= to { t.clamp(from, to) } else { t };
@@ -303,6 +302,28 @@ mod tests {
             assert!(x > bounds.min.x - 0.1 && x < bounds.max.x + 0.1 && y > bounds.min.y - 0.1 && y < bounds.max.y + 0.1, "{pitch} {off}: {p:?}");
             assert!(off == 0.0 || x < bounds.min.x + 1.0 || x > bounds.max.x - 1.0 || y < bounds.min.y + 1.0 || y > bounds.max.y - 1.0, "{pitch} {off}: {p:?}");
         }
+    }
+
+    /// A part that waits beside the board: a step of zoom in 3D stays on it.
+    #[test]
+    fn a_place_beside_the_board_is_kept() {
+        let mut rig = Rig::board();
+        rig.shell.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["-30mm", "10mm"], "designator": "R90"})).unwrap();
+        rig.look(pos2(-30.0 * MM, 10.0 * MM), 2.0);
+        rig.look(pos2(-30.0 * MM, 10.0 * MM) - (rig.middle() - pos2(-30.0 * MM, 10.0 * MM)), 2.0);
+        let place = rig.middle();
+        near(place, pos2(-30.0 * MM, 10.0 * MM));
+        rig.enter();
+        rig.shows(place, 2.0);
+        rig.cam(|c| c.zoom_at(0.8, None));
+        rig.frame();
+        // The zoom is about the window's middle, so the place shown in the free part moves a little.
+        let (cam, thickness) = (rig.cam(|c| *c), rig.scene().thickness);
+        rig.leave();
+        let p = rig.middle();
+        assert!(p.distance(place) < 20.0, "{p:?} is not beside the board, at {place:?}");
+        let (x, y, _) = cam.to_screen(Vec3::new(f64::from(p.x / MM), f64::from(p.y / MM), thickness), 640.0, 480.0, 500.0).unwrap();
+        assert!(pos2(x as f32, y as f32).distance(rig.free.center()) < 0.5, "{x} {y}");
     }
 
     #[test]

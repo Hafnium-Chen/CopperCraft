@@ -521,8 +521,9 @@ mod tests {
         s.dispatch("pcb.place.fill");
         s.pe_click(pt(0, 0), true, 10_000);
         s.pe_click(pt(1_000_000, 500_000), true, 10_000);
-        // P,R and Place > Keepout > Region take corners until a right click.
-        for (cmd, x) in [("pcb.place.solid_region", 3_000_000), ("pcb.place.keepout.region", 6_000_000)] {
+        // P,R, Place > Solid Region and Place > Keepout > Region take corners until a right click.
+        let chord = ["P", "R"].iter().filter_map(|k| s.press_text(k)).last().expect("P,R runs a command");
+        for (cmd, x) in [(chord.as_str(), 9_000_000), ("pcb.place.solid_region", 3_000_000), ("pcb.place.keepout.region", 6_000_000)] {
             s.dispatch(cmd);
             for q in [pt(x, 0), pt(x + 1_000_000, 0), pt(x, 1_000_000)] {
                 s.pe_click(q, true, 10_000);
@@ -535,6 +536,7 @@ mod tests {
         assert!(has(&|k| matches!(k, Kind::Fill { layer: Layer::Copper(0), .. })));
         assert!(has(&|k| matches!(k, Kind::Region { kind: RegionKind::Copper, layer: Layer::Copper(0), .. })));
         assert!(has(&|k| matches!(k, Kind::Region { kind: RegionKind::KeepOut, layer: Layer::KeepOut, .. })));
+        assert_eq!(p.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Region { kind: RegionKind::Copper, .. })).count(), 2, "P,R draws a region too");
         // The new keepout is selected, so Delete removes it.
         let n = p.footprint.items.len();
         s.dispatch("edit.delete");
