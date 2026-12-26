@@ -187,7 +187,7 @@ pub(crate) fn first_apart(d: &PcbDoc, a: &ap::Pad) -> bool {
 }
 
 /// How many pads `names` are, and the first few of them; None for none.
-fn some_of(names: &[String]) -> Option<(String, String)> {
+pub(crate) fn some_of(names: &[String]) -> Option<(String, String)> {
     let more = if names.len() > 8 { format!(" and {} more", names.len() - 8) } else { String::new() };
     (!names.is_empty()).then(|| (if names.len() == 1 { "1 pad".into() } else { format!("{} pads", names.len()) }, format!("{}{more}", names[..names.len().min(8)].join(", "))))
 }

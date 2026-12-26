@@ -4,9 +4,9 @@
 
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc};
 use coppercraft_altium_import::import;
-use coppercraft_altium_import::writeback::{Report, export_new, render};
+use coppercraft_altium_import::writeback::{Report, export_new, render, render_new};
 use coppercraft_model::geom::{Point, pt};
-use coppercraft_model::pcb::{Board, Kind, Layer, Pour};
+use coppercraft_model::pcb::{Board, Kind, Layer, Pour, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_model::Project;
 use std::path::PathBuf;
 
@@ -182,4 +182,47 @@ fn real_pours_keep_their_arcs() {
         println!("reshaped: {n} pours, {kept} of {all} arcs still arcs, at most {worst:.0} nm off");
         assert!(worst < 60.0);
     }
+}
+
+/// A new file has no settings of a pour's own, so the export names the pours where that makes a difference: not
+/// where the rules, or the values without a rule, give the same.
+#[test]
+fn a_new_file_names_the_pours_whose_own_settings_it_leaves_out() {
+    let named = |name: &str, settings: PourSettings, rules: &[(RuleKind, &str, &str)]| {
+        let (mut p, src) = board("own-settings");
+        _ = std::fs::remove_dir_all(src.parent().unwrap());
+        pour(&mut p).settings = settings;
+        pour(&mut p).name = name.into();
+        p.boards[0].rules = rules.iter().map(|(kind, key, value)| {
+            let mut r = Rule::new(kind.clone(), "R", 1);
+            r.set(key, *value);
+            r
+        }).collect();
+        let (_, r) = render_new(&p).unwrap();
+        let said: Vec<String> = r.warnings.into_iter().filter(|w| w.contains("settings of their own")).collect();
+        assert!(said.len() < 2, "{said:?}");
+        said.into_iter().next()
+    };
+    let said = |settings, rules: &[_]| named("GND", settings, rules);
+    let own = PourSettings::default();
+    let gap = [(RuleKind::Clearance, "GAP", "0.3mm")];
+    let direct = [(RuleKind::PolygonConnect, "CONNECTSTYLE", "Direct")];
+    let base = coppercraft_pour::Settings::default();
+    // What changes nothing is not said.
+    assert_eq!(said(own, &gap), None);
+    assert_eq!(said(PourSettings { clearance: Some(MM * 3 / 10), min_width: Some(base.min_width), edge_clearance: Some(base.edge_clearance), pads: Some(base.pads.to_model()), vias: Some(PourConnect::Direct) }, &gap), None);
+    assert_eq!(said(PourSettings { clearance: Some(MM / 5), ..own }, &gap), None, "a smaller one than the rule's does nothing");
+    assert_eq!(said(PourSettings { pads: Some(PourConnect::Direct), ..own }, &direct), None);
+    // What does is named, with its value.
+    for (settings, rules, want) in [
+        (PourSettings { clearance: Some(MM / 2), ..own }, &gap, "GND (clearance 0.5 mm)"),
+        (PourSettings { min_width: Some(MM / 4), ..own }, &gap, "GND (smallest width 0.25 mm)"),
+        (PourSettings { pads: Some(PourConnect::Direct), ..own }, &gap, "GND (pad connection)"),
+        (PourSettings { pads: Some(PourConnect::None), vias: Some(PourConnect::None), ..own }, &direct, "GND (pad connection, via connection)"),
+    ] {
+        let said = said(settings, rules).unwrap_or_default();
+        assert!(said.starts_with("B.PcbDoc: 1 polygon with") && said.contains(want) && said.contains("before you repour"), "{want}: {said}");
+    }
+    let unnamed = named("", PourSettings { clearance: Some(MM / 2), ..own }, &gap).unwrap();
+    assert!(unnamed.contains(": no net on ") && unnamed.contains(" (clearance 0.5 mm)"), "{unnamed}");
 }

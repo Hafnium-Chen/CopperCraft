@@ -8,8 +8,10 @@ use coppercraft_altium::sch::{Record, SchDoc};
 use coppercraft_connect::harness::{Harnesses, analyse};
 use coppercraft_connect::top;
 use coppercraft_model::Id;
-use coppercraft_model::pcb::Board;
+use coppercraft_model::pcb::{Board, Kind as ItemKind, Layer, NetId, Pour, PourConnect, PourSettings, RuleKind};
+use coppercraft_model::rules::{of_kind, values::Joins};
 use coppercraft_model::sch::{Item, Kind, Sheet};
+use coppercraft_pour::{Settings, polygon_connection};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The harness types the ports and sheet entries of sheet `si` carry.
@@ -39,10 +41,51 @@ pub(super) fn sheet(project: &Project, si: usize, file: &str, renamed: &BTreeMap
     Ok(out)
 }
 
-/// `board` of `project` as `file`.
+/// The name of `p`, or its net and layer where it has none, and those of its own settings that the rules of `board` do not give too; None without any. A
+/// pour on an internal plane is not written as a polygon.
+fn own_settings(board: &Board, p: &Pour, net: Option<NetId>) -> Option<String> {
+    let (s, rules) = (&p.settings, Settings::from_board(board));
+    if s.is_empty() || matches!(p.layer, Layer::Plane(_)) {
+        return None;
+    }
+    let mm = |what: &str, v: i64| format!("{what} {} mm", v as f64 / 1e6);
+    // Its own clearance only widens what the rules ask, and stands alone without one.
+    let gap = of_kind(&board.rules, &RuleKind::Clearance).iter().filter_map(|r| r.length("GAP")).map(|g| g.0).min();
+    let joins = of_kind(&board.rules, &RuleKind::PolygonConnect);
+    let none = (!joins.iter().any(|r| r.queries().0.is_all())).then_some(None);
+    let differs = |own: Option<PourConnect>, to: &[Joins]| own.is_some_and(|own| {
+        joins.iter().copied().map(Some).chain(none).any(|r| to.iter().any(|&to| polygon_connection(&rules, &PourSettings::default(), r, to).to_model() != own))
+    });
+    let own: Vec<String> = [
+        s.clearance.filter(|c| gap.map_or(*c != rules.clearance, |g| *c > g)).map(|c| mm("clearance", c)),
+        s.edge_clearance.filter(|c| *c != rules.edge_clearance).map(|c| mm("clearance to the board edge", c)),
+        s.min_width.filter(|w| *w != rules.min_width).map(|w| mm("smallest width", w)),
+        differs(s.pads, &[Joins::Pad, Joins::SmdPad]).then(|| "pad connection".into()),
+        differs(s.vias, &[Joins::Via]).then(|| "via connection".into()),
+    ].into_iter().flatten().collect();
+    let name = || if p.name.is_empty() {
+        let layer = board.stack.layers.iter().find(|l| l.layer == Some(p.layer)).map_or_else(|| format!("{:?}", p.layer), |l| l.name.clone());
+        format!("{} on {layer}", net.or(p.net).and_then(|n| board.net_name(n)).unwrap_or("no net"))
+    } else {
+        p.name.clone()
+    };
+    (!own.is_empty()).then(|| format!("{} ({})", name(), own.join(", ")))
+}
+
+/// `board` of `project` as `file`, made from the board here alone, so with what the import could not hold wrong
+/// in it too.
 pub(super) fn board(project: &Project, board: &Board, file: &str, links: &Links, report: &mut Report) -> Result<Vec<u8>, Error> {
     if !board.arrays.is_empty() {
         report.warnings.push(format!("{file}: board {} is a panel, and only its own items are written, not the copies of the boards it embeds: add an Embedded Board Array of that board's .PcbDoc in Altium", board.name));
+    }
+    if !board.not_held.is_empty() {
+        let own = format!("{file}: ");
+        let what: Vec<&str> = board.not_held.iter().map(|w| w.strip_prefix(&own).unwrap_or(w)).collect();
+        report.warnings.push(format!("{file} is a new file with the same wrong copper or holes as the board here, so do not make outputs from it in Altium as it is. Export again starting from an unchanged copy of the original project (`source`), or import the changed Altium files again first; or correct each one in Altium and run its design rule check first. Wrong in it: {}", what.join(". ")));
+    }
+    let pours = board.items.iter().chain(&board.shelved).filter_map(|i| if let ItemKind::Pour(p) = &i.kind { own_settings(board, p, i.net) } else { None });
+    if let Some((count, names)) = crate::pcb::some_of(&pours.collect::<Vec<_>>()) {
+        report.warnings.push(format!("{file}: {} with settings of their own that the new file does not have: {names}. Set these values in Altium before you repour there", count.replace("pad", "polygon")));
     }
     let (linked, refs) = links::follow(project, links, board, file, report);
     board_doc(&linked, &project.models, file, &refs, report).map_err(|msg| Error::Read { path: file.into(), msg })
