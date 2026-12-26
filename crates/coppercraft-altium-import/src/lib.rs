@@ -118,6 +118,7 @@ pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
     read_otherwise(was, sch::IMPORT_REV, |rev| match rev {
         sch::NAMES_REV => shared_name(fresh),
         sch::PAPER_REV => paper(fresh),
+        sch::LONG_REV => long_wire(fresh),
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -175,6 +176,12 @@ fn high_mechanical(fresh: &Project) -> Option<String> {
 fn paper(fresh: &Project) -> Option<String> {
     let s = fresh.sheets.iter().find(|s| s.frame.sheet_color.is_some() || s.frame.hide_border)?;
     Some(format!("this design was imported by an older CopperCraft, which did not read the colour or the border setting of the sheet {}; import it again", s.name))
+}
+
+/// The points of a wire after the 50th were not read before `LONG_REV`.
+fn long_wire(fresh: &Project) -> Option<String> {
+    let s = fresh.sheets.iter().find(|s| s.items.iter().any(|i| sch::is_long(i)))?;
+    Some(format!("this design was imported by an older CopperCraft, which cut wires of more than 50 points on the sheet {} short; import it again", s.name))
 }
 
 const OTHERWISE: &str = "this design was imported by another version of CopperCraft, which read the files differently";

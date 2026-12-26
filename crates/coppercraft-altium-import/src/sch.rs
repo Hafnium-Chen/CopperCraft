@@ -34,6 +34,11 @@ fn text(r: &Record, k: &str) -> String {
     r.get_str(k).unwrap_or_default()
 }
 
+/// Whether `i` is a wire or bus with points that imports before [`LONG_REV`] did not read.
+pub(crate) fn is_long(i: &Item) -> bool {
+    matches!(&i.kind, Kind::Wire { points, .. } | Kind::Bus { points, .. } if points.len() > coppercraft_altium::sch::PLAIN_POINTS)
+}
+
 fn vertices(r: &Record) -> Vec<Point> {
     r.vertices().into_iter().map(|(x, y)| pt(mil_e5_to_nm(x), mil_e5_to_nm(y))).collect()
 }
@@ -304,8 +309,10 @@ pub(crate) const PAPER_COLOR: i64 = 16_317_695;
 /// Bumped when the importer starts keeping something write-back would otherwise remove or move
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
 /// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]; 3: see [`NAMES_REV`];
-/// 4: see [`PAPER_REV`]).
-pub(crate) const IMPORT_REV: u32 = PAPER_REV;
+/// 4: see [`PAPER_REV`]; 5: see [`LONG_REV`]).
+pub(crate) const IMPORT_REV: u32 = LONG_REV;
+/// The [`IMPORT_REV`] from which the points of a wire after the 50th are read.
+pub(crate) const LONG_REV: u32 = PAPER_REV + 1;
 /// The [`IMPORT_REV`] from which the paper's colour, and a title block without a border, are read.
 pub(crate) const PAPER_REV: u32 = NAMES_REV + 1;
 /// The [`IMPORT_REV`] from which a second document of the same name keeps its folder in `file`.

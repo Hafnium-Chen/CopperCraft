@@ -217,12 +217,27 @@ impl Record {
         Some((self.coord("CORNER.X")?, self.coord("CORNER.Y")?))
     }
 
-    /// Vertices of wires, polylines, polygons and buses: `LOCATIONCOUNT` points `X1,Y1`...
-    /// in 1/100000 mil. Points missing a coordinate are skipped.
-    pub fn vertices(&self) -> Vec<(i64, i64)> {
+    /// The names of the coordinates of each vertex: `LOCATIONCOUNT` points `X1,Y1`... and then
+    /// `EXTRALOCATIONCOUNT` points `EX51,EY51`..., see [`point_names`].
+    pub fn points(&self) -> impl Iterator<Item = [String; 2]> + use<> {
         let n = self.count("LOCATIONCOUNT");
-        (1..=n).filter_map(|i| Some((self.coord(&format!("X{i}"))?, self.coord(&format!("Y{i}"))?))).collect()
+        (1..=n).map(|i| [format!("X{i}"), format!("Y{i}")]).chain((n + 1..=n + self.count("EXTRALOCATIONCOUNT")).map(|i| [format!("EX{i}"), format!("EY{i}")]))
     }
+
+    /// Vertices of wires, polylines, polygons and buses in 1/100000 mil. Points missing a
+    /// coordinate are skipped.
+    pub fn vertices(&self) -> Vec<(i64, i64)> {
+        self.points().filter_map(|[x, y]| Some((self.coord(&x)?, self.coord(&y)?))).collect()
+    }
+}
+
+/// The most points Altium keeps as `X1,Y1`...
+pub const PLAIN_POINTS: usize = 50;
+
+/// The names Altium gives the coordinates of point `i`, from 1: `X1,Y1` to `X50,Y50`, then `EX51,EY51`.
+pub fn point_names(i: usize) -> [String; 2] {
+    let e = if i > PLAIN_POINTS { "E" } else { "" };
+    [format!("{e}X{i}"), format!("{e}Y{i}")]
 }
 
 /// Convert 1/100000 mil to nanometres (1 mil = 25400 nm), rounded.
@@ -646,6 +661,22 @@ mod tests {
         rec.set("Text", "ab".as_bytes().to_vec());
         assert_eq!(rec.get_str("TEXT").unwrap(), "ab");
         assert_eq!(rec.fields().len(), 2);
+    }
+
+    #[test]
+    fn points_after_the_fiftieth_are_vertices_too() {
+        for n in [50, 51, 120] {
+            let mut s = format!("|RECORD=27|LOCATIONCOUNT={}", n.min(50));
+            for i in 1..=n {
+                if i == 51 {
+                    s += &format!("|EXTRALOCATIONCOUNT={}", n - 50);
+                }
+                let e = if i > 50 { "E" } else { "" };
+                s += &format!("|{e}X{i}={i}|{e}X{i}_FRAC=7|{e}Y{i}=-{i}");
+            }
+            let want: Vec<_> = (1..=n).map(|i| (i * 1_000_000 + 70, -i * 1_000_000)).collect();
+            assert_eq!(Record::from_payload(0, (s + "\0").into_bytes()).vertices(), want);
+        }
     }
 
     #[test]

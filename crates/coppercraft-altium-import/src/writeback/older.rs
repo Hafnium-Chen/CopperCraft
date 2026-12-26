@@ -1,7 +1,7 @@
 //! Sheets imported before [`crate::sch::LOOKS_REV`], when some of how an object looks was not
 //! read. The project has the default there, which is no edit: Altium's own is kept, and named.
 
-use coppercraft_altium::sch::Record;
+use coppercraft_altium::sch::{PLAIN_POINTS, Record};
 use coppercraft_model::sch::{Item, Kind, Sheet, SheetFrame};
 use std::collections::BTreeSet;
 
@@ -49,6 +49,18 @@ pub(super) fn as_read(was: &Item, now: &Item, r: &Record, kept: &mut BTreeSet<St
         kept.insert(format!("{name} ({})", hidden.join(", ")));
     }
     was
+}
+
+/// The wire or bus `was` of a sheet from before [`crate::sch::LONG_REV`] as that import read it,
+/// cut short, to compare `now` with. None when `now` has other points.
+pub(super) fn as_cut(was: &Item, now: &Item, kept: &mut BTreeSet<String>) -> Option<Item> {
+    let mut was = was.clone();
+    if let (Kind::Wire { points: a, .. }, Kind::Wire { points: b, .. }) | (Kind::Bus { points: a, .. }, Kind::Bus { points: b, .. }) = (&mut was.kind, &now.kind) {
+        kept.insert(format!("a wire of {} points (import the project again to have all of it here)", a.len()));
+        a.truncate(PLAIN_POINTS);
+        return (a == b).then_some(was);
+    }
+    None
 }
 
 /// The frame `was` of a sheet from before [`crate::sch::PAPER_REV`] as that import read it, to
