@@ -433,22 +433,7 @@ fn a_plane_made_here_stays_out_of_the_keepouts_its_pours_do() {
     assert!(!said.iter().any(|w| w.contains("keepout")), "{said:?}");
     assert_eq!(voids(back, to).len(), voids(&plain.2.boards[0], to).len() + 6);
     // Without keepouts there is nothing to add.
-    let none = coppercraft_pour::kept_off(&bare, on);
-    assert!(none.voids.is_empty() && none.in_doubt.is_empty());
-}
-
-/// A via that joins its pour beside a keepout over its hole, with a relief: Altium has that round the hole.
-#[test]
-fn a_via_a_keepout_may_cut_off_an_altium_plane_is_named() {
-    let mut p = made("doubt");
-    p.boards[0].items.push(keepout(9100, Layer::Copper(3), &rect(1800, 1950, 2008, 2050)).into());
-    let mut rule = coppercraft_model::pcb::Rule::new(coppercraft_model::pcb::RuleKind::PolygonConnect, "Vias", 1);
-    rule.set_scope1("IsVia");
-    rule.set("CONNECTSTYLE", "Relief");
-    p.boards[0].rules.push(rule);
-    let (_, said, _) = there_and_back("doubt-back", &p);
-    let said: Vec<&String> = said.iter().filter(|w| w.contains("keepout")).collect();
-    assert!(said.len() == 1 && said[0].contains("plane Power") && said[0].contains("50.800, 50.800 mm"), "{said:?}");
+    assert!(coppercraft_pour::kept_off(&bare, on).is_empty());
 }
 
 /// The copper that is made of each plane and net: the areas without the voids.

@@ -3,22 +3,13 @@
 
 use super::*;
 
-/// The keep-outs of a layer, for a plane made of its pours.
-#[derive(Default)]
-pub struct KeptOff {
-    /// Where the pours have no copper for a keep-out, its clearance included.
-    pub voids: Vec<Polygon>,
-    /// Pads and vias at the edge of a void that join their pour with the copper round the hole, by the
-    /// place of their component. A plane joins by the hole, with a relief, which the void may cut.
-    pub in_doubt: Vec<(Option<usize>, Point)>,
-}
-
-/// What the keep-outs take from the pours of `board` on copper layer `layer`, as [`pour`] leaves it out.
-pub fn kept_off(board: &Board, layer: Layer) -> KeptOff {
+/// Where the pours of `board` on copper layer `layer` have no copper for a keep-out, its clearance included,
+/// as [`pour`] leaves it out.
+pub fn kept_off(board: &Board, layer: Layer) -> Vec<Polygon> {
     let book = Book::of(board);
     let base = Settings::from_board(board);
     let tol = base.tolerance.max(100) as f64;
-    let mut out = KeptOff::default();
+    let mut out = vec![];
     let Some(at) = book.copper.pos(layer) else { return out };
     let mut cu = flat::flatten(board, base.tolerance.max(100));
     cu.retain(|c| c.layer == at);
@@ -52,20 +43,16 @@ pub fn kept_off(board: &Board, layer: Layer) -> KeptOff {
             let round = |c: &Cu| { let mut v = vec![]; c.geo.grown(0.0, tol, &mut v); geo::union(&v) };
             let out_of = |sh: &Shapes| !geo::op(sh, &gone, OverlayRule::Difference).is_empty();
             let hole = cu.iter().find(|h| h.role == Role::Hole(true) && h.at == c.at && h.item == c.item && h.footprint_item == c.footprint_item);
-            let how = connection_for(&book, c, &s, &p.settings);
             let pad = round(c);
-            if how == Connect::None || !pad.iter().any(|sh| geo::overlaps(sh, &area)) || hole.is_none_or(|h| out_of(&round(h))) || !out_of(&pad) {
+            if connection_for(&book, c, &s, &p.settings) == Connect::None || !pad.iter().any(|sh| geo::overlaps(sh, &area)) || hole.is_none_or(|h| out_of(&round(h))) || !out_of(&pad) {
                 continue;
             }
             joins.extend(pad.into_iter().flatten());
-            if c.role == Role::Pad || how != Connect::Direct {
-                out.in_doubt.push((c.footprint_item.map(|f| f.0), c.at));
-            }
         }
         if !joins.is_empty() {
             gone = geo::op(&gone, &geo::union(&joins), OverlayRule::Difference);
         }
-        out.voids.extend(gone.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon));
+        out.extend(gone.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon));
     }
     out
 }
