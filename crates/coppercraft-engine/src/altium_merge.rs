@@ -279,8 +279,9 @@ impl Origins {
 
 /// What Altium worked a rule's impedance sizes out for ([`BASIS`]) is a note of ours, which a design
 /// imported before it was kept has not. It goes with the sizes Altium has now, so all three get the
-/// one of `theirs`, or of the base for a rule that is gone there, and it is never a change.
-fn one_basis(base: &mut Project, ours: &mut Project, theirs: &Project) {
+/// one of `theirs`, or of the base for a rule that is gone there, and it is never a change. Nor is
+/// `All` for a scope that is empty in a rule made here, which is how the export writes it.
+fn trip_of_rules(base: &mut Project, ours: &mut Project, theirs: &Project) {
     fn twin<'a>(b: Option<&'a Board>, r: &Rule) -> Option<&'a Rule> {
         let rules = || b.into_iter().flat_map(|b| &b.rules).filter(|x| x.kind() == r.kind() && x.unique_id() == r.unique_id());
         // Rules copied in Altium share one unique id, so the name goes first.
@@ -294,6 +295,13 @@ fn one_basis(base: &mut Project, ours: &mut Project, theirs: &Project) {
             let put: Vec<(usize, String)> = b.rules.iter().enumerate().filter_map(|(k, r)| Some((k, of(r).filter(|n| r.get(BASIS) != Some(n))?.to_string()))).collect();
             for (k, note) in put {
                 b.rules[k].set(BASIS, note);
+            }
+            let filled: Vec<(usize, Rule)> = b.rules.iter().enumerate().filter_map(|(k, r)| {
+                let (full, t) = (r.clone().with_scopes(), twin(new, r)?);
+                (full != *r && (full.scope1(), full.scope2()) == (t.scope1(), t.scope2())).then_some((k, full))
+            }).collect();
+            for (k, r) in filled {
+                b.rules[k] = r;
             }
         }
     }
@@ -441,7 +449,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     origins.give(&mut base);
     origins.give(&mut ours);
     ours.next_id = next;
-    one_basis(&mut base, &mut ours, &theirs);
+    trip_of_rules(&mut base, &mut ours, &theirs);
     for b in base.boards.iter_mut().chain(&mut theirs.boards) {
         if let Some(like) = ours.boards.iter().find(|x| x.id == b.id) {
             one_rule_order(b, like);

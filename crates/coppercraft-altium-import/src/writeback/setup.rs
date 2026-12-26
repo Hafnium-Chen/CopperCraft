@@ -56,7 +56,7 @@ fn one_gap(r: &mut Rule) {
 
 /// A Rules6 record of kind number `code` holding `r`'s properties.
 pub(super) fn rule_record(code: u16, r: &Rule) -> RuleRecord {
-    let mut r = r.clone();
+    let mut r = r.clone().with_scopes();
     one_gap(&mut r);
     with_table(&mut r, true);
     let mut raw = RuleRecord::from_pairs(r.props()).raw().to_vec();
@@ -140,8 +140,10 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
     let mut rules = board.rules.clone();
     for (r, old) in rules.iter_mut().zip(&pairs).filter_map(|(r, k)| Some((r, &was[(*k)?]))) {
         for (key, now, then) in [("SCOPE1EXPRESSION", r.scope1().to_string(), old.scope1()), ("SCOPE2EXPRESSION", r.scope2().to_string(), old.scope2())] {
-            // Still under the old name of a net that is gone: not an edit, so the new name stays.
-            if now != then && nets_named(&now).iter().any(|n| !has_net(board, n)) && renamed(&now) == then {
+            // Empty where the file says `All`, as in a rule made here, or still under the old name of
+            // a net that is gone: not an edit, so what the file has stays.
+            let empty = now.trim().is_empty() && then.trim().eq_ignore_ascii_case("All");
+            if empty || now != then && nets_named(&now).iter().any(|n| !has_net(board, n)) && renamed(&now) == then {
                 for key in [key.to_string(), format!("%UTF8%{key}")] {
                     old.get(&key).into_iter().for_each(|v| r.set(&key, v));
                 }
