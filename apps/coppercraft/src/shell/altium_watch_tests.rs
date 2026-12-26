@@ -69,7 +69,7 @@ fn originals_that_were_not_found_are_asked_for() {
     };
     frame(&mut s);
     s.altium_ask();
-    until(&mut s, "It is not known where the Altium original L.PrjPcb is");
+    until(&mut s, "CopperCraft can't find L.PrjPcb on this computer.");
     until(&mut s, "Find Originals...");
     s.altium_found_at(&root.join("none/L.PrjPcb"));
     until(&mut s, "is not the Altium original");

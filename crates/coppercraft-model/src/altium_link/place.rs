@@ -340,7 +340,7 @@ impl AltiumLink {
     /// What is known of originals that were not found.
     fn lost(&self, all: &[Place], dir: Option<&Path>, beside: Option<PathBuf>) -> Lost {
         let name = Self::name(&self.path);
-        let mut why = format!("it is not known where the Altium original {name} is on this computer");
+        let mut why = format!("CopperCraft can't find {name} on this computer");
         if beside.is_some() {
             why += &format!(" (the {name} beside the project does not hold what this design was imported from)");
         }

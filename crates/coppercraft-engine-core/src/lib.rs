@@ -680,7 +680,10 @@ impl Session {
         to.left.clone_from(&self.project.left);
         to.next_id = to.next_id.max(self.ids_saved);
         if let (Some(link), Some(now)) = (&mut to.altium, &self.project.altium) {
-            link.path.clone_from(&now.path);
+            // A document that a reload took out of the design is not in `now`.
+            let mut away = if link.path == now.path { std::mem::take(&mut link.away) } else { Default::default() };
+            away.extend(now.away.clone());
+            *link = coppercraft_model::AltiumLink { files: std::mem::take(&mut link.files), away, ..now.clone() };
         }
         coppercraft_model::change_order::carry(&self.project.change_orders, &mut to.change_orders);
     }

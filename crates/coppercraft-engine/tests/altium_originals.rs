@@ -133,7 +133,7 @@ fn either_of_two_projects_sees_only_its_own_originals_change() {
     b.is("2/cc", "same", "2/altium");
     // The edited ones are the likelier, and those of the other are not given in their place.
     b.rename("1/cc", "1/new");
-    b.is("1/new", "missing", "it is not known where");
+    b.is("1/new", "missing", "CopperCraft can't find L.PrjPcb on this computer");
     assert!(b.open("1/new").run("project.reload_altium", json!({"keep": false})).is_err());
     b.is("2/cc", "same", "2/altium");
 }
@@ -207,7 +207,7 @@ fn a_file_of_the_same_name_beside_the_project_must_be_what_was_imported() {
     let b = Bench::new("beside");
     b.convert("1/altium", "1/cc");
     std::fs::remove_dir_all(b.at("store")).unwrap();
-    b.is("1/cc", "missing", "it is not known where");
+    b.is("1/cc", "missing", "CopperCraft can't find L.PrjPcb on this computer");
     b.edit("1/cc");
     b.is("1/cc", "missing", "beside the project does not hold");
     copy(&b.at("v1"), &b.at("1/cc"));
@@ -386,6 +386,37 @@ fn originals_that_changed_are_taken_when_somebody_says_where_they_are() {
     let mut back = b.session();
     run(&mut back, "project.import_altium", json!({"path": out.join("L.PrjPcb")}));
     assert_eq!(named(&back), ["R1", "R2", "R9"]);
+}
+
+/// The place is about this computer, not the design, so undo and redo leave it as it is.
+#[test]
+fn undo_and_redo_keep_the_place_somebody_gave() {
+    let b = Bench::new("undone");
+    b.convert("1/altium", "1/cc");
+    b.rename("1/cc", "1/new");
+    b.edit("1/altium");
+    let mut s = b.open("1/new");
+    run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["5000mil", "1000mil"], "designator": "R9"}));
+    let prj = b.at("1/altium/L.PrjPcb");
+    run(&mut s, "project.find_altium", json!({"source": prj}));
+    let found = s.project.altium.clone();
+    for step in ["edit.undo", "edit.redo"] {
+        run(&mut s, step, json!({}));
+        assert_eq!(s.project.altium, found, "{step}");
+        assert_eq!(run(&mut s, "project.altium_changes", json!({}))["state"], "changed", "{step}");
+        run(&mut s, "project.save", json!({}));
+        b.is("1/new", "changed", "1/altium");
+    }
+    let mut s = b.open("1/new");
+    run(&mut s, "project.reload_altium", json!({"keep": true}));
+    let out = b.at("out");
+    copy(&b.at("1/altium"), &out);
+    run(&mut s, "export.altium", json!({"dir": out}));
+    let mut back = b.session();
+    run(&mut back, "project.import_altium", json!({"path": out.join("L.PrjPcb")}));
+    let mut all: Vec<String> = back.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
+    all.sort();
+    assert_eq!(all, ["R1", "R2", "R9"]);
 }
 
 #[test]
