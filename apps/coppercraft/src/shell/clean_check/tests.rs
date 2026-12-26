@@ -1,5 +1,6 @@
 use super::*;
 use crate::shell::DocKind;
+use coppercraft_connect::erc_options::{KINDS, Level};
 use serde_json::json;
 
 fn shell() -> Shell {
@@ -30,12 +31,12 @@ fn a_clean_drc_shows_the_popup_and_no_tab() {
 }
 
 #[test]
-fn a_warning_a_waiver_or_a_rough_judgement_opens_the_report() {
+fn a_warning_or_a_rough_judgement_opens_the_report() {
     let mut s = shell();
     let clean = s.session.run("pcb.drc", json!({"board": 0})).unwrap();
     assert!(drc_clean(&clean));
     let one = json!({"kind": "width", "severity": "warning", "message": "thin"});
-    for (key, value) in [("violations", json!([one])), ("waived", json!([one])), ("capped", json!(true)), ("judged_by_box", json!({"message": "rough"}))] {
+    for (key, value) in [("violations", json!([one])), ("capped", json!(true)), ("judged_by_box", json!({"message": "rough"}))] {
         let mut v = clean.clone();
         v[key] = value;
         if key == "violations" {
@@ -45,6 +46,15 @@ fn a_warning_a_waiver_or_a_rough_judgement_opens_the_report() {
         s.drc_result(0, &v);
         assert!(!popup(&s) && s.check_reports.len() == 1, "{key}");
     }
+    // Waived ones are counted in the popup, unless something else is there to report.
+    s.check_reports.clear();
+    let mut v = clean.clone();
+    v["waived"] = json!([one, one]);
+    s.drc_result(0, &v);
+    assert!(s.check_reports.is_empty() && s.clean.take().is_some_and(|c| c.waived == 2));
+    (v["violations"], v["count"]) = (json!([one]), json!(1));
+    s.drc_result(0, &v);
+    assert!(!popup(&s) && s.check_reports.len() == 1);
 }
 
 #[test]
@@ -57,14 +67,14 @@ fn a_board_with_every_rule_off_opens_the_report() {
 }
 
 #[test]
-fn a_clean_erc_shows_the_popup_and_violations_or_suppressed_rows_open_the_report() {
+fn a_clean_erc_shows_the_popup_with_the_waived_count_and_violations_open_the_report() {
     let mut s = shell();
     s.run_erc();
     assert!(popup(&s) && s.check_reports.is_empty());
     loose_part(&mut s);
     s.run_erc();
     assert!(!popup(&s) && s.check_reports.len() == 1);
-    // Waive every one of them: nothing is listed, but something was hidden.
+    // Waive every one of them: the popup says how many.
     let found = s.session.run("sch.erc", json!({})).unwrap();
     for x in found["violations"].as_array().unwrap() {
         s.engine("sch.place.no_erc", json!({"sheet": 0, "at": [x["at"]["x"], x["at"]["y"]]})).unwrap();
@@ -72,6 +82,17 @@ fn a_clean_erc_shows_the_popup_and_violations_or_suppressed_rows_open_the_report
     let left = s.session.run("sch.erc", json!({"show_suppressed": true})).unwrap();
     assert!(left["violations"].as_array().unwrap().is_empty() && !left["suppressed"].as_array().unwrap().is_empty(), "{left}");
     s.check_reports.clear();
+    s.run_erc();
+    assert!(s.check_reports.is_empty() && s.clean.take().is_some_and(|c| c.waived == left["suppressed"].as_array().unwrap().len()));
+}
+
+#[test]
+fn an_erc_that_reports_nothing_at_all_opens_the_report() {
+    let mut s = shell();
+    let mut o = ErcOptions::from_params(&s.session.project.params);
+    o.levels.extend(KINDS.iter().map(|k| (k.id.to_string(), Level::NoReport)));
+    o.matrix.iter_mut().flatten().for_each(|l| *l = Level::NoReport);
+    o.store(&mut s.session.project.params);
     s.run_erc();
     assert!(!popup(&s) && s.check_reports.len() == 1);
 }
