@@ -349,6 +349,20 @@ fn renet(k: &Kind, net: &impl Fn(NetId) -> NetId) -> Kind {
     k
 }
 
+/// What the import of board `bi`, or of a board it embeds, could not hold ([`Board::not_held`]), each said once.
+pub fn not_held(project: &Project, bi: usize) -> Vec<String> {
+    let Some(panel) = project.boards.get(bi) else { return vec![] };
+    let mut out = panel.not_held.clone();
+    for (_, child) in panel.arrays.iter().filter_map(|a| child(project, a).ok()) {
+        for w in &child.not_held {
+            if !out.contains(w) {
+                out.push(w.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Board `bi` with its embedded board arrays stamped in: the copies' components, primitives and
 /// cutouts join the panel's own (rails, fiducials, tooling holes, breakaway features), and every
 /// text with its values (`{Rev}`) filled in. A board with neither comes back unchanged. The panel's rules stay its own, so each copied pad carries
@@ -358,6 +372,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
     let panel = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi} in the project (it has {})", project.boards.len()))?;
     let mut out = panel.clone();
     out.arrays.clear();
+    out.not_held = not_held(project, bi);
     let mut next = project.next_id.max(1).max(max_id(project) + 1);
     let mut id = || {
         next += 1;
@@ -376,11 +391,6 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
             return Err(format!("embedded board `{}` is mirrored, and bottom-side copies are not built yet: set mirror false", a.child));
         }
         check_layers(panel, child)?;
-        for w in &child.not_held {
-            if !out.not_held.contains(w) {
-                out.not_held.push(w.clone());
-            }
-        }
         let from = (child.name.clone(), child.imported);
         if !out.copied.boards.contains(&from) {
             out.copied.boards.push(from);

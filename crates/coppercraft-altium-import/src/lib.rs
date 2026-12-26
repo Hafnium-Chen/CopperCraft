@@ -3,6 +3,7 @@
 //! Every imported object carries an [`Origin`] (file, stream, record index) so a writer can tell
 //! where it came from. The codecs in `coppercraft-altium` read the files; this crate only maps them.
 
+pub(crate) use coppercraft_model::altium_link::base_name;
 use coppercraft_model::pcb::Board;
 use coppercraft_model::sch::{Kind, Sheet};
 use coppercraft_model::{Id, Origin, Param, Project, Shared};
@@ -81,11 +82,6 @@ pub(crate) fn origin(file: &str, stream: &str, index: usize) -> Option<Origin> {
 
 pub(crate) fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-/// The file name in `file`, which may have folders before it ([`document_names`]).
-pub(crate) fn base_name(file: &str) -> &str {
-    file.rsplit('/').next().unwrap_or(file)
 }
 
 /// What each of `docs` is called in the project: its file name, or for a second one of the same

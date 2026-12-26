@@ -578,6 +578,7 @@ pub const BUILT: &[&str] = &[
     "part.unit.remove",
     "project.add_existing_to_project",
     "project.remove_from_project",
+    "project.delete_file",
     "project.project_options",
     "sch.tools.net_identifier_scope",
     "project.version_control.diff",

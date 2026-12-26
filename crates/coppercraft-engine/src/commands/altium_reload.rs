@@ -1,9 +1,11 @@
 //! What changed in the Altium files behind an imported design, and taking it in.
 
 use crate::altium_exports::exports;
-use crate::altium_merge::{Both, Sides, line_up, rows, together};
+use crate::altium_names::keep_top;
+use crate::altium_merge::{Both, Sides, line_up, together};
 use crate::{Command, Error, Session, params};
 use coppercraft_altium_import::{Imported, import, still_listed};
+use coppercraft_connect::top::top_sheet;
 use coppercraft_model::{AltiumLink, Project};
 use serde::Deserialize;
 use serde_json::json;
@@ -48,8 +50,9 @@ impl Look {
             None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
         };
         let sides = base.and_then(|base| line_up(p, base, now.project.clone(), &store.map(|s| exports(link, s)).unwrap_or_default(), from_export)).and_then(|s| {
-            let ((there, theirs), (mine, here)) = (rows(&s.base, &s.theirs), rows(&s.quiet, &s.ours));
-            let both = together(&s, &mine, &there)?;
+            let [(there, theirs), (mine, here)] = s.rows();
+            let mut both = together(&s, &mine, &there)?;
+            keep_top(&mut both.project, &s.base, &s.ours, &s.theirs);
             Ok((s, both, theirs, here))
         });
         Ok(match sides {
@@ -177,8 +180,10 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
                 Project { name: p.name.clone(), libraries: p.libraries.clone(), logo: p.logo.clone(), templates: p.templates.clone(), stamp: p.stamp.clone(), change_orders: p.change_orders.clone(), ..look.now.project }
             }
         };
+        let top = |p: &Project| top_sheet(p).map(|t| p.sheets[t].name.clone());
+        let no_top = top(&s.project).filter(|_| top(&project).is_none()).map(|name| format!("{name} was the top sheet and is not any more, so every sheet is in the netlist now: name the top sheet with sch.set_top_sheet"));
         s.swap_project(project);
-        let warnings: Vec<String> = look.now.warnings.into_iter().chain(keep_originals(s)).collect();
+        let warnings: Vec<String> = look.now.warnings.into_iter().chain(no_top).chain(keep_originals(s)).collect();
         Ok(json!({"files": files, "loaded": theirs, "kept": if kept { here.clone() } else { Some(vec![]) }, "dropped": if kept { Some(vec![]) } else { here }, "warnings": warnings, "info": look.now.info, "next": "design.check {} checks the result; export.altium writes the changes made here back"}))
     });
 
@@ -193,6 +198,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     mod again;
+    mod folders;
 
     /// A design in Altium files under a folder of its own, and a session that keeps copies there.
     struct Bench {
