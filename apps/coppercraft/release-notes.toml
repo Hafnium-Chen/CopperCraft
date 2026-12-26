@@ -6,6 +6,7 @@
 #   topic         the group it is listed in: one of TOPICS in src/shell/release_notes.rs
 #   kind          "check" when the reader has something to check or do; left out for a feature.
 #                 What's New lists the checks in its last step, and the amber line on Home counts them.
+#                 Both also have those of every release since the version before the update, so do not repeat them.
 #   headline      a feature with a step of its own in What's New: its short line. About four a release.
 #   picture       the picture of a headline: assets/whats-new/<picture>.png, 5:2 and 2000 pixels wide,
 #                 a real screenshot of our own examples, and listed in PICTURES in src/shell/whats_new.rs

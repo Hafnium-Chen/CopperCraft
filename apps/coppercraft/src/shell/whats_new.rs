@@ -1,11 +1,12 @@
 //! What's New: the card on Home and the window that goes through a release a step at a time, a
 //! picture per headline and the things to check last (#1148). The texts are release-notes.toml.
 //! The window opens by itself once after an update, when the release has pictures; one without is a
-//! single plain page. Skipping it loses nothing: the amber line on Home opens the things to check.
+//! single plain page. Skipping it loses nothing: the amber line on Home opens the things to check,
+//! which are those of every release since the version before the update.
 
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::home::{Act, COPPER, heading, load_picture, wrapped};
-use super::release_notes::{self, IMPORTED, Item, Release};
+use super::release_notes::{self, IMPORTED, Item, News, Release};
 use super::{Shell, prefs, updates};
 use egui::{Align2, Color32, FontId, Frame, Key, Label, Margin, Modifiers, Rect, RichText, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 
@@ -24,9 +25,9 @@ const PICTURES: [(&str, &[u8]); 4] = pictures!("altium-changes", "back-to-altium
 #[derive(Default)]
 pub struct State {
     /// The release shown, and at which step.
-    pub(super) open: Option<(&'static Release, usize)>,
+    pub(super) open: Option<(News, usize)>,
     /// To show after an update, once nothing is in its way.
-    due: Option<&'static Release>,
+    due: Option<News>,
     pictures: Vec<Option<TextureHandle>>,
 }
 
@@ -37,14 +38,6 @@ impl State {
         }
         let at = PICTURES.iter().position(|p| item.picture.as_ref().is_some_and(|(name, _)| name == p.0))?;
         self.pictures[at].clone()
-    }
-}
-
-/// How many steps `release` has: one per headline, and one for what there is to check.
-fn steps(release: &Release) -> usize {
-    match release.headlines().len() {
-        0 => 1,
-        n => n + usize::from(release.checks() > 0),
     }
 }
 
@@ -62,9 +55,24 @@ fn inside(title: &str) -> String {
 }
 
 /// What to check as text, to paste in a mail or a list.
-fn list(release: &Release) -> String {
+fn list(news: &News) -> String {
     let group = |(topic, items): (&str, Vec<&Item>)| format!("\n{topic}\n{}", items.iter().map(|i| format!("- {}: {}\n", i.title, i.about)).collect::<String>());
-    format!("CopperCraft {}: {} before you order\n{}", release.version, things(release.checks()), release.groups(true).into_iter().map(group).collect::<String>())
+    format!("CopperCraft {}: {} before you order\n{}", news.running, things(news.checks.len()), news.groups().into_iter().map(group).collect::<String>())
+}
+
+/// The notes of the running version, and whether they are its own.
+fn this_version() -> Option<(News, bool)> {
+    let version = crate::version_label();
+    let (release, exact) = release_notes::for_version(&version)?;
+    Some((News::new(release_notes::all(), release, prefs::get().notes_from.as_deref(), &version), exact))
+}
+
+/// Which version was used before this start: the one whose notes were seen, else the one an update
+/// started from whose window never opened, else the one that `ran`. Versions before 0.2.0 noted none
+/// of these but had recent projects (`used`): those are an empty one. None on a new install.
+fn last_ran(p: &prefs::Prefs, ran: Option<&str>, used: bool) -> Option<String> {
+    let seen = Some(p.notes_seen.clone()).filter(|v| !v.is_empty());
+    seen.or_else(|| p.notes_from.clone()).or_else(|| ran.map(|v| v.trim().to_string())).or_else(|| used.then(String::new))
 }
 
 impl Shell {
@@ -74,16 +82,21 @@ impl Shell {
         if updates::quiet() {
             return;
         }
-        let seen = Some(prefs::get().notes_seen).filter(|v| !v.is_empty());
-        let ran = || updates::version_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|v| v.trim().to_string());
-        // Versions before 0.2.0 noted neither, but had recent projects.
-        let last = seen.or_else(ran).or_else(|| self.home.used.then(String::new));
-        self.whats_new_due(last.as_deref(), &crate::version_label());
+        let ran = updates::version_file().and_then(|f| std::fs::read_to_string(f).ok());
+        let last = last_ran(&prefs::get(), ran.as_deref(), self.home.used);
+        self.whats_new_due(release_notes::all(), last.as_deref(), &crate::version_label());
     }
 
     /// Show the notes of `version` once nothing is in the way, if `last` ran before it and there are any to show.
-    fn whats_new_due(&mut self, last: Option<&str>, version: &str) {
-        self.whats_new.due = last.and_then(|last| release_notes::to_show(release_notes::all(), last, version));
+    fn whats_new_due(&mut self, all: &'static [Release], last: Option<&str>, version: &str) {
+        // Kept now: the window may not open in this run, and once it does `notes_seen` is this version.
+        if let Some(last) = last.filter(|l| release_notes::updated(all, l, version))
+            && prefs::get().notes_from.as_deref() != Some(last)
+            && let Err(e) = prefs::set_notes_from(last)
+        {
+            self.messages.push(e);
+        }
+        self.whats_new.due = last.and_then(|last| Some(News::new(all, release_notes::to_show(all, last, version)?, Some(last), version)));
         if self.whats_new.due.is_none() {
             self.whats_new_seen(version);
         }
@@ -98,7 +111,10 @@ impl Shell {
 
     /// Help > Release Notes and the card on Home: the notes of this version from the start, or what to check in it.
     pub(super) fn whats_new_show(&mut self, checks: bool) {
-        self.whats_new.open = release_notes::for_version(&crate::version_label()).map(|(r, _)| (r, if checks { steps(r) - 1 } else { 0 }));
+        self.whats_new.open = this_version().map(|(n, _)| {
+            let step = if checks { n.steps() - 1 } else { 0 };
+            (n, step)
+        });
     }
 
     /// Each frame, before the keys go to the document.
@@ -107,13 +123,14 @@ impl Shell {
             return;
         }
         if self.whats_new.due.is_some() && self.rec.started && !self.job_running() {
-            self.whats_new.open = self.whats_new.due.take().map(|r| (r, 0));
+            self.whats_new.open = self.whats_new.due.take().map(|n| (n, 0));
             // The window says it.
             self.updates.cards.updated = None;
             self.whats_new_seen(&crate::version_label());
         }
-        let Some((release, step)) = self.whats_new.open else { return };
-        let (heads, steps, checks) = (release.headlines(), steps(release), release.checks());
+        let Some((news, step)) = self.whats_new.open.clone() else { return };
+        let release = news.release;
+        let (heads, steps, checks) = (release.headlines(), news.steps(), news.checks.len());
         let picture = heads.get(step).and_then(|i| self.whats_new.picture(ctx, i));
         let (plain, last) = (heads.is_empty(), step + 1 == steps);
         let (title, subtitle, size) = match plain {
@@ -129,7 +146,7 @@ impl Shell {
                 None => _ = Frame::NONE.inner_margin(Margin::symmetric(28, 18)).show(ui, |ui| {
                     // First, so the amber line on Home opens it in sight.
                     if checks > 0 {
-                        to_check(ui, release);
+                        to_check(ui, &news);
                         ui.add_space(12.0);
                     }
                     if plain {
@@ -150,7 +167,7 @@ impl Shell {
                 if !last {
                     close |= button(ui, "Skip").clicked();
                 } else if checks > 0 && button(ui, "Copy the List").clicked() {
-                    ui.ctx().copy_text(list(release));
+                    ui.ctx().copy_text(list(&news));
                 }
             }
             Part::Status if plain => _ = ui.label(if checks == 0 { "Nothing to check in this version.".into() } else { format!("{} before you order", things(checks)) }),
@@ -159,7 +176,7 @@ impl Shell {
         close |= shown.close || (shown.enter && last);
         next |= shown.enter;
         let to = go.unwrap_or(if next && !last { step + 1 } else if back { step.saturating_sub(1) } else { step });
-        self.whats_new.open = (!close).then_some((release, to));
+        self.whats_new.open = (!close).then_some((news, to));
         if close || to != step {
             ctx.request_repaint();
         }
@@ -169,12 +186,12 @@ impl Shell {
     pub(super) fn home_news(&mut self, ui: &mut Ui, w: f32) -> Option<Act> {
         let t = solidcraft_theme::Tokens::get();
         let version = crate::version_label();
-        let Some((release, exact)) = release_notes::for_version(&version) else {
+        let Some((news, exact)) = this_version() else {
             heading(ui, "What's new");
             ui.label(RichText::new("No release notes are bundled with this build.").color(t.file_dim));
             return None;
         };
-        let all = self.home.all_notes;
+        let (all, release) = (self.home.all_notes, news.release);
         heading(ui, &if all { "Release notes".to_string() } else { format!("What's new in Version {}", release.version) });
         let picture = release.headlines().first().filter(|_| !all).and_then(|i| self.whats_new.picture(ui.ctx(), i));
         let mut act = None;
@@ -191,7 +208,7 @@ impl Shell {
                 if all {
                     every_release(ui);
                 } else {
-                    act = card(ui, release);
+                    act = card(ui, &news);
                 }
                 if !exact && !all {
                     ui.add_space(8.0);
@@ -250,15 +267,15 @@ fn mark(ui: &Ui, at: egui::Pos2, r: f32) {
 }
 
 /// Everything to check, in full.
-fn to_check(ui: &mut Ui, release: &Release) {
+fn to_check(ui: &mut Ui, news: &News) {
     let t = solidcraft_theme::Tokens::get();
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(26.0, 30.0), Sense::hover());
         mark(ui, r.center(), 13.0);
-        ui.label(RichText::new(format!("{} before you order", things(release.checks()))).size(22.0).color(t.warning));
+        ui.label(RichText::new(format!("{} before you order", things(news.checks.len()))).size(22.0).color(t.warning));
     });
     ui.label(RichText::new("Some can give a wrong board. This list stays on Home and in Help > Release Notes.").color(t.text_dim));
-    for (topic, items) in release.groups(true) {
+    for (topic, items) in news.groups() {
         ui.add_space(8.0);
         ui.label(RichText::new(format!("{topic}  ·  {}", items.len())).size(13.0).strong().color(t.warning));
         items.iter().for_each(|i| entry(ui, i));
@@ -285,7 +302,8 @@ fn dots(ui: &mut Ui, step: usize, steps: usize, checks: bool) -> Option<usize> {
 }
 
 /// The card: what the release is about, what to check, and the way to the rest.
-fn card(ui: &mut Ui, release: &Release) -> Option<Act> {
+fn card(ui: &mut Ui, news: &News) -> Option<Act> {
+    let release = news.release;
     let t = solidcraft_theme::Tokens::get();
     let mut act = None;
     let (heads, n) = (release.headlines(), release.features().count());
@@ -309,9 +327,9 @@ fn card(ui: &mut Ui, release: &Release) -> Option<Act> {
         let names: Vec<String> = heads.iter().take(2).enumerate().map(|(i, h)| if i == 0 { h.title.clone() } else { inside(&h.title) }).collect();
         ui.add(Label::new(RichText::new(format!("{}{}", names.join(", "), more(names.len()))).size(13.0).color(t.file_dim)).wrap());
     }
-    if release.checks() > 0 {
+    if !news.checks.is_empty() {
         ui.add_space(12.0);
-        if amber_line(ui, release) {
+        if amber_line(ui, news) {
             act = Some(Act::News { checks: true });
         }
     }
@@ -329,11 +347,11 @@ fn card(ui: &mut Ui, release: &Release) -> Option<Act> {
 }
 
 /// How much there is to check, on Home until the next release. True when clicked.
-fn amber_line(ui: &mut Ui, release: &Release) -> bool {
+fn amber_line(ui: &mut Ui, news: &News) -> bool {
     let t = solidcraft_theme::Tokens::get();
-    let imported = release.groups(true).iter().find(|g| g.0 == IMPORTED).map_or(0, |g| g.1.len());
+    let imported = news.checks.iter().filter(|i| i.topic == IMPORTED).count();
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if imported > 0 { 50.0 } else { 36.0 }), Sense::click());
-    let label = format!("{} before you order", things(release.checks()));
+    let label = format!("{} before you order", things(news.checks.len()));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     let p = ui.painter();
     p.rect_filled(r, 7.0, t.file_surface.lerp_to_gamma(t.warning, if resp.hovered() { 0.28 } else { 0.18 }));
