@@ -1,0 +1,393 @@
+//! How tuning bumps are drawn: their corners, and the tracks and arcs a bump is made of.
+
+use super::{Style, TuneOptions};
+use coppercraft_geom::{Arc, Coord, Point, pt};
+use serde::Serialize;
+
+/// How far the chords an arc is checked as may be inside it.
+pub(super) const CHORD: Coord = 500;
+
+/// The corners of a tuning pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corners {
+    /// Arcs, as large as the bumps allow.
+    #[default]
+    Rounded,
+    /// 45 degree lines.
+    Lines,
+    /// Not cut at all.
+    Square,
+}
+
+impl Corners {
+    pub const ALL: [Corners; 3] = [Corners::Rounded, Corners::Lines, Corners::Square];
+
+    /// By our name or by Altium's ("mitered arcs", "mitered lines").
+    pub fn parse(s: &str) -> Option<Corners> {
+        match s.trim().to_ascii_lowercase().replace(['_', '-'], " ").as_str() {
+            "rounded" | "round" | "arcs" | "mitered arcs" => Some(Corners::Rounded),
+            "45" | "45 degree" | "45 degrees" | "lines" | "mitered lines" => Some(Corners::Lines),
+            "square" => Some(Corners::Square),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Corners::Rounded => "rounded",
+            Corners::Lines => "45",
+            Corners::Square => "square",
+        }
+    }
+
+    /// The ways to draw these corners, best first: smaller ones where there is too little room,
+    /// then 45 degrees. Never square unless asked.
+    pub(super) fn ways(self) -> Vec<Bend> {
+        let bends = |corners, fit: &[f64]| fit.iter().map(|&fit| Bend { corners, fit }).collect::<Vec<_>>();
+        match self {
+            Corners::Rounded => [bends(self, &[1.0, 0.7, 0.45, 0.0]), bends(Corners::Lines, &[1.0, 0.0])].concat(),
+            Corners::Lines => bends(self, &[1.0, 0.5, 0.0]),
+            Corners::Square => bends(self, &[0.0]),
+        }
+    }
+}
+
+/// A corner style and its size: 1 the largest the bumps allow, 0 the smallest that is still smooth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Bend {
+    pub corners: Corners,
+    pub fit: f64,
+}
+
+/// One track or arc of a tuned path.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Piece {
+    Line(Point, Point),
+    Arc(Arc),
+}
+
+/// The tracks and arcs in place of a straight track, end to end from its `a` to its `b`.
+pub type Path = Vec<Piece>;
+
+impl Piece {
+    pub fn start(&self) -> Point {
+        match self {
+            Piece::Line(a, _) => *a,
+            Piece::Arc(a) => a.start_point(),
+        }
+    }
+
+    pub fn end(&self) -> Point {
+        match self {
+            Piece::Line(_, b) => *b,
+            Piece::Arc(a) => a.end_point(),
+        }
+    }
+
+    pub(super) fn length(&self) -> f64 {
+        match self {
+            Piece::Line(a, b) => a.distance(*b),
+            Piece::Arc(a) => a.radius as f64 * a.sweep.abs().to_radians(),
+        }
+    }
+
+    /// Straight lines along it, within `err` of an arc.
+    pub fn chords(&self, err: Coord) -> Vec<Point> {
+        match self {
+            Piece::Line(a, b) => vec![*a, *b],
+            Piece::Arc(a) => a.flatten(err),
+        }
+    }
+
+    fn reversed(self) -> Piece {
+        match self {
+            Piece::Line(a, b) => Piece::Line(b, a),
+            Piece::Arc(a) => Piece::Arc(Arc { start: tidy(a.end_angle()), sweep: -a.sweep, ..a }),
+        }
+    }
+}
+
+pub(super) fn length(path: &[Piece]) -> f64 {
+    path.iter().map(Piece::length).sum()
+}
+
+/// An angle from 0 to 360 without the last digits of the trigonometry it came from.
+fn tidy(deg: f64) -> f64 {
+    ((deg * 1e6).round() / 1e6).rem_euclid(360.0)
+}
+
+type P = (f64, f64);
+
+fn unit(a: P, b: P) -> P {
+    let l = (b.0 - a.0).hypot(b.1 - a.1).max(1e-9);
+    ((b.0 - a.0) / l, (b.1 - a.1) / l)
+}
+
+/// `p` moved `t` along `d`.
+fn step(p: P, d: P, t: f64) -> P {
+    (p.0 + d.0 * t, p.1 + d.1 * t)
+}
+
+/// A track's own frame: along it from `o`, and to its left.
+pub(super) struct Frame {
+    pub o: Point,
+    pub d: P,
+}
+
+impl Frame {
+    pub fn new(a: Point, b: Point) -> Frame {
+        Frame { o: a, d: unit((a.x as f64, a.y as f64), (b.x as f64, b.y as f64)) }
+    }
+
+    pub fn local(&self, p: Point) -> P {
+        let (x, y) = ((p.x - self.o.x) as f64, (p.y - self.o.y) as f64);
+        (x * self.d.0 + y * self.d.1, y * self.d.0 - x * self.d.1)
+    }
+
+    fn world(&self, (x, y): P) -> Point {
+        pt(self.o.x + (self.d.0 * x - self.d.1 * y).round() as Coord, self.o.y + (self.d.1 * x + self.d.0 * y).round() as Coord)
+    }
+}
+
+/// A line or an arc in a track's frame; angles in radians.
+#[derive(Clone, Copy)]
+enum Stroke {
+    Line(P, P),
+    Arc { c: P, r: f64, start: f64, sweep: f64 },
+}
+
+impl Stroke {
+    fn length(&self) -> f64 {
+        match self {
+            Stroke::Line(a, b) => (b.0 - a.0).hypot(b.1 - a.1),
+            Stroke::Arc { r, sweep, .. } => r * sweep.abs(),
+        }
+    }
+}
+
+/// `k` bumps of height `h` over a length of `run`, drawn one way.
+#[derive(Clone, Copy)]
+pub(super) struct Bumps {
+    pub bend: Bend,
+    pub k: usize,
+    pub h: f64,
+    pub run: f64,
+}
+
+/// Where a path of bumps goes: on the lane `off` to the left of the pattern's middle, which is
+/// `middle` to the left of the frame's track, from `x0` along it to `side`.
+pub(super) struct Place<'a> {
+    pub frame: &'a Frame,
+    pub x0: f64,
+    pub side: f64,
+    pub middle: f64,
+    pub off: f64,
+    /// The ends of the track the path replaces.
+    pub ends: (Point, Point),
+}
+
+/// The measures a pattern's bumps share.
+pub(super) struct Pattern {
+    pub style: Style,
+    /// Leg to leg, centre to centre.
+    pub u: f64,
+    /// The most a bump stands out.
+    pub amp: f64,
+    w: f64,
+    /// Centre to centre of a pair; 0 for a single track.
+    d: f64,
+}
+
+impl Pattern {
+    pub fn new(opts: &TuneOptions, w: f64, d: f64) -> Pattern {
+        let u = (opts.spacing.map_or(3.0 * w, |g| g as f64) + w + d).round();
+        Pattern { style: opts.style, u, amp: opts.amplitude.map_or(opts.style.default_amplitude(w), |a| a as f64), w, d }
+    }
+
+    /// The corner radius for a bump `h` high, or how far 45 degrees cuts back each side. The
+    /// inner track of a pair keeps an arc of a track width.
+    fn size(&self, bend: Bend, h: f64) -> f64 {
+        let saw = self.style == Style::Sawtooth;
+        let half = if saw { f64::MAX } else { h / 2.0 };
+        match bend.corners {
+            Corners::Square => 0.0,
+            Corners::Rounded => {
+                let most = self.u / if saw { 4.0 } else { 2.0 };
+                (most.min(half) * bend.fit).max(self.w + self.d / 2.0).min(self.u / 2.0).round()
+            }
+            // At its largest the top of a bump is half of a regular octagon.
+            Corners::Lines => (0.293 * self.u * bend.fit).max(self.w / 2.0 + 0.3 * self.d).min(0.293 * self.u).min(half),
+        }
+    }
+
+    /// The middle of the bumps with sharp corners, from (0, 0) to (run, 0). A bump too low for
+    /// two quarter arcs of radius `r` in each leg gets sloping legs instead.
+    fn outline(&self, b: Bumps, r: f64) -> Vec<P> {
+        let (h, u) = (b.h, self.u);
+        let lean = if b.bend.corners == Corners::Rounded && h < 2.0 * r {
+            let cos = 1.0 - h / (2.0 * r);
+            r * (cos.acos() / 2.0).tan() * cos
+        } else {
+            0.0
+        };
+        let bump = |x: f64, y: f64| [(x - lean, 0.0), (x + lean, h), (y - lean, h), (y + lean, 0.0)];
+        match self.style {
+            Style::Accordion => (0..b.k).flat_map(|i| bump(2.0 * i as f64 * u, (2 * i + 1) as f64 * u)).collect(),
+            Style::Trombone => bump(0.0, b.run).to_vec(),
+            Style::Sawtooth => std::iter::once((0.0, 0.0)).chain((0..b.k).flat_map(|i| [((2 * i + 1) as f64 * u, h), ((2 * i + 2) as f64 * u, 0.0)])).collect(),
+        }
+    }
+
+    /// The bumps with their corners cut, `off` to the left of their middle, with a pitch of
+    /// straight track before and after. `None` where the inner track of a pair has no room.
+    fn draw(&self, b: Bumps, side: f64, off: f64) -> Option<Vec<Stroke>> {
+        let size = self.size(b.bend, b.h);
+        let mut c = vec![(-self.u, 0.0)];
+        c.extend(self.outline(b, size).into_iter().map(|(x, y)| (x, side * y)));
+        c.push((b.run + self.u, 0.0));
+        c.dedup_by(|a, b| (a.0 - b.0).hypot(a.1 - b.1) < 1.0);
+        if b.bend.corners == Corners::Rounded { round(&c, size, off) } else { sharp(&cut(&c, size), off) }
+    }
+
+    /// The length the bumps add.
+    pub fn gain(&self, b: Bumps) -> f64 {
+        self.draw(b, 1.0, 0.0).map_or(0.0, |v| v.iter().map(Stroke::length).sum::<f64>() - b.run - 2.0 * self.u)
+    }
+
+    /// How many bumps of full height add `need`, up to `most`.
+    pub fn count(&self, bend: Bend, need: f64, run: f64, most: usize) -> Option<usize> {
+        (1..=most).find(|&k| self.gain(Bumps { bend, k, h: self.amp, run: self.style.run(k, self.u, run) }) >= need)
+    }
+
+    /// Whether two bumps `b` look better than one twice as high: they still turn a full quarter.
+    pub fn pairs_up(&self, b: Bumps) -> bool {
+        b.bend.corners != Corners::Square && self.style != Style::Trombone && b.h >= 2.0 * self.w + self.d
+    }
+
+    /// The path of one track with the bumps in it.
+    pub fn path(&self, b: Bumps, at: &Place) -> Option<Path> {
+        let strokes = self.draw(b, at.side, at.off)?;
+        let frame = at.frame;
+        let shift = |p: P| frame.world((p.0 + at.x0, p.1 + at.middle));
+        let turn = frame.d.1.atan2(frame.d.0);
+        let mut out: Path = strokes
+            .into_iter()
+            .map(|s| match s {
+                Stroke::Line(a, b) => Piece::Line(shift(a), shift(b)),
+                Stroke::Arc { c, r, start, sweep } => Piece::Arc(Arc { centre: shift(c), radius: r.round() as Coord, start: tidy((start + turn).to_degrees()), sweep: (sweep.to_degrees() * 1e6).round() / 1e6 }),
+            })
+            .collect();
+        // Tracks end where the arcs beside them do, to the nanometre.
+        for i in 0..out.len() {
+            let before = i.checked_sub(1).map(|j| out[j].end());
+            let after = out.get(i + 1).map(Piece::start);
+            if let Piece::Line(a, b) = &mut out[i] {
+                (*a, *b) = (before.unwrap_or(*a), after.unwrap_or(*b));
+            }
+        }
+        let back = frame.local(at.ends.0).0 > frame.local(at.ends.1).0;
+        if back {
+            out.reverse();
+            out.iter_mut().for_each(|p| *p = p.reversed());
+        }
+        if let Some(Piece::Line(a, _)) = out.first_mut() {
+            *a = at.ends.0;
+        }
+        if let Some(Piece::Line(_, b)) = out.last_mut() {
+            *b = at.ends.1;
+        }
+        out.retain(|p| p.start() != p.end());
+        Some(out)
+    }
+}
+
+/// `c` with a tangent arc of radius `r` in each corner, `off` to its left: both tracks of a pair
+/// turn about the same centres, so their gap is the same all the way round.
+fn round(c: &[P], r: f64, off: f64) -> Option<Vec<Stroke>> {
+    let mut out: Vec<Stroke> = vec![];
+    let mut at = c[0];
+    let line = |out: &mut Vec<Stroke>, a: P, b: P| {
+        let d = unit(a, b);
+        let left = (-d.1, d.0);
+        if (b.0 - a.0).hypot(b.1 - a.1) > 5.0 {
+            out.push(Stroke::Line(step(a, left, off), step(b, left, off)));
+        }
+    };
+    for w in c.windows(3) {
+        let (u, v) = (unit(w[0], w[1]), unit(w[1], w[2]));
+        let cross = u.0 * v.1 - u.1 * v.0;
+        let (turn, s) = (cross.abs().atan2(u.0 * v.0 + u.1 * v.1), cross.signum());
+        let t = r * (turn / 2.0).tan();
+        let from = step(w[1], u, -t);
+        line(&mut out, at, from);
+        let centre = step(from, (-u.1, u.0), s * r);
+        let lane = r - s * off;
+        if lane < 1.0 {
+            return None;
+        }
+        match out.last_mut() {
+            // Two corners that meet are one arc.
+            Some(Stroke::Arc { c, sweep, .. }) if (c.0 - centre.0).hypot(c.1 - centre.1) < 5.0 && *sweep * s > 0.0 => *sweep += s * turn,
+            _ => out.push(Stroke::Arc { c: centre, r: lane, start: (from.1 - centre.1).atan2(from.0 - centre.0), sweep: s * turn }),
+        }
+        at = step(w[1], v, t);
+    }
+    line(&mut out, at, c[c.len() - 1]);
+    Some(out)
+}
+
+/// `c` with its corners cut straight across, `t` back along each side.
+fn cut(c: &[P], t: f64) -> Vec<P> {
+    if t < 1.0 {
+        return c.to_vec();
+    }
+    let mut out = vec![c[0]];
+    for w in c.windows(3) {
+        out.extend([step(w[1], unit(w[0], w[1]), -t), step(w[1], unit(w[1], w[2]), t)]);
+    }
+    out.push(c[c.len() - 1]);
+    out.dedup_by(|a, b| (a.0 - b.0).hypot(a.1 - b.1) < 5.0);
+    // Two cuts that meet in a low bump are one line.
+    let bends = |i: usize| {
+        let (a, b) = (unit(out[i - 1], out[i]), unit(out[i], out[i + 1]));
+        (a.0 * b.1 - a.1 * b.0).abs() > 1e-6
+    };
+    (0..out.len()).filter(|&i| i == 0 || i + 1 == out.len() || bends(i)).map(|i| out[i]).collect()
+}
+
+/// The polyline `c` moved `off` to its left (mitred corners), so a track beside it keeps its gap.
+fn sharp(c: &[P], off: f64) -> Option<Vec<Stroke>> {
+    let left = |i: usize| {
+        let d = unit(c[i], c[i + 1]);
+        (-d.1, d.0)
+    };
+    let last = c.len() - 1;
+    let moved: Vec<P> = (0..=last)
+        .map(|i| {
+            let (x, y) = (left(i.saturating_sub(1)), left(i.min(last - 1)));
+            let d = 1.0 + x.0 * y.0 + x.1 * y.1;
+            step(c[i], ((x.0 + y.0) / d, (x.1 + y.1) / d), off)
+        })
+        .collect();
+    // A piece that turned round has no room on this side.
+    let kept = |i: usize| {
+        let (a, b) = (unit(c[i], c[i + 1]), (moved[i + 1].0 - moved[i].0, moved[i + 1].1 - moved[i].1));
+        a.0 * b.0 + a.1 * b.1 > 0.0
+    };
+    (0..last).all(kept).then(|| moved.windows(2).map(|w| Stroke::Line(w[0], w[1])).collect())
+}
+
+/// The largest height up to `cap` at which `gain`, which grows with it, is no more than `need`.
+pub(super) fn solve(need: f64, cap: f64, gain: impl Fn(f64) -> f64) -> f64 {
+    if gain(cap) <= need {
+        return cap;
+    }
+    let (mut lo, mut hi) = (0.0, cap);
+    for _ in 0..48 {
+        let h = (lo + hi) / 2.0;
+        if gain(h) < need { lo = h } else { hi = h }
+    }
+    hi.round().max(1.0)
+}
