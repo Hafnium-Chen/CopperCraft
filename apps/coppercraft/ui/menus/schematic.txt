@@ -210,6 +210,7 @@ Project
     Draftsman Document                          project.add_new_to_project.draftsman_document
   Add Existing to Project...                    project.add_existing_to_project
   Remove from Project...                        project.remove_from_project
+  Delete File...                                project.delete_file
   Show Differences...                           project.show_differences
   Output Jobs                                   project.output_jobs
   Variants...                                   project.variants

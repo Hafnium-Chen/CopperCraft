@@ -247,7 +247,7 @@ pub fn write(s: &Session) -> Result<PathBuf, String> {
         }
     }
     if s.dirty {
-        coppercraft_model::file::save(&s.project, &dir.join(PROJECT)).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
+        coppercraft_model::file::save_mirror(&s.project, &dir.join(PROJECT)).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
     } else {
         remove_project(&dir);
     }

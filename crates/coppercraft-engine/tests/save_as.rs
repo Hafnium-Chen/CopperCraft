@@ -257,9 +257,10 @@ fn a_save_never_undoes_what_something_else_saved_since() {
     b.run("project.save", json!({})).unwrap();
 }
 
-/// Saving over a project file that lists more sheets now removes them, so the refusal names them.
+/// Saving over a project file that lists more sheets now takes them out of it, so the refusal names
+/// them. Their files stay.
 #[test]
-fn a_save_over_added_sheets_says_which_it_removes() {
+fn a_save_over_added_sheets_says_which_it_takes_out() {
     let dir = temp("save-over-added");
     let file = dir.join("p.ccprj");
     let mut a = led();
@@ -270,17 +271,18 @@ fn a_save_over_added_sheets_says_which_it_removes() {
     b.run("project.save", json!({})).unwrap();
     assert!(dir.join("Theirs.ccsch").is_file());
     a.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["200mm", "100mm"], "designator": "R72"})).unwrap();
-    assert_eq!((a.changed_on_disk(), a.removed_by_save()), (vec!["p.ccprj".to_string()], vec!["Theirs.ccsch".to_string()]));
+    assert_eq!((a.changed_on_disk(), a.unlisted_by_save()), (vec!["p.ccprj".to_string()], vec!["Theirs.ccsch".to_string()]));
     let e = a.run("project.save", json!({})).unwrap_err().to_string();
-    assert!(e.contains("removes Theirs.ccsch"), "{e}");
+    assert!(e.contains("takes Theirs.ccsch out of the project") && e.contains("the files stay"), "{e}");
     a.run("project.save", json!({"overwrite": true})).unwrap();
-    assert!(!dir.join("Theirs.ccsch").exists());
-    assert_eq!(a.removed_by_save(), Vec::<String>::new());
-    // Without files to remove nothing is said of any.
+    assert!(dir.join("Theirs.ccsch").is_file(), "nobody asked to delete it");
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("Theirs"));
+    assert_eq!(a.unlisted_by_save(), Vec::<String>::new());
+    // With no sheet to take out nothing is said of any.
     let sheet = dir.join(format!("{}.ccsch", a.project.sheets[0].name));
     std::fs::write(&sheet, std::fs::read_to_string(&sheet).unwrap() + "\n").unwrap();
     let e = a.run("project.save", json!({})).unwrap_err().to_string();
-    assert!(e.contains("changed on disk") && !e.contains("removes"), "{e}");
+    assert!(e.contains("changed on disk") && !e.contains("out of the project"), "{e}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

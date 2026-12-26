@@ -14,7 +14,7 @@ const PIECE: u64 = 1 << 18;
 
 /// A hash of what the file holds. Every save reads the whole project with it, so it must be fast;
 /// it is never written down, so it need not stay the same between versions.
-fn hash(path: &Path) -> Option<u64> {
+pub(super) fn hash(path: &Path) -> Option<u64> {
     use std::hash::{BuildHasher, Hasher};
     let mut file = std::fs::File::open(path).ok()?;
     let mut h = foldhash::quality::FixedState::default().build_hasher();
