@@ -279,3 +279,140 @@ fn sheet_parts_line_up_but_stay_on_the_grid_and_wires_do_not() {
     let raw = pt(28 * G + 5 * MIL, 20 * G + 20 * MIL);
     assert_eq!(s.sheet_line(&sheet, raw, sch_snap::snap(raw, step)), (sch_snap::snap(raw, step), vec![]));
 }
+
+/// Nets A and B on a board of four copper layers, those in `planes` internal planes, with `items`
+/// on it (each on a net by number) and copper layer `now` the current one.
+fn routing(planes: &[u8], items: Vec<(u32, pcb::Kind)>, now: u8) -> Shell {
+    let mut s = board();
+    let row = |i: u8| {
+        let kind = if planes.contains(&i) { pcb::StackKind::Plane } else { pcb::StackKind::Signal };
+        pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: format!("L{}", i + 1), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None }
+    };
+    let b = &mut *s.session.project.boards[0];
+    b.stack = pcb::LayerStack { layers: (0..4).map(row).collect() };
+    b.nets = ["A", "B"].map(|n| pcb::Net { name: n.into() }).to_vec();
+    b.items.extend(items.into_iter().zip(9_001..).map(|((net, kind), id)| pcb::Item { id: Id(id), origin: None, net: Some(pcb::NetId(net)), kind }.into()));
+    s.session.edits += 1;
+    let tabs = view::board_layers(&s.session.project.boards[0], &[]);
+    super::super::sync_layers(&mut s.layers, &mut s.active_layer, tabs, 4);
+    s.active_layer = s.layers.iter().position(|l| l.id == pcb::Layer::Copper(now)).unwrap();
+    s.tool = Tool::Route { points: vec![], net: None, layer: 0 };
+    s
+}
+
+/// Where the tests of a route's start click, off every grid.
+const PAD: Point = Point { x: 20 * MM + OFF, y: 10 * MM + OFF };
+
+fn pad_at(at: Point, layer: pcb::Layer) -> pcb::Kind {
+    let hole = (layer == pcb::Layer::MultiLayer).then_some(pcb::Hole { diameter: 500_000, slot: None, plated: true });
+    pcb::Kind::Pad(pcb::Pad { name: "1".into(), at, angle: 0.0, layer, shape: pcb::PadShape::Rect, size: pt(MM, MM), bottom: None, mid: None, expansion: Default::default(), hole, net: None })
+}
+
+fn via_at(at: Point, from: u8, to: u8) -> pcb::Kind {
+    pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(from), to: pcb::Layer::Copper(to), mask: Default::default() })
+}
+
+fn track_from(at: Point, layer: u8) -> pcb::Kind {
+    pcb::Kind::Track { layer: pcb::Layer::Copper(layer), a: at, b: at + pt(8 * MM, 0), width: 250_000 }
+}
+
+/// Click at `raw` with the route tool: the net and layer the track starts with, that layer being
+/// the current one too, and the start being where the marker was.
+fn started(s: &mut Shell, raw: Point) -> (Option<String>, u8) {
+    let marker = s.route_target(raw, 1_000);
+    s.tool_click(raw, Click::Left, 1_000);
+    let r = s.live.as_ref().expect("a route started").route();
+    let pcb::Layer::Copper(n) = r.layer() else { panic!("{:?}", r.layer()) };
+    assert_eq!(s.layers[s.active_layer].id, r.layer(), "the current layer");
+    assert!(marker.is_none_or(|m| m == r.anchor()), "the marker was at {marker:?}, the start is at {:?}", r.anchor());
+    (r.net().and_then(|n| s.session.project.boards[0].net_name(n)).map(str::to_string), n)
+}
+
+#[test]
+fn a_route_starts_on_a_layer_the_copper_under_the_click_is_on() {
+    use pcb::Layer::{Copper, MultiLayer};
+    let edge = PAD + pt(400_000, 300_000);
+    for (why, planes, items, now, raw, want) in [
+        ("a bottom pad", &[][..], vec![(0, pad_at(PAD, Copper(3)))], 0, PAD, ("A", 3)),
+        ("a top pad, near its corner", &[], vec![(0, pad_at(PAD, Copper(0)))], 3, edge, ("A", 0)),
+        ("a through-hole pad, from the bottom", &[], vec![(0, pad_at(PAD, MultiLayer))], 3, PAD, ("A", 3)),
+        ("a through-hole pad, from the inside", &[], vec![(0, pad_at(PAD, MultiLayer))], 1, PAD, ("A", 1)),
+        ("a through-hole pad, from a plane", &[2], vec![(0, pad_at(PAD, MultiLayer))], 2, PAD, ("A", 1)),
+        ("a blind via, from a layer it is on", &[], vec![(0, via_at(PAD, 0, 1))], 1, PAD, ("A", 1)),
+        ("a blind via, from below it", &[], vec![(0, via_at(PAD, 0, 1))], 3, PAD, ("A", 1)),
+        ("a blind via down to a plane", &[1], vec![(0, via_at(PAD, 0, 1))], 3, PAD, ("A", 0)),
+        ("a buried via, from above it", &[], vec![(0, via_at(PAD, 1, 2))], 0, PAD, ("A", 1)),
+        ("a blind via to the plane that is current", &[2], vec![(0, via_at(PAD, 0, 2))], 2, PAD, ("A", 1)),
+        ("a plane that is current, a signal layer the via misses as near", &[1, 2], vec![(0, via_at(PAD, 0, 2))], 2, PAD, ("A", 0)),
+        ("pads back to back, from the top", &[], vec![(1, pad_at(PAD, Copper(3))), (0, pad_at(PAD, Copper(0)))], 0, PAD, ("A", 0)),
+        ("pads back to back, from the bottom", &[], vec![(0, pad_at(PAD, Copper(0))), (1, pad_at(PAD, Copper(3)))], 3, PAD, ("B", 3)),
+        ("pads back to back, the other's middle nearer", &[], vec![(1, pad_at(edge, Copper(3))), (0, pad_at(PAD, Copper(0)))], 0, edge, ("A", 0)),
+        ("a pad over a blind via that does not reach it", &[], vec![(1, via_at(PAD, 0, 1)), (0, pad_at(PAD, Copper(3)))], 3, PAD, ("A", 3)),
+        ("a track's end", &[], vec![(0, track_from(PAD, 3))], 0, PAD, ("A", 3)),
+        ("two tracks' ends, one on the current layer", &[], vec![(1, track_from(PAD, 3)), (0, track_from(PAD, 0))], 0, PAD, ("A", 0)),
+        ("a track's end on a via", &[], vec![(0, track_from(PAD, 0)), (0, via_at(PAD, 0, 3))], 3, PAD, ("A", 3)),
+        ("part way along a track", &[], vec![(0, track_from(PAD, 3))], 0, PAD + pt(4 * MM, 0), ("A", 3)),
+    ] {
+        let mut s = routing(planes, items, now);
+        assert_eq!(started(&mut s, raw), (Some(want.0.to_string()), want.1), "{why}");
+    }
+}
+
+/// With a layer that is not copper current, copper under the click says where to route, and empty
+/// space starts nothing.
+#[test]
+fn a_route_from_an_overlay_starts_on_a_pad_but_not_in_empty_space() {
+    use pcb::Layer::{Copper, MultiLayer, TopOverlay};
+    for (layer, want) in [(Copper(3), 3), (Copper(0), 0), (MultiLayer, 0)] {
+        let mut s = routing(&[], vec![(0, pad_at(PAD, layer))], 0);
+        s.active_layer = s.layers.iter().position(|l| l.id == TopOverlay).unwrap();
+        s.tool_click(PAD + pt(10 * MM, 0), Click::Left, 1_000);
+        assert!(s.live.is_none() && matches!(&s.tool, Tool::Route { points, .. } if points.is_empty()), "{layer:?}: empty space");
+        assert_eq!((s.layers[s.active_layer].id, s.session.project.boards[0].items.len()), (TopOverlay, 1), "{layer:?}: nothing drawn");
+        assert!(s.notice.starts_with("Pick ") && s.notice.ends_with("is not copper"), "{}", s.notice);
+        assert_eq!(started(&mut s, PAD), (Some("A".into()), want), "{layer:?}: the pad");
+        assert_eq!(s.notice, "", "{layer:?}");
+    }
+}
+
+#[test]
+fn a_hidden_layer_does_not_pull_a_route_to_it() {
+    use pcb::Layer::Copper;
+    let hide = |s: &mut Shell, l| s.layers.iter_mut().find(|x| x.id == l).unwrap().visible = false;
+    let mut s = routing(&[], vec![(0, pad_at(PAD, Copper(3)))], 0);
+    hide(&mut s, Copper(3));
+    assert_eq!(started(&mut s, PAD), (None, 0), "a pad on a hidden layer");
+    let mut s = routing(&[], vec![(0, via_at(PAD, 0, 1))], 3);
+    hide(&mut s, Copper(1));
+    assert_eq!(started(&mut s, PAD), (Some("A".into()), 0), "a shown layer comes before a nearer hidden one");
+    let mut s = routing(&[], vec![(0, pad_at(PAD, Copper(3)))], 0);
+    s.pn.show.single = true;
+    assert_eq!(started(&mut s, PAD), (None, 0), "single layer mode");
+}
+
+#[test]
+fn a_pair_starts_on_the_layer_a_single_track_would() {
+    for (part, bottom, now, want) in [("RES-0603", true, 0, 3), ("RES-0603", false, 3, 0), ("HDR-1x02-2.54", false, 3, 3)] {
+        let mut s = routing(&[], vec![], now);
+        for (name, x, turn) in [("J1", 20 * MM, 0), ("J2", 40 * MM, 180)] {
+            s.session.run("pcb.place.footprint", json!({"board": 0, "part": part, "at": [x, 20 * MM], "rotation": turn, "designator": name, "bottom": bottom})).unwrap();
+        }
+        let b = &mut *s.session.project.boards[0];
+        b.nets = ["USB_P", "USB_N"].map(|n| pcb::Net { name: n.into() }).to_vec();
+        // The pads are on the side of each part that faces the other, in the same order.
+        for (c, nets) in b.components.iter_mut().zip([[0, 1], [1, 0]]) {
+            for (i, (net, y)) in c.footprint.items.iter_mut().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).zip(nets.into_iter().zip([-MM, MM])) {
+                let pcb::Kind::Pad(p) = &mut i.kind else { continue };
+                (p.net, p.at) = (Some(pcb::NetId(net)), pt(2 * MM, y));
+            }
+        }
+        s.session.edits += 1;
+        let pads = view::pads(&s.session.project.boards[0], &|_| true, &|_| true);
+        assert!(s.pair_tool("pcb.route.diff_pair"));
+        s.tool_click(pads[0].0, Click::Left, 1_000);
+        assert_eq!(s.layers[s.active_layer].id, pcb::Layer::Copper(want), "{part}, bottom {bottom}");
+        s.tool_click(pads[2].0, Click::Left, 1_000);
+        let on: Vec<_> = s.session.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Track { layer, .. } = i.kind { Some(layer) } else { None }).collect();
+        assert!(!on.is_empty() && on.iter().all(|l| *l == pcb::Layer::Copper(want)), "{part}, bottom {bottom}: {on:?}, {:?}", s.messages.last());
+    }
+}
