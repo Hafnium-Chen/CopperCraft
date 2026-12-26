@@ -354,6 +354,8 @@ mod tests {
         s.session.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.session.run("sch.place.net_label", json!({"sheet": sheet, "at": ["1500mil", "3000mil"], "text": "LOOSE"})).unwrap();
         s.session.run("sch.place.no_erc", json!({"sheet": sheet, "at": ["1500mil", "3000mil"], "violation": "floating_net_label"})).unwrap();
+        // A live violation too: with only waived ones the popup comes instead of the report (#1170).
+        s.session.run("sch.place.part", json!({"sheet": sheet, "part": "CAP-0603", "at": ["1000mil", "2000mil"]})).unwrap();
         s.rebuild_docs();
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).expect("the sheet has a tab");
         s.dispatch("sch.tools.erc");
