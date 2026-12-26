@@ -285,7 +285,7 @@ impl Shell {
                 (self.opts.bottom, self.opts.mirror) = (false, (false, false));
                 Tool::Select
             }
-            "pcb.route.interactive" | "pcb.place.interactive_routing" | "pcb.place.line" if board => Tool::Route { points: vec![], net: None, layer: 0 },
+            "pcb.route.interactive" | "pcb.place.interactive_routing" if board => Tool::Route { points: vec![], net: None, layer: 0 },
             "pcb.place.via" if board => Tool::Via,
             "edit.rotate" => {
                 if !self.session.selection.is_empty() {
@@ -500,20 +500,14 @@ impl Shell {
                 }
             }
             Tool::Route { .. } => {
-                let mut on = None;
-                let (snapped, copper) = match self.board_index().and_then(|i| self.session.project.boards.get(i)) {
-                    Some(b) if self.live.is_none() => {
-                        let (at, copper, layer) = route_start(b, raw, tol, super::prefs::board_grid(), &|l| self.can_pick(l));
-                        on = layer;
-                        (at, copper)
-                    }
-                    _ => self.board_snap(raw, tol),
-                };
-                // Started mid-track on another layer: route on that track's layer, as Altium does.
-                if let Some(i) = on.and_then(|l| self.layers.iter().position(|x| x.id == l)) {
-                    self.active_layer = i;
-                }
-                if copper.is_none() && self.live.is_none() {
+                let start = if self.live.is_none() { self.route_from(raw, tol) } else { None };
+                let (snapped, copper, on) = start.unwrap_or_else(|| {
+                    let (at, copper) = self.board_snap(raw, tol);
+                    (at, copper, None)
+                });
+                // Started on copper of another layer: route there, as Altium does.
+                self.route_layer_current(on);
+                if copper.is_none() && self.live.is_none() && self.layers[self.active_layer].id.is_copper() {
                     self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track to route a net)".into());
                 }
                 // A start on a net of a differential pair offers Route as pair (pair_offer.rs).
@@ -1636,7 +1630,7 @@ mod tests {
         assert_eq!(drop_by(&[mm(12, 10), mm(14, 10)]).1, [mm(14, 10), mm(12, 10)]);
     }
 
-    /// Two vias dragged together, one with a track that crosses the other on the way: the picture
+    /// Two vias dragged together, one coming down on the loose end of the other's track: the picture
     /// waits at the last good place, goes on past the bad one, and a drop there lands where it waits.
     #[test]
     fn a_group_drag_passes_a_place_where_it_would_short_itself() {
@@ -1646,23 +1640,23 @@ mod tests {
         s.opts.route_mode = 1;
         let board = s.board_index().unwrap();
         let mut ids = vec![];
-        for (at, net) in [(mm(10, 20), "A"), (mm(14, 20), "B"), (mm(12, 16), "B")] {
+        for (at, net) in [(mm(10, 20), "A"), (mm(14, 20), "B")] {
             s.session.run("pcb.place.via", json!({"board": board, "at": [at.x, at.y], "diameter": "0.6mm", "hole": "0.3mm", "net": net})).unwrap();
             ids.push(s.session.project.boards[board].items.last().unwrap().id);
         }
         s.session.run("pcb.place.line", json!({"board": board, "layer": 0, "points": [["14mm", "20mm"], ["12mm", "16mm"]], "width": "0.25mm", "net": "B"})).unwrap();
         let start = s.session.project.clone();
-        s.session.run("edit.select", json!({"items": ids[..2].iter().map(|&id| Sel::Board { board, id: id.0 }).collect::<Vec<_>>()})).unwrap();
+        s.session.run("edit.select", json!({"items": ids.iter().map(|&id| Sel::Board { board, id: id.0 }).collect::<Vec<_>>()})).unwrap();
         s.drag_begin(mm(10, 20), 150_000);
         let mut shown = |q: Point| {
             s.drag_preview(q);
             (s.drag_view.as_ref().map(|v| v.0), s.opts.drag_refused)
         };
         assert_eq!(shown(mm(10, 19)), (Some(mm(0, -1)), None));
-        assert_eq!(shown(mm(13, 16)), (Some(mm(0, -1)), Some(mm(3, -4))), "B's track would cross A");
+        assert_eq!(shown(mm(12, 16)), (Some(mm(0, -1)), Some(mm(2, -4))), "A would be on B's track");
         assert_eq!(shown(mm(13, 14)), (Some(mm(3, -6)), None), "past it");
-        assert_eq!(shown(mm(13, 16)), (Some(mm(3, -6)), Some(mm(3, -4))));
-        s.drag_end(mm(13, 16));
+        assert_eq!(shown(mm(12, 16)), (Some(mm(3, -6)), Some(mm(2, -4))));
+        s.drag_end(mm(12, 16));
         let at = |p: &coppercraft_model::Project, id| p.boards[board].items.iter().find_map(|i| if let pcb::Kind::Via(v) = &i.kind && i.id == id { Some(v.at) } else { None });
         assert_eq!(at(&s.session.project, ids[0]), Some(mm(13, 14)), "dropped where it was shown");
         s.session.undo();

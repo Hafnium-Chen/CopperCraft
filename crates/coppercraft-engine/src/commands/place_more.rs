@@ -199,7 +199,7 @@ fn text_width(text: &str, height: Coord) -> Coord {
     coppercraft_gerber::font::strokes(text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0)
 }
 
-cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the rectangle from `a` to `b`, wrapped at the words so each line fits (one text item per line, top to bottom) and, unless `frame` is false, with a border drawn around it. Refused if the text does not fit: make the frame bigger or the text smaller.", edits: true,
+cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the rectangle from `a` to `b`, wrapped at the words so each line fits (one text item per line, top to bottom) and, unless `frame` is false, with a border drawn around it (not on copper). `layer` is any that takes text, top_silk by default. Refused if the text does not fit: make the frame bigger or the text smaller.", edits: true,
     example: json!({"board": 0, "a": ["2mm", "2mm"], "b": ["32mm", "10mm"], "text": "Rev A. Do not power without the heatsink fitted.", "layer": "top_silk", "height": "1mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -217,11 +217,7 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
         super::strip_text::check(&s.project, &coppercraft_model::frame::Fields::of_board(&s.project, a.board), &a.text)?;
         let b = board_ref(s, a.board)?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("top_silk".into())))?;
-        let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
-        if !matches!(l, pcb::Layer::TopOverlay | pcb::Layer::BottomOverlay | pcb::Layer::Copper(_)) {
-            return Err(Error::Refused("text goes on top_silk, bottom_silk or a copper layer".into()));
-        }
-        let mirror = l == pcb::Layer::BottomOverlay || l == last;
+        let mirror = super::board::text_side(b, l)?;
         let inner = r.width() - 2 * margin;
         // Greedy word wrap.
         let mut lines: Vec<String> = vec![];

@@ -1,6 +1,6 @@
 //! The not-yet-built fields of every panel and dialog, from `ui/panel_fields.txt` (Altium's
 //! sections and fields in Altium's order). A panel calls [`draw`] with its kind after its own
-//! fields; each unbuilt field shows greyed with a Soon pill. Flip a `-` to `+` in the file when the
+//! fields; each unbuilt field shows greyed with a Soon pill, or not at all in a release. Flip a `-` to `+` in the file when the
 //! field lands.
 
 use super::soon;
@@ -57,9 +57,22 @@ pub fn parse(src: &str) -> Result<Vec<Kind>, String> {
     Ok(out)
 }
 
+/// Every kind; in a release without the unbuilt fields and the sections that had no other.
 fn kinds() -> &'static [Kind] {
-    static K: OnceLock<Vec<Kind>> = OnceLock::new();
-    K.get_or_init(|| parse(include_str!("../../ui/panel_fields.txt")).unwrap_or_default())
+    static ALL: OnceLock<Vec<Kind>> = OnceLock::new();
+    static BUILT: OnceLock<Vec<Kind>> = OnceLock::new();
+    let all = || parse(include_str!("../../ui/panel_fields.txt")).unwrap_or_default();
+    if soon::shown() {
+        return ALL.get_or_init(all);
+    }
+    BUILT.get_or_init(|| {
+        let mut kinds = all();
+        for k in &mut kinds {
+            k.sections.iter_mut().for_each(|s| s.1.retain(|f| f.1));
+            k.sections.retain(|s| !s.1.is_empty());
+        }
+        kinds
+    })
 }
 
 /// One kind's sections and fields, for a panel that draws them itself in order.

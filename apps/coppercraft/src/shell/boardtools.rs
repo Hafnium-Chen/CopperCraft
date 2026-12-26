@@ -111,8 +111,8 @@ impl Shell {
                 _ => self.tool = Tool::Select,
             },
             Tool::Text if click == Click::Left => {
-                let silk = if matches!(active, pcb::Layer::BottomOverlay) || active == pcb::Layer::Copper(self.copper_count() as u8 - 1) { "bottom_silk" } else { "top_silk" };
-                self.engine_start("pcb.place.text", json!({"board": board, "at": [at.x, at.y], "text": self.opts.text, "height": self.opts.text_height, "layer": silk, "rotation": self.opts.text_rotation}));
+                let layer = self.layer_arg(active);
+                self.engine_start("pcb.place.text", json!({"board": board, "at": [at.x, at.y], "text": self.opts.text, "height": self.opts.text_height, "layer": layer, "rotation": self.opts.text_rotation}));
             }
             Tool::Hole if click == Click::Left => {
                 self.engine_start("pcb.place.hole", json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.hole}));
@@ -184,7 +184,7 @@ impl Shell {
             }
             Tool::Text => {
                 let h = xf.len(len(&self.opts.text_height).unwrap_or(1_000_000)).max(6.0);
-                p.text(c, Align2::LEFT_BOTTOM, &self.opts.text, FontId::proportional(h), Color32::from_rgb(0xFF, 0xFF, 0x00));
+                p.text(c, Align2::LEFT_BOTTOM, &self.opts.text, FontId::proportional(h), self.layers[self.active_layer].color);
                 cross(Color32::WHITE);
             }
             Tool::Hole => {
@@ -238,6 +238,9 @@ impl Shell {
                     });
                 }
                 Tool::Text => {
+                    ui.label("Layer");
+                    ui.label(format!("{layer} (the active layer)"));
+                    ui.end_row();
                     ui.label("Text");
                     ui.text_edit_singleline(&mut opts.text);
                     ui.end_row();

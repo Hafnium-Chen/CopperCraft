@@ -54,7 +54,7 @@ impl Ctx<'_> {
 
 /// Whether the rule's scope matters: DRC checks the rule, or the Gerbers apply it to the mask or paste.
 pub(crate) fn used(r: &Rule) -> bool {
-    r.enabled() && (checks(&r.kind()) || matches!(r.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion))
+    r.enabled() && !silent(r) && (checks(&r.kind()) || matches!(r.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion))
 }
 
 /// What `e` itself asks that DRC cannot answer. `pairs`: the rule is checked on objects that know

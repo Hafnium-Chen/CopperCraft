@@ -71,7 +71,11 @@ impl Shell {
             return true;
         };
         match from {
-            None => self.tool = Tool::DiffPair { from: Some((des, pair.name, centre)) },
+            None => {
+                let on = self.route_from(at, tol).and_then(|s| s.2);
+                self.route_layer_current(on);
+                self.tool = Tool::DiffPair { from: Some((des, pair.name, centre)) };
+            }
             Some((d0, _, _)) if d0 == des => {
                 self.messages.push(format!("Differential Pair Routing: click the pair's pads on the other part, not {des} again"));
             }
@@ -79,7 +83,16 @@ impl Shell {
                 self.messages.push(format!("Differential Pair Routing: {des} is on pair {}, click a pad of {name}", pair.name));
             }
             Some((d0, p0, _)) => {
-                self.engine_job("pcb.route.diff_pair", json!({"board": board, "from": d0, "to": des, "pair": p0}), |shell, routed| {
+                let mut p = json!({"board": board, "from": d0, "to": des, "pair": p0});
+                // Between through-hole pads only, the pair goes on the current layer; else on its pads'.
+                let ends = b.components.iter().filter(|c| c.designator == d0 || c.designator == des).flat_map(|c| &c.footprint.items);
+                let through = ends.filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.layer, p.net.or(i.net)?)) } else { None })
+                    .all(|(l, n)| l == pcb::Layer::MultiLayer || n != pair.pos && n != pair.neg);
+                let now = self.layers.get(self.active_layer).map(|l| l.id);
+                if let Some(pcb::Layer::Copper(n)) = now.filter(|l| through && coppercraft_model::copper::plane(b, *l).is_none()) {
+                    p["layer"] = json!(n);
+                }
+                self.engine_job("pcb.route.diff_pair", p, |shell, routed| {
                     if routed.is_some() {
                         shell.tool = Tool::DiffPair { from: None };
                     }

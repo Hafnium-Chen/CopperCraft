@@ -1,6 +1,6 @@
-//! The Altium-style panels beyond Projects, Properties, Messages and Components, and the Panels
-//! button at the right of the status bar that turns them on and off. Panels read the session's
-//! project; anything that changes the design runs an engine command.
+//! The Altium-style panels beyond Projects, Properties, Messages and Components; View > Panels turns
+//! them on and off. Panels read the session's project; anything that changes the design runs an
+//! engine command.
 
 pub(super) mod arrays;
 mod board;
@@ -45,12 +45,12 @@ mod tables;
 mod timing;
 mod view_config;
 
-use super::{DocKind, Shell, panel_parts, soon};
+use super::{DocKind, Shell, panel_parts};
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Rect as GRect};
 use coppercraft_model::pcb;
-use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Color32, Sense, Ui, pos2, vec2};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -118,7 +118,6 @@ pub struct State {
     pub(super) props: Option<Box<super::props::view::View>>,
     /// The same for a board with nothing selected.
     pub(super) board_facts: Option<super::board_panel::Facts>,
-    popup: bool,
     pcb_mode: PcbMode,
     pcb: pcb_panel::PcbPanel,
     /// The PCB List and the SCH List.
@@ -324,54 +323,7 @@ impl Shell {
         }
     }
 
-    /// The Panels button at the far right of the status bar and the list it opens.
-    pub(super) fn panels_button(&mut self, ui: &mut Ui) {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button = ui.selectable_label(self.pn.popup, "Panels").on_hover_text("Turn panels on and off");
-            if button.clicked() {
-                self.pn.popup = !self.pn.popup;
-            }
-            if self.pn.popup {
-                self.pn_popup(ui.ctx(), button.rect);
-            }
-        });
-    }
-
-    fn pn_popup(&mut self, ctx: &egui::Context, button: Rect) {
-        let ed = if self.kind() == DocKind::Schematic { "sch" } else { "pcb" };
-        let rows: Vec<(String, String)> = self
-            .ui
-            .panels
-            .iter()
-            .filter(|p| super::docking::panel_works_in(p, ed))
-            .filter_map(|p| Some((p.command.clone()?, p.label.clone())))
-            .collect();
-        let mut chosen = None;
-        let area = egui::Area::new(egui::Id::unique("panels_popup")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(button.right(), button.top() - 2.0)).order(egui::Order::Foreground).fade_in(false).show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let width = rows.iter().map(|(c, l)| soon::row_width(ui, l, None, soon::is_built(c))).fold(220.0, f32::max);
-                for (c, label) in &rows {
-                    let r = soon::menu_row(ui, width, None, label, None, None, soon::is_built(c));
-                    if self.open_panels.contains(c) {
-                        let m = pos2(r.rect.left() + 14.0, r.rect.center().y);
-                        let ink = solidcraft_theme::Tokens::get().accent;
-                        ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, ink));
-                    }
-                    if r.clicked() {
-                        chosen = Some(c.clone());
-                    }
-                }
-            });
-        });
-        if let Some(c) = chosen {
-            self.dispatch(&c);
-        } else if ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !button.contains(p))) {
-            self.pn.popup = false;
-        }
-    }
-
-    /// Dev hook: `COPPERCRAFT_PANELS="view.panel.pcb,popup"` opens panels (and the Panels list);
+    /// Dev hook: `COPPERCRAFT_PANELS="view.panel.pcb,view.panel.log"` opens panels;
     /// `cmd:<id>` runs a menu command, such as `cmd:sch.place.port`; `after:<id>` runs one after
     /// the COPPERCRAFT_CLICKS, such as `after:edit.find_similar` on the clicked object; `query:<q>`
     /// applies a PCB Filter query (`+` for spaces), `schquery:<q>` an SCH Filter one, `hl:<net>` highlights a net and `be:` drives
@@ -380,7 +332,6 @@ impl Shell {
         let Ok(list) = std::env::var("COPPERCRAFT_PANELS") else { return };
         for p in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             match p {
-                "popup" => self.pn.popup = true,
                 "pm:ok" => self.pm_dev_ok(),
                 "components" => self.pn.pcb_mode = PcbMode::Components,
                 "classes" => self.pn.pcb_mode = PcbMode::Nets,

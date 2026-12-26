@@ -428,7 +428,7 @@ pub(in crate::shell) fn ask_address(ui: &mut Ui, library: &str, at: &str) -> boo
 fn body(ui: &mut Ui, c: &Contribute, places: &[Place]) -> Option<Act> {
     let mut act = None;
     heading(ui, "Send to");
-    card(ui, false, false, "CopperCraft parts", "Public. Someone reviews it before it goes in.");
+    if soon::shown() { card(ui, false, false, "CopperCraft parts", "Public. Someone reviews it before it goes in."); }
     for p in places {
         if card(ui, p.name == c.library, true, &p.name, "Shared in git. Goes in straight away.") && p.name != c.library { act = Some(Act::To(p.name.clone())) }
         if p.name == c.library && p.files.len() > 1 {

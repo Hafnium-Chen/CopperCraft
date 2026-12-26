@@ -170,9 +170,9 @@ pub(super) fn category(kind: &Kind) -> &'static str {
 const CATEGORIES: [&str; 6] = ["Fabrication", "Assembly", "Documentation", "Report", "Validation", "Export"];
 
 /// The outputs "Add New ... Output" offers in a category, as Altium's menu: the name, and the kind
-/// id `outjob.output.add` takes, or None for one not built yet (shown with a Soon badge).
-fn add_choices(category: &str) -> &'static [(&'static str, Option<&'static str>)] {
-    match category {
+/// id `outjob.output.add` takes, or None for one not built yet (shown with a Soon badge, or not at all in a release).
+fn add_choices(category: &str) -> impl Iterator<Item = &'static (&'static str, Option<&'static str>)> {
+    let all: &[(&str, Option<&str>)] = match category {
         "Fabrication" => &[("Gerber Files", Some("gerber")), ("NC Drill Files", Some("nc_drill")), ("Gerber X2 Job File", Some("gerber_job")), ("Fabrication Notes", Some("fab_notes")), ("Fabrication Drawing", Some("fab_drawing_pdf")), ("IPC-2581 File", Some("ipc2581")), ("ODB++ Files", None)],
         "Assembly" => &[("Pick and Place Files", Some("pick_and_place")), ("Assembly Drawing", Some("assembly_pdf"))],
         "Documentation" => &[("Schematic Prints", Some("schematic_pdf")), ("PCB Prints", None), ("3D PDF", None)],
@@ -180,7 +180,8 @@ fn add_choices(category: &str) -> &'static [(&'static str, Option<&'static str>)
         "Validation" => &[("Design Rules Check", Some("drc_report")), ("Electrical Rules Check", Some("erc_report")), ("Design Check", Some("design_check"))],
         "Export" => &[("STEP 3D Model", Some("step")), ("Parasolid", None), ("Simulation Netlist", None)],
         _ => &[],
-    }
+    };
+    all.iter().filter(|c| c.1.is_some() || super::soon::shown())
 }
 
 /// What an output is, in words (the raw id stays in its tooltip).
@@ -1296,8 +1297,10 @@ impl Shell {
                         if ui.button("Zip").clicked() {
                             act = Some(Act::AddContainer("zip"));
                         }
-                        let b = ui.add_enabled(false, egui::Button::new("PDF"));
-                        super::soon::pill(ui, ui.max_rect().right() - t.space_4, b.rect.center().y);
+                        if super::soon::shown() {
+                            let b = ui.add_enabled(false, egui::Button::new("PDF"));
+                            super::soon::pill(ui, ui.max_rect().right() - t.space_4, b.rect.center().y);
+                        }
                     });
                     // The last run's files, one card each.
                     if let Some(done) = &done {
@@ -1579,11 +1582,13 @@ impl Shell {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("This output has no settings yet: it draws every sheet and layer it needs.").color(t.text_dim));
                     });
-                    ui.horizontal(|ui| {
-                        ui.label("Choose sheets and pages");
-                        let r = ui.min_rect();
-                        super::soon::pill(ui, r.right() + 44.0, r.center().y);
-                    });
+                    if super::soon::shown() {
+                        ui.horizontal(|ui| {
+                            ui.label("Choose sheets and pages");
+                            let r = ui.min_rect();
+                            super::soon::pill(ui, r.right() + 44.0, r.center().y);
+                        });
+                    }
                 } else {
                     egui::Grid::new("outjob-configure-grid").num_columns(2).spacing(vec2(t.space_12, t.space_6)).show(ui, |ui| {
                         for (k, f, _) in fields.iter_mut() {
@@ -1680,9 +1685,20 @@ mod tests {
         }
         assert!(!Kind::SchematicPdf(Some(Default::default())).from_board() && Kind::Step.from_board());
         assert_eq!(category(&Kind::Step), "Export");
-        assert!(add_choices("Export").contains(&("STEP 3D Model", Some("step"))));
+        assert!(add_choices("Export").any(|c| *c == ("STEP 3D Model", Some("step"))));
         let fab = &job.containers[0];
         assert_eq!(destination(fab, "Project Outputs", "LED Board", "LED", ""), format!("Project Outputs/Fab/LED_Board-{}.zip", coppercraft_outjob::today()));
+    }
+
+    #[test]
+    fn a_release_offers_only_outputs_that_can_be_made() {
+        let offered = || ["Fabrication", "Assembly", "Documentation", "Report", "Validation", "Export"].map(|c| add_choices(c).map(|c| c.1).collect::<Vec<_>>());
+        let all = offered();
+        assert_eq!(all.iter().flatten().filter(|k| k.is_none()).count(), 6);
+        let _view = crate::shell::soon::release_view::set();
+        let made = all.map(|c| c.into_iter().filter(Option::is_some).collect::<Vec<_>>());
+        assert_eq!(offered(), made);
+        assert!(made.iter().all(|c| !c.is_empty()));
     }
 
     #[test]

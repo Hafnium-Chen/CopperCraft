@@ -789,7 +789,7 @@ mod tests {
         let shown = frame(&mut s, &ctx, 600.0, vec![]);
         let bottom = |t: &str| shown.iter().find(|x| x.0 == t).unwrap_or_else(|| panic!("no {t} in {shown:?}")).1.bottom();
         assert!(bottom("Nets and buses") < bottom("VIN") && bottom("VIN") < bottom("When I click an item"), "{shown:?}");
-        assert!(bottom("When I click an item") < 600.0 - crate::shell::panel_parts::SOON, "{shown:?}");
+        assert!(bottom("When I click an item") < 600.0 - crate::shell::panel_parts::soon_room(), "{shown:?}");
     }
 
     #[test]

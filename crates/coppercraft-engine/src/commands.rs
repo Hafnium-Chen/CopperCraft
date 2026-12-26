@@ -122,6 +122,7 @@ mod guides;
 mod drawing;
 mod blanket;
 mod replace;
+mod replace_keep;
 mod component_mgmt;
 mod sch_audit;
 mod sch_design;
@@ -962,7 +963,7 @@ fn net_of(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
     }))
 }
 
-cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a copper signal `layer`: a number (0 = top) or its name. Internal planes take no tracks.", edits: true,
+cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a copper signal `layer`: a number (0 = top) or its name. Internal planes take no tracks. pcb.place.drawing_line draws a plain line on any layer.", edits: true,
     example: json!({"board": 0, "layer": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]], "width": "10mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -973,7 +974,10 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         }
         let ids: Vec<Id> = (1..a.points.len()).map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
-        let layer = board::copper_layer(b, &a.layer)?;
+        let layer = board::copper_layer(b, &a.layer).map_err(|e| match board::layer(b, &a.layer) {
+            Ok(_) => Error::Refused(format!("{e}; to draw a plain line on that layer use pcb.place.drawing_line")),
+            Err(_) => e,
+        })?;
         coppercraft_route::signal(b, layer).map_err(Error::Refused)?;
         let net = net_of(b, a.net);
         for (w, id) in a.points.windows(2).zip(&ids) {

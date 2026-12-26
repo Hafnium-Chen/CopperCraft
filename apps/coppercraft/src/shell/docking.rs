@@ -754,7 +754,7 @@ impl Docking {
 }
 
 impl Shell {
-    /// View > Panels and the Panels button: turn a panel on or off.
+    /// View > Panels: turn a panel on or off.
     pub(super) fn dock_toggle(&mut self, panel: &str) {
         self.dock_requests.push(Request::Toggle(panel.to_string()));
     }
@@ -945,7 +945,11 @@ impl Shell {
             // Hold a screenshot run's count until the scripted drag is done.
             self.dev.frame = self.dev.frame.min(8);
         }
-        self.open_panels = d.on_screen();
+        let shown = d.on_screen();
+        if shown != self.open_panels {
+            self.open_panels = shown;
+            self.invalidate_native_menu();
+        }
         let was = std::mem::replace(&mut self.dock_tab, d.fronts());
         // Only a click on its tab brings Components forward while drawing: that opens it to search.
         let search = Some("view.panel.components");
@@ -1404,6 +1408,25 @@ mod tests {
         assert!(back.instance(&id).map_or(true, |i| !i.requested_open));
         assert!(!back.instance(&InstanceId::new("view.panel.messages").unwrap()).unwrap().requested_open, "the layout is not put back to the default one");
         assert!(back.instance(&InstanceId::new("view.panel.projects").unwrap()).unwrap().requested_open);
+    }
+
+    /// A layout a beta saved with a panel that is not built opens in a release without it.
+    #[test]
+    fn a_layout_with_an_unbuilt_panel_opens_in_a_release() {
+        let all = registry(&panels());
+        let mut service = LayoutService::new(all.clone(), default_layout(&all).unwrap(), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 }).unwrap();
+        let (kind, id) = (PanelKind::new("view.panel.snippets").unwrap(), InstanceId::new("view.panel.snippets").unwrap());
+        let mutations = vec![
+            Mutation::Open { kind, instance: id.clone(), destination: Some(Destination::JoinTab { section: section("left"), index: 0 }) },
+            Mutation::Close { instance: InstanceId::new("view.panel.messages").unwrap() },
+        ];
+        service.dispatch(LayoutAction::Apply { expected_revision: None, mutations }).unwrap();
+        let bytes = save_bytes(&service.inspect().layout, &Away::new(), &all).unwrap();
+        let _view = super::super::soon::release_view::set();
+        let shell = Shell::new(&egui::Context::default(), None);
+        let back = load_bytes(Some(&bytes), &registry(&shell.ui.panels)).unwrap().0;
+        let open = |id: &str| back.instance(&InstanceId::new(id).unwrap()).is_ok_and(|i| i.requested_open);
+        assert!(!open("view.panel.snippets") && !open("view.panel.messages") && open("view.panel.projects"));
     }
 
     #[test]

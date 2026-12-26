@@ -1,7 +1,9 @@
 //! Built or soon: every command in the UI data is one or the other. A soon item is drawn greyed
-//! with a "Soon" pill and, when invoked, says so in Messages instead of doing nothing.
+//! with a "Soon" pill and, when invoked, says so in Messages instead of doing nothing. A release
+//! leaves the soon items out ([`shown`]).
 
 use coppercraft_keymap::Context;
+use coppercraft_update::Channel;
 use egui::{Align2, Color32, FontId, Rect, Response, Sense, Ui, vec2};
 use solidcraft_theme::Tokens;
 
@@ -197,6 +199,7 @@ pub const BUILT: &[&str] = &[
     "sch.tools.select_pcb_components",
     "pcb.route.interactive",
     "pcb.place.line",
+    "pcb.place.rectangle",
     "pcb.place.via",
     "edit.rotate",
     "edit.delete",
@@ -593,6 +596,55 @@ pub fn is_built(command: &str) -> bool {
     BUILT.contains(&command)
 }
 
+/// Whether what is not built yet is shown, marked Soon. A development or beta build shows it; a
+/// release (or a candidate for one) leaves it out. `COPPERCRAFT_RELEASE_VIEW=1` gives a development
+/// build the release's view. It goes by the build, not by the update channel picked in Preferences.
+pub fn shown() -> bool {
+    #[cfg(test)]
+    if release_view::on() {
+        return false;
+    }
+    static SHOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SHOWN.get_or_init(|| shown_in(Channel::built(), std::env::var("COPPERCRAFT_RELEASE_VIEW").is_ok_and(|v| v == "1")))
+}
+
+fn shown_in(built: Option<Channel>, release_view: bool) -> bool {
+    match built {
+        Some(Channel::Main) => false,
+        Some(Channel::Staging) => true,
+        None => !release_view,
+    }
+}
+
+/// The release's view for one test: [`shown`] says no on this thread until the guard goes.
+#[cfg(test)]
+pub mod release_view {
+    thread_local!(static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+    pub struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ON.set(false);
+        }
+    }
+
+    #[must_use]
+    pub fn set() -> Guard {
+        ON.set(true);
+        Guard
+    }
+
+    pub fn on() -> bool {
+        ON.get()
+    }
+}
+
+/// Whether a menu row for `command` works in the editor `context` stands for.
+pub fn works(command: &str, context: Context) -> bool {
+    is_built_in(command, context) || super::file_menu::is_recent_entry(command)
+}
+
 /// Whether `command` is built in the editor `context` stands for.
 pub fn is_built_in(command: &str, context: Context) -> bool {
     is_built(command) && !(context == Context::Pcb && SHEET_ONLY.contains(&command))
@@ -650,8 +702,11 @@ pub fn section(ui: &mut Ui, title: &str) {
 
 /// A field that is not built yet: its label greyed, a Soon pill at the right, and no editor.
 /// The row stays inside the visible part of the panel (its clip rect, left of a floating scroll
-/// bar) and a label too long for it ends in an ellipsis, so the pill is never cut off.
+/// bar) and a label too long for it ends in an ellipsis, so the pill is never cut off. A release draws nothing.
 pub fn field_row(ui: &mut Ui, label: &str) {
+    if !shown() {
+        return;
+    }
     let t = Tokens::get();
     let right = ui.available_rect_before_wrap().right().min(ui.clip_rect().right() - 8.0);
     let (r, resp) = ui.allocate_exact_size(vec2((right - ui.cursor().left()).max(80.0), 20.0), Sense::hover());
@@ -661,4 +716,16 @@ pub fn field_row(ui: &mut Ui, label: &str) {
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(egui::pos2(r.left() + 4.0, r.center().y - galley.size().y / 2.0), galley, t.form_dim);
     resp.on_hover_text(format!("{label}: coming soon"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_release_leaves_out_what_is_not_built() {
+        assert!(!shown_in(Some(Channel::Main), false), "a release or a candidate");
+        assert!(shown_in(Some(Channel::Staging), false) && shown_in(Some(Channel::Staging), true), "a beta, whatever is asked");
+        assert!(shown_in(None, false) && !shown_in(None, true), "a development build does as asked");
+    }
 }

@@ -7,6 +7,7 @@ description = "Coppercraft revisions: git built in (gitoxide), and object-level 
 
 [dependencies]
 coppercraft-model = { path = "../coppercraft-model" }
+coppercraft-parts = { path = "../coppercraft-parts" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
