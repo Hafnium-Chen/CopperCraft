@@ -8,6 +8,7 @@ use coppercraft_model::geom::{Arc, Coord, Placement, Point};
 use crate::models::Written;
 use coppercraft_model::expansion::{Expansions, MASK_GROWTH, PASTE_GROWTH};
 use coppercraft_model::{Id, param};
+use coppercraft_pour::{Holed, Rings};
 use coppercraft_shapes::{Copper, PadOn, Place, slot_length};
 use coppercraft_model::pcb::{
     Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via,
@@ -170,7 +171,7 @@ fn pad_node(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, pad: &Pad, item_n
         n = n.child(node("solder_paste_margin").num(mm(m)));
     }
     n = n.child(node("uuid").str(&uuid(seed)));
-    if kind == "thru_hole" { n.children(removed_pads(lm, removed, lm.copper.iter().any(|c| matches!(c.0, Layer::Plane(_))))) } else { n }
+    if kind == "thru_hole" { n.children(removed_pads(lm, removed)) } else { n }
 }
 
 fn poly_node(head: &str, points: &[(f64, f64)], layer: &str, filled: bool, w: Coord, seed: &str) -> Node {
@@ -262,10 +263,9 @@ fn on_layer(it: &Item, to: Layer) -> Item {
 
 /// KiCad's setting for a via or through-hole pad with unused pad shapes removed (empty when
 /// none are). KiCad works the layers out again from the copper when it refills zones; until then
-/// `zone_layer_connections` names the inner layers that keep theirs. On a board with planes every
-/// through-hole pad `always` has it, in the library too: KiCad warns of a part that differs.
-fn removed_pads(lm: &LayerMap, removed: &[Layer], always: bool) -> Vec<Node> {
-    if removed.is_empty() && !always {
+/// `zone_layer_connections` names the inner layers that keep theirs.
+fn removed_pads(lm: &LayerMap, removed: &[Layer]) -> Vec<Node> {
+    if removed.is_empty() {
         return vec![];
     }
     let mut kept = node("zone_layer_connections");
@@ -357,10 +357,11 @@ fn field(name: &str, value: &str, layer: &str, hide: bool, seed: &str, mirror: b
     n.child(node("uuid").str(&uuid(seed))).child(fx)
 }
 
-/// A `.kicad_mod` file's content for a unique footprint.
-pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Written) -> Node {
+/// A `.kicad_mod` file's content for a unique footprint; `removed` as for [`footprint_items`]: KiCad
+/// warns of a part on the board whose pads have the setting where the library's do not.
+pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Written, removed: &dyn Fn(&Pad) -> Vec<Layer>) -> Node {
     let frame = Frame::library();
-    let (items, has_hole) = footprint_items(lm, &frame, None, &fp.items, &format!("fp/{name}"), &|_| vec![]);
+    let (items, has_hole) = footprint_items(lm, &frame, None, &fp.items, &format!("fp/{name}"), removed);
     node("footprint")
         .str(name)
         .child(node("version").int(20241229))
@@ -378,6 +379,12 @@ pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Writte
 
 /// The layers a via or pad has no shape on, by its or its part's id, its place there and its name.
 type NoPad<'a> = dyn Fn(Id, Point, Option<&str>) -> Vec<Layer> + 'a;
+
+/// The layers a via or pad of `b` has no shape on in KiCad: those Remove Unused Pad Shapes took it
+/// off, and the planes its ring would touch. Ours clear the hole, not the ring round it.
+pub fn no_pad(b: &Board, rings: &Rings, id: Id, at: Point, pad: Option<&str>) -> Vec<Layer> {
+    b.stripped_layers(id, pad).iter().chain(rings.off.get(&(id, at)).into_iter().flatten()).copied().collect()
+}
 
 fn component_node(
     lm: &LayerMap,
@@ -440,8 +447,24 @@ fn via_openings(b: &Board) -> Option<String> {
     Some(format!("{which} a solder mask expansion other than the board's, which KiCad cannot keep: it opens the mask {} mm past every open via; change it for the whole board in KiCad's Board Setup, or cover the vias", mm(wide)))
 }
 
+/// A warning for the rings that touch a plane of another net but must stay: copper of their own net
+/// needs them. KiCad's own fill clears them, but on real boards it also cuts other pours apart.
+fn touching(b: &Board, rings: &Rings) -> Option<String> {
+    let name = |&(id, at): &Holed| match b.components.iter().find(|c| c.id == id) {
+        Some(c) => {
+            let pad = c.footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind && p.at == at { Some(p.name.as_str()) } else { None });
+            format!("{}.{}", c.designator, pad.unwrap_or_default())
+        }
+        None => format!("the via or pad at {}, {} mm", mm(at.x), mm(at.y)),
+    };
+    let (n, named) = (rings.kept.len(), rings.kept.iter().take(3).map(name).collect::<Vec<_>>().join(", "));
+    let more = if n > 3 { format!(" and {} more", n - 3) } else { String::new() };
+    let what = if n == 1 { "ring of 1 pad or via touches".into() } else { format!("rings of {n} pads or vias touch") };
+    (n > 0).then(|| format!("the {what} a plane of another net in the KiCad board: {named}{more}. That is a short, so do not make the board from this file as it is. Filling the zones again in KiCad (press B) clears it but can open other connections: run KiCad's DRC after it and fix what it finds"))
+}
+
 /// What `board_file` cannot write of `b`'s copper and mask: one warning per kind, naming the parts.
-pub fn unwritten(b: &Board) -> Vec<String> {
+pub fn unwritten(b: &Board, rings: &Rings) -> Vec<String> {
     const KINDS: [&str; 2] = [
         "a via inside the footprint is left out; add it on the board in KiCad",
         "a pour inside the footprint is left out; draw it as a zone in KiCad",
@@ -461,7 +484,7 @@ pub fn unwritten(b: &Board) -> Vec<String> {
             }
         }
     }
-    KINDS.iter().zip(named).filter(|(_, n)| !n.is_empty()).map(|(what, n)| format!("{}: {what}", n.join(", "))).chain(via_openings(b)).collect()
+    KINDS.iter().zip(named).filter(|(_, n)| !n.is_empty()).map(|(what, n)| format!("{}: {what}", n.join(", "))).chain(via_openings(b)).chain(touching(b, rings)).collect()
 }
 
 /// `priority` is KiCad's: the zone with the highest takes its area first.
@@ -596,6 +619,7 @@ pub struct FpNames<'a> {
     /// second instance.
     pub refs: &'a HashMap<String, String>,
     pub models: &'a Written,
+    pub rings: &'a Rings,
 }
 
 pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
@@ -604,13 +628,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
     let lm = LayerMap::new(b);
     let nets = Nets { board: b };
     let (pour_settings, claims) = (coppercraft_pour::Settings::from_board(b), coppercraft_pour::claim_order(b));
-    // Our planes clear the hole, not its pad, so KiCad gets no pad where it could touch the plane.
-    let unpadded = coppercraft_pour::unpadded(b);
-    let removed = |id: Id, at: Point, pad: Option<&str>| {
-        let stripped = b.stripped_layers(id, pad);
-        let planes = unpadded.get(&(id, at)).into_iter().flatten().filter(|l| !stripped.contains(l));
-        stripped.iter().chain(planes).copied().collect::<Vec<_>>()
-    };
+    let removed = |id: Id, at: Point, pad: Option<&str>| no_pad(b, fpn.rings, id, at, pad);
     let mut layers = node("layers");
     for (id, name, plane, user) in lm.declared() {
         let mut l = node("").int(id).str(&name).atom(if plane { "power" } else { "signal" });
@@ -716,7 +734,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
                         .child(node("drill").num(mm(v.hole)))
                         .child(if through { node("layers").str("F.Cu").str("B.Cu") } else { node("layers").str(&a).str(&z) })
                         .children(via_tenting(v))
-                        .children(removed_pads(&lm, &removed(it.id, v.at, None), false))
+                        .children(removed_pads(&lm, &removed(it.id, v.at, None)))
                         .child(node("net").int(net))
                         .child(node("uuid").str(&uuid(&s))),
                 );
