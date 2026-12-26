@@ -24,7 +24,7 @@ pub(super) type Cuts = BTreeMap<Id, Vec<[Point; 2]>>;
 pub(super) struct Plan {
     /// The older items that go, and the tracks of which only pieces are left.
     pub(super) gone: (BTreeSet<Id>, Cuts),
-    /// That would cut pads of the net off from each other.
+    /// That would cut pads of the net off from each other, or could those of another net.
     pub(super) opens: bool,
 }
 
@@ -33,7 +33,7 @@ pub(super) struct Plan {
 pub(in crate::commands) struct Replaced {
     /// The tracks, arcs and vias removed or cut short.
     pub ids: Vec<u64>,
-    /// Whether they were all kept because the net could have been left with more unrouted connections.
+    /// Whether they were all kept because a net could have been left with more unrouted connections.
     pub kept: bool,
     /// Where they ran, each in a box of its own.
     pub ran: Vec<Rect>,
@@ -139,14 +139,18 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
 
 /// Whether the net could come apart without the items `gone` (as they are in `work`) because a pour
 /// of it cannot be counted on: its fill is out of date, or a pour of another net can take copper
-/// from it when that is filled again. Nothing is filled here to find out.
+/// from it when that is filled again. So could another net, where `gone` held a pour off that can
+/// take copper from one of that net. Nothing is filled here to find out.
 fn leans_on_unsure_pours(b: &pcb::Board, work: &pcb::Board, whole: &World, net: pcb::NetId, gone: &HashSet<Id>, fresh: &BTreeSet<Id>) -> bool {
     let own: HashSet<Id> = b.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pour(p) if p.net.or(i.net) == Some(net))).map(|i| i.id).collect();
+    let these = |items: &[Shared<pcb::Item>], ids: &dyn Fn(Id) -> bool| items.iter().filter(|i| ids(i.id)).cloned().collect::<Vec<_>>();
+    let rivals = coppercraft_pour::rivals(b, net, &these(&work.items, &|id| gone.contains(&id)), &these(&b.items, &|id| fresh.contains(&id)));
+    if rivals.iter().any(|r| r.others_lose) {
+        return true;
+    }
     if own.is_empty() {
         return false;
     }
-    let these = |items: &[Shared<pcb::Item>], ids: &dyn Fn(Id) -> bool| items.iter().filter(|i| ids(i.id)).cloned().collect::<Vec<_>>();
-    let rivals = coppercraft_pour::rivals(b, net, &these(&work.items, &|id| gone.contains(&id)), &these(&b.items, &|id| fresh.contains(&id)));
     let lost: HashSet<Id> = rivals.iter().filter(|r| r.shift).flat_map(|r| r.own.iter().copied()).collect();
     // Filled again next to the old routing, one out of date could join all that is in its outline.
     let filled = |ids: &HashSet<Id>| {

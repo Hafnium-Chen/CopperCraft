@@ -135,11 +135,15 @@ fn corners(a: [f64; 2], z: [f64; 2]) -> [[f64; 2]; 4] {
     [a, [z[0], a[1]], z, [a[0], z[1]]]
 }
 
-/// Into how many pieces of copper the pads of net N fall once every pour is filled again.
-fn pieces(s: &Session) -> usize {
+/// Into how many pieces of copper the pads of net `net` fall once every pour is filled again.
+fn pieces_of(s: &Session, net: u32) -> usize {
     let mut b = s.project.boards[0].clone();
     coppercraft_pour::repour_all(&mut b).unwrap();
-    coppercraft_drc::world::World::new(&b).pad_pieces(coppercraft_model::pcb::NetId(0), &Default::default())
+    coppercraft_drc::world::World::new(&b).pad_pieces(coppercraft_model::pcb::NetId(net), &Default::default())
+}
+
+fn pieces(s: &Session) -> usize {
+    pieces_of(s, 0)
 }
 
 fn way(s: &mut Session, by: &[&str]) -> Value {
@@ -221,4 +225,58 @@ fn a_pour_the_refill_puts_out_of_date_is_named() {
     assert_eq!(r["stale_pours"], json!(stale), "{r}");
     let done = r["repoured"].as_array().unwrap();
     assert_eq!((done.as_slice(), json!(stale[0])), (&ids[1..], ids[0].clone()), "{r}");
+}
+
+/// The old track cuts the pour of net X, whose upper part has no pad and stays empty: net G goes
+/// through there. Without the track, X fills it.
+#[test]
+fn a_track_that_leaves_room_for_a_third_net_stays() {
+    for connect in ["direct", "relief"] {
+        for refill in [true, false] {
+            let mut s = two_nets(&[[5.0, 10.0], [25.0, 10.0]], &[[8.0, 12.0], [22.0, 12.0]]);
+            s.project.boards[0].outline.clear();
+            s.run("pcb.place.pad", json!({"at": ["15mm", "7mm"], "layer": 0, "name": "1", "net": "X", "size": ["0.6mm", "0.6mm"]})).unwrap();
+            let old = track(&mut s, 0, &[p(5.0, 10.0), p(25.0, 10.0)])[0];
+            pour_as(&mut s, "G", &corners([6.0, 5.0], [24.0, 14.0]), connect);
+            pour_as(&mut s, "X", &corners([12.0, 4.0], [18.0, 15.0]), connect);
+            s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+            s.refill_pours = refill;
+            let was = pieces_of(&s, 1);
+            let r = way(&mut s, &["5mm", "20mm", "25mm", "20mm", "25mm", "10mm"]);
+            assert_eq!(pieces_of(&s, 1), was, "{connect}, refill {refill}: {r}");
+            assert_eq!((&r["replaced"], &r["kept_nets"]), (&json!([]), &json!(["N"])), "{connect}, refill {refill}: {r}");
+            assert!(has(&s, old));
+        }
+    }
+}
+
+/// Two pours without a net keep off each other: the new route empties the small one, the wide one
+/// fills the room round it, and net N ran through there.
+#[test]
+fn pours_without_a_net_take_copper_from_each_other() {
+    for refill in [true, false] {
+        let mut s = two_nets(&[[2.0, 3.0], [2.0, 20.0], [8.0, 12.0], [24.0, 12.0]], &[]);
+        s.project.boards[0].outline.clear();
+        s.project.boards[0].rules.clear();
+        let rule = |name: &str, priority: u32, gap: &str, a: &str, b: &str| json!({"board": 0, "name": name, "kind": "Clearance", "priority": priority, "scope1": a, "scope2": b, "values": {"GAP": gap}});
+        for r in [rule("N", 1, "0.2mm", "InNet('N')", "All"), rule("Pours", 2, "2.5mm", "inPoly", "inPoly"), rule("Rest", 3, "0.2mm", "All", "All")] {
+            s.run("rules.set", r).unwrap();
+        }
+        let old = track(&mut s, 0, &[p(2.0, 3.0), p(6.0, 3.0), p(6.0, 20.0), p(2.0, 20.0)]);
+        track(&mut s, 0, &[p(24.0, 12.0), p(28.0, 12.0), p(28.0, 27.0), p(1.0, 27.0), p(1.0, 20.0), p(2.0, 20.0)]);
+        let mut add = |net: Option<&str>, order: u32, [a, z]: [[f64; 2]; 2]| {
+            let points: Vec<_> = corners(a, z).iter().map(|c| c.map(|v| format!("{v}mm"))).collect();
+            s.run("pcb.pour.add", json!({"net": net, "layer": "top", "points": points, "order": order, "settings": {"connect": "direct", "remove_islands": net.is_some()}})).unwrap();
+        };
+        add(None, 0, [[14.6, 10.4], [15.4, 11.9]]);
+        add(None, 1, [[13.0, 1.0], [17.0, 23.0]]);
+        add(Some("N"), 2, [[4.0, 2.0], [26.0, 22.0]]);
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        s.refill_pours = refill;
+        let was = pieces(&s);
+        let r = s.run("pcb.route.interactive", json!({"from": ["2mm", "3mm"], "layer": 0, "width": "0.25mm", "to_points": [["2mm", "0.5mm"], ["15mm", "0.5mm"], ["15mm", "24mm"], ["2mm", "24mm"], ["2mm", "20mm"]]})).unwrap();
+        assert_eq!(pieces(&s), was, "refill {refill}: {r}");
+        assert_eq!((&r["replaced"], &r["kept_nets"]), (&json!([]), &json!(["N"])), "refill {refill}: {r}");
+        assert!(old.iter().all(|id| has(&s, *id)));
+    }
 }

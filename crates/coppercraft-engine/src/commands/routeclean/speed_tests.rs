@@ -255,6 +255,77 @@ fn nets_with_out_of_date_pours_stay_connected() {
     }
 }
 
+/// A plain track between two pads and a new way well round it, with pours of the net, of two others
+/// and of none over it in any order. Once all is filled again, no net is in more pieces than with
+/// the old track still there.
+#[test]
+fn no_net_loses_copper_that_the_old_way_kept_free() {
+    let plain = board(false);
+    let mut s = crate::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let pieces = |b: &pcb::Board| {
+        let mut b = b.clone();
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        let world = World::new(&b);
+        [0, 1, 2].map(|n| world.pad_pieces(pcb::NetId(n), &HashSet::new()))
+    };
+    let (mut replaced, mut kept, mut needed, mut worse) = (0, 0, 0, vec![]);
+    for seed in 1..=500 {
+        let (b, old, new) = crossed(&plain, seed);
+        s.project.boards[0] = b.clone().into();
+        let done = auto::replaced(&mut s, 0, &new).unwrap();
+        let mut after = pcb::Board::clone(&s.project.boards[0]);
+        if done.kept {
+            after.items.retain(|i| !old.contains(&i.id));
+        }
+        let opens = pieces(&after).iter().zip(pieces(&b)).any(|(now, was)| *now > was);
+        if done.kept {
+            kept += 1;
+            needed += usize::from(opens);
+        } else if !done.ids.is_empty() {
+            replaced += 1;
+            if opens {
+                worse.push(seed);
+            }
+        }
+    }
+    println!("{replaced} replaced, {kept} kept, {needed} of them for a reason; {} opened a net: {worse:?}", worse.len());
+    assert!(worse.is_empty(), "{worse:?}: the new route opened a net");
+    assert!(replaced > 100 && needed > 30, "{replaced} {needed}: the boards test too little");
+}
+
+/// A board for `no_net_loses_copper_that_the_old_way_kept_free`, with the ids of the old way and the new one.
+fn crossed(plain: &pcb::Board, seed: u64) -> (pcb::Board, Vec<Id>, Vec<Id>) {
+    let mut r = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut b = plain.clone();
+    b.nets.push(pcb::Net { name: "X".into() });
+    let top = Layer::Copper(0);
+    let at = |x: u64, y: u64| pt(x as Coord, y as Coord) * 500_000;
+    let line = |id: u64, a: Point, b: Point| item(id, NET, Kind::Track { layer: top, a, b, width: 250_000 }).into();
+    let pad = |id: u64, net: pcb::NetId, at: Point| item(id, net, Kind::Pad(pcb::Pad { size: pt(400_000, 400_000), layer: top, net: Some(net), ..Dice(1).pad(at) })).into();
+    let (a, z, bend) = (at(0, 12), at(40, 12), at(8 + r.below(24), 6 + r.below(13)));
+    b.items.extend([pad(1, NET, a), pad(2, NET, z), line(10, a, bend), line(11, bend, z)]);
+    for k in 0..2 + r.below(4) {
+        let net = [Some(1), Some(1), Some(2), Some(2), Some(0), None][r.below(6) as usize].map(pcb::NetId);
+        let (x, y) = (3 + r.below(22), 1 + r.below(12));
+        let (w, h) = (4 + r.below(34 - x), 3 + r.below(23 - y));
+        let outline = vec![at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h)];
+        let settings = pcb::PourSettings { pads: r.one_in(2).then_some(pcb::PourConnect::Direct), ..Default::default() };
+        let pour = pcb::Pour { name: format!("P{k}"), layer: top, outline, net, order: r.below(4) as u32, remove_islands: !r.one_in(4), settings, fill: Shared::default(), poured: 0 };
+        b.items.push(pcb::Item { net, ..item(100 + k, NET, Kind::Pour(pour)) }.into());
+        for n in 0..1 + r.below(3) {
+            if let Some(net) = net {
+                b.items.push(pad(200 + 10 * k + n, net, at(x + r.below(w + 1), y + r.below(h + 1))));
+            }
+        }
+    }
+    coppercraft_pour::repour_all(&mut b).unwrap();
+    // Round the outside, above or below, or straight through at some other height.
+    let y = [0, 26, 2 + r.below(22)][r.below(3) as usize];
+    b.items.extend([line(1000, a, at(0, y)), line(1001, at(0, y), at(40, y)), line(1002, at(40, y), z)]);
+    (b, vec![Id(10), Id(11)], vec![Id(1000), Id(1001), Id(1002)])
+}
+
 /// Two pours of the net on `b`, for `nets_with_out_of_date_pours_stay_connected`. The new route
 /// `new` comes after them.
 fn pour_over(b: &mut pcb::Board, new: &[Id], r: &mut Dice, rivals: bool) {

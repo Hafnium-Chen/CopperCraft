@@ -35,6 +35,11 @@ impl Area<'_> {
         self.net.is_some() && self.net == o.net
     }
 
+    /// Whether `o` lies in the room `wide`, `gap` round this one.
+    fn reaches(&self, wide: &Shapes, gap: Coord, o: &Area) -> bool {
+        o.layer == self.layer && o.bounds.meets(&self.bounds.grow(gap)) && o.shape.iter().any(|g| geo::overlaps(g, wide))
+    }
+
     fn holds(&self, o: &Area) -> bool {
         self.bounds.has(o.bounds.lo) && self.bounds.has(o.bounds.hi) && nothing(&op(&o.shape, &self.shape, OverlayRule::Difference))
     }
@@ -210,63 +215,106 @@ fn in_a_gap<'c>(board: &Board, a: &Area, by: &[&Area], copper: impl Fn() -> &'c 
 }
 
 /// Pours that lie over or beside each other on one layer, directly or by way of more of them: any
-/// of them can take copper from the others when they are filled again.
+/// of them can take copper from those that fill after it.
 pub struct Rivals {
     /// Those of the net asked about.
     pub own: Vec<Id>,
+    /// Those of other nets that fill before the last of `own`. A later one takes nothing from them.
     pub others: Vec<Id>,
     /// Whether the others change with the board: what goes held one of them off, or what is new
     /// takes copper from one that kept another off.
     pub shift: bool,
+    /// Whether a pour of a net other than the one asked about can lose copper to one more, which
+    /// what goes held off.
+    pub others_lose: bool,
 }
 
 /// The pours of `net` with those of other nets that can take copper from them, when the items
-/// `gone` of the net go and `new` ones came. Outlines count, not fills, which may be out of date.
+/// `gone` of the net go and `new` ones came, and the pours of other nets near `gone` that can take
+/// copper from each other. Outlines count, not fills, which may be out of date.
 /// Internal planes are left out: their pours split them by size, whatever is filled.
 pub fn rivals(board: &Board, net: NetId, gone: &[Shared<Item>], new: &[Shared<Item>]) -> Vec<Rivals> {
     let layers = Copper::of(board);
-    let mut all = areas(board, sequence(board));
-    all.retain(|a| !matches!(layers.0[a.layer], Layer::Plane(_)) && !a.shape.is_empty());
+    // In the order they fill, which the groups keep.
+    let mut all: Vec<(usize, Area)> = areas(board, sequence(board)).into_iter().enumerate().collect();
+    all.retain(|(_, a)| !matches!(layers.0[a.layer], Layer::Plane(_)) && !a.shape.is_empty());
     let own = |a: &Area| a.net == Some(net);
-    let on: BTreeSet<usize> = all.iter().filter(|a| own(a)).map(|a| a.layer).collect();
-    all.retain(|a| on.contains(&a.layer));
-    if all.iter().all(own) {
-        return vec![];
-    }
     let (s, book) = (Settings::from_board(board), Book::of(board));
     let tol = s.tolerance.max(100);
-    let gap = all.iter().map(|a| book.gaps(a.item, &s).reach()).fold(s.clearance, Coord::max) + 2 * tol + 1000;
     let copper = |items: &[Shared<Item>]| flat::flatten(&Board { items: items.to_vec(), components: vec![], ..board.clone() }, tol);
+    let (gone, new) = (copper(gone), copper(new));
+    let on: BTreeSet<usize> = all.iter().filter(|(_, a)| own(a)).map(|(_, a)| a.layer).chain(gone.iter().map(|c| c.layer)).collect();
+    all.retain(|(_, a)| on.contains(&a.layer));
+    if all.iter().all(|(_, a)| own(a)) {
+        return vec![];
+    }
+    let gap = all.iter().map(|(_, a)| book.gaps(a.item, &s).reach()).fold(s.clearance, Coord::max) + 2 * tol + 1000;
     let near = |cu: &[Cu], a: &Area| cu.iter().filter(|c| c.layer == a.layer).any(|c| {
         let mut around = vec![];
         c.geo.grown_near(gap as f64, tol as f64, &a.bounds, &mut around);
         geo::union(&around).iter().any(|g| geo::overlaps(g, &a.shape))
     });
-    let (gone, new) = (copper(gone), copper(new));
     let mut out = vec![];
-    while let Some(first) = all.iter().position(own) {
-        let mut group = vec![all.swap_remove(first)];
+    while let Some(first) = all.pop() {
+        // Each with the room it can take copper from.
+        let mut group = vec![(first, Shapes::new())];
         let mut next = 0;
         while next < group.len() {
-            let (layer, bounds, mut wide) = (group[next].layer, group[next].bounds.grow(gap), vec![]);
-            for c in group[next].shape.iter().flatten() {
+            let ((_, a), mut wide) = (&group[next].0, vec![]);
+            for c in a.shape.iter().flatten() {
                 geo::stroke_ring(c, gap as f64, tol as f64, &mut wide);
                 wide.push(c.clone());
             }
             let wide = geo::union(&wide);
-            let (met, rest) = all.into_iter().partition(|a| a.layer == layer && a.bounds.meets(&bounds) && a.shape.iter().any(|g| geo::overlaps(g, &wide)));
+            let (met, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, b)| a.reaches(&wide, gap, b));
             all = rest;
-            group.extend::<Vec<Area>>(met);
+            group[next].1 = wide;
+            group.extend(met.into_iter().map(|a| (a, Shapes::new())));
             next += 1;
         }
-        let (own, others): (Vec<_>, Vec<_>) = group.into_iter().partition(own);
-        // One that loses copper leaves room for another only where there are two.
-        let several = others.iter().any(|a| a.net != others[0].net);
-        let shift = others.iter().any(|a| near(&gone, a) || several && near(&new, a));
-        let ids = |v: Vec<Area>| v.iter().map(|a| a.id).collect();
-        out.push(Rivals { own: ids(own), others: ids(others), shift });
+        group.sort_unstable_by_key(|((rank, _), _)| *rank);
+        let last = group.iter().rposition(|((_, a), _)| own(a)).unwrap_or(0);
+        // A pour of the net may lose an island without a track of it, and get one with it.
+        let by = |cu: &[Cu]| group.iter().map(|((_, a), _)| (!own(a) || a.pour.remove_islands) && near(cu, a)).collect::<Vec<_>>();
+        let (freed, cut) = (by(&gone), by(&new));
+        let group: Vec<(Area, Shapes)> = group.into_iter().map(|((_, a), wide)| (a, wide)).collect();
+        let others_lose = freed.contains(&true) && {
+            let start = group.iter().zip(&freed).map(|((a, _), f)| Change { more: *f && !own(a), less: *f && own(a) }).collect();
+            spread(&group, gap, start).iter().zip(&group).any(|(less, (a, _))| *less && a.net.is_some() && !own(a))
+        };
+        let shift = (freed.contains(&true) || cut.contains(&true)) && {
+            let start = group.iter().zip(freed.iter().zip(&cut)).map(|((a, _), (f, n))| if own(a) { Change { more: *n, less: *f } } else { Change { more: *f, less: *n } }).collect();
+            spread(&group, gap, start).iter().zip(&group).any(|(less, (a, _))| *less && own(a))
+        };
+        let ids = |v: &[(Area, Shapes)], mine: bool| v.iter().filter(|(a, _)| own(a) == mine).map(|(a, _)| a.id).collect();
+        out.push(Rivals { own: ids(&group, true), others: ids(&group[..last], false), shift, others_lose });
     }
     out
+}
+
+/// Whether a pour can have more copper than it had, and less.
+#[derive(Clone, Copy)]
+struct Change {
+    more: bool,
+    less: bool,
+}
+
+/// Which pours of `group`, in the order they fill and each with the room it can take copper from,
+/// can lose copper to one before them, when those change as `start` says. Copper one gains the next
+/// of another net loses, and the other way round; one of the same net holds an island of the next.
+fn spread(group: &[(Area, Shapes)], gap: Coord, mut start: Vec<Change>) -> Vec<bool> {
+    (0..group.len()).map(|i| {
+        let a = &group[i].0;
+        let mut got = Change { more: false, less: false };
+        for (c, (b, wide)) in start[..i].iter().zip(group) {
+            if (c.more || c.less) && b.reaches(wide, gap, a) {
+                let c = if a.joins(b) { *c } else { Change { more: c.less, less: c.more } };
+                got = Change { more: got.more || c.more, less: got.less || c.less };
+            }
+        }
+        start[i] = Change { more: start[i].more || got.more, less: start[i].less || got.less };
+        got.less
+    }).collect()
 }
 
 /// Mark out of date the pours below `id` that the change of its outline from `was` reaches. Their
