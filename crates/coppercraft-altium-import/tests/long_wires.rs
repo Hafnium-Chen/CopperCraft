@@ -143,7 +143,7 @@ fn an_edited_or_new_long_wire_is_written_whole() {
     _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Before `LONG_REV` only the first 50 points were read. That is no edit, so the file keeps its
+/// Before `POINTS_REV` only the first 50 points were read. That is no edit, so the file keeps its
 /// wire, whichever version imported it.
 #[test]
 fn an_older_import_does_not_cut_the_wire_in_the_file() {
